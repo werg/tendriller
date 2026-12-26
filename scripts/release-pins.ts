@@ -1,9 +1,7 @@
 import { products } from '../contract/release-plan.ts';
+import type { ReleaseChannelSource } from '../contract/release-channel.ts';
 
-export interface ReleaseChannelSource {
-  logId: string;
-  logUrl: string;
-}
+export type { ReleaseChannelSource };
 
 export interface ReleasePinsConfig {
   base: string;

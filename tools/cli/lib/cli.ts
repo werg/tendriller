@@ -726,7 +726,7 @@ async function workspaceCommand(
           if (!p.initialized) continue;
           const instFile = join(ws.root, 'pages', p.slug, 'instance.json');
           if (existsSync(instFile)) continue;
-          const manifest = await readFile(join(ws.root, 'pages', p.slug, 'tendril.json'), 'utf8').then(JSON.parse, () => null);
+          const manifest = await readFile(join(ws.root, 'pages', p.slug, 'tendril.json'), 'utf8').then(text => JSON.parse(text) as { publication?: { branchGroups?: Record<string, unknown> } }, () => null);
           const branches = Object.keys(manifest?.publication?.branchGroups ?? {});
           const ordered = branches.length ? ['main', ...branches.filter(b => b !== 'main')] : [undefined];
           for (let i = 0; i < ordered.length; i++) {
@@ -1434,7 +1434,7 @@ async function workspaceCommand(
     if (action === 'publish' && args.length === 2) {
       const { readFile } = await import('node:fs/promises');
       const { join } = await import('node:path');
-      const manifest = await readFile(join(workspace.root, 'pages', slug, 'tendril.json'), 'utf8').then(JSON.parse, () => null);
+      const manifest = await readFile(join(workspace.root, 'pages', slug, 'tendril.json'), 'utf8').then(text => JSON.parse(text) as { publication?: { branchGroups?: Record<string, unknown> } }, () => null);
       const declaredBranches = Object.keys(manifest?.publication?.branchGroups ?? {});
       const pubMode = typeof flags.publication === 'string' ? flags.publication.trim() : flags.publication;
       const pubGroup = typeof flags.group === 'string' ? flags.group.trim() : flags.group;
@@ -2143,8 +2143,8 @@ async function pagePasskey(workspace: Workspace, slug: string | undefined, value
   const page = await workspace.page(slug);
   const path = `${page.directory}/passkey.json`;
   const { readFile } = await import('node:fs/promises');
-  const saved = await readFile(path, 'utf8').then(JSON.parse, () => null);
-  const current = ['account', 'page', 'off'].includes(saved?.scope) ? saved.scope : 'account';
+  const saved = await readFile(path, 'utf8').then(text => JSON.parse(text) as { scope?: string }, () => null);
+  const current = saved?.scope && ['account', 'page', 'off'].includes(saved.scope) ? saved.scope : 'account';
   const call = async (name: string, ...input: unknown[]) => {
     const owned = await attachPage(workspace, slug, { signal });
     try { return await owned.session.extensions.call(name, input); } finally { await owned.detach(); }

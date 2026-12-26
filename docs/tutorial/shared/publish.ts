@@ -1,4 +1,5 @@
 import { readdir, readFile } from 'node:fs/promises';
+import type { Tracer } from '@tendriller/core/contract';
 import { preparePublication, publishPageRelease } from '@tendriller/core/publication';
 import { refuseLinkKey } from './helpers/public-links.ts';
 
@@ -13,10 +14,6 @@ export interface PrivateFile {
   readonly path: string;
   readonly bytes: Uint8Array | ArrayBuffer;
   readonly type?: string;
-}
-
-interface Tracer {
-  span<R>(name: string, run: () => R): R;
 }
 
 // A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is

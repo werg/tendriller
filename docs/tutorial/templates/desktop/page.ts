@@ -406,7 +406,7 @@ adoptTokens(document, { page: false });
 // The name question lives in the session popover (name-prompt.ts). Tendriller's own dock appears
 // once the page knows its visitor is signed in (page-options.ts, `renderStatus`).
 /** What the host puts on the page. */
-const host = globalThis as unknown as { tendril?: Window['tendril']; __TENDRIL__?: { id?: string; application?: { id?: string } } };
+const host: { tendril?: Window['tendril']; __TENDRIL__?: { id?: string; application?: { id?: string } } } = window;
 host.tendril?.hostUi?.configure({ nameNotice: 'page' });
 const showHostDock = hostDock({ hostUi: host.tendril?.hostUi, chat: host.tendril?.chat, root: document.documentElement,
   options: { row: $('page-options-row'), button: $('settings-page-options'), dot: $('page-options-dot'), gear: $('sb-settings'), gearDot: $('sb-settings-dot'),
@@ -1183,7 +1183,7 @@ const boot = async () => {
   // Others show their latest signed step without loading the app (observed-window.ts).
   const openedHere = rememberedOpens({ storage: () => processStorage?.storage ?? null, viewer: () => session?.publicKeyHex ?? null });
   const refusals = refusalLog();
-  mountRefusals({ log: refusals, dismiss: id => session.refusedWrites.dismiss(id), sendAgain: id => session.refusedWrites.sendAgain(id), button: $('sb-refused') as unknown as HTMLButtonElement, count: $('refused-count'), list: $('refused-list'), clear: $('refused-clear'), toast });
+  mountRefusals({ log: refusals, dismiss: id => session.refusedWrites.dismiss(id), sendAgain: id => session.refusedWrites.sendAgain(id), button: $('sb-refused') as HTMLButtonElement, count: $('refused-count'), list: $('refused-list'), clear: $('refused-clear'), toast });
   const minimized = new Set<string>(); // off stage until focused again (Alt+Shift+H, desktop-a11y.ts)
   let privateWorkspaceHydrated = false;
   const partHere = (win: PageWindow) => partOfWindow(win, { opened: openedHere, inlineApps: INLINE_APP_IDS,
@@ -3144,7 +3144,7 @@ const boot = async () => {
     window.tendril?.transport?.install?.(attachment.session);
     ({terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
-    const rebasing = rebasePreference($('rebase-mode') as unknown as HTMLSelectElement, $('rebase-help'), processStorage.storage,
+    const rebasing = rebasePreference($('rebase-mode') as HTMLSelectElement, $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);
     member = Boolean(session.status?.canAuthor);
     os = createOsBridge(session, {

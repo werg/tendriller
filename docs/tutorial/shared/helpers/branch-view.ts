@@ -1,14 +1,14 @@
 // Helpers for reading the active published branch (`window.tendril.identity.branch`)
 // and optionally mounting a lightweight branch switcher for multi-branch pages.
 
+import type { BuildAttestation } from '@tendriller/core/sandbox-package';
+
+export type { BuildAttestation };
+
 /** The page session, when the page has one. */
 export interface BranchSession {
   identity?: { publicKey?: string | Uint8Array | null } | null;
   extensions?: { call: (method: string, args?: readonly unknown[]) => Promise<unknown> } | null;
-}
-
-export interface BuildAttestation {
-  sourceCommit?: string;
 }
 
 /** A published encrypted release, as `privatePub.list` states it. */
@@ -18,7 +18,7 @@ export interface ReleaseRecord {
   params?: Record<string, unknown>;
   treeRoot?: string;
   timestampMs?: number;
-  buildAttestation?: BuildAttestation;
+  buildAttestation?: Partial<BuildAttestation>;
 }
 
 /** What `privatePub.open` answers. */

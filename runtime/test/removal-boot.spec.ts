@@ -7,6 +7,12 @@ let mock: MockServer;
 test.beforeAll(async () => { mock = new MockServer(); await mock.start(); });
 test.afterAll(async () => { await mock.stop(); });
 
+interface RemovalBootWindow extends Window {
+  pageRan?: boolean;
+  inlineRan?: boolean;
+  classicRan?: boolean;
+}
+
 const html = '<main id="app"><input id="note"></main><script type="module" src="./page.mjs"></script>' +
   '<script type="module">window.inlineRan = true; document.querySelector("#note").value = "inline";</script>' +
   '<script>window.classicRan = true;</script>';
@@ -31,8 +37,11 @@ for (const injection of ['host', 'sync', 'deferred'] as const) {
     await page.goto(mock.url(fixture));
     await expect(page.getByRole('heading', { name: 'This device was removed' })).toBeVisible();
     await page.waitForTimeout(300);
-    expect(await page.evaluate(() => ({ closed: window.tendril.local.closed, page: !!(window as any).pageRan, inline: !!(window as any).inlineRan,
-      classic: !!(window as any).classicRan, app: document.querySelectorAll('#app, #note').length })))
+    expect(await page.evaluate(() => {
+      const w = window as RemovalBootWindow;
+      return { closed: window.tendril.local.closed, page: !!w.pageRan, inline: !!w.inlineRan,
+        classic: !!w.classicRan, app: document.querySelectorAll('#app, #note').length };
+    }))
       // A document parsed in full before the runtime ran (no gate held it) already ran its inline classic scripts.
       .toEqual({ closed: true, page: false, inline: false, classic: injection === 'deferred', app: 0 });
     await expect(page.getByRole('link', { name: 'Open this page again' })).toBeVisible();
@@ -47,7 +56,7 @@ test('the removal page\'s "Open this page again" clears the marker and the page 
   await page.goto(mock.url(fixture));
   await page.getByRole('link', { name: 'Open this page again' }).click();
   await expect(page.locator('#app')).toHaveAttribute('data-ready', '1');
-  expect(await page.evaluate(() => ({ closed: window.tendril.local.closed, marker: localStorage.getItem('tendril:local-removed'), page: !!(window as any).pageRan })))
+  expect(await page.evaluate(() => ({ closed: window.tendril.local.closed, marker: localStorage.getItem('tendril:local-removed'), page: !!(window as RemovalBootWindow).pageRan })))
     .toEqual({ closed: false, marker: null, page: true });
   expect(errors).toEqual([]);
 });

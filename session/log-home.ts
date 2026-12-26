@@ -52,7 +52,7 @@ import {
 import type { DeviceNote, LogServiceApi } from './log-home-delegation.ts';
 export { rosterDelegationSource };
 import type { LogPrincipalIdentity, OwnerAccess } from './log-primitives.ts';
-import type { HomeListFailure, HomePageAnswers, HomePageJson, RemovalPage, RemovalView } from './log-home-types.d.mts';
+import type { HomeListFailure, HomePageAnswers, HomePageJson, ListedPage, RemovalPage, RemovalView } from './log-home-types.d.mts';
 
 export type {
   LogPrincipalIdentity,
@@ -65,6 +65,7 @@ export type {
   HomePageAnswers,
   HomePageJson,
   HomeListFailure,
+  ListedPage,
   RemovalView,
   RemovalPage,
 };

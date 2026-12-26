@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { PrincipalId } from '@chronolog/peer-session';
 import { createObservationSource, type SourceOptions } from '../../docs/tutorial/shared/observation/browser.ts';
-import { mountObservations, type PageSession } from '../../docs/tutorial/shared/observation/panel.ts';
+import { mountObservations, type ObservationPageSession as PageSession } from '../../docs/tutorial/shared/observation/panel.ts';
 type PageStatus = Parameters<Parameters<NonNullable<PageSession['onStatus']>>[0]>[0];
 import { serveObservations } from '../../docs/tutorial/shared/observation/receiver.ts';
 import { TOPICS, fresh, type Fix, type Reply, type Sample } from '../../docs/tutorial/shared/observation/protocol.ts';

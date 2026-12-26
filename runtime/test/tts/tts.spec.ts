@@ -44,17 +44,44 @@ export class PhononTTS {
   dispose() { window.disposals++; window.releaseStall?.(); window.releaseDone?.({}); }
 }`;
 
+interface TtsSpecWindow extends Window {
+  spoken?: string[];
+  browserSpoken?: string[];
+  completed?: string[];
+  disposals?: number;
+  starts?: number;
+  stops?: number;
+  loads?: number;
+  initializations?: number;
+  holdLoad?: boolean;
+  failLoad?: boolean;
+  blockAudio?: boolean;
+  releaseLoad?: () => void;
+  releaseStall?: () => void;
+  cancelSeen?: boolean;
+  lastAudioContext?: AudioContext;
+  preferences?: { update: (patch: { audio?: boolean; language?: string }) => void };
+  tts?: {
+    status: { enabled: boolean; state: string };
+    speaking: boolean;
+    speak: (text: string) => void;
+    enable: () => Promise<void>;
+    disable: () => void;
+  };
+}
+
 async function open(page: Page) {
   await page.addInitScript(() => {
-    const w = window as any;
-    w.spoken = []; w.browserSpoken = []; w.completed = []; w.disposals = 0; w.starts = 0; w.stops = 0;
-    Object.defineProperty(window, "speechSynthesis", { value: { speak: (u: any) => w.browserSpoken.push(u.text), cancel() {} } });
+    const w = window as TtsSpecWindow;
+    const browserSpoken: string[] = [];
+    w.spoken = []; w.browserSpoken = browserSpoken; w.completed = []; w.disposals = 0; w.starts = 0; w.stops = 0;
+    Object.defineProperty(window, "speechSynthesis", { value: { speak: (u: SpeechSynthesisUtterance) => browserSpoken.push(u.text), cancel() {} } });
     const start = AudioBufferSourceNode.prototype.start;
-    AudioBufferSourceNode.prototype.start = function(...args: any[]) { w.starts++; return start.apply(this, args as any); };
+    AudioBufferSourceNode.prototype.start = function(...args: Parameters<AudioBufferSourceNode['start']>) { w.starts = (w.starts ?? 0) + 1; return start.apply(this, args); };
     const stop = AudioBufferSourceNode.prototype.stop;
-    AudioBufferSourceNode.prototype.stop = function(...args: any[]) { w.stops++; return stop.apply(this, args as any); };
+    AudioBufferSourceNode.prototype.stop = function(...args: Parameters<AudioBufferSourceNode['stop']>) { w.stops = (w.stops ?? 0) + 1; return stop.apply(this, args); };
     const resume = AudioContext.prototype.resume;
-    AudioContext.prototype.resume = function(...args: any[]) { w.lastAudioContext = this; return resume.apply(this, args as any); };
+    AudioContext.prototype.resume = function(...args: Parameters<AudioContext['resume']>) { w.lastAudioContext = this; return resume.apply(this, args); };
   });
   await page.route("http://localhost:7789/**", route => {
     if (route.request().url().endsWith("/runtime/tts/index.js")) return route.fulfill({body:module, contentType:"text/javascript"});
@@ -65,111 +92,111 @@ async function open(page: Page) {
 
 test("browser speech is immediate by default and downloads no model", async ({ page }) => {
   await open(page);
-  expect(await page.evaluate(() => (window as any).tts.status.enabled)).toBe(false);
-  await page.evaluate(() => (window as any).tts.speak('Ready now'));
-  await expect.poll(() => page.evaluate(() => (window as any).browserSpoken)).toEqual(['Ready now']);
-  expect(await page.evaluate(() => (window as any).tts.speaking)).toBe(true);
-  expect(await page.evaluate(() => (window as any).loads || 0)).toBe(0);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.status.enabled)).toBe(false);
+  await page.evaluate(() => (window as TtsSpecWindow).tts?.speak('Ready now'));
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).browserSpoken)).toEqual(['Ready now']);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.speaking)).toBe(true);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).loads || 0)).toBe(0);
 });
 
 test("an optional model download does not delay or repeat a live reply", async ({ page }) => {
   await open(page);
-  await page.evaluate(() => { const w=window as any; w.holdLoad=true; void w.tts.enable(); });
-  await page.waitForFunction(() => !!(window as any).releaseLoad);
-  await page.evaluate(() => (window as any).tts.speak('First reply'));
-  await expect.poll(() => page.evaluate(() => (window as any).browserSpoken)).toEqual(['First reply']);
-  await page.evaluate(() => (window as any).releaseLoad());
-  await expect.poll(() => page.evaluate(() => (window as any).tts.status.state)).toBe('ready');
-  expect(await page.evaluate(() => (window as any).spoken)).toEqual([]);
-  await page.evaluate(() => (window as any).tts.speak('Next reply'));
-  await expect.poll(() => page.evaluate(() => (window as any).completed)).toEqual(['Next reply']);
+  await page.evaluate(() => { const w = window as TtsSpecWindow; w.holdLoad = true; void w.tts?.enable(); });
+  await page.waitForFunction(() => !!(window as TtsSpecWindow).releaseLoad);
+  await page.evaluate(() => (window as TtsSpecWindow).tts?.speak('First reply'));
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).browserSpoken)).toEqual(['First reply']);
+  await page.evaluate(() => (window as TtsSpecWindow).releaseLoad?.());
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).tts?.status.state)).toBe('ready');
+  expect(await page.evaluate(() => (window as TtsSpecWindow).spoken)).toEqual([]);
+  await page.evaluate(() => (window as TtsSpecWindow).tts?.speak('Next reply'));
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).completed)).toEqual(['Next reply']);
 });
 
 test("prepared neural replies play sequentially and reuse the model", async ({ page }) => {
-  await open(page); await page.evaluate(async () => { const w=window as any; await w.tts.enable(); await w.tts.enable(); w.tts.speak('first'); w.tts.speak('second'); });
-  await expect.poll(() => page.evaluate(() => (window as any).completed)).toEqual(['first','second']);
-  expect(await page.evaluate(() => (window as any).initializations)).toBe(1);
-  expect(await page.evaluate(() => (window as any).browserSpoken)).toEqual([]);
+  await open(page); await page.evaluate(async () => { const w = window as TtsSpecWindow; await w.tts?.enable(); await w.tts?.enable(); w.tts?.speak('first'); w.tts?.speak('second'); });
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).completed)).toEqual(['first','second']);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).initializations)).toBe(1);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).browserSpoken)).toEqual([]);
 });
 
 test("mute and non-English preferences avoid the model download", async ({page}) => {
   await open(page);
-  await page.evaluate(() => { const w=window as any; w.preferences.update({audio:false}); w.tts.speak('muted'); });
-  await page.evaluate(() => { const w=window as any; w.preferences.update({audio:true,language:'de-DE'}); w.tts.speak('Guten Tag'); });
-  await expect.poll(() => page.evaluate(() => (window as any).browserSpoken)).toEqual(['Guten Tag']);
-  expect(await page.evaluate(() => (window as any).loads || 0)).toBe(0);
+  await page.evaluate(() => { const w = window as TtsSpecWindow; w.preferences?.update({audio:false}); w.tts?.speak('muted'); });
+  await page.evaluate(() => { const w = window as TtsSpecWindow; w.preferences?.update({audio:true,language:'de-DE'}); w.tts?.speak('Guten Tag'); });
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).browserSpoken)).toEqual(['Guten Tag']);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).loads || 0)).toBe(0);
 });
 
 test("failed optional voice falls back without repeated downloads and can retry", async ({page}) => {
   await open(page);
-  await page.evaluate(async () => { const w=window as any; w.failLoad=true; await w.tts.enable().catch(() => {}); w.tts.speak('fallback'); w.tts.speak('next'); });
-  await expect.poll(() => page.evaluate(() => (window as any).browserSpoken)).toEqual(['fallback','next']);
-  expect(await page.evaluate(() => (window as any).tts.status.state)).toBe('error');
-  await page.evaluate(async () => { const w=window as any; w.failLoad=false; await w.tts.enable(); w.tts.speak('retry'); });
-  await expect.poll(() => page.evaluate(() => (window as any).spoken)).toEqual(['retry']);
+  await page.evaluate(async () => { const w = window as TtsSpecWindow; w.failLoad = true; await w.tts?.enable().catch(() => {}); w.tts?.speak('fallback'); w.tts?.speak('next'); });
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).browserSpoken)).toEqual(['fallback','next']);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.status.state)).toBe('error');
+  await page.evaluate(async () => { const w = window as TtsSpecWindow; w.failLoad = false; await w.tts?.enable(); w.tts?.speak('retry'); });
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).spoken)).toEqual(['retry']);
 });
 
 test("stop interrupts prepared audio and a browser preference survives reload", async ({page}) => {
-  await open(page); await page.evaluate(async () => { const w=window as any; await w.tts.enable(); w.tts.speak('long'); });
-  await expect.poll(() => page.evaluate(() => (window as any).starts)).toBeGreaterThan(0);
-  expect(await page.evaluate(() => (window as any).tts.speaking)).toBe(true);
-  await page.evaluate(() => (window as any).tts.disable());
-  expect(await page.evaluate(() => (window as any).stops)).toBeGreaterThan(0);
-  expect(await page.evaluate(() => (window as any).tts.speaking)).toBe(false);
+  await open(page); await page.evaluate(async () => { const w = window as TtsSpecWindow; await w.tts?.enable(); w.tts?.speak('long'); });
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).starts)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.speaking)).toBe(true);
+  await page.evaluate(() => (window as TtsSpecWindow).tts?.disable());
+  expect(await page.evaluate(() => (window as TtsSpecWindow).stops)).toBeGreaterThan(0);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.speaking)).toBe(false);
   await page.reload();
-  expect(await page.evaluate(() => (window as any).tts.status.enabled)).toBe(false);
-  await page.evaluate(() => (window as any).tts.speak('browser only'));
-  await expect.poll(() => page.evaluate(() => (window as any).browserSpoken)).toEqual(['browser only']);
-  expect(await page.evaluate(() => (window as any).loads || 0)).toBe(0);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.status.enabled)).toBe(false);
+  await page.evaluate(() => (window as TtsSpecWindow).tts?.speak('browser only'));
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).browserSpoken)).toEqual(['browser only']);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).loads || 0)).toBe(0);
 });
 
 test("disabling during a download disposes the late model", async ({page}) => {
   await open(page);
-  await page.evaluate(() => { const w=window as any; w.holdLoad=true; void w.tts.enable().catch(() => {}); });
-  await page.waitForFunction(() => !!(window as any).releaseLoad);
-  await page.evaluate(() => { const w=window as any; w.tts.disable(); w.releaseLoad(); });
-  await expect.poll(() => page.evaluate(() => (window as any).disposals)).toBe(1);
-  expect(await page.evaluate(() => (window as any).spoken)).toEqual([]);
-  expect(await page.evaluate(() => (window as any).tts.status.enabled)).toBe(false);
+  await page.evaluate(() => { const w = window as TtsSpecWindow; w.holdLoad = true; void w.tts?.enable().catch(() => {}); });
+  await page.waitForFunction(() => !!(window as TtsSpecWindow).releaseLoad);
+  await page.evaluate(() => { const w = window as TtsSpecWindow; w.tts?.disable(); w.releaseLoad?.(); });
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).disposals)).toBe(1);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).spoken)).toEqual([]);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.status.enabled)).toBe(false);
 });
 
 test("autoplay rejection preserves a prepared model and recovers after interaction", async ({page}) => {
-  await open(page); await page.evaluate(async () => (window as any).tts.enable());
+  await open(page); await page.evaluate(async () => (window as TtsSpecWindow).tts?.enable());
   await page.evaluate(() => {
-    const w=window as any;
+    const w = window as TtsSpecWindow;
     const state = Object.getOwnPropertyDescriptor(BaseAudioContext.prototype, 'state')!;
     Object.defineProperty(AudioContext.prototype, 'state', {get() { return w.blockAudio ? 'suspended' : state.get!.call(this); }});
     const resume = AudioContext.prototype.resume;
     AudioContext.prototype.resume = function() { return w.blockAudio ? Promise.reject(Error('autoplay blocked')) : resume.call(this); };
-    w.blockAudio = true; w.tts.speak('blocked');
+    w.blockAudio = true; w.tts?.speak('blocked');
   });
-  await expect.poll(() => page.evaluate(() => (window as any).browserSpoken)).toEqual(['blocked']);
-  expect(await page.evaluate(() => (window as any).tts.status.state)).toBe('ready');
-  await page.evaluate(() => { const w=window as any; w.blockAudio=false; w.tts.speak('unblocked'); });
-  await expect.poll(() => page.evaluate(() => (window as any).completed)).toEqual(['unblocked']);
-  expect(await page.evaluate(() => (window as any).initializations)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).browserSpoken)).toEqual(['blocked']);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.status.state)).toBe('ready');
+  await page.evaluate(() => { const w = window as TtsSpecWindow; w.blockAudio = false; w.tts?.speak('unblocked'); });
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).completed)).toEqual(['unblocked']);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).initializations)).toBe(1);
 });
 
 test("a stalled synthesis falls back instead of blocking later replies", async ({page}) => {
-  await open(page); await page.evaluate(async () => (window as any).tts.enable());
-  await page.waitForFunction(() => (window as any).lastAudioContext?.state === 'running');
+  await open(page); await page.evaluate(async () => (window as TtsSpecWindow).tts?.enable());
+  await page.waitForFunction(() => (window as TtsSpecWindow).lastAudioContext?.state === 'running');
   await page.clock.install();
-  await page.evaluate(() => { const w=window as any; w.tts.speak('stall'); w.tts.speak('next'); });
-  await page.waitForFunction(() => !!(window as any).releaseStall);
-  await page.clock.fastForward(30_001); await page.waitForFunction(() => !!(window as any).cancelSeen); await page.clock.fastForward(1100);
-  await expect.poll(() => page.evaluate(() => (window as any).browserSpoken)).toEqual(['stall','next']);
-  expect(await page.evaluate(() => (window as any).tts.status.state)).toBe('error');
+  await page.evaluate(() => { const w = window as TtsSpecWindow; w.tts?.speak('stall'); w.tts?.speak('next'); });
+  await page.waitForFunction(() => !!(window as TtsSpecWindow).releaseStall);
+  await page.clock.fastForward(30_001); await page.waitForFunction(() => !!(window as TtsSpecWindow).cancelSeen); await page.clock.fastForward(1100);
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).browserSpoken)).toEqual(['stall','next']);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.status.state)).toBe('error');
 });
 
 test("returning to a page invalidates an unfinished model load", async ({page}) => {
   await open(page);
-  await page.evaluate(() => { const w=window as any; w.holdLoad=true; void w.tts.enable().catch(() => {}); });
-  await page.waitForFunction(() => !!(window as any).releaseLoad);
-  await page.evaluate(() => { const w=window as any; window.dispatchEvent(new Event('pagehide')); w.releaseLoad(); });
-  await expect.poll(() => page.evaluate(() => (window as any).disposals)).toBe(1);
-  expect(await page.evaluate(() => (window as any).tts.status.state)).toBe('idle');
-  await page.evaluate(async () => { const w=window as any; w.holdLoad=false; await w.tts.enable(); w.tts.speak('fresh'); });
-  await expect.poll(() => page.evaluate(() => (window as any).spoken)).toEqual(['fresh']);
+  await page.evaluate(() => { const w = window as TtsSpecWindow; w.holdLoad = true; void w.tts?.enable().catch(() => {}); });
+  await page.waitForFunction(() => !!(window as TtsSpecWindow).releaseLoad);
+  await page.evaluate(() => { const w = window as TtsSpecWindow; window.dispatchEvent(new Event('pagehide')); w.releaseLoad?.(); });
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).disposals)).toBe(1);
+  expect(await page.evaluate(() => (window as TtsSpecWindow).tts?.status.state)).toBe('idle');
+  await page.evaluate(async () => { const w = window as TtsSpecWindow; w.holdLoad = false; await w.tts?.enable(); w.tts?.speak('fresh'); });
+  await expect.poll(() => page.evaluate(() => (window as TtsSpecWindow).spoken)).toEqual(['fresh']);
 });
 
 test("real bundled phonon-tts module, worker, and WASM load cleanly with zero security/file:/// errors and safe fallback", async ({ page }) => {

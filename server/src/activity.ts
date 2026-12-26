@@ -26,16 +26,25 @@ export function addActivity(t: Tendril, a: ActivityInput): number {
   return row!.seq;
 }
 
+export interface ActivityRow {
+  seq: number;
+  ts: number;
+  kind: string;
+  summary: string;
+  by?: string | null;
+  source: "server" | "agent";
+}
+
 export function listActivity(t: Tendril, after: number | null, limit: number): { entries: ActivityEntry[]; cursor: number } {
   const rows =
     after === null
-      ? t.db.all("SELECT * FROM (SELECT * FROM activity ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC", limit)
-      : t.db.all("SELECT * FROM activity WHERE seq > ? ORDER BY seq ASC LIMIT ?", after, limit);
+      ? t.db.all<ActivityRow>("SELECT * FROM (SELECT * FROM activity ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC", limit)
+      : t.db.all<ActivityRow>("SELECT * FROM activity WHERE seq > ? ORDER BY seq ASC LIMIT ?", after, limit);
   const entries = rows.map(renderActivity);
   return { entries, cursor: entries.length ? entries[entries.length - 1].seq : (after ?? 0) };
 }
 
-export function renderActivity(r: Record<string, any>): ActivityEntry {
+export function renderActivity(r: ActivityRow): ActivityEntry {
   const e: ActivityEntry = { seq: r.seq, ts: r.ts, kind: r.kind, summary: r.summary, source: r.source };
   if (r.by) e.by = r.by;
   return e;

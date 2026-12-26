@@ -23,12 +23,24 @@ export interface SignalSubscribeOptions {
   readonly mode?: 'all' | 'latest';
   readonly signal?: AbortSignal;
 }
+/** Live signal frame delivered by Chronolog's page-log signal fabric (`PageSignals`). */
+export interface LiveSignalFrame {
+  readonly topic: string;
+  readonly payload: unknown;
+  readonly authorId: string;
+  readonly scope?: string;
+  readonly session?: string;
+  readonly sentAtMs?: number;
+  readonly expiresAtMs?: number;
+  readonly stream?: SignalStream;
+  readonly via?: 'peer' | 'relay' | 'tab';
+}
 export interface Signals {
   /** Explicit best-effort reach, never an acknowledgement from every participant. */
   readonly delivery?: 'neighbors' | 'application' | 'relay' | 'peers' | 'none';
   /** Dispatch on live routes. Completion does not acknowledge remote receipt or application processing. */
-  send(topic: string, payload: SignalPayload, options?: SignalSendOptions): Promise<EphemeralSignal>;
-  subscribe(options?: SignalSubscribeOptions): AsyncIterable<EphemeralSignal>;
+  send(topic: string, payload: SignalPayload, options?: SignalSendOptions): Promise<EphemeralSignal | { readonly seq: number }>;
+  subscribe(options?: SignalSubscribeOptions): AsyncIterable<EphemeralSignal | LiveSignalFrame>;
 }
 export interface SignalBinding extends Signals {
   /** An installed implementation, not a claim that a remote peer is reachable. */

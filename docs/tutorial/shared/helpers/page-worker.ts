@@ -98,7 +98,7 @@ export interface PageWorkerConfiguration {
   processProofs?: OpenLogPageOptions['processProofs'] | true;
 }
 
-export interface ReleaseFile {
+export interface RawReleaseFile {
   path?: unknown;
   bytes?: unknown;
 }
@@ -724,16 +724,16 @@ export function servePageWorker({
               methodMap['privatePub.open'] = async (...args: unknown[]) => {
                 const res = await origPrivateOpen(...args);
                 const extName = effExtensionsUrl ? effExtensionsUrl.replace(/^\.\//u, '') : 'worker-extensions.mjs';
-                let extEntry: ReleaseFile | Uint8Array | null | undefined = null;
+                let extEntry: RawReleaseFile | Uint8Array | null | undefined = null;
                 if (Array.isArray(res?.files)) {
-                  extEntry = (res.files as ReleaseFile[]).find(f => f && typeof f.path === 'string' && f.path.replace(/^\.\//u, '') === extName) ?? null;
+                  extEntry = (res.files as RawReleaseFile[]).find(f => f && typeof f.path === 'string' && f.path.replace(/^\.\//u, '') === extName) ?? null;
                 } else if (res?.files && typeof res.files === 'object' && Object.hasOwn(res.files, extName)) {
-                  extEntry = (res.files as Record<string, ReleaseFile | Uint8Array>)[extName];
+                  extEntry = (res.files as Record<string, RawReleaseFile | Uint8Array>)[extName];
                 }
                 // A release opens with its small files only: a larger extension is read on demand
                 const large = extEntry ? null : res?.lazy?.find(f => f.path.replace(/^\.\//u, '') === extName);
                 if (res && large && !loadedPlugins.has(res.treeRoot ?? extName)) {
-                  extEntry = await (methodMap['privatePub.readFile'] as (arg: object) => Promise<ReleaseFile | Uint8Array | null | undefined>)({ ...(args[0] as object | undefined), path: large.path });
+                  extEntry = await (methodMap['privatePub.readFile'] as (arg: object) => Promise<RawReleaseFile | Uint8Array | null | undefined>)({ ...(args[0] as object | undefined), path: large.path });
                 }
                 if (res && extEntry && !loadedPlugins.has(res.treeRoot ?? extName)) {
                   loadedPlugins.add(res.treeRoot ?? extName);

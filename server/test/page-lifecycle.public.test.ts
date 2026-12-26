@@ -6,8 +6,50 @@ import { agentReq, api, apiJson, create, createPage, dashboard, inDO, joinAccoun
 import { ARCHIVE_IDLE, HEADROOM_IDLE, runQuotaCheck, runScheduledQuotaChecks } from "../src/page-lifecycle";
 
 const DAY = 86_400_000;
+interface TendrilRow {
+  state: string;
+  archived_at: number | null;
+  archive_reason: string | null;
+  host_data_deleted_at: number | null;
+  pinned: number;
+  reserved: number;
+  name: string;
+  slug: string;
+  last_active_at: number;
+}
+interface ApiErrorBody {
+  error: {
+    code: string;
+    quota?: string;
+    limit?: number;
+    used?: number;
+    archiveHint?: { message: string };
+  };
+}
+interface PageSummary {
+  id: string;
+  name: string;
+  lifecycle: string;
+  last_active_at: number;
+  bytes: number;
+}
+interface PageListBody {
+  pages: PageSummary[];
+  total: number;
+  next_cursor: string | null;
+}
+interface BulkResultBody {
+  results: Array<{ ok: boolean; lifecycle?: string; error?: { code: string } }>;
+}
+interface SettingsBody {
+  usage: { autoDeleteArchived: boolean };
+}
+interface TombstoneRecord {
+  bytes: number;
+}
+
 const row = (id: string) => env.ACCOUNTS.prepare("SELECT state, archived_at, archive_reason, host_data_deleted_at, pinned, reserved, name, slug, last_active_at FROM tendrils WHERE id = ?")
-  .bind(id).first<Record<string, any>>();
+  .bind(id).first<TendrilRow>();
 /** Backdate a page's activity in the account index and in the page object's own record. */
 async function setActivity(id: string, at: number) {
   await env.ACCOUNTS.prepare("UPDATE tendrils SET last_active_at = ? WHERE id = ?").bind(at, id).run();
@@ -37,10 +79,10 @@ describe("page lifecycle", () => {
     expect(info.lifecycle).toMatchObject({ lifecycle: "archived" });
     const refused = await api(owner, "PATCH", "", { name: "Renamed" });
     expect(refused.status).toBe(409);
-    expect((await refused.json() as any).error.code).toBe("page_archived");
+    expect((await refused.json() as ApiErrorBody).error.code).toBe("page_archived");
 
-    const listed = await (await agentReq(owner.token, "GET", "/api/agent/pages?state=archived")).json() as any;
-    expect(listed.pages.map((p: any) => [p.id, p.lifecycle])).toEqual([[owner.id, "archived"]]);
+    const listed = await (await agentReq(owner.token, "GET", "/api/agent/pages?state=archived")).json() as PageListBody;
+    expect(listed.pages.map(p => [p.id, p.lifecycle])).toEqual([[owner.id, "archived"]]);
 
     const restored = await apiJson(owner, "POST", "restore", undefined, 200);
     expect(restored).toMatchObject({ lifecycle: "active", reseed: "none" });
@@ -114,15 +156,15 @@ describe("page lifecycle", () => {
     await setActivity(second.id, Date.now());
     const refused = await agentReq(owner.token, "POST", "/api/agent/pages", { name: "Fourth" });
     expect(refused.status).toBe(429);
-    const error = (await refused.json() as any).error;
+    const error = (await refused.json() as ApiErrorBody).error;
     expect(error).toMatchObject({ code: "quota_exceeded", quota: "active_pages", limit: 2, used: 2 });
-    expect(error.archiveHint.message).toContain("tendril page archive");
+    expect(error.archiveHint?.message).toContain("tendril page archive");
 
     // Restoring at the limit also needs headroom.
     const restore = await bulk(owner, "restore", [owner.id]);
-    expect((await restore.json() as any).results[0]).toMatchObject({ ok: false, error: { code: "quota_exceeded" } });
+    expect((await restore.json() as BulkResultBody).results[0]).toMatchObject({ ok: false, error: { code: "quota_exceeded" } });
     await apiJson(second, "POST", "archive", undefined, 200);
-    expect((await (await bulk(owner, "restore", [owner.id])).json() as any).results[0]).toMatchObject({ ok: true, lifecycle: "active" });
+    expect((await (await bulk(owner, "restore", [owner.id])).json() as BulkResultBody).results[0]).toMatchObject({ ok: true, lifecycle: "active" });
   });
 
   it("deletes archived host data oldest-first while over the storage quota, skipping pinned pages", async () => {
@@ -141,14 +183,14 @@ describe("page lifecycle", () => {
     expect(await row(a.id)).toMatchObject({ host_data_deleted_at: null, reserved: 10_000 });
     expect(await row(b.id)).toMatchObject({ state: "archived", reserved: 0 });
     expect((await row(b.id))!.host_data_deleted_at).not.toBeNull();
-    expect(await inDO(b.id, t => t.db.get<any>("tombstone", null))).toMatchObject({ bytes: expect.any(Number) });
+    expect(await inDO(b.id, t => t.db.get<TombstoneRecord | null>("tombstone", null))).toMatchObject({ bytes: expect.any(Number) });
 
     // The setting turns auto-deletion off.
     const d = await page({ name: "D" });
     await env.ACCOUNTS.prepare("UPDATE tendrils SET reserved = 20000 WHERE id = ?").bind(d.id).run().catch(() => undefined);
     await apiJson(d, "POST", "archive", undefined, 200);
     const off = await dashboard(owner, "/api/account/settings", { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ autoDeleteArchived: false }) });
-    expect((await off.json() as any).usage.autoDeleteArchived).toBe(false);
+    expect((await off.json() as SettingsBody).usage.autoDeleteArchived).toBe(false);
     expect((await runQuotaCheck(env, owner.account!)).deleted).toEqual([]);
   });
 
@@ -161,30 +203,30 @@ describe("page lifecycle", () => {
     await env.ACCOUNTS.prepare("UPDATE service_state SET account_page_cap = NULL, account_resident_cap = NULL, account_storage_cap = NULL WHERE id = 1").run();
     try {
       await env.ACCOUNTS.batch(statements);
-      const first = await (await dashboard(owner, "/api/account/pages?limit=25")).json() as any;
+      const first = await (await dashboard(owner, "/api/account/pages?limit=25")).json() as PageListBody;
       expect(first.pages).toHaveLength(25);
       expect(first.total).toBe(61);
-      const second = await (await dashboard(owner, `/api/account/pages?limit=25&cursor=${first.next_cursor}`)).json() as any;
-      const third = await (await dashboard(owner, `/api/account/pages?limit=25&cursor=${second.next_cursor}`)).json() as any;
+      const second = await (await dashboard(owner, `/api/account/pages?limit=25&cursor=${first.next_cursor}`)).json() as PageListBody;
+      const third = await (await dashboard(owner, `/api/account/pages?limit=25&cursor=${second.next_cursor}`)).json() as PageListBody;
       expect(third.next_cursor).toBeNull();
-      const ids = [...first.pages, ...second.pages, ...third.pages].map((p: any) => p.id);
+      const ids = [...first.pages, ...second.pages, ...third.pages].map(p => p.id);
       expect(new Set(ids).size).toBe(61);
       expect(ids).toContain(owner.id);
       expect(first.pages[0].last_active_at).toBeGreaterThanOrEqual(first.pages[1].last_active_at);
 
-      const search = await (await dashboard(owner, "/api/account/pages?search=needle")).json() as any;
-      expect(search.pages.map((p: any) => p.name)).toEqual(["Needle board"]);
-      expect((await (await dashboard(owner, "/api/account/pages?search=session-41")).json() as any).pages).toHaveLength(1);
-      const archived = await (await dashboard(owner, "/api/account/pages?state=archived&limit=100")).json() as any;
+      const search = await (await dashboard(owner, "/api/account/pages?search=needle")).json() as PageListBody;
+      expect(search.pages.map(p => p.name)).toEqual(["Needle board"]);
+      expect((await (await dashboard(owner, "/api/account/pages?search=session-41")).json() as PageListBody).pages).toHaveLength(1);
+      const archived = await (await dashboard(owner, "/api/account/pages?state=archived&limit=100")).json() as PageListBody;
       expect(archived.total).toBe(20);
-      expect(archived.pages.every((p: any) => p.lifecycle === "archived")).toBe(true);
-      const bySize = await (await dashboard(owner, "/api/account/pages?sort=size&limit=3")).json() as any;
-      expect(bySize.pages.map((p: any) => p.bytes)).toEqual([590, 580, 570]);
+      expect(archived.pages.every(p => p.lifecycle === "archived")).toBe(true);
+      const bySize = await (await dashboard(owner, "/api/account/pages?sort=size&limit=3")).json() as PageListBody;
+      expect(bySize.pages.map(p => p.bytes)).toEqual([590, 580, 570]);
       expect((await dashboard(owner, "/api/account/pages?state=bogus")).status).toBe(400);
 
       // The agent API shares the contract, restricted to the agent's granted pages.
-      const agentList = await (await agentReq(agent.token, "GET", "/api/agent/pages?search=first")).json() as any;
-      expect(agentList.pages.map((p: any) => p.id)).toEqual([owner.id]);
+      const agentList = await (await agentReq(agent.token, "GET", "/api/agent/pages?search=first")).json() as PageListBody;
+      expect(agentList.pages.map(p => p.id)).toEqual([owner.id]);
     } finally {
       await env.ACCOUNTS.prepare("UPDATE service_state SET account_page_cap = 20, account_resident_cap = 20, account_storage_cap = 1073741824 WHERE id = 1").run();
     }

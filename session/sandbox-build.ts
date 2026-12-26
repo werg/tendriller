@@ -27,7 +27,8 @@ import {
   interpolateHtml,
   packageEncryptedSandboxBuild,
 } from '../contract/sandbox-package.ts';
-import type { BuildAttestation as BaseBuildAttestation, PublicBranding, RuntimeImportmap } from '../contract/sandbox-package.ts';
+import type { BuildAttestation, PublicBranding, RuntimeImportmap } from '../contract/sandbox-package.ts';
+export type { BuildAttestation };
 import { runSandboxTestSuite, TEST_RECEIPT_FORMAT } from '../contract/sandbox-test-runner.ts';
 import type {
   SandboxBranch,
@@ -121,7 +122,7 @@ export type PageBuildSession = SandboxSession & DomainHolder & PublishingSession
 };
 
 /** What a release says it was built from (`createBuildAttestation`), as a verifier reads it. */
-export interface BuildAttestation extends Partial<BaseBuildAttestation> {
+export interface VerifiedBuildAttestation extends Partial<BuildAttestation> {
   readonly slsaProvenance?: Parameters<typeof verifySlsaBuildProvenance>[0];
 }
 
@@ -131,14 +132,14 @@ export interface PublishedEncryptedBuild {
   group: string;
   treeRoot: string;
   revision: number;
-  buildAttestation: BuildAttestation;
+  buildAttestation: VerifiedBuildAttestation;
   publicShellUpdated: boolean;
   publicRelease?: PublishedPageRelease;
   privateRelease: PublishedPrivateRelease;
 }
 
 export type PublishedPublicBuild = PublishedPageRelease & {
-  buildAttestation?: BuildAttestation;
+  buildAttestation?: VerifiedBuildAttestation;
   encrypted?: undefined;
 };
 
@@ -909,7 +910,7 @@ export async function verifyReleaseBuild(
 ) {
   const { readPrivateReleases } = await import('./private-publication.ts');
   const isPrivate = isPrivateSession(session);
-  let attestation: BuildAttestation | null = null;
+  let attestation: VerifiedBuildAttestation | null = null;
   let releaseTreeRoot: string | null = null;
   let releaseFileHashes: Record<string, string> | null = null;
 
@@ -924,7 +925,7 @@ export async function verifyReleaseBuild(
       throw Object.assign(new Error(`No encrypted release found on branch "${branch}" (group "${group}").`), { code: 'release_not_found' });
     }
     releaseTreeRoot = record.treeRoot;
-    attestation = (record.buildAttestation as BuildAttestation | undefined) ?? null;
+    attestation = (record.buildAttestation as VerifiedBuildAttestation | undefined) ?? null;
     releaseFileHashes = Object.fromEntries((record.files ?? []).map((f) => [f.path, f.hash]));
   } else {
     const releases = await readReleases(session);
@@ -942,7 +943,7 @@ export async function verifyReleaseBuild(
         const { readBlobDag } = await import('@chronolog/peer-session/kernel');
         const bytes = await readBlobDag(session.cas, buildJsonMeta.hash, 'any').catch(() => null);
         if (bytes) {
-          const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { readonly buildAttestation?: BuildAttestation } | null;
+          const parsed = JSON.parse(new TextDecoder().decode(bytes)) as { readonly buildAttestation?: VerifiedBuildAttestation } | null;
           attestation = parsed?.buildAttestation ?? null;
         }
       } catch {}

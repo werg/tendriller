@@ -66,7 +66,6 @@ export function createRuntimeDirectP2pCard(api: RuntimeApi): RuntimeDirectP2pCar
   let disposed = false;
   let pendingOfferId = "";
   let currentOfferToken = "";
-  let mode: "invite" | "join" = "invite";
 
   const card = el("div", undefined, "card-box");
   card.setAttribute("data-runtime-direct-p2p", "true");
@@ -150,7 +149,6 @@ export function createRuntimeDirectP2pCard(api: RuntimeApi): RuntimeDirectP2pCar
   card.append(head, intro, seg, invitePane, joinPane, statusMsg);
 
   const setMode = (next: "invite" | "join") => {
-    mode = next;
     invitePane.hidden = next !== "invite";
     joinPane.hidden = next !== "join";
     inviteTab.setAttribute("aria-selected", String(next === "invite"));

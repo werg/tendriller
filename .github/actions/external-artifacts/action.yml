@@ -2,7 +2,7 @@ name: External artifacts
 description: >-
   Fetch the artifacts too large for git (test/artifacts/external.json: name, file, url, sha256) into
   test/artifacts/external/, where package.json's file: dependencies find them, each checked against
-  its SHA-256 (scripts/fetch-artifacts.mjs). The download cache is keyed on the manifest, so a new
+  its SHA-256 (scripts/fetch-artifacts.ts). The download cache is keyed on the manifest, so a new
   pinned SHA-256 fetches again. Run it before npm ci; a mismatch or a failed download fails the job.
 inputs:
   directory:
@@ -19,7 +19,7 @@ runs:
       working-directory: ${{ inputs.directory }}
       env:
         TENDRILLER_ARTIFACT_CACHE: ${{ runner.temp }}/tendriller-artifacts
-      run: node scripts/fetch-artifacts.mjs
+      run: node scripts/fetch-artifacts.ts
     - uses: actions/cache@v6
       if: hashFiles(format('{0}/docs/tutorial/templates/desktop/desktop-assets-index.json', inputs.directory)) != ''
       with:
@@ -30,4 +30,4 @@ runs:
       working-directory: ${{ inputs.directory }}
       env:
         TENDRILLER_DESKTOP_ASSETS_CACHE: ${{ runner.temp }}/tendriller-desktop-assets
-      run: node scripts/fetch-desktop-assets.mjs
+      run: node scripts/fetch-desktop-assets.ts

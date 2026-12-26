@@ -21,7 +21,7 @@ for (const failing of ['page.mjs', 'dep.mjs']) {
     await page.goto(mock.url(fixture));
     await expect(page.getByRole('status')).toContainText(/Opening retries in \d+ s/);
     await expect(page.locator('#app')).toHaveText('Page ready', { timeout: 25_000 });
-    expect(await page.evaluate(() => (window as any).pageRan)).toBe(1);
+    expect(await page.evaluate(() => (window as Window & { pageRan?: number }).pageRan)).toBe(1);
     await expect(page.locator('tendril-boot-retry')).toHaveCount(0);
     expect(mock.faults.get(base + failing)).toBe(0);
   });
@@ -68,7 +68,7 @@ test('a runtime that answers 503 on a first visit is retried with a notice, and 
   await mock.prepareBrowser(page, fixture);
   await page.goto(mock.url(fixture));
   await expect(page.getByRole('status')).toContainText(/Opening retries in \d+ s/);
-  await page.waitForFunction(() => !!(window as any).tendril, null, { timeout: 30_000 });
+  await page.waitForFunction(() => !!window.tendril, null, { timeout: 30_000 });
   await expect(page.locator('#app')).toHaveText('Page ready');
   expect(mock.faults.get(runtime)).toBe(0);
   await expect(page.locator('tendril-boot-retry')).toHaveCount(0);

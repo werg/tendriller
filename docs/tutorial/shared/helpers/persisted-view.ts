@@ -138,7 +138,7 @@ export interface ReadStatus {
 /** A session, or a page's attachment, a live view reads. */
 export interface SnapshotSource<View extends { revision: object }, Status extends ReadStatus = ReadStatus> {
   readonly status?: ReadStatus | null;
-  readView(options?: { signal?: AbortSignal }): Promise<View>;
+  readView(options?: { signal?: AbortSignal; readonly provisional?: boolean }): Promise<View>;
   onChange(listener: (change: ReactiveChange) => void): () => void;
   onStatus(listener: (status: Status) => void): () => void;
 }
@@ -180,7 +180,7 @@ export function currentSnapshotReads<View extends { revision: object }, Status e
     && !(snapshot?.revision !== undefined && whileUnsent.has(snapshot.revision))
     && (snapshot?.revision === undefined ? undefined : generations.get(snapshot.revision)) === generation;
   return Object.freeze({
-    async readView(options: { signal?: AbortSignal } = {}): Promise<View> {
+    async readView(options: { signal?: AbortSignal; readonly provisional?: boolean } = {}): Promise<View> {
       const started = generation, before = unsent();
       const view = await session.readView(options);
       generations.set(view.revision, started);
@@ -188,7 +188,7 @@ export function currentSnapshotReads<View extends { revision: object }, Status e
       if (before || unsent()) whileUnsent.add(view.revision);
       return view;
     },
-    onChange: (listener: (change?: ReactiveChange) => void) => session.onChange(listener),
+    onChange: (listener: (change: ReactiveChange) => void) => session.onChange(listener),
     onStatus(listener: (status: Status) => void) {
       let waiting = unsent();
       return session.onStatus(status => {

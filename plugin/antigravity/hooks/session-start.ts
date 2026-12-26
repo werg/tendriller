@@ -5,6 +5,8 @@
 // session if the CLI Language Server changed or unanswered page requests wait.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { BridgeStatusFile } from '../../../docs/tutorial/consumers/antigravity-bridge.ts';
+import type { ReleaseChannelSource } from '../../../contract/release-channel.ts';
 
 /** What Antigravity passes a hook on stdin. */
 interface HookPayload {
@@ -13,27 +15,9 @@ interface HookPayload {
   conversationId?: unknown;
 }
 
-/** What consumers/antigravity-bridge.mjs writes about itself. */
-interface BridgeStatus {
-  pid?: number;
-  state?: string;
-  conversationId?: string;
-  lsAddress?: string;
-  pages?: string[];
-  pendingCount?: number;
-}
-
-interface InspectedBridgeStatus extends BridgeStatus {
+interface InspectedBridgeStatus extends Partial<BridgeStatusFile> {
   alive: boolean;
   statusPath: string;
-}
-
-interface ReleaseChannelSource {
-  logId?: string;
-  viewName?: string;
-  domain?: string;
-  authPolicy?: string;
-  expectedCadenceMs?: number;
 }
 
 interface ChannelAdvisory {
@@ -50,7 +34,7 @@ interface ChannelAdvisory {
 
 /** The release-channel advisories the agent program last verified. */
 interface ChannelCache {
-  source?: ReleaseChannelSource;
+  source?: Partial<ReleaseChannelSource>;
   acknowledged?: string[];
   advisories?: ChannelAdvisory[];
   staleChannels?: Array<{ alias?: string }>;
@@ -93,7 +77,7 @@ function inspectBridgeStatuses(root: string): InspectedBridgeStatus[] {
     const statusPath = join(base, entry.name, 'bridge-status.json');
     if (!existsSync(statusPath)) continue;
     try {
-      const parsed = JSON.parse(readFileSync(statusPath, 'utf8')) as BridgeStatus;
+      const parsed = JSON.parse(readFileSync(statusPath, 'utf8')) as Partial<BridgeStatusFile>;
       results.push({ ...parsed, alive: isPidAlive(parsed.pid), statusPath });
     } catch { /* ignore unreadable status */ }
   }
@@ -106,7 +90,7 @@ function inspectCachedAdvisories(root: string): string[] {
   if (!existsSync(p)) return notices;
   let channelCache: ChannelCache | null = null;
   try { channelCache = JSON.parse(readFileSync(p, 'utf8')) as ChannelCache; } catch { return notices; }
-  let configured: ReleaseChannelSource | undefined;
+  let configured: Partial<ReleaseChannelSource> | undefined;
   try {
     const logId = process.env.TENDRIL_RELEASE_CHANNEL_LOG_ID;
     const logUrl = process.env.TENDRIL_RELEASE_CHANNEL_URL;
@@ -114,7 +98,7 @@ function inspectCachedAdvisories(root: string): string[] {
       if (!logId || !logUrl) return notices;
       configured = { logId };
     } else {
-      configured = (JSON.parse(readFileSync(join(root, 'tendriller.json'), 'utf8')) as { releaseChannel?: ReleaseChannelSource }).releaseChannel;
+      configured = (JSON.parse(readFileSync(join(root, 'tendriller.json'), 'utf8')) as { releaseChannel?: Partial<ReleaseChannelSource> }).releaseChannel;
     }
   } catch { return notices; }
   if (typeof configured?.logId !== 'string' || !channelCache?.source || channelCache.source.logId !== configured.logId ||

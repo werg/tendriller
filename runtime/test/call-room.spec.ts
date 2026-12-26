@@ -240,9 +240,23 @@ test.afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
 });
 
+interface CallRoomWindow extends Window {
+  e2eReady?: boolean;
+  bobReceivedTracks?: number;
+  bobReceivedData?: number[][];
+  sendWhiteboardBytes?: () => void;
+  bobSendsCamera?: () => Promise<void>;
+  liveVideoFromBob?: () => number;
+  tileLabels?: () => Array<string | null>;
+  triggerTranscript?: () => Promise<void>;
+  bobLeaves?: () => void;
+  activeSensorsCount?: () => number;
+  emitStopSensors?: () => void;
+}
+
 test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stream, per-person captions, and cleans up sensors", async ({ page }) => {
   await page.goto(origin);
-  await page.waitForFunction(() => (window as any).e2eReady === true, { timeout: 15_000 });
+  await page.waitForFunction(() => (window as CallRoomWindow).e2eReady === true, { timeout: 15_000 });
 
   // Lobby shows title + ready agents before joining.
   await expect(page.getByRole("heading", { name: "Weekly Standup" })).toBeVisible();
@@ -264,24 +278,24 @@ test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stre
   expect(overflow).toBeLessThanOrEqual(1);
 
   // Verify real RTP audio + video tracks arrived at Peer B over in-band Perfect Negotiation!
-  await page.waitForFunction(() => (window as any).bobReceivedTracks >= 2, { timeout: 10_000 });
+  await page.waitForFunction(() => ((window as CallRoomWindow).bobReceivedTracks ?? 0) >= 2, { timeout: 10_000 });
 
   // Verify custom binary data stream works over the same WebRTC peer connection!
-  await page.evaluate(() => (window as any).sendWhiteboardBytes());
-  await page.waitForFunction(() => (window as any).bobReceivedData.length >= 1, { timeout: 10_000 });
-  expect(await page.evaluate(() => (window as any).bobReceivedData[0])).toEqual([42, 43, 44]);
+  await page.evaluate(() => (window as CallRoomWindow).sendWhiteboardBytes?.());
+  await page.waitForFunction(() => ((window as CallRoomWindow).bobReceivedData?.length ?? 0) >= 1, { timeout: 10_000 });
+  expect(await page.evaluate(() => (window as CallRoomWindow).bobReceivedData?.[0])).toEqual([42, 43, 44]);
 
   // Media flows the other way too: Bob's link opened before his presence named his session in the
   // call, and Alice's tile for him plays the camera he sends over it.
-  await page.evaluate(() => (window as any).bobSendsCamera());
-  await expect.poll(() => page.evaluate(() => (window as any).liveVideoFromBob()), { timeout: 10_000 }).toBe(1);
+  await page.evaluate(() => (window as CallRoomWindow).bobSendsCamera?.());
+  await expect.poll(() => page.evaluate(() => (window as CallRoomWindow).liveVideoFromBob?.()), { timeout: 10_000 }).toBe(1);
 
   // Our own presence came back over the signal bus: the grid shows Alice once, as herself; Bob,
   // a member without a name, is anonymous with his key's alias.
-  expect(await page.evaluate(() => (window as any).tileLabels())).toEqual(["Alice (You)", "Anonymous · 2222"]);
+  expect(await page.evaluate(() => (window as CallRoomWindow).tileLabels?.())).toEqual(["Alice (You)", "Anonymous · 2222"]);
 
   // Verify per-person transcript.
-  await page.evaluate(() => (window as any).triggerTranscript());
+  await page.evaluate(() => (window as CallRoomWindow).triggerTranscript?.());
   await expect(page.getByText("Hey @scribe, note that we shipped trickle ICE.")).toBeVisible();
 
   // Verify explicit agent audio consent button updates disclosure pill.
@@ -289,12 +303,12 @@ test("mountCallRoom negotiates real WebRTC media tracks, custom binary data stre
   await expect(page.getByText("@coach · Listening to audio")).toBeVisible();
 
   // Bob leaves the call: his tile goes at once.
-  await page.evaluate(() => (window as any).bobLeaves());
-  await expect.poll(() => page.evaluate(() => (window as any).tileLabels())).toEqual(["Alice (You)"]);
+  await page.evaluate(() => (window as CallRoomWindow).bobLeaves?.());
+  await expect.poll(() => page.evaluate(() => (window as CallRoomWindow).tileLabels?.())).toEqual(["Alice (You)"]);
 
   // Verify Stop sensors cleanly leaves the call and releases all sensor registrations.
-  expect(await page.evaluate(() => (window as any).activeSensorsCount())).toBeGreaterThan(0);
-  await page.evaluate(() => (window as any).emitStopSensors());
+  expect(await page.evaluate(() => (window as CallRoomWindow).activeSensorsCount?.())).toBeGreaterThan(0);
+  await page.evaluate(() => (window as CallRoomWindow).emitStopSensors?.());
   await expect(page.getByRole("button", { name: "Join call" })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).activeSensorsCount())).toBe(0);
+  expect(await page.evaluate(() => (window as CallRoomWindow).activeSensorsCount?.())).toBe(0);
 });

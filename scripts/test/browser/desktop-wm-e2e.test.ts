@@ -90,7 +90,7 @@ interface ExcalidrawAPI {
   setActiveTool: (tool: { type: string }) => void;
 }
 
-interface DesktopFixtureWindow extends Window {
+type DesktopFixtureWindow = Window & typeof globalThis & {
   peerTraffic: { sent: number; live: number };
   fixtureKey: string;
   fixtureAdmit: (key: string) => unknown;
@@ -467,7 +467,7 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
       if (directTest) await ctx.addInitScript(() => {
         // Observe native sends without introducing a second transport: group signals ride the
         // peer links' live lane
-        const dw = window as unknown as DesktopFixtureWindow;
+        const dw = window as DesktopFixtureWindow;
         dw.peerTraffic = { sent: 0, live: 0 };
         const send = RTCDataChannel.prototype.send;
         RTCDataChannel.prototype.send = function (this: RTCDataChannel, data: string | Blob | ArrayBuffer | ArrayBufferView): void {
@@ -540,7 +540,7 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
       }
       const visitor = await openUser('bob', BOB.token, worldState.publicUrl);
       mark('two peers');
-      const keys = await Promise.all([owner, visitor].map(page => page.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureKey)));
+      const keys = await Promise.all([owner, visitor].map(page => page.evaluate(() => (window as DesktopFixtureWindow).fixtureKey)));
       for (const key of keys) assert.ok(key, 'missing signed browser identity');
       assert.notEqual(keys[0], keys[1]);
       await exercisePeers(owner,visitor);
@@ -664,7 +664,7 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
       // is gone from the page well within a second, whatever its process still does), and the
       // program the demo's terminal started ends with its window.
       mark('0.6 close the demo and its processes end');
-      const demoProcs = await anon.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureLocalProcs());
+      const demoProcs = await anon.evaluate(() => (window as DesktopFixtureWindow).fixtureLocalProcs());
       assert.ok(demoProcs.some(p => p.status === 'waiting'), JSON.stringify(demoProcs));
       const open = anon.locator('.wm-window:not([hidden]):not(.os-closing)');
       while (await open.count() > 0) {
@@ -672,7 +672,7 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
         await open.first().locator('button[data-action="close"]').click();
         await anon.locator(`.wm-window[data-win-id="${id}"]`).waitFor({ state: 'detached', timeout: 5_000 });
       }
-      await anon.waitForFunction(() => (window as unknown as DesktopFixtureWindow).fixtureLocalProcs().every(p => ['exited', 'killed'].includes(p.status)), null, { timeout: 30_000 });
+      await anon.waitForFunction(() => (window as DesktopFixtureWindow).fixtureLocalProcs().every(p => ['exited', 'killed'].includes(p.status)), null, { timeout: 30_000 });
       mark('0.7 private Pi, its model and an O(1) fork');
       await launch(anon, '#open-pi');
       const anonPi = anon.locator('.wm-window.local[data-app-name="pi"]').first();
@@ -755,7 +755,7 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
     // A signed-in guest, not a writer, can watch and rewind the board and take over from a sealed
     // moment: a take-over opens a new shared window, which the wm topic accepts from a guest within its
     // window limit (domain.mjs launch with a source, 99a6f717), as the Desktop's canWrite offers it.
-    assert.equal(await tabB.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureWriter()), false);
+    assert.equal(await tabB.evaluate(() => (window as DesktopFixtureWindow).fixtureWriter()), false);
     await lifeView(tabB).locator('[data-sim="rewind"]').click();
     await tabB.waitForFunction(at => (document.querySelector(at) as HTMLElement | null)?.dataset.scrub, life, { timeout: 60_000 });
     await expect(lifeView(tabB).locator('[data-sim="takeover"]')).toBeEnabled();
@@ -783,17 +783,17 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
     // 6df87076; before it, the fork vanished from both tabs and from history): the fork lands in both
     // tabs and in the page's history, and nothing is refused (refused-writes.mjs). Everything goes on
     // from there; that it also became final is checked at the end.
-    const bobKey = await tabB.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureKey);
-    assert.equal(await tabB.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureWriter()), false);
+    const bobKey = await tabB.evaluate(() => (window as DesktopFixtureWindow).fixtureKey);
+    assert.equal(await tabB.evaluate(() => (window as DesktopFixtureWindow).fixtureWriter()), false);
     await forkButton.click();
-    await tabA.evaluate(key => (window as unknown as DesktopFixtureWindow).fixtureAdmit(key), bobKey);
+    await tabA.evaluate(key => (window as DesktopFixtureWindow).fixtureAdmit(key), bobKey);
     await forkedWinB.waitFor({ timeout: 60_000 });
     await forkedWinB.locator('.cterm-screen', { hasText: 'model:alpha' }).waitFor({ state: 'attached', timeout: 60_000 });
     const guestForkPid = await forkedWinB.getAttribute('data-pid');
-    await tabB.waitForFunction(() => (window as unknown as DesktopFixtureWindow).fixtureWriter(), null, { timeout: 60_000 });
+    await tabB.waitForFunction(() => (window as DesktopFixtureWindow).fixtureWriter(), null, { timeout: 60_000 });
     // Not waitForFunction: it takes a promise for a yes
     const guestFork = (tab: Page, final: unknown, timeout: number) =>
-      expect.poll(() => tab.evaluate(async pid => (await (window as unknown as DesktopFixtureWindow).fixtureForks()).filter(f => f.childPid === pid), guestForkPid),
+      expect.poll(() => tab.evaluate(async pid => (await (window as DesktopFixtureWindow).fixtureForks()).filter(f => f.childPid === pid), guestForkPid),
         { timeout }).toEqual([{ childPid: guestForkPid, outcome: 'accepted', final }]);
     for (const tab of [tabA, tabB]) {
       await guestFork(tab, expect.any(Boolean), 30_000);
@@ -947,7 +947,7 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
           await p.screenshot({path:join(process.env.DESKTOP_EVIDENCE,label+'.png'),timeout:5000}).catch(()=>{});
         }
         const diag = await within(p.evaluate(() => {
-          const dw = window as unknown as DesktopFixtureWindow;
+          const dw = window as DesktopFixtureWindow;
           return {
             status: document.getElementById('status')?.textContent ?? null,
             traffic: dw.peerTraffic,
@@ -974,7 +974,7 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
           };
         }).catch(() => null), 5_000, 'page state');
         const progress = await within(p.evaluate(async()=> {
-          const dw = window as unknown as DesktopFixtureWindow;
+          const dw = window as DesktopFixtureWindow;
           const results=await Promise.race([
             Promise.all([dw.fixtureProgress?.(),...(dw.fixtureOperations??[]).slice(-3).map(async op=>{
               const i=await op.inspect();
@@ -985,7 +985,7 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
           return results;
         }).catch((e: unknown)=>e instanceof Error ? e.message : String(e)), 5_000, 'replica progress');
         logs.push('[replica] '+JSON.stringify(progress));
-        logs.push('[wm] '+JSON.stringify(await within(p.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureWm?.()).catch((e: unknown) => e instanceof Error ? e.message : String(e)), 8_000, 'wm state')));
+        logs.push('[wm] '+JSON.stringify(await within(p.evaluate(() => (window as DesktopFixtureWindow).fixtureWm?.()).catch((e: unknown) => e instanceof Error ? e.message : String(e)), 8_000, 'wm state')));
         if (diag) logs.push(`[diag] ${JSON.stringify(diag)}`);
       }
     }
@@ -1005,8 +1005,8 @@ async function exercisePeers(owner: Page, visitor: Page): Promise<void> {
   const worldState = w!;
   if (lifeTest) return await checkLife(owner, visitor);
   if (directTest) {
-    await owner.evaluate(key => (window as unknown as DesktopFixtureWindow).fixtureAdmit(key), await visitor.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureKey));
-    await visitor.waitForFunction(() => (window as unknown as DesktopFixtureWindow).fixtureReader());
+    await owner.evaluate(key => (window as DesktopFixtureWindow).fixtureAdmit(key), await visitor.evaluate(() => (window as DesktopFixtureWindow).fixtureKey));
+    await visitor.waitForFunction(() => (window as DesktopFixtureWindow).fixtureReader());
     return await checkDirectApps(owner, visitor, true);
   }
   if (dungeon) {
@@ -1088,7 +1088,7 @@ async function exercisePeers(owner: Page, visitor: Page): Promise<void> {
     for (const tab of [owner, visitor]) {
       const text = (await tab.locator(shell + ' .cterm-screen').textContent()) ?? '';
       assert.equal(text.split('>> shared-once.txt').length, 2);
-      await expect.poll(() => tab.evaluate(async () => (await (window as unknown as DesktopFixtureWindow).fixtureFile('/shared/shared-once.txt'))?.text),
+      await expect.poll(() => tab.evaluate(async () => (await (window as DesktopFixtureWindow).fixtureFile('/shared/shared-once.txt'))?.text),
         { timeout: 30000 }).toBe('test\n');
       assert.doesNotMatch(text, /FOLD_INTERRUPTED|test\r?\ntest/);
     }
@@ -1192,8 +1192,8 @@ async function checkCoop(a: Page, b: Page): Promise<void> {
   await expect(control(a, 'play')).toBeVisible({ timeout: 60000 });
   await expect(view(a).locator('.sim-role')).toContainText("You're playing");
   await expect(view(a).locator('.sim-overlay-roster .sim-player[data-you="true"] .sim-player-name')).toHaveText('You');
-  await a.evaluate(key => (window as unknown as DesktopFixtureWindow).fixtureAdmit(key), await b.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureKey));
-  await b.waitForFunction(() => (window as unknown as DesktopFixtureWindow).fixtureReader());
+  await a.evaluate(key => (window as DesktopFixtureWindow).fixtureAdmit(key), await b.evaluate(() => (window as DesktopFixtureWindow).fixtureKey));
+  await b.waitForFunction(() => (window as DesktopFixtureWindow).fixtureReader());
   await checkFabric(a, b);
   await checkDirectApps(a, b);
   // B sees A's game as a card first: a 14 MB bundle downloads only when B opens it. The card says who
@@ -1359,8 +1359,8 @@ async function checkLifeTogether(a: Page, b: Page): Promise<void> {
 // DESKTOP_LIFE: two writers on one Game of Life. One goes offline while the other steps, catches up
 // on reconnect, steps it again, takes over from a sealed moment, and only the opener may close it.
 async function checkLife(a: Page, b: Page): Promise<void> {
-  await a.evaluate(key => (window as unknown as DesktopFixtureWindow).fixtureAdmit(key), await b.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureKey));
-  await b.waitForFunction(() => (window as unknown as DesktopFixtureWindow).fixtureWriter(), null, { timeout: 60000 });
+  await a.evaluate(key => (window as DesktopFixtureWindow).fixtureAdmit(key), await b.evaluate(() => (window as DesktopFixtureWindow).fixtureKey));
+  await b.waitForFunction(() => (window as DesktopFixtureWindow).fixtureWriter(), null, { timeout: 60000 });
   await checkLifeTogether(a, b);
   const life = simSelector('life');
   const view = (tab: Page) => tab.locator(life);
@@ -1506,12 +1506,12 @@ async function checkLiveCanvas(a: Page, b: Page, reconnect: boolean): Promise<vo
   await clearLife(view(a));
   for (const page of [a, b]) await alive(page, 0);
   // The seat's inputs cross as group signals over a peer link's live lane, not as saved steps
-  const liveBefore = directTest ? await a.evaluate(() => (window as unknown as DesktopFixtureWindow).peerTraffic.live) : 0;
+  const liveBefore = directTest ? await a.evaluate(() => (window as DesktopFixtureWindow).peerTraffic.live) : 0;
   const surface = view(a).locator('canvas.sim-live');
   await surface.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
   const box = (await surface.boundingBox())!;
   await a.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
-  if (directTest) await expect.poll(() => a.evaluate(() => (window as unknown as DesktopFixtureWindow).peerTraffic.live), { message: 'the inputs went over a peer link', timeout: 15000 })
+  if (directTest) await expect.poll(() => a.evaluate(() => (window as DesktopFixtureWindow).peerTraffic.live), { message: 'the inputs went over a peer link', timeout: 15000 })
     .toBeGreaterThan(liveBefore);
   for (const page of [a, b]) await alive(page, 1);
   if (reconnect) {
@@ -1528,8 +1528,8 @@ async function checkLiveCanvas(a: Page, b: Page, reconnect: boolean): Promise<vo
 }
 
 async function checkGuiReconciliation(a: Page, b: Page): Promise<void> {
-  await a.evaluate(key => (window as unknown as DesktopFixtureWindow).fixtureAdmit(key), await b.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureKey));
-  await b.waitForFunction(() => (window as unknown as DesktopFixtureWindow).fixtureReader());
+  await a.evaluate(key => (window as DesktopFixtureWindow).fixtureAdmit(key), await b.evaluate(() => (window as DesktopFixtureWindow).fixtureKey));
+  await b.waitForFunction(() => (window as DesktopFixtureWindow).fixtureReader());
   // Excalidraw keyed merge: elements by id through the format lens checkpoint.
   const title = 'Excalidraw';
   const win = (page: Page) => page.locator('.wm-window.shared[data-app-name="excalidraw"]').first();
@@ -1587,9 +1587,9 @@ async function checkGuiReconciliation(a: Page, b: Page): Promise<void> {
   }, [id, color]);
   // The history bar stays hidden until History is chosen; its counter still counts the window's points
   const seen = (page: Page, text: string) => win(page).locator('.local-history output').filter({ hasText: text }).waitFor({ state: 'attached' });
-  const hold = () => b.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureGuiHold());
-  const queued = () => b.waitForFunction(() => (window as unknown as DesktopFixtureWindow).fixtureGuiQueued);
-  const release = () => b.evaluate(() => (window as unknown as DesktopFixtureWindow).fixtureGuiRelease());
+  const hold = () => b.evaluate(() => (window as DesktopFixtureWindow).fixtureGuiHold());
+  const queued = () => b.waitForFunction(() => (window as DesktopFixtureWindow).fixtureGuiQueued);
+  const release = () => b.evaluate(() => (window as DesktopFixtureWindow).fixtureGuiRelease());
   await launch(a,'#open-excalidraw');
   await win(a).waitFor({timeout:45000});
   await showWindow(b,await win(a).getAttribute('data-win-id'),title);
@@ -1774,7 +1774,7 @@ async function checkAnonymous(browser: Browser, worldState: WorldState, contexts
   const piPid = (await pi.getAttribute('data-pid'))!;
   const piWin = (await pi.getAttribute('data-win-id'))!;
   assert.ok(piPid, 'the Pi window shows a process');
-  const piTopic = await b.evaluate(pid => (window as unknown as DesktopFixtureWindow).fixtureProcTopic(pid), piPid);
+  const piTopic = await b.evaluate(pid => (window as DesktopFixtureWindow).fixtureProcTopic(pid), piPid);
   assert.ok(piTopic, 'the Pi window names the tree its process lives in');
   await pi.locator('[data-action="close"]').evaluate(button => (button as HTMLElement).click());
   await expect(a.locator('.wm-window.shared[data-app-name="pi"]')).toHaveCount(0, { timeout: 60_000 });
@@ -1785,9 +1785,9 @@ async function checkAnonymous(browser: Browser, worldState: WorldState, contexts
   // The process itself ended for everyone, and its record stays in the log with its history for
   // forks (desktop-domain.test.mjs): both tabs read it as killed.
   for (const tab of [b, a]) {
-    await expect.poll(() => tab.evaluate(([topic, pid]) => (window as unknown as DesktopFixtureWindow).fixtureProcRecord(topic, pid), [piTopic, piPid]), { timeout: 60_000 })
+    await expect.poll(() => tab.evaluate(([topic, pid]) => (window as DesktopFixtureWindow).fixtureProcRecord(topic, pid), [piTopic, piPid]), { timeout: 60_000 })
       .toMatchObject({ status: 'killed' });
-    assert.ok(((await tab.evaluate(([topic, pid]) => (window as unknown as DesktopFixtureWindow).fixtureProcRecord(topic, pid), [piTopic, piPid]))!).steps >= 1, 'the ended process keeps its history');
+    assert.ok(((await tab.evaluate(([topic, pid]) => (window as DesktopFixtureWindow).fixtureProcRecord(topic, pid), [piTopic, piPid]))!).steps >= 1, 'the ended process keeps its history');
   }
   // A link to a window that was closed explains itself
   await b.goto(new URL('/#/window/' + encodeURIComponent(piWin), worldState.publicUrl).href);

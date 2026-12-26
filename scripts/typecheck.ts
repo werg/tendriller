@@ -5,6 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { findDisallowedJs } from './check-no-js.ts';
+import { findTsHygieneViolations } from './check-ts-hygiene.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const disallowed = findDisallowedJs(root);
@@ -12,6 +13,14 @@ if (disallowed.length > 0) {
   console.error(
     `Disallowed JavaScript files found (${disallowed.length}). Author all code in TypeScript (.ts):\n` +
       disallowed.map(f => `  ${f}`).join('\n'),
+  );
+  process.exit(1);
+}
+const hygiene = findTsHygieneViolations(root);
+if (hygiene.length > 0) {
+  console.error(
+    `TypeScript hygiene violations found (${hygiene.length}):\n` +
+      hygiene.map(v => `  ${v}`).join('\n'),
   );
   process.exit(1);
 }
@@ -29,7 +38,6 @@ const projects: readonly { readonly name: string; readonly config: string }[] = 
   { name: 'tutorial', config: 'docs/tutorial/tsconfig.check.json' },
   { name: 'tools', config: 'tsconfig.tools.json' },
   { name: 'tests', config: 'tsconfig.tests.json' },
-  { name: 'strict', config: 'tsconfig.strict.json' },
 ];
 for (const { config } of projects) {
   const args = [tsc, '-p', config, '--noEmit'];

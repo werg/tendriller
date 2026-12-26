@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { chromium, expect } from '@playwright/test';
 import { build } from '../../lib/esbuild.ts';
 
-interface TaskbarWindow extends Window {
+type TaskbarWindow = Window & typeof globalThis & {
   draw: (reconnecting: boolean) => void;
   choice?: string;
   created?: boolean;
@@ -19,7 +19,7 @@ interface MenuItem {
   run: () => void;
 }
 
-interface MenuWindow extends Window {
+type MenuWindow = Window & typeof globalThis & {
   ran: string[];
   applies: boolean;
   offShare: (() => void) | null;
@@ -33,7 +33,7 @@ interface NanoPromptView {
   reset: () => void;
 }
 
-interface NanoWindow extends Window {
+type NanoWindow = Window & typeof globalThis & {
   ExitChoice: {
     nanoExit: (host: Element | null, terminal: unknown, send: (key: string) => void) => NanoPromptView;
   };
@@ -42,7 +42,7 @@ interface NanoWindow extends Window {
   frame: (prompt: string, yes: string, no: string) => void;
 }
 
-interface FilesWindow extends Window {
+type FilesWindow = Window & typeof globalThis & {
   Files: {
     createFileExplorer: (host: Element | null, options: unknown) => { openPath: (path: string) => void };
   };
@@ -58,7 +58,7 @@ interface FilesWindow extends Window {
   };
 }
 
-interface GameWindow extends Window {
+type GameWindow = Window & typeof globalThis & {
   Game: {
     simulations: { id: string }[];
     keyControls: (canvas: HTMLCanvasElement, app: { id: string }, notify: () => void) => {
@@ -156,7 +156,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
     const { renderTasks } = await import(url) as {
       renderTasks: (host: Element | null, windows: unknown[], options: unknown) => void;
     };
-    const w = window as unknown as TaskbarWindow;
+    const w = window as TaskbarWindow;
     const windows: { id: string; kind: string; title: string; appName?: string }[] =
       Array.from({ length: 13 }, (_, i) => ({ id: 'term' + i, kind: 'terminal', title: 'Terminal' }));
     windows.splice(4, 0, { id: 'play', kind: 'gui', appName: 'freedoom', title: 'Freedoom' });
@@ -188,22 +188,22 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
   await tabs.first().click();
   assert.equal(await page.locator('[data-new-terminal]').count(), 0);
   await page.locator('#window-stack [data-tab-win-id=term8]').click();
-  assert.equal(await page.evaluate(() => (window as unknown as TaskbarWindow).choice), 'term8');
-  await page.evaluate(() => (window as unknown as TaskbarWindow).draw(false));
+  assert.equal(await page.evaluate(() => (window as TaskbarWindow).choice), 'term8');
+  await page.evaluate(() => (window as TaskbarWindow).draw(false));
   assert.deepEqual(await shape(), before);
   assert.equal(await tabs.first().getAttribute('data-tab-win-id'), 'term8');
   await tabs.first().click();
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#window-stack').isVisible(), false);
-  assert.equal(await page.evaluate(() => (window as unknown as TaskbarWindow).created), undefined);
+  assert.equal(await page.evaluate(() => (window as TaskbarWindow).created), undefined);
   await page.locator('.tb-pinned [data-launch=open-local-shell]').click();
   await page.locator('[data-new-terminal]').click();
-  assert.equal(await page.evaluate(() => (window as unknown as TaskbarWindow).created), true);
+  assert.equal(await page.evaluate(() => (window as TaskbarWindow).created), true);
   // In a Shared VM the terminal stack also opens a private terminal: scope is chosen per window
   await page.locator('.tb-pinned [data-launch=open-local-shell]').click();
   await expect(page.locator('[data-new-private-terminal]')).toHaveText('+ New private terminal');
   await page.locator('[data-new-private-terminal]').click();
-  assert.equal(await page.evaluate(() => (window as unknown as TaskbarWindow).created), false);
+  assert.equal(await page.evaluate(() => (window as TaskbarWindow).created), false);
 });
 
 test('a window\'s ⋯ menu shows once an item applies, runs items from the keyboard and returns focus', async t => {
@@ -221,7 +221,7 @@ test('a window\'s ⋯ menu shows once an item applies, runs items from the keybo
       refreshWindowMenus: () => void;
       windowMenuButton: (win: { id: string }) => HTMLElement;
     };
-    const w = window as unknown as MenuWindow;
+    const w = window as MenuWindow;
     w.ran = [];
     w.applies = false;
     m.addWindowMenuItem(win => win.id === 'a' ? { id: 'history', text: 'History', run: () => w.ran.push('history') } : null);
@@ -247,9 +247,9 @@ test('a window\'s ⋯ menu shows once an item applies, runs items from the keybo
   // A window with no item has no ⋯ until one applies to it, and loses it when that item goes
   assert.equal(await page.locator('#menu-a').isVisible(), true);
   assert.equal(await page.locator('#menu-b').isVisible(), false);
-  await page.evaluate(() => (window as unknown as MenuWindow).addShare());
+  await page.evaluate(() => (window as MenuWindow).addShare());
   assert.equal(await page.locator('#menu-b').isVisible(), true);
-  await page.evaluate(() => (window as unknown as MenuWindow).offShare!());
+  await page.evaluate(() => (window as MenuWindow).offShare!());
   assert.equal(await page.locator('#menu-b').isVisible(), false);
   // The items are read when the menu opens: Undo my edit appears once it applies, with its shortcut
   await page.locator('#menu-a').click();
@@ -257,7 +257,7 @@ test('a window\'s ⋯ menu shows once an item applies, runs items from the keybo
   await page.keyboard.press('Escape');
   await expect(page.locator('.wm-menu')).toHaveCount(0);
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'menu-a');
-  await page.evaluate(() => { (window as unknown as MenuWindow).applies = true; });
+  await page.evaluate(() => { (window as MenuWindow).applies = true; });
   await page.locator('#menu-a').click();
   await expect(page.locator('.wm-menu [role=menuitem]')).toHaveText(['History', 'Undo my editCtrl+Z']);
   await expect(page.locator('.wm-menu [data-item="undo-edit"]')).toHaveAttribute('aria-keyshortcuts', 'Control+Z Meta+Z');
@@ -265,7 +265,7 @@ test('a window\'s ⋯ menu shows once an item applies, runs items from the keybo
   await page.keyboard.press('ArrowDown');
   await page.keyboard.press('Enter');
   await expect(page.locator('.wm-menu')).toHaveCount(0);
-  assert.deepEqual(await page.evaluate(() => (window as unknown as MenuWindow).ran), ['undo']);
+  assert.deepEqual(await page.evaluate(() => (window as MenuWindow).ran), ['undo']);
   assert.equal(await page.locator('#menu-a').getAttribute('aria-expanded'), 'false');
   assert.equal(await page.evaluate(() => document.activeElement?.id), 'menu-a');
 });
@@ -275,7 +275,7 @@ test('Nano can cancel a local question before a worker reply and never answers a
     bundle: true,
     write: false,
     globalName: 'ExitChoice',
-    entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/nano-exit.mjs', import.meta.url))],
+    entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/nano-exit.ts', import.meta.url))],
   });
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -283,7 +283,7 @@ test('Nano can cancel a local question before a worker reply and never answers a
   await page.setContent('<main></main>');
   await page.addScriptTag({ content: outputFiles[0].text });
   await page.evaluate(() => {
-    const w = window as unknown as NanoWindow;
+    const w = window as NanoWindow;
     const lines = ['GNU nano 9.3  a.txt', 'hello', '', '', '[ New File ]', '^G Help', '^X Exit'];
     const host = document.querySelector('main');
     const terminal = {
@@ -305,30 +305,30 @@ test('Nano can cancel a local question before a worker reply and never answers a
   assert.equal(await panel.isVisible(), true);
   await page.getByText('^C · Cancel').click();
   assert.equal(await panel.isVisible(), false);
-  assert.deepEqual(await page.evaluate(() => (window as unknown as NanoWindow).sent), []);
-  await page.evaluate(() => (window as unknown as NanoWindow).promptView.input('\x18'));
+  assert.deepEqual(await page.evaluate(() => (window as NanoWindow).sent), []);
+  await page.evaluate(() => (window as NanoWindow).promptView.input('\x18'));
   await page.getByText('Y · Yes').click();
-  assert.deepEqual(await page.evaluate(() => (window as unknown as NanoWindow).sent), []);
+  assert.deepEqual(await page.evaluate(() => (window as NanoWindow).sent), []);
   assert.match(await panel.innerText(), /Write to File: a\.txt/u);
-  await page.evaluate(() => (window as unknown as NanoWindow).promptView.input('\x03'));
-  assert.deepEqual(await page.evaluate(() => (window as unknown as NanoWindow).sent), []);
+  await page.evaluate(() => (window as NanoWindow).promptView.input('\x03'));
+  assert.deepEqual(await page.evaluate(() => (window as NanoWindow).sent), []);
   await page.evaluate(() => {
-    const w = window as unknown as NanoWindow;
+    const w = window as NanoWindow;
     w.promptView.input('\x18');
     w.promptView.input('y');
     w.promptView.input('\r');
   });
-  await page.evaluate(() => (window as unknown as NanoWindow).frame('Search:', 'Y Yes', 'N No'));
+  await page.evaluate(() => (window as NanoWindow).frame('Search:', 'Y Yes', 'N No'));
   assert.equal(await panel.isVisible(), false);
-  assert.deepEqual(await page.evaluate(() => (window as unknown as NanoWindow).sent), ['\x18']);
+  assert.deepEqual(await page.evaluate(() => (window as NanoWindow).sent), ['\x18']);
   await page.evaluate(() => {
-    const w = window as unknown as NanoWindow;
+    const w = window as NanoWindow;
     w.promptView.reset();
     w.frame('Save modified buffer?', 'Y Yes', 'N No');
   });
-  assert.deepEqual(await page.evaluate(() => (window as unknown as NanoWindow).sent), ['\x18']);
+  assert.deepEqual(await page.evaluate(() => (window as NanoWindow).sent), ['\x18']);
   await page.evaluate(() => {
-    const w = window as unknown as NanoWindow;
+    const w = window as NanoWindow;
     w.frame('', '^G Help', '^X Exit');
     w.promptView.input('x');
     w.promptView.input('\x18');
@@ -336,17 +336,17 @@ test('Nano can cancel a local question before a worker reply and never answers a
     w.frame('Save modified buffer?', 'Y Yes', 'N No');
     w.frame('Save modified buffer?', 'Y Yes', 'N No');
   });
-  assert.deepEqual(await page.evaluate(() => (window as unknown as NanoWindow).sent), ['\x18', '\x18', 'n']);
+  assert.deepEqual(await page.evaluate(() => (window as NanoWindow).sent), ['\x18', '\x18', 'n']);
   for (const name of ['other.txt', 'a.txt']) {
     await page.evaluate(n => {
-      const w = window as unknown as NanoWindow;
+      const w = window as NanoWindow;
       w.sent.length = 0;
       w.frame('', '^G Help', '^X Exit');
       for (const key of ['x', '\x18', 'y', '\r']) w.promptView.input(key);
       w.frame('Save modified buffer?', 'Y Yes', 'N No');
       w.frame('Write to File: ' + n, '^G Help', '^C Cancel');
     }, name);
-    assert.deepEqual(await page.evaluate(() => (window as unknown as NanoWindow).sent), name === 'a.txt' ? ['\x18', 'y', '\r'] : ['\x18', 'y']);
+    assert.deepEqual(await page.evaluate(() => (window as NanoWindow).sent), name === 'a.txt' ? ['\x18', 'y', '\r'] : ['\x18', 'y']);
     assert.equal(await panel.isVisible(), false);
   }
 });
@@ -360,8 +360,8 @@ test('Files opens text from one snapshot and queues only the last requested save
     write: false,
     globalName: 'Files',
     alias: Object.fromEntries(['code-editor', 'interaction'].map(name => ['@tendriller/kit/helpers/' + name,
-      fileURLToPath(new URL('../../../docs/tutorial/shared/helpers/' + name + '.mjs', import.meta.url))])),
-    entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url))],
+      fileURLToPath(new URL('../../../docs/tutorial/shared/helpers/' + name + '.ts', import.meta.url))])),
+    entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/workspace-apps.ts', import.meta.url))],
   });
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -371,7 +371,7 @@ test('Files opens text from one snapshot and queues only the last requested save
     await page.setContent(FILES_PAGE);
     await page.addScriptTag({ content: outputFiles[0].text });
     await page.evaluate(isRefused => {
-      const w = window as unknown as FilesWindow;
+      const w = window as FilesWindow;
       w.writes = [];
       w.stats = 0;
       const file = {
@@ -396,11 +396,11 @@ test('Files opens text from one snapshot and queues only the last requested save
       await page.keyboard.type(c);
       await page.keyboard.press('Control+s');
     }
-    assert.deepEqual(await page.evaluate(() => (window as unknown as FilesWindow).writes), [['a', 1]]);
-    await page.evaluate(() => (window as unknown as FilesWindow).release());
+    assert.deepEqual(await page.evaluate(() => (window as FilesWindow).writes), [['a', 1]]);
+    await page.evaluate(() => (window as FilesWindow).release());
     await page.locator('.fe-file-sub', { hasText: refused ? 'Save failed' : 'Saved' }).waitFor();
-    assert.deepEqual(await page.evaluate(() => (window as unknown as FilesWindow).writes), refused ? [['a', 1]] : [['a', 1], ['abc', 2]]);
-    assert.equal(await page.evaluate(() => (window as unknown as FilesWindow).stats), refused ? 0 : 2);
+    assert.deepEqual(await page.evaluate(() => (window as FilesWindow).writes), refused ? [['a', 1]] : [['a', 1], ['abc', 2]]);
+    assert.equal(await page.evaluate(() => (window as FilesWindow).stats), refused ? 0 : 2);
     assert.equal(await page.locator('.cm-content').innerText(), 'abc');
     await page.close();
   }
@@ -412,8 +412,8 @@ test('Files shows a folder whose path it is asked to open, and still opens a fil
     write: false,
     globalName: 'Files',
     alias: Object.fromEntries(['code-editor', 'interaction'].map(name => ['@tendriller/kit/helpers/' + name,
-      fileURLToPath(new URL('../../../docs/tutorial/shared/helpers/' + name + '.mjs', import.meta.url))])),
-    entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url))],
+      fileURLToPath(new URL('../../../docs/tutorial/shared/helpers/' + name + '.ts', import.meta.url))])),
+    entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/workspace-apps.ts', import.meta.url))],
   });
   const browser = await chromium.launch();
   t.after(() => browser.close());
@@ -422,7 +422,7 @@ test('Files shows a folder whose path it is asked to open, and still opens a fil
   await page.setContent(FILES_PAGE);
   await page.addScriptTag({ content: outputFiles[0].text });
   await page.evaluate(() => {
-    const w = window as unknown as FilesWindow;
+    const w = window as FilesWindow;
     const file = (path: string) => ({
       readSnapshot: async () => {
         if (!path.endsWith('.txt')) throw Error('vfs:unreadable_file:' + path);
@@ -445,10 +445,10 @@ test('Files shows a folder whose path it is asked to open, and still opens a fil
     });
   });
   await page.locator('.cm-content', { hasText: 'in /shared/notes.txt' }).waitFor();
-  await page.evaluate(() => (window as unknown as FilesWindow).files.openPath('/mnt/shared/chaos'));
+  await page.evaluate(() => (window as FilesWindow).files.openPath('/mnt/shared/chaos'));
   assert.equal(await page.locator('[data-fe-path="/shared/chaos"]').getAttribute('aria-expanded'), 'true');
   assert.equal(await page.locator('.fe-file-sub', { hasText: 'Open failed' }).count(), 0);
-  await page.evaluate(() => (window as unknown as FilesWindow).files.openPath('/shared/chaos/a.txt'));
+  await page.evaluate(() => (window as FilesWindow).files.openPath('/shared/chaos/a.txt'));
   await page.locator('.cm-content', { hasText: 'in /shared/chaos/a.txt' }).waitFor();
 });
 
@@ -458,8 +458,8 @@ test('Files has a valid tree when loading, empty and full, and names its editor'
     write: false,
     globalName: 'Files',
     alias: Object.fromEntries(['code-editor', 'interaction'].map(name => ['@tendriller/kit/helpers/' + name,
-      fileURLToPath(new URL('../../../docs/tutorial/shared/helpers/' + name + '.mjs', import.meta.url))])),
-    entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/workspace-apps.mjs', import.meta.url))],
+      fileURLToPath(new URL('../../../docs/tutorial/shared/helpers/' + name + '.ts', import.meta.url))])),
+    entryPoints: [fileURLToPath(new URL('../../../docs/tutorial/templates/desktop/workspace-apps.ts', import.meta.url))],
   });
   const axe = await readFile(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8');
   const browser = await chromium.launch();
@@ -470,7 +470,7 @@ test('Files has a valid tree when loading, empty and full, and names its editor'
   await page.addScriptTag({ content: outputFiles[0].text });
   await page.addScriptTag({ content: axe });
   const findings = (): Promise<string[]> => page.evaluate(async () =>
-    (await (window as unknown as FilesWindow).axe!.run(document.querySelector('main'), {
+    (await (window as FilesWindow).axe!.run(document.querySelector('main'), {
       runOnly: {
         type: 'rule',
         values: ['aria-required-children', 'aria-required-parent', 'aria-allowed-attr', 'aria-allowed-role',
@@ -478,7 +478,7 @@ test('Files has a valid tree when loading, empty and full, and names its editor'
       },
     })).violations.map(v => v.id + ' ' + v.nodes.map(n => n.target.join(' ')).join(', ')));
   const open = (entries: { path: string; kind: string; name: string }[] | null) => page.evaluate(items => {
-    (window as unknown as FilesWindow).Files.createFileExplorer(document.querySelector('main'), {
+    (window as FilesWindow).Files.createFileExplorer(document.querySelector('main'), {
       os: {
         file: () => ({ readSnapshot: async () => ({ text: 'line\n'.repeat(100), expectedVersion: 1 }) }),
         tree: () => ({ walk: () => items ? Promise.resolve(items) : new Promise(() => {}) }),
@@ -537,15 +537,15 @@ test('Freedoom accepts short movement taps only when playing and releases contro
   await page.setContent('<canvas tabindex="0" data-input="off"></canvas><button>Other window</button>');
   await page.addScriptTag({ type: 'module', content: outputFiles[0].text });
   await page.evaluate(() => {
-    const w = window as unknown as GameWindow;
+    const w = window as GameWindow;
     w.canvas = document.querySelector('canvas')!;
     const app = w.Game.simulations.find(item => item.id === 'freedoom')!;
     w.controls = w.Game.keyControls(w.canvas, app, () => {});
     w.canvas.focus();
   });
-  const sample = () => page.evaluate(() => (window as unknown as GameWindow).controls.sample().slice(0, 3));
+  const sample = () => page.evaluate(() => (window as GameWindow).controls.sample().slice(0, 3));
   await page.keyboard.press('w');
-  await page.evaluate(() => { (window as unknown as GameWindow).canvas.dataset.input = 'on'; });
+  await page.evaluate(() => { (window as GameWindow).canvas.dataset.input = 'on'; });
   assert.deepEqual(await sample(), [0, 0, 0], 'spectator taps must not replay on taking a seat');
   await page.keyboard.press('w');
   assert.deepEqual(await sample(), [25, 0, 0]);
@@ -558,9 +558,9 @@ test('Freedoom accepts short movement taps only when playing and releases contro
   assert.deepEqual(await sample(), [0, 0, 0]);
   await page.keyboard.up('d');
   await page.evaluate(() => {
-    (window as unknown as GameWindow).controls.setTouch({ stick: [0, -1], held: [] });
+    (window as GameWindow).controls.setTouch({ stick: [0, -1], held: [] });
     window.dispatchEvent(new Event('blur'));
   });
   assert.deepEqual(await sample(), [0, 0, 0]);
-  await page.evaluate(() => (window as unknown as GameWindow).controls.close());
+  await page.evaluate(() => (window as GameWindow).controls.close());
 });

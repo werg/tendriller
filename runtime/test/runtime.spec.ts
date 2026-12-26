@@ -4,14 +4,48 @@ import { MockServer, type MockTendril } from './mock-server';
 let mock: MockServer;
 test.beforeAll(async () => { mock = new MockServer(); await mock.start(); });
 test.afterAll(async () => { await mock.stop(); });
+interface RuntimeSocketRecord {
+  url: string;
+  protocols?: string | string[];
+  received: unknown[];
+  sent: unknown[];
+}
+interface MediaRequestEntry {
+  resolve: (stream: MediaStream) => void;
+  reject: (reason: unknown) => void;
+}
+interface LocationReadEntry {
+  success: PositionCallback;
+  error?: PositionErrorCallback | null;
+}
+interface RuntimeSpecWindow extends Window {
+  __fixtureTransport?: { sockets: RuntimeSocketRecord[] };
+  __app?: string;
+  __lazy?: string;
+  mediaCalls?: number;
+  fixtureStream?: MediaStream;
+  mediaRequests?: MediaRequestEntry[];
+  mediaResults?: string[];
+  lateStream?: MediaStream;
+  freshStream?: MediaStream;
+  locationReads?: LocationReadEntry[];
+  locationResults?: unknown[];
+  installCalls?: number;
+  installActivation?: boolean;
+  __voiceOpening?: { microphones: number; contexts: number };
+  stopCalls?: number;
+  resource?: ReturnType<typeof window.tendril.sensors.register>;
+  finishStop?: () => void;
+}
+
 async function open(page: Page, fixture: MockTendril) {
   await mock.prepareBrowser(page, fixture);
   await page.goto(mock.url(fixture));
-  await page.waitForFunction(() => !!window.tendril && (window as any).__fixtureTransport.sockets[0]?.received.length === 1);
+  await page.waitForFunction(() => !!window.tendril && (window as RuntimeSpecWindow).__fixtureTransport?.sockets[0]?.received.length === 1);
 }
 async function expectOnlyHealthyPublicationWatch(page: Page, fixture: MockTendril) {
   const endpoint = new URL('_tendril/publication-ready', mock.url(fixture)); endpoint.protocol = 'ws:';
-  expect(await page.evaluate(() => (window as any).__fixtureTransport.sockets)).toEqual([{
+  expect(await page.evaluate(() => (window as RuntimeSpecWindow).__fixtureTransport?.sockets)).toEqual([{
     url: endpoint.href, protocols: ['tendriller.publication.v1'],
     received: [JSON.stringify({ type: 'publication', version: 1, current: fixture.version })], sent: [],
   }]);
@@ -62,12 +96,12 @@ test('open tabs keep the code graph of their release; reloads open the latest; a
       const script = document.createElement('script'); script.src = 'lazy.js'; script.onload = () => resolve();
       script.onerror = () => reject(Error('lazy asset failed')); document.head.append(script);
     }));
-    expect(await tab.evaluate(() => (window as any).__lazy)).toBe(label);
+    expect(await tab.evaluate(() => (window as RuntimeSpecWindow).__lazy)).toBe(label);
   }
   // Offline reloads: the page URL opens the latest saved release, the release URL its own.
   for (const [tab, label] of [[page, 'B'], [next, 'B'], [pinned, 'A']] as const) {
     await tab.reload(); await expect(tab.locator('#h')).toHaveText(`Page ${label}`);
-    expect(await tab.evaluate(() => (window as any).__app)).toBe(label);
+    expect(await tab.evaluate(() => (window as RuntimeSpecWindow).__app)).toBe(label);
   }
   await context.setOffline(false);
 });
@@ -107,30 +141,32 @@ test('a release counts as saved only with its whole boot closure, a file its boo
 
 test("the small utility observes active sensors without opening one and stops tracked use", async ({ page }) => {
   await page.addInitScript(() => {
-    (window as any).mediaCalls = 0;
+    const w = window as RuntimeSpecWindow;
+    w.mediaCalls = 0;
     navigator.mediaDevices.getUserMedia = async () => {
-      (window as any).mediaCalls++;
+      w.mediaCalls = (w.mediaCalls ?? 0) + 1;
       const canvas = document.createElement("canvas");
-      const stream = canvas.captureStream(); (window as any).fixtureStream = stream; return stream;
+      const stream = canvas.captureStream(); w.fixtureStream = stream; return stream;
     };
   });
   const t = mock.create({ html: '<button id="camera" onclick="navigator.mediaDevices.getUserMedia({video:true})">Start camera fixture</button>' });
   await open(page, t);
-  expect(await page.evaluate(() => (window as any).mediaCalls)).toBe(0);
+  expect(await page.evaluate(() => (window as RuntimeSpecWindow).mediaCalls)).toBe(0);
   expect(await page.evaluate(() => window.tendril.sensors.status().active)).toEqual([]);
   await expect(page.getByRole("button", { name: /^Stop/ })).toHaveCount(0);
   await page.locator("#camera").click();
   await expect.poll(() => page.evaluate(() => window.tendril.sensors.status().active)).toEqual(["camera"]);
   await page.getByRole("button", { name: "Stop Camera", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.tendril.sensors.status().active)).toEqual([]);
-  expect(await page.evaluate(() => (window as any).fixtureStream.getTracks().every((track: MediaStreamTrack) => track.readyState === "ended"))).toBe(true);
+  expect(await page.evaluate(() => (window as RuntimeSpecWindow).fixtureStream?.getTracks().every(track => track.readyState === "ended"))).toBe(true);
 });
 
 test("the utility exposes pending acquisitions and cancels them before native permission replies", async ({ page }) => {
   await page.addInitScript(() => {
-    const w = window as any;
-    w.mediaRequests = []; w.mediaResults = [];
-    navigator.mediaDevices.getUserMedia = () => new Promise((resolve, reject) => w.mediaRequests.push({ resolve, reject }));
+    const w = window as RuntimeSpecWindow;
+    const requests: MediaRequestEntry[] = [];
+    w.mediaRequests = requests; w.mediaResults = [];
+    navigator.mediaDevices.getUserMedia = () => new Promise((resolve, reject) => requests.push({ resolve, reject }));
   });
   const t = mock.create({ html: `<button id="camera" onclick="navigator.mediaDevices.getUserMedia({video:true}).then(()=>mediaResults.push('accepted'), error=>mediaResults.push(error.name))">Request camera fixture</button>` });
   await open(page, t);
@@ -138,26 +174,26 @@ test("the utility exposes pending acquisitions and cancels them before native pe
   await expect.poll(() => page.evaluate(() => window.tendril.sensors.status())).toEqual({ active: [], pending: ["camera"] });
   await expect(page.locator("tendril-utility").getByRole("status")).toHaveText("Camera request pending");
   await page.getByRole("button", { name: "Stop Camera", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).mediaResults)).toEqual(["AbortError"]);
+  await expect.poll(() => page.evaluate(() => (window as RuntimeSpecWindow).mediaResults)).toEqual(["AbortError"]);
   await expect(page.getByRole("button", { name: /^Stop/ })).toHaveCount(0);
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as RuntimeSpecWindow;
     w.lateStream = document.createElement("canvas").captureStream();
-    w.mediaRequests[0].resolve(w.lateStream);
+    w.mediaRequests?.[0].resolve(w.lateStream);
   });
-  await expect.poll(() => page.evaluate(() => (window as any).lateStream.getTracks().every((track: MediaStreamTrack) => track.readyState === "ended"))).toBe(true);
+  await expect.poll(() => page.evaluate(() => (window as RuntimeSpecWindow).lateStream?.getTracks().every(track => track.readyState === "ended"))).toBe(true);
 
   await page.locator("#camera").click();
   await expect(page.getByRole("button", { name: "Stop Camera", exact: true })).toBeVisible();
-  await page.evaluate(() => (window as any).mediaRequests[1].reject(new DOMException("Denied", "NotAllowedError")));
-  await expect.poll(() => page.evaluate(() => (window as any).mediaResults)).toEqual(["AbortError", "NotAllowedError"]);
+  await page.evaluate(() => (window as RuntimeSpecWindow).mediaRequests?.[1].reject(new DOMException("Denied", "NotAllowedError")));
+  await expect.poll(() => page.evaluate(() => (window as RuntimeSpecWindow).mediaResults)).toEqual(["AbortError", "NotAllowedError"]);
   await expect(page.getByRole("button", { name: /^Stop/ })).toHaveCount(0);
 
   await page.locator("#camera").click();
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as RuntimeSpecWindow;
     w.freshStream = document.createElement("canvas").captureStream();
-    w.mediaRequests[2].resolve(w.freshStream);
+    w.mediaRequests?.[2].resolve(w.freshStream);
   });
   await expect.poll(() => page.evaluate(() => window.tendril.sensors.status())).toEqual({ active: ["camera"], pending: [] });
   await page.locator("#camera").click();
@@ -165,14 +201,15 @@ test("the utility exposes pending acquisitions and cancels them before native pe
   await expect(page.locator("tendril-utility").getByRole("status")).toHaveText("Camera active. Camera request pending");
   await page.getByRole("button", { name: "Stop Camera", exact: true }).click();
   await expect.poll(() => page.evaluate(() => window.tendril.sensors.status())).toEqual({ active: [], pending: [] });
-  expect(await page.evaluate(() => (window as any).freshStream.getTracks().every((track: MediaStreamTrack) => track.readyState === "ended"))).toBe(true);
+  expect(await page.evaluate(() => (window as RuntimeSpecWindow).freshStream?.getTracks().every(track => track.readyState === "ended"))).toBe(true);
 });
 
 test("the utility keeps pending one-shot location cancellable without claiming a location fix", async ({ page }) => {
   await page.addInitScript(() => {
-    const w = window as any;
-    w.locationReads = []; w.locationResults = [];
-    navigator.geolocation.getCurrentPosition = (success, error) => w.locationReads.push({ success, error });
+    const w = window as RuntimeSpecWindow;
+    const reads: LocationReadEntry[] = [];
+    w.locationReads = reads; w.locationResults = [];
+    navigator.geolocation.getCurrentPosition = (success, error) => reads.push({ success, error });
   });
   const t = mock.create({ html: `<button id="location" onclick="navigator.geolocation.getCurrentPosition(position=>locationResults.push(position))">Request location fixture</button>` });
   await open(page, t);
@@ -180,19 +217,19 @@ test("the utility keeps pending one-shot location cancellable without claiming a
   await expect.poll(() => page.evaluate(() => window.tendril.sensors.status())).toEqual({ active: [], pending: ["location"] });
   await expect(page.locator("tendril-utility").getByRole("status")).toHaveText("Location request pending");
   await page.getByRole("button", { name: "Stop Location", exact: true }).click();
-  await page.evaluate(() => (window as any).locationReads[0].success({ coords: { latitude: 1, longitude: 2 } }));
-  expect(await page.evaluate(() => (window as any).locationResults)).toEqual([]);
+  await page.evaluate(() => (window as RuntimeSpecWindow).locationReads?.[0].success({ coords: { latitude: 1, longitude: 2 } } as GeolocationPosition));
+  expect(await page.evaluate(() => (window as RuntimeSpecWindow).locationResults)).toEqual([]);
   await expect(page.getByRole("button", { name: /^Stop/ })).toHaveCount(0);
   expect(await page.evaluate(() => window.tendril.sensors.status())).toEqual({ active: [], pending: [] });
 });
 
 async function offerInstallation(page: Page, outcome: 'accepted' | 'dismissed' = 'accepted') {
   return page.evaluate(outcome => {
-    const w = window as any;
+    const w = window as RuntimeSpecWindow;
     w.installCalls = 0;
     const event = new Event('beforeinstallprompt', { cancelable: true });
     Object.assign(event, {
-      prompt() { w.installCalls++; w.installActivation = navigator.userActivation.isActive; return Promise.resolve(); },
+      prompt() { w.installCalls = (w.installCalls ?? 0) + 1; w.installActivation = navigator.userActivation.isActive; return Promise.resolve(); },
       userChoice: Promise.resolve({ outcome }),
     });
     window.dispatchEvent(event);
@@ -203,13 +240,13 @@ async function offerInstallation(page: Page, outcome: 'accepted' | 'dismissed' =
 test('installation is explicit, consumes its browser event once, and distinguishes acceptance from completion', async ({ page }) => {
   await open(page, mock.create());
   expect(await offerInstallation(page)).toBe(true);
-  expect(await page.evaluate(() => (window as any).installCalls)).toBe(0);
+  expect(await page.evaluate(() => (window as RuntimeSpecWindow).installCalls)).toBe(0);
   await page.getByRole('button', { name: 'Page options', exact: true }).click();
   await page.getByRole('button', { name: /App & offline/ }).click();
   await page.getByRole('button', { name: 'Add to Home Screen', exact: true }).click();
   await expect(page.getByText('Installation requested.', { exact: false })).toBeVisible();
-  expect(await page.evaluate(() => ({ calls: (window as any).installCalls,
-    activated: (window as any).installActivation, state: window.tendril.installation.status().state,
+  expect(await page.evaluate(() => ({ calls: (window as RuntimeSpecWindow).installCalls,
+    activated: (window as RuntimeSpecWindow).installActivation, state: window.tendril.installation.status().state,
   }))).toEqual({ calls: 1, activated: true, state: 'manual' });
   expect(await page.evaluate(() => window.tendril.installation.prompt())).toBe('unavailable');
   expect(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length)).toBe(0);
@@ -303,7 +340,7 @@ test.describe('mobile home-screen setup', () => {
     await expect(suggestion).toBeHidden();
     await expect(page.getByText('You can add this page later from Page options.')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Keep this page handy' })).toBeFocused();
-    expect(await page.evaluate(() => (window as any).installCalls)).toBe(1);
+    expect(await page.evaluate(() => (window as RuntimeSpecWindow).installCalls)).toBe(1);
   });
 
   test('suggestions stay out of typing and active sensor use', async ({ page }) => {
@@ -347,10 +384,11 @@ test.describe('mobile home-screen setup', () => {
 
 test('hosted voice controls load only on a local choice and remain microphone-free through consent review', async ({ page }) => {
   await page.addInitScript(() => {
-    const state = (window as any).__voiceOpening = { microphones: 0, contexts: 0 };
+    const state = { microphones: 0, contexts: 0 };
+    (window as RuntimeSpecWindow).__voiceOpening = state;
     navigator.mediaDevices.getUserMedia = async () => { state.microphones++; throw new Error('The test never consents to capture'); };
     const NativeAudio = window.AudioContext;
-    (window as any).AudioContext = class extends NativeAudio {
+    window.AudioContext = class extends NativeAudio {
       constructor(options?: AudioContextOptions) { super(options); state.contexts++; }
     };
   });
@@ -374,24 +412,25 @@ test('hosted voice controls load only on a local choice and remain microphone-fr
   await controls.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(controls.getByLabel('Text to review or type')).toHaveValue('Keep this typed draft');
   expect(voiceRequests()).toEqual([new URL('voice.mjs', mock.origin + mock.runtimeUrl(fixture)).pathname]);
-  expect(await page.evaluate(() => (window as any).__voiceOpening)).toEqual({ microphones: 0, contexts: 0 });
+  expect(await page.evaluate(() => (window as RuntimeSpecWindow).__voiceOpening)).toEqual({ microphones: 0, contexts: 0 });
   expect(await page.evaluate(() => window.tendril.sensors.status())).toEqual({ active: [], pending: [] });
 });
 
 test('cooperative resource labels and asynchronous stopping stay visible in the real browser', async ({ page }) => {
   await open(page, mock.create());
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as RuntimeSpecWindow;
     w.stopCalls = 0;
-    w.resource = window.tendril.sensors.register({ kind: 'serial', label: 'Bench meter', stop() {
-      if (!w.resource.signal.aborted) throw Error('signal must be invalidated before cleanup');
-      w.stopCalls++;
+    const resource = window.tendril.sensors.register({ kind: 'serial', label: 'Bench meter', stop() {
+      if (!resource.signal.aborted) throw Error('signal must be invalidated before cleanup');
+      w.stopCalls = (w.stopCalls ?? 0) + 1;
       return new Promise<void>(resolve => { w.finishStop = resolve; });
     } });
+    w.resource = resource;
   });
   const indicator = page.locator('tendril-utility').getByRole('status');
   await expect(indicator).toHaveText('Bench meter request pending');
-  await page.evaluate(() => (window as any).resource.setState('active'));
+  await page.evaluate(() => (window as RuntimeSpecWindow).resource?.setState('active'));
   await expect(indicator).toHaveText('Bench meter active');
   expect(await page.evaluate(async () => (await window.tendril.capabilities(['serial'])).capabilities.serial.active)).toBe(true);
   const stop = page.getByRole('button', { name: 'Stop Bench meter', exact: true });
@@ -399,8 +438,8 @@ test('cooperative resource labels and asynchronous stopping stay visible in the 
   await expect(indicator).toHaveText('Bench meter stopping');
   await expect(stop).toBeEnabled();
   expect(await page.evaluate(() => window.tendril.sensors.stopAll())).toBe(0);
-  expect(await page.evaluate(() => (window as any).stopCalls)).toBe(1);
-  await page.evaluate(() => { (window as any).resource.setState('active'); (window as any).finishStop(); });
+  expect(await page.evaluate(() => (window as RuntimeSpecWindow).stopCalls)).toBe(1);
+  await page.evaluate(() => { const w = window as RuntimeSpecWindow; w.resource?.setState('active'); w.finishStop?.(); });
   await expect(indicator).toBeHidden();
   expect(await page.evaluate(() => window.tendril.sensors.status())).toEqual({ active: [], pending: [] });
 });
@@ -408,10 +447,10 @@ test('cooperative resource labels and asynchronous stopping stay visible in the 
 test('failed cooperative cleanup remains visible after repeated local and global Stop', async ({ page }) => {
   await open(page, mock.create());
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as RuntimeSpecWindow;
     w.stopCalls = 0;
     w.resource = window.tendril.sensors.register({ kind: 'serial', label: 'Bench meter', state: 'active', stop() {
-      w.stopCalls++;
+      w.stopCalls = (w.stopCalls ?? 0) + 1;
       throw Error('device refused close');
     } });
   });
@@ -420,10 +459,10 @@ test('failed cooperative cleanup remains visible after repeated local and global
   await stop.click();
   await expect(indicator).toHaveText('Bench meter failed');
   await stop.click();
-  await page.evaluate(() => { (window as any).resource.unregister(); (window as any).resource.unregister(); });
+  await page.evaluate(() => { const w = window as RuntimeSpecWindow; w.resource?.unregister(); w.resource?.unregister(); });
   await expect(indicator).toHaveText('Bench meter failed');
-  expect(await page.evaluate(() => (window as any).stopCalls)).toBe(1);
-  await page.evaluate(() => (window as any).resource.unregister({ acknowledgeFailure: true }));
+  expect(await page.evaluate(() => (window as RuntimeSpecWindow).stopCalls)).toBe(1);
+  await page.evaluate(() => (window as RuntimeSpecWindow).resource?.unregister({ acknowledgeFailure: true }));
   await expect(indicator).toBeHidden();
   expect(await page.evaluate(() => window.tendril.sensors.status())).toEqual({ active: [], pending: [] });
 });

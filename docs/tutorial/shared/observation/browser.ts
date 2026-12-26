@@ -6,7 +6,7 @@ import {
 
 export type { Sample, Fix, ObservationRequest };
 
-export interface SourceState {
+export interface ObservationSourceState {
   phase: 'stopped' | 'pending' | 'sharing';
   sharing: boolean;
   receiver: 'waiting' | 'accepted' | 'stale' | 'disconnected';
@@ -14,7 +14,7 @@ export interface SourceState {
   sample: Sample | null;
 }
 
-export interface SourceSnapshot extends SourceState {
+export interface SourceSnapshot extends ObservationSourceState {
   request: ObservationRequest | null;
 }
 
@@ -62,7 +62,7 @@ export function createObservationSource({
   let request: ObservationRequest | null = null;
   let latestAccepted: Sample | null = null;
   let closed = false;
-  let state: SourceState = { phase: 'stopped', sharing: false, receiver: 'waiting', error: null, sample: null };
+  let state: ObservationSourceState = { phase: 'stopped', sharing: false, receiver: 'waiting', error: null, sample: null };
   const sent = new Map<string, Sample>();
 
   const snapshot = (): SourceSnapshot => structuredClone({ ...state, request });

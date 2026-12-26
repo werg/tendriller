@@ -30,22 +30,22 @@ export type Publications = Readonly<Record<string, PrivateReleasesState>>;
 export type IdentityContext = ReturnType<typeof selfAdmissionContext> & { readonly selfLinkId?: string };
 
 /** A file of an opened release. */
-export interface ReleaseFile {
+export interface LoadedReleaseFile {
   readonly bytes: Uint8Array<ArrayBuffer>;
   readonly type: string;
 }
 
 /** A release's files as far as they are on this device, and how to fetch the rest. */
 export interface LoadedRelease {
-  files: Map<string, ReleaseFile>;
+  files: Map<string, LoadedReleaseFile>;
   /** Files the release has and has not fetched. */
   readonly lazy?: readonly { readonly path: string }[];
-  readFile(path: string): Promise<ReleaseFile | null | undefined>;
+  readFile(path: string): Promise<LoadedReleaseFile | null | undefined>;
 }
 
 /** `privatePub.open`'s answer as the loader serves it. */
 export type SessionRelease = Omit<OpenedPrivateRelease, 'files' | 'readFile'> & LoadedRelease & {
-  files: Map<string, ReleaseFile>;
+  files: Map<string, LoadedReleaseFile>;
   lazy: OpenedPrivateRelease['lazy'];
   rootHash: string;
 };
@@ -93,7 +93,7 @@ async function ensureServiceWorkerController(timeoutMs = 350): Promise<ServiceWo
 /** Hand a release's files to the Service Worker; false when this tab has none or it does not answer. */
 async function mountInServiceWorker(
   releaseId: string,
-  filesMap: Map<string, ReleaseFile>,
+  filesMap: Map<string, LoadedReleaseFile>,
   controller: Promise<ServiceWorker | null>,
   patch?: (path: string, text: string) => string,
 ): Promise<boolean> {
@@ -151,7 +151,7 @@ export function releaseModules(opened: LoadedRelease) {
     const key = `${path}${dynamic ? ' dynamic' : ''}`;
     let found = imports.get(key);
     if (!found) {
-      const text = /\.m?js$/u.test(path) ? new TextDecoder().decode((files.get(path) as ReleaseFile).bytes) : ''; // only files that are here are asked for
+      const text = /\.m?js$/u.test(path) ? new TextDecoder().decode((files.get(path) as LoadedReleaseFile).bytes) : ''; // only files that are here are asked for
       found = [...text.matchAll(STATIC_IMPORT), ...(dynamic ? text.matchAll(DYNAMIC_IMPORT) : [])]
         .filter(m => !m[2].startsWith('/'))
         .map(m => resolveRelativePath(path, m[2]));
@@ -324,11 +324,11 @@ async function openReleaseViaSession({ session, release }: { session: PageSessio
   const toBytes = (value: Uint8Array | ArrayBuffer): Uint8Array<ArrayBuffer> =>
     (value instanceof Uint8Array ? value : new Uint8Array(value)) as Uint8Array<ArrayBuffer>;
   const listed = (await session.extensions.call('privatePub.open', [{ release }])) as Omit<OpenedPrivateRelease, 'readFile'>;
-  const files = new Map<string, ReleaseFile>(listed.files.map(item => [item.path, { bytes: toBytes(item.bytes), type: item.type }]));
+  const files = new Map<string, LoadedReleaseFile>(listed.files.map(item => [item.path, { bytes: toBytes(item.bytes), type: item.type }]));
   const opened = {
     ...listed,
     files,
-    async readFile(path: string): Promise<ReleaseFile | null | undefined> {
+    async readFile(path: string): Promise<LoadedReleaseFile | null | undefined> {
       if (files.has(path)) return files.get(path);
       const res = (await session.extensions.call('privatePub.readFile', [{ release, path }])) as OpenedFile | null;
       return res ? { bytes: toBytes(res.bytes), type: res.type } : null;
@@ -579,7 +579,7 @@ export function followPrivateRelease({
 }
 
 export interface ReleaseAssets {
-  files: Map<string, ReleaseFile>;
+  files: Map<string, LoadedReleaseFile>;
   has(path: string): boolean;
   assetUrl(path: string): Promise<string | null>;
 }
@@ -634,7 +634,7 @@ async function hydrateEncryptedHtml(
       const rawHref = node.getAttribute('href') || '';
       const cleanPath = rawHref.replace(/^\.\//u, '');
       if (files.has(cleanPath)) {
-        const entry = files.get(cleanPath) as ReleaseFile;
+        const entry = files.get(cleanPath) as LoadedReleaseFile;
         const style = document.createElement('style');
         style.dataset.tendrilPrivateCss = cleanPath;
         await fillStyle(style, new TextDecoder().decode(entry.bytes), cleanPath, { files, has, assetUrl });
@@ -747,7 +747,7 @@ export interface PrivateAppApi {
  * Preload static external SDK/import-map module imports across all decrypted private-app scripts
  * in parallel right after decryption, eliminating serial discovery across `app.mjs` -> `page.mjs` -> SDK.
  */
-function preloadExternalImports(files: Map<string, ReleaseFile>, absBaseUrl: string): void {
+function preloadExternalImports(files: Map<string, LoadedReleaseFile>, absBaseUrl: string): void {
   if (typeof document === 'undefined' || !document.head) return;
   const imports: Record<string, string> = {};
   for (const el of document.querySelectorAll('script[type="importmap"]')) {

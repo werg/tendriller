@@ -21,6 +21,7 @@ import {
 import type { ApprovalRule, Approver, GitIdentity } from '@chronolog/peer-session';
 import type { ApprovalObject } from '@chronolog/peer-session/approval';
 import type { CasNode, ContentAddressedStore } from '@chronolog/peer-session/kernel';
+import type { Caught as BaseCaught } from './index-types.d.mts';
 import { hexToBytes } from './codec.ts';
 import { principalIdOf } from './principal.ts';
 import { upstreamLayers } from './source-layers.ts';
@@ -51,7 +52,7 @@ import type {
   StoredTree,
   TemplateUpstream,
 } from './source-types.d.mts';
-export type { SourceRepo, SourceCommit, SourceSession, SourcePushResult, PageSources } from './source-types.d.mts';
+export type { SourceRepo, SourceCommit, SourceSession, SourcePushResult, SourceState, PageSources } from './source-types.d.mts';
 
 type PrivateReleaseEntry = PrivateReleasesState['branches'][string];
 /** A file to commit: new bytes, or a blob the base commit holds. */
@@ -60,7 +61,7 @@ type SourceFile =
   | { readonly mode?: string; readonly sha: string; readonly bytes?: undefined };
 type DirectoryEntry = { readonly dir: string } | { readonly mode: string; readonly sha: string };
 /** What a caught value may carry (`catch` gives `unknown`). */
-type Caught = { readonly code?: string; readonly message?: string; readonly paths?: readonly string[] } | null | undefined;
+type Caught = (NonNullable<BaseCaught> & { readonly paths?: readonly string[] }) | null | undefined;
 type SourceDiffChange = Awaited<ReturnType<SourceRepo['diff']>>['changes'][number];
 type TreeSide = { readonly sha: string; readonly ref: SourceObjectRef | null } | null | undefined;
 type PutObjectItem = { readonly bytes: Uint8Array; readonly mediaType: string; readonly names?: readonly (SourceObjectRef | null)[] };

@@ -76,7 +76,7 @@ type ActionRow = {
 };
 
 type ActionExecution = {
-  receipt: Record<string, unknown>;
+  receipt: unknown;
   ownerOnlyDisplay?: { heading: string; value: string };
 };
 
@@ -322,7 +322,7 @@ const ACTIONS: Record<string, ActionSpec> = {
         reassign: p.reassign === true,
         swap: p.swap === true,
       });
-      return { receipt: result as unknown as Record<string, unknown> };
+      return { receipt: result };
     },
   },
   'page.trust_version': {
@@ -394,7 +394,7 @@ const ACTIONS: Record<string, ActionSpec> = {
         },
       });
       return trusted
-        ? { receipt: issued as unknown as Record<string, unknown> }
+        ? { receipt: issued }
         : {
             receipt: { pageId, role, expires_at: issued.expires_at },
             ownerOnlyDisplay: { heading: 'Copy your page agent join prompt', value: issued.blurb },
@@ -411,7 +411,7 @@ const ACTIONS: Record<string, ActionSpec> = {
     },
     async execute(env, accountId, _actor, p) {
       const roster = await setPagePrimaryAgent(env, accountId, p.pageId as string, p.agentId as string | null);
-      return { receipt: roster as Record<string, unknown> };
+      return { receipt: roster };
     },
   },
   'page.agent_policy': {
@@ -571,7 +571,7 @@ const ACTIONS: Record<string, ActionSpec> = {
         name: p.name as string | undefined,
         replaceExisting: p.replaceExisting === true,
       });
-      return { receipt: created as unknown as Record<string, unknown> };
+      return { receipt: created };
     },
   },
   'account.agent_join_code': {
@@ -584,7 +584,7 @@ const ACTIONS: Record<string, ActionSpec> = {
     async execute(env, accountId, _actor, _p, trusted) {
       const issued = await createJoinCode(env, accountId);
       return trusted
-        ? { receipt: issued as unknown as Record<string, unknown> }
+        ? { receipt: issued }
         : {
             receipt: { expires_at: issued.expires_at },
             ownerOnlyDisplay: { heading: 'Copy your agent join prompt', value: issued.blurb },
@@ -643,7 +643,7 @@ const ACTIONS: Record<string, ActionSpec> = {
     },
     async execute(env, accountId, _actor, p) {
       const result = await connectAccountCustomDomain(env, accountId, p.pageId as string, p.hostname as string);
-      return { receipt: result as unknown as Record<string, unknown> };
+      return { receipt: result };
     },
   },
   'account.domain_verify': {
@@ -655,7 +655,7 @@ const ACTIONS: Record<string, ActionSpec> = {
     },
     async execute(env, accountId, _actor, p) {
       const result = await verifyAccountCustomDomain(env, accountId, p.hostname as string);
-      return { receipt: result as unknown as Record<string, unknown> };
+      return { receipt: result };
     },
   },
   'account.domain_delete': {
@@ -667,7 +667,7 @@ const ACTIONS: Record<string, ActionSpec> = {
     },
     async execute(env, accountId, _actor, p) {
       const result = await deleteAccountCustomDomain(env, accountId, p.hostname as string);
-      return { receipt: result as unknown as Record<string, unknown> };
+      return { receipt: result };
     },
   },
 

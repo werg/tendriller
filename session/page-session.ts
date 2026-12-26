@@ -3,7 +3,7 @@
 // `identity.publicKey`, live signals, and a status whose `extensions.history` says whether the device has caught
 // up with the page (`awaiting-admission`, `catching-up`, `current`, `unknown`).
 
-import type { ApplicationDefinition, LogOperationInspection } from '@chronolog/peer-session';
+import type { ApplicationDefinition, ApplicationDescription, ApplicationInputSchema, LogOperationInspection } from '@chronolog/peer-session';
 import type { LogApplicationStatus, RemoteLogApplication, RemoteLogOperation } from '@chronolog/peer-session/log-service';
 import { withStops, type PageStops } from '../contract/page-stops.ts';
 import { principalIdOf } from '../contract/principal.ts';
@@ -77,18 +77,8 @@ export interface PageSignals {
   subscribe(options?: Parameters<RemoteLogApplication['signals']['subscribe']>[0]): AsyncIterable<LogSignal & { readonly scope: string }>;
 }
 
-export interface DefinitionEntry {
-  readonly name: string;
-  readonly description: string;
-  readonly input: unknown;
-}
-
-export interface DefinitionDescription {
-  readonly id: string | null;
-  readonly version: string | null;
-  readonly commands: DefinitionEntry[];
-  readonly queries: DefinitionEntry[];
-}
+export type DefinitionEntry = ApplicationDescription['commands'][number];
+export type DefinitionDescription = ApplicationDescription;
 
 /** What a page session serves in place of, or beside, the log session's own. */
 export interface PageSessionFields {
@@ -98,6 +88,7 @@ export interface PageSessionFields {
   /** The page's one presence (this device's state in sections): not Chronolog's own `presence`. */
   readonly presence: PagePresence;
   readonly applicationId: string;
+  readonly publicKeyHex: LogApplicationSession['publicKeyHex'];
   readonly identity: { readonly id: string; readonly principalId: string; readonly publicKey: string };
   describe(): Promise<DefinitionDescription>;
   changes(options?: { signal?: AbortSignal }): AsyncIterable<LogChange>;
@@ -227,15 +218,15 @@ export function unavailableSignals(session: { readonly signal?: AbortSignal }): 
 export function describeDefinition(
   definition: Partial<Pick<ApplicationDefinition, 'id' | 'version' | 'commands' | 'queries'>> | null | undefined,
 ): DefinitionDescription {
-  const list = (entries: Readonly<Record<string, { readonly description?: string; readonly input?: unknown }>> = {}): DefinitionEntry[] =>
+  const list = (entries: Readonly<Record<string, { readonly description?: string; readonly input?: ApplicationInputSchema }>> = {}): DefinitionEntry[] =>
     Object.keys(entries).sort().map(name => ({
       name,
       description: entries[name]?.description ?? '',
-      input: entries[name]?.input ?? {},
+      input: entries[name]?.input ?? true,
     }));
   return {
-    id: definition?.id ?? null,
-    version: definition?.version ?? null,
+    id: definition?.id ?? '',
+    version: definition?.version ?? '',
     commands: list(definition?.commands),
     queries: list(definition?.queries),
   };

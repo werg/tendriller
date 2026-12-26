@@ -1,6 +1,7 @@
 export type {
   SignalPayload,
   EphemeralSignal,
+  LiveSignalFrame,
   SignalStream,
   SignalStreamSelector,
   SignalSendOptions,

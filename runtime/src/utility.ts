@@ -1,4 +1,3 @@
-import { encodePublicationPath } from "./paths";
 import { observeUtilityBar, observeVisualViewport, utilityBottom, utilityLeft, utilityMaxWidth, utilityRight, utilityTop } from "./utility-layout";
 import type { RuntimeApi, SensorStatus } from "../../contract/index.ts";
 import { btn, clearChildren, el, iconEl, setData } from "./utility/dom";

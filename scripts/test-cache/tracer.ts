@@ -144,7 +144,8 @@ function activate(traceDir: string, root: string, inheritedOwner: string | undef
   const opened = (path: unknown, flags: unknown): void => { if (isWriteFlag(flags)) wrote(path); else read(path); };
 
   // fs: every reading, listing, probing and writing entry point, sync, callback and promise.
-  const wrap = (object: Record<string, unknown>, name: string, before: (...args: unknown[]) => void): void => {
+  const wrap = (target: object, name: string, before: (...args: unknown[]) => void): void => {
+    const object = target as Record<string, unknown>;
     const fn = object[name] as TraceableFunction | undefined;
     if (typeof fn !== 'function' || fn.__tendrillerTrace) return;
     const wrapped: TraceableFunction = function (this: unknown, ...args: unknown[]) { before(...args); return fn.apply(this, args); };
@@ -152,10 +153,10 @@ function activate(traceDir: string, root: string, inheritedOwner: string | undef
     wrapped.__tendrillerTrace = true;
     object[name] = wrapped;
   };
-  const listingWrap = (object: Record<string, unknown>, name: string): void => wrap(object, name, (path, options) => {
+  const listingWrap = (object: object, name: string): void => wrap(object, name, (path, options) => {
     if (options && typeof options === 'object' && 'recursive' in options && options.recursive) tree(path); else listing(path);
   });
-  for (const object of [fs as unknown as Record<string, unknown>, fs.promises as unknown as Record<string, unknown>]) {
+  for (const object of [fs, fs.promises]) {
     for (const name of ['readFile', 'readFileSync']) wrap(object, name, read);
     for (const name of ['open', 'openSync']) wrap(object, name, (path, flags) => opened(path, flags));
     for (const name of ['readdir', 'readdirSync']) listingWrap(object, name);
@@ -175,11 +176,10 @@ function activate(traceDir: string, root: string, inheritedOwner: string | undef
       'utimes', 'utimesSync', 'chmod', 'chmodSync']) wrap(object, name, wrote);
     for (const name of ['rename', 'renameSync', 'symlink', 'symlinkSync', 'link', 'linkSync']) wrap(object, name, (a, b) => { wrote(a); wrote(b); });
   }
-  const fsRecord = fs as unknown as Record<string, unknown>;
-  wrap(fsRecord, 'createReadStream', read);
-  wrap(fsRecord, 'createWriteStream', wrote);
-  wrap(fsRecord, 'watch', () => uncacheable('watches the file system'));
-  wrap(fsRecord, 'watchFile', () => uncacheable('watches the file system'));
+  wrap(fs, 'createReadStream', read);
+  wrap(fs, 'createWriteStream', wrote);
+  wrap(fs, 'watch', () => uncacheable('watches the file system'));
+  wrap(fs, 'watchFile', () => uncacheable('watches the file system'));
 
   // Modules: every file a module is loaded from, and for package imports the package.json files
   // and node_modules directories that decided the resolution.
@@ -375,7 +375,7 @@ function activate(traceDir: string, root: string, inheritedOwner: string | undef
       return method.apply(this, args);
     };
   }
-  for (const object of [dns as unknown as Record<string, unknown>, dns.promises as unknown as Record<string, unknown>]) {
+  for (const object of [dns, dns.promises]) {
     for (const name of ['lookup', 'resolve', 'resolve4', 'resolve6', 'resolveAny', 'resolveCname', 'resolveTxt', 'resolveSrv', 'resolveMx', 'resolveNs']) {
       wrap(object, name, host => { if (typeof host === 'string' && !loopback(host)) uncacheable(`resolves ${host}`); });
     }

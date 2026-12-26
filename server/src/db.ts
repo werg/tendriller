@@ -247,7 +247,7 @@ export class Db {
     }
   }
 
-  all<T = Record<string, any>>(query: string, ...args: unknown[]): T[] {
+  all<T = Record<string, unknown>>(query: string, ...args: unknown[]): T[] {
     // Only a single SELECT is known to be read-only. This also invalidates for
     // DDL and writes with RETURNING, including statements that write zero rows.
     if (!SELECT_ONLY.test(query) || query.includes(';')) this.invalidateWrite(query);
@@ -291,7 +291,7 @@ export class Db {
     for (const [key, read] of this.reads) if (read.deps === null || affected(read.deps)) this.reads.delete(key);
   }
 
-  one<T = Record<string, any>>(query: string, ...args: unknown[]): T | null {
+  one<T = Record<string, unknown>>(query: string, ...args: unknown[]): T | null {
     return (this.all<T>(query, ...args)[0] ?? null) as T | null;
   }
 

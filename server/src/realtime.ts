@@ -362,7 +362,44 @@ function capAnswer<T>(response: T, ent: AccountEntitlements): T {
 
 // ---------------------------------------------------------------- TURN
 
-async function mintTurnIceServers(env: Env, ttlSeconds: number, customIdentifier: string): Promise<Array<Record<string, unknown>>> {
+export interface IceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+  credentialType?: string;
+}
+
+interface SfuForwardTrack {
+  location: "local" | "remote";
+  trackName: string;
+  mid?: string;
+  sessionId?: string;
+}
+
+interface SfuSessionDescriptionPayload {
+  sessionDescription?: Record<string, unknown>;
+}
+
+interface SfuTracksBody extends SfuSessionDescriptionPayload {
+  tracks: SfuForwardTrack[];
+}
+
+interface SfuTracksResponse extends SfuSessionDescriptionPayload {
+  tracks?: Array<{
+    trackName?: string;
+    sessionId?: string;
+    mid?: string;
+    errorCode?: string;
+    [key: string]: unknown;
+  }>;
+  [key: string]: unknown;
+}
+
+function isIceServer(item: unknown): item is IceServer {
+  return isPlainObject(item) && (typeof item.urls === "string" || Array.isArray(item.urls));
+}
+
+async function mintTurnIceServers(env: Env, ttlSeconds: number, customIdentifier: string): Promise<IceServer[]> {
   const url = `${realtimeBase(env)}/turn/keys/${encodeURIComponent(env.CF_TURN_KEY_ID!)}/credentials/generate-ice-servers`;
   const res = await fetch(url, {
     method: "POST",
@@ -377,9 +414,9 @@ async function mintTurnIceServers(env: Env, ttlSeconds: number, customIdentifier
   }
   const data = await res.json() as { iceServers?: unknown };
   if (Array.isArray(data.iceServers)) {
-    return data.iceServers.filter((item): item is Record<string, unknown> => isPlainObject(item));
+    return data.iceServers.filter(isIceServer);
   }
-  if (isPlainObject(data.iceServers)) {
+  if (isIceServer(data.iceServers)) {
     return [data.iceServers];
   }
   return [];
@@ -394,7 +431,7 @@ async function mintTurnIceServers(env: Env, ttlSeconds: number, customIdentifier
  */
 const TURN_TTL_SECONDS = 3600;
 const TURN_REUSE_MS = 20 * 60_000;
-interface MintedTurn { ident: string; servers: Array<Record<string, unknown>>; expiresAtMs: number }
+interface MintedTurn { ident: string; servers: IceServer[]; expiresAtMs: number }
 const turnCredentials = new TtlCache<MintedTurn | null>(TURN_REUSE_MS, 0, 512);
 /** How long a STUN-only answer stands before a page asks again (TURN may have become available). */
 export const STUN_ONLY_TTL_MS = 10 * 60_000;
@@ -404,7 +441,7 @@ function turnIdent(): string {
   return [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
-function turnUsernames(servers: Array<Record<string, unknown>>): string[] {
+function turnUsernames(servers: IceServer[]): string[] {
   return [...new Set(servers.map(server => server.username).filter((name): name is string => typeof name === "string" && name.length > 0))];
 }
 
@@ -465,7 +502,7 @@ export async function handleRealtimeIce(t: Tendril, req: Request, principal: Pri
   const allowed = ent ? canConsumeMedia(ent).allowed : false;
   const unmeteredOwner = Boolean(ent && (ent.unlimitedHost || ent.quotas.mediaBytesPerMonth === null));
 
-  let iceServers: Array<Record<string, unknown>> = [{ ...DEFAULT_STUN_SERVER }];
+  let iceServers: IceServer[] = [{ ...DEFAULT_STUN_SERVER }];
   let expiresAtMs = t.now() + STUN_ONLY_TTL_MS;
   let unavailable: TurnUnavailableReason | null = null;
   if (!turnConfigured(t.env)) unavailable = "turn_unconfigured";
@@ -729,7 +766,7 @@ export async function handleRealtimeSfu(
     opening.set(seat, { callId, peerId });
     let created: { sessionId: string; sessionDescription?: unknown };
     try {
-      const cfPayload: Record<string, unknown> = {};
+      const cfPayload: SfuSessionDescriptionPayload = {};
       if (isPlainObject(body.sessionDescription)) cfPayload.sessionDescription = body.sessionDescription;
       created = await sfuFetch<{ sessionId: string; sessionDescription?: unknown }>(
         t.env, "POST", "/sessions/new", Object.keys(cfPayload).length ? cfPayload : undefined,
@@ -770,7 +807,7 @@ export async function handleRealtimeSfu(
     const sessions = new Map(loadSfuSessions(t).map(entry => [entry.sessionId, entry] as const));
     const locals: SfuPublishedTrack[] = [];
     const remotes: Array<{ trackName: string; fromSession: string; kind: SfuTrackKind }> = [];
-    const forward: Array<Record<string, unknown>> = [];
+    const forward: SfuForwardTrack[] = [];
     for (const track of requested) {
       if (!isPlainObject(track)) throw new HttpError(400, "bad_request", "Expected track descriptors.");
       const trackName = validTrackName(track.trackName);
@@ -793,9 +830,9 @@ export async function handleRealtimeSfu(
         throw new HttpError(400, "bad_request", "A track is local or remote.");
       }
     }
-    const forwardBody: Record<string, unknown> = { tracks: forward };
+    const forwardBody: SfuTracksBody = { tracks: forward };
     if (isPlainObject(body.sessionDescription)) forwardBody.sessionDescription = body.sessionDescription;
-    const res = await sfuFetch<Record<string, unknown>>(
+    const res = await sfuFetch<SfuTracksResponse>(
       t.env, "POST", `/sessions/${encodeURIComponent(sessionId)}/tracks/new`, forwardBody,
     );
     const answered = (Array.isArray(res.tracks) ? res.tracks : []).filter(isPlainObject);

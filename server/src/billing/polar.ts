@@ -126,7 +126,15 @@ export async function createPolarCheckout(
   if (!productId) {
     throw new HttpError(503, "billing_product_unconfigured", `Checkout for ${params.plan} (${params.interval}) is not configured yet.`);
   }
-  const payload: Record<string, unknown> = {
+  const payload: {
+    products: string[];
+    external_customer_id: string;
+    success_url: string;
+    return_url: string;
+    metadata: { account_id: string; plan: PlanId; interval: BillingInterval };
+    customer_email?: string;
+    customer_ip_address?: string;
+  } = {
     products: [productId],
     external_customer_id: params.accountId,
     success_url: params.successUrl,
@@ -149,7 +157,7 @@ export async function createPolarCustomerSession(
   env: Env,
   params: { accountId: string; customerId?: string | null; returnUrl: string },
 ): Promise<{ customer_portal_url: string }> {
-  const payload: Record<string, unknown> = {
+  const payload: { return_url: string; customer_id?: string; external_customer_id?: string } = {
     return_url: params.returnUrl,
     ...(params.customerId ? { customer_id: params.customerId } : { external_customer_id: params.accountId }),
   };
@@ -259,13 +267,42 @@ interface ParsedSubEvent {
 
 const PLAN_RANK: Record<PlanId, number> = { free: 0, pro: 1, team: 2, unlimited: 3 };
 
-function extractSubscriptionFromEvent(env: Env, type: string, data: Record<string, unknown>): ParsedSubEvent | null {
+interface PolarMetadata {
+  account_id?: string;
+  plan?: string;
+  interval?: string;
+}
+
+interface PolarSubscriptionObject {
+  id?: string;
+  product_id?: string;
+  status?: string;
+  current_period_start?: string;
+  current_period_end?: string;
+  cancel_at_period_end?: boolean;
+  metadata?: PolarMetadata;
+}
+
+interface PolarWebhookData extends PolarSubscriptionObject {
+  external_id?: string;
+  customer_id?: string;
+  recurring_interval?: string;
+  active_subscriptions?: PolarSubscriptionObject[];
+  customer?: { id?: string; external_id?: string };
+  product?: { id?: string };
+}
+
+function isObjectRecord(value: unknown): value is object {
+  return Boolean(value && typeof value === "object");
+}
+
+function extractSubscriptionFromEvent(env: Env, type: string, data: PolarWebhookData): ParsedSubEvent | null {
   if (type === "customer.state_changed") {
     const accountId = typeof data.external_id === "string" ? data.external_id : null;
     if (!accountId) return null;
     const customerId = typeof data.id === "string" ? data.id : null;
     const activeSubs = (Array.isArray(data.active_subscriptions) ? data.active_subscriptions : [])
-      .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"));
+      .filter((s): s is PolarSubscriptionObject => isObjectRecord(s));
     if (!activeSubs.length) {
       return {
         accountId,
@@ -283,7 +320,7 @@ function extractSubscriptionFromEvent(env: Env, type: string, data: Record<strin
     const ranked = activeSubs.map(sub => {
       const productId = typeof sub.product_id === "string" ? sub.product_id : null;
       const mapped = planFromProductId(env, productId);
-      const meta = (sub.metadata && typeof sub.metadata === "object" ? sub.metadata : {}) as Record<string, unknown>;
+      const meta: PolarMetadata = isObjectRecord(sub.metadata) ? sub.metadata : {};
       const metaPlan = isPlanId(meta.plan) ? meta.plan : null;
       const planId: PlanId = mapped?.plan ?? metaPlan ?? "pro";
       const interval: BillingInterval = mapped?.interval ?? (meta.interval === "year" ? "year" : "month");
@@ -304,15 +341,15 @@ function extractSubscriptionFromEvent(env: Env, type: string, data: Record<strin
   }
 
   if (!type.startsWith("subscription.")) return null;
-  const customer = (data.customer && typeof data.customer === "object" ? data.customer : {}) as Record<string, unknown>;
-  const meta = (data.metadata && typeof data.metadata === "object" ? data.metadata : {}) as Record<string, unknown>;
+  const customer = isObjectRecord(data.customer) ? data.customer : {};
+  const meta: PolarMetadata = isObjectRecord(data.metadata) ? data.metadata : {};
   const accountId =
     (typeof customer.external_id === "string" && customer.external_id) ||
     (typeof meta.account_id === "string" && meta.account_id) ||
     null;
   if (!accountId) return null;
 
-  const product = (data.product && typeof data.product === "object" ? data.product : {}) as Record<string, unknown>;
+  const product = isObjectRecord(data.product) ? data.product : {};
   const productId =
     (typeof data.product_id === "string" && data.product_id) ||
     (typeof product.id === "string" && product.id) ||
@@ -360,7 +397,7 @@ export async function processPolarWebhook(
   }
   const eventType = typeof event?.type === "string" ? event.type : "";
   const data = event?.data && typeof event.data === "object" && !Array.isArray(event.data)
-    ? (event.data as Record<string, unknown>)
+    ? (event.data as PolarWebhookData)
     : null;
   if (!eventType || !data) throw new HttpError(400, "bad_request", "Malformed Polar webhook payload.");
 

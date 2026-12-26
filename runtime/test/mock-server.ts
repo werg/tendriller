@@ -9,7 +9,28 @@ import { REMOVAL_GATE_SCRIPT } from '../../server/src/removal-gate';
 import { RUNTIME_RETRY_SCRIPT } from '../../server/src/runtime-retry';
 const root = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const asset = (path: string) => readFileSync(join(root, 'dist/runtime/assets', path));
-const runtimeManifest = JSON.parse(asset('manifest.json').toString());
+interface MockManifest {
+  id: string;
+  base: string;
+  entry: string;
+  runtime: { version: string; id: string; base: string };
+  assets: Array<{ path: string; sha256: string; type: string }>;
+}
+interface RuntimeManifest {
+  version: string;
+  id: string;
+  assets: Array<{ path: string; type: string }>;
+}
+interface FixtureSocketRecord {
+  url: string;
+  protocols?: string | string[];
+  received: unknown[];
+  sent: unknown[];
+}
+interface FixtureTransportWindow extends Window {
+  __fixtureTransport?: { sockets: FixtureSocketRecord[] };
+}
+const runtimeManifest: RuntimeManifest = JSON.parse(asset('manifest.json').toString());
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export interface MockTendril {
   id: string; version: number; html: string; noSw: boolean;
@@ -21,7 +42,7 @@ export interface MockTendril {
    */
   injection?: 'sync' | 'host' | 'deferred';
   files: Record<string, { type: string; body: string }>;
-  publications: Map<number, { html: string; files: MockTendril['files']; manifest: any }>;
+  publications: Map<number, { html: string; files: MockTendril['files']; manifest: MockManifest }>;
 }
 export class MockServer {
   server!: http.Server;
@@ -69,12 +90,13 @@ export class MockServer {
       route.send(JSON.stringify({ type: 'publication', version: 1, current: fixture.version }));
     });
     await page.addInitScript(() => {
-      const traffic = (window as any).__fixtureTransport = { sockets: [] as any[] };
+      const traffic: { sockets: FixtureSocketRecord[] } = { sockets: [] };
+      (window as FixtureTransportWindow).__fixtureTransport = traffic;
       const NativeSocket = window.WebSocket;
       window.WebSocket = class extends NativeSocket {
         constructor(url: string | URL, protocols?: string | string[]) {
           super(url, protocols);
-          const record = { url: String(url), protocols, received: [] as string[], sent: [] as unknown[] };
+          const record: FixtureSocketRecord = { url: String(url), protocols, received: [], sent: [] };
           traffic.sockets.push(record);
           this.addEventListener('message', event => record.received.push(event.data));
           const send = this.send.bind(this);
@@ -107,7 +129,7 @@ export class MockServer {
     }
     const runtime = `_tendril/runtime/${runtimeManifest.id}/`;
     if (rel.startsWith(runtime)) {
-      const path = rel.slice(runtime.length), entry = runtimeManifest.assets.find((item: any) => item.path === path);
+      const path = rel.slice(runtime.length), entry = runtimeManifest.assets.find(item => item.path === path);
       if (path === 'manifest.json') return send(200, 'application/json', JSON.stringify(runtimeManifest));
       return entry ? send(200, entry.type, asset(path)) : send(404, 'text/plain', 'not found');
     }

@@ -57,25 +57,30 @@ test('plain relative document and fragment links intentionally resolve inside th
   expect(await page.evaluate(() => window.tendril.publication.pinned)).toBe(true);
 });
 
+interface NavFixtureWindow extends Window {
+  assetVersion?: number;
+  marker?: string;
+}
+
 test('documentUrl opts into latest document navigation while current assets stay immutable', async ({ page }) => {
   const f = await fixture(page); await page.goto(base);
-  expect(await page.evaluate(() => (window as any).assetVersion)).toBe(1);
+  expect(await page.evaluate(() => (window as NavFixtureWindow).assetVersion)).toBe(1);
   expect(await page.locator('#plain').getAttribute('href')).toBe('other.html');
   expect(await page.locator('#live').getAttribute('href')).toBe(base + 'other.html');
   f.select(2);
-  expect(await page.evaluate(() => (window as any).assetVersion)).toBe(1);
+  expect(await page.evaluate(() => (window as NavFixtureWindow).assetVersion)).toBe(1);
   await followDocument(page, '#live', base + 'other.html'); expect(page.url()).toBe(base + 'other.html');
-  expect(await page.evaluate(() => ({ version: window.tendril.version, pinned: window.tendril.publication.pinned, asset: (window as any).assetVersion })))
+  expect(await page.evaluate(() => ({ version: window.tendril.version, pinned: window.tendril.publication.pinned, asset: (window as NavFixtureWindow).assetVersion })))
     .toEqual({ version: 2, pinned: false, asset: 2 });
   expect(f.requests).toContain('/page/_publications/1/asset.js'); expect(f.requests).toContain('/page/_publications/2/asset.js');
 });
 
 test('documentUrl fragments remain in the current live document, without a reload', async ({ page }) => {
   const f = await fixture(page); await page.goto(base + 'notes/index.html?review=1');
-  await page.evaluate(() => (window as any).marker = 'same document'); const before = f.requests.length;
+  await page.evaluate(() => { (window as NavFixtureWindow).marker = 'same document'; }); const before = f.requests.length;
   await followDocument(page, '#fragment', base + 'notes/index.html?review=1#section');
   expect(page.url()).toBe(base + 'notes/index.html?review=1#section'); expect(f.requests).toHaveLength(before);
-  expect(await page.evaluate(() => (window as any).marker)).toBe('same document');
+  expect(await page.evaluate(() => (window as NavFixtureWindow).marker)).toBe('same document');
   expect(await page.evaluate(() => window.tendril.documentUrl('other.html?mode=review#detail'))).toBe(base + 'notes/other.html?mode=review#detail');
 });
 

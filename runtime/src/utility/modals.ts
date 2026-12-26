@@ -7,7 +7,7 @@ import { renderQrSvg } from "../qr";
 import { nameTransportAgents } from "../transport";
 import { mountTransportInspector } from "../transport-view";
 import { createRuntimeDirectP2pCard, onDirectP2pReady } from "./direct-p2p";
-import { btn, clearChildren, el, formatCountdown, formatExpiry, iconEl } from "./dom";
+import { btn, clearChildren, el, formatCountdown, formatExpiry } from "./dom";
 
 export type ShareLink = {
   id: string;

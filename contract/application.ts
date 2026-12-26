@@ -16,10 +16,12 @@ export type {
   ApplicationStatus,
   ApplicationTopicUpdate,
   ApplicationBackend,
+  ApplicationBackendInput,
   ApplicationBinding,
 } from './application-types.d.mts';
 import type {
   ApplicationBackend,
+  ApplicationBackendInput,
   ApplicationBinding,
   ApplicationEvents,
   ApplicationSelection,
@@ -47,12 +49,12 @@ export function applicationSelection(value: unknown): ApplicationSelection {
   return Object.freeze({ id: (value as { id: string }).id });
 }
 
-export function createApplicationBinding(selection: ApplicationSelection, initial?: ApplicationBackend): ApplicationBinding {
+export function createApplicationBinding(selection: ApplicationSelection, initial?: ApplicationBackendInput): ApplicationBinding {
   const selected = applicationSelection(selection);
   let backend: ApplicationBackend | undefined;
   let resolveReady!: (backend: ApplicationBackend) => void;
   const ready = new Promise<ApplicationBackend>(resolve => { resolveReady = resolve; });
-  const install = (value: ApplicationBackend): void => {
+  const install = (value: ApplicationBackendInput): void => {
     if (backend) fail('backend_already_selected', 'The application backend cannot change within a page history');
     if (!value || value.applicationId !== selected.id || typeof value.submit !== 'function' ||
         typeof value.readView !== 'function' || typeof value.changes !== 'function' || !value.status ||
@@ -60,8 +62,8 @@ export function createApplicationBinding(selection: ApplicationSelection, initia
         (['get', 'retry', 'subscribe'] as const).some(key => typeof value.operations[key] !== 'function')) {
       fail('invalid_backend', 'Install the selected owned application session with durable submission and coherent local reads');
     }
-    backend = value;
-    resolveReady(value);
+    backend = value as ApplicationBackend;
+    resolveReady(backend);
   };
   if (initial) install(initial);
   return Object.freeze({

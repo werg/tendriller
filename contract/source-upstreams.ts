@@ -9,6 +9,7 @@
 //   on a private page encrypted like all its content. Builds read only these copies.
 // - Moving a pin asks the upstream's log itself, opened from its newest checkpoint and verified against
 //   the log id the entry names (`openUpstream`). The address is a hint; the log id is the identity.
+import type { Caught } from './index-types.d.mts';
 import { publicNames } from '@chronolog/peer-session';
 import {
   composeLayers,
@@ -62,8 +63,6 @@ import type {
 export { composeLayers, hasConflictMarkers, mergeText, upstreamLayers, UPSTREAM_DIR, UPSTREAM_LIMITS } from './source-layers.ts';
 export type { UpstreamContext, SourceFile, UpstreamEntry, ComposedLayer } from './source-upstreams-types.d.mts';
 
-/** What a `catch` may hold, as far as it is read. */
-type Caught = { readonly code?: string; readonly message?: string } | null | undefined;
 type MutableUpdate = { -readonly [K in keyof UpstreamUpdate]: UpstreamUpdate[K] };
 type MergePlanFn = (files: SourceFiles, value: UpstreamManifest) => Promise<ReturnType<typeof planLayerUpdate>>;
 

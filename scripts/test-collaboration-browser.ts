@@ -11,7 +11,7 @@ import { resolve, join } from 'node:path';
 import { createTestLogServiceHandler } from '../test/log-service.ts';
 import { waitFor } from './harness/wait-for.ts';
 
-interface CollabWindow extends Window {
+type CollabWindow = Window & typeof globalThis & {
   passiveReady?: Promise<Record<string, number>>;
   ready?: Promise<{ mode: string; publicKey: string; status: { canAuthor: boolean } }>;
   viewStore: { writeDraft(draft: { text: string }): void; readDraft(): { text: string } };
@@ -170,7 +170,7 @@ try {
     const page = await context.newPage();
     try {
       await page.goto(base + '/passive.html');
-      assert.deepEqual(await page.evaluate(() => (window as unknown as CollabWindow).passiveReady), {});
+      assert.deepEqual(await page.evaluate(() => (window as CollabWindow).passiveReady), {});
       evidence.passivePublicImportLazy = true;
     } finally {
       await context.close();
@@ -183,13 +183,13 @@ try {
     try {
       const at = `${base}/board.html?profile=worker-fault&view=fault`;
       await page.goto(at + '&identity=create');
-      await page.evaluate(() => (window as unknown as CollabWindow).ready);
+      await page.evaluate(() => (window as CollabWindow).ready);
       // A first open whose Worker script meets a 503: openBrowserOwner treats WORKER_LOAD_FAILED as
       // transient, terminates that Worker and opens a new one on backoff.
       workerFaults.remaining = 1;
       const before = workerFaults.requests;
       await page.goto(at);
-      const ready = await page.evaluate(() => (window as unknown as CollabWindow).ready);
+      const ready = await page.evaluate(() => (window as CollabWindow).ready);
       assert.equal(ready!.mode, 'dedicated');
       assert.equal(workerFaults.remaining, 0);
       assert.ok(workerFaults.requests - before >= 2, 'a second Worker loaded the script again');
@@ -210,37 +210,37 @@ try {
 
   const a = await stage('identity-and-first-attachment', async () => {
     await one.goto(url('board.html', 'tab-one', '&identity=create'));
-    return (await one.evaluate(() => (window as unknown as CollabWindow).ready))!;
+    return (await one.evaluate(() => (window as CollabWindow).ready))!;
   });
   assert.equal(a.mode, 'dedicated');
   assert.equal(a.status.canAuthor, true);
 
   await stage('drafts-and-commands', async () => {
-    await one.evaluate(() => (window as unknown as CollabWindow).viewStore.writeDraft({ text: 'board draft' }));
-    assert.equal(await one.evaluate(() => (window as unknown as CollabWindow).viewStore.readDraft().text), 'board draft');
+    await one.evaluate(() => (window as CollabWindow).viewStore.writeDraft({ text: 'board draft' }));
+    assert.equal(await one.evaluate(() => (window as CollabWindow).viewStore.readDraft().text), 'board draft');
     await one.evaluate(async () => {
-      const op = await (window as unknown as CollabWindow).session.command('say', 'first', { operationId: 'first' });
+      const op = await (window as CollabWindow).session.command('say', 'first', { operationId: 'first' });
       await op.materialized();
     });
-    assert.equal(await one.evaluate(async () => (await (window as unknown as CollabWindow).session.query('messages', null)).value.events.length), 1);
+    assert.equal(await one.evaluate(async () => (await (window as CollabWindow).session.query('messages', null)).value.events.length), 1);
   });
 
   await stage('suspend-resume', async () => {
-    const before = await one.evaluate(() => (window as unknown as CollabWindow).attachment.ownerInstanceId);
-    await one.evaluate(() => (window as unknown as CollabWindow).attachment.suspend());
-    await one.evaluate(() => (window as unknown as CollabWindow).attachment.resume());
+    const before = await one.evaluate(() => (window as CollabWindow).attachment.ownerInstanceId);
+    await one.evaluate(() => (window as CollabWindow).attachment.suspend());
+    await one.evaluate(() => (window as CollabWindow).attachment.resume());
     assert.equal(await one.evaluate(async () => {
-      const win = window as unknown as CollabWindow;
+      const win = window as CollabWindow;
       return !win.session.signal.aborted && (await win.session.query('messages', null)).value.events.length;
     }), 1, 'the session reads on after resume');
-    assert.equal(await one.evaluate(() => (window as unknown as CollabWindow).attachment.ownerInstanceId), before, 'and the same Worker owner');
+    assert.equal(await one.evaluate(() => (window as CollabWindow).attachment.ownerInstanceId), before, 'and the same Worker owner');
   });
 
   if (qualifyLifecycle) {
     await stage('automatic-freeze-retains-document-and-owner', async () => {
       // Genuine headed Chromium Page Lifecycle freeze/resume of the active tab and its dedicated Worker.
       const before = await one.evaluate(() => {
-        const win = window as unknown as CollabWindow;
+        const win = window as CollabWindow;
         win.freezeMarker = crypto.randomUUID();
         win.freezeEvents = [];
         for (const type of ['freeze', 'resume']) document.addEventListener(type, () => win.freezeEvents!.push(type));
@@ -265,9 +265,9 @@ try {
         await cover.close();
         cover = undefined;
         await one.bringToFront();
-        await one.waitForFunction(() => (window as unknown as CollabWindow).freezeEvents?.includes('resume') ?? false, null, { timeout: 5000 });
+        await one.waitForFunction(() => (window as CollabWindow).freezeEvents?.includes('resume') ?? false, null, { timeout: 5000 });
         const after = await one.evaluate(async () => {
-          const win = window as unknown as CollabWindow;
+          const win = window as CollabWindow;
           return {
             marker: win.freezeMarker,
             events: win.freezeEvents,
@@ -293,33 +293,33 @@ try {
 
   await stage('second-tab-opens-lock-free-and-converges-with-first-tab', async () => {
     await two.goto(url('discussion.html', 'tab-two'));
-    const b = (await two.evaluate(() => (window as unknown as CollabWindow).ready))!;
+    const b = (await two.evaluate(() => (window as CollabWindow).ready))!;
     assert.equal(b.publicKey, a.publicKey);
     assert.equal(b.status.canAuthor, true);
-    assert.equal(await one.evaluate(() => (window as unknown as CollabWindow).session.signal.aborted), false);
-    assert.equal(await two.evaluate(async () => (await (await (window as unknown as CollabWindow).session.operations.get('first')).materialized({ timeoutMs: 15000 })).outcome), 'accepted');
+    assert.equal(await one.evaluate(() => (window as CollabWindow).session.signal.aborted), false);
+    assert.equal(await two.evaluate(async () => (await (await (window as CollabWindow).session.operations.get('first')).materialized({ timeoutMs: 15000 })).outcome), 'accepted');
     await two.evaluate(async () => {
-      const op = await (window as unknown as CollabWindow).session.command('say', 'second', { operationId: 'second' });
+      const op = await (window as CollabWindow).session.command('say', 'second', { operationId: 'second' });
       await op.materialized();
     });
-    assert.equal(await two.evaluate(async () => (await (window as unknown as CollabWindow).session.query('messages', null)).value.events.length), 2);
-    await waitFor(() => one.evaluate(async () => (await (window as unknown as CollabWindow).session.query('messages', null)).value.events.length === 2), 'the first tab receives the second event', 10_000);
+    assert.equal(await two.evaluate(async () => (await (window as CollabWindow).session.query('messages', null)).value.events.length), 2);
+    await waitFor(() => one.evaluate(async () => (await (window as CollabWindow).session.query('messages', null)).value.events.length === 2), 'the first tab receives the second event', 10_000);
   });
 
   await stage('reload-retains-identity-and-stored-operations', async () => {
     await two.reload();
-    const reloaded = (await two.evaluate(() => (window as unknown as CollabWindow).ready))!;
+    const reloaded = (await two.evaluate(() => (window as CollabWindow).ready))!;
     assert.equal(reloaded.publicKey, a.publicKey);
-    assert.equal(await two.evaluate(async () => (await (window as unknown as CollabWindow).session.query('messages', null)).value.events.length), 2);
+    assert.equal(await two.evaluate(async () => (await (window as CollabWindow).session.query('messages', null)).value.events.length), 2);
   });
 
   await stage('closing-one-tab-leaves-the-other-session-open', async () => {
     await two.close();
     assert.equal(await one.evaluate(async () => {
-      const op = await (window as unknown as CollabWindow).session.command('say', 'third', { operationId: 'third' });
+      const op = await (window as CollabWindow).session.command('say', 'third', { operationId: 'third' });
       return (await op.materialized({ timeoutMs: 15000 })).outcome;
     }), 'accepted');
-    assert.equal(await one.evaluate(() => (window as unknown as CollabWindow).session.signal.aborted), false);
+    assert.equal(await one.evaluate(() => (window as CollabWindow).session.signal.aborted), false);
   });
 
   evidence.scenarios.push({

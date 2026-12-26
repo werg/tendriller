@@ -43,27 +43,57 @@ test.afterAll(async () => {
   const closed = new Promise<void>(resolve => server.close(() => resolve()));
   server.closeAllConnections(); await closed;
 });
+interface DashboardMetricCard {
+  update: (value: { value: number; history: number[]; delta?: string; detail?: string }) => void;
+  setError: (message: string) => void;
+  close: () => void;
+}
+interface DashboardFeedCard {
+  update: (items: Array<{ title: string; detail: string; badge: string; tone: string }>) => void;
+  close: () => void;
+}
+interface DashboardCloseable {
+  close: () => void;
+}
+interface AppHelperChatCall {
+  context: { label: string; data: unknown };
+}
+interface AppHelperWindow extends Window {
+  ready?: boolean;
+  feedback?: Array<{ choice: string | number | boolean; note: string }>;
+  finishFeedback?: () => void;
+  failFeedback?: () => void;
+  metric?: DashboardMetricCard;
+  custom?: DashboardCloseable;
+  activity?: DashboardFeedCard;
+  feedbackCard?: DashboardCloseable;
+  dashboard?: DashboardCloseable;
+  chatCalls?: AppHelperChatCall[];
+  chatOpened?: number;
+  customAsk?: { label: string };
+}
+
 test.beforeEach(async ({ page }) => {
-  await page.goto(origin); await page.waitForFunction(() => (window as any).ready);
+  await page.goto(origin); await page.waitForFunction(() => (window as AppHelperWindow).ready);
 });
 
 test('feedback serializes async submissions, preserves failures and accepts falsy choice values', async ({ page }) => {
-  await page.goto(`${origin}/?autoFeedback`); await page.waitForFunction(() => (window as any).ready);
+  await page.goto(`${origin}/?autoFeedback`); await page.waitForFunction(() => (window as AppHelperWindow).ready);
   const proceed = page.getByRole('button', { name: 'Proceed', exact: true });
   const pause = page.getByRole('button', { name: 'Pause', exact: true });
   await proceed.click();
   await expect(proceed).toBeDisabled(); await expect(pause).toBeDisabled();
   await pause.dispatchEvent('click');
-  expect(await page.evaluate(() => (window as any).feedback)).toEqual([{choice:0,note:''}]);
-  await page.evaluate(() => (window as any).failFeedback());
+  expect(await page.evaluate(() => (window as AppHelperWindow).feedback)).toEqual([{choice:0,note:''}]);
+  await page.evaluate(() => (window as AppHelperWindow).failFeedback?.());
   await expect(page.getByRole('status')).toHaveText('Feedback unavailable');
   await expect(proceed).toHaveAttribute('aria-pressed', 'true');
   await expect(proceed).toBeEnabled();
-  await proceed.click(); await page.evaluate(() => (window as any).finishFeedback());
+  await proceed.click(); await page.evaluate(() => (window as AppHelperWindow).finishFeedback?.());
   await expect(page.getByRole('status')).toHaveText('Feedback sent.');
-  await pause.click(); await page.evaluate(() => (window as any).finishFeedback());
+  await pause.click(); await page.evaluate(() => (window as AppHelperWindow).finishFeedback?.());
   await expect(page.getByRole('status')).toHaveText('Feedback sent.');
-  expect(await page.evaluate(() => (window as any).feedback)).toEqual([{choice:0,note:''},{choice:0,note:''},{choice:false,note:''}]);
+  expect(await page.evaluate(() => (window as AppHelperWindow).feedback)).toEqual([{choice:0,note:''},{choice:0,note:''},{choice:false,note:''}]);
 });
 
 test('dashboard empty/live/error views, feedback and disposal', async ({ page }, testInfo) => {
@@ -71,9 +101,9 @@ test('dashboard empty/live/error views, feedback and disposal', async ({ page },
   await expect(page.locator('.td-metric-value').first()).toHaveText('—');
   await page.screenshot({path:testInfo.outputPath('empty.png'),fullPage:true});
   await page.evaluate(() => {
-    const w = window as any;
-    w.metric.update({value:23,history:[18,20,23],detail:'Room sensor'});
-    w.activity.update([{title:'Window open',detail:'Check the north room',badge:'Warning',tone:'warn'}]);
+    const w = window as AppHelperWindow;
+    w.metric?.update({value:23,history:[18,20,23],detail:'Room sensor'});
+    w.activity?.update([{title:'Window open',detail:'Check the north room',badge:'Warning',tone:'warn'}]);
   });
   await expect(page.locator('.td-metric-value').first()).toHaveText('23');
   await expect(page.getByText('Window open', { exact: true })).toBeVisible();
@@ -81,40 +111,40 @@ test('dashboard empty/live/error views, feedback and disposal', async ({ page },
   await page.locator('.td-note').fill('Please check');
   await page.getByRole('button', { name: 'Send feedback', exact: true }).click();
   await expect(page.getByText('Feedback sent.', { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).feedback)).toEqual([{choice:'Investigate',note:'Please check'}]);
+  expect(await page.evaluate(() => (window as AppHelperWindow).feedback)).toEqual([{choice:'Investigate',note:'Please check'}]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({path:testInfo.outputPath('live.png'),fullPage:true});
-  await page.evaluate(() => (window as any).metric.setError('Sensor unavailable'));
+  await page.evaluate(() => (window as AppHelperWindow).metric?.setError('Sensor unavailable'));
   await expect(page.getByText('Sensor unavailable', {exact:true})).toBeVisible();
-  await page.evaluate(() => { const w=window as any;w.metric.close();w.custom.close();w.activity.close();w.feedbackCard.close();w.dashboard.close(); });
+  await page.evaluate(() => { const w = window as AppHelperWindow; w.metric?.close(); w.custom?.close(); w.activity?.close(); w.feedbackCard?.close(); w.dashboard?.close(); });
   await expect(page.locator('.td-shell')).toHaveCount(0);
 });
 
 test('Ask hands a card or a feed item to the page chat as its context', async ({ page }) => {
   await page.evaluate(() => {
-    const w = window as any;
-    w.metric.update({value:23,history:[18,20,23],delta:'+3',detail:'Room sensor'});
-    w.activity.update([{title:'Window open',detail:'Check the north room',badge:'Warning',tone:'warn'}]);
+    const w = window as AppHelperWindow;
+    w.metric?.update({value:23,history:[18,20,23],delta:'+3',detail:'Room sensor'});
+    w.activity?.update([{title:'Window open',detail:'Check the north room',badge:'Warning',tone:'warn'}]);
   });
   await page.getByRole('button', { name: 'Ask about Temperature' }).click();
-  const [metricAsk] = await page.evaluate(() => (window as any).chatCalls);
+  const [metricAsk] = await page.evaluate(() => (window as AppHelperWindow).chatCalls ?? []);
   expect(metricAsk.context.label).toBe('Temperature');
   expect(metricAsk.context.data).toMatchObject({ value: 23, unit: '°C', delta: '+3', detail: 'Room sensor', history: [18, 20, 23] });
-  expect(await page.evaluate(() => (window as any).chatOpened)).toBe(1);
+  expect(await page.evaluate(() => (window as AppHelperWindow).chatOpened)).toBe(1);
   await page.getByRole('button', { name: 'Ask about Window open' }).click();
-  const itemAsk = (await page.evaluate(() => (window as any).chatCalls))[1];
+  const itemAsk = (await page.evaluate(() => (window as AppHelperWindow).chatCalls ?? []))[1];
   expect(itemAsk.context).toEqual({ label: 'Alerts: Window open', data: { title: 'Window open', detail: 'Check the north room', badge: 'Warning', tone: 'warn' } });
   // A custom hand-off replaces the page chat.
   await page.getByRole('button', { name: 'Ask about Disk' }).click();
-  expect(await page.evaluate(() => (window as any).customAsk?.label)).toBe('Disk');
-  expect(await page.evaluate(() => (window as any).chatCalls.length)).toBe(2);
+  expect(await page.evaluate(() => (window as AppHelperWindow).customAsk?.label)).toBe('Disk');
+  expect(await page.evaluate(() => (window as AppHelperWindow).chatCalls?.length)).toBe(2);
   await page.getByRole('button', { name: 'Ask about Temperature' }).focus();
   await page.keyboard.press('Enter');
-  expect(await page.evaluate(() => (window as any).chatCalls.length)).toBe(3);
+  expect(await page.evaluate(() => (window as AppHelperWindow).chatCalls?.length)).toBe(3);
 });
 
 test('without a page chat the Ask buttons stay hidden, except a custom hand-off', async ({ page }) => {
-  await page.goto(`${origin}/?noChat`); await page.waitForFunction(() => (window as any).ready);
+  await page.goto(`${origin}/?noChat`); await page.waitForFunction(() => (window as AppHelperWindow).ready);
   await expect(page.getByRole('button', { name: 'Ask about Temperature' })).toBeHidden();
   await expect(page.getByRole('button', { name: 'Ask about Disk' })).toBeVisible();
 });

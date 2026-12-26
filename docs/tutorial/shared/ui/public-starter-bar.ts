@@ -1,6 +1,6 @@
 // Try-Before-You-Fork bar and In-Browser Source Inspector, for any public read-only starter
 // (`openRead && !openWrite`) and any live public page.
-import { createBrowserPageForkProvider, type BrowserForkConfiguration, type BrowserForkRequest } from '@tendriller/core/browser-forks';
+import { createBrowserPageForkProvider, type BrowserForkRequest } from '@tendriller/core/browser-forks';
 import type { PageSession } from '@tendriller/core/page-session';
 import { createSourceRepo } from '@tendriller/core/source';
 import { branded } from '../helpers/brand.ts';
@@ -59,8 +59,8 @@ export function mountPublicStarterBar({
   pageId = configuration.pageId ?? '',
 }: MountPublicStarterBarOptions = {}): { unmount(): void } {
   const pageEndpoint = configuration.page_url ? new URL('_tendril/', pageApiBase(configuration)) : null;
-  const forkPage = pageEndpoint && session?.extensions?.call
-    ? createBrowserPageForkProvider({ session, configuration: configuration as BrowserForkConfiguration })
+  const forkPage = configuration.page_url && pageEndpoint && session?.extensions?.call
+    ? createBrowserPageForkProvider({ session, configuration: { ...configuration, page_url: configuration.page_url } })
     : null;
   if (!openRead) return { unmount() {} };
   // The page log's content reads source blobs from the device or the log service, which the

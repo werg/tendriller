@@ -10,6 +10,8 @@ export type { WireContracts } from './wire.d.mts';
 export type {
   Json,
   ValidationIssue,
+  Caught,
+  Tracer,
   PublicError,
   ErrorResponse,
   Role,

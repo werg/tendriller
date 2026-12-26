@@ -68,7 +68,7 @@ test('every Worker config binds and keeps exactly the exported Durable Object cl
   const configs: [string, WranglerConfigShape][] = ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
     .map(file => [file, JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')) as WranglerConfigShape]);
   configs.push([
-    'scripts/provision.mjs',
+    'scripts/provision.ts',
     deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', suffix: '', zone: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account') as unknown as WranglerConfigShape,
   ]);
   for (const [file, config] of configs) {
@@ -105,7 +105,7 @@ test('deployed hosts keep the default page-log windows: no deployment config nam
   // server/src/log-anchors.ts `testSettlementWindows` honours TEST_PAGE_SETTLEMENT_JSON only on a loopback origin
   const configs: [string, string][] = ['wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
     .map(file => [file, readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8')]);
-  configs.push(['scripts/provision.mjs', JSON.stringify(deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', suffix: '', zone: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account'))]);
+  configs.push(['scripts/provision.ts', JSON.stringify(deploymentConfig({ worker: 'w', service: 'service.tendriller.dev', pages: 'tendriller.site', suffix: '', zone: 'tendriller.site', database: 'd', bucket: 'b' }, 'id', 'account'))]);
   for (const [file, text] of configs) {
     assert.doesNotMatch(text, /TEST_PAGE_SETTLEMENT_JSON/, `${file} names the test hosts' page-log windows`);
     const config = JSON.parse(text.replace(/^\s*\/\/.*$/gm, '')) as WranglerConfigShape;
@@ -139,7 +139,7 @@ test('a credential renewal must keep the build the host reports: a version witho
 test('Team Home public configuration selects the distinct signed host channel', () => {
   const base = 'https://tendriller.dev/team/releases/aaaaaaaaaaaa';
   const pins = { tendriller: '1'.repeat(64), chronolog: '2'.repeat(64), 'chronolog-os': '3'.repeat(64) };
-  assert.throws(() => releasePins(undefined), /install-release-channels.mjs/);
+  assert.throws(() => releasePins(undefined), /install-release-channels\.ts/);
   for (const raw of ['null', '{']) assert.throws(() => releasePins(raw), /Invalid RELEASE_CHANNELS/);
   assert.deepEqual(releasePins(JSON.stringify({ base, pins })).sources.host, { logId: pins.tendriller, logUrl: base + '/_tendril/log' });
   assert.throws(() => releasePins(JSON.stringify({ base, pins: { ...pins, chronolog: pins.tendriller } })), /RELEASE_CHANNELS/);

@@ -32,6 +32,7 @@ import {
   type ContentAddressedStore,
 } from '@chronolog/peer-session/kernel';
 import { standardProgramStanding } from '@chronolog/peer-session/log-service';
+import type { Tracer } from '@tendriller/core/contract';
 import type * as WasmOs from '@chronolog/wasm-os';
 import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
 import type { OsConfig, OsPackage, OsPolicy, OsState, OsSubmission } from '@chronolog/wasm-os/shapes';
@@ -45,10 +46,6 @@ import {
   putUnlessHostHolds,
   withImageJob,
 } from './kit-content.ts';
-
-interface Tracer {
-  span<T>(name: string, run: () => T): T;
-}
 
 // A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
 // when no tracer is installed (every normal run, browsers included), else timed and nested by it.

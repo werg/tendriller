@@ -15,6 +15,124 @@ const compiled = await build({
   } }],
 });
 
+interface LayoutSensorState {
+  active: string[];
+  pending: string[];
+  resources?: Array<{ kind: string; state: string; label: string }>;
+}
+interface LayoutPipeMessage {
+  author: string;
+  operationId: string;
+  channel?: string;
+  to?: string[];
+  text: string;
+  atMs: number;
+  room?: string;
+  inReplyTo?: { author: string; operationId: string };
+  attachments?: unknown[];
+  data?: string;
+}
+interface LayoutPipeRow {
+  id: string;
+  role: string;
+  senderHandle?: string;
+  senderRole?: string;
+  isSelf?: boolean;
+  isPrimary?: boolean;
+  text: string;
+  replyTo?: string;
+}
+interface LayoutBroadcast {
+  id: string;
+  seq: number;
+  kind: string;
+  severity: string;
+  title: string;
+  summary: string;
+  dismissible: boolean;
+}
+interface LayoutSubmittedOp {
+  name: string;
+  payload: Record<string, unknown>;
+  operationId?: string;
+}
+interface LayoutVoiceEvent {
+  type: string;
+  engine?: string;
+  text?: string;
+  mode?: string;
+}
+interface LayoutGlobal {
+  mountUtility: typeof import('../src/utility.ts').mountUtility;
+  createTransportBinding: typeof import('../src/transport.ts').createTransportBinding;
+  createChatStore: typeof import('../src/chat.ts').createChatStore;
+  createAgentsStore: typeof import('../src/agents.ts').createAgentsStore;
+  mountVoiceControls: typeof import('../src/voice/controls.ts').mountVoiceControls;
+}
+interface LayoutApi {
+  transport: ReturnType<LayoutGlobal['createTransportBinding']>['api'];
+  agents: ReturnType<LayoutGlobal['createAgentsStore']>['api'];
+  chat: ReturnType<LayoutGlobal['createChatStore']>['api'];
+  identity: { page: string; base: string; version: number; publication: null; managementUrl: string };
+  publication: {
+    pinned: boolean;
+    updateAvailable?: boolean;
+    onUpdate: (fn: (update: unknown) => void) => () => void;
+    update?: () => void;
+    facets?: Array<{ id: string; title: string; module: string }>;
+  };
+  installation: { status: () => { state: string; platform: string }; on: () => () => void };
+  sensors: { status: () => LayoutSensorState; on: (fn: () => void) => () => void; stopAll: () => void };
+  application?: { available: boolean; backend: unknown };
+  assetUrl?: () => string;
+  on?: (type: string, fn: (value: unknown) => void) => () => void;
+  local?: unknown;
+  broadcasts?: unknown;
+}
+interface LayoutWindow extends Window {
+  Layout?: LayoutGlobal;
+  sensorState?: LayoutSensorState;
+  disposedSensors?: number;
+  updateSensors?: () => void;
+  chatStore?: ReturnType<LayoutGlobal['createChatStore']>;
+  agentsStore?: ReturnType<LayoutGlobal['createAgentsStore']>;
+  api?: LayoutApi;
+  mount?: () => void;
+  disposeUtility?: () => void;
+  installPipe?: (opts?: { title?: string; sink?: unknown[] }) => void;
+  pipe?: { show: (rows: LayoutPipeRow[]) => void };
+  tabs?: Array<string | null>;
+  voice?: unknown;
+  sent?: Array<Record<string, unknown>>;
+  voiceSent?: Array<Record<string, unknown>>;
+  __holdVoiceEvents?: string[];
+  __spoken?: string[];
+  sentMsgs?: Array<Record<string, unknown>>;
+  submitted?: LayoutSubmittedOp[];
+  storedEvents?: LayoutPipeMessage[];
+  failNextSubmit?: boolean;
+  voiceSends?: number;
+  setLocked?: (isLocked: boolean) => void;
+  resolveTranscript?: () => void;
+  undoNotice?: () => void;
+  __voiceAttempts?: number;
+  __ttsEngines?: string[];
+  __events?: LayoutVoiceEvent[];
+  storedBlobs?: Map<string, { bytes: number[]; opts?: { mediaType?: string } }>;
+  submittedOps?: LayoutSubmittedOp[];
+  localCalls?: unknown[][];
+  emit?: (type: string, value: unknown) => void;
+  local?: { session: string; notice: boolean };
+  saves?: number;
+  updateCalls?: number;
+  emitUpdate?: (update: unknown) => void;
+  broadcasts?: LayoutBroadcast[];
+  dismissed?: string[];
+  emitBroadcasts?: () => void;
+  __forkClicked?: number;
+  __tendrilOpenForks?: () => void;
+}
+
 async function fixture(page: Page) {
   await page.route('https://layout.test/**', route => route.fulfill({ contentType: 'text/html', body: `<!doctype html>
     <html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Page utility layout</title>
@@ -31,29 +149,32 @@ async function fixture(page: Page) {
   await page.goto('https://layout.test/');
   await page.addScriptTag({ content: compiled.outputFiles[0].text });
   await page.evaluate(() => {
-    const w = window as any, noop = () => () => {};
+    const w = window as LayoutWindow, noop = () => () => {};
     w.sensorState = { active: [], pending: [] };
     w.disposedSensors = 0;
     const cfg = { id: 'layout-page', base: 'https://layout.test/', version: 1, documentPath: null, application: { id: 'a'.repeat(64) }, features: { speech: null, shared_by: 'Owner' } };
-    w.chatStore = w.Layout.createChatStore(cfg);
-    w.agentsStore = w.Layout.createAgentsStore(cfg);
-    w.api = {
-      transport: w.Layout.createTransportBinding().api,
-      agents: w.agentsStore.api,
-      chat: w.chatStore.api,
+    const chatStore = w.Layout!.createChatStore(cfg);
+    const agentsStore = w.Layout!.createAgentsStore(cfg);
+    w.chatStore = chatStore;
+    w.agentsStore = agentsStore;
+    const api: LayoutApi = {
+      transport: w.Layout!.createTransportBinding().api,
+      agents: agentsStore.api,
+      chat: chatStore.api,
       identity: { page: 'layout-page', base: 'https://layout.test/', version: 1, publication: null, managementUrl: 'https://layout.test/manage' },
       publication: { pinned: false, onUpdate: noop },
       installation: { status: () => ({ state: 'unavailable', platform: 'desktop' }), on: noop },
-      sensors: { status: () => w.sensorState, on(fn: () => void) { w.updateSensors = fn; return () => {}; }, stopAll() {
-        w.disposedSensors++; w.sensorState = { active: [], pending: [] }; w.updateSensors();
+      sensors: { status: () => w.sensorState!, on(fn: () => void) { w.updateSensors = fn; return () => {}; }, stopAll() {
+        w.disposedSensors = (w.disposedSensors ?? 0) + 1; w.sensorState = { active: [], pending: [] }; w.updateSensors?.();
       } },
     };
-    w.mount = () => w.disposeUtility = w.Layout.mountUtility(w.api);
+    w.api = api;
+    w.mount = () => { w.disposeUtility = w.Layout!.mountUtility(api as unknown as Parameters<LayoutGlobal['mountUtility']>[0]); };
     // The page's one conversation: an in-memory agent pipe the chat reads and writes like a page log
     w.installPipe = ({ title, sink }: { title?: string; sink?: unknown[] } = {}) => {
       const self = 'e'.repeat(64);
       const keys: Record<string, string> = { atlas: 'a'.repeat(64), scout: 'b'.repeat(64) };
-      let messages: any[] = [];
+      let messages: LayoutPipeMessage[] = [];
       const waiters = new Set<() => void>();
       const changed = () => { for (const wake of [...waiters]) wake(); };
       const op = (operationId: string) => ({ operationId, materialized: async () => ({ outcome: 'accepted' }) });
@@ -64,11 +185,11 @@ async function fixture(page: Page) {
         onStatus: () => () => {},
         describe: () => ({ commands: ['agentMessage', 'agentReceipt', 'agentReaction', 'agentDecide', 'agentRoom'], queries: ['agentFeed'] }),
         async query() { return { value: { messages, activity: [], receipts: {}, controls: {} } }; },
-        async command(name: string, input: any, { operationId }: { operationId: string }) {
+        async command(name: string, input: { to?: string[]; text?: string; room?: string; inReplyTo?: { author: string; operationId: string } }, { operationId }: { operationId: string }) {
           if (name === 'agentMessage') {
             sink?.push(JSON.parse(JSON.stringify(input)));
             stored.add(operationId);
-            messages = [...messages, { author: self, operationId, channel: 'chat', to: input.to ?? [], text: input.text, atMs: Date.now(), ...(input.room ? { room: input.room } : {}), ...(input.inReplyTo ? { inReplyTo: input.inReplyTo } : {}) }];
+            messages = [...messages, { author: self, operationId, channel: 'chat', to: input.to ?? [], text: input.text ?? '', atMs: Date.now(), ...(input.room ? { room: input.room } : {}), ...(input.inReplyTo ? { inReplyTo: input.inReplyTo } : {}) }];
             setTimeout(changed, 0);
           }
           return op(operationId);
@@ -84,23 +205,24 @@ async function fixture(page: Page) {
       };
       // Show a conversation given as chat rows: my rows are mine, an agent's are signed by its key
       w.pipe = {
-        show(rows: any[]) {
+        show(rows: LayoutPipeRow[]) {
           messages = rows.map((row, i) => ({
-            author: row.isSelf ? self : row.role === 'agent' ? keys[row.senderHandle] ?? 'c'.repeat(64) : 'd'.repeat(64),
+            author: row.isSelf ? self : row.role === 'agent' ? keys[row.senderHandle ?? ''] ?? 'c'.repeat(64) : 'd'.repeat(64),
             operationId: row.id, channel: 'chat', to: [], text: row.text, atMs: 1_700_000_000_000 + i * 60_000,
             ...(row.replyTo ? { inReplyTo: { author: rows.find(r => r.id === row.replyTo)?.isSelf ? self : 'a'.repeat(64), operationId: row.replyTo } } : {}),
           }));
           changed();
         },
       };
-      w.api.application = { available: true, backend };
+      api.application = { available: true, backend };
       w.disposeUtility?.();
-      w.mount();
-      if (title) w.chatStore.api.configure({ title });
+      w.mount?.();
+      if (title) chatStore.api.configure({ title });
     };
     w.mount();
-    w.tabs = [];
-    document.querySelectorAll('#tabs button').forEach(button => button.addEventListener('click', () => w.tabs.push(button.textContent)));
+    const tabs: Array<string | null> = [];
+    w.tabs = tabs;
+    document.querySelectorAll('#tabs button').forEach(button => button.addEventListener('click', () => tabs.push(button.textContent)));
   });
 }
 
@@ -138,7 +260,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 320, height: 568 
     expect(positioned.right).toBeCloseTo(viewport.width - 20, 2);
     expect(positioned.publishedWidth).toBeCloseTo(positioned.width, 3);
     for (const name of ['Overview', 'Notes', 'Machines', 'More']) await page.getByRole('button', { name, exact: true }).click();
-    expect(await page.evaluate(() => (window as any).tabs)).toEqual(['Overview', 'Notes', 'Machines', 'More']);
+    expect(await page.evaluate(() => (window as LayoutWindow).tabs)).toEqual(['Overview', 'Notes', 'Machines', 'More']);
     await page.screenshot({ path: testInfo.outputPath('after-clearance.png') });
 
     const options = page.getByRole('button', { name: 'Page options', exact: true });
@@ -156,10 +278,11 @@ test('geometry tracks wrapped sensors and the voice dock follows changes without
   await page.setViewportSize({ width: 390, height: 844 }); await fixture(page);
   await page.addStyleTag({ content: ':root{--tendril-utility-inset-bottom:72px;--tendril-utility-inset-right:20px}' });
   await page.evaluate(() => {
-    const w = window as any; w.voice = w.Layout.mountVoiceControls(w.api);
+    const w = window as LayoutWindow;
+    w.voice = w.Layout!.mountVoiceControls(w.api as unknown as Parameters<LayoutGlobal['mountVoiceControls']>[0]);
     w.sensorState = { active: [], pending: [], resources: [{ kind: 'camera', state: 'active', label: 'Front camera observation stream' },
       { kind: 'location', state: 'pending', label: 'Precise location for this observation' }] };
-    w.updateSensors();
+    w.updateSensors?.();
   });
   await expect.poll(async () => { const box = await geometry(page); return box.publishedHeight === box.height && box.height > 54; }).toBe(true);
   let box = await geometry(page);
@@ -175,7 +298,7 @@ test('geometry tracks wrapped sensors and the voice dock follows changes without
   expect((await page.locator('tendril-voice-controls').boundingBox())!.y).toBeGreaterThanOrEqual(11);
   await page.getByRole('button', { name: 'Close voice input' }).click();
   await page.getByRole('button', { name: /^Stop Front camera/ }).click();
-  expect(await page.evaluate(() => (window as any).disposedSensors)).toBe(1);
+  expect(await page.evaluate(() => (window as LayoutWindow).disposedSensors)).toBe(1);
   await expect.poll(async () => (await geometry(page)).publishedHeight).toBe(54);
   box = await geometry(page); expect(box.voiceBottom).toBeCloseTo(box.top - 10, 3);
 });
@@ -186,7 +309,7 @@ for (const width of [320]) {
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw Error('denied'); } } });
-      const w = window as any; w.disposeUtility(); w.mount();
+      const w = window as LayoutWindow; w.disposeUtility?.(); w.mount?.();
     });
     await page.getByRole('button', { name: 'Page options', exact: true }).click();
     await page.getByRole('button', { name: /Share & invite/ }).click();
@@ -223,7 +346,7 @@ for (const width of [320]) {
     await page.evaluate(() => {
       Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
-      const w = window as any; w.disposeUtility(); w.mount();
+      const w = window as LayoutWindow; w.disposeUtility?.(); w.mount?.();
     });
     await page.getByRole('button', { name: 'Page options', exact: true }).click();
     await page.getByRole('button', { name: /Share & invite/ }).click();
@@ -273,7 +396,7 @@ for (const width of [320]) {
         ],
       } });
     });
-    await page.evaluate(() => { const w = window as any; w.disposeUtility(); w.mount(); });
+    await page.evaluate(() => { const w = window as LayoutWindow; w.disposeUtility?.(); w.mount?.(); });
     await page.getByRole('button', { name: 'Page options', exact: true }).click();
     await page.getByRole('button', { name: /Agents & MCP/ }).click();
     await page.getByRole('tab', { name: 'Add agent', exact: true }).click();
@@ -310,18 +433,18 @@ test('Talk button glows on incoming messages, opens modal chat with agent & user
     ],
   } }));
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as LayoutWindow;
     w.sent = [];
-    w.installPipe({ title: 'Workspace chat', sink: w.sent });
-    w.pipe.show([
+    w.installPipe?.({ title: 'Workspace chat', sink: w.sent });
+    w.pipe?.show([
       { id: 'm1', role: 'user', senderHandle: 'alex', senderRole: 'owner', isSelf: true, text: 'Hello @atlas' },
     ]);
   });
   // The first conversation the chat reads is history; what arrives after it is new
-  await page.waitForFunction(() => (window as any).chatStore.api.snapshot().messages.length === 1);
+  await page.waitForFunction(() => (window as LayoutWindow).chatStore?.api.snapshot().messages.length === 1);
   await page.evaluate(() => {
-    const w = window as any;
-    w.pipe.show([
+    const w = window as LayoutWindow;
+    w.pipe?.show([
       { id: 'm1', role: 'user', senderHandle: 'alex', senderRole: 'owner', isSelf: true, text: 'Hello @atlas' },
       { id: 'm2', role: 'agent', senderHandle: 'atlas', isPrimary: true, text: 'Hi @alex, ready to help!' },
     ]);
@@ -348,7 +471,7 @@ test('Talk button glows on incoming messages, opens modal chat with agent & user
   await expect(input).toHaveValue('@sam ');
   await input.fill('@scout check this');
   await input.press('Enter');
-  expect(await page.evaluate(() => (window as any).sent)).toEqual([
+  expect(await page.evaluate(() => (window as LayoutWindow).sent)).toEqual([
     expect.objectContaining({ text: '@scout check this' }),
   ]);
 
@@ -393,10 +516,10 @@ test('desktop chat icon hover-expands to reveal mic without shifting, supporting
     }`,
   }));
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as LayoutWindow;
     w.voiceSent = [];
-    w.api.assetUrl = () => 'https://layout.test/voice-fixture.mjs';
-    w.installPipe({ title: 'Dark chat', sink: w.voiceSent });
+    w.api!.assetUrl = () => 'https://layout.test/voice-fixture.mjs';
+    w.installPipe?.({ title: 'Dark chat', sink: w.voiceSent });
   });
   const talkBtn = page.getByRole('button', { name: 'Talk to assistant', exact: true });
   const voiceBtn = page.getByRole('button', { name: 'Voice input', exact: true });
@@ -430,7 +553,7 @@ test('desktop chat icon hover-expands to reveal mic without shifting, supporting
   await expect(page.getByText('Listening… release to send')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('hold-to-talk-dark.png') });
   await page.mouse.up();
-  await expect.poll(() => page.evaluate(() => (window as any).voiceSent)).toEqual([
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).voiceSent)).toEqual([
     expect.objectContaining({ text: 'Check the greenhouse sensors' }),
   ]);
 
@@ -444,8 +567,8 @@ test('desktop chat icon hover-expands to reveal mic without shifting, supporting
   await page.mouse.move(10, 10);
   await expect.poll(async () => (await stopVoiceBtn.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(40);
   await stopVoiceBtn.click();
-  await expect.poll(() => page.evaluate(() => (window as any).voiceSent.length)).toBe(2);
-  expect(await page.evaluate(() => (window as any).__holdVoiceEvents)).toEqual(['start', 'finish', 'start', 'finish']);
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).voiceSent?.length)).toBe(2);
+  expect(await page.evaluate(() => (window as LayoutWindow).__holdVoiceEvents)).toEqual(['start', 'finish', 'start', 'finish']);
 
   await page.getByRole('button', { name: 'Page options', exact: true }).click();
   await page.screenshot({ path: testInfo.outputPath('options-menu-dark.png') });
@@ -479,10 +602,10 @@ test('toggling spoken replies in chat modal speaks new agent messages and suppor
   }));
   await routeRoster(page);
   await page.evaluate(() => {
-    const w = window as any;
-    w.api.assetUrl = () => 'https://layout.test/voice-speak-fixture.mjs';
-    w.installPipe({ title: 'Voice chat' });
-    w.pipe.show([
+    const w = window as LayoutWindow;
+    w.api!.assetUrl = () => 'https://layout.test/voice-speak-fixture.mjs';
+    w.installPipe?.({ title: 'Voice chat' });
+    w.pipe?.show([
       { id: 'm1', role: 'agent', senderHandle: 'atlas', text: 'Earlier message before speaker enabled.' },
     ]);
   });
@@ -493,23 +616,23 @@ test('toggling spoken replies in chat modal speaks new agent messages and suppor
   await speakerBtn.click();
   await expect(speakerBtn).toHaveAttribute('aria-pressed', 'true');
   // Historical message should NOT auto-replay just from toggling on
-  expect(await page.evaluate(() => (window as any).__spoken)).toEqual([]);
+  expect(await page.evaluate(() => (window as LayoutWindow).__spoken)).toEqual([]);
 
   // New arriving agent reply IS spoken aloud automatically
   await page.evaluate(() => {
-    const w = window as any;
-    w.pipe.show([
+    const w = window as LayoutWindow;
+    w.pipe?.show([
       { id: 'm1', role: 'agent', senderHandle: 'atlas', text: 'Earlier message before speaker enabled.' },
       { id: 'm2', role: 'agent', senderHandle: 'atlas', text: 'Greenhouse temperature is 22 degrees.' },
     ]);
   });
-  await expect.poll(() => page.evaluate(() => (window as any).__spoken)).toEqual([
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).__spoken)).toEqual([
     'Greenhouse temperature is 22 degrees.',
   ]);
 
   // Clicking the per-message Read reply aloud button speaks that specific message on demand
   await dialog.getByRole('button', { name: 'Read reply aloud', exact: true }).first().click();
-  await expect.poll(() => page.evaluate(() => (window as any).__spoken)).toEqual([
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).__spoken)).toEqual([
     'Greenhouse temperature is 22 degrees.',
     'Earlier message before speaker enabled.',
   ]);
@@ -518,15 +641,15 @@ test('toggling spoken replies in chat modal speaks new agent messages and suppor
   await speakerBtn.click();
   await expect(speakerBtn).toHaveAttribute('aria-pressed', 'false');
   await page.evaluate(() => {
-    const w = window as any;
-    w.pipe.show([
+    const w = window as LayoutWindow;
+    w.pipe?.show([
       { id: 'm1', role: 'agent', senderHandle: 'atlas', text: 'Earlier message before speaker enabled.' },
       { id: 'm2', role: 'agent', senderHandle: 'atlas', text: 'Greenhouse temperature is 22 degrees.' },
       { id: 'm3', role: 'agent', senderHandle: 'atlas', text: 'Should stay silent.' },
     ]);
   });
   await page.waitForTimeout(40);
-  expect(await page.evaluate(() => (window as any).__spoken)).toEqual([
+  expect(await page.evaluate(() => (window as LayoutWindow).__spoken)).toEqual([
     'Greenhouse temperature is 22 degrees.',
     'Earlier message before speaker enabled.',
   ]);
@@ -560,10 +683,10 @@ test('tapping outside closes Page options and chat composer merges Stop+Send vs 
     }`,
   }));
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as LayoutWindow;
     w.sentMsgs = [];
-    w.api.assetUrl = () => 'https://layout.test/voice-composer-fixture.mjs';
-    w.installPipe({ title: 'Clean chat', sink: w.sentMsgs });
+    w.api!.assetUrl = () => 'https://layout.test/voice-composer-fixture.mjs';
+    w.installPipe?.({ title: 'Clean chat', sink: w.sentMsgs });
   });
 
   // 1) Tapping anywhere else on the page closes the Page options popover
@@ -593,7 +716,7 @@ test('tapping outside closes Page options and chat composer merges Stop+Send vs 
   await expect(stopAndSend).toContainText('Send');
   await page.screenshot({ path: testInfo.outputPath('chat-composer-voice-send.png') });
   await stopAndSend.click();
-  await expect.poll(() => page.evaluate(() => (window as any).sentMsgs)).toEqual([
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).sentMsgs)).toEqual([
     expect.objectContaining({ text: 'Water the tomatoes' }),
   ]);
 
@@ -608,7 +731,7 @@ test('tapping outside closes Page options and chat composer merges Stop+Send vs 
   await page.screenshot({ path: testInfo.outputPath('chat-composer-voice-draft.png') });
   await stopToDraft.click();
   await expect(input).toHaveValue('Draft note to review');
-  expect(await page.evaluate(() => (window as any).sentMsgs.length)).toBe(1);
+  expect(await page.evaluate(() => (window as LayoutWindow).sentMsgs?.length)).toBe(1);
 });
 
 test('mobile full-screen chat tracks visualViewport when soft keyboard opens without hiding feed or composer', async ({ browser }, testInfo) => {
@@ -617,9 +740,9 @@ test('mobile full-screen chat tracks visualViewport when soft keyboard opens wit
   try {
     await fixture(page);
     await page.evaluate(() => {
-      const w = window as any;
-      w.installPipe({ title: 'Mobile chat' });
-      w.pipe.show([
+      const w = window as LayoutWindow;
+      w.installPipe?.({ title: 'Mobile chat' });
+      w.pipe?.show([
         { id: 'm1', role: 'user', senderHandle: 'alex', isSelf: true, text: 'First check-in' },
         { id: 'm2', role: 'agent', senderHandle: 'atlas', isPrimary: true, text: 'Everything looks steady.' },
         { id: 'm3', role: 'user', senderHandle: 'alex', isSelf: true, text: 'How is the soil moisture?' },
@@ -649,8 +772,9 @@ test('mobile full-screen chat tracks visualViewport when soft keyboard opens wit
       const fakeVv = Object.assign(new EventTarget(), { width: 390, height: 460, offsetTop: 40, offsetLeft: 0 });
       Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVv });
       // Re-mount utility with the simulated visualViewport so listener binds cleanly
-      (window as any).disposeUtility();
-      (window as any).mount();
+      const w = window as LayoutWindow;
+      w.disposeUtility?.();
+      w.mount?.();
     });
     await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
     const kbDialog = page.getByRole('dialog', { name: 'Assistant' });
@@ -698,12 +822,14 @@ test('failed voice send on ENDPOINT_CLOSED preserves transcript without overwrit
     }`,
   }));
   await page.evaluate(() => {
-    const w = window as any;
-    w.api.assetUrl = () => 'https://layout.test/voice-endpoint-closed.mjs';
-    w.submitted = [];
-    w.storedEvents = [];
+    const w = window as LayoutWindow;
+    w.api!.assetUrl = () => 'https://layout.test/voice-endpoint-closed.mjs';
+    const submitted: LayoutSubmittedOp[] = [];
+    const storedEvents: LayoutPipeMessage[] = [];
+    w.submitted = submitted;
+    w.storedEvents = storedEvents;
     w.failNextSubmit = true;
-    w.api.application = {
+    w.api!.application = {
       available: true,
       backend: {
         status: { canAuthor: true, phase: 'ready', connectedPeers: 0 },
@@ -711,31 +837,31 @@ test('failed voice send on ENDPOINT_CLOSED preserves transcript without overwrit
         describe: () => ({ commands: ['agentMessage'], queries: ['agentFeed'] }),
         async query(name: string) {
           if (name !== 'agentFeed') throw new Error('unexpected query');
-          return { value: { messages: w.storedEvents, activity: [], receipts: {} } };
+          return { value: { messages: storedEvents, activity: [], receipts: {} } };
         },
         operations: {
           get: () => null,
           async retry(id: string) {
-            if (!w.storedEvents.some((m: any) => m.operationId === id)) throw Object.assign(new Error('OPERATION_UNKNOWN'), { code: 'OPERATION_UNKNOWN' });
+            if (!storedEvents.some(m => m.operationId === id)) throw Object.assign(new Error('OPERATION_UNKNOWN'), { code: 'OPERATION_UNKNOWN' });
             return { id, operationId: id, stored: true };
           },
           async *subscribe() {},
         },
         async *changes() { /* idle */ },
-        async command(name: string, payload: any, opts: any) {
-          w.submitted.push({ name, payload, operationId: opts?.operationId });
+        async command(name: string, payload: { to?: string[]; text?: string }, opts: { operationId: string }) {
+          submitted.push({ name, payload: payload as Record<string, unknown>, operationId: opts?.operationId });
           if (w.failNextSubmit) {
             w.failNextSubmit = false;
             throw Object.assign(new Error('ENDPOINT_CLOSED'), { code: 'ENDPOINT_CLOSED' });
           }
-          w.storedEvents.push({ author: '00'.repeat(32), operationId: opts.operationId, atMs: Date.now(), channel: 'chat', to: payload.to, text: payload.text });
+          storedEvents.push({ author: '00'.repeat(32), operationId: opts.operationId, atMs: Date.now(), channel: 'chat', to: payload.to, text: payload.text ?? '' });
           return { id: opts.operationId, operationId: opts.operationId, stored: true };
         },
       },
     };
     // Re-mount so chatModal attaches to the installed application backend
-    w.disposeUtility();
-    w.mount();
+    w.disposeUtility?.();
+    w.mount?.();
   });
 
   // Trigger voice dictation from the dock while chat modal is closed -> fails with ENDPOINT_CLOSED
@@ -757,8 +883,8 @@ test('failed voice send on ENDPOINT_CLOSED preserves transcript without overwrit
 
   // Retrying without editing reuses the EXACT same operationId (no duplicate external effect)
   await dialog.getByRole('button', { name: 'Send message', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).submitted.length)).toBe(2);
-  const [firstOpId, secondOpId] = await page.evaluate(() => (window as any).submitted.map((r: any) => r.operationId));
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).submitted?.length)).toBe(2);
+  const [firstOpId, secondOpId] = await page.evaluate(() => (window as LayoutWindow).submitted?.map(r => r.operationId) ?? []);
   expect(secondOpId).toBe(firstOpId);
   await expect(dialog).toContainText('Saved here');
 });
@@ -787,7 +913,7 @@ test('voice review remains a draft after admission arrives, and a page notice ga
     }`,
   }));
   await page.evaluate(() => {
-    const w = window as any, listeners = new Set<(status: unknown) => void>();
+    const w = window as LayoutWindow, listeners = new Set<(status: unknown) => void>();
     const locked = { phase: 'ready', awaitingKeys: true, canAuthor: true, canAuthorData: true, keyState: 'missing-keys', connectedPeers: 1 };
     const backend = {
       status: locked,
@@ -796,16 +922,16 @@ test('voice review remains a draft after admission arrives, and a page notice ga
       async query() { return { value: { messages: [], activity: [], receipts: {} } }; },
       operations: { retry: async () => null, async *subscribe() {} },
       async *changes() {},
-      async command() { w.voiceSends++; return { stored: true }; },
+      async command() { w.voiceSends = (w.voiceSends ?? 0) + 1; return { stored: true }; },
     };
     w.voiceSends = 0;
     w.setLocked = (isLocked: boolean) => {
       backend.status = isLocked ? locked : { ...locked, awaitingKeys: false, keyState: 'ready' };
       for (const fn of listeners) fn(backend.status);
     };
-    w.api.assetUrl = () => 'https://layout.test/voice-review-race.mjs';
-    w.api.application = { available: true, backend };
-    w.disposeUtility(); w.mount();
+    w.api!.assetUrl = () => 'https://layout.test/voice-review-race.mjs';
+    w.api!.application = { available: true, backend };
+    w.disposeUtility?.(); w.mount?.();
   });
   await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Assistant' });
@@ -816,31 +942,31 @@ test('voice review remains a draft after admission arrives, and a page notice ga
   await expect(finish).toHaveAttribute('title', 'Stop recording and review in box');
   await finish.click();
   await page.evaluate(() => {
-    const w = window as any;
-    w.setLocked(false);
-    w.resolveTranscript();
+    const w = window as LayoutWindow;
+    w.setLocked?.(false);
+    w.resolveTranscript?.();
   });
   const box = dialog.getByRole('textbox', { name: 'Message', exact: true });
   const send = dialog.getByRole('button', { name: 'Send message', exact: true });
   await expect(box).toHaveValue('Review this transcript first');
-  expect(await page.evaluate(() => (window as any).voiceSends)).toBe(0);
-  await page.evaluate(() => (window as any).setLocked(true));
+  expect(await page.evaluate(() => (window as LayoutWindow).voiceSends)).toBe(0);
+  await page.evaluate(() => (window as LayoutWindow).setLocked?.(true));
   await expect(send).toBeDisabled({ timeout: 10_000 });
   await expect(dialog.getByText('Waiting for the page key.', { exact: false })).toBeVisible();
-  await page.evaluate(() => (window as any).setLocked(false));
+  await page.evaluate(() => (window as LayoutWindow).setLocked?.(false));
   await expect(send).toBeEnabled();
   await expect(dialog.getByText('Waiting for the page key.', { exact: false })).toBeHidden();
   await expect(box).toHaveValue('Review this transcript first');
   // A page notice that disables the composer keeps the draft, and undoing it re-enables Send
   await page.evaluate(() => {
-    const w = window as any;
-    w.undoNotice = w.chatStore.api.configure({ notice: { message: 'The room is paused.', disableComposer: true } });
+    const w = window as LayoutWindow;
+    w.undoNotice = w.chatStore?.api.configure({ notice: { message: 'The room is paused.', disableComposer: true } });
   });
   await expect(send).toBeDisabled();
   await expect(box).toHaveValue('Review this transcript first');
-  await page.evaluate(() => (window as any).undoNotice());
+  await page.evaluate(() => (window as LayoutWindow).undoNotice?.());
   await expect(send).toBeEnabled();
-  expect(await page.evaluate(() => (window as any).voiceSends)).toBe(0);
+  expect(await page.evaluate(() => (window as LayoutWindow).voiceSends)).toBe(0);
 });
 
 test('the page options bar drags to any corner, snaps there, remembers it and still opens on a tap', async ({ page }, testInfo) => {
@@ -863,25 +989,25 @@ test('the page options bar drags to any corner, snaps there, remembers it and st
   await page.getByRole('button', { name: 'Bottom right', exact: true }).click();
   await expect.poll(async () => { const b = await box(); return b.x + b.width > 340 && b.y + b.height > 740; }).toBe(true);
   await page.getByRole('button', { name: 'Top right', exact: true }).click();
-  await page.evaluate(() => { const w = window as any; w.disposeUtility(); w.mount(); });
+  await page.evaluate(() => { const w = window as LayoutWindow; w.disposeUtility?.(); w.mount?.(); });
   await expect.poll(async () => { const b = await box(); return b.x + b.width > 340 && b.y < 40; }).toBe(true);
 });
 
 test('Share & invite exposes optional Target view selector when facets are mounted and sends view in link creation', async ({ page }) => {
   await page.setViewportSize({ width: 900, height: 800 });
   await fixture(page);
-  const links: any[] = [];
-  let postedBody: any = null;
+  const links: Array<Record<string, unknown>> = [];
+  let postedBody: { role?: string; label?: string; view?: string } | null = null;
   await page.route('https://layout.test/_tendril/links**', async route => {
     const request = route.request();
     if (request.method() === 'POST') {
       postedBody = request.postDataJSON();
       const created = {
         id: 'lnk_view',
-        url: `https://layout.test/kiosk/${postedBody.view ? `?view=${postedBody.view}` : ''}`,
-        role: postedBody.role,
-        label: postedBody.label ?? null,
-        view: postedBody.view ?? null,
+        url: `https://layout.test/kiosk/${postedBody?.view ? `?view=${postedBody.view}` : ''}`,
+        role: postedBody?.role,
+        label: postedBody?.label ?? null,
+        view: postedBody?.view ?? null,
         expires_at: null,
       };
       links.push(created);
@@ -892,15 +1018,15 @@ test('Share & invite exposes optional Target view selector when facets are mount
   });
   await page.route('https://layout.test/_tendril/guests**', route => route.fulfill({ json: { guests: [] } }));
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as LayoutWindow;
     Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => {} } });
-    w.api.publication.facets = [
+    w.api!.publication.facets = [
       { id: 'workspace', title: 'Workspace', module: 'facets/workspace.mjs' },
       { id: 'kiosk', title: 'Wallboard', module: 'facets/kiosk.mjs' },
     ];
-    w.disposeUtility();
-    w.mount();
+    w.disposeUtility?.();
+    w.mount?.();
   });
 
   await page.getByRole('button', { name: 'Page options', exact: true }).click();
@@ -946,8 +1072,8 @@ test('voice recognition errors stay visible on dock tap, dock hold release, and 
     }`,
   }));
   await page.evaluate(() => {
-    const w = window as any;
-    w.api.assetUrl = () => 'https://layout.test/voice-error-fixture.mjs';
+    const w = window as LayoutWindow;
+    w.api!.assetUrl = () => 'https://layout.test/voice-error-fixture.mjs';
   });
 
   // 1) Dock voice tap error stays visible in a persistent alert card instead of disappearing
@@ -986,7 +1112,7 @@ test('voice recognition errors stay visible on dock tap, dock hold release, and 
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   // 3) Chat modal mic error persists with Try again + Dismiss buttons
-  await page.evaluate(() => { (window as any).__voiceAttempts = 0; });
+  await page.evaluate(() => { (window as LayoutWindow).__voiceAttempts = 0; });
   await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Assistant' });
   await dialog.getByRole('button', { name: 'Tap or hold to speak', exact: true }).click();
@@ -1037,8 +1163,8 @@ test('voice generation pill and quick engine bar allow 1-tap activation, neural 
     }`,
   }));
   await page.evaluate(() => {
-    const w = window as any;
-    w.api.assetUrl = () => 'https://layout.test/voice-tts-bar-fixture.mjs';
+    const w = window as LayoutWindow;
+    w.api!.assetUrl = () => 'https://layout.test/voice-tts-bar-fixture.mjs';
   });
 
   await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
@@ -1063,7 +1189,7 @@ test('voice generation pill and quick engine bar allow 1-tap activation, neural 
   await retryBtn.click();
   await expect(retryBtn).toBeHidden();
   await expect(voicePill).toContainText('Neural');
-  expect(await page.evaluate(() => (window as any).__ttsEngines)).toEqual(['browser', 'neural', 'neural']);
+  expect(await page.evaluate(() => (window as LayoutWindow).__ttsEngines)).toEqual(['browser', 'neural', 'neural']);
 });
 
 test('single talk voice input can upgrade in 1 tap to talk-back and model wakeword mode from both chat modal and dock', async ({ page }) => {
@@ -1120,10 +1246,10 @@ test('single talk voice input can upgrade in 1 tap to talk-back and model wakewo
   }));
   await routeRoster(page);
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as LayoutWindow;
     w.sent = [];
-    w.api.assetUrl = () => 'https://layout.test/voice-upgrade-fixture.mjs';
-    w.installPipe({ title: 'Hands-free chat', sink: w.sent });
+    w.api!.assetUrl = () => 'https://layout.test/voice-upgrade-fixture.mjs';
+    w.installPipe?.({ title: 'Hands-free chat', sink: w.sent });
   });
 
   // 1) Start a single talk inside the chat modal, then upgrade in the same go while recording
@@ -1137,20 +1263,20 @@ test('single talk voice input can upgrade in 1 tap to talk-back and model wakewo
 
   // Finish the single utterance -> sends transcript, then automatically arms model wake word
   await dialog.getByRole('button', { name: 'Stop and send voice message', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).sent.length)).toBe(1);
-  await expect.poll(() => page.evaluate(() => (window as any).__events.filter((e: any) => e.type === 'startWake').length)).toBe(1);
-  const firstWake = await page.evaluate(() => (window as any).__events.find((e: any) => e.type === 'startWake'));
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).sent?.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).__events?.filter(e => e.type === 'startWake').length)).toBe(1);
+  const firstWake = await page.evaluate(() => (window as LayoutWindow).__events?.find(e => e.type === 'startWake'));
   expect(firstWake).toMatchObject({ type: 'startWake', mode: 'model' });
 
   // Agent replies -> spoken aloud -> automatically re-arms model wake word after playback completes
   await page.evaluate(() => {
-    (window as any).pipe.show([
+    (window as LayoutWindow).pipe?.show([
       { id: 'u1', role: 'user', text: 'Check the greenhouse sensors' },
       { id: 'a1', role: 'agent', senderHandle: 'atlas', text: 'Humidity is 62 percent.' },
     ]);
   });
-  await expect.poll(() => page.evaluate(() => (window as any).__events.filter((e: any) => e.type === 'speak').length)).toBe(1);
-  await expect.poll(() => page.evaluate(() => (window as any).__events.filter((e: any) => e.type === 'startWake').length)).toBe(2);
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).__events?.filter(e => e.type === 'speak').length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).__events?.filter(e => e.type === 'startWake').length)).toBe(2);
 
   // Stop wake word from the quick bar and close modal
   await dialog.getByRole('button', { name: /Wake:/ }).click();
@@ -1163,7 +1289,7 @@ test('single talk voice input can upgrade in 1 tap to talk-back and model wakewo
   await dockUpgrade.click();
   await expect(page.getByRole('button', { name: 'Talk back + wake on', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Finish voice input', exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).__events.filter((e: any) => e.type === 'startWake').length)).toBe(3);
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).__events?.filter(e => e.type === 'startWake').length)).toBe(3);
   await expect(page.getByText(/Wake word:/)).toBeVisible();
   await page.getByRole('button', { name: 'Stop wake', exact: true }).click();
   await expect(page.getByText(/Wake word:/)).toBeHidden();
@@ -1178,12 +1304,14 @@ test('Standard Page chat attaches, previews, removes, and sends images via Chron
   );
 
   await page.evaluate(() => {
-    const w = window as any;
-    w.storedBlobs = new Map();
-    w.submittedOps = [];
+    const w = window as LayoutWindow;
+    const storedBlobs = new Map<string, { bytes: number[]; opts?: { mediaType?: string } }>();
+    const submittedOps: LayoutSubmittedOp[] = [];
+    w.storedBlobs = storedBlobs;
+    w.submittedOps = submittedOps;
     let blobSeq = 0;
-    const feedMessages: any[] = [];
-    w.api.application = {
+    const feedMessages: LayoutPipeMessage[] = [];
+    w.api!.application = {
       available: true,
       backend: {
         status: { canAuthor: true, phase: 'ready', connectedPeers: 0 },
@@ -1191,24 +1319,24 @@ test('Standard Page chat attaches, previews, removes, and sends images via Chron
         identity: { publicKey: 'aa'.repeat(32) },
         describe: () => ({ commands: ['agentMessage'], queries: ['agentFeed'] }),
         content: {
-          async put(bytes: Uint8Array, opts: any) {
+          async put(bytes: Uint8Array, opts?: { mediaType?: string }) {
             const id = `blob_${++blobSeq}`;
-            w.storedBlobs.set(id, { bytes: Array.from(bytes), opts });
+            storedBlobs.set(id, { bytes: Array.from(bytes), opts });
             return { profile: 'authored-content-v1', id, bytes: bytes.byteLength, mediaType: opts?.mediaType };
           },
-          async get(ref: any) {
+          async get(ref: string | { id?: string }) {
             const key = typeof ref === 'string' ? ref : ref?.id;
-            const entry = w.storedBlobs.get(key);
+            const entry = key ? storedBlobs.get(key) : undefined;
             return entry ? new Uint8Array(entry.bytes) : null;
           },
         },
-        async command(name: string, payload: any, opts: any) {
-          w.submittedOps.push({ name, payload, operationId: opts?.operationId });
+        async command(name: string, payload: { text?: string; attachments?: unknown[]; data?: string }, opts: { operationId: string }) {
+          submittedOps.push({ name, payload: payload as Record<string, unknown>, operationId: opts?.operationId });
           feedMessages.push({
             author: 'aa'.repeat(32),
             operationId: opts?.operationId,
             atMs: Date.now(),
-            text: payload.text,
+            text: payload.text ?? '',
             attachments: payload.attachments,
             data: payload.data,
           });
@@ -1220,8 +1348,8 @@ test('Standard Page chat attaches, previews, removes, and sends images via Chron
         changes() { return { async *[Symbol.asyncIterator]() {} }; },
       },
     };
-    w.disposeUtility();
-    w.mount();
+    w.disposeUtility?.();
+    w.mount?.();
   });
 
   await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
@@ -1243,13 +1371,13 @@ test('Standard Page chat attaches, previews, removes, and sends images via Chron
 
   // Send image-only (no text required!)
   await sendBtn.click();
-  await expect.poll(() => page.evaluate(() => (window as any).submittedOps.length)).toBe(1);
-  const firstOp = await page.evaluate(() => (window as any).submittedOps[0]);
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).submittedOps?.length)).toBe(1);
+  const firstOp = await page.evaluate(() => (window as LayoutWindow).submittedOps![0]);
   expect(firstOp.name).toBe('agentMessage');
   expect(firstOp.payload.text).toBe('Sent an image');
   expect(firstOp.payload.attachments).toHaveLength(1);
-  expect(firstOp.payload.attachments[0]).toMatchObject({ contentId: 'blob_1', name: 'leaf.png', mime: 'image/png' });
-  expect(JSON.parse(firstOp.payload.data)).toMatchObject({
+  expect((firstOp.payload.attachments as unknown[])[0]).toMatchObject({ contentId: 'blob_1', name: 'leaf.png', mime: 'image/png' });
+  expect(JSON.parse(firstOp.payload.data as string)).toMatchObject({
     attachmentRefs: { blob_1: { profile: 'authored-content-v1', id: 'blob_1' } },
   });
   await expect(dialog.locator('.chat-img-link img')).toHaveCount(1);
@@ -1260,28 +1388,30 @@ test('Standard Page chat attaches, previews, removes, and sends images via Chron
 // and the two plain sign-out choices, with a scripted `tendril.local`.
 async function withLocalCopy(page: Page) {
   await page.evaluate(() => {
-    const w = window as any, listeners = new Map<string, Set<(value: unknown) => void>>();
-    w.localCalls = [];
+    const w = window as LayoutWindow, listeners = new Map<string, Set<(value: unknown) => void>>();
+    const localCalls: unknown[][] = [];
+    w.localCalls = localCalls;
     w.emit = (type: string, value: unknown) => { for (const fn of listeners.get(type) ?? []) fn(value); };
-    w.api.on = (type: string, fn: (value: unknown) => void) => {
+    w.api!.on = (type: string, fn: (value: unknown) => void) => {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type)!.add(fn); return () => listeners.get(type)!.delete(fn);
     };
-    w.local = { session: 'active', notice: false };
-    w.api.local = {
-      get session() { return w.local.session; },
+    const local = { session: 'active', notice: false };
+    w.local = local;
+    w.api!.local = {
+      get session() { return local.session; },
       signInUrl: 'https://layout.test/?_tendril_signin=1',
       async signOut(options: { removeData?: boolean } = {}) {
-        w.localCalls.push(['signOut', Boolean(options.removeData)]);
-        if (!options.removeData) { w.local.session = 'expired'; w.emit('session', 'expired'); }
+        localCalls.push(['signOut', Boolean(options.removeData)]);
+        if (!options.removeData) { local.session = 'expired'; w.emit?.('session', 'expired'); }
       },
       storage: {
-        get notice() { return w.local.notice; },
-        async request() { w.localCalls.push(['request']); return true; },
-        dismissNotice() { w.localCalls.push(['dismiss']); w.local.notice = false; w.emit('storage_notice', { visible: false }); },
+        get notice() { return local.notice; },
+        async request() { localCalls.push(['request']); return true; },
+        dismissNotice() { localCalls.push(['dismiss']); local.notice = false; w.emit?.('storage_notice', { visible: false }); },
       },
     };
-    w.disposeUtility(); w.mount();
+    w.disposeUtility?.(); w.mount?.();
   });
 }
 
@@ -1290,14 +1420,14 @@ for (const viewport of [{ width: 375, height: 740 }]) {
     await page.setViewportSize(viewport); await fixture(page); await withLocalCopy(page);
     const signIn = page.getByRole('status', { name: 'Sign in to sync' });
     await expect(signIn).toBeHidden();
-    await page.evaluate(() => { const w = window as any; w.local.session = 'expired'; w.emit('session', 'expired'); });
+    await page.evaluate(() => { const w = window as LayoutWindow; w.local!.session = 'expired'; w.emit?.('session', 'expired'); });
     await expect(signIn).toBeVisible();
     await expect(signIn.getByRole('link', { name: 'Sign in', exact: true })).toHaveAttribute('href', 'https://layout.test/?_tendril_signin=1');
     // The page stays usable underneath: its own controls still take clicks.
     await page.getByRole('button', { name: 'Notes', exact: true }).click();
-    expect(await page.evaluate(() => (window as any).tabs)).toEqual(['Notes']);
+    expect(await page.evaluate(() => (window as LayoutWindow).tabs)).toEqual(['Notes']);
 
-    await page.evaluate(() => { const w = window as any; w.local.notice = true; w.emit('storage_notice', { visible: true }); });
+    await page.evaluate(() => { const w = window as LayoutWindow; w.local!.notice = true; w.emit?.('storage_notice', { visible: true }); });
     const storage = page.getByRole('status', { name: "Keep this page's data" });
     await expect(storage).toBeVisible();
     for (const box of [await signIn.boundingBox(), await storage.boundingBox()]) {
@@ -1308,7 +1438,7 @@ for (const viewport of [{ width: 375, height: 740 }]) {
     await page.screenshot({ path: testInfo.outputPath('local-first-notices.png') });
     await storage.getByRole('button', { name: 'Keep data on this device' }).click();
     await expect(storage).toBeHidden();
-    expect(await page.evaluate(() => (window as any).localCalls)).toEqual([['request'], ['dismiss']]);
+    expect(await page.evaluate(() => (window as LayoutWindow).localCalls)).toEqual([['request'], ['dismiss']]);
   });
 
   test(`sign-out offers keeping or removing this device's copy at ${viewport.width}px`, async ({ page }, testInfo) => {
@@ -1336,7 +1466,7 @@ for (const viewport of [{ width: 375, height: 740 }]) {
     await page.getByRole('button', { name: 'Page options', exact: true }).click();
     await page.getByRole('button', { name: 'Sign out', exact: true }).click();
     await page.getByRole('dialog', { name: 'Sign out' }).getByRole('button', { name: "Sign out and remove this page's data from this device" }).click();
-    expect(await page.evaluate(() => (window as any).localCalls)).toEqual([['signOut', false], ['signOut', true]]);
+    expect(await page.evaluate(() => (window as LayoutWindow).localCalls)).toEqual([['signOut', false], ['signOut', true]]);
   });
 }
 
@@ -1345,22 +1475,22 @@ for (const viewport of [{ width: 375, height: 740 }]) {
 // content area, exactly where a deferred update card would otherwise cover it.
 async function withUpdatesAndBroadcasts(page: Page) {
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as LayoutWindow;
     const save = document.createElement('button');
     save.id = 'save'; save.textContent = 'Save draft';
     save.style.cssText = 'position:fixed;right:20px;bottom:84px;min-height:44px;padding:0 16px';
     save.addEventListener('click', () => { w.saves = (w.saves ?? 0) + 1; });
     document.body.append(save);
     w.updateCalls = 0;
-    w.api.publication = { pinned: false, updateAvailable: false,
+    w.api!.publication = { pinned: false, updateAvailable: false,
       onUpdate(fn: (update: unknown) => void) { w.emitUpdate = fn; return () => {}; },
-      update() { w.updateCalls++; } };
+      update() { w.updateCalls = (w.updateCalls ?? 0) + 1; } };
     w.broadcasts = [];
     w.dismissed = [];
-    w.api.broadcasts = { active: () => w.broadcasts, list: () => w.broadcasts, refresh: async () => {},
+    w.api!.broadcasts = { active: () => w.broadcasts, list: () => w.broadcasts, refresh: async () => {},
       onChange(fn: () => void) { w.emitBroadcasts = fn; return () => {}; },
-      dismiss(id: string) { w.dismissed.push(id); w.broadcasts = w.broadcasts.filter((b: any) => b.id !== id); w.emitBroadcasts(); } };
-    w.disposeUtility(); w.mount();
+      dismiss(id: string) { w.dismissed!.push(id); w.broadcasts = (w.broadcasts ?? []).filter(b => b.id !== id); w.emitBroadcasts?.(); } };
+    w.disposeUtility?.(); w.mount?.();
   });
 }
 const updateCard = (page: Page) => page.locator('tendril-utility').locator('[aria-label="Publication update"]');
@@ -1383,7 +1513,7 @@ for (const viewport of [{ width: 390, height: 844 }]) {
     await page.setViewportSize(viewport); await fixture(page); await withUpdatesAndBroadcasts(page);
     const card = updateCard(page);
     // Deferred: shows a persistent, dismissible toast with the pause reason + Update now + Later.
-    await page.evaluate(() => (window as any).emitUpdate({ version: 2, kind: 'reload', phase: 'deferred', reasons: ['Unsaved text draft'] }));
+    await page.evaluate(() => (window as LayoutWindow).emitUpdate?.({ version: 2, kind: 'reload', phase: 'deferred', reasons: ['Unsaved text draft'] }));
     const options = page.getByRole('button', { name: 'Page options, new version available', exact: true });
     await expect(options).toBeVisible();
     await expect(optionsDot(page)).toBeVisible();
@@ -1400,12 +1530,12 @@ for (const viewport of [{ width: 390, height: 844 }]) {
     await expect(page.locator('#page-options')).toContainText('Unsaved text draft');
     await page.screenshot({ path: testInfo.outputPath('update-menu.png') });
     await menuUpdate.click();
-    expect(await page.evaluate(() => (window as any).updateCalls)).toBe(1);
+    expect(await page.evaluate(() => (window as LayoutWindow).updateCalls)).toBe(1);
     await page.keyboard.press('Escape');
     await expect(page.locator('#page-options')).toBeHidden();
 
     // Pinned: only the person can act, so the card expands (a phase change needs attention).
-    await page.evaluate(() => (window as any).emitUpdate({ version: 2, kind: 'reload', phase: 'pinned', reasons: [] }));
+    await page.evaluate(() => (window as LayoutWindow).emitUpdate?.({ version: 2, kind: 'reload', phase: 'pinned', reasons: [] }));
     await expect(card).toBeVisible();
     await expect(card).toContainText('New version published');
     const box = (await card.boundingBox())!;
@@ -1421,11 +1551,11 @@ for (const viewport of [{ width: 390, height: 844 }]) {
     await expect(optionsDot(page)).toBeVisible();
     await expect(options).toBeFocused();
     // Repeated ticks for the same version and phase do not bring it back.
-    await page.evaluate(() => (window as any).emitUpdate({ version: 2, kind: 'reload', phase: 'pinned', reasons: [] }));
+    await page.evaluate(() => (window as LayoutWindow).emitUpdate?.({ version: 2, kind: 'reload', phase: 'pinned', reasons: [] }));
     await expect(card).toBeHidden();
 
     // A newer version shows the card again; Escape from the card puts it away and keeps focus on the dock.
-    await page.evaluate(() => (window as any).emitUpdate({ version: 3, kind: 'reload', phase: 'pinned', reasons: [] }));
+    await page.evaluate(() => (window as LayoutWindow).emitUpdate?.({ version: 3, kind: 'reload', phase: 'pinned', reasons: [] }));
     await expect(card).toBeVisible();
     await card.getByRole('button', { name: 'Update now', exact: true }).focus();
     await page.keyboard.press('Escape');
@@ -1433,14 +1563,14 @@ for (const viewport of [{ width: 390, height: 844 }]) {
     await expect(options).toBeFocused();
 
     // The dismissal survives a remount in this tab session.
-    await page.evaluate(() => { const w = window as any; w.disposeUtility(); w.mount();
-      w.emitUpdate({ version: 3, kind: 'reload', phase: 'pinned', reasons: [] }); });
+    await page.evaluate(() => { const w = window as LayoutWindow; w.disposeUtility?.(); w.mount?.();
+      w.emitUpdate?.({ version: 3, kind: 'reload', phase: 'pinned', reasons: [] }); });
     await expect(page.getByRole('button', { name: 'Page options, new version available', exact: true })).toBeVisible();
     await expect(card).toBeHidden();
-    await page.evaluate(() => (window as any).emitUpdate({ version: 4, kind: 'reload', phase: 'pinned', reasons: [] }));
+    await page.evaluate(() => (window as LayoutWindow).emitUpdate?.({ version: 4, kind: 'reload', phase: 'pinned', reasons: [] }));
     await expect(card).toBeVisible();
     // Clearing the update clears the badge and the menu banner.
-    await page.evaluate(() => (window as any).emitUpdate({ version: null, phase: 'current' }));
+    await page.evaluate(() => (window as LayoutWindow).emitUpdate?.({ version: null, phase: 'current' }));
     await expect(card).toBeHidden();
     await expect(page.getByRole('button', { name: 'Page options', exact: true })).toBeVisible();
     await expect(optionsDot(page)).toBeHidden();
@@ -1448,7 +1578,7 @@ for (const viewport of [{ width: 390, height: 844 }]) {
 
   test(`update card follows the dragged dock and leaves the page's own controls free at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport); await fixture(page); await withUpdatesAndBroadcasts(page);
-    await page.evaluate(() => (window as any).emitUpdate({ version: 2, kind: 'reload', phase: 'pinned', reasons: [] }));
+    await page.evaluate(() => (window as LayoutWindow).emitUpdate?.({ version: 2, kind: 'reload', phase: 'pinned', reasons: [] }));
     const card = updateCard(page);
     await expect(card).toBeVisible();
     const before = (await card.boundingBox())!;
@@ -1467,35 +1597,35 @@ for (const viewport of [{ width: 390, height: 844 }]) {
     expect(intersects(after, save)).toBe(false);
     expect(intersects(dock, save)).toBe(false);
     await page.locator('#save').click();
-    expect(await page.evaluate(() => (window as any).saves)).toBe(1);
+    expect(await page.evaluate(() => (window as LayoutWindow).saves)).toBe(1);
     await page.screenshot({ path: testInfo.outputPath('update-card-top-left.png') });
   });
 
   test(`system notices: info/recommended collapse into the dot; urgent cards offer Later while Dismiss stays explicit at ${viewport.width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize(viewport); await fixture(page); await withUpdatesAndBroadcasts(page);
-    const notice = (id: string, seq: number, severity: string, dismissible: boolean) => ({ id, seq, kind: 'maintenance', severity,
+    const notice = (id: string, seq: number, severity: string, dismissible: boolean): LayoutBroadcast => ({ id, seq, kind: 'maintenance', severity,
       title: `Notice ${id}`, summary: 'Scheduled maintenance tonight; pages keep working offline.', dismissible });
     const card = page.locator('tendril-utility').locator('[aria-label="System notice"]');
-    await page.evaluate(n => { const w = window as any; w.broadcasts = [n]; w.emitBroadcasts(); }, notice('r', 1, 'recommended', true));
+    await page.evaluate(n => { const w = window as LayoutWindow; w.broadcasts = [n]; w.emitBroadcasts?.(); }, notice('r', 1, 'recommended', true));
     await expect(optionsDot(page)).toBeVisible();
     await expect(card).toBeHidden();
     await expect(announced(page)).toContainText('Notice r');
 
-    await page.evaluate(n => { const w = window as any; w.broadcasts.push(n); w.emitBroadcasts(); }, notice('a', 2, 'urgent', false));
+    await page.evaluate(n => { const w = window as LayoutWindow; w.broadcasts!.push(n); w.emitBroadcasts?.(); }, notice('a', 2, 'urgent', false));
     await expect(card).toBeVisible();
     await expect(card).toContainText('Notice a');
     await expect(card.getByRole('button', { name: 'Dismiss', exact: true })).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath('broadcast-card.png') });
     await card.getByRole('button', { name: 'Later', exact: true }).click();
     await expect(card).toBeHidden();
-    expect(await page.evaluate(() => (window as any).dismissed)).toEqual([]);
+    expect(await page.evaluate(() => (window as LayoutWindow).dismissed)).toEqual([]);
     await expect(optionsDot(page)).toBeVisible();
 
     // A different urgent notice appears; Dismiss acknowledges it explicitly.
-    await page.evaluate(n => { const w = window as any; w.broadcasts.push(n); w.emitBroadcasts(); }, notice('b', 3, 'critical', true));
+    await page.evaluate(n => { const w = window as LayoutWindow; w.broadcasts!.push(n); w.emitBroadcasts?.(); }, notice('b', 3, 'critical', true));
     await expect(card).toContainText('Notice b');
     await card.getByRole('button', { name: 'Dismiss', exact: true }).click();
-    expect(await page.evaluate(() => (window as any).dismissed)).toEqual(['b']);
+    expect(await page.evaluate(() => (window as LayoutWindow).dismissed)).toEqual(['b']);
     await expect(card).toBeHidden();
   });
 }
@@ -1531,7 +1661,7 @@ test('Agents & MCP modal supports Publisher only role toggle for owners and Fork
       },
     });
   });
-  await page.evaluate(() => { const w = window as any; w.disposeUtility(); w.mount(); });
+  await page.evaluate(() => { const w = window as LayoutWindow; w.disposeUtility?.(); w.mount?.(); });
   await page.getByRole('button', { name: 'Page options', exact: true }).click();
   await page.getByRole('button', { name: /Agents & MCP/ }).click();
   await page.getByRole('tab', { name: 'Add agent', exact: true }).click();
@@ -1558,11 +1688,11 @@ test('Agents & MCP modal supports Publisher only role toggle for owners and Fork
     },
   }));
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as LayoutWindow;
     w.__forkClicked = 0;
-    w.__tendrilOpenForks = () => { w.__forkClicked++; };
-    w.disposeUtility();
-    w.mount();
+    w.__tendrilOpenForks = () => { w.__forkClicked = (w.__forkClicked ?? 0) + 1; };
+    w.disposeUtility?.();
+    w.mount?.();
   });
   await page.getByRole('button', { name: 'Page options', exact: true }).click();
   await page.getByRole('button', { name: /Agents & MCP/ }).click();
@@ -1570,7 +1700,7 @@ test('Agents & MCP modal supports Publisher only role toggle for owners and Fork
   const forkBtn = page.getByRole('button', { name: 'Fork this page to connect your agent' });
   await expect(forkBtn).toBeVisible();
   await forkBtn.click();
-  expect(await page.evaluate(() => (window as any).__forkClicked)).toBe(1);
+  expect(await page.evaluate(() => (window as LayoutWindow).__forkClicked)).toBe(1);
 });
 
 test('a page hands the next message a card context: the chip shows, the message carries it once, and it clears', async ({ page }) => {
@@ -1578,10 +1708,10 @@ test('a page hands the next message a card context: the chip shows, the message 
   await fixture(page);
   await routeRoster(page);
   await page.evaluate(() => {
-    const w = window as any;
+    const w = window as LayoutWindow;
     w.sent = [];
-    w.installPipe({ sink: w.sent });
-    w.chatStore.api.configure({ context: { label: 'Server CPU (92%)', data: { cpu: 0.92 } } });
+    w.installPipe?.({ sink: w.sent });
+    w.chatStore?.api.configure({ context: { label: 'Server CPU (92%)', data: { cpu: 0.92 } } });
   });
   await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Assistant' });
@@ -1589,13 +1719,13 @@ test('a page hands the next message a card context: the chip shows, the message 
   const input = dialog.getByRole('textbox', { name: 'Message', exact: true });
   await input.fill('Why is this high?');
   await input.press('Enter');
-  await expect.poll(() => page.evaluate(() => (window as any).sent.length)).toBe(1);
-  const [sent] = await page.evaluate(() => (window as any).sent);
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).sent?.length)).toBe(1);
+  const [sent] = await page.evaluate(() => (window as LayoutWindow).sent ?? []);
   expect(sent.text).toBe('Why is this high?');
-  expect(JSON.parse(sent.data)).toEqual({ context: { label: 'Server CPU (92%)', data: { cpu: 0.92 } } });
+  expect(JSON.parse(sent.data as string)).toEqual({ context: { label: 'Server CPU (92%)', data: { cpu: 0.92 } } });
   await expect(dialog.getByText('About: Server CPU (92%)', { exact: true })).toBeHidden();
   await input.fill('And now?');
   await input.press('Enter');
-  await expect.poll(() => page.evaluate(() => (window as any).sent.length)).toBe(2);
-  expect(await page.evaluate(() => (window as any).sent[1].data)).toBeUndefined();
+  await expect.poll(() => page.evaluate(() => (window as LayoutWindow).sent?.length)).toBe(2);
+  expect(await page.evaluate(() => (window as LayoutWindow).sent?.[1].data)).toBeUndefined();
 });

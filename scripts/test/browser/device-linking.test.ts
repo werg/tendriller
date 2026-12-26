@@ -53,7 +53,7 @@ interface MountOptions {
 
 async function bundle(): Promise<{ view: string; qr: string }> {
   const view = await build({
-    entryPoints: [root + 'docs/tutorial/shared/helpers/devices-view.mjs'],
+    entryPoints: [root + 'docs/tutorial/shared/helpers/devices-view.ts'],
     bundle: true,
     write: false,
     format: 'esm',

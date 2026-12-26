@@ -17,7 +17,7 @@ export interface Brand {
 }
 
 const DEFAULT_NAME = "Tendriller", DEFAULT_PAGE = "Tendril";
-const COPY = structuredClone(SITE_COPY) as unknown;
+const COPY: Record<string, unknown> = structuredClone(SITE_COPY);
 
 /** The value as a safe https (or `mailto:`, for support) address; anything else is ignored. */
 function address(value: string | undefined, mail = false): string | null {
@@ -39,10 +39,13 @@ export function branded(text: string): string {
   return pageBrand() ? text.replace(/\bTendriller\b(?!-)/g, current.name).replace(/\bTendril(s?)\b/g, `${current.page}$1`) : text;
 }
 
-function rename(target: any, source: any): void {
+function rename(target: Record<string, unknown>, source: Record<string, unknown>): void {
   for (const key of Object.keys(source)) {
-    if (typeof source[key] === "string") target[key] = branded(source[key]);
-    else if (source[key] && typeof source[key] === "object") rename(target[key], source[key]);
+    const val = source[key];
+    if (typeof val === "string") target[key] = branded(val);
+    else if (val && typeof val === "object" && target[key] && typeof target[key] === "object") {
+      rename(target[key] as Record<string, unknown>, val as Record<string, unknown>);
+    }
   }
 }
 

@@ -189,11 +189,34 @@ test.afterAll(async () => {
   await closed;
 });
 
+interface AgentsModalAgent {
+  id: string;
+  handle: string;
+  bio: string;
+  public_key: string;
+  kind: string;
+  is_primary: boolean;
+  granted_at: number;
+}
+interface AgentsModalWindow extends Window {
+  ready?: boolean;
+  grantPosts?: Array<{ agent: string; granted: boolean }>;
+  joinPosts?: Array<{ role: string }>;
+  policyPuts?: boolean[];
+  copiedTexts?: string[];
+  primaryChanges?: string[];
+  mcpConnectCalls?: Array<{ grantId: string; handle: string }>;
+  mcpDisconnected?: string[];
+  extraJoinedAgent?: AgentsModalAgent;
+  agentsStore?: { api: { refresh: () => Promise<void> } };
+  mcpDisconnector?: { off: () => void; on: () => void };
+}
+
 test('a member who does not manage the page brings their own agent into the conversation and can remove it', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', err => pageErrors.push(String(err)));
   await page.goto(`${origin}/?member`);
-  await page.waitForFunction(() => (window as any).ready || false, null, { timeout: 5000 }).catch(e => { throw Error(`Boot failed: ${pageErrors.join('; ') || e.message}`); });
+  await page.waitForFunction(() => (window as AgentsModalWindow).ready || false, null, { timeout: 5000 }).catch(e => { throw Error(`Boot failed: ${pageErrors.join('; ') || e.message}`); });
 
   await page.getByRole('button', { name: 'Page options' }).click();
   await page.getByRole('button', { name: /Agents & MCP/ }).click();
@@ -206,11 +229,11 @@ test('a member who does not manage the page brings their own agent into the conv
 
   await page.getByLabel('@scout', { exact: true }).check();
   await expect(page.getByText('@scout joined this page\'s conversation as your agent.')).toBeVisible();
-  expect(await page.evaluate(() => (window as any).grantPosts)).toEqual([{ agent: 'ag_scout', granted: true }]);
+  expect(await page.evaluate(() => (window as AgentsModalWindow).grantPosts)).toEqual([{ agent: 'ag_scout', granted: true }]);
 
   await page.getByLabel('@scout', { exact: true }).uncheck();
   await expect(page.getByText('@scout left this page.')).toBeVisible();
-  expect(await page.evaluate(() => (window as any).grantPosts.at(-1))).toEqual({ agent: 'ag_scout', granted: false });
+  expect(await page.evaluate(() => (window as AgentsModalWindow).grantPosts?.at(-1))).toEqual({ agent: 'ag_scout', granted: false });
 
   // Non-owner signed-in member ALSO gets one-click pasteable agent invite (locked to sponsored writer, no role picker).
   await expect(page.getByText('Invite your agent to this page', { exact: true })).toBeVisible();
@@ -218,7 +241,7 @@ test('a member who does not manage the page brings their own agent into the conv
   await page.getByRole('button', { name: 'Generate & copy agent invite' }).click();
   await expect(page.locator('.code-box')).toContainText('Please join my running Tendriller page: "Notes"');
   await expect(page.locator('.code-box')).toContainText('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
-  expect(await page.evaluate(() => (window as any).copiedTexts.at(-1))).toContain('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
+  expect(await page.evaluate(() => (window as AgentsModalWindow).copiedTexts?.at(-1))).toContain('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
   expect(pageErrors).toEqual([]);
 });
 
@@ -226,7 +249,7 @@ test('owner chooses access tier, generates and auto-copies pasteable agent invit
   const pageErrors: string[] = [];
   page.on('pageerror', err => pageErrors.push(String(err)));
   await page.goto(origin);
-  await page.waitForFunction(() => (window as any).ready || false, null, { timeout: 5000 });
+  await page.waitForFunction(() => (window as AgentsModalWindow).ready || false, null, { timeout: 5000 });
 
   // Share & invite -> Invite person offers a direct jump to Agents & MCP
   await page.getByRole('button', { name: 'Page options' }).click();
@@ -240,22 +263,23 @@ test('owner chooses access tier, generates and auto-copies pasteable agent invit
   await roleSelect.selectOption('collaborator');
   await page.getByRole('button', { name: 'Generate & copy agent invite' }).click();
 
-  expect(await page.evaluate(() => (window as any).joinPosts.at(-1))).toEqual({ role: 'collaborator' });
+  expect(await page.evaluate(() => (window as AgentsModalWindow).joinPosts?.at(-1))).toEqual({ role: 'collaborator' });
   await expect(page.locator('.code-box')).toContainText('Role: collaborator');
   await expect(page.locator('.code-box')).toContainText('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
-  expect(await page.evaluate(() => (window as any).copiedTexts.at(-1))).toContain('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
+  expect(await page.evaluate(() => (window as AgentsModalWindow).copiedTexts?.at(-1))).toContain('tj_aaaaaaaaaaaaaaaaaaaaaaaaaa');
 
   // Existing granted agent has one-click Copy prompt handoff button
   await page.getByRole('button', { name: 'Copy setup prompt for @reviewer' }).click();
-  expect(await page.evaluate(() => (window as any).copiedTexts.at(-1))).toContain('tendril join ');
+  expect(await page.evaluate(() => (window as AgentsModalWindow).copiedTexts?.at(-1))).toContain('tendril join ');
 
   // When the invited agent joins, live roster update automatically confirms arrival in the modal
   await page.evaluate(async () => {
-    (window as any).extraJoinedAgent = {
+    const w = window as AgentsModalWindow;
+    w.extraJoinedAgent = {
       id: 'ag_newbot', handle: 'newbot', bio: 'Freshly invited', public_key: '9'.repeat(64),
       kind: 'workspace', is_primary: false, granted_at: 99,
     };
-    await (window as any).agentsStore.api.refresh();
+    await w.agentsStore?.api.refresh();
   });
   await expect(page.getByText(/@newbot joined this page automatically!/)).toBeVisible();
 
@@ -264,7 +288,7 @@ test('owner chooses access tier, generates and auto-copies pasteable agent invit
   await expect(memberPolicyToggle).toBeChecked();
   await memberPolicyToggle.uncheck();
   await expect(page.getByText('Only the page owner can invite or add new agents.')).toBeVisible();
-  expect(await page.evaluate(() => (window as any).policyPuts)).toEqual([false]);
+  expect(await page.evaluate(() => (window as AgentsModalWindow).policyPuts)).toEqual([false]);
   expect(pageErrors).toEqual([]);
 });
 
@@ -272,7 +296,7 @@ test('non-owner member sees invite generator hidden when owner disables member a
   const pageErrors: string[] = [];
   page.on('pageerror', err => pageErrors.push(String(err)));
   await page.goto(`${origin}/?member&noMemberAgents`);
-  await page.waitForFunction(() => (window as any).ready || false, null, { timeout: 5000 });
+  await page.waitForFunction(() => (window as AgentsModalWindow).ready || false, null, { timeout: 5000 });
 
   await page.getByRole('button', { name: 'Page options' }).click();
   await page.getByRole('button', { name: /Agents & MCP/ }).click();
@@ -286,7 +310,7 @@ test('Page options -> Agents & MCP supports primary selection and one-click Host
   const pageErrors: string[] = [];
   page.on('pageerror', err => pageErrors.push(String(err)));
   await page.goto(origin);
-  await page.waitForFunction(() => (window as any).ready || false, null, { timeout: 5000 }).catch(e => { throw Error(`Boot failed: ${pageErrors.join('; ') || e.message}`); });
+  await page.waitForFunction(() => (window as AgentsModalWindow).ready || false, null, { timeout: 5000 }).catch(e => { throw Error(`Boot failed: ${pageErrors.join('; ') || e.message}`); });
 
   await page.getByRole('button', { name: 'Page options' }).click();
   await page.getByRole('button', { name: /Agents & MCP/ }).click();
@@ -304,7 +328,7 @@ test('Page options -> Agents & MCP supports primary selection and one-click Host
   // One-click connect seals keys via registered connector and adds @chatgpt to roster
   await mcpBox.getByRole('button', { name: 'Connect to this page' }).click();
   await expect(mcpBox).toContainText('Connected as @chatgpt');
-  expect(await page.evaluate(() => (window as any).mcpConnectCalls)).toEqual([
+  expect(await page.evaluate(() => (window as AgentsModalWindow).mcpConnectCalls)).toEqual([
     expect.objectContaining({ grantId: 'og_1', handle: 'chatgpt' }),
   ]);
 
@@ -315,37 +339,37 @@ test('Page options -> Agents & MCP supports primary selection and one-click Host
 
   const primarySelect = page.getByLabel('Primary agent');
   await primarySelect.selectOption('mcp:og_1');
-  expect(await page.evaluate(() => (window as any).primaryChanges.at(-1))).toBe('mcp:og_1');
+  expect(await page.evaluate(() => (window as AgentsModalWindow).primaryChanges?.at(-1))).toBe('mcp:og_1');
 
   // Without the page app's administrator session, the panel says so instead of offering a no-op.
   await page.getByRole('tab', { name: 'Hosted MCP' }).click();
-  await page.evaluate(() => (window as any).mcpDisconnector.off());
+  await page.evaluate(() => (window as AgentsModalWindow).mcpDisconnector?.off());
   await expect(mcpBox).toContainText('Disconnect needs an administrator device');
   await expect(mcpBox.getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
 
   // Owner can disconnect immediately from Hosted MCP tab
-  await page.evaluate(() => (window as any).mcpDisconnector.on());
+  await page.evaluate(() => (window as AgentsModalWindow).mcpDisconnector?.on());
   await mcpBox.getByRole('button', { name: 'Disconnect' }).click();
   await expect(mcpBox).toContainText('Not connected');
-  expect(await page.evaluate(() => (window as any).mcpDisconnected)).toEqual(['og_1']);
+  expect(await page.evaluate(() => (window as AgentsModalWindow).mcpDisconnected)).toEqual(['og_1']);
 });
 
 test('Hosted MCP keeps the typed handle when the roster re-renders the cards before Connect', async ({ page }) => {
   // Regression: staging qualification typed a handle, a roster/grants refresh rebuilt the cards,
   // and Connect then sent the default handle, so "Connected as @<typed>" never appeared.
   await page.goto(origin);
-  await page.waitForFunction(() => (window as any).ready || false, null, { timeout: 5000 });
+  await page.waitForFunction(() => (window as AgentsModalWindow).ready || false, null, { timeout: 5000 });
   await page.getByRole('button', { name: 'Page options' }).click();
   await page.getByRole('button', { name: /Agents & MCP/ }).click();
   await page.getByRole('tab', { name: 'Hosted MCP' }).click();
   const card = page.locator('.agent-mcp-box li.agent-card').first();
   await card.getByRole('textbox').fill('reviewer');
   // Any roster change (a host notice, the modal's own refresh) rebuilds every card.
-  await page.evaluate(() => (window as any).agentsStore.api.refresh());
+  await page.evaluate(() => (window as AgentsModalWindow).agentsStore?.api.refresh());
   await expect(card.getByRole('textbox')).toHaveValue('reviewer');
   await card.getByRole('button', { name: 'Connect to this page', exact: true }).click();
   await expect(card).toContainText('Connected as @chatgpt');
-  expect(await page.evaluate(() => (window as any).mcpConnectCalls)).toEqual([
+  expect(await page.evaluate(() => (window as AgentsModalWindow).mcpConnectCalls)).toEqual([
     expect.objectContaining({ grantId: 'og_1', handle: 'reviewer' }),
   ]);
 });

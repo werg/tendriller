@@ -28,7 +28,7 @@ export interface RoomPeerMedia {
   readonly available: boolean;
   addTrack(track: MediaStreamTrack, stream: MediaStream): unknown;
   removeTrack(sender: unknown): void;
-  onTrack(listener: (event: { track: MediaStreamTrack; streams: readonly MediaStream[] }) => void): unknown;
+  onTrack(listener: (event: { readonly track: unknown; readonly streams: readonly unknown[] }) => void): unknown;
   onNegotiationFailed?(listener: (failure: { readonly failures: number }) => void): unknown;
 }
 
@@ -550,7 +550,9 @@ export function createMediaRoom({
       });
     }
     if (peer.media?.available) {
-      peer.media.onTrack(({ track, streams }: { track?: MediaStreamTrack; streams?: readonly MediaStream[] }) => {
+      peer.media.onTrack(({ track: rawTrack, streams: rawStreams }) => {
+        const track = rawTrack as MediaStreamTrack | undefined;
+        const streams = rawStreams as readonly MediaStream[] | undefined;
         if (!track) return;
         let media = remoteMedia.get(peer.peerId);
         if (!media || media.peer !== peer) remoteMedia.set(peer.peerId, media = { peer, stream: new MediaStream(), tracks: new Map() });

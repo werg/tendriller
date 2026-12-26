@@ -13,14 +13,11 @@ import { openLogPage, readPageBuilderPolicy, watchAccountRoles } from '@tendrill
 import { pageOwnerExtensions, type AdmissionNotice } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
 import { privateReleaseExtensions } from '@tendriller/core/private-publication';
-import { branchExtensions, publishPageRelease, releaseFileRecord, uploadReleaseAssets } from '@tendriller/core/publication';
+import type { Tracer } from '@tendriller/core/contract';
+import { branchExtensions, publishPageRelease, releaseFileRecord, uploadReleaseAssets, type ReleaseFile } from '@tendriller/core/publication';
 import { pageSession } from '@tendriller/core/page-session';
 import { logPeerExtensions, nativePeerHandles } from '@tendriller/core/log-peers';
 import type { PageContext } from './local.ts';
-
-interface Tracer {
-  span<R>(name: string, run: () => R): R;
-}
 
 // A phase of this work, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it is
 // when no tracer is installed (every normal run, browsers included), else timed and nested by it.
@@ -34,7 +31,7 @@ export type { PageContext };
 export type LogPageOptions = Parameters<typeof openLogPage>[0];
 export type LogApp = Awaited<ReturnType<typeof openLogPage>>['app'];
 export type Definition = Parameters<typeof bindApplicationSession>[1] & Pick<LogPageOptions, 'imports' | 'topics'>;
-export type ReleaseFile = Parameters<typeof releaseFileRecord>[0] extends infer F ? F extends readonly (infer File)[] ? File : never : never;
+export type { ReleaseFile };
 /** A terminal's binding. */
 export interface AttachPolicy {
   capabilities?: readonly string[];

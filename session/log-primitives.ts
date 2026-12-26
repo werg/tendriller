@@ -10,25 +10,15 @@ import type {
   LogPrincipalIdentity,
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex, hexToBytes as decodeHex } from '../contract/codec.ts';
+import type { Caught } from '../contract/index-types.d.mts';
 
-export type { DomainLogGenesis, LogApplicationSession, LogPrincipalIdentity };
+export type { DomainLogGenesis, LogApplicationSession, LogPrincipalIdentity, Caught };
 
 /** Which attachments may call each owner method. */
 export type OwnerAccess = Readonly<Record<string, LogOwnerAccess>>;
 export type SignedFact = Parameters<LogApplicationSession['importFamilyFacts']>[0][number];
 /** The authority registers a session folded. */
 export type AuthorityRegisters = ReturnType<NonNullable<LogApplicationSession['session']['authority']>['latest']>['registers'];
-/**
- * What a caught value may carry (`catch` gives `unknown`): every field is read as if it were missing.
- */
-export type Caught = {
-  readonly code?: string;
-  readonly status?: number;
-  readonly name?: string;
-  readonly message?: string;
-  readonly cause?: unknown;
-} | null | undefined;
-
 export const ANYONE = '@anyone';
 export const PAGE = 'page';
 export const SIGNED_IN = '@signed-in';

@@ -129,6 +129,23 @@ export interface BridgeStatus {
   connectedPeers?: number;
 }
 
+/** Shape written to `.tendriller/consumers/antigravity/<name>/bridge-status.json`. */
+export interface BridgeStatusFile {
+  version: number;
+  pid: number;
+  mode: string;
+  state: string;
+  health: { state: 'healthy' } | { state: 'degraded'; summary: string };
+  workspace: string;
+  conversationCwd: string;
+  conversationId: string | null;
+  lsAddress: string | null;
+  pages: string[];
+  pendingByPage: Record<string, number>;
+  pendingCount: number;
+  updatedAt: string;
+}
+
 /** What the bridge needs of an attached page session. */
 export type BridgeSession = BaseBridgeSession & {
   onStatus?: (listener: (status: BridgeStatus) => void) => () => void;
@@ -2203,7 +2220,7 @@ export async function runAntigravityBridge({
   let activeHealthSummary: string | null = null;
   const writeBridgeStatus = async (bridgeState: string): Promise<void> => {
     const pendingCount = [...pendingByPage.values()].reduce((acc, n) => acc + n, 0);
-    await writeAtomicJson(statusFilePath, {
+    const statusPayload: BridgeStatusFile = {
       version: 1,
       pid: process.pid,
       mode: selected.mode,
@@ -2217,7 +2234,8 @@ export async function runAntigravityBridge({
       pendingByPage: Object.fromEntries(pendingByPage),
       pendingCount,
       updatedAt: new Date().toISOString(),
-    }).catch(() => {});
+    };
+    await writeAtomicJson(statusFilePath, statusPayload).catch(() => {});
   };
 
   const bridgeHealth = createHealthAlertMonitor({

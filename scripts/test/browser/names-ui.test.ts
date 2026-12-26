@@ -86,7 +86,7 @@ async function bundle(): Promise<string> {
     stdin: {
       contents: `export { mountDevices } from './docs/tutorial/shared/helpers/devices-view.ts';
 export { mountNameLine } from './docs/tutorial/shared/helpers/name-line.ts';
-export { adoptDesign, el } from './docs/tutorial/shared/ui/design.mjs';
+export { adoptDesign, el } from './docs/tutorial/shared/ui/design.ts';
 export { watchNameNotice } from './runtime/src/name-notice.ts';
 import { renderQrSvg } from './runtime/src/qr.ts';
 window.tendril = { qrSvg: renderQrSvg };`,

@@ -139,7 +139,7 @@ export interface FakeNamlu {
   before: Record<string, (url: URL) => unknown>;
   held: Record<string, () => unknown>;
   decide: 'allow' | 'deny' | 'close' | 'wait';
-  publisher: string | undefined;
+  publisher: string | null | undefined;
   components: Map<string, Record<string, unknown>>;
   pageFiles: Map<string, unknown>;
   failQuery?: { status: number; body: unknown };

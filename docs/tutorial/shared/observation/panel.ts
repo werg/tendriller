@@ -15,10 +15,10 @@ export interface Pending {
 }
 
 /** A page session bound to `domain.ts`'s definition. */
-export type PageSession = CorePageSession & Pick<BoundApplicationSession, 'command'>;
+export type ObservationPageSession = CorePageSession & Pick<BoundApplicationSession, 'command'>;
 
 export interface MountObservationsOptions extends Omit<SourceOptions, 'session' | 'onState'> {
-  session: PageSession;
+  session: ObservationPageSession;
   container: Element;
   storage?: Storage;
   local?: Window['tendril']['local'];
@@ -37,7 +37,7 @@ function loadPending(storage: Pick<Storage, 'getItem'>, key: string): Pending | 
   return null;
 }
 
-type Inspection = Awaited<ReturnType<Awaited<ReturnType<PageSession['command']>>['inspect']>>;
+type Inspection = Awaited<ReturnType<Awaited<ReturnType<ObservationPageSession['command']>>['inspect']>>;
 
 /**
  * Mount into an authored page after its authenticated session is connected. The pending

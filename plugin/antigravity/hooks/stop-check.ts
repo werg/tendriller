@@ -4,6 +4,7 @@
 // boundary while respecting `continuationActive` (never loops) and user cancellations.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { BridgeStatusFile } from '../../../docs/tutorial/consumers/antigravity-bridge.ts';
 
 /** What Antigravity passes a Stop hook on stdin. */
 interface StopPayload {
@@ -13,14 +14,6 @@ interface StopPayload {
   cwd?: unknown;
   workspacePaths?: unknown;
   conversationId?: unknown;
-}
-
-/** What consumers/antigravity-bridge.mjs writes about itself. */
-interface BridgeStatus {
-  conversationId?: string;
-  state?: string;
-  pendingCount?: number;
-  pendingByPage?: Record<string, number>;
 }
 
 function readStdin(): Promise<string> {
@@ -67,7 +60,7 @@ async function main(): Promise<void> {
       const statusPath = join(base, entry.name, 'bridge-status.json');
       if (!existsSync(statusPath)) continue;
       try {
-        const st = JSON.parse(readFileSync(statusPath, 'utf8')) as BridgeStatus;
+        const st = JSON.parse(readFileSync(statusPath, 'utf8')) as Partial<BridgeStatusFile>;
         if (String(st.conversationId ?? '').toLowerCase() !== convId) continue;
         if (st.state === 'running' && st.pendingCount !== undefined && Number.isSafeInteger(st.pendingCount) && st.pendingCount > 0) {
           const pages = Object.entries(st.pendingByPage ?? {})

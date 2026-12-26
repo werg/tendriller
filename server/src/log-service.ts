@@ -521,7 +521,19 @@ export async function syncForkStatusToParent(
   const style = overrides.style !== undefined
     ? overrides.style
     : tendril.db.get<RoomStyle | null>('room_style', null);
-  const payload: Record<string, unknown> = {
+  const payload: {
+    id: string;
+    deleted?: true;
+    name?: string;
+    description?: string;
+    style?: RoomStyle | null;
+    visibility?: string;
+    publicRead?: boolean;
+    participants?: number;
+    participantCap?: number;
+    expiresAt?: number | null;
+    transitory?: boolean;
+  } = {
     id: tendril.tid,
     ...(overrides.deleted ? { deleted: true } : {
       name,
@@ -2147,8 +2159,16 @@ type GuestUploadWindow = { bucket: number; windowMs: number; counts: Record<stri
  * page's object serves one request at a time and this reads and writes its storage with no await
  * between, so concurrent uploads cannot share a count; an upload id it has seen is not counted again.
  */
-export function countGuestUpload(t: Tendril, body: Record<string, unknown>): { ok: true } | { ok: false; subject: string } {
-  const { logId, uploadId, bucket, windowMs, subjects } = body as { logId?: unknown; uploadId?: unknown; bucket?: unknown; windowMs?: unknown; subjects?: unknown };
+export interface GuestUploadBody {
+  logId?: unknown;
+  uploadId?: unknown;
+  bucket?: unknown;
+  windowMs?: unknown;
+  subjects?: unknown;
+}
+
+export function countGuestUpload(t: Tendril, body: GuestUploadBody): { ok: true } | { ok: false; subject: string } {
+  const { logId, uploadId, bucket, windowMs, subjects } = body;
   if (typeof logId !== 'string' || !/^[a-f0-9]{64}$/u.test(logId) || typeof uploadId !== 'string' || !/^[a-f0-9]{32,64}$/u.test(uploadId) ||
       !Number.isSafeInteger(bucket) || !Number.isSafeInteger(windowMs) || (windowMs as number) <= 0 || !Array.isArray(subjects) || subjects.length > 3 ||
       !subjects.every(s => Array.isArray(s) && typeof s[0] === 'string' && s[0].length <= 4200 && Number.isSafeInteger(s[1]) && s[1] >= 0))

@@ -172,9 +172,9 @@ export async function qualifyFirstAppWorkspace({
   let failure: unknown;
   const start = (): WorkspaceProgramHandle => startWorkspaceProgram({ app, preload, cli, socketDirectory, events });
   const running = (id: string) => (value: WorkspaceEvent): boolean => value.page === id && value.state === 'running';
-  const notes = (args: string[]) => tendril(['--page', slug, ...args]);
+  const tendrilJson = async (args: string[]): Promise<unknown> => tendril(args);
   const command = async (target: string, id: string, text: string): Promise<CommandResponse> => {
-    const result = (await tendril(['--page', target, 'command', 'putNote', JSON.stringify({ noteId: id, text }), '--operation', id, '--wait', 'materialized'])) as unknown as CommandResponse;
+    const result = (await tendrilJson(['--page', target, 'command', 'putNote', JSON.stringify({ noteId: id, text }), '--operation', id, '--wait', 'materialized'])) as CommandResponse;
     assert.equal(result.materialized?.outcome, 'accepted');
     return result;
   };
@@ -223,7 +223,7 @@ export async function qualifyFirstAppWorkspace({
     await peer.request('setup-ready');
     // The page's data path is its log service: the agent syncs with it (no browser-to-agent link)
     report.agent_log_sync = await peer.request('sync-wait');
-    assert.equal(((await notes(['self'])) as unknown as SelfResponse).identity.publicKey, publicKey);
+    assert.equal(((await tendrilJson(['--page', slug, 'self'])) as SelfResponse).identity.publicKey, publicKey);
     const firstCommand = await command(slug, 'workspace-native-exact', 'Optional native workspace author');
     const retry = await command(slug, 'workspace-native-exact', 'Optional native workspace author');
     assert.equal(retry.opId, firstCommand.opId);
@@ -254,15 +254,15 @@ export async function qualifyFirstAppWorkspace({
     // The signed membership names the agent as the page creator; the browser joined without any copied artifact.
     await expect(journalProfile.page.locator('#devices .admission-members')).toContainText(`agent · created this page · key ${agentId.slice(0, 8)}…${agentId.slice(-4)}`, { timeout: 30000 });
     await expect(journalProfile.page.locator('#devices .admission-members')).toContainText('this device');
-    assert.equal(((await tendril(['--page', 'journal', 'self'])) as unknown as SelfResponse).identity.publicKey, publicKey);
+    assert.equal(((await tendrilJson(['--page', 'journal', 'self'])) as SelfResponse).identity.publicKey, publicKey);
     assert.notEqual(
-      ((await notes(['self'])) as unknown as SelfResponse).applicationId,
-      ((await tendril(['--page', 'journal', 'self'])) as unknown as SelfResponse).applicationId,
+      ((await tendrilJson(['--page', slug, 'self'])) as SelfResponse).applicationId,
+      ((await tendrilJson(['--page', 'journal', 'self'])) as SelfResponse).applicationId,
     );
-    await expect.poll(async () => ((await tendril(['--page', 'journal', 'query', 'notes', 'null'])) as unknown as QueryResponse).value.map(row => row.text), { timeout: 30000 }).toContain('Journal browser operation');
+    await expect.poll(async () => ((await tendrilJson(['--page', 'journal', 'query', 'notes', 'null'])) as QueryResponse).value.map(row => row.text), { timeout: 30000 }).toContain('Journal browser operation');
     await command('journal', 'journal-native-exact', 'Journal native operation');
     await expect(journalProfile.page.locator('#notes')).toContainText('Journal native operation');
-    assert.equal(((await notes(['query', 'notes', 'null'])) as unknown as QueryResponse).value.some(row => row.text.includes('Journal ')), false);
+    assert.equal(((await tendrilJson(['--page', slug, 'query', 'notes', 'null'])) as QueryResponse).value.some(row => row.text.includes('Journal ')), false);
     await journalProfile.context.close();
     journalProfile = undefined;
 
@@ -284,10 +284,8 @@ export async function qualifyFirstAppWorkspace({
     program = undefined;
     const offline = await save(first.page, 'Stored with optional agent stopped');
     const originalOffline = await first.page.evaluate(async id => {
-      const win = window as unknown as {
-        tendril: { application: { backend: { operations: { get(id: string | null): Promise<{ inspect(): Promise<{ stored: boolean; author: string; opId: string; authorTimestampMs: number }> } | null> } } } };
-      };
-      const operation = await win.tendril.application.backend.operations.get(id);
+      const backend = window.tendril.application.backend as { operations: { get(id: string | null): Promise<{ inspect(): Promise<{ stored: boolean; author: string; opId: string; authorTimestampMs: number; finalized: boolean }> } | null> } };
+      const operation = await backend.operations.get(id);
       if (!operation) throw Error('Original offline operation is missing');
       return operation.inspect();
     }, offline);
@@ -302,14 +300,14 @@ export async function qualifyFirstAppWorkspace({
     program = start();
     await program.waitFor(value => value.hub === 'connected', 'hub reconnect');
     await program.waitFor(running(primary.id), 'same retained primary device');
-    assert.equal(((await notes(['self'])) as unknown as SelfResponse).identity.publicKey, publicKey);
+    assert.equal(((await tendrilJson(['--page', slug, 'self'])) as SelfResponse).identity.publicKey, publicKey);
     await command(slug, 'native-browser-closed', 'Native work while browser closed');
     await first.page.goto(primary.page_url);
     await expect(first.page.locator('#public-key')).toHaveValue(browserKey, { timeout: 60000 });
     await expect(first.page.locator('#note')).toHaveValue('Draft survives optional agent restart');
     await peer.request('configure', { browserDeviceId: browserKey });
     await expect(first.page.locator('#notes')).toContainText('Native work while browser closed', { timeout: 60000 });
-    await expect.poll(async () => ((await notes(['query', 'notes', 'null'])) as unknown as QueryResponse).value.some(row => row.text === 'Stored with optional agent stopped'), { timeout: 60000 }).toBe(true);
+    await expect.poll(async () => ((await tendrilJson(['--page', slug, 'query', 'notes', 'null'])) as QueryResponse).value.some(row => row.text === 'Stored with optional agent stopped'), { timeout: 60000 }).toBe(true);
     // The agent holds the browser's exact signed write (its fact, author and author time), not a copy
     let importedOffline: { factId: string; authorHex: string; authorTimeMs: number | string } | null = null;
     await expect.poll(async () => {
@@ -323,10 +321,8 @@ export async function qualifyFirstAppWorkspace({
     assert.equal(String(settledOffline.authorTimeMs), String(originalOffline.authorTimestampMs));
     // The page's log service settled the original write: the authoring browser sees it final
     await expect.poll(async () => first.page.evaluate(async ({ id, opId, authorTimestampMs }) => {
-      const win = window as unknown as {
-        tendril: { application: { backend: { operations: { get(id: string | null): Promise<{ inspect(): Promise<{ opId: string; authorTimestampMs: number; finalized: boolean }> } | null> } } } };
-      };
-      const operation = await win.tendril.application.backend.operations.get(id);
+      const backend = window.tendril.application.backend as { operations: { get(id: string | null): Promise<{ inspect(): Promise<{ opId: string; authorTimestampMs: number; finalized: boolean }> } | null> } };
+      const operation = await backend.operations.get(id);
       if (!operation) throw Error('Original browser operation disappeared');
       const inspection = await operation.inspect();
       if (inspection.opId !== opId || inspection.authorTimestampMs !== authorTimestampMs) throw Error('Original signed intent changed');

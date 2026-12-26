@@ -1,6 +1,6 @@
 /** Host handle identity is independent from the application's data and publication grants. */
 export interface ApplicationSelection { readonly id: string }
-export interface ApplicationSubmitOptions { readonly operationId?: string; readonly authorTimestampMs?: bigint }
+export interface ApplicationSubmitOptions { readonly operationId?: string; readonly authorTimestampMs?: bigint; readonly authorTimeMs?: number }
 /** A state of the page log: `digest` changes whenever any topic state does. */
 export interface ApplicationRevisionState {
   readonly digest: string;
@@ -28,7 +28,7 @@ export interface ApplicationOperationInspection {
   readonly opId: string;
   readonly operationId: string;
   readonly stored: boolean;
-  readonly pending: 'dependency' | 'key' | null;
+  readonly pending: 'dependency' | 'key' | { readonly reason: string } | null;
   readonly materialized: MaterializedApplicationOperation | null;
   readonly finalized: boolean;
   readonly excluded: boolean;
@@ -45,7 +45,7 @@ export interface ApplicationOperation {
 export interface ApplicationOperations {
   get(operationId: string): ApplicationOperation | null | Promise<ApplicationOperation | null>;
   /** Retry this original signer's retained signed proposal without minting or retimestamping work. */
-  retry(operationId: string): Promise<ApplicationOperation>;
+  retry(operationId: string): Promise<ApplicationOperation | null>;
   subscribe(options: { readonly operationId: string; readonly signal?: AbortSignal }): AsyncIterable<ApplicationOperationInspection>;
 }
 export interface ApplicationEvents {
@@ -113,10 +113,16 @@ export interface ApplicationBackend<Program = unknown, QueryResult = any, Parame
   readView(options?: { readonly view?: ApplicationView; readonly provisional?: boolean }): ApplicationReadView<QueryResult, Parameter> | Promise<ApplicationReadView<QueryResult, Parameter>>;
   readonly operations: ApplicationOperations;
 }
+/** Input accepted by `ApplicationBinding.install` (including Chronolog's `createApplicationBackend` result). */
+export type ApplicationBackendInput<Program = unknown, QueryResult = any, Parameter = unknown> =
+  Omit<ApplicationBackend<Program, QueryResult, Parameter>, 'submit' | 'changes'> & {
+    submit(input: ApplicationSubmitOptions & { readonly updates: readonly ApplicationTopicUpdate[] }): Promise<ApplicationOperation>;
+    changes?: ApplicationBackend<Program, QueryResult, Parameter>['changes'];
+  };
 export interface ApplicationBinding {
   readonly selection: ApplicationSelection;
   readonly backend: ApplicationBackend;
   readonly available: boolean;
   ready(): Promise<ApplicationBackend>;
-  install(backend: ApplicationBackend): void;
+  install(backend: ApplicationBackendInput): void;
 }

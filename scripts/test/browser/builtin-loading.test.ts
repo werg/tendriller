@@ -40,7 +40,7 @@ async function bundle(): Promise<string> {
   const out = await build({
     stdin: {
       contents: `export { watchBuiltinLoading } from './runtime/src/builtin-loading.ts';
-export { adoptDesign, el } from './docs/tutorial/shared/ui/design.mjs';`,
+export { adoptDesign, el } from './docs/tutorial/shared/ui/design.ts';`,
       resolveDir: root,
       loader: 'ts',
     },

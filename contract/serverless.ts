@@ -1,3 +1,4 @@
+import type { Caught as BaseCaught } from './index-types.d.mts';
 // Request-driven portable adapter. The embedding host supplies authorization and
 // a cross-isolate storage-owner lock; an isolate-local promise queue is not one.
 export type {
@@ -44,7 +45,7 @@ interface CodedError extends Error {
 }
 
 /** What a caught value may carry. */
-type Caught = Partial<CodedError> | null | undefined;
+type Caught = (NonNullable<BaseCaught> & Partial<CodedError>) | null | undefined;
 
 /** One command of a request, after `commandInput`. */
 interface CommandInput {

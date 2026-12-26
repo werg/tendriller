@@ -73,13 +73,38 @@ interface WorkerOptions {
   respond?: (data: { t?: string }, ports: Array<{ postMessage(v: unknown): void }>) => unknown;
 }
 
+interface SwEvent {
+  waitUntil: (promise: Promise<unknown>) => void;
+  respondWith: (promise: Promise<Response>) => void;
+  request?: { url: string; method: string; headers: Headers; mode: string; cache?: string };
+  clientId?: string;
+  replacesClientId?: string;
+  resultingClientId?: string;
+  data?: SwMessageData;
+  source?: { id: string; url: string };
+  ports?: Array<{ postMessage(value: SwMessageReply): void }>;
+}
+interface SwMessageData {
+  t: string;
+  publication?: SwPublication;
+}
+interface SwMessageReply {
+  t?: string;
+  id?: string;
+  status?: string;
+  error?: { code: string; message: string };
+}
+interface SwFetchEventExtra {
+  cache?: string;
+}
+
 async function worker(
   net: { fetch(request: string | Request, init?: RequestInit): Promise<Response> },
   stores = new Map<string, Map<string, Response>>(),
   clients = new Map<string, string>(),
   { beforePut, timers = { setTimeout, clearTimeout }, respond }: WorkerOptions = {},
 ) {
-  const listeners = new Map<string, (event: Record<string, unknown>) => void>();
+  const listeners = new Map<string, (event: SwEvent) => void>();
   const sent: Array<{ id: string; data: { t?: string } }> = [];
   const background: Array<Promise<unknown>> = [];
   const key = (request: string | Request): string => typeof request === 'string' ? request : request.url;
@@ -101,7 +126,7 @@ async function worker(
     URL, Response, Request, Headers, MessageChannel, AbortController, ArrayBuffer, crypto: webcrypto, caches, fetch: net.fetch, ...timers,
     self: {
       registration: { scope }, skipWaiting() {},
-      addEventListener(type: string, fn: (event: Record<string, unknown>) => void) { listeners.set(type, fn); },
+      addEventListener(type: string, fn: (event: SwEvent) => void) { listeners.set(type, fn); },
       clients: {
         async claim() {},
         async matchAll() {
@@ -119,7 +144,7 @@ async function worker(
       },
     },
   });
-  async function dispatch(type: string, properties: Record<string, unknown> = {}): Promise<Response> {
+  async function dispatch(type: string, properties: Partial<SwEvent> = {}): Promise<Response> {
     const pending: Array<Promise<unknown>> = [];
     let response: Promise<Response> | undefined;
     listeners.get(type)!({
@@ -127,7 +152,7 @@ async function worker(
       waitUntil(promise: Promise<unknown>) { pending.push(promise); background.push(promise); },
       respondWith(promise: Promise<Response>) { response = promise; },
     });
-    const result = response === undefined && type === 'fetch' ? await net.fetch(properties.request as Request) : await response!;
+    const result = response === undefined && type === 'fetch' ? await net.fetch(properties.request as unknown as Request) : await response!;
     while (pending.length) await Promise.all(pending.splice(0));
     return result;
   }
@@ -135,30 +160,30 @@ async function worker(
     stores, clients, sent, caches,
     install: () => dispatch('install'),
     activate: () => dispatch('activate'),
-    async announce(clientId: string, publication: SwPublication, replies?: Array<Record<string, unknown>>, documentPath = publication.entry) {
+    async announce(clientId: string, publication: SwPublication, replies?: SwMessageReply[], documentPath = publication.entry) {
       const url = new URL(documentPath.split('/').map(encodeURIComponent).join('/'), publication.base).href;
       clients.set(clientId, url);
       await dispatch('message', {
         data: { t: 'publication', publication }, source: { id: clientId, url },
-        ports: replies ? [{ postMessage(value: Record<string, unknown>) { replies.push(structuredClone(value)); } }] : [],
+        ports: replies ? [{ postMessage(value: SwMessageReply) { replies.push(structuredClone(value)); } }] : [],
       });
     },
-    request: (path: string, clientId = 'a', navigation = false, extra: Record<string, unknown> = {}) =>
+    request: (path: string, clientId = 'a', navigation = false, extra: SwFetchEventExtra = {}) =>
       dispatch('fetch', {
         request: { url: absolute(path), method: 'GET', headers: new Headers(), mode: navigation ? 'navigate' : 'cors', ...extra },
         clientId: navigation ? '' : clientId, replacesClientId: navigation ? clientId : '', resultingClientId: navigation ? clientId : '',
       }),
-    message: (clientId: string, data: Record<string, unknown>, replies?: Array<Record<string, unknown>>) =>
+    message: (clientId: string, data: SwMessageData, replies?: SwMessageReply[]) =>
       dispatch('message', {
         data, source: { id: clientId, url: scope },
-        ports: replies ? [{ postMessage(value: Record<string, unknown>) { replies.push(structuredClone(value)); } }] : [],
+        ports: replies ? [{ postMessage(value: SwMessageReply) { replies.push(structuredClone(value)); } }] : [],
       }),
     refresh: (clientId: string) => dispatch('message', { data: { t: 'publication_refresh' }, source: { id: clientId, url: scope }, ports: [] }),
   };
 }
 
 test('publication readiness waits for the complete graph and final metadata commits', { timeout: 5000 }, async () => {
-  const a = release('1'), net = network(a), replies: Array<Record<string, unknown>> = [];
+  const a = release('1'), net = network(a), replies: SwMessageReply[] = [];
   const reached = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const proceed = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   let completeWrites = 0;
@@ -186,15 +211,15 @@ test('publication readiness waits for the complete graph and final metadata comm
 });
 
 test('publication readiness reports graph validation and saving failures', async () => {
-  const a = release('1'), net = network(a), sw = await worker(net), replies: Array<{ id?: string; status?: string; error?: { code: string; message: string } }> = [];
-  await sw.announce('a', { ...a.publication, entry: '../outside.html' }, replies as Array<Record<string, unknown>>);
+  const a = release('1'), net = network(a), sw = await worker(net), replies: SwMessageReply[] = [];
+  await sw.announce('a', { ...a.publication, entry: '../outside.html' }, replies);
   assert.deepEqual(replies, [{ t: 'publication', id: '1', status: 'error', error: {
     code: 'invalid_publication', message: 'A client and valid publication manifest are required.',
   } }]);
   assert.equal(net.calls.length, 0);
   replies.length = 0;
   net.resources.set(a.publication.base + 'app.js', () => new Response('changed bytes'));
-  await sw.announce('a', a.publication, replies as Array<Record<string, unknown>>);
+  await sw.announce('a', a.publication, replies);
   assert.equal(replies.length, 1);
   assert.equal(replies[0].id, '1');
   assert.equal(replies[0].status, 'error');
@@ -275,12 +300,16 @@ test('a sign-in redirect or 401 keeps the saved release and tells the page its s
 
 test('a copy saved for a visitor without an account asks the host first, and nobody\'s sign-in expired', async () => {
   const a = release('1'), url = a.publication.base + 'index.html';
-  const page = (config: Record<string, unknown>) => () => new Response(
+  interface SavedViewerConfig {
+    viewerRole: string;
+    signedOut?: boolean;
+  }
+  const page = (config: SavedViewerConfig) => () => new Response(
     `<script>window.__TENDRIL__=${JSON.stringify({ publication: a.publication, documentPath: 'index.html', ...config })};</script><h1>${JSON.stringify(config)}</h1>`,
     { headers: { 'X-Tendril-Publication': '1', 'Content-Type': 'text/html' } },
   );
   const redirect = () => new Response(null, { status: 302, headers: { Location: 'https://service.example/auth/page?silent=1' } });
-  const cases: Array<readonly [Record<string, unknown>, boolean]> = [
+  const cases: Array<readonly [SavedViewerConfig, boolean]> = [
     [{ viewerRole: 'guest', signedOut: true }, true],
     [{ viewerRole: 'guest' }, true],
     [{ viewerRole: 'guest', signedOut: false }, false],
@@ -322,7 +351,7 @@ test('forgetting this page\'s data drops every saved release, the registry and t
   const a = release('1'), net = network(a), sw = await worker(net), url = a.publication.base + 'index.html';
   await sw.install(); await sw.announce('a', a.publication);
   await (await sw.caches.open(`tendril-share-inbox:${encodeURIComponent(scope)}`)).put(scope + '_tendril/share-inbox/x/meta.json', json({}));
-  const replies: Array<Record<string, unknown>> = [];
+  const replies: SwMessageReply[] = [];
   await sw.message('a', { t: 'forget' }, replies);
   assert.deepEqual(replies, [{ t: 'forget', status: 'done' }]);
   assert.deepEqual([...sw.stores.keys()].filter(name => name !== 'tendril-metadata'), []);

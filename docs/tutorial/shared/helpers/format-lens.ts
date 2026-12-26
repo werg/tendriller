@@ -1054,7 +1054,7 @@ export function describeChange(
 export function connectLens<Scene extends object>(
   lens: Readonly<Lens<Scene>>,
   app: LensApp,
-  bridge: DesktopBridge | null | undefined = (globalThis as unknown as { chronologDesktop?: DesktopBridge }).chronologDesktop,
+  bridge: DesktopBridge | null | undefined = (globalThis as { chronologDesktop?: DesktopBridge }).chronologDesktop,
 ): { describe: () => string; current: () => Item } | null {
   if (!bridge) return null;
   const encoder = new TextEncoder();

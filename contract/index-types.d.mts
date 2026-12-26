@@ -2,6 +2,18 @@ import type { WireContracts } from './wire.mjs';
 export type { WireContracts } from './wire.mjs';
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export interface ValidationIssue { path: string; message: string }
+/** What a `catch` value may carry (`catch` gives `unknown`): every field is read as if it were missing. */
+export type Caught = {
+  readonly code?: string;
+  readonly status?: number;
+  readonly name?: string;
+  readonly message?: string;
+  readonly cause?: unknown;
+} | null | undefined;
+/** Optional timing span tracer installed at `globalThis[Symbol.for('tendriller.trace')]`. */
+export interface Tracer {
+  span<T>(name: string, run: () => T): T;
+}
 export type PublicError = WireContracts['error'];
 export type ErrorResponse = WireContracts['errorResponse'];
 export type Role = 'owner' | 'guest' | 'display';

@@ -23,7 +23,7 @@ interface CollectionHandle {
   close: () => void;
 }
 
-interface PatternsWindow {
+type PatternsWindow = Window & typeof globalThis & {
   connectionView: { render: (state: Record<string, unknown>) => void };
   connectionActions: number;
   records: PatternRecord[];
@@ -34,7 +34,7 @@ interface PatternsWindow {
   pending: { resolve: (answer: { confirmed: boolean; value: string }) => void; reject: (reason: Error) => void };
   editor: ReviewHandle;
   snapshot: (updates: Partial<PatternRecord> | string) => void;
-  confirm: (answer: { confirmed: boolean; value: string }) => void;
+  confirmEdit: (answer: { confirmed: boolean; value: string }) => void;
 }
 
 const root = new URL('../../../', import.meta.url);
@@ -166,7 +166,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await page.evaluate(async () => {
         const connectUrl: string = '../connect-view.mjs';
         const { mountConnectionView } = await import(connectUrl);
-        const win = window as unknown as PatternsWindow;
+        const win = window as PatternsWindow;
         const old = document.querySelector('#connection-card');
         const container = old?.parentElement;
         old?.remove();
@@ -180,8 +180,8 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         });
       });
       await card.getByRole('button', { name: 'Try again' }).click();
-      assert.equal(await page.evaluate(() => (window as unknown as PatternsWindow).connectionActions), 1);
-      await page.evaluate(() => (window as unknown as PatternsWindow).connectionView.render({ phase: 'connected', title: 'Connected' }));
+      assert.equal(await page.evaluate(() => (window as PatternsWindow).connectionActions), 1);
+      await page.evaluate(() => (window as PatternsWindow).connectionView.render({ phase: 'connected', title: 'Connected' }));
       assert.equal(await card.isHidden(), true);
     } finally {
       await page.close();
@@ -222,7 +222,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await page.evaluate(async () => {
         const patternsUrl: string = './patterns.mjs';
         const { mountListDetail, mountInlineReview } = (await import(patternsUrl)) as typeof PatternsModule;
-        const win = window as unknown as PatternsWindow;
+        const win = window as PatternsWindow;
         const rootEl = document.querySelector('#workspace') as HTMLElement;
         rootEl.replaceChildren();
         rootEl.className = '';
@@ -289,46 +289,46 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       await input.fill('my draft');
       await input.evaluate((field: HTMLInputElement) => field.setSelectionRange(2, 5));
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ subtitle: 'Fresh metadata' }));
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ subtitle: 'Fresh metadata' }));
       assert.equal(await input.inputValue(), 'my draft');
       assert.equal(await input.evaluate(field => document.activeElement === field), true);
       assert.deepEqual(await input.evaluate((field: HTMLInputElement) => [field.selectionStart, field.selectionEnd]), [2, 5]);
       assert.equal(await page.locator('.live-metadata').textContent(), 'Fresh metadata');
       await review.click();
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ subtitle: 'Another coherent snapshot' }));
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ subtitle: 'Another coherent snapshot' }));
       assert.equal(await page.locator('.tp-compare ins').textContent(), 'my draft');
 
       // The accepted value reaches the live query before the callback resolves.
       await save.click();
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ summary: 'my draft' }));
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ summary: 'my draft' }));
       assert.equal(await input.isDisabled(), true);
-      assert.deepEqual(await page.evaluate(() => (window as unknown as PatternsWindow).calls), [
+      assert.deepEqual(await page.evaluate(() => (window as PatternsWindow).calls), [
         { before: 'original', after: 'my draft', operationId: 'operation-1' },
       ]);
-      await page.evaluate(() => (window as unknown as PatternsWindow).pending.resolve({ confirmed: true, value: 'my draft' }));
+      await page.evaluate(() => (window as PatternsWindow).pending.resolve({ confirmed: true, value: 'my draft' }));
       await page.getByText('Change saved.', { exact: true }).waitFor();
       assert.equal(await undo.isEnabled(), true);
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ subtitle: 'After confirmation' }));
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ subtitle: 'After confirmation' }));
       assert.equal(await page.getByText('Change saved.', { exact: true }).isVisible(), true);
       assert.equal(await undo.isEnabled(), true);
-      assert.deepEqual(await page.evaluate(() => (window as unknown as PatternsWindow).mounts), ['first']);
-      assert.deepEqual(await page.evaluate(() => (window as unknown as PatternsWindow).disposals), []);
+      assert.deepEqual(await page.evaluate(() => (window as PatternsWindow).mounts), ['first']);
+      assert.deepEqual(await page.evaluate(() => (window as PatternsWindow).disposals), []);
 
       // Undo keeps the confirmed old value, and its later query snapshot agrees.
       await undo.click();
-      await page.evaluate(() => (window as unknown as PatternsWindow).pending.resolve({ confirmed: true, value: 'original' }));
+      await page.evaluate(() => (window as PatternsWindow).pending.resolve({ confirmed: true, value: 'original' }));
       await page.getByText('Saved change undone.', { exact: true }).waitFor();
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ summary: 'original' }));
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ summary: 'original' }));
       assert.equal(await input.inputValue(), 'original');
 
       // Also cover a save confirmation arriving before its query snapshot.
       await input.fill('second edit');
       await review.click();
       await save.click();
-      await page.evaluate(() => (window as unknown as PatternsWindow).pending.resolve({ confirmed: true, value: 'second edit' }));
+      await page.evaluate(() => (window as PatternsWindow).pending.resolve({ confirmed: true, value: 'second edit' }));
       await page.getByText('Change saved.', { exact: true }).waitFor();
       assert.equal(await undo.isEnabled(), true);
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ summary: 'second edit' }));
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ summary: 'second edit' }));
       assert.equal(await input.inputValue(), 'second edit');
       assert.equal(await page.getByText('Change saved.', { exact: true }).isVisible(), true);
       assert.equal(await undo.isEnabled(), true);
@@ -336,7 +336,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       // Remote changes never silently rebase a dirty/reviewed draft.
       await input.fill('next local draft');
       await review.click();
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ summary: 'remote edit' }));
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ summary: 'remote edit' }));
       assert.equal(await input.inputValue(), 'next local draft');
       assert.equal(await page.locator('.live-summary').textContent(), 'remote edit');
       assert.equal(await save.isVisible(), false);
@@ -345,7 +345,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await review.click();
       assert.equal(await page.locator('.tp-compare del').textContent(), 'remote edit');
       assert.equal(await page.locator('.tp-compare ins').textContent(), 'next local draft');
-      assert.equal(await page.evaluate(() => (window as unknown as PatternsWindow).calls.length), 3);
+      assert.equal(await page.evaluate(() => (window as PatternsWindow).calls.length), 3);
       await discard.click();
       assert.equal(await input.inputValue(), 'remote edit');
 
@@ -353,13 +353,13 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await input.fill('accepted local edit');
       await review.click();
       await save.click();
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ summary: 'later remote edit' }));
-      assert.deepEqual(await page.evaluate(() => (window as unknown as PatternsWindow).calls.at(-1)), {
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ summary: 'later remote edit' }));
+      assert.deepEqual(await page.evaluate(() => (window as PatternsWindow).calls.at(-1)), {
         before: 'remote edit',
         after: 'accepted local edit',
         operationId: 'operation-4',
       });
-      await page.evaluate(() => (window as unknown as PatternsWindow).pending.resolve({ confirmed: true, value: 'accepted local edit' }));
+      await page.evaluate(() => (window as PatternsWindow).pending.resolve({ confirmed: true, value: 'accepted local edit' }));
       await page.getByText('Change saved.', { exact: true }).waitFor();
       assert.equal(await input.inputValue(), 'accepted local edit');
       assert.equal(await undo.isDisabled(), true);
@@ -371,23 +371,23 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await input.fill('uncertain draft');
       await review.click();
       await save.click();
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ summary: 'uncertain draft' }));
-      await page.evaluate(() => (window as unknown as PatternsWindow).pending.reject(Error('reply lost')));
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ summary: 'uncertain draft' }));
+      await page.evaluate(() => (window as PatternsWindow).pending.reject(Error('reply lost')));
       await page.getByText('Change not confirmed. Inspect the original operation before continuing.', { exact: true }).waitFor();
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot({ summary: 'uncertain draft' }));
+      await page.evaluate(() => (window as PatternsWindow).snapshot({ summary: 'uncertain draft' }));
       assert.equal(await input.isDisabled(), true);
       assert.equal(await review.isDisabled(), true);
-      assert.equal(await page.evaluate(() => (window as unknown as PatternsWindow).calls.length), 5);
-      await page.evaluate(() => (window as unknown as PatternsWindow).editor.reconcile('uncertain draft'));
+      assert.equal(await page.evaluate(() => (window as PatternsWindow).calls.length), 5);
+      await page.evaluate(() => (window as PatternsWindow).editor.reconcile('uncertain draft'));
       assert.equal(await input.isEnabled(), true);
 
       // Actual navigation/removal disposes once; repeated close is harmless.
       await back.click();
-      assert.deepEqual(await page.evaluate(() => (window as unknown as PatternsWindow).disposals), ['first']);
+      assert.deepEqual(await page.evaluate(() => (window as PatternsWindow).disposals), ['first']);
       assert.equal(new URL(page.url()).searchParams.get('unrelated'), 'kept');
       await page.getByRole('link', { name: 'Second record', exact: false }).click();
       await page.evaluate(() => {
-        const win = window as unknown as PatternsWindow;
+        const win = window as PatternsWindow;
         win.records = win.records.filter(record => record.id !== 'second');
         win.collection.setRecords(win.records);
         win.collection.setRecords(win.records.map(record => ({ ...record })));
@@ -395,12 +395,12 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       assert.equal(await page.getByRole('heading', { name: 'Record unavailable' }).isVisible(), true);
       assert.equal(await page.getByText('This record is no longer in the current view. Return to the list.', { exact: true }).count(), 1);
       await page.evaluate(() => {
-        const win = window as unknown as PatternsWindow;
+        const win = window as PatternsWindow;
         win.collection.close();
         win.collection.close();
       });
-      assert.deepEqual(await page.evaluate(() => (window as unknown as PatternsWindow).disposals), ['first', 'second']);
-      assert.deepEqual(await page.evaluate(() => (window as unknown as PatternsWindow).mounts), ['first', 'second']);
+      assert.deepEqual(await page.evaluate(() => (window as PatternsWindow).disposals), ['first', 'second']);
+      assert.deepEqual(await page.evaluate(() => (window as PatternsWindow).mounts), ['first', 'second']);
       assert.deepEqual(errors, []);
     } finally {
       await context.close();
@@ -418,7 +418,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await page.evaluate(async () => {
         const patternsUrl: string = './patterns.mjs';
         const { mountListDetail, mountInlineReview } = (await import(patternsUrl)) as typeof PatternsModule;
-        const win = window as unknown as PatternsWindow;
+        const win = window as PatternsWindow;
         const rootEl = document.querySelector('#workspace') as HTMLElement;
         rootEl.replaceChildren();
         rootEl.className = '';
@@ -427,7 +427,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
         const dispatch = (change: { before: string; after: string }) => {
           win.calls.push(change);
           return new Promise<{ confirmed: boolean; value: string }>(resolve => {
-            win.confirm = resolve;
+            win.confirmEdit = resolve;
           });
         };
         win.collection = mountListDetail(rootEl, {
@@ -485,23 +485,23 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await review.click();
       await save.click();
       await navigateSameRecord('First', 'open');
-      await page.evaluate(() => (window as unknown as PatternsWindow).confirm({ confirmed: true, value: 'navigation edit' }));
+      await page.evaluate(() => (window as PatternsWindow).confirmEdit({ confirmed: true, value: 'navigation edit' }));
       await page.getByText('Change saved.', { exact: true }).waitFor();
       assert.equal(await conflict.isVisible(), false);
       assert.equal(await undo.isEnabled(), true);
       await input.fill('discard this draft');
       await discard.click();
       assert.equal(await input.inputValue(), 'navigation edit');
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot('navigation edit'));
+      await page.evaluate(() => (window as PatternsWindow).snapshot('navigation edit'));
 
       // An Undo waiting for confirmation is equally unaffected by navigation.
       await undo.click();
       await navigateSameRecord('record', '');
-      await page.evaluate(() => (window as unknown as PatternsWindow).confirm({ confirmed: true, value: 'original' }));
+      await page.evaluate(() => (window as PatternsWindow).confirmEdit({ confirmed: true, value: 'original' }));
       await page.getByText('Saved change undone.', { exact: true }).waitFor();
       assert.equal(await conflict.isVisible(), false);
       assert.equal(await input.inputValue(), 'original');
-      await page.evaluate(() => (window as unknown as PatternsWindow).snapshot('original'));
+      await page.evaluate(() => (window as PatternsWindow).snapshot('original'));
 
       // A coalesced query can observe a concurrent restoration of the old
       // value without ever observing our accepted intermediate write.
@@ -509,11 +509,11 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await review.click();
       await save.click();
       await page.evaluate(() => {
-        const win = window as unknown as PatternsWindow;
+        const win = window as PatternsWindow;
         win.collection.setRecords(win.records);
       });
       assert.equal(await input.isDisabled(), true);
-      await page.evaluate(() => (window as unknown as PatternsWindow).confirm({ confirmed: true, value: 'saved edit' }));
+      await page.evaluate(() => (window as PatternsWindow).confirmEdit({ confirmed: true, value: 'saved edit' }));
       await page.getByText('Change saved.', { exact: true }).waitFor();
       assert.equal(await input.inputValue(), 'saved edit');
       assert.equal(await conflict.isVisible(), true);
@@ -527,10 +527,10 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await input.fill('saved edit');
       await review.click();
       await save.click();
-      await page.evaluate(() => (window as unknown as PatternsWindow).confirm({ confirmed: true, value: 'saved edit' }));
+      await page.evaluate(() => (window as PatternsWindow).confirmEdit({ confirmed: true, value: 'saved edit' }));
       await page.getByText('Change saved.', { exact: true }).waitFor();
       await page.evaluate(() => {
-        const win = window as unknown as PatternsWindow;
+        const win = window as PatternsWindow;
         win.snapshot('saved edit');
         win.collection.setRecords(win.records);
       });
@@ -542,10 +542,10 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       // edit must survive an older confirmation of the undo operation.
       await undo.click();
       await page.evaluate(() => {
-        const win = window as unknown as PatternsWindow;
+        const win = window as PatternsWindow;
         win.collection.setRecords(win.records);
       });
-      await page.evaluate(() => (window as unknown as PatternsWindow).confirm({ confirmed: true, value: 'original' }));
+      await page.evaluate(() => (window as PatternsWindow).confirmEdit({ confirmed: true, value: 'original' }));
       await page.getByText('Saved change undone.', { exact: true }).waitFor();
       assert.equal(await input.inputValue(), 'original');
       assert.equal(await conflict.isVisible(), true);
@@ -553,7 +553,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
       await discard.click();
       assert.equal(await input.inputValue(), 'saved edit');
       assert.equal(await conflict.isVisible(), false);
-      assert.deepEqual(await page.evaluate(() => (window as unknown as PatternsWindow).calls), [
+      assert.deepEqual(await page.evaluate(() => (window as PatternsWindow).calls), [
         { before: 'original', after: 'navigation edit' },
         { before: 'navigation edit', after: 'original' },
         { before: 'original', after: 'saved edit' },

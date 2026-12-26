@@ -470,7 +470,7 @@ test('normalizeUpstreamSpec rejects unsafe protocols and strips credentials', ()
 
 test('official creation arguments pass the real executable flag gate', () => {
   const args = officialTemplateCreateArgs({ id: 'home', slug: 'template-home', title: 'Official Home', dir: 'docs/tutorial/templates/home' });
-  try { execFileSync(process.execPath, ['tools/cli/bin/tendril.mjs', ...args, '--workspace', '/nonexistent-official-publisher-test'], { stdio: 'pipe' }); assert.fail('expected absent workspace'); }
+  try { execFileSync(process.execPath, ['tools/cli/bin/tendril.ts', ...args, '--workspace', '/nonexistent-official-publisher-test'], { stdio: 'pipe' }); assert.fail('expected absent workspace'); }
   catch (error) { assert.doesNotMatch(String((error as { stderr?: unknown }).stderr), /does not accept|needs a value|Invalid arguments/); }
 });
 

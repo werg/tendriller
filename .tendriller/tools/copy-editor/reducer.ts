@@ -2,28 +2,28 @@
 // Dynamically bound onto the Project Hub log as `tool/copy-editor` via `tendril hub tool sync`
 // (encrypted in `chronolog.reducers.<group>` on private hubs; zero edits to hub `domain.ts`).
 
-interface CopyEditEntry {
+export interface CopyEdit {
   key: string;
   before: string;
   after: string;
+}
+
+export interface CopyEditEntry extends CopyEdit {
   author: string;
   opId: string;
   operationId: string;
   authorTimestampMs: string;
 }
 
-interface CopySubmittedEntry {
-  key: string;
-  before: string;
-  after: string;
+export interface CopySubmittedEntry extends CopyEdit {
   batchId: string;
 }
 
-interface CopyBatch {
+export interface CopyBatch {
   batchId: string;
   page: string;
   note: string;
-  edits: Array<{ key: string; before: string; after: string }>;
+  edits: CopyEdit[];
   checkoutId?: string;
   applied: boolean;
   appliedAtMs: string | null;
@@ -33,14 +33,14 @@ interface CopyBatch {
   authorTimestampMs: string;
 }
 
-interface CopyPreviewPage {
+export interface CopyPreviewPage {
   id: string;
   title: string;
   group: string;
   path: string;
 }
 
-interface CopyPreview {
+export interface CopyPreview {
   manifestRef: Record<string, unknown>;
   treeId: string | null;
   gitSha: string | null;
@@ -50,7 +50,7 @@ interface CopyPreview {
   pages: CopyPreviewPage[];
 }
 
-interface CopyEditorState {
+export interface CopyEditorState {
   edits?: Record<string, CopyEditEntry>;
   submitted?: Record<string, CopySubmittedEntry>;
   batches?: CopyBatch[];

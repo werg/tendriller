@@ -14,12 +14,9 @@ import type { Fake } from '../helpers/fake.ts';
 /** The page runtime's stand-in: any member left out, each one given typed as the runtime's. */
 type FakeRuntime = Fake<NonNullable<Window['tendril']>>;
 
-interface StarterSubmissionWindow {
+interface StarterSubmissionWindow extends Window {
   tendrilReady?: boolean;
   ownerAttachments?: number;
-  tendril: {
-    local: { closed: boolean };
-  };
   fixture: {
     calls: Array<{ name?: string; retry?: string; input: { text?: string; noteId?: string }; options: { operationId: string } }>;
     session: { status: { connectedPeers: number }; extensions: { call: (name: string) => Promise<Record<string, unknown>> } };
@@ -280,7 +277,7 @@ async function open(
   page.setDefaultTimeout(8000);
   page.on('pageerror', error => errors.push(error.message));
   const runtimeFixture = () => {
-    const win = window as unknown as StarterSubmissionWindow;
+    const win = window as StarterSubmissionWindow;
     const runtime: FakeRuntime = {
       transport: FixtureTransport.createTransportBinding().api,
       application: { install() {} },
@@ -306,7 +303,7 @@ async function open(
   await page.goto(url);
   return { page, errors, context };
 }
-const settled = (page: Page) => page.waitForFunction(() => Boolean((window as unknown as StarterSubmissionWindow).fixture));
+const settled = (page: Page) => page.waitForFunction(() => Boolean((window as StarterSubmissionWindow).fixture));
 const enabled = (page: Page, id: string) => page.locator(id).isEnabled();
 
 test('a configuration.json 503 and a truncated body retry by themselves with a notice, without a click', { timeout: 30000 }, async t => {
@@ -320,21 +317,21 @@ test('a configuration.json 503 and a truncated body retry by themselves with a n
 test('Save depends only on local signer/storage: it works offline with a held or failed read and no peers', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t);
   await settled(page);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.holdRead(true));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.holdRead(true));
   // No successful query, no connected peers, no finalizer or agent: the draft can still be stored locally.
   await page.waitForFunction(() => !(document.querySelector('#submit') as HTMLButtonElement | null)?.disabled);
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.session.status.connectedPeers), 0);
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).fixture.session.status.connectedPeers), 0);
   assert.match((await page.locator('#submission-status').textContent()) ?? '', /Saves on this device, even offline/);
   await page.locator('#note').fill('Offline draft');
   await page.locator('#submit').click();
   await page.waitForFunction(() => (document.querySelector('#note') as HTMLTextAreaElement | null)?.value === '');
-  const [call] = await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls);
+  const [call] = await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls);
   assert.equal(call.name, 'putNote');
   assert.equal(call.input.text, 'Offline draft');
   assert.equal(await page.locator('#outbox').isHidden(), true, 'a stored save needs no attention');
   // A failing read neither disables Save nor claims the list is current.
   await page.evaluate(() => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     fixture.holdRead(false);
     fixture.failRead(true);
   });
@@ -349,17 +346,17 @@ test('Save follows signing and storage prerequisites, never peers, database stat
   await settled(page);
   await page.waitForFunction(() => !(document.querySelector('#submit') as HTMLButtonElement | null)?.disabled);
   await page.evaluate(() => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     fixture.peers(3);
     fixture.database('opening');
     fixture.peers(0);
   });
   assert.equal(await enabled(page, '#submit'), true);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.database('failed'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.database('failed'));
   assert.equal(await enabled(page, '#submit'), true);
   await page.locator('#note').fill('Preserved draft');
   // Keys missing: honest explanation, and even a synthetic/keyboard submission cannot bypass it.
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.canAuthor(false));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.canAuthor(false));
   assert.equal(await enabled(page, '#submit'), false);
   assert.match((await page.locator('#submission-status').textContent()) ?? '', /isn’t set up to write here yet/);
   // The fixture is still admitted; losing signer readiness does not mean membership was revoked.
@@ -368,19 +365,19 @@ test('Save follows signing and storage prerequisites, never peers, database stat
   assert.match((await connection.textContent()) ?? '', /cannot write to the notebook yet\. Check Devices and access\./);
   await page.locator('#form').dispatchEvent('submit');
   await page.getByText(/isn’t set up to write here yet/).last().waitFor();
-  assert.deepEqual(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls), []);
+  assert.deepEqual(await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls), []);
   assert.equal(await page.locator('#outbox').isHidden(), true, 'a blocked save retains no intent');
   assert.equal(await page.locator('#note').inputValue(), 'Preserved draft');
   // The owner closing removes the storage prerequisite; the draft stays editable.
   await page.evaluate(() => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     fixture.canAuthor(true);
     fixture.phase('closed');
   });
   assert.equal(await enabled(page, '#submit'), false);
   assert.match((await page.locator('#submission-status').textContent()) ?? '', /can’t store notes right now/);
   assert.equal(await enabled(page, '#note'), true);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.phase('ready'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.phase('ready'));
   await page.waitForFunction(() => !(document.querySelector('#submit') as HTMLButtonElement | null)?.disabled);
   assert.deepEqual(errors, []);
 });
@@ -389,20 +386,20 @@ test('a lost reply for a save that landed is recognised: the exact draft clears,
   const { page, errors } = await open(t);
   await settled(page);
   await page.waitForFunction(() => !(document.querySelector('#submit') as HTMLButtonElement | null)?.disabled);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.loseReply(true));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.loseReply(true));
   await page.locator('#note').fill('Preserved draft');
   await page.locator('#submit').click();
   // The signed operation was stored locally even though the reply was lost: observing it is the acknowledgment.
   await page.waitForFunction(() => (document.querySelector('#note') as HTMLTextAreaElement | null)?.value === '');
-  const calls = await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls);
+  const calls = await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls);
   assert.deepEqual(calls.map(call => call.name), ['putNote']);
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.store.ops.length), 1);
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.store.events.length), 1, 'exactly one event for the one original operation');
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).fixture.store.ops.length), 1);
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).fixture.store.events.length), 1, 'exactly one event for the one original operation');
   assert.equal(await page.locator('#outbox').isHidden(), true);
   await page.reload();
   await settled(page);
   assert.equal(await page.locator('#note').inputValue(), '', 'the cleared draft stays cleared');
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.store.ops.length), 1);
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).fixture.store.ops.length), 1);
   assert.deepEqual(errors, []);
 });
 
@@ -410,17 +407,17 @@ test('a lost first call waits in Needs attention and retries the exact original 
   const { page, errors } = await open(t);
   await settled(page);
   await page.waitForFunction(() => !(document.querySelector('#submit') as HTMLButtonElement | null)?.disabled);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.beforeSave(true));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.beforeSave(true));
   await page.locator('#note').fill('Original reviewed text');
   await page.locator('#submit').click();
   const item = page.locator('#outbox li[data-state="unsent"]');
   await item.waitFor();
   const id = await item.getAttribute('data-operation-id');
-  const first = await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls.at(-1));
+  const first = await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls.at(-1));
   assert.equal(first?.options.operationId, id);
   assert.match((await item.textContent()) ?? '', /Original reviewed text/);
   assert.match((await item.textContent()) ?? '', /Not saved yet/);
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.store.ops.length), 0, 'nothing was stored');
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).fixture.store.ops.length), 0, 'nothing was stored');
   assert.equal(await page.locator('#note').inputValue(), 'Original reviewed text', 'an unsent draft is never cleared');
   await page.locator('#note').fill('A newer editable draft');
   await page.reload();
@@ -428,13 +425,13 @@ test('a lost first call waits in Needs attention and retries the exact original 
   await item.waitFor();
   assert.equal(await item.getAttribute('data-operation-id'), id, 'the retained intent survives reload');
   assert.equal(await page.locator('#note').inputValue(), 'A newer editable draft');
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.beforeSave(false));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.beforeSave(false));
   await page.locator(`#outbox [data-retry="${id}"]`).click();
   await page.waitForFunction(() => (document.querySelector('#outbox') as HTMLElement | null)?.hidden);
-  const calls = await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls);
+  const calls = await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls);
   assert.deepEqual(calls.at(-1), first, 'the retry uses the original input and operation ID, not the newer draft');
   assert.equal(calls.at(-1)?.input.text, 'Original reviewed text');
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.store.ops.length), 1);
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).fixture.store.ops.length), 1);
   assert.equal(await page.locator('#note').inputValue(), 'A newer editable draft', 'a different draft is never cleared by the original acknowledgment');
   assert.deepEqual(errors, []);
 });
@@ -446,10 +443,10 @@ test('a later rejection of the original operation surfaces in Needs attention an
   await page.locator('#note').fill('Concurrent edit');
   await page.locator('#submit').click();
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('1 note'));
-  const [{ options: { operationId: id }, input: { noteId } }] = await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls);
+  const [{ options: { operationId: id }, input: { noteId } }] = await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls);
   // Earlier work arriving later revises the outcome; the original intent remains available.
   await page.evaluate(([opId, nId]) => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     if (nId) fixture.removeNote(nId);
     fixture.fact(opId, { materialized: { outcome: 'rejected', rejectionCode: 'STALE' } });
   }, [id, noteId] as const);
@@ -458,12 +455,12 @@ test('a later rejection of the original operation surfaces in Needs attention an
   assert.equal(await item.getAttribute('data-state'), 'rejected');
   assert.match((await item.textContent()) ?? '', /Another edit landed first \(STALE\)/);
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('0 notes'));
-  assert.deepEqual((await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls)).map(call => call.retry ?? call.name), ['putNote']);
+  assert.deepEqual((await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls)).map(call => call.retry ?? call.name), ['putNote']);
   // Re-saving is the person's explicit choice: their words return to the editor, nothing is signed yet.
   await page.locator(`#outbox [data-reuse="${id}"]`).click();
   assert.equal(await page.locator('#note').inputValue(), 'Concurrent edit');
   assert.equal(await page.locator('#editor-heading').textContent(), 'Edit note');
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.store.ops.length), 1, 'no replacement operation was signed');
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).fixture.store.ops.length), 1, 'no replacement operation was signed');
   assert.deepEqual(errors, []);
 });
 
@@ -474,21 +471,21 @@ test('a note’s receipt shows stored, accepted, settled and excluded independen
   await page.locator('#note').fill('Observed note');
   await page.locator('#submit').click();
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('1 note'));
-  const [{ options: { operationId: id } }] = await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls);
+  const [{ options: { operationId: id } }] = await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls);
   await page.locator('#notes a.ds-item').click();
   const step = (name: string, done: boolean) => page.locator(`#receipt [data-step="${name}"][data-done="${done}"]`);
   await step('stored', true).waitFor();
   await step('shared', false).waitFor();
   assert.equal(await page.locator('#receipt [data-step="final"]').count(), 0);
   // The page's signers accepting a note counts it for every device
-  await page.evaluate(opId => (window as unknown as StarterSubmissionWindow).fixture.fact(opId, { status: 'accepted' }), id);
+  await page.evaluate(opId => (window as StarterSubmissionWindow).fixture.fact(opId, { status: 'accepted' }), id);
   await step('shared', true).waitFor();
   assert.match((await step('shared', true).textContent()) ?? '', /Accepted for everyone on this page/);
   assert.equal(await page.locator('#receipt [data-step="final"]').count(), 0);
-  await page.evaluate(opId => (window as unknown as StarterSubmissionWindow).fixture.fact(opId, { finalized: true }), id);
+  await page.evaluate(opId => (window as StarterSubmissionWindow).fixture.fact(opId, { finalized: true }), id);
   await step('final', true).waitFor();
   assert.equal(await step('shared', true).count(), 1, 'finality keeps the accepted step');
-  await page.evaluate(opId => (window as unknown as StarterSubmissionWindow).fixture.fact(opId, { finalized: false, excluded: true, materialized: null }), id);
+  await page.evaluate(opId => (window as StarterSubmissionWindow).fixture.fact(opId, { finalized: false, excluded: true, materialized: null }), id);
   await page.locator('#receipt [data-step="excluded"]').waitFor();
   await page.locator(`#outbox li[data-operation-id="${id}"][data-state="late"]`).waitFor();
   assert.deepEqual(errors, []);
@@ -498,7 +495,7 @@ test('a delete being confirmed in an open note survives another note arriving, a
   const { page, errors } = await open(t);
   await settled(page);
   await page.waitForFunction(() => !(document.querySelector('#submit') as HTMLButtonElement | null)?.disabled);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.peerNote('shared', 'Peer note'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.peerNote('shared', 'Peer note'));
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('1 note'));
   await page.locator('#notes a.ds-item').click();
   await page.waitForFunction(() => document.querySelector('#detail-text')?.textContent?.includes('Peer note'));
@@ -506,13 +503,13 @@ test('a delete being confirmed in an open note survives another note arriving, a
   const confirm = page.getByRole('group', { name: 'Delete this note for everyone?' });
   await confirm.waitFor();
   // Another device's note arrives while the question is open: the open note did not change
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.peerNote('second', 'Second peer note'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.peerNote('second', 'Second peer note'));
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('2 notes'));
   assert.equal(await confirm.count(), 1, 'the confirmation is still open');
   await confirm.getByRole('button', { name: 'Delete', exact: true }).click();
-  await page.waitForFunction(() => (window as unknown as StarterSubmissionWindow).fixture.calls.some(call => call.name === 'deleteNote'));
+  await page.waitForFunction(() => (window as StarterSubmissionWindow).fixture.calls.some(call => call.name === 'deleteNote'));
   assert.deepEqual(
-    (await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls)).filter(call => call.name === 'deleteNote').map(call => call.input),
+    (await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls)).filter(call => call.name === 'deleteNote').map(call => call.input),
     [{ noteId: 'shared' }],
   );
   assert.deepEqual(errors, []);
@@ -522,7 +519,7 @@ test('incoming earlier work rederives the list while the focused draft, unsent t
   const { page, errors } = await open(t);
   await settled(page);
   await page.waitForFunction(() => !(document.querySelector('#submit') as HTMLButtonElement | null)?.disabled);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.peerNote('shared', 'Peer note'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.peerNote('shared', 'Peer note'));
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('1 note'));
   await page.locator('#notes a.ds-item').click();
   await page.waitForFunction(() => document.querySelector('#detail-text')?.textContent?.includes('Peer note'));
@@ -530,14 +527,14 @@ test('incoming earlier work rederives the list while the focused draft, unsent t
   await page.keyboard.press('Escape');
   await page.locator('#note').fill('Unsent local text');
   await page.locator('#note').focus();
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.peerNote('second', 'Second peer note'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.peerNote('second', 'Second peer note'));
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('2 notes'));
   assert.equal(await page.locator('#note').evaluate(element => element === document.activeElement), true, 'incoming data never steals focus');
   assert.equal(await page.locator('#note').inputValue(), 'Unsent local text');
   // The opened record disappearing is explained; the unsent draft still survives and the link stays shareable.
   await page.goto(new URL('#/notes/shared', page.url()).href);
   await page.waitForFunction(() => document.querySelector('#detail-text')?.textContent?.includes('Peer note'));
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.removeNote('shared'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.removeNote('shared'));
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('1 note'));
   assert.match((await page.locator('#detail-text').textContent()) ?? '', /isn’t in the notebook right now/);
   assert.equal(await page.locator('#note').inputValue(), 'Unsent local text');
@@ -561,7 +558,7 @@ test('an unreachable local owner keeps the draft editable, explains itself and r
   await settled(page);
   await page.waitForFunction(() => !(document.querySelector('#submit') as HTMLButtonElement | null)?.disabled);
   assert.equal(await page.locator('#note').inputValue(), 'Typed while unavailable');
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).ownerAttachments), 2);
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).ownerAttachments), 2);
   assert.equal(await page.locator('#reconnect').isHidden(), true);
   assert.deepEqual(errors, []);
 });
@@ -574,24 +571,24 @@ test('zero notes show the empty state only once history is current, and Save nev
   await page.waitForFunction(() => (document.querySelector('#empty') as HTMLElement | null)?.dataset.state === 'joining');
   assert.equal(await empty.isVisible(), true);
   assert.match((await empty.textContent()) ?? '', /Joining — waiting for approval/);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.history('catching-up'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.history('catching-up'));
   await page.waitForFunction(() => (document.querySelector('#empty') as HTMLElement | null)?.dataset.state === 'syncing');
   assert.match((await empty.textContent()) ?? '', /Syncing existing records…/);
   assert.doesNotMatch(await page.locator('main').innerText(), /notebook is empty/, 'no false empty state while catching up');
   // Local authoring is never blocked by the catch-up state.
   await page.waitForFunction(() => !(document.querySelector('#submit') as HTMLButtonElement | null)?.disabled);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.history('unknown'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.history('unknown'));
   await page.waitForFunction(() => (document.querySelector('#empty') as HTMLElement | null)?.dataset.state === 'unknown');
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.history('current'));
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.history('current'));
   await page.waitForFunction(() => (document.querySelector('#empty') as HTMLElement | null)?.dataset.state === 'empty');
   assert.match((await empty.textContent()) ?? '', /Your notebook is empty/);
   // A starter fills the composer; nothing is saved until the person saves.
   await page.locator('#empty').getByRole('button', { name: /Shopping list/ }).click();
   assert.match(await page.locator('#note').inputValue(), /^Shopping list/);
-  assert.deepEqual(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls), []);
+  assert.deepEqual(await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls), []);
   // A note arriving hides the zero-record copy whatever the state.
   await page.evaluate(() => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     fixture.history('catching-up');
     fixture.peerNote('first', 'Synced note');
   });
@@ -605,24 +602,24 @@ test('a held pre-current empty read never flashes empty; the post-current nonemp
   const { page, errors } = await open(t, { history: 'catching-up' });
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('0 notes'));
   await page.evaluate(() => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     fixture.holdNoteQuery(true);
     fixture.refresh();
   });
-  await page.waitForFunction(() => (window as unknown as StarterSubmissionWindow).fixture.noteQueries === 1);
+  await page.waitForFunction(() => (window as StarterSubmissionWindow).fixture.noteQueries === 1);
   await page.evaluate(() => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     // The first query already captured the older empty state. A later host round can be
     // current while its reply is still crossing the Worker port.
     fixture.peerNote('already-held', 'A note already held by the host');
     fixture.history('current');
     fixture.releaseNoteQuery(0);
   });
-  await page.waitForFunction(() => (window as unknown as StarterSubmissionWindow).fixture.noteQueries === 2);
+  await page.waitForFunction(() => (window as StarterSubmissionWindow).fixture.noteQueries === 2);
   assert.equal(await page.locator('#empty').getAttribute('data-state'), 'syncing');
   assert.doesNotMatch(await page.locator('main').innerText(), /Your notebook is empty/);
   await page.evaluate(() => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     fixture.holdNoteQuery(false);
     fixture.releaseNoteQuery(1);
   });
@@ -639,9 +636,9 @@ test('a removed device writes nothing more: pagehide and closing the tab leave n
   // Establish a view database before removal so the wipe checks have storage to remove.
   await waitFor(() => page.evaluate(async () => (await indexedDB.databases()).some(db => db.name?.startsWith('chronolog-views:'))), 'the view database exists before removing the device', 8000);
   assert.ok(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('tendril-page:'))));
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.removed());
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.removed());
   await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).tendril.local.closed), true);
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).tendril.local?.closed), true);
   // The template's pagehide save runs against the removal page (no #note) and must neither throw nor write.
   await page.evaluate(() => {
     window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: false }));
@@ -673,10 +670,10 @@ test('two tabs of one profile, entered through different bases: only one confirm
   await second.page.locator('#note').fill('Draft in the second tab');
   await waitFor(() => second.page.evaluate(async () => (await indexedDB.databases()).some(db => db.name?.startsWith('chronolog-views:'))), 'the shared view database exists before removing the device', 8000);
   // Only the first tab's admission controller confirms the removal.
-  await first.page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.removed());
+  await first.page.evaluate(() => (window as StarterSubmissionWindow).fixture.removed());
   for (const { page } of [first, second]) {
     await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
-    assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).tendril.local.closed), true);
+    assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).tendril.local?.closed), true);
   }
   // The second tab, still open, can neither recreate a database nor write a key.
   const late = await second.page.evaluate(() => {
@@ -694,14 +691,14 @@ test('two tabs of one profile, entered through different bases: only one confirm
 test('a tab that reloads after the removal wipe boots to the removal page, not the app', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t, { local: true });
   await settled(page);
-  await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.removed());
+  await page.evaluate(() => (window as StarterSubmissionWindow).fixture.removed());
   await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
   await page.reload();
   await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).tendril.local.closed), true);
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).tendril.local?.closed), true);
   assert.equal(await page.locator('#note').count(), 0, 'the app did not boot');
   // The page's own module never ran in the reloaded document: it never opened its owner.
-  assert.equal(await page.evaluate(() => (window as unknown as StarterSubmissionWindow).ownerAttachments ?? 0), 0);
+  assert.equal(await page.evaluate(() => (window as StarterSubmissionWindow).ownerAttachments ?? 0), 0);
   assert.deepEqual(await leftovers(page), { databases: [], keys: [] });
   assert.deepEqual(errors, []);
 });
@@ -714,16 +711,16 @@ test('a removal while the page module is mid-boot, and late handlers after the r
   const held = new Promise<void>(resolve => { release = resolve; });
   const second = await open(t, { local: true, context: first.context, prepare: page => page.route('**/configuration.json', async route => { await held; await route.continue(); }) });
   await first.page.locator('#note').fill('Draft typed before the removal');
-  await first.page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.removed());
+  await first.page.evaluate(() => (window as StarterSubmissionWindow).fixture.removed());
   for (const { page } of [first, second]) await page.getByRole('heading', { name: 'This device was removed' }).waitFor();
   release();
   // The held module resumes against the removal page and starts nothing.
   await second.page.waitForTimeout(500);
-  assert.equal(await second.page.evaluate(() => (window as unknown as StarterSubmissionWindow).ownerAttachments ?? 0), 0);
+  assert.equal(await second.page.evaluate(() => (window as StarterSubmissionWindow).ownerAttachments ?? 0), 0);
   // Late activity in the first tab: the owner keeps reporting status, admission and facts, the
   // hash changes and the lifecycle events fire, all against the removal page.
   await first.page.evaluate(async () => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     fixture.canAuthor(false);
     fixture.peers(2);
     fixture.history('catching-up');
@@ -749,7 +746,7 @@ test('two consecutive creates use distinct note IDs', { timeout: 30000 }, async 
     await page.locator('#submit').click();
     await page.waitForFunction(() => (document.querySelector('#note') as HTMLTextAreaElement | null)?.value === '');
   }
-  const inputs = await page.evaluate(() => (window as unknown as StarterSubmissionWindow).fixture.calls.map(call => call.input));
+  const inputs = await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls.map(call => call.input));
   assert.deepEqual(inputs.map(i => i.text), ['First note', 'Second note']);
   assert.notEqual(inputs[0].noteId, inputs[1].noteId);
   assert.deepEqual(errors, []);
@@ -759,7 +756,7 @@ test('finishing a pending device request preserves a manually reopened devices s
   const { page, errors } = await open(t);
   await settled(page);
   await page.evaluate(async () => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     const state = await fixture.session.extensions.call('admission.state');
     fixture.admission({ ...state, pending: [{ publicKey: 'e'.repeat(3904), label: 'New browser' }] });
   });
@@ -770,7 +767,7 @@ test('finishing a pending device request preserves a manually reopened devices s
   await page.evaluate(() => { location.hash = '#/system/devices'; });
   await page.locator('dialog[open] #devices').waitFor();
   await page.evaluate(async () => {
-    const { fixture } = window as unknown as StarterSubmissionWindow;
+    const { fixture } = window as StarterSubmissionWindow;
     fixture.admission(await fixture.session.extensions.call('admission.state'));
   });
   assert.equal(await page.locator('dialog[open] #devices').isVisible(), true);

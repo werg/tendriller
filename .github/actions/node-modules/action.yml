@@ -41,7 +41,7 @@ runs:
         echo "os=$(. /etc/os-release && echo "${ID}-${VERSION_ID}")" >> "$GITHUB_OUTPUT"
         echo "npm-cache=$(npm config get cache)" >> "$GITHUB_OUTPUT"
     # Cache node_modules only. Never add .cache/os-images.json (the release's shared roots) to a
-    # cache: its key is a digest of the installed packages it is computed from (scripts/lib/os-images.mjs),
+    # cache: its key is a digest of the installed packages it is computed from (scripts/lib/os-images.ts),
     # and a cache keyed on anything less brings back roots of another Chronolog pin, which the build
     # bakes into the host while the fill computes others (a peer-session keyed as absent did this)
     - id: restore
@@ -67,7 +67,7 @@ runs:
       working-directory: ${{ inputs.directory }}
       env:
         TENDRILLER_ARTIFACT_CACHE: ${{ runner.temp }}/tendriller-artifacts
-      run: node scripts/fetch-artifacts.mjs
+      run: node scripts/fetch-artifacts.ts
     - uses: actions/cache@v6
       if: hashFiles(format('{0}/docs/tutorial/templates/desktop/desktop-assets-index.json', inputs.directory)) != ''
       with:
@@ -78,7 +78,7 @@ runs:
       working-directory: ${{ inputs.directory }}
       env:
         TENDRILLER_DESKTOP_ASSETS_CACHE: ${{ runner.temp }}/tendriller-desktop-assets
-      run: node scripts/fetch-desktop-assets.mjs
+      run: node scripts/fetch-desktop-assets.ts
     - if: steps.restore.outputs.cache-hit != 'true'
       shell: bash
       working-directory: ${{ inputs.directory }}

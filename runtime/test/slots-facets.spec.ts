@@ -184,6 +184,23 @@ test.afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
 });
 
+interface FacetsFixtureGlobal {
+  createSlotManager: typeof import('../src/slots.ts').createSlotManager;
+  watchPublicationUpdates: typeof import('../src/updates.ts').watchPublicationUpdates;
+  mountFacets: typeof import('../src/facets.ts').mountFacets;
+}
+interface FacetsFixtureWindow extends Window {
+  TendrilFacets?: FacetsFixtureGlobal;
+  __shellToken?: { alive: boolean };
+  __reloads?: number;
+  __unmounts?: number;
+  __updates?: Array<{ version: number; kind?: string }>;
+  __manager?: ReturnType<typeof import('../src/slots.ts').createSlotManager>;
+  __updatesCtrl?: ReturnType<typeof import('../src/updates.ts').watchPublicationUpdates>;
+  __releaseHold?: () => void;
+  __facets?: Awaited<ReturnType<typeof import('../src/facets.ts').mountFacets>>;
+}
+
 test('hot-swaps facet modules and catalog live without reloading the call canvas, and defers shell reload under hold()', async ({ page }) => {
   currentVersion = 1;
   let stream!: WebSocketRoute;
@@ -194,23 +211,27 @@ test('hot-swaps facet modules and catalog live without reloading the call canvas
 
   await page.goto(`${origin}/s/demo/`);
   await page.evaluate(async ({ manifest }) => {
-    const w = window as any;
+    const w = window as FacetsFixtureWindow;
+    const tf = w.TendrilFacets!;
     w.__shellToken = { alive: true };
     w.__reloads = 0;
-    w.__updates = [];
-    const cfg = { id: 'demo', base: '/s/demo/', version: 1, publication: manifest, documentPath: 'index.html' };
+    const updates: Array<{ version: number; kind?: string }> = [];
+    w.__updates = updates;
+    const cfg = { id: 'demo', base: '/s/demo/', version: 1, publication: manifest, documentPath: 'index.html', application: { id: 'a'.repeat(64) }, features: { speech: null, shared_by: 'Fixture' } };
     const latest = async () => (await fetch('/s/demo/_tendril/info', { cache: 'no-store' })).json();
-    w.__manager = w.TendrilFacets.createSlotManager(cfg, { latest });
-    w.__updatesCtrl = w.TendrilFacets.watchPublicationUpdates(cfg, {
+    const manager = tf.createSlotManager(cfg, { latest });
+    w.__manager = manager;
+    const updatesCtrl = tf.watchPublicationUpdates(cfg, {
       pinned: false,
       watch: true,
-      reload: () => { w.__reloads++; },
-      hasHotSwappableSlots: () => w.__manager.hasRegistrations(),
-      onBeforeSwitch: (v: number) => w.__manager.handlePublicationChange(v),
+      reload: () => { w.__reloads = (w.__reloads ?? 0) + 1; },
+      hasHotSwappableSlots: () => manager.hasRegistrations(),
+      onBeforeSwitch: (v: number) => manager.handlePublicationChange(v),
     });
-    w.__updatesCtrl.onUpdate((u: unknown) => w.__updates.push(u));
-    w.__releaseHold = w.__updatesCtrl.hold();
-    w.__facets = await w.TendrilFacets.mountFacets(w.__manager, cfg, document.getElementById('stage-host')!, {
+    w.__updatesCtrl = updatesCtrl;
+    updatesCtrl.onUpdate(u => updates.push(u as { version: number; kind?: string }));
+    w.__releaseHold = updatesCtrl.hold();
+    w.__facets = await tf.mountFacets(manager, cfg, document.getElementById('stage-host')!, {
       context: { label: 'LiveCall' },
     });
   }, { manifest: manifestFor(1) });
@@ -223,13 +244,16 @@ test('hot-swaps facet modules and catalog live without reloading the call canvas
   currentVersion = 2;
   stream.send(JSON.stringify({ type: 'publication', version: 1, current: 2 }));
   await expect(page.locator('#stage-host >> #facet-body')).toHaveText('Stage v2 LIVE (LiveCall, panX=42)');
-  expect(await page.evaluate(() => ({
-    reloads: (window as any).__reloads,
-    unmounts: (window as any).__unmounts,
-    shellAlive: (window as any).__shellToken?.alive,
-    facets: (window as any).__facets.list().map((f: any) => f.id),
-    lastUpdate: (window as any).__updates.at(-1),
-  }))).toEqual({
+  expect(await page.evaluate(() => {
+    const w = window as FacetsFixtureWindow;
+    return {
+      reloads: w.__reloads,
+      unmounts: w.__unmounts,
+      shellAlive: w.__shellToken?.alive,
+      facets: w.__facets?.list().map(f => f.id),
+      lastUpdate: w.__updates?.at(-1),
+    };
+  })).toEqual({
     reloads: 0,
     unmounts: 1,
     shellAlive: true,
@@ -238,16 +262,16 @@ test('hot-swaps facet modules and catalog live without reloading the call canvas
   });
 
   // 2. Switch to newly added Whiteboard facet -> URL encodes ?view=board, zero reload!
-  await page.evaluate(() => (window as any).__facets.select('board'));
+  await page.evaluate(() => (window as FacetsFixtureWindow).__facets?.select('board'));
   await expect(page.locator('#stage-host >> #facet-body')).toHaveText('Whiteboard LIVE');
   expect(new URL(page.url()).searchParams.get('view')).toBe('board');
-  expect(await page.evaluate(() => (window as any).__reloads)).toBe(0);
+  expect(await page.evaluate(() => (window as FacetsFixtureWindow).__reloads)).toBe(0);
 
   // 3. Publish v3 (shell page.mjs changed) -> deferred by hold(), then reloads on release!
   currentVersion = 3;
   stream.send(JSON.stringify({ type: 'publication', version: 1, current: 3 }));
-  await expect.poll(() => page.evaluate(() => (window as any).__updatesCtrl.updateAvailable)).toBe(true);
-  expect(await page.evaluate(() => (window as any).__reloads)).toBe(0);
-  await page.evaluate(() => (window as any).__releaseHold());
-  expect(await page.evaluate(() => (window as any).__reloads)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as FacetsFixtureWindow).__updatesCtrl?.updateAvailable)).toBe(true);
+  expect(await page.evaluate(() => (window as FacetsFixtureWindow).__reloads)).toBe(0);
+  await page.evaluate(() => (window as FacetsFixtureWindow).__releaseHold?.());
+  expect(await page.evaluate(() => (window as FacetsFixtureWindow).__reloads)).toBe(1);
 });

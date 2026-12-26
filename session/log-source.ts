@@ -7,7 +7,6 @@
 // state here; it stores commits through the topic and trees and files as the page's content.
 // Writers push (the module's `writer`; the first push binds the topic, which needs `bind`); published
 // branches are the log's releases, routes and read policies (`branches.*`), which need `bind`.
-import type { ApprovalRule } from '@chronolog/peer-session';
 import { casRef, contentListNodes } from '@chronolog/peer-session/kernel';
 import { domainLabel } from './log-primitives.ts';
 import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
@@ -16,26 +15,10 @@ import { PAGE_SOURCE_TOPIC, contentImports } from './log-page.ts';
 import { putContentBatch, sourceContentOptions } from '../contract/content-batch.ts';
 import type { ContentBatchItem } from '../contract/content-batch.ts';
 import { readSourceTreeText } from '../contract/source.ts';
+import type { SourceState } from '../contract/source-types.d.mts';
 import { readDriveListText } from '../contract/vfs-write-tree.ts';
 
-export interface SourceState {
-  log: true;
-  topic: string;
-  /** The topic's domain. */
-  domain?: string;
-  /** The key group the domain is sealed to. */
-  group?: string;
-  repositories: readonly string[];
-  logId: string;
-  available: boolean;
-  bound: boolean;
-  sealed: boolean;
-  privateLog: boolean;
-  paranoid: boolean;
-  canPush: boolean;
-  approval: ApprovalRule | null;
-  guarded: boolean;
-}
+export type { SourceState };
 
 const SOURCE_BINDING = Object.freeze({ module: 'chronolog/source', export: 'sourceRepo' });
 const refused = (code: string, message: string): Error & { code: string } => Object.assign(Error(message), { code });

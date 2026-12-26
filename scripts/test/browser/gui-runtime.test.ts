@@ -33,7 +33,7 @@ interface GuiPoint {
   action: { kind: string; basis?: string; observed?: unknown };
 }
 
-interface StudioFixtureWindow extends Window {
+type StudioFixtureWindow = Window & typeof globalThis & {
   fixture: {
     open: () => Promise<void>;
     flush: () => Promise<void>;
@@ -69,7 +69,12 @@ interface TerminalWidget {
   destroy: () => void;
 }
 
-interface TerminalWidgetsWindow extends Window {
+type TerminalWidgetsWindow = Window & typeof globalThis & {
+  Widgets: { createTerminalWidget: (host: HTMLElement | Element, options: unknown) => TerminalWidget };
+  Views: {
+    renderTerminalView: (host: Element, options: unknown) => unknown;
+    createTerminalView?: (host: Element, options: unknown) => unknown;
+  };
   ran: string[];
   stopped: number;
   done?: () => void;
@@ -321,8 +326,8 @@ async function withStudio(
     }));
     const errors: string[] = [];
     for (const page of pages) page.on('pageerror', error => errors.push(error.message));
-    await pages[0].waitForFunction(() => (window as unknown as StudioFixtureWindow).fixture);
-    await pages[0].evaluate(() => (window as unknown as StudioFixtureWindow).fixture.open());
+    await pages[0].waitForFunction(() => (window as StudioFixtureWindow).fixture);
+    await pages[0].evaluate(() => (window as StudioFixtureWindow).fixture.open());
     if (initialize) await initialize(pages[0], pages[1]);
     await Promise.all(pages.map(page => count(page, '1 / 1')));
     await check({
@@ -360,7 +365,7 @@ test('an uncatalogued GUI merges text, refuses an invalid combined state and rec
     hold();
     await text(b).fill('bright sky above');
     await queued();
-    const staged = await b.evaluate(() => (window as unknown as StudioFixtureWindow).fixture.list());
+    const staged = await b.evaluate(() => (window as StudioFixtureWindow).fixture.list());
     assert.equal(staged.length, 1);
     assert.equal(staged[0].recovery.format, 'json');
     await text(a).fill('quiet sky below');
@@ -381,7 +386,7 @@ test('an uncatalogued GUI merges text, refuses an invalid combined state and rec
     await b.getByRole('button', { name: 'Open recovered copy' }).waitFor();
     assert.equal(points().length, 4);
     assert.equal(submissions(), sent, 'The app refusal must precede any merged submission');
-    const before = await b.evaluate(() => (window as unknown as StudioFixtureWindow).fixture.list());
+    const before = await b.evaluate(() => (window as StudioFixtureWindow).fixture.list());
     assert.equal(before.length, 1);
     for (const page of [a, b]) {
       assert.equal(await frame(page).getByRole('checkbox', { name: 'Left panel' }).isChecked(), false);
@@ -389,9 +394,9 @@ test('an uncatalogued GUI merges text, refuses an invalid combined state and rec
     }
     await b.reload();
     await count(b, '4 / 4');
-    const after = await b.evaluate(() => (window as unknown as StudioFixtureWindow).fixture.list());
+    const after = await b.evaluate(() => (window as StudioFixtureWindow).fixture.list());
     assert.equal(after[0].head, before[0].head);
-    const recovered = JSON.parse(await b.evaluate(record => (window as unknown as StudioFixtureWindow).fixture.read(record), after[0])) as unknown;
+    const recovered = JSON.parse(await b.evaluate(record => (window as StudioFixtureWindow).fixture.read(record), after[0])) as unknown;
     assert.deepEqual(recovered, { content: 'bright sky below', panels: { left: true, right: false } });
   });
 });
@@ -400,25 +405,25 @@ test('a shared save keeps its device copy out of Resume until it settles, across
   const app: AppSpec = { id: 'field-notebook-no-catalog-entry', title: 'Field Notebook', build: digest(notebookDocument), document: notebookDocument };
   await withStudio(app, async ({ pages: [, b] }) => {
     const text = frame(b).getByRole('textbox', { name: 'Notebook' });
-    const copies = () => b.evaluate(() => (window as unknown as StudioFixtureWindow).fixture.list());
+    const copies = () => b.evaluate(() => (window as StudioFixtureWindow).fixture.list());
     await text.fill('bright sky above');
     await count(b, '2 / 2');
     // Shared at once; the device copy names the save that has yet to settle
-    await expect.poll(async () => (await copies()).map(copy => copy.recovery.pending)).toEqual([expect.stringMatching(/^gui\./u)]);
+    await expect.poll(async () => (await copies()).map((copy: SaveRecord) => copy.recovery.pending)).toEqual([expect.stringMatching(/^gui\./u)]);
     // A reload before settlement must not turn an accepted save into a recovered edit
     await b.reload();
     await count(b, '2 / 2');
     assert.equal((await copies())[0]?.recovery.pending?.startsWith('gui.'), true);
     // The reloaded window finds the save again and drops the copy once it settles
-    await b.waitForFunction(() => (window as unknown as StudioFixtureWindow).settlements.size === 1);
-    await b.evaluate(() => (window as unknown as StudioFixtureWindow).settle({ outcome: 'accepted' }));
+    await b.waitForFunction(() => (window as StudioFixtureWindow).settlements.size === 1);
+    await b.evaluate(() => (window as StudioFixtureWindow).settle({ outcome: 'accepted' }));
     await expect.poll(copies).toEqual([]);
     // A refusal after settlement is an ordinary rejection: the copy is offered back
     await text.fill('bright sky below');
     await count(b, '3 / 3');
-    await b.waitForFunction(() => (window as unknown as StudioFixtureWindow).settlements.size === 2);
-    await b.evaluate(() => (window as unknown as StudioFixtureWindow).settle({ outcome: 'rejected', rejectionCode: 'wm:gui_stale' }));
-    await expect.poll(async () => (await copies()).map(copy => copy.recovery.pending ?? null)).toEqual([null]);
+    await b.waitForFunction(() => (window as StudioFixtureWindow).settlements.size === 2);
+    await b.evaluate(() => (window as StudioFixtureWindow).settle({ outcome: 'rejected', rejectionCode: 'wm:gui_stale' }));
+    await expect.poll(async () => (await copies()).map((copy: SaveRecord) => copy.recovery.pending ?? null)).toEqual([null]);
     await b.locator('#notice').filter({ hasText: 'Edit kept in Apps → Resume' }).waitFor();
   }, undefined, { query: '&settle=manual' });
 });
@@ -485,7 +490,7 @@ test('every bundled puzzle restores its own save', { timeout: 140000 }, async t 
   page.on('pageerror', err => console.error(err.message.slice(0, 160)));
   const port = (server.address() as AddressInfo).port;
   await page.goto('http://127.0.0.1:' + port);
-  const ids = await page.evaluate(() => (window as unknown as StudioFixtureWindow).puzzleCheck());
+  const ids = await page.evaluate(() => (window as StudioFixtureWindow).puzzleCheck());
   assert.ok(ids.length > 0);
   assert.equal(await page.locator('iframe').count(), 0);
 });
@@ -494,7 +499,7 @@ test('two writers insert at the same cursor in high trust mode', async () => {
   const app: AppSpec = { id: 'notebook', title: 'Notebook', build: digest(notebookDocument), document: notebookDocument };
   await withStudio(app, async ({ pages: [a, b], points, hold, queued, release }) => {
     const text = (page: Page) => frame(page).getByRole('textbox', { name: 'Notebook' });
-    await b.evaluate(() => { (window as unknown as StudioFixtureWindow).highTrust = true; });
+    await b.evaluate(() => { (window as StudioFixtureWindow).highTrust = true; });
     hold();
     await text(b).fill('quiet B sky above');
     await queued();
@@ -507,7 +512,7 @@ test('two writers insert at the same cursor in high trust mode', async () => {
     }
     assert.equal(points()[2].parent, points()[1].id);
     assert.match(points()[2].label ?? '', /Applied in order/);
-    assert.equal((await b.evaluate(() => (window as unknown as StudioFixtureWindow).fixture.list())).length, 0);
+    assert.equal((await b.evaluate(() => (window as StudioFixtureWindow).fixture.list())).length, 0);
   });
 });
 
@@ -517,7 +522,7 @@ test('high trust replays a stale Net click in a fresh frame against the accepted
   assert.equal(digest(document), pack.digest);
   await withStudio({ id: 'puzzle-net', title: 'Net', runtime: 'puzzle', document, build: pack.digest }, async ({ pages: [a, b], points, hold, queued, release }) => {
     const canvas = (page: Page) => frame(page).locator('#puzzlecanvas');
-    await b.evaluate(() => { (window as unknown as StudioFixtureWindow).highTrust = true; });
+    await b.evaluate(() => { (window as StudioFixtureWindow).highTrust = true; });
     hold();
     await canvas(b).click({ position: { x: 30, y: 30 } });
     await queued();
@@ -530,7 +535,7 @@ test('high trust replays a stale Net click in a fresh frame against the accepted
     assert.equal(retry.action.basis, base.id);
     assert.equal(retry.action.kind, 'input');
     assert.notEqual(retry.action.observed, accepted.action.observed);
-    assert.equal((await b.evaluate(() => (window as unknown as StudioFixtureWindow).fixture.list())).length, 0);
+    assert.equal((await b.evaluate(() => (window as StudioFixtureWindow).fixture.list())).length, 0);
   });
 });
 
@@ -563,7 +568,7 @@ test('two browsers share a dungeon at idle turns without manual saves', { timeou
     assert.equal(points().length, 3);
   }, async (page, observer) => {
     await observer.getByText('Start in this window').waitFor();
-    assert.equal(await observer.evaluate(() => (window as unknown as StudioFixtureWindow).loadCount ?? 0), 0);
+    assert.equal(await observer.evaluate(() => (window as StudioFixtureWindow).loadCount ?? 0), 0);
     const game = frame(page);
     await game.getByText("Shall I pick character's race", { exact: false }).waitFor();
     await page.frames()[1].evaluate(() => window.focus());
@@ -593,7 +598,7 @@ test('foreground terminal preserves cursor-addressed Nano edits and the save que
   await page.addScriptTag({ content: outputFiles[0].text });
   const result = await page.evaluate(async () => {
     const mount = document.querySelector<HTMLElement>('#mount')!;
-    const Widgets = (window as unknown as { Widgets: { createTerminalWidget: (host: HTMLElement, options: unknown) => TerminalWidget } }).Widgets;
+    const Widgets = (window as TerminalWidgetsWindow).Widgets;
     const w = Widgets.createTerminalWidget(mount, { rawKeys: true, mode: 'tui', frameLayout: 'stream' });
     w.fit();
     const term = w.terminal;
@@ -649,7 +654,7 @@ test('shared Nano keeps its recorded grid and fits two pane sizes without sendin
   await page.addScriptTag({ content: outputFiles[0].text });
   const result = await page.evaluate(async () => {
     const mount = document.querySelector<HTMLElement>('#mount')!;
-    const Widgets = (window as unknown as { Widgets: { createTerminalWidget: (host: HTMLElement, options: unknown) => TerminalWidget } }).Widgets;
+    const Widgets = (window as TerminalWidgetsWindow).Widgets;
     const changes: unknown[] = [];
     let grid = { cols: 80, rows: 24 };
     const w = Widgets.createTerminalWidget(mount, {
@@ -699,7 +704,7 @@ test('shared GUI preview keeps several changes local until Done and restores the
     const text = (page: Page) => frame(page).getByRole('textbox', { name: 'Notebook' });
     const done = (page: Page) => page.getByRole('button', { name: 'Done', exact: true });
     const draft = (page: Page) => page.evaluate(async () => {
-      const f = (window as unknown as StudioFixtureWindow).fixture;
+      const f = (window as StudioFixtureWindow).fixture;
       const [copy] = await f.list();
       return copy ? (JSON.parse(await f.read(copy)) as { content: string }).content : null;
     });
@@ -709,7 +714,7 @@ test('shared GUI preview keeps several changes local until Done and restores the
       await text(b).fill(edit);
       await expect.poll(() => draft(b)).toBe(edit);
     }
-    await b.evaluate(() => (window as unknown as StudioFixtureWindow).fixture.flush());
+    await b.evaluate(() => (window as StudioFixtureWindow).fixture.flush());
     assert.equal(submissions(), start);
     assert.equal(await text(a).inputValue(), 'quiet sky above');
     await done(b).click();
@@ -720,7 +725,7 @@ test('shared GUI preview keeps several changes local until Done and restores the
     assert.equal(await text(a).inputValue(), 'second draft');
     await expect.poll(() => draft(b)).toBe(null);
 
-    await b.evaluate(() => { (window as unknown as StudioFixtureWindow).highTrust = true; });
+    await b.evaluate(() => { (window as StudioFixtureWindow).highTrust = true; });
     await text(b).fill('my unsent words');
     await expect.poll(() => draft(b)).toBe('my unsent words');
     hold();
@@ -754,7 +759,7 @@ test('a remote checkpoint replaces an open GUI preview and leaves the draft on t
     await expect(text(b)).toHaveValue('another writer');
     assert.equal(submissions(), start + 1);
     const saved = await b.evaluate(async () => {
-      const f = (window as unknown as StudioFixtureWindow).fixture;
+      const f = (window as StudioFixtureWindow).fixture;
       return JSON.parse(await f.read((await f.list())[0])) as { content: string };
     });
     assert.equal(saved.content, 'keep this local');
@@ -797,9 +802,9 @@ test('background checkpoints keep the frame editable and preserve newer input on
     await count(b, '4 / 4');
     await b.getByRole('button', { name: 'Open recovered copy' }).waitFor();
     assert.equal(await text(b).inputValue(), 'remote winner');
-    const copies = await b.evaluate(() => (window as unknown as StudioFixtureWindow).fixture.list());
+    const copies = await b.evaluate(() => (window as StudioFixtureWindow).fixture.list());
     assert.equal(copies.length, 1);
-    assert.equal((JSON.parse(await b.evaluate(copy => (window as unknown as StudioFixtureWindow).fixture.read(copy), copies[0])) as { content: string }).content, 'last local edit');
+    assert.equal((JSON.parse(await b.evaluate(copy => (window as StudioFixtureWindow).fixture.read(copy), copies[0])) as { content: string }).content, 'last local edit');
     assert.equal(submissions(), start + 4);
   });
 });
@@ -829,7 +834,7 @@ test('Python holds a locally echoed line across resize and history until Enter o
   await page.setContent('<main style="width:650px;height:370px;display:flex;flex-direction:column"></main>');
   await page.addScriptTag({ content: outputFiles[0].text });
   await page.evaluate(() => {
-    const w = window as unknown as TerminalWidgetsWindow;
+    const w = window as TerminalWidgetsWindow;
     const Views = (window as unknown as {
       Views: {
         desktopProcessViews: (options: unknown) => {
@@ -898,11 +903,11 @@ test('Python holds a locally echoed line across resize and history until Enter o
   await page.keyboard.type('2');
   await expect(rows).toContainText('>>> 4+2');
   await page.waitForTimeout(500);
-  assert.deepEqual(await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).calls), []);
+  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls), []);
   await page.evaluate(() => { document.querySelector<HTMLElement>('main')!.style.width = '440px'; });
   await page.waitForTimeout(150);
   await expect(rows).toContainText('>>> 4+2');
-  await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).resizeTwice());
+  await page.evaluate(() => (window as TerminalWidgetsWindow).resizeTwice());
   // Repeated visits to a checkpoint are not mismatches with the guest.
   for (let visit = 0; visit < 3; visit++) {
     await page.getByLabel('App history').press('Home');
@@ -912,22 +917,22 @@ test('Python holds a locally echoed line across resize and history until Enter o
   }
   await terminal.locator('textarea').focus();
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => (window as unknown as TerminalWidgetsWindow).calls.length >= 2);
+  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 2);
   await expect(rows).toContainText('6');
-  assert.deepEqual(await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).calls), [['plan', '4+4\x7f2\r'], ['submit', '4+4\x7f2\r']]);
+  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls), [['plan', '4+4\x7f2\r'], ['submit', '4+4\x7f2\r']]);
   await page.keyboard.type('x');
   await page.keyboard.press('Control+c');
-  await page.waitForFunction(() => (window as unknown as TerminalWidgetsWindow).calls.length >= 4);
-  assert.deepEqual(await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).calls.slice(2)), [['plan', 'x\x03'], ['submit', 'x\x03']]);
-  await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).resizeTwice());
-  await page.waitForFunction(() => (window as unknown as TerminalWidgetsWindow).calls.length >= 6);
-  assert.deepEqual(await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).calls.slice(4)), [['plan', 'resize'], ['submit', 'resize']]);
+  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 4);
+  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls.slice(2)), [['plan', 'x\x03'], ['submit', 'x\x03']]);
+  await page.evaluate(() => (window as TerminalWidgetsWindow).resizeTwice());
+  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 6);
+  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls.slice(4)), [['plan', 'resize'], ['submit', 'resize']]);
   await page.keyboard.type('pending');
   await expect(rows).toContainText('>>> pending');
-  await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).replacePrompt());
+  await page.evaluate(() => (window as TerminalWidgetsWindow).replacePrompt());
   await expect(rows).not.toContainText('pending');
   await page.keyboard.press('Enter');
-  assert.equal(await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).calls.length), 6);
+  assert.equal(await page.evaluate(() => (window as TerminalWidgetsWindow).calls.length), 6);
 });
 
 test('what is typed while a command runs waits for it: later commands run in order, Ctrl+C drops them, and a program gets what was typed for it', async t => {
@@ -944,8 +949,8 @@ test('what is typed while a command runs waits for it: later commands run in ord
   await page.setContent('<div id="mount" style="width:796px;height:610px"></div>');
   await page.addScriptTag({ content: outputFiles[0].text });
   await page.evaluate(() => {
-    const w = window as unknown as TerminalWidgetsWindow;
-    const Widgets = (window as unknown as { Widgets: { createTerminalWidget: (host: Element, options: unknown) => TerminalWidget } }).Widgets;
+    const w = window as TerminalWidgetsWindow;
+    const Widgets = (window as TerminalWidgetsWindow).Widgets;
     w.ran = [];
     w.stopped = 0;
     w.w = Widgets.createTerminalWidget(document.querySelector('#mount')!, {
@@ -956,9 +961,9 @@ test('what is typed while a command runs waits for it: later commands run in ord
     });
     w.w.focus();
   });
-  const ran = () => page.evaluate(() => (window as unknown as TerminalWidgetsWindow).ran);
+  const ran = () => page.evaluate(() => (window as TerminalWidgetsWindow).ran);
   const done = () => page.evaluate(async () => {
-    (window as unknown as TerminalWidgetsWindow).done!();
+    (window as TerminalWidgetsWindow).done!();
     await new Promise(r => setTimeout(r, 20));
   });
   await page.keyboard.type('one\ntwoo');
@@ -975,8 +980,8 @@ test('what is typed while a command runs waits for it: later commands run in ord
   await page.keyboard.press('Control+c');
   await page.waitForTimeout(50);
   await page.keyboard.type('seven\nprint(1)\n');
-  assert.deepEqual([await ran(), await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).stopped)], [['one', 'two', 'three', 'four', 'seven'], 1]);
-  assert.equal(await page.evaluate(() => (window as unknown as TerminalWidgetsWindow).w.takeTyped()), 'print(1)\r');
+  assert.deepEqual([await ran(), await page.evaluate(() => (window as TerminalWidgetsWindow).stopped)], [['one', 'two', 'three', 'four', 'seven'], 1]);
+  assert.equal(await page.evaluate(() => (window as TerminalWidgetsWindow).w.takeTyped()), 'print(1)\r');
   await done();
   assert.equal((await ran()).length, 5);
 
@@ -987,7 +992,7 @@ test('what is typed while a command runs waits for it: later commands run in ord
     document.activeElement?.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
   }, text);
   const rows = () => page.evaluate(async () => {
-    const term = (window as unknown as TerminalWidgetsWindow).w.terminal;
+    const term = (window as TerminalWidgetsWindow).w.terminal;
     await new Promise<void>(r => term.write('', r));
     const b = term.buffer.active;
     return Array.from({ length: b.baseY + b.cursorY + 1 }, (_, i) => b.getLine(i)?.translateToString(true)).slice(-3);

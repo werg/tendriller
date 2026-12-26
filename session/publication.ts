@@ -10,6 +10,7 @@
 
 import type { AuthorityAssertion, BranchPolicy as LogBranchPolicy } from '@chronolog/peer-session/log-service';
 import { canonicalRouteKey } from '../contract/principal.ts';
+import type { Tracer } from '../contract/index-types.d.mts';
 import type { PreparedPublication } from '../contract/sandbox-tools-types.d.mts';
 import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
 
@@ -31,6 +32,8 @@ export interface PublicationEntry {
   readonly bytes: Uint8Array;
   readonly type?: string;
 }
+
+export type ReleaseFile = PublicationFile;
 
 /** A release's files as the page log keeps them. */
 export type ReleaseFileRecord = Record<string, { readonly hash: string; readonly size: number; readonly type: string }>;
@@ -146,10 +149,6 @@ export async function preparePublication(entries: readonly PublicationEntry[]): 
 export const RELEASE_UPLOAD_BYTES = 5 * 1024 * 1024;
 /** Maximum files per release-file upload request so each DO/R2 round-trip completes well below edge timeouts. */
 export const RELEASE_UPLOAD_MAX_FILES = 20;
-
-interface Tracer {
-  span<T>(name: string, run: () => T): T;
-}
 
 // A phase of a publication, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as it
 // is when no tracer is installed (every normal run), else timed and nested by the tracer.

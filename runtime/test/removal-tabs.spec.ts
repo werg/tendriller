@@ -9,18 +9,27 @@ test.beforeAll(async () => { mock = new MockServer(); await mock.start(); });
 test.afterAll(async () => { await mock.stop(); });
 
 interface Times { closed?: number; wipe?: number; done?: number }
+interface RemovalTabsWindow extends Window {
+  __removal?: Times;
+}
 // Each tab records, on the shared performance clock, when its local data closed, when its first
 // registered wipe (the first deletion) started and when its whole forget finished.
 async function instrument(page: Page) {
-  await page.waitForFunction(() => !!(window as any).tendril?.local);
+  await page.waitForFunction(() => !!window.tendril?.local);
   await page.evaluate(() => {
-    const now = () => performance.timeOrigin + performance.now(), local = (window as any).tendril.local, times = (window as any).__removal = {} as Record<string, number>;
+    const now = () => performance.timeOrigin + performance.now();
+    const local = window.tendril.local;
+    const times: Times = {};
+    (window as RemovalTabsWindow).__removal = times;
     local.onClose(() => { times.closed = now(); queueMicrotask(() => local.forget({ reason: 'removed' }).then(() => { times.done = now(); })); });
     local.registerWipe(async () => { times.wipe ??= now(); });
   });
 }
-const finished = async (page: Page): Promise<Times> => (await page.waitForFunction(() => (window as any).__removal.done && (window as any).__removal, null, { timeout: 8_000 })).jsonValue();
-const remove = (page: Page) => page.evaluate(() => { void (window as any).tendril.local.forget({ reason: 'removed' }); });
+const finished = async (page: Page): Promise<Times> => (await page.waitForFunction(() => {
+  const r = (window as RemovalTabsWindow).__removal;
+  return r?.done ? r : undefined;
+}, null, { timeout: 8_000 })).jsonValue() as Promise<Times>;
+const remove = (page: Page) => page.evaluate(() => { void window.tendril.local.forget({ reason: 'removed' }); });
 
 async function twoTabs(page: Page, second: Page, fixture: ReturnType<MockServer['create']>, beforeSecond?: () => Promise<void>) {
   for (const tab of [page, second]) await mock.prepareBrowser(tab, fixture);
@@ -53,7 +62,7 @@ test('a removal while the service worker saves a new release finishes without wa
   const first = await context.newPage(), second = await context.newPage();
   await twoTabs(first, second, fixture, async () => {
     // Release 1 saved and the worker controlling the page.
-    await first.evaluate(() => (window as any).tendril.publication.saveOffline());
+    await first.evaluate(() => window.tendril.publication.saveOffline());
     await first.waitForFunction(() => !!navigator.serviceWorker?.controller, null, { timeout: 10_000 });
     // A publish: the second tab's navigation makes the worker save release 2, whose one extra file downloads slowly.
     fixture.version = 2; fixture.files = { 'extra.js': { type: 'text/javascript', body: '// extra' } };

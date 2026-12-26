@@ -37,13 +37,23 @@ interface FakeNode {
   findAll?: (predicate: (el: FakeElement) => boolean, out?: FakeElement[]) => FakeElement[];
 }
 
+interface FakeEvent {
+  type?: string;
+  target?: FakeElement;
+  key?: string;
+  preventDefault?: () => void;
+  stopPropagation?: () => void;
+}
+type FakeEventListener = (event: FakeEvent) => void;
+type FakeStyle = { setProperty(key: string, value: string): void } & Record<string, string | ((key: string, value: string) => void)>;
+
 class FakeElement {
   tagName: string;
   children: Array<FakeElement | FakeNode | string> = [];
   attributes = new Map<string, string>();
   dataset: Record<string, string> = {};
-  listeners = new Map<string, Set<(e: Record<string, unknown>) => void>>();
-  style: Record<string, unknown> = { setProperty(k: string, v: unknown) { (this as Record<string, unknown>)[k] = v; } };
+  listeners = new Map<string, Set<FakeEventListener>>();
+  style: FakeStyle = { setProperty(k: string, v: string) { this[k] = v; } };
   className = '';
   hidden = false;
   disabled = false;
@@ -93,13 +103,13 @@ class FakeElement {
     }
   }
   getAttribute(k: string): string | null { return this.attributes.get(k) ?? null; }
-  addEventListener(type: string, fn: (e: Record<string, unknown>) => void): void {
+  addEventListener(type: string, fn: FakeEventListener): void {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
     this.listeners.get(type)!.add(fn);
   }
-  removeEventListener(type: string, fn: (e: Record<string, unknown>) => void): void { this.listeners.get(type)?.delete(fn); }
-  dispatch(type: string, event: Record<string, unknown> = {}): void {
-    const e = { type, target: this, preventDefault() {}, stopPropagation() {}, ...event };
+  removeEventListener(type: string, fn: FakeEventListener): void { this.listeners.get(type)?.delete(fn); }
+  dispatch(type: string, event: FakeEvent = {}): void {
+    const e: FakeEvent = { type, target: this, preventDefault() {}, stopPropagation() {}, ...event };
     for (const fn of this.listeners.get(type) ?? []) fn(e);
   }
   focus(): void {}
@@ -162,16 +172,72 @@ interface ChatModalController {
   toggleDockVoice(): void;
 }
 
+interface ChatRosterAgent {
+  id: string;
+  handle: string;
+  bio?: string;
+  public_key: string;
+  kind?: string;
+  is_primary?: boolean;
+}
+interface ChatRosterLiveEntry {
+  state: string;
+  route?: string;
+  routeReachable?: boolean;
+}
+interface ChatRoster {
+  primary_agent_id?: string | null;
+  agents?: ChatRosterAgent[];
+  people?: unknown[];
+  live?: Record<string, ChatRosterLiveEntry>;
+  viewer?: { role: string; handle: string };
+}
+interface ChatConfigureNotice {
+  message: string;
+  actionLabel?: string;
+  actionUrl?: string;
+  disableComposer?: boolean;
+}
+interface ChatConfigureOptions {
+  title?: string;
+  notice?: ChatConfigureNotice | null;
+  resolveAuthor?: (key: string, info: { self: boolean }) => string;
+}
 interface ChatStoreApi {
-  configure(config: Record<string, unknown>): () => void;
+  configure(config: ChatConfigureOptions): () => void;
+}
+interface ChatModalApi {
+  identity: { page: string; base: string };
+  assetUrl: (path: string) => string;
+  application: unknown;
+  agents: {
+    snapshot: () => ChatRoster;
+    refresh: () => Promise<ChatRoster>;
+    setPrimary: (id: string) => Promise<ChatRoster>;
+    onChange: (fn: (roster: ChatRoster) => void) => () => void;
+  };
+  chat: ChatStoreApi | null;
+  local?: { signInUrl?: string };
+  signals: { available: boolean };
+  errors?: { report: (error: unknown, context: unknown) => void };
+}
+interface ChatModalOptions {
+  onDockStateChange: (state: unknown) => void;
+  onOpenAgentsModal: () => void;
+  onOpenVoiceModal: () => void;
+  onRequestOpen: () => void;
+}
+interface ChatModalBundle {
+  createChatStore(opts: { id: string }): { api: ChatStoreApi };
+  createChatModal(api: ChatModalApi, opts: ChatModalOptions): ChatModalController;
 }
 
 interface MountOptions {
   backend?: unknown;
   application?: unknown;
-  roster?: Record<string, unknown>;
-  configure?: Record<string, unknown> | null;
-  local?: Record<string, unknown> | null;
+  roster?: ChatRoster;
+  configure?: ChatConfigureOptions | null;
+  local?: { signInUrl?: string } | null;
   sessionStorageMap?: Map<string, string>;
   diagnostics?: { report: (error: unknown, context: unknown) => void };
 }
@@ -179,8 +245,8 @@ interface MountOptions {
 function mountModal({ backend, application = null, roster, configure = null, local = null, sessionStorageMap = new Map(), diagnostics }: MountOptions) {
   const { document } = createFakeDom();
   const localMap = new Map<string, string>();
-  const agentListeners = new Set<(r: Record<string, unknown>) => void>();
-  let currentRoster: Record<string, unknown> = {
+  const agentListeners = new Set<(r: ChatRoster) => void>();
+  let currentRoster: ChatRoster = {
     primary_agent_id: null,
     agents: [],
     live: {},
@@ -190,7 +256,7 @@ function mountModal({ backend, application = null, roster, configure = null, loc
   const dockStates: unknown[] = [];
   let openedCount = 0;
 
-  const api: Record<string, unknown> = {
+  const api: ChatModalApi = {
     identity: { page: 'page-v2-test', base: '/p/' },
     assetUrl: (p: string) => `https://test.example/runtime/${p}`,
     application: application ?? { available: true, backend },
@@ -198,7 +264,7 @@ function mountModal({ backend, application = null, roster, configure = null, loc
       snapshot: () => currentRoster,
       refresh: async () => currentRoster,
       setPrimary: async (id: string) => { currentRoster = { ...currentRoster, primary_agent_id: id }; return currentRoster; },
-      onChange: (fn: (r: Record<string, unknown>) => void) => { agentListeners.add(fn); return () => agentListeners.delete(fn); },
+      onChange: (fn: (r: ChatRoster) => void) => { agentListeners.add(fn); return () => agentListeners.delete(fn); },
     },
     chat: null,
     ...(local ? { local } : {}),
@@ -206,7 +272,7 @@ function mountModal({ backend, application = null, roster, configure = null, loc
     errors: diagnostics,
   };
 
-  const context: Record<string, unknown> = {
+  const context: { [key: string]: unknown; ChatModal?: ChatModalBundle } = {
     document,
     window: { addEventListener() {}, removeEventListener() {}, speechSynthesis: null },
     navigator: { language: 'en-US' },
@@ -224,10 +290,7 @@ function mountModal({ backend, application = null, roster, configure = null, loc
     fetch: async () => new Response(null, { status: 204 }),
   };
   runInNewContext(built.outputFiles[0].text, context);
-  const ChatModal = context.ChatModal as {
-    createChatStore(opts: { id: string }): { api: ChatStoreApi };
-    createChatModal(api: Record<string, unknown>, opts: Record<string, unknown>): ChatModalController;
-  };
+  const ChatModal = context.ChatModal!;
   const chat = ChatModal.createChatStore({ id: 'page-v2-test' }).api;
   api.chat = chat;
   if (configure) chat.configure(configure);
@@ -242,7 +305,7 @@ function mountModal({ backend, application = null, roster, configure = null, loc
   const statusStrip = controller.body.findAll(el => el.className.startsWith('chat-status'))[0];
   const pageSendNotice = controller.body.findAll(el => el.getAttribute('data-chat-page-access') === 'true')[0];
   const feed = controller.body.findAll(el => el.className === 'chat-feed')[0];
-  const updateRoster = (next: Record<string, unknown>) => {
+  const updateRoster = (next: Partial<ChatRoster>) => {
     currentRoster = { ...currentRoster, ...next };
     for (const fn of agentListeners) fn(currentRoster);
   };
@@ -361,16 +424,21 @@ test('built-in chat respects custom reducer topic mapping declared via agentMess
 });
 
 test('built-in chat preserves exact operationId across failures and reload, keeps drafts, and never duplicates stored writes', async t => {
-  const seenCalls: Array<{ name: string; input: Record<string, unknown>; operationId: string }> = [];
+  interface AgentMessagePayload {
+    channel?: string;
+    to?: string[];
+    text?: string;
+  }
+  const seenCalls: Array<{ name: string; input: AgentMessagePayload; operationId: string }> = [];
   let shouldFail = true;
-  const storedOps = new Map<string, { input: Record<string, unknown>; operationId: string }>();
+  const storedOps = new Map<string, { input: AgentMessagePayload; operationId: string }>();
   const backend = {
     applicationId: 'a'.repeat(64),
     identity: { publicKey: '1'.repeat(64) },
     status: { canAuthor: true, phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null },
     onStatus: () => () => {},
     describe: () => ({ commands: [{ name: 'agentMessage' }], queries: [{ name: 'agentFeed' }] }),
-    async command(name: string, input: Record<string, unknown>, options?: { operationId?: string }) {
+    async command(name: string, input: AgentMessagePayload, options?: { operationId?: string }) {
       const operationId = options?.operationId ?? '';
       seenCalls.push({ name, input, operationId });
       if (shouldFail) throw Object.assign(new Error('ENDPOINT_CLOSED'), { code: 'ENDPOINT_CLOSED' });
@@ -433,18 +501,31 @@ test('built-in chat preserves exact operationId across failures and reload, keep
 });
 
 test('built-in chat preserves a draft and guards click and Enter until this browser can write', async t => {
+  interface GuardBackendStatus {
+    canAuthor: boolean;
+    canAuthorData: boolean;
+    keyState: string;
+    extensions: { history: string };
+    phase: string;
+    database: string;
+    connectedPeers: number;
+    pendingOperations: number;
+    materializationError: string | null;
+    awaitingKeys?: boolean;
+  }
   const calls: Array<{ name: string; text: unknown }> = [];
   const errors: Array<{ error: Error; context: unknown }> = [];
-  const listeners = new Set<(s: Record<string, unknown>) => void>();
+  const listeners = new Set<(s: GuardBackendStatus) => void>();
   let rotateDuringSend = false;
+  const initialStatus: GuardBackendStatus = {
+    canAuthor: true, canAuthorData: false, keyState: 'missing-keys', extensions: { history: 'awaiting-admission' },
+    phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null,
+  };
   const backend = {
     applicationId: 'c'.repeat(64),
     identity: { publicKey: '1'.repeat(64) },
-    status: {
-      canAuthor: true, canAuthorData: false, keyState: 'missing-keys', extensions: { history: 'awaiting-admission' },
-      phase: 'ready', database: 'ready', connectedPeers: 0, pendingOperations: 0, materializationError: null,
-    } as Record<string, unknown>,
-    onStatus(listener: (s: Record<string, unknown>) => void) { listeners.add(listener); return () => listeners.delete(listener); },
+    status: initialStatus,
+    onStatus(listener: (s: GuardBackendStatus) => void) { listeners.add(listener); return () => listeners.delete(listener); },
     describe: () => ({ commands: [{ name: 'agentMessage' }], queries: [{ name: 'agentFeed' }] }),
     async command(name: string, input: { text: unknown }) {
       calls.push({ name, text: input.text });
@@ -457,7 +538,7 @@ test('built-in chat preserves a draft and guards click and Enter until this brow
     readView() { throw Error('Must use the declared agentFeed query'); },
     submit() { throw Error('Must use the declared agentMessage command'); },
   };
-  const emit = (state: Record<string, unknown>) => {
+  const emit = (state: Partial<GuardBackendStatus>) => {
     backend.status = { ...backend.status, ...state };
     for (const listener of listeners) listener(backend.status);
   };

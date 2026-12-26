@@ -117,7 +117,7 @@ test('publish needs the person\'s leave and the page\'s own word; anyone can sea
   await run(['introduce'], { namlu: SERVICE, name: 'planner' });
   server.approveAgents('look');
   await assert.rejects(run(['publish', page], wanted), { code: 'namlu_publish_not_allowed' });
-  server.publisher = undefined;
+  server.publisher = null;
   await assert.rejects(run(['publish', page], wanted), { code: 'no_handle' });
   server.publisher = '@dara';
   await assert.rejects(

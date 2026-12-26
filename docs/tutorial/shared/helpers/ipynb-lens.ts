@@ -13,7 +13,6 @@
 // .ipynb files keep the kernel under metadata.chronolog and each cell's order,
 // run and conflict mark under its metadata.chronolog.
 import { canonical, canonicalText, defineLens, describeChange, keyedDelta, orderKeyBetween, textStamp, validOrderKey } from './format-lens.ts';
-import type { Item } from './format-lens.ts';
 
 export const KERNELSPEC = Object.freeze({ name: 'python3', display_name: 'Python 3 (Chronolog OS)', language: 'python' });
 const LANGUAGE = Object.freeze({ name: 'python', file_extension: '.py', mimetype: 'text/x-python' });
@@ -47,12 +46,12 @@ export interface NotebookScene {
 }
 
 /** The canonical lens document. */
-export interface NotebookDocument {
+export type NotebookDocument = {
   type: 'ipynb';
   cells: (NotebookCell & { id: string; order: string })[];
   metadata: Record<string, unknown>;
   kernel?: KernelRecord | null;
-}
+};
 
 /** The kernel process the outputs came from. */
 export interface KernelRecord {
@@ -220,12 +219,12 @@ export function fromIpynb(input: unknown): NotebookDocument {
   if (!record(notebook) || (notebook.type !== ipynbLens.type && notebook.nbformat !== 4)) {
     throw Error('This is not an nbformat 4 notebook.');
   }
-  return ipynbLens.document(notebook) as unknown as NotebookDocument;
+  return ipynbLens.document(notebook) as NotebookDocument;
 }
 
 /** The document as an nbformat 4.5 notebook, with stable key order. */
 export function toIpynb(doc: unknown) {
-  const { cells, metadata, kernel } = ipynbLens.parse(doc) as unknown as NotebookDocument;
+  const { cells, metadata, kernel } = ipynbLens.parse(doc) as NotebookDocument;
   return canonical({
     cells: cells.map(({ order, run, conflict, ...cell }) => ({
       ...cell,
@@ -258,8 +257,8 @@ export function describeNotebookChange(before: NotebookDocument | null | undefin
   if (!before) return 'Opened notebook';
   const { collections: { cells: delta }, fields } = keyedDelta(
     ipynbLens.keyed,
-    before as unknown as Item,
-    after as unknown as Item,
+    before,
+    after,
   );
   const position = (doc: NotebookDocument, id: unknown) => doc.cells.findIndex(cell => cell.id === id) + 1;
   const groups = new Map<string, number[]>();
@@ -301,7 +300,7 @@ export function describeNotebookChange(before: NotebookDocument | null | undefin
     clauses.push(!kernel ? 'Ended the kernel' : kernel.forkedFrom && kernel.pid !== before.kernel?.pid ? 'Forked the kernel' : 'Started the kernel');
   }
   if (fields.has('metadata')) clauses.push('Changed notebook settings');
-  if (!clauses.length) return describeChange(ipynbLens, before as unknown as Item, after as unknown as Item);
+  if (!clauses.length) return describeChange(ipynbLens, before, after);
   const text = clauses.slice(0, 3).map((clause, i) => i ? clause[0].toLowerCase() + clause.slice(1) : clause).join(', ');
   return clauses.length > 3 ? text + ', …' : text;
 }
@@ -335,7 +334,7 @@ export interface NotebookBridge {
  */
 export function connectNotebook(
   app: NotebookApp,
-  bridge: NotebookBridge | null | undefined = (globalThis as unknown as { chronologDesktop?: NotebookBridge }).chronologDesktop,
+  bridge: NotebookBridge | null | undefined = (globalThis as { chronologDesktop?: NotebookBridge }).chronologDesktop,
 ) {
   if (!bridge) return null;
   const encoder = new TextEncoder();
@@ -376,7 +375,7 @@ export function connectNotebook(
     async restore(bytes: Uint8Array) {
       const doc = ipynbLens.parse(decoder.decode(bytes));
       settling = true;
-      const restored = ipynbLens.document(doc) as unknown as NotebookDocument;
+      const restored = ipynbLens.document(doc) as NotebookDocument;
       last = restored;
       label = '';
       await app.load(JSON.parse(JSON.stringify(restored)));

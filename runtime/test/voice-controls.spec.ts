@@ -88,14 +88,38 @@ test.afterAll(async () => {
   const closed = new Promise<void>(resolve => server.close(() => resolve()));
   server.closeAllConnections(); await closed;
 });
+interface VoiceFixture {
+  requests: Array<{ purpose: string; accepted: boolean }>;
+  starts: Array<{ kind: string; settings?: unknown }>;
+  language: string | null;
+  microphone: boolean;
+  stops: number;
+  disposed: boolean;
+  delivered?: string[];
+  complete: () => void;
+  fail: (message: string) => void;
+  text: (text: string) => void;
+}
+interface VoiceControlsHandle {
+  voice: { startWake: (settings: { phrase: string; mode: string }) => boolean | Promise<boolean> };
+  dispose: () => void;
+}
+interface VoiceControlsWindow extends Window {
+  voiceFixture?: VoiceFixture;
+  voiceControls?: VoiceControlsHandle;
+  delivered?: string[];
+  copied?: string[];
+  outerEscapes?: number;
+}
+
 test.beforeEach(async ({ page }) => {
   await page.goto(origin);
-  await page.waitForFunction(() => !!(window as any).voiceControls);
+  await page.waitForFunction(() => !!(window as VoiceControlsWindow).voiceControls);
 });
 
 test("mounting is inert, disclosures precede capture, and synthetic activation cannot enable it", async ({ page }) => {
   await expect(page.getByText("Microphone off", { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).voiceFixture.requests)).toEqual([]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.requests)).toEqual([]);
   await page.evaluate(() => (document.querySelector("tendril-voice-controls")!.shadowRoot!.querySelector('button[aria-controls="voice-panel"]') as HTMLButtonElement).click());
   await expect(page.getByRole("region", { name: "Voice input", exact: true })).toBeHidden();
   await page.getByRole("button", { name: "Voice", exact: true }).click();
@@ -104,20 +128,20 @@ test("mounting is inert, disclosures precede capture, and synthetic activation c
   await expect(page.getByText(/18,224,260 bytes/)).toBeVisible();
   await expect(page.getByText(/Wake phrase: “Listen computer”/)).toBeVisible();
   await expect(page.getByText(/Background Web Push notifications use no microphone/)).toBeVisible();
-  expect(await page.evaluate(() => (window as any).voiceFixture.starts)).toEqual([]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.starts)).toEqual([]);
   await page.getByRole("button", { name: "Start microphone", exact: true }).evaluate((button: HTMLButtonElement) => button.click());
-  expect(await page.evaluate(() => (window as any).voiceFixture.starts)).toEqual([]);
-  expect(await page.evaluate(() => (window as any).voiceControls.voice.startWake({phrase:"Remote action",mode:"model"}))).toBe(false);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.starts)).toEqual([]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceControls?.voice.startWake({phrase:"Remote action",mode:"model"}))).toBe(false);
   await page.getByRole("button", { name: "Start microphone", exact: true }).click();
   await expect(page.getByText("Microphone off · Preparing", { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).voiceFixture.starts)).toEqual([{kind:"wake",settings:{phrase:"Listen computer",mode:"model"}}]);
-  await page.evaluate(() => (window as any).voiceFixture.complete());
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.starts)).toEqual([{kind:"wake",settings:{phrase:"Listen computer",mode:"model"}}]);
+  await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.complete());
   await expect(page.getByText("Microphone on · Listening", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close voice input" }).click();
   await expect(page.getByRole("button", { name: "Stop microphone", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Stop microphone", exact: true }).click();
   await expect(page.getByText("Microphone off", { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).voiceControls.voice.startWake({phrase:"Remote action",mode:"model"}))).toBe(false);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceControls?.voice.startWake({phrase:"Remote action",mode:"model"}))).toBe(false);
 });
 
 test("keyboard controls retain focus, cancel consent with Escape, and validate phrases", async ({ page }) => {
@@ -133,11 +157,15 @@ test("keyboard controls retain focus, cancel consent with Escape, and validate p
   await page.getByRole("combobox", { name: "Speech language" }).selectOption("de-DE");
   await page.getByRole("button", { name: "Set up wake word" }).focus(); await page.keyboard.press("Space");
   await expect(page.getByRole("heading", { name: "Enable on-device wake word?" })).toBeFocused();
-  await page.evaluate(() => { (window as any).outerEscapes = 0; document.addEventListener("keydown", event => { if (event.key === "Escape") (window as any).outerEscapes++; }); });
+  await page.evaluate(() => {
+    const w = window as VoiceControlsWindow;
+    w.outerEscapes = 0;
+    document.addEventListener("keydown", event => { if (event.key === "Escape") w.outerEscapes = (w.outerEscapes ?? 0) + 1; });
+  });
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Set up wake word" })).toBeFocused();
-  expect(await page.evaluate(() => (window as any).outerEscapes)).toBe(0);
-  expect(await page.evaluate(() => (window as any).voiceFixture.starts)).toEqual([]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).outerEscapes)).toBe(0);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.starts)).toEqual([]);
   await page.keyboard.press("Escape"); await expect(voice).toBeFocused();
 });
 
@@ -148,16 +176,16 @@ test("model progress leaves microphone off, stop cancels preparation, and failur
   await page.getByRole("button", { name: "Set up wake word" }).click();
   await page.getByRole("button", { name: "Start microphone", exact: true }).click();
   await page.getByRole("button", { name: "Cancel preparation" }).click();
-  await page.evaluate(() => (window as any).voiceFixture.complete());
+  await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.complete());
   await expect(page.getByText("Microphone off", { exact: true })).toBeVisible();
   await expect(draft).toHaveValue("Keep my typed draft");
   await page.getByRole("button", { name: "Set up wake word" }).click();
   await page.getByRole("button", { name: "Start microphone", exact: true }).click();
-  await page.evaluate(() => (window as any).voiceFixture.fail("Microphone permission was denied. Check site settings."));
+  await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.fail("Microphone permission was denied. Check site settings."));
   await expect(page.getByRole("alert")).toContainText("permission was denied");
   await expect(draft).toHaveValue("Keep my typed draft");
   await page.getByRole("button", { name: "Use text", exact: true }).click();
-  expect(await page.evaluate(() => (window as any).delivered)).toEqual(["Keep my typed draft"]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).delivered)).toEqual(["Keep my typed draft"]);
   await expect(page.getByText("Text shared with this page.", { exact: true })).toBeVisible();
 });
 
@@ -165,14 +193,14 @@ test("detected commands become editable drafts and are delivered only through a 
   await page.getByRole("button", { name: "Voice", exact: true }).click();
   const draft = page.getByRole("textbox", { name: "Text to review or type" });
   await draft.fill("Existing thought");
-  await page.evaluate(() => (window as any).voiceFixture.text("Record the temperature"));
+  await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.text("Record the temperature"));
   await expect(draft).toHaveValue("Existing thought\nRecord the temperature");
-  expect(await page.evaluate(() => (window as any).delivered)).toEqual([]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).delivered)).toEqual([]);
   await draft.fill("Reviewed temperature is 18 degrees");
   await page.getByRole("button", { name: "Use text", exact: true }).evaluate((button: HTMLButtonElement) => button.click());
-  expect(await page.evaluate(() => (window as any).delivered)).toEqual([]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).delivered)).toEqual([]);
   await page.getByRole("button", { name: "Use text", exact: true }).click();
-  expect(await page.evaluate(() => (window as any).delivered)).toEqual(["Reviewed temperature is 18 degrees"]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).delivered)).toEqual(["Reviewed temperature is 18 degrees"]);
   await expect(draft).toHaveValue("");
 });
 
@@ -182,13 +210,13 @@ test("tap-to-talk has separate consent, explicit finish and cancel, and a visibl
   await expect(page.getByRole("heading", { name: "Enable on-device recording?" })).toBeVisible();
   await page.getByRole("button", { name: "Start microphone", exact: true }).click();
   await expect(page.getByText("Microphone off · Preparing", { exact: true })).toBeVisible();
-  await page.evaluate(() => (window as any).voiceFixture.complete());
+  await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.complete());
   await expect(page.getByText("Microphone on · Recording", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Finish recording", exact: true }).click();
   await expect(page.getByText("Microphone off · Transcribing", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel voice input", exact: true }).click();
   await expect(page.getByText("Microphone off", { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).delivered)).toEqual([]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).delivered)).toEqual([]);
 });
 
 test("generic hosted controls copy a reviewed draft without inventing application commands", async ({ page }) => {
@@ -198,8 +226,8 @@ test("generic hosted controls copy a reviewed draft without inventing applicatio
   await draft.fill("Reviewed generic page input");
   await expect(page.getByRole("button", { name: "Use text", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Copy text", exact: true }).click();
-  expect(await page.evaluate(() => (window as any).copied)).toEqual(["Reviewed generic page input"]);
-  expect(await page.evaluate(() => (window as any).delivered)).toEqual([]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).copied)).toEqual(["Reviewed generic page input"]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).delivered)).toEqual([]);
   await expect(draft).toHaveValue("Reviewed generic page input");
   await expect(page.getByText("Text copied. Paste it where you want to use it.", { exact: true })).toBeVisible();
 });
@@ -214,13 +242,13 @@ test("mobile layout stays within the viewport and disposal removes controls and 
   expect(bounds).toBeTruthy(); expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320); expect(bounds!.y).toBeGreaterThanOrEqual(0);
   await page.getByRole("button", { name: "Start microphone", exact: true }).click();
-  await page.evaluate(() => (window as any).voiceFixture.complete());
+  await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.complete());
   const activeBounds = await panel.boundingBox();
   expect(activeBounds!.y).toBeGreaterThanOrEqual(0);
   await expect(page.getByRole("button", { name: "Stop microphone", exact: true })).toBeInViewport();
-  await page.evaluate(() => (window as any).voiceControls.dispose());
+  await page.evaluate(() => (window as VoiceControlsWindow).voiceControls?.dispose());
   await expect(page.locator("tendril-voice-controls")).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).voiceFixture.disposed)).toBe(true);
-  await page.evaluate(() => (window as any).voiceFixture.complete());
-  expect(await page.evaluate(() => (window as any).voiceFixture.microphone)).toBe(false);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.disposed)).toBe(true);
+  await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.complete());
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.microphone)).toBe(false);
 });

@@ -6,23 +6,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, linkSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative, isAbsolute, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import type { CopyEdit, CopyBatch, CopyEditorState } from './reducer.ts';
 
-export interface CopyEdit {
-  key: string;
-  before: string;
-  after: string;
-}
-
-interface CopyBatch {
-  batchId: string;
-  edits: CopyEdit[];
-  applied?: boolean;
-  checkoutId?: string;
-}
-
-interface CopyEditorState {
-  batches?: CopyBatch[];
-}
+export type { CopyEdit, CopyBatch, CopyEditorState };
 
 interface CopyEditorMachine {
   id?: string | null;

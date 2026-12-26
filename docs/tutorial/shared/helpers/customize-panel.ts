@@ -34,7 +34,7 @@ export interface Proposal {
   revision: number | null;
   treeRoot: string | null;
   timestampMs: number | null;
-  buildAttestation: BuildAttestation | null;
+  buildAttestation: Partial<BuildAttestation> | null;
   previewUrl: string;
 }
 
