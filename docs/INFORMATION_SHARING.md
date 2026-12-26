@@ -85,5 +85,10 @@ Home's bookmark does not. Paranoid pages have no keyring for Home, so Home canno
 Home does not show rows: it publishes its list of people as a Chronolog delegation that
 linked pages follow. Copies follow their parent through family command facts ([page forks](PAGE_FORKS.md)).
 
+For values between the domains of one log, and for amounts between logs, Chronolog has queries across
+domains, exports and an outbox: see its
+[cross-domain guide](https://github.com/werg/chronolog/blob/HEAD/docs/CROSS_DOMAIN.md) and
+[verified pages](VERIFIED_PAGES.md).
+
 See the [design record](design/VERIFIABLE_INFORMATION_SHARING.md) for the decisions behind this and
 what remains.
