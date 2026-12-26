@@ -143,9 +143,12 @@ export async function completeRecoveryWithKeyring(
 ): Promise<{ readonly role: string | null; readonly keys: number; readonly vaultRecovered?: boolean }> {
   if (!onKeyring) return app.completeRecovery();
   let extra: unknown = null;
-  const result = await app.completeRecovery({
-    onKeyring: async keyring => {
-      if (app.holdsGroup) await app.caughtUp().catch(() => {});
+  const complete = app.completeRecovery as unknown as (options: {
+    onKeyring: (keyring: LogPrincipalIdentity) => Promise<void>;
+  }) => Promise<{ readonly role: string | null; readonly keys: number }>;
+  const result = await complete.call(app, {
+    onKeyring: async (keyring: LogPrincipalIdentity) => {
+      if (typeof app.holdsGroup === 'function') await app.caughtUp().catch(() => {});
       if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
       extra = await onKeyring(keyring);
     },
