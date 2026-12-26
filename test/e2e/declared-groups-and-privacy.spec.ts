@@ -136,17 +136,19 @@ test('knowledge template declared key groups (agents: false): owner personal mem
   }
 });
 
-test('encrypted private publication (--publication encrypted): zero-leak public shell decrypts in RAM, authors and survives reload', async ({ browser }) => {
+test('encrypted private publication (--publication encrypted): zero-leak public shell, multi-browser confidential #~branch switching, phone layout, reload, and post-removal key rotation', async ({ browser }) => {
   test.setTimeout(240_000);
   const ws = await createAgentWorkspace('e2e-encrypted-pub-');
   const pageIds: string[] = [];
   const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
+  const collabCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
   try {
     const handle = `enc-${Date.now().toString(36).slice(-6)}`;
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', handle);
 
     const secretTitle = 'Vault Notes';
     const secretBodyMarker = 'TOP_SECRET_ENCRYPTED_UI_MARKER_7741';
+    const secretBranchMarker = 'CONFIDENTIAL_OPS_BRANCH_MARKER_4429';
     const created = await ws.tendril('page', 'new', 'vault', '--template', 'notes', '--handle', 'vault-steward',
       '--param', `title=${secretTitle}`, '--no-publish');
     const pageId: string = created.id ?? created.page?.id;
@@ -155,9 +157,9 @@ test('encrypted private publication (--publication encrypted): zero-leak public 
     // Eject and embed a bespoke UI marker in index.html that MUST stay encrypted and never appear in the public shell.
     await ws.tendril('page', 'eject', 'vault');
     const { readFile, writeFile } = await import('node:fs/promises');
-    const { join } = await import('node:path');
     const vaultHtmlPath = join(ws.app, 'pages/vault/index.html');
-    await writeFile(vaultHtmlPath, (await readFile(vaultHtmlPath, 'utf8')).replace('<body>', `<body><p id="secret-marker">${secretBodyMarker}</p>`));
+    const baseHtml = await readFile(vaultHtmlPath, 'utf8');
+    await writeFile(vaultHtmlPath, baseHtml.replace('<body>', `<body><p id="secret-marker">${secretBodyMarker}</p>`));
 
     // Start agent first (encrypted publication requires an open Chronolog session to encrypt & retain private release).
     await signInFixture(ownerCtx, OWNER_TOKEN);
@@ -168,32 +170,115 @@ test('encrypted private publication (--publication encrypted): zero-leak public 
     const published = await ws.tendril('page', 'publish', 'vault', '--publication', 'encrypted', '--timeout', '120');
     expect(published.encrypted || published.privateRelease || published.treeRoot || published.version).toBeTruthy();
 
-    // Raw HTTP GET of the served public HTML MUST be the generic private shell and MUST NOT contain bespoke UI markup or secrets!
+    // Publish a second confidential encrypted branch (`secret-ops`) over the SAME Chronolog state.
+    await writeFile(vaultHtmlPath, baseHtml.replace('<body>', `<body><p id="secret-marker">${secretBranchMarker}</p>`));
+    const branchPub = await ws.tendril('source', 'publish', 'vault', '--branch', 'secret-ops', '--from-dir',
+      '--publication', 'encrypted', '--message', 'Confidential ops branch', '--timeout', '120');
+    expect(branchPub.encrypted || branchPub.privateRelease || branchPub.treeRoot || branchPub.version).toBeTruthy();
+
+    // Raw HTTP GET of the served public HTML and page-log summary MUST be the generic private shell
+    // and MUST NOT leak EITHER branch's UI markers or the confidential branch name `secret-ops`!
     const rawRes = await ownerCtx.request.get(pageUrl);
     expect(rawRes.status()).toBe(200);
     const rawHtml = await rawRes.text();
     expect(rawHtml).toContain('Unlocking encrypted page');
     expect(rawHtml).toContain('./shell.mjs');
     expect(rawHtml).not.toContain(secretBodyMarker);
+    expect(rawHtml).not.toContain(secretBranchMarker);
+    expect(rawHtml).not.toContain('secret-ops');
     expect(rawHtml).not.toContain('Save note');
 
-    // Admitted owner browser decrypts the private release in RAM and renders the real bespoke Notes UI.
-    const page = await ownerCtx.newPage();
-    await page.goto(pageUrl);
-    await expect(page.locator('#secret-marker')).toHaveText(secretBodyMarker, { timeout: 90_000 });
-    await expect(page.getByLabel('New note')).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 60_000 });
+    const logMetaRes = await ownerCtx.request.get(pageUrl.replace(/\/+$/, '') + '/_tendril/log/page');
+    expect(logMetaRes.status()).toBe(200);
+    const logMetaText = await logMetaRes.text();
+    expect(logMetaText).not.toContain('secret-ops');
+    expect(logMetaText).not.toContain(secretBodyMarker);
+    expect(logMetaText).not.toContain(secretBranchMarker);
 
-    const noteText = 'Encrypted release note persisted across reload';
-    await page.getByLabel('New note').fill(noteText);
-    await page.getByRole('button', { name: 'Save note', exact: true }).click();
-    await expect(page.locator('#notes')).toContainText(noteText, { timeout: 30_000 });
+    // 1. Admitted desktop owner browser decrypts `main` in RAM, writes an encrypted note,
+    //    switches locally to `#~secret-ops`, and survives a full reload on the confidential branch.
+    const ownerPage = await ownerCtx.newPage();
+    await ownerPage.goto(pageUrl);
+    await expect(ownerPage.locator('#secret-marker')).toHaveText(secretBodyMarker, { timeout: 90_000 });
+    await expect(ownerPage.getByLabel('New note')).toBeVisible({ timeout: 30_000 });
+    await expect(ownerPage.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 60_000 });
 
-    // Reload and confirm decrypted UI + note both come back cleanly.
-    await page.reload();
-    await expect(page.locator('#notes')).toContainText(noteText, { timeout: 60_000 });
+    const ownerNote = 'Encrypted release note shared across confidential branches';
+    await ownerPage.getByLabel('New note').fill(ownerNote);
+    await ownerPage.getByRole('button', { name: 'Save note', exact: true }).click();
+    await expect(ownerPage.locator('#notes')).toContainText(ownerNote, { timeout: 30_000 });
+
+    // Switch locally to `#~secret-ops` (fragment never hits the server) over the SAME encrypted state!
+    await ownerPage.goto(`${pageUrl}#~secret-ops`);
+    await expect(ownerPage.locator('#secret-marker')).toHaveText(secretBranchMarker, { timeout: 60_000 });
+    await expect(ownerPage.locator('#notes')).toContainText(ownerNote, { timeout: 60_000 });
+
+    // Reload on `#~secret-ops` and confirm confidential branch UI + note both recover cleanly.
+    await ownerPage.reload();
+    await expect(ownerPage.locator('#secret-marker')).toHaveText(secretBranchMarker, { timeout: 60_000 });
+    await expect(ownerPage.locator('#notes')).toContainText(ownerNote, { timeout: 60_000 });
+
+    // 2. Invite a collaborator (`other@example.test`, role writer) in a real 390px phone browser.
+    const invite = await ws.tendril('page', 'invite', 'vault', '--email', OTHER_OWNER, '--role', 'writer');
+    await signInFixture(collabCtx, OTHER_TOKEN);
+    const fragment = new URL(invite.link).hash.slice(1);
+    const redeemRes = await collabCtx.request.post(`${SERVICE}/api/invites/redeem`, {
+      headers: { Origin: SERVICE, 'Content-Type': 'application/json' },
+      data: { tendril: pageId, invite: invite.inviteId, fragment },
+    });
+    expect(redeemRes.status(), await redeemRes.text()).toBe(200);
+    const redeemed = await redeemRes.json() as { url: string };
+    const sessionRes = await collabCtx.request.get(localPageUrl({ page_url: redeemed.url }), { maxRedirects: 0 });
+    expect(sessionRes.status()).toBe(303);
+    const collabPageUrl = localPageUrl({ page_url: sessionRes.headers().location }) + '#' + fragment;
+
+    const collabPage = await collabCtx.newPage();
+    await collabPage.goto(collabPageUrl);
+    await joinWithInvite(collabPage);
+    await expect(collabPage.locator('#secret-marker')).toHaveText(secretBodyMarker, { timeout: 90_000 });
+    await expect(collabPage.locator('#notes')).toContainText(ownerNote, { timeout: 60_000 });
+    await expect(collabPage.locator('dialog[open] #devices')).toHaveCount(0, { timeout: 15_000 });
+
+    // Verify phone width (390px) decrypted UI has zero horizontal overflow.
+    const phoneOverflow = await collabPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 2);
+    expect(phoneOverflow).toBe(false);
+
+    // Collaborator switches to confidential `#~secret-ops` branch and authors a reply that converges to Owner!
+    const collabCleanUrl = new URL(collabPage.url());
+    collabCleanUrl.hash = '~secret-ops';
+    await collabPage.goto(collabCleanUrl.href);
+    await expect(collabPage.locator('#secret-marker')).toHaveText(secretBranchMarker, { timeout: 60_000 });
+    await expect(collabPage.locator('#connection-status')).toHaveAttribute('data-ready', 'author', { timeout: 60_000 });
+
+    const collabNote = 'Phone reply from confidential branch';
+    await collabPage.getByLabel('New note').fill(collabNote);
+    await collabPage.getByRole('button', { name: 'Save note', exact: true }).click();
+    await expect(collabPage.locator('#notes')).toContainText(collabNote, { timeout: 30_000 });
+    await expect(ownerPage.locator('#notes')).toContainText(collabNote, { timeout: 60_000 });
+
+    // 3. Owner revokes collaborator device (rotating the key epoch!) -> post-removal encrypted note never reaches collaborator.
+    await ownerPage.evaluate(() => { location.hash = '#~secret-ops/system/devices'; });
+    await expect(ownerPage.locator('dialog[open] #devices')).toBeVisible({ timeout: 30_000 });
+    const collabKey = await collabPage.locator('#public-key').inputValue().catch(() => null);
+    const removeBtn = collabKey
+      ? ownerPage.locator(`.admission-members li[data-key="${collabKey}"] button[data-action="remove"]`)
+      : ownerPage.locator('.admission-members li button[data-action="remove"]').last();
+    await expect(removeBtn).toBeVisible({ timeout: 60_000 });
+    await removeBtn.click();
+    await ownerPage.locator('.admission-members [data-action="confirm-remove"]').click();
+    await expect(removeBtn).toBeHidden({ timeout: 60_000 });
+    await ownerPage.keyboard.press('Escape');
+
+    const postRemovalSecret = 'POST_REMOVAL_ENCRYPTED_RELEASE_SECRET_5512';
+    await ownerPage.getByLabel('New note').fill(postRemovalSecret);
+    await ownerPage.getByRole('button', { name: 'Save note', exact: true }).click();
+    await expect(ownerPage.locator('#notes')).toContainText(postRemovalSecret, { timeout: 30_000 });
+
+    await collabPage.waitForTimeout(3_000);
+    expect(await collabPage.locator('body').textContent()).not.toContain(postRemovalSecret);
   } finally {
     await ownerCtx.close();
+    await collabCtx.close();
     await ws.cleanup(pageIds);
   }
 });

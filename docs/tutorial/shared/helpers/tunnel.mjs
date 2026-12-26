@@ -72,6 +72,7 @@ const el = (tag, cls, text) => {
 
 /** @typedef {import('@tendriller/core/tunnel').TunnelSession} TunnelSession */
 /** @typedef {import('@tendriller/core/tunnel').TunnelDescriptor} TunnelDescriptor */
+/** @typedef {import('@tendriller/core/tunnel').TunnelPeers} TunnelPeers */
 /** A tunnel as `watchTunnels` lists it, or one a page names itself. @typedef {Partial<TunnelDescriptor> & Pick<TunnelDescriptor, 'tunnelId'>} PreviewTunnel */
 /** A runtime or console error the preview captured. @typedef {{ kind?: string, path?: string, message?: string, detail?: string }} PreviewError */
 /** What "Send to agent" passes on. @typedef {{ tunnel: PreviewTunnel | null, path: string, errors: PreviewError[], markdown: string }} PreviewReport */
@@ -79,6 +80,7 @@ const el = (tag, cls, text) => {
  * @typedef {object} PreviewOptions
  * @property {PreviewTunnel | null} [tunnel]
  * @property {readonly PreviewTunnel[] | null} [tunnels]
+ * @property {TunnelPeers | null} [peers]
  * @property {string | null} [previewOrigin]
  * @property {string} [initialPath]
  * @property {'bridge' | 'direct'} [mode]
@@ -108,6 +110,7 @@ const el = (tag, cls, text) => {
 export function mountTunnelPreview(container, session, {
   tunnel = null,
   tunnels = [],
+  peers = null,
   previewOrigin = null,
   initialPath = '/',
   mode = 'bridge',
@@ -238,7 +241,7 @@ export function mountTunnelPreview(container, session, {
       return;
     }
     const st = client?.stats?.();
-    const lane = 'E2EE';
+    const lane = st?.transport === 'webrtc' ? 'P2P · E2EE' : 'E2EE';
     const lat = st?.latencyMs ? ` · ${st.latencyMs}ms` : '';
     const hostLabel = currentTunnel.hostname ? `${currentTunnel.hostname}:` : 'localhost:';
     statusPill.textContent = `Live · ${hostLabel}${currentTunnel.port ?? '?'} · ${lane}${lat}`;
@@ -436,6 +439,7 @@ export function mountTunnelPreview(container, session, {
       tunnelId: currentTunnel.tunnelId,
       peer: currentTunnel.peer || null,
       relayKey: currentTunnel.relayKey ?? null,
+      ...(peers ? { peers } : {}),
     });
     bridgeNonce = crypto.randomUUID().replace(/-/g, '');
 

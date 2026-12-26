@@ -32,6 +32,9 @@ import { sealKeyBytes, openKeyBytes } from '../contract/key-envelope.mjs';
 /** @typedef {import('./tunnel-types.mjs').TunnelFrameHeader} TunnelFrameHeader */
 /** @typedef {import('./tunnel-types.mjs').TunnelPacket} TunnelPacket */
 /** @typedef {import('./tunnel-types.mjs').TunnelStreamPacket} TunnelStreamPacket */
+/** @typedef {import('./tunnel-types.mjs').TunnelDataStream} TunnelDataStream */
+/** @typedef {import('./tunnel-types.mjs').TunnelPeerHandle} TunnelPeerHandle */
+/** @typedef {import('./tunnel-types.mjs').TunnelPeers} TunnelPeers */
 /** @typedef {import('./log-primitives.mjs').Caught} Caught */
 /** The authenticated other end: its device key and its tunnel endpoint key. @typedef {{ readonly peer: string, readonly relayKey: string | null }} RelayPeer */
 /** What a response starts with. @typedef {{ readonly status: number, readonly headers: readonly (readonly [string, string])[], readonly error?: string }} ResponseMeta */
@@ -51,6 +54,7 @@ import { sealKeyBytes, openKeyBytes } from '../contract/key-envelope.mjs';
  *   status: number | null,
  *   headers: readonly (readonly [string, string])[] | null,
  *   error: string | null,
+ *   transport: 'webrtc' | 'signals',
  *   readonly startedAt: number,
  * }} PendingRequest
  */
@@ -60,6 +64,7 @@ const TUNNEL_DISCOVER_TOPIC = 'tendril/tunnel/discover';
 export const TUNNEL_REQ_TOPIC = 'tendril/tunnel/req';
 export const TUNNEL_RES_TOPIC = 'tendril/tunnel/res';
 export const TUNNEL_WS_TOPIC = 'tendril/tunnel/ws';
+export const TUNNEL_STREAM_PREFIX = 'app:tunnel:';
 
 const TUNNEL_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -89,6 +94,8 @@ const REQ_FORBIDDEN_HEADERS = new Set([
 // Stay comfortably inside Chronolog's 16 KiB signed CBOR signal frame cap.
 const SIGNAL_RAW_CHUNK_BYTES = 2_048; // Chunk 0: ML-KEM-768 encapsulation + endpoint key + headers + ML-DSA-65 proof
 const SIGNAL_STREAM_CHUNK_BYTES = 6_144; // Continuation chunks 1..n-1: AES-256-GCM under chunk 0's ephemeral transfer key
+const DIRECT_CHUNK_BYTES = 49_152; // 48 KiB binary chunks over ML-KEM-768 + DTLS authenticated WebRTC DataChannel
+const DIRECT_HIGH_WATER_BYTES = 512 * 1024;
 const SIGNAL_PIPELINE_CONCURRENCY = 6;
 const DEFAULT_MAX_REQUEST_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
@@ -514,6 +521,83 @@ function relayEndpoint(session, tunnelId) {
   };
 }
 
+/** @param {TunnelSession} session @param {TunnelPeers | null | undefined} explicit @returns {TunnelPeers | null} */
+function resolveTunnelPeers(session, explicit) {
+  if (explicit && typeof explicit.peers === 'function') return explicit;
+  const raw = session?.peers;
+  if (!raw || typeof raw.list !== 'function' || typeof raw.connection !== 'function') return null;
+  const known = new Map();
+  const snapshot = () => {
+    /** @type {TunnelPeerHandle[]} */
+    const handles = [];
+    const seen = new Set();
+    for (const info of raw.list()) {
+      const conn = raw.connection?.(info.peer, info.session);
+      const streams = conn?.session?.streams;
+      if (!streams || streams.available === false) continue;
+      const key = `${info.peer}:${info.session}`;
+      seen.add(key);
+      let handle = known.get(key);
+      if (!handle || handle.streams !== streams) {
+        handle = Object.freeze({ peerId: info.peer, streams, signal: conn?.signal });
+        known.set(key, handle);
+      }
+      handles.push(handle);
+    }
+    for (const key of known.keys()) if (!seen.has(key)) known.delete(key);
+    return handles;
+  };
+  /** @type {TunnelPeers} */
+  const adapted = Object.freeze({
+    peers: snapshot,
+    /** @param {(event: { readonly type: 'connected' | 'disconnected', readonly peer: TunnelPeerHandle }) => void} listener */
+    onPeer(listener) {
+      if (typeof raw.onChange !== 'function') return () => {};
+      const active = new Map(snapshot().map(h => [h, h]));
+      return raw.onChange(() => {
+        const next = new Set(snapshot());
+        for (const handle of active.keys()) {
+          if (!next.has(handle)) {
+            active.delete(handle);
+            listener({ type: 'disconnected', peer: handle });
+          }
+        }
+        for (const handle of next) {
+          if (!active.has(handle)) {
+            active.set(handle, handle);
+            listener({ type: 'connected', peer: handle });
+          }
+        }
+      });
+    },
+  });
+  return adapted;
+}
+
+/** @param {number} totalBytes @returns {readonly { readonly start: number, readonly end: number }[]} */
+function directChunkBounds(totalBytes) {
+  if (totalBytes <= DIRECT_CHUNK_BYTES) return [{ start: 0, end: totalBytes }];
+  const slices = [];
+  for (let start = 0; start < totalBytes; start += DIRECT_CHUNK_BYTES) {
+    slices.push({ start, end: Math.min(totalBytes, start + DIRECT_CHUNK_BYTES) });
+  }
+  return slices;
+}
+
+/** @param {TunnelDataStream} stream @param {TunnelFrameHeader} header @param {Uint8Array | null} [body] @param {AbortSignal} [signal] */
+async function sendDirectFrame(stream, header, body = null, signal = undefined) {
+  if (stream.readyState !== 'open' || stream.signal?.aborted) throw fail('TUNNEL_DIRECT_CLOSED');
+  const started = Date.now();
+  while ((stream.bufferedAmount ?? 0) > DIRECT_HIGH_WATER_BYTES) {
+    signal?.throwIfAborted?.();
+    if (stream.readyState !== 'open' || stream.signal?.aborted) throw fail('TUNNEL_DIRECT_CLOSED');
+    if (Date.now() - started > 5_000) throw fail('TUNNEL_DIRECT_BACKPRESSURE');
+    await new Promise(resolve => setTimeout(resolve, 4));
+  }
+  const encoded = encodeTunnelBinaryFrame(header, body);
+  stream.send(encoded);
+}
+
 /** @param {TunnelSession} session @param {string} topic @param {unknown} payload @param {{ ttlMs?: number, signal?: AbortSignal }} [options] */
 async function sendSignalReliable(session, topic, payload, { ttlMs = 20_000, signal } = {}) {
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -558,6 +642,7 @@ export function serveLocalTunnel(session, {
   announceTtlMs = 25_000,
   fetchImpl = globalThis.fetch,
   WebSocketImpl = globalThis.WebSocket,
+  peers = null,
   signal,
   onRequest,
 }) {
@@ -626,10 +711,11 @@ export function serveLocalTunnel(session, {
     });
   };
 
-  /** @param {string} authorId @param {string} reqId @param {Pick<TunnelFrameHeader, 'method' | 'path' | 'headers'> & { readonly body?: Uint8Array }} request @param {string | null} [remoteKey] */
-  const handleHttpRequest = async (authorId, reqId, { method, path, headers, body }, remoteKey = null) => {
+  /** @param {string} authorId @param {string} reqId @param {Pick<TunnelFrameHeader, 'method' | 'path' | 'headers'> & { readonly body?: Uint8Array }} request @param {string | null} [remoteKey] @param {((meta: ResponseMeta, bytes: Uint8Array) => Promise<void>) | null} [replyFn] */
+  const handleHttpRequest = async (authorId, reqId, { method, path, headers, body }, remoteKey = null, replyFn = null) => {
     const t0 = Date.now();
     const sendReply = async (/** @type {ResponseMeta} */ meta, /** @type {Uint8Array} */ bytes) => {
+      if (replyFn) { await replyFn(meta, bytes); return; }
       if (remoteKey) await sendResponseOverSignals(authorId, remoteKey, reqId, meta, bytes);
     };
 
@@ -713,11 +799,12 @@ export function serveLocalTunnel(session, {
     }
   };
 
-  /** @param {string} authorId @param {TunnelFrameHeader & { readonly rawBody?: Uint8Array }} msg @param {string | null} [remoteKey] */
-  const handleWsFrame = async (authorId, msg, remoteKey = null) => {
+  /** @param {string} authorId @param {TunnelFrameHeader & { readonly rawBody?: Uint8Array }} msg @param {string | null} [remoteKey] @param {((payload: TunnelFrameHeader, rawBody?: Uint8Array | null) => Promise<void>) | null} [wsOutFn] @param {string | null} [scopeKey] */
+  const handleWsFrame = async (authorId, msg, remoteKey = null, wsOutFn = null, scopeKey = null) => {
     if (!msg || msg.tid !== id || typeof msg.id !== 'string') return;
-    const wsId = msg.id, key = `${authorId}:${remoteKey}:${wsId}`;
+    const wsId = msg.id, key = `${authorId}:${scopeKey ?? remoteKey}:${wsId}`;
     const sendWsOut = async (/** @type {TunnelFrameHeader} */ payload, /** @type {Uint8Array | null} */ rawBody = null) => {
+      if (wsOutFn) { await wsOutFn(payload, rawBody); return; }
       if (!remoteKey) return;
       const packet = await relay.seal(TUNNEL_WS_TOPIC, authorId, remoteKey, { tid: id, dir: 'h2c', ...payload }, rawBody);
       await sendSignalReliable(session, TUNNEL_WS_TOPIC, packet, { ttlMs: 15_000, signal: lifetime });
@@ -924,6 +1011,111 @@ export function serveLocalTunnel(session, {
     }
   })().catch(() => {});
 
+  // Direct WebRTC DataChannel fast path (`app:tunnel:<id>`): zero signal-relay hops, 48 KiB binary chunks.
+  const streamLabel = `${TUNNEL_STREAM_PREFIX}${id}`;
+  const peerMesh = resolveTunnelPeers(session, peers);
+  /** @type {Set<() => void>} */
+  const directCleanups = new Set();
+  /** @type {Set<TunnelDataStream>} */
+  const directStreams = new Set();
+  let directSeq = 0;
+
+  /** @param {string} peerId @param {TunnelDataStream} stream */
+  const attachDirectStream = (peerId, stream) => {
+    if (lifetime.aborted || directStreams.has(stream)) return;
+    directStreams.add(stream);
+    const scope = `rtc-${++directSeq}`;
+    /** @type {Map<string, { method?: string, path?: string, headers?: TunnelFrameHeader['headers'], parts: Map<number, Uint8Array>, n: number, bytes: number }>} */
+    const directAssemblies = new Map();
+    const replyOverStream = async (/** @type {string} */ reqId, /** @type {ResponseMeta} */ meta, /** @type {Uint8Array} */ bodyBytes) => {
+      const slices = directChunkBounds(bodyBytes.byteLength);
+      const total = slices.length;
+      for (let i = 0; i < total; i++) {
+        const { start, end } = slices[i];
+        await sendDirectFrame(stream, i === 0
+          ? { kind: 'res', id: reqId, i: 0, n: total, status: meta.status, headers: meta.headers, ...(meta.error ? { error: meta.error } : {}) }
+          : { kind: 'res', id: reqId, i, n: total }, bodyBytes.subarray(start, end), lifetime);
+      }
+    };
+    const wsOutOverStream = (/** @type {TunnelFrameHeader} */ payload, /** @type {Uint8Array | null} */ rawBody = null) =>
+      sendDirectFrame(stream, { kind: 'ws', tid: id, dir: 'h2c', ...payload }, rawBody, lifetime);
+    void (async () => {
+      try {
+        for await (const raw of stream.messages(lifetime)) {
+          const bytes = raw instanceof Uint8Array ? raw : typeof raw === 'string' ? encoder.encode(raw) : new Uint8Array(raw);
+          let decoded;
+          try { decoded = decodeTunnelBinaryFrame(bytes); } catch { continue; }
+          const { header, body } = decoded;
+          if (header.kind === 'req' && typeof header.id === 'string') {
+            const n = header.n === undefined ? 1 : header.n;
+            const i = header.i === undefined ? 0 : header.i;
+            if (!Number.isInteger(n) || n < 1 || n > MAX_SIGNAL_CHUNKS || !Number.isInteger(i) || i < 0 || i >= n) continue;
+            if (body.byteLength > DIRECT_CHUNK_BYTES) continue;
+            if (n === 1) {
+              if (body.byteLength > maxRequestBytes) continue;
+              const reqId = header.id;
+              void handleHttpRequest(peerId, reqId, { method: header.method, path: header.path, headers: header.headers, body: Uint8Array.from(body) }, null, (meta, resBytes) => replyOverStream(reqId, meta, resBytes)).catch(() => {});
+              continue;
+            }
+            let asm = directAssemblies.get(header.id);
+            if (!asm) {
+              if (directAssemblies.size >= MAX_PENDING_ASSEMBLIES) {
+                const oldest = directAssemblies.keys().next().value;
+                if (oldest) directAssemblies.delete(oldest);
+              }
+              asm = { method: header.method, path: header.path, headers: header.headers, parts: new Map(), n, bytes: 0 };
+              directAssemblies.set(header.id, asm);
+            } else if (asm.n !== n) continue;
+            if (i === 0) { asm.method = header.method; asm.path = header.path; asm.headers = header.headers; }
+            if (!asm.parts.has(i)) {
+              asm.bytes += body.byteLength;
+              if (asm.bytes > maxRequestBytes) { directAssemblies.delete(header.id); continue; }
+              asm.parts.set(i, Uint8Array.from(body));
+            }
+            if (asm.parts.size === asm.n) {
+              const reqId = header.id;
+              directAssemblies.delete(reqId);
+              const merged = concatBytes(Array.from({ length: asm.n }, (_, idx) => asm.parts.get(idx) ?? new Uint8Array(0)));
+              void handleHttpRequest(peerId, reqId, { method: asm.method, path: asm.path, headers: asm.headers, body: merged }, null, (meta, resBytes) => replyOverStream(reqId, meta, resBytes)).catch(() => {});
+            }
+          } else if (header.kind === 'ws' && header.dir === 'c2h') {
+            await handleWsFrame(peerId, { ...header, rawBody: Uint8Array.from(body) }, null, wsOutOverStream, scope).catch(() => {});
+          }
+        }
+      } catch { /* stream closed */ } finally {
+        directStreams.delete(stream);
+        directAssemblies.clear();
+        for (const [k, entry] of activeWs) {
+          if (k.startsWith(`${peerId}:${scope}:`)) {
+            activeWs.delete(k);
+            try { entry.ws.close(1001, 'Direct tunnel stream closed'); } catch {}
+          }
+        }
+      }
+    })();
+  };
+
+  /** @type {Set<TunnelPeerHandle>} */
+  const watchedPeers = new Set();
+  /** @param {TunnelPeerHandle} peerHandle */
+  const watchDirectPeer = peerHandle => {
+    if (lifetime.aborted || watchedPeers.has(peerHandle) || !peerHandle.streams || peerHandle.streams.available === false) return;
+    watchedPeers.add(peerHandle);
+    const stopStream = peerHandle.streams.onStream(stream => {
+      if (stream.label === streamLabel) attachDirectStream(peerHandle.peerId, stream);
+    });
+    const cleanup = () => { watchedPeers.delete(peerHandle); stopStream(); directCleanups.delete(cleanup); };
+    directCleanups.add(cleanup);
+    peerHandle.signal?.addEventListener('abort', cleanup, { once: true });
+  };
+  if (peerMesh) {
+    for (const peerHandle of peerMesh.peers()) watchDirectPeer(peerHandle);
+    const stopOnPeer = peerMesh.onPeer?.(event => {
+      if (event.type === 'connected') watchDirectPeer(event.peer);
+    });
+    if (stopOnPeer) directCleanups.add(stopOnPeer);
+  }
+
   // Sweep stale incomplete request assemblies & heartbeat presence.
   void broadcastAnnounce('online');
   const heartbeat = setInterval(() => {
@@ -938,6 +1130,10 @@ export function serveLocalTunnel(session, {
 
   const close = async () => {
     clearInterval(heartbeat);
+    for (const cleanup of [...directCleanups]) { try { cleanup(); } catch {} }
+    directCleanups.clear();
+    for (const stream of [...directStreams]) { try { stream.close(); } catch {} }
+    directStreams.clear();
     for (const { ws } of activeWs.values()) { try { ws.close(1001, 'Tunnel stopped'); } catch {} }
     activeWs.clear();
     reqAssemblies.clear();
@@ -950,6 +1146,10 @@ export function serveLocalTunnel(session, {
 
   lifetime.addEventListener('abort', () => {
     clearInterval(heartbeat);
+    for (const cleanup of [...directCleanups]) { try { cleanup(); } catch {} }
+    directCleanups.clear();
+    for (const stream of [...directStreams]) { try { stream.close(); } catch {} }
+    directStreams.clear();
     for (const { ws } of activeWs.values()) { try { ws.close(1001, 'Tunnel stopped'); } catch {} }
     activeWs.clear();
   }, { once: true });
@@ -971,6 +1171,7 @@ export function createTunnelClient(session, {
   tunnelId = 'dev',
   peer = null,
   relayKey = null,
+  peers = null,
   timeoutMs = DEFAULT_TIMEOUT_MS,
   signal,
 } = {}) {
@@ -1027,13 +1228,13 @@ export function createTunnelClient(session, {
       headers: entry.headers ?? [],
       body,
       ...(entry.error ? { error: entry.error } : {}),
-      transport: 'signals',
+      transport: entry.transport,
       latencyMs: lastLatencyMs,
     });
   };
 
-  /** @param {string | undefined} reqId @param {TunnelFrameHeader} part @param {Uint8Array | null} [rawBody] */
-  const handleResponsePart = async (reqId, part, rawBody = null) => {
+  /** @param {string | undefined} reqId @param {TunnelFrameHeader} part @param {Uint8Array | null} [rawBody] @param {'webrtc' | 'signals'} [via] */
+  const handleResponsePart = async (reqId, part, rawBody = null, via = 'signals') => {
     const entry = reqId === undefined ? undefined : pendingHttp.get(reqId);
     if (!entry || reqId === undefined) return;
     const n = part.n === undefined ? 1 : part.n;
@@ -1041,6 +1242,7 @@ export function createTunnelClient(session, {
     if (!Number.isInteger(n) || n < 1 || n > MAX_SIGNAL_CHUNKS || !Number.isInteger(i) || i < 0 || i >= n) return;
     if (entry.n !== null && entry.n !== n) return;
     entry.n = n;
+    entry.transport = via;
     if (i === 0) {
       entry.status = typeof part.status === 'number' ? part.status : 502;
       entry.headers = Array.isArray(part.headers) ? part.headers : [];
@@ -1052,7 +1254,7 @@ export function createTunnelClient(session, {
     if (!entry.parts.has(i)) {
       let /** @type {Uint8Array} */ bytes;
       try { bytes = rawBody ?? (part.b ? base64ToBytes(part.b) : new Uint8Array(0)); } catch { return; }
-      const maxChunk = i === 0 ? SIGNAL_RAW_CHUNK_BYTES : SIGNAL_STREAM_CHUNK_BYTES;
+      const maxChunk = via === 'webrtc' ? DIRECT_CHUNK_BYTES : (i === 0 ? SIGNAL_RAW_CHUNK_BYTES : SIGNAL_STREAM_CHUNK_BYTES);
       if (bytes.byteLength > maxChunk || entry.bytes + bytes.byteLength > DEFAULT_MAX_RESPONSE_BYTES) {
         entry.cleanup();
         entry.reject(fail('TUNNEL_RESPONSE_TOO_LARGE'));
@@ -1144,6 +1346,56 @@ export function createTunnelClient(session, {
     }
   })().catch(() => {});
 
+  // Optional direct WebRTC DataChannel fast path (`app:tunnel:<id>`) over Chronolog's peer mesh.
+  const streamLabel = `${TUNNEL_STREAM_PREFIX}${id}`;
+  const peerMesh = resolveTunnelPeers(session, peers);
+  let /** @type {TunnelDataStream | null} */ directStream = null;
+  let /** @type {string | null} */ directPeerId = null;
+
+  /** @param {string} targetPeer @returns {TunnelDataStream | null} */
+  const ensureDirectStream = targetPeer => {
+    if (!peerMesh || lifetime.aborted) return null;
+    if (directStream && directPeerId === targetPeer && directStream.readyState === 'open' && !directStream.signal?.aborted) {
+      return directStream;
+    }
+    if (directStream && (directStream.readyState === 'closed' || directStream.signal?.aborted || directPeerId !== targetPeer)) {
+      try { directStream.close(); } catch {}
+      directStream = null;
+      directPeerId = null;
+    }
+    const handle = peerMesh.peers().find(p => p.peerId === targetPeer && p.streams && p.streams.available !== false && !p.signal?.aborted);
+    if (!handle?.streams) return null;
+    try {
+      const opened = handle.streams.open(streamLabel, { ordered: true });
+      directStream = opened;
+      directPeerId = targetPeer;
+      void (async () => {
+        try {
+          for await (const raw of opened.messages(lifetime)) {
+            const bytes = raw instanceof Uint8Array ? raw : typeof raw === 'string' ? encoder.encode(raw) : new Uint8Array(raw);
+            let decoded;
+            try { decoded = decodeTunnelBinaryFrame(bytes); } catch { continue; }
+            const { header, body } = decoded;
+            if (header.kind === 'res') await handleResponsePart(header.id, header, Uint8Array.from(body), 'webrtc');
+            else if (header.kind === 'ws' && header.dir === 'h2c') handleWsInbound(header, Uint8Array.from(body));
+          }
+        } catch { /* closed */ } finally {
+          if (directStream === opened) { directStream = null; directPeerId = null; }
+        }
+      })();
+      return opened.readyState === 'open' ? opened : null;
+    } catch {
+      return null;
+    }
+  };
+  const stopDirectWatch = peerMesh?.onPeer?.(event => {
+    if (event.type === 'disconnected' && event.peer.peerId === directPeerId) {
+      try { directStream?.close(); } catch {}
+      directStream = null;
+      directPeerId = null;
+    }
+  });
+
   /** @param {TunneledRequest} [request] @returns {Promise<TunneledResponse>} */
   const fetchTunneled = async ({ method = 'GET', path = '/', headers = [], body = null, signal: reqSignal } = {}) => {
     const cleanPath = sanitizeTunnelPath(path);
@@ -1177,9 +1429,28 @@ export function createTunnelClient(session, {
       merged.addEventListener('abort', onAbort, { once: true });
       if (merged.aborted) { onAbort(); return; }
 
-      pendingHttp.set(reqId, { resolve, reject, timer, cleanup, streamKey: null, parts: new Map(), rawParts: new Map(), bytes: 0, n: null, status: null, headers: null, error: null, startedAt: Date.now() });
+      pendingHttp.set(reqId, { resolve, reject, timer, cleanup, streamKey: null, parts: new Map(), rawParts: new Map(), bytes: 0, n: null, status: null, headers: null, error: null, transport: 'signals', startedAt: Date.now() });
 
       const sendReq = async () => {
+        const directPeer = selected?.peer ?? peer;
+        const direct = directPeer ? ensureDirectStream(directPeer) : null;
+        if (direct && direct.readyState === 'open') {
+          try {
+            const slices = directChunkBounds(bodyBytes.byteLength);
+            const total = slices.length;
+            for (let i = 0; i < total; i++) {
+              merged.throwIfAborted();
+              const { start, end } = slices[i];
+              await sendDirectFrame(direct, i === 0
+                ? { kind: 'req', id: reqId, i: 0, n: total, method, path: cleanPath, headers: sentHeaders }
+                : { kind: 'req', id: reqId, i, n: total }, bodyBytes.subarray(start, end), merged);
+            }
+            return;
+          } catch {
+            // Direct DataChannel closed or congested before request completed: fall back to v2 signal relay.
+            if (directStream === direct) { directStream = null; directPeerId = null; }
+          }
+        }
         const recipient = await findRelay();
         const slices = chunkBounds(bodyBytes.byteLength);
         const total = slices.length;
@@ -1210,8 +1481,25 @@ export function createTunnelClient(session, {
     const cleanPath = sanitizeTunnelPath(path);
     const wsId = `ws-${crypto.randomUUID().slice(0, 12)}`;
     openWs.set(wsId, handlers);
+    let /** @type {TunnelDataStream | null} */ wsDirect = null;
+    let wsStarted = false;
 
     const sendFrame = async (/** @type {TunnelFrameHeader} */ payload, /** @type {Uint8Array | null} */ rawBody = null) => {
+      if (!wsStarted) {
+        wsStarted = true;
+        const directPeer = selected?.peer ?? peer;
+        const candidate = directPeer ? ensureDirectStream(directPeer) : null;
+        if (candidate && candidate.readyState === 'open') wsDirect = candidate;
+      }
+      if (wsDirect) {
+        try {
+          await sendDirectFrame(wsDirect, { kind: 'ws', tid: id, id: wsId, dir: 'c2h', ...payload }, rawBody, lifetime);
+          return;
+        } catch (err) {
+          if (payload.t !== 'open') throw err;
+          wsDirect = null;
+        }
+      }
       const recipient = await findRelay();
       const packet = await relay.seal(TUNNEL_WS_TOPIC, recipient.peer, recipient.relayKey, { tid: id, id: wsId, dir: 'c2h', ...payload }, rawBody);
       await sendSignalReliable(session, TUNNEL_WS_TOPIC, packet, { ttlMs: 15_000, signal: lifetime });
@@ -1252,6 +1540,10 @@ export function createTunnelClient(session, {
   };
 
   const close = () => {
+    stopDirectWatch?.();
+    try { directStream?.close(); } catch {}
+    directStream = null;
+    directPeerId = null;
     for (const [reqId, entry] of pendingHttp) {
       clearTimeout(entry.timer);
       entry.reject(fail('TUNNEL_CLOSED'));
@@ -1267,7 +1559,7 @@ export function createTunnelClient(session, {
     fetch: fetchTunneled,
     openWebSocket,
     stats: () => ({
-      transport: /** @type {const} */ ('signals'),
+      transport: /** @type {'webrtc' | 'signals'} */ (directStream?.readyState === 'open' && !directStream.signal?.aborted ? 'webrtc' : 'signals'),
       latencyMs: lastLatencyMs,
       openWebSockets: openWs.size,
       inFlightHttp: pendingHttp.size,

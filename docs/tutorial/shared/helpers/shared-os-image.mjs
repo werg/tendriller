@@ -95,6 +95,52 @@ export async function sharedOsImage(app, os, host, { preferHost = globalThis.pro
       });
       await uploadSharedImage(sourceCas, host, entry.root);
     }
+    // Persist the OS image root manifest and its direct linked nodes (~34 KiB total) into `app.cas`
+    // so `readOsImageRoot` and private-domain `OwnContent.bound` see them as public without bloating
+    // quota-limited `log.sqlite` stores with the full ~594 MiB Nixpkgs image tree. When the page's
+    // log service does not itself serve shared content (e.g. an in-memory test `LogService`), fall
+    // back to copying the full staged graph into `app.cas` unless it hits a store quota limit.
+    const rootNode = await stagingCas?.get(entry.root, 'public');
+    if (rootNode && typeof app.cas?.put === 'function') {
+      await app.cas.put(rootNode.bytes, rootNode.links, 'public');
+      for (const link of rootNode.links) {
+        const child = await stagingCas?.get(link, 'public');
+        if (child) await app.cas.put(child.bytes, child.links, 'public');
+      }
+      const serviceHost = /** @type {{ holdsContent?: (logId: string, hashes: readonly string[]) => Promise<readonly boolean[]> } | undefined} */ (
+        /** @type {{ session?: { host?: unknown } }} */ (app).session?.host
+      );
+      const logId = /** @type {{ logId?: string, session?: { logId?: string } }} */ (app).logId
+        ?? /** @type {{ session?: { logId?: string } }} */ (app).session?.logId;
+      let serviceHoldsImage = true;
+      if (serviceHost && typeof serviceHost.holdsContent === 'function' && typeof logId === 'string') {
+        try {
+          const held = await serviceHost.holdsContent(logId, [entry.root]);
+          serviceHoldsImage = held?.[0] === true;
+        } catch { serviceHoldsImage = true; }
+      }
+      if (!serviceHoldsImage && stagingCas) {
+        const seen = new Set([entry.root, ...rootNode.links]);
+        const stack = [...rootNode.links];
+        try {
+          while (stack.length) {
+            const hash = /** @type {string} */ (stack.pop());
+            const node = await stagingCas.get(hash, 'public');
+            if (!node) continue;
+            for (const next of node.links) {
+              if (seen.has(next)) continue;
+              seen.add(next);
+              const nextNode = await stagingCas.get(next, 'public');
+              if (!nextNode) continue;
+              await app.cas.put(nextNode.bytes, nextNode.links, 'public');
+              stack.push(next);
+            }
+          }
+        } catch (error) {
+          if (!String(/** @type {Error} */ (error)?.message).includes('BYTES_STORE_QUOTA_EXCEEDED')) throw error;
+        }
+      }
+    }
     return local.ref;
   }
   // No image here: the host's root. Each candidate root is verified alone (`readOsImageRoot`).

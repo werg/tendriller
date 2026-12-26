@@ -5,11 +5,41 @@ import type { LogSignal } from './page-session.mjs';
 
 /** A signal as the tunnel reads it. Chronolog names no expiry on a received one: an announcement then lives 25 s. */
 export type TunnelSignal = Pick<LogSignal, 'payload' | 'authorId'> & { readonly expiresAtMs?: number; readonly ttlMs?: number };
+/** A direct peer DataChannel stream (`PeerDataStream` from Chronolog's WebRTC transport). */
+export interface TunnelDataStream {
+  readonly label: string;
+  readonly readyState: string;
+  readonly bufferedAmount?: number;
+  readonly signal?: AbortSignal;
+  send(data: Uint8Array | string): void;
+  messages(signal?: AbortSignal): AsyncIterable<Uint8Array | string>;
+  close(): void;
+}
+/** A direct authenticated peer handle (`NativeLogPeerHandle` / browser peer handle). */
+export interface TunnelPeerHandle {
+  readonly peerId: string;
+  readonly streams?: {
+    readonly available?: boolean;
+    open(label: string, options?: { readonly ordered?: boolean }): TunnelDataStream;
+    onStream(listener: (stream: TunnelDataStream) => void): () => void;
+  };
+  readonly signal?: AbortSignal;
+}
+/** Direct peer mesh handle (`owner.rtc` / `tabLogPeers`), enabling WebRTC DataChannel fast paths. */
+export interface TunnelPeers {
+  peers(): readonly TunnelPeerHandle[];
+  onPeer?(listener: (event: { readonly type: 'connected' | 'disconnected'; readonly peer: TunnelPeerHandle }) => void): () => void;
+}
 /** What a tunnel needs of a session: a page session, or the log session itself. */
 export interface TunnelSession {
   readonly signals: {
     send(topic: string, payload: unknown, options?: { readonly ttlMs?: number; readonly signal?: AbortSignal }): Promise<unknown>;
     subscribe(options: { readonly topics: readonly string[]; readonly signal?: AbortSignal }): AsyncIterable<TunnelSignal>;
+  };
+  readonly peers?: {
+    list(): readonly { readonly peer: string; readonly session: string }[];
+    connection?(peer: string, session?: string): { readonly session?: { readonly streams?: TunnelPeerHandle['streams'] }; readonly signal?: AbortSignal } | undefined;
+    onChange?(listener: () => void): () => void;
   };
   readonly signal?: AbortSignal;
   readonly applicationId?: string;
@@ -103,6 +133,7 @@ export interface ServeLocalTunnelOptions {
   readonly announceTtlMs?: number;
   readonly fetchImpl?: typeof fetch;
   readonly WebSocketImpl?: typeof WebSocket;
+  readonly peers?: TunnelPeers | null;
   readonly signal?: AbortSignal;
   readonly onRequest?: (info: TunnelRequestInfo) => void;
 }
@@ -125,7 +156,7 @@ export interface TunneledResponse {
   readonly headers: readonly (readonly [string, string])[];
   readonly body: Uint8Array;
   readonly error?: string;
-  readonly transport: 'signals';
+  readonly transport: 'webrtc' | 'signals';
   readonly latencyMs: number;
 }
 export interface TunnelWebSocketHandlers {
@@ -143,6 +174,7 @@ export interface TunnelClientOptions {
   readonly tunnelId?: string;
   readonly peer?: string | null;
   readonly relayKey?: string | null;
+  readonly peers?: TunnelPeers | null;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
 }
@@ -151,7 +183,7 @@ export interface TunnelClient {
   readonly peer: string | null;
   fetch(request?: TunneledRequest): Promise<TunneledResponse>;
   openWebSocket(path: string, protocols?: readonly string[], handlers?: TunnelWebSocketHandlers): TunnelWebSocketHandle;
-  stats(): { transport: 'signals'; latencyMs: number | null; openWebSockets: number; inFlightHttp: number };
+  stats(): { transport: 'webrtc' | 'signals'; latencyMs: number | null; openWebSockets: number; inFlightHttp: number };
   close(): void;
   readonly done: Promise<unknown>;
 }
@@ -173,6 +205,7 @@ export interface TunnelWatcher {
  * response, or a WebSocket event (`t`) one way (`dir`).
  */
 export interface TunnelFrameHeader {
+  readonly kind?: 'req' | 'res' | 'ws';
   readonly id?: string;
   readonly tid?: string;
   readonly i?: number;

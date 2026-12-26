@@ -106,7 +106,9 @@ export async function putSourceObjects(app, topic, items) {
  * @param {LogApplicationSession} app @param {Uint8Array} text @param {readonly string[]} names
  */
 async function putDriveList(app, text, names) {
-  const { hash } = /** @type {{ hash: string }} */ (await app.content.store.put(text, { visibility: 'public' }));
+  const rawStore = /** @type {unknown} */ (app.content.store);
+  const store = /** @type {LogApplicationSession['content']['store']} */ (typeof rawStore === 'function' ? await rawStore.call(app.content) : rawStore);
+  const { hash } = /** @type {{ hash: string }} */ (await store.put(text, { visibility: 'public' }));
   const { root, nodes } = contentListNodes(casRef(hash), names);
   for (const node of nodes) await app.cas.put(node.bytes, node.links, 'public');
   // What the host does not take now goes with the write that declares the list

@@ -971,10 +971,24 @@ export async function bootPrivateApp({
     const defaultBranchTarget = resolveEncryptedBranch({ publicationsByGroup, ...idCtx })?.branch ?? null;
     window.addEventListener('hashchange', () => {
       const next = parseFragmentBranch();
-      const target = next ? (available.some(b => b.branch === next) ? next : null) : defaultBranchTarget;
-      if (target && target !== branch) {
-        location.reload();
+      if (!next) {
+        if (defaultBranchTarget && defaultBranchTarget !== branch) location.reload();
+        return;
       }
+      if (next === branch) return;
+      if (available.some(b => b.branch === next)) {
+        location.reload();
+        return;
+      }
+      // Re-check live releases so confidential branches published or synced after boot switch without a manual refresh.
+      void readPrivateList(session).then(latest => {
+        const refreshed = resolveEncryptedBranch({
+          publicationsByGroup: latest.publicationsByGroup,
+          ...resolveIdentityContext(session, latest, idCtx),
+          fragmentBranch: next,
+        });
+        if (refreshed?.branch === next && parseFragmentBranch() === next) location.reload();
+      }).catch(() => {});
     });
   }
 

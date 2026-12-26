@@ -40,6 +40,8 @@ jobs:
       - run: npm run build:tools
       - name: Unified Log Service, SQLite-CAS clean fork & memory ceiling benchmark
         run: npm run bench:log-service -- --assert --out .results/performance-large/log-service.json
+      - name: E2EE live local tunnel benchmark (signal relay v2 + direct DataChannel)
+        run: npm run bench:tunnel -- --out .results/performance-large/tunnel.json
       - name: Large page desktop + mobile 4x CPU benchmark
         env:
           LARGE_RUNS: ${{ inputs.large_runs || '3' }}

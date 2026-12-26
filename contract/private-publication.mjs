@@ -797,6 +797,12 @@ export async function setPrivateDefaultBranch(app, { branch, group = 'default' }
 /** Whether the page's own domain is private (encrypted). @param {LogApplicationSession} app */
 export const isPrivatePage = app => privateDomains(app).some(d => d.key === 'default');
 
+/** Resolve `app.content.store` across Chronolog 0.6 (property) and 0.7+ (async method). @param {LogApplicationSession} app @returns {Promise<LogApplicationSession['content']['store']>} */
+async function contentStoreOf(app) {
+  const raw = /** @type {unknown} */ (app.content.store);
+  return /** @type {LogApplicationSession['content']['store']} */ (typeof raw === 'function' ? await raw.call(app.content) : raw);
+}
+
 /**
  * Seal `release` (a record of `group`'s releases) for this device to open later, when its log no
  * longer names it (a device started from a checkpoint holds no older command, and the releases
@@ -811,23 +817,25 @@ export async function sealRememberedRelease(app, { release, group = 'default' } 
   if (target.public || !readsDomain(app, target)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key.');
   const record = knownRelease(app, release);
   const bytes = new TextEncoder().encode(JSON.stringify(record));
-  const ref = await app.content.store.put(bytes, { visibility: 'private', deduplicate: true, durability: 'peer-only', mediaType: 'application/json',
+  const store = await contentStoreOf(app);
+  const ref = await store.put(bytes, { visibility: 'private', deduplicate: true, durability: 'peer-only', mediaType: 'application/json',
     ...(target.key === 'default' || target.group === null ? {} : { group: target.group }) });
-  await app.content.store.pin(ref);
+  await store.pin(ref);
   return JSON.parse(JSON.stringify(ref));
 }
 
 /** The release `ref` seals on this device (`sealRememberedRelease`), or null when it is not here or this device cannot open it. @param {LogApplicationSession} app @param {{ readonly ref?: ContentRef }} [options] */
 export async function openRememberedRelease(app, { ref } = {}) {
   try {
-    const bytes = await app.content.store.get(/** @type {ContentRef} */ (ref), { localOnly: true });
+    const store = await contentStoreOf(app);
+    const bytes = await store.get(/** @type {ContentRef} */ (ref), { localOnly: true });
     return bytes instanceof Uint8Array ? knownRelease(app, JSON.parse(new TextDecoder().decode(bytes))) : null;
   } catch { return null; }
 }
 
 /** Stop keeping a remembered release on this device. @param {LogApplicationSession} app @param {{ readonly ref?: ContentRef }} [options] */
 export async function forgetRememberedRelease(app, { ref } = {}) {
-  try { await app.content.store.unpin(/** @type {ContentRef} */ (ref)); } catch { /* Not held. */ }
+  try { await (await contentStoreOf(app)).unpin(/** @type {ContentRef} */ (ref)); } catch { /* Not held. */ }
   return true;
 }
 

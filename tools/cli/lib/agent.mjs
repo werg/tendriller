@@ -859,20 +859,22 @@ export async function runAgent(workspace, {
     mode: onDemand ? 'on-demand' : 'standing', ...(onDemand ? { idleGraceMs: Math.max(100, Number(idleGraceMs) || 60_000) } : {}),
     terminal: 'tendril --page <slug> self',
     processLifetime: onDemand ? 'Runs while at least one session lease is active, then stops automatically after the idle grace period.' : 'Until this process stops; pages keep their local data when it is not running.' });
-  /** @type {import('@chronolog/peer-session').ReducerHost | null} */
+  /** @type {(import('@chronolog/peer-session').ReducerHost & { start?: () => void }) | null} */
   let reducerHost = null;
   try {
     // Run page reducers on dedicated worker threads so long-running folds never stall the
     // attach socket, heartbeats, peer WebRTC links, or sibling pages in this agent process.
+    // `deferStart: true` lets initial page opens complete without contending with worker thread startup.
     try {
       const [{ createNodeReducerHostAt }, { setDefaultReducerHost }] = await Promise.all([
         import('@chronolog/peer-session/native'),
         import('@chronolog/peer-session'),
       ]);
-      reducerHost = createNodeReducerHostAt({ workerUrl: new URL(import.meta.resolve('@chronolog/peer-session/reducer-worker')) });
+      reducerHost = createNodeReducerHostAt({ workerUrl: new URL(import.meta.resolve('@chronolog/peer-session/reducer-worker')), deferStart: true });
       setDefaultReducerHost(reducerHost);
     } catch { /* SEA or constrained environment: keep in-process reducer host */ }
     await rescan({ remote: true });
+    reducerHost?.start?.();
     if (onDemand) await evaluateLeases();
     if (!signal?.aborted) await new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true }));
   } finally {

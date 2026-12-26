@@ -207,3 +207,298 @@ test('Live-LogService Tunnel Chaos: multi-client v2 streaming, real WebSocket st
   assert.equal(stillGood.status, 200);
   assert.equal(new TextDecoder().decode(stillGood.body), `ok:/after-revoke:${secretMarker}`);
 });
+
+/**
+ * Create a paired in-memory `TunnelPeers` pair matching Chronolog's real
+ * `NativeLogPeerHandle` / `PeerDataStream` contract (`peers()`, `onPeer()`, `streams.open()`, `streams.onStream()`, `messages()`).
+ */
+function createDirectPeerPair(peerAId, peerBId) {
+  const streamsA = new Set();
+  const streamsB = new Set();
+  const onStreamA = new Set();
+  const onStreamB = new Set();
+  const onPeerA = new Set();
+  const onPeerB = new Set();
+  const connAbortA = new AbortController();
+  const connAbortB = new AbortController();
+  let connected = true;
+
+  const makeChannelSide = (label, getPeerQueue) => {
+    const abort = new AbortController();
+    const queue = [];
+    const waiters = [];
+    let closed = false;
+    const push = bytes => {
+      if (closed) return;
+      const waiter = waiters.shift();
+      if (waiter) waiter({ value: bytes, done: false });
+      else queue.push(bytes);
+    };
+    const closeLocal = () => {
+      if (closed) return;
+      closed = true;
+      if (!abort.signal.aborted) abort.abort();
+      while (waiters.length) waiters.shift()({ value: undefined, done: true });
+    };
+    return {
+      push,
+      closeLocal,
+      stream: {
+        label,
+        get readyState() { return closed ? 'closed' : 'open'; },
+        bufferedAmount: 0,
+        signal: abort.signal,
+        send(data) {
+          if (closed) throw new Error('direct stream closed');
+          const bytes = data instanceof Uint8Array ? data.slice() : new TextEncoder().encode(String(data));
+          queueMicrotask(() => getPeerQueue(bytes));
+        },
+        messages(sig) {
+          return {
+            [Symbol.asyncIterator]() {
+              return {
+                next() {
+                  if (queue.length) return Promise.resolve({ value: queue.shift(), done: false });
+                  if (closed || sig?.aborted) return Promise.resolve({ value: undefined, done: true });
+                  return new Promise(resolve => {
+                    const onAbort = () => {
+                      const idx = waiters.indexOf(done);
+                      if (idx >= 0) waiters.splice(idx, 1);
+                      resolve({ value: undefined, done: true });
+                    };
+                    const done = res => {
+                      sig?.removeEventListener('abort', onAbort);
+                      resolve(res);
+                    };
+                    waiters.push(done);
+                    sig?.addEventListener('abort', onAbort, { once: true });
+                  });
+                },
+              };
+            },
+          };
+        },
+        close: null, // wired below
+      },
+    };
+  };
+
+  const makeStreamPair = (label, initiatorIsA) => {
+    let sideBRef;
+    const sideA = makeChannelSide(label, bytes => sideBRef.push(bytes));
+    const sideB = makeChannelSide(label, bytes => sideA.push(bytes));
+    sideBRef = sideB;
+    const closeBoth = () => {
+      streamsA.delete(sideA.stream);
+      streamsB.delete(sideB.stream);
+      sideA.closeLocal();
+      sideB.closeLocal();
+    };
+    sideA.stream.close = closeBoth;
+    sideB.stream.close = closeBoth;
+    streamsA.add(sideA.stream);
+    streamsB.add(sideB.stream);
+    if (initiatorIsA) {
+      for (const fn of [...onStreamB]) { try { fn(sideB.stream); } catch {} }
+    } else {
+      for (const fn of [...onStreamA]) { try { fn(sideA.stream); } catch {} }
+    }
+    return initiatorIsA ? sideA.stream : sideB.stream;
+  };
+
+  const handleA = {
+    peerId: peerBId,
+    signal: connAbortA.signal,
+    streams: {
+      available: true,
+      open(label) {
+        if (!connected) throw new Error('peer disconnected');
+        return makeStreamPair(label, true);
+      },
+      onStream(fn) { onStreamA.add(fn); return () => onStreamA.delete(fn); },
+    },
+  };
+  const handleB = {
+    peerId: peerAId,
+    signal: connAbortB.signal,
+    streams: {
+      available: true,
+      open(label) {
+        if (!connected) throw new Error('peer disconnected');
+        return makeStreamPair(label, false);
+      },
+      onStream(fn) { onStreamB.add(fn); return () => onStreamB.delete(fn); },
+    },
+  };
+
+  const peersA = {
+    peers() { return connected ? [handleA] : []; },
+    onPeer(fn) { onPeerA.add(fn); return () => onPeerA.delete(fn); },
+  };
+  const peersB = {
+    peers() { return connected ? [handleB] : []; },
+    onPeer(fn) { onPeerB.add(fn); return () => onPeerB.delete(fn); },
+  };
+
+  return {
+    peersA,
+    peersB,
+    dropDirect() {
+      if (!connected) return;
+      connected = false;
+      connAbortA.abort();
+      connAbortB.abort();
+      for (const s of [...streamsA]) s.close();
+      for (const s of [...streamsB]) s.close();
+      for (const fn of [...onPeerA]) { try { fn({ type: 'disconnected', peer: handleA }); } catch {} }
+      for (const fn of [...onPeerB]) { try { fn({ type: 'disconnected', peer: handleB }); } catch {} }
+    },
+  };
+}
+
+test('Live-LogService Tunnel Direct WebRTC DataChannel fast path: zero-relay large HTTP/WS, live drop fallback to v2 signals, and revocation enforcement', { timeout: 120_000 }, async t => {
+  const largeBlob = Uint8Array.from({ length: 192 * 1024 + 313 }, (_, i) => (i * 31 + 7) & 0xff);
+  const uploadBlob = Uint8Array.from({ length: 64 * 1024 + 41 }, (_, i) => (i * 17 + 3) & 0xff);
+
+  const httpServer = createServer(async (req, res) => {
+    if (req.url === '/large') {
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream' });
+      res.end(Buffer.from(largeBlob));
+      return;
+    }
+    if (req.url === '/upload' && req.method === 'POST') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const body = Buffer.concat(chunks);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ sha: sha256(body), len: body.byteLength }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end(`direct-ok:${req.url}`);
+  });
+  const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
+  wss.on('connection', ws => {
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) ws.send(data, { binary: true });
+      else ws.send(`direct-ws:${String(data)}`);
+    });
+  });
+  await new Promise(resolve => httpServer.listen(0, '127.0.0.1', resolve));
+  const port = /** @type {import('node:net').AddressInfo} */ (httpServer.address()).port;
+  t.after(async () => {
+    for (const c of wss.clients) c.terminate();
+    await new Promise(r => wss.close(() => r()));
+    await new Promise(r => httpServer.close(() => r()));
+  });
+
+  const host = pageLogHost();
+  t.after(() => host.close());
+
+  let relayedCount = 0;
+  const origRelay = host.service.relaySignalFrame.bind(host.service);
+  host.service.relaySignalFrame = async (...args) => {
+    relayedCount++;
+    return origRelay(...args);
+  };
+
+  const owner = await host.open({ account: 'acct:owner', imports, topics });
+  const peerA = await host.open({ account: 'acct:peer-a', imports, topics });
+  const peerB = await host.open({ account: 'acct:peer-b', imports, topics });
+  await host.syncAll();
+
+  const ownerSession = pageClient(owner);
+  const peerASession = pageClient(peerA);
+  const peerBSession = pageClient(peerB);
+
+  const linkA = createDirectPeerPair(ownerSession.identity.publicKey, peerASession.identity.publicKey);
+  const linkB = createDirectPeerPair(ownerSession.identity.publicKey, peerBSession.identity.publicKey);
+
+  // Host aggregates both direct peers (mirrors LogPeerConnection registry on a real page).
+  const hostPeers = {
+    peers() { return [...linkA.peersA.peers(), ...linkB.peersA.peers()]; },
+    onPeer(fn) {
+      const offA = linkA.peersA.onPeer(fn);
+      const offB = linkB.peersA.onPeer(fn);
+      return () => { offA(); offB(); };
+    },
+  };
+
+  const server = serveLocalTunnel(ownerSession, {
+    port,
+    tunnelId: 'direct-fast',
+    peers: hostPeers,
+    announceIntervalMs: 60_000,
+  });
+  const clientA = createTunnelClient(peerASession, {
+    peer: ownerSession.identity.publicKey,
+    tunnelId: 'direct-fast',
+    peers: linkA.peersB,
+    timeoutMs: 25_000,
+  });
+  const clientB = createTunnelClient(peerBSession, {
+    peer: ownerSession.identity.publicKey,
+    tunnelId: 'direct-fast',
+    peers: linkB.peersB,
+    timeoutMs: 25_000,
+  });
+  t.after(async () => {
+    clientA.close();
+    clientB.close();
+    await server.close();
+  });
+
+  // Let the initial announce settle, then reset relay counter to verify direct traffic sends 0 signals.
+  await new Promise(r => setTimeout(r, 50));
+  relayedCount = 0;
+
+  // 1. Large 192 KiB GET + 64 KiB POST over direct DataChannel (zero relayed signals!).
+  const [rLarge, rPost] = await Promise.all([
+    clientA.fetch({ method: 'GET', path: '/large' }),
+    clientA.fetch({ method: 'POST', path: '/upload', body: uploadBlob }),
+  ]);
+  assert.equal(rLarge.status, 200);
+  assert.equal(rLarge.transport, 'webrtc');
+  assert.equal(sha256(rLarge.body), sha256(largeBlob));
+  assert.equal(rPost.status, 200);
+  assert.equal(rPost.transport, 'webrtc');
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(rPost.body)), { sha: sha256(uploadBlob), len: uploadBlob.byteLength });
+  assert.equal(clientA.stats().transport, 'webrtc');
+  assert.equal(relayedCount, 0, 'direct DataChannel HTTP traffic must bypass the signal relay completely');
+
+  // 2. Bidirectional WebSocket (text + binary) over direct DataChannel (still zero relayed signals!).
+  const wsReplies = [];
+  let wsOpen = false;
+  const ws = clientA.openWebSocket('/ws', [], {
+    onOpen: () => { wsOpen = true; },
+    onMessage: msg => { wsReplies.push(msg); },
+  });
+  for (let i = 0; i < 100 && !wsOpen; i++) await new Promise(r => setTimeout(r, 15));
+  assert.equal(wsOpen, true);
+  await ws.send('hello-direct');
+  await ws.send(Uint8Array.from([9, 8, 7, 6]));
+  for (let i = 0; i < 100 && wsReplies.length < 2; i++) await new Promise(r => setTimeout(r, 15));
+  assert.equal(wsReplies.length, 2);
+  assert.equal(wsReplies.find(m => !m.binary)?.data, 'direct-ws:hello-direct');
+  assert.deepEqual([.../** @type {Uint8Array} */ (wsReplies.find(m => m.binary)?.data)], [9, 8, 7, 6]);
+  await ws.close(1000, 'done');
+  assert.equal(relayedCount, 0, 'direct DataChannel WS traffic must also bypass the signal relay');
+
+  // 3. Live revocation must immediately reject Peer B EVEN over an already-open direct DataChannel!
+  const beforeRevoke = await clientB.fetch({ method: 'GET', path: '/peer-b-ok' });
+  assert.equal(beforeRevoke.status, 200);
+  assert.equal(beforeRevoke.transport, 'webrtc');
+  await owner.app.removeDevice(peerB.app.publicKeyHex);
+  await host.syncAll();
+  const afterRevoke = await clientB.fetch({ method: 'GET', path: '/peer-b-revoked' });
+  assert.equal(afterRevoke.status, 403, 'revoked peer must get 403 immediately over an open direct DataChannel');
+
+  // 4. Mid-session direct DataChannel drop seamlessly falls back to v: 2 signal relay with zero failed requests.
+  linkA.dropDirect();
+  const fallbackRes = await clientA.fetch({ method: 'GET', path: '/fallback-check' });
+  assert.equal(fallbackRes.status, 200);
+  assert.equal(fallbackRes.transport, 'signals');
+  assert.equal(new TextDecoder().decode(fallbackRes.body), 'direct-ok:/fallback-check');
+  assert.equal(clientA.stats().transport, 'signals');
+  assert.ok(relayedCount > 0, 'fallback request must traverse the signal relay');
+});

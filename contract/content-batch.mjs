@@ -56,8 +56,10 @@ export async function putContentBatch(app, items, options) {
     throw Object.assign(new Error('Send [{ bytes, mediaType }].'), { code: 'content_batch_invalid' });
   }
   const refs = [], /** @type {string[]} */ stored = [];
+  const rawStore = /** @type {unknown} */ (app.content.store);
+  const store = /** @type {ContentBatchApplication['content']['store']} */ (typeof rawStore === 'function' ? await rawStore.call(app.content) : rawStore);
   for (const { bytes, mediaType, names } of items) {
-    const ref = await app.content.store.put(bytes, { ...options, mediaType });
+    const ref = await store.put(bytes, { ...options, mediaType });
     stored.push(rootOf(ref));
     if (!names) { refs.push(ref); continue; }
     const { root, nodes } = contentListNodes(ref, names);

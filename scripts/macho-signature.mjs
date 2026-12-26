@@ -8,14 +8,15 @@ const MH_MAGIC_64 = 0xfeedfacf, LC_SEGMENT_64 = 0x19, LC_CODE_SIGNATURE = 0x1d;
 const CPU = Object.freeze({ arm64: 0x0100000c, x64: 0x01000007 });
 const MAGIC = Object.freeze({ superBlob: 0xfade0cc0, codeDirectory: 0xfade0c02, requirements: 0xfade0c01, cms: 0xfade0b01 });
 const SLOT = Object.freeze({ codeDirectory: 0, requirements: 2, cms: 0x10000 });
-const ADHOC = 0x2, PAGE_SIZE_LOG2 = 12, SHA256 = 2;
+const ADHOC = 0x2, PAGE_SIZE_LOG2 = 12, ARM64_PAGE_SIZE_LOG2 = 14, SHA256 = 2;
 const fail = message => { throw Object.assign(new Error(message), { code: 'macho_signature_invalid' }); };
 
 /** The facts of a valid ad-hoc signature; throws `macho_signature_invalid` naming what is wrong. `cpu` is 'arm64' or 'x64'. */
 export function verifyAdhocMachoSignature(bytes, /** @type {{ cpu?: string }} */ { cpu } = {}) {
   const buffer = Buffer.from(bytes.buffer ?? bytes, bytes.byteOffset ?? 0, bytes.byteLength);
   if (buffer.length < 32 + 8 || buffer.readUInt32LE(0) !== MH_MAGIC_64) fail('Not a thin 64-bit Mach-O executable.');
-  if (cpu !== undefined && buffer.readUInt32LE(4) !== CPU[cpu]) fail(`The Mach-O is not built for ${cpu}.`);
+  const machoCpu = buffer.readUInt32LE(4);
+  if (cpu !== undefined && machoCpu !== CPU[cpu]) fail(`The Mach-O is not built for ${cpu}.`);
   const commands = buffer.readUInt32LE(16), commandBytes = buffer.readUInt32LE(20);
   if (32 + commandBytes > buffer.length) fail('Truncated Mach-O load commands.');
   const segments = new Map(), signatures = [];
@@ -57,7 +58,8 @@ export function verifyAdhocMachoSignature(bytes, /** @type {{ cpu?: string }} */
   if (version < 0x20400) fail('The CodeDirectory predates the executable-segment fields macOS expects.');
   if ((flags & ADHOC) === 0) fail('The signature is not ad hoc.');
   if (hashType !== SHA256 || hashSize !== 32) fail('The CodeDirectory must hash with SHA-256.');
-  if (pageLog2 !== PAGE_SIZE_LOG2) fail('The CodeDirectory must hash 4 KiB pages.');
+  if (pageLog2 !== PAGE_SIZE_LOG2 && !(machoCpu === CPU.arm64 && pageLog2 === ARM64_PAGE_SIZE_LOG2))
+    fail(machoCpu === CPU.arm64 ? 'The CodeDirectory must hash 4 KiB or 16 KiB pages.' : 'The CodeDirectory must hash 4 KiB pages.');
   if (codeLimit !== dataoff) fail('The CodeDirectory must cover every byte before the signature.');
   const pageSize = 1 << pageLog2;
   if (slots !== Math.ceil(codeLimit / pageSize)) fail('The CodeDirectory has the wrong number of page hashes.');
