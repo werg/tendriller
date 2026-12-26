@@ -73,6 +73,8 @@ export function constantTimeEqual(a, b) {
  * @returns {Promise<Uint8Array<ArrayBuffer>>}
  */
 export async function hmacSha256(keyBytes, messageBytes) {
+  // `Uint8Array.from` of a text is a 0 for every letter: messages that differ would get the same code
+  if (!ArrayBuffer.isView(keyBytes) || !ArrayBuffer.isView(messageBytes)) throw new TypeError('hmacSha256 takes bytes: encode a text first');
   const key = await crypto.subtle.importKey('raw', Uint8Array.from(keyBytes), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return new Uint8Array(await crypto.subtle.sign('HMAC', key, Uint8Array.from(messageBytes)));
 }
