@@ -89,7 +89,6 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/trust': 'FACT_BASES PROGRESS_COUNTERS TRUST_STATES TRUST_TONES buildAgreement buildMatch checkProofSummary describeReads explainCosts formatBytes namesText normalizeAttestation progressText resultFact resultMoment runCheckProof runVerify trustBadge verifySummary windowWork',
   '@tendriller/kit/helpers/tunnel': 'TUNNEL_ANNOUNCE_TOPIC TUNNEL_REQ_TOPIC TUNNEL_RES_TOPIC TUNNEL_WS_TOPIC createTunnelClient mountTunnelPreview normalizeTunnelId previewOriginForTunnel sanitizeTunnelPath watchTunnels',
   '@tendriller/kit/helpers/upstream-upgrade': 'mountBootRollbackPrompt mountRollbackControl mountUpgradePreviewBar mountUpstreamUpdateBanner',
-  '@tendriller/kit/helpers/verified-observations': 'downloadObservation mountObservation observationStatusLabel shareObservation verifierUrl watchObservation',
   '@tendriller/kit/helpers/vfs-bridge': 'createVfsBridge',
   '@tendriller/kit/helpers/view-renderer': 'createChronologView',
   '@tendriller/kit/helpers/virtual-http-effects': 'createVirtualHttpEffects matchesVirtualHttpEffect virtualHttpEffect virtualHttpJournal virtualReceipt',

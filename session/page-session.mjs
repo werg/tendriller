@@ -67,6 +67,9 @@ const PAGE_DOMAIN = 'app';
  * @property {PageSignals} signals
  * @property {RemoteLogApplication['extensions']} extensions
  * @property {PageGroups} [groups]
+ * @property {import('./log-shown.mjs').PageShown['show']} show
+ * @property {import('./log-shown.mjs').PageShown['setSource']} setSource
+ * @property {import('./log-shown.mjs').PageShown['sources']} sources
  * @property {import('./refused-writes.mjs').RefusedWrites} refusedWrites What this device wrote and the page refused, until it was told.
  */
 /**
@@ -251,6 +254,13 @@ export function pageSession(log, { applicationId = log.applicationId, definition
     status: () => extensions.call('groups.status', []),
     visibility: (/** @type {Parameters<PageGroups['visibility']>[0]} */ target) => /** @type {Promise<GroupVisibility>} */ (extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target])),
   }) : undefined;
+  // Rows for another page to check, and the logs this page goes by, as its owner serves them (session/log-shown.mjs)
+  /** @type {Record<string, unknown>} */
+  const shown = extensions?.call ? {
+    show: (/** @type {unknown[]} */ ...args) => extensions.call('shown.show', args),
+    setSource: (/** @type {unknown[]} */ ...args) => extensions.call('shown.setSource', args),
+    sources: () => extensions.call('shown.sources', []),
+  } : {};
   const { refusedWrites, noted } = followRefusedWrites(session, extensions);
   // A write's inspection names the page's application identity, as the session does (the log
   // reports its own id): page helpers check that a write belongs to the session they read
@@ -292,6 +302,7 @@ export function pageSession(log, { applicationId = log.applicationId, definition
       if (property === 'content') return content;
       if (property === 'extensions' && extensions) return extensions;
       if (property === 'groups' && groups) return groups;
+      if (typeof property === 'string' && Object.hasOwn(shown, property)) return shown[property];
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return onStatus;

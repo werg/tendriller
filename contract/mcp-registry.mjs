@@ -168,17 +168,3 @@ export function mcpToolTitle(name) {
 export function mcpToolRepeatable(name, properties, required) {
   return !MCP_NON_REPEATABLE_TOOLS.has(name) && (!Object.hasOwn(properties, 'operationId') || required.includes('operationId'));
 }
-
-/**
- * Read/write split mapping for sandbox OS tools (`page_fs_read`/`page_fs_write`,
- * `page_notebook_read`/`page_notebook_run`, `page_env_read`/`page_env_write`).
- * @type {Readonly<Record<string, { readonly method: string, readonly ops?: readonly string[] }>>}
- */
-export const MCP_SPLIT_SANDBOX_TOOLS = Object.freeze({
-  page_fs_read: Object.freeze({ method: 'page_fs', ops: Object.freeze(['read', 'list', 'symbols', 'search']) }),
-  page_fs_write: Object.freeze({ method: 'page_fs', ops: Object.freeze(['write', 'edit', 'rm']) }),
-  page_notebook_read: Object.freeze({ method: 'page_notebook', ops: Object.freeze(['status', 'outputs']) }),
-  page_notebook_run: Object.freeze({ method: 'page_notebook', ops: Object.freeze(['run', 'continue', 'fork']) }),
-  page_env_read: Object.freeze({ method: 'page_env' }),
-  page_env_write: Object.freeze({ method: 'page_env' }),
-});

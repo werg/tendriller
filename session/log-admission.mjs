@@ -25,6 +25,7 @@ import { takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.m
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
 import { refusalExtensions } from './log-refusals.mjs';
+import { shownExtensions } from './log-shown.mjs';
 import { approveWithKeyring, keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
 import { arrivalsOf, seenDevices } from './log-arrivals.mjs';
 
@@ -1157,7 +1158,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
 
 /**
  * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*`, `source.*`,
- * `recovery.*`, `refusals.*` and `page.*` (a command the page stopped at) methods and, when the
+ * `recovery.*`, `refusals.*`, `shown.*` and `page.*` (a command the page stopped at) methods and, when the
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
  * @param {LogApplicationSession} app
@@ -1187,6 +1188,7 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const content = contentExtensions(app);
   const recovery = recoveryExtensions(app, { signIn });
   const refusals = refusalExtensions(app);
+  const shown = shownExtensions(app);
   const stops = stopExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
   const checkpointMethods = {
@@ -1228,8 +1230,8 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
     },
   };
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...refusals.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...refusals.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...refusals.methods, ...shown.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
+    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...refusals.access, ...shown.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
     subscribe: (/** @type {(message: unknown) => void} */ emit) => { const ends = [admission, refusals].map(part => part.subscribe(emit)); return () => { for (const end of ends) end(); }; },
     close: () => { refusals.close(); },
   };
