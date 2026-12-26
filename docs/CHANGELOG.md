@@ -36,7 +36,7 @@ A page can be one app written in Lean. Its log takes a version only with a proof
 
 `tendril page new board --template verified-board` makes one. For an app of your own, `pnpm ui page` of chronolog-ledger makes the folder, with `"verified"` in `tendril.json`.
 
-A verified page has no code of its own: Tendriller serves its document, script and Worker, and the app comes from the page's log. `"components"` in `"verified"` names the library that draws it: `"aria"` or `"material"`. The proof is the same with either.
+A verified page has no code of its own: Tendriller serves its document, script and Worker, and the app comes from the page's log. It is drawn with Material UI, and `"theme"` in `"verified"` gives it colours, a font and sizes of your own.
 
 Members, access and releases stay with the `tendril` program, and apps over a ledger can't be pages yet.
 

@@ -36,6 +36,7 @@ import { resolveSubdomainRequest } from "./subdomains";
 import { isTunnelPreviewHost, routeTunnelPreview } from "./tunnel-preview";
 import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
 import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
+import { approvalWindow } from "./approval-window";
 import { passkeyBroker } from "./passkey-broker";
 import { NAMLU_CALLBACK_PATH, namluCallback } from "./namlu-callback";
 import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors } from "./http";
@@ -735,6 +736,7 @@ async function routeInner(
   if (!onPagesDomain && path.startsWith("/review-agent/")) return reviewAction(env, req, url);
   if (!onPagesDomain && path.startsWith('/team/releases/')) return releaseRoute(env, req, url);
   if (path === "/passkey/broker") return passkeyBroker(req, env);
+  if (!onPagesDomain && path === "/passkey/approve") return approvalWindow(req);
   if (path.startsWith("/team/invite/")) {
     const inviteRes = await routeTeamInvite(req, env, url);
     if (inviteRes) return inviteRes;

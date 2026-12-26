@@ -100,6 +100,7 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-namlu-money-worker', '@tendriller/kit/helpers/namlu-money-worker', 'kit', 'helpers/namlu-money-worker'],
   ['kit-verified-page', '@tendriller/kit/helpers/verified-page', 'kit', 'helpers/verified-page'],
   ['kit-verified-worker', '@tendriller/kit/helpers/verified-worker', 'kit', 'helpers/verified-worker'],
+  ['kit-approval-window', '@tendriller/kit/helpers/approval-window', 'kit', 'helpers/approval-window'],
   ['kit-agent-pipe', '@tendriller/kit/helpers/agent-pipe', 'kit', 'helpers/agent-pipe'],
   ['kit-boot-fetch', '@tendriller/kit/helpers/boot-fetch', 'kit', 'helpers/boot-fetch'],
   ['kit-browser-profile', '@tendriller/kit/helpers/browser-profile', 'kit', 'helpers/browser-profile'],
