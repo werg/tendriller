@@ -6,14 +6,26 @@
  * HTML form bar), with full inline line editing, history (Up/Down), Tab completion, Ctrl+L/C/U/W,
  * clickable VFS/URL links, drag-and-drop file upload, ResizeObserver -> SIGWINCH notifications,
  * and raw VT100/ANSI keystream forwarding for Asyncify WASI TUI apps.
+ *
+ * Full-screen and agent programs get what a Linux terminal gives them: mouse tracking (Shift+drag,
+ * Option on a Mac, still selects), bracketed paste, focus reports, hyperlinks, synchronized output,
+ * Unicode 11 widths, scrollback in the normal screen and the kitty keyboard protocol. With the
+ * `program` option also window titles, progress, notifications, the clipboard (asked for first,
+ * never read) and answers to queries. A shared program's output is replayed by every viewer, so
+ * those act on new output only and one browser answers (terminal-who.ts).
  */
 
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { Unicode11Addon } from '@xterm/addon-unicode11';
 import xtermCss from '@xterm/xterm/css/xterm.css';
 import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announcer.ts';
 import { createPredictiveEcho, predictTerminalInput, type EchoTty } from './predictive-echo.ts';
 import { followsLink, refocusAfterCommand } from './terminal-focus.ts';
+import { kittyKey } from './terminal-kitty.ts';
+import { createNoteLimiter, isIdleMotion, linkVerdict, plainText, sanitizePaste, synchronizedFrame, unscaled, type ProgramNote } from './terminal-osc.ts';
+import { attachProgramProtocols, type ProgramHooks } from './terminal-program.ts';
+import { freshChars, type ProgramMemory } from './terminal-who.ts';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
 
@@ -86,7 +98,15 @@ function ensureXtermStyles(doc: Document | null | undefined): void {
 .xt-sr-screen{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:pre-wrap;pointer-events:none}
 .xt-key{position:absolute;top:6px;right:10px;z-index:3;pointer-events:none;padding:3px 7px;border-radius:5px;font:600 12px/1.3 ui-monospace,monospace;color:#08100d;background:#9ce7be}
 .xt-hint{padding:.28rem .75rem;font:11.5px/1.35 ui-monospace,SFMono-Regular,Menlo,monospace;color:#6ed39f;background:#0d1914;border-top:1px solid rgba(110,211,159,.16)}
-:root[data-theme=light] .xt-hint{color:#165c43;background:#f2ece0;border-top-color:rgba(22,92,67,.18)}`;
+:root[data-theme=light] .xt-hint{color:#165c43;background:#f2ece0;border-top-color:rgba(22,92,67,.18)}
+.xt-latest,.xt-ask button{cursor:pointer;border:1px solid rgba(110,211,159,.4);border-radius:6px;font:600 12px/1.3 ui-monospace,monospace;color:#eef3ef;background:#12241c;padding:4px 9px}
+.xt-latest{position:absolute;right:14px;bottom:10px;z-index:2}
+.xt-ask{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 12px;font:12.5px/1.4 ui-sans-serif,system-ui,sans-serif;color:#eef3ef;background:#0d1914;border-top:1px solid rgba(110,211,159,.3);cursor:default}
+.xt-ask span{flex:1;min-width:14em;overflow-wrap:anywhere}
+.xt-ask button:disabled{opacity:.5;cursor:default}
+.xt-latest[hidden],.xt-ask[hidden]{display:none}
+:root[data-theme=light] :is(.xt-latest,.xt-ask button){color:#17251f;background:#fcfaf3;border-color:rgba(22,92,67,.35)}
+:root[data-theme=light] .xt-ask{color:#17251f;background:#f2ece0;border-top-color:rgba(22,92,67,.3)}`;
   doc.head.appendChild(style);
 }
 
@@ -124,6 +144,14 @@ export interface TerminalSurface {
   readonly modes: { readonly applicationCursorKeysMode: boolean };
 }
 
+/** A program's view (terminal-program.ts `ProgramHooks`, without the clipboard, which is here). */
+export interface TerminalProgram extends Omit<ProgramHooks, 'clipboard' | 'notify'> {
+  /** What this browser remembers of it (terminal-who.ts `createProgramStore`). */
+  memory: ProgramMemory;
+  /** At most one each two seconds; `others`: how many more it stands for. */
+  notify?(note: ProgramNote, others: number): void;
+}
+
 export interface TerminalSize {
   cols: number;
   rows: number;
@@ -141,8 +169,11 @@ export interface TerminalWidget {
     meta?: string;
     promptLabel?: string | null;
   }): void;
-  /** `dropped`: how much went from the start of the text shown before. */
-  setAnsiText(text: string | null | undefined, options?: { force?: boolean; historical?: boolean; dropped?: number }): void;
+  /**
+   * `dropped`: how much went from the start of the text shown before. `position`: the length of the
+   * program's whole output in bytes, which tells what is new (needed for `program`).
+   */
+  setAnsiText(text: string | null | undefined, options?: { force?: boolean; historical?: boolean; dropped?: number; position?: number }): void;
   predictRawInput(data: string | null | undefined): boolean;
   feedbackRawInput(data: string): void;
   clear(): void;
@@ -180,6 +211,8 @@ export interface XtermTerminalOptions {
   getSharedGrid?: (() => { cols?: number; rows?: number } | null | undefined) | null;
   /** The guest's line discipline, for local echo. */
   getLineTty?: (() => EchoTty | null | undefined) | null;
+  /** The program shown, for titles, notifications, the clipboard and answers. */
+  program?: TerminalProgram | null;
 }
 
 /**
@@ -205,6 +238,7 @@ export function createXtermTerminal(
     frameLayout = 'grid',
     getSharedGrid = null,
     getLineTty = null,
+    program = null,
   }: XtermTerminalOptions = {},
 ): TerminalWidget {
   const doc = container.ownerDocument ?? document;
@@ -289,12 +323,134 @@ export function createXtermTerminal(
     fontSize: 13,
     lineHeight: 1.4,
     fontFamily: '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-    scrollback: rawKeys ? 0 : 2000,
+    // A program that draws in the normal screen (an agent's conversation) keeps what scrolls away;
+    // one that paints whole frames has none. The alternate screen never has any.
+    scrollback: !rawKeys ? 2000 : frameLayout === 'stream' ? 5000 : 0,
+    macOptionClickForcesSelection: true,
+    // `term.unicode`
+    allowProposedApi: true,
     theme: isLightMode(doc) ? LIGHT_XTERM_THEME : DARK_XTERM_THEME,
   });
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
+  term.loadAddon(new Unicode11Addon());
+  term.unicode.activeVersion = '11';
   term.open(host);
+  const mac = /Mac|iP(?:hone|ad|od)/u.test(globalThis.navigator?.platform ?? '');
+  const openKey = mac ? '⌘' : 'Ctrl+';
+
+  // One question at a time, under the terminal; it takes no focus
+  const askEl = doc.createElement('div');
+  askEl.className = 'xt-ask';
+  askEl.setAttribute('role', 'alertdialog');
+  askEl.hidden = true;
+  wrap.append(askEl);
+  const closeAsk = (): void => { askEl.hidden = true; askEl.replaceChildren(); };
+  const ask = (question: string, answers: [string, () => void][]): void => {
+    const said = doc.createElement('span');
+    said.textContent = question;
+    askEl.replaceChildren(said, ...answers.map(([label, run], index) => {
+      const choice = doc.createElement('button');
+      choice.type = 'button';
+      choice.textContent = label;
+      // A question that appears under a click about to land must not take it as a yes
+      if (index === 0) {
+        choice.disabled = true;
+        setTimeout(() => { choice.disabled = false; }, 500);
+      }
+      choice.onclick = () => { closeAsk(); run(); };
+      return choice;
+    }));
+    askEl.hidden = false;
+    askEl.setAttribute('aria-label', question);
+  };
+
+  // OSC 52: writing asks once per program; what it asks to read is never answered
+  let copyText = '';
+    const copy = (): void => {
+    const failed = (): void => ask('The program’s text is not on your clipboard yet.', [['Copy', copy], ['Not now', () => {}]]);
+    if (!navigator.clipboard?.writeText) failed();
+    else void navigator.clipboard.writeText(copyText).catch(failed);
+  };
+  const clipboard = (text: string): void => {
+    if (!program || program.memory.clipboard === 'refused') return;
+    copyText = text;
+    if (program.memory.clipboard === 'allowed') { copy(); return; }
+    if (!askEl.hidden) return;
+    const preview = plainText(text, 60);
+    ask(`This program wants to copy to your clipboard: “${preview}”${[...text].length > [...preview].length ? '…' : ''}`, [
+      ['Allow', () => { program.memory.clipboard = 'allowed'; copy(); }],
+      ['Not now', () => { program.memory.clipboard = 'refused'; }],
+    ]);
+  };
+
+  const notes = createNoteLimiter((note, others) => program?.notify?.(note, others));
+  const protocols = attachProgramProtocols(term, program && {
+    speaks: () => program.speaks(),
+    send: data => program.send(data),
+    title: title => program.title?.(title),
+    progress: percent => program.progress?.(percent),
+    notify: note => notes(note),
+    bell: () => program.bell?.(),
+    clipboard,
+  });
+
+  // While the program takes the mouse, the hint says how to select
+  const mouseHint = `${mac ? 'Option' : 'Shift'}+drag selects text`;
+  const restingTitle = (): void => {
+    if (term.modes.mouseTrackingMode !== 'none') wrap.title = mouseHint;
+    else wrap.removeAttribute('title');
+  };
+
+  // Where the reader scrolled up, output leaves them there; this goes back down
+  const latest = doc.createElement('button');
+  latest.type = 'button';
+  latest.className = 'xt-latest';
+  latest.textContent = '↓ Latest';
+  latest.hidden = true;
+  latest.onclick = () => { term.scrollToBottom(); term.focus(); };
+  host.append(latest);
+  const scrolled = (): void => { latest.hidden = term.buffer.active.viewportY >= term.buffer.active.baseY; };
+  let tracking: string = 'none';
+  const scrollSubs = [term.onScroll(scrolled), term.onWriteParsed(() => {
+    scrolled();
+    if (tracking === term.modes.mouseTrackingMode) return;
+    tracking = term.modes.mouseTrackingMode;
+    restingTitle();
+  })];
+
+  // A shared grid is drawn with a CSS scale, which xterm does not know of: give it the pointer
+  // where it would be unscaled
+  let gridScale = 1;
+  const moved = new WeakSet<Event>();
+  const unscale = (event: MouseEvent): void => {
+    if (gridScale === 1 || moved.has(event)) return;
+    const screen = term.element?.querySelector('.xterm-screen');
+    if (!screen) return;
+    moved.add(event);
+    const rect = screen.getBoundingClientRect();
+    Object.defineProperties(event, {
+      clientX: { value: unscaled(event.clientX, rect.left, gridScale), configurable: true },
+      clientY: { value: unscaled(event.clientY, rect.top, gridScale), configurable: true },
+    });
+  };
+  const MOUSE = ['mousedown', 'mousemove', 'mouseup', 'click', 'contextmenu', 'wheel'] as const;
+  let dragging = false;
+  const onGridMouse = (event: Event): void => {
+    if (event.type === 'mousedown') dragging = true;
+    unscale(event as MouseEvent);
+  };
+  // A drag goes on outside the terminal
+  const onDrag = (event: MouseEvent): void => {
+    if (!dragging) return;
+    unscale(event);
+    if (event.type === 'mouseup') dragging = false;
+  };
+  if (getSharedGrid) {
+    for (const type of MOUSE) host.addEventListener(type, onGridMouse, true);
+    doc.addEventListener('mousemove', onDrag, true);
+    doc.addEventListener('mouseup', onDrag, true);
+  }
 
   const syncTheme = (): void => {
     term.options.theme = isLightMode(doc) ? LIGHT_XTERM_THEME : DARK_XTERM_THEME;
@@ -407,6 +563,45 @@ export function createXtermTerminal(
     if (onInterrupt) void onInterrupt();
   };
 
+  const clicked = (event: MouseEvent): boolean =>
+    followsLink(event, { touch: Boolean(globalThis.matchMedia?.('(pointer: coarse)')?.matches) });
+
+  /** The text under a hyperlink: the whole address where it is written out across wrapped rows. */
+  const linkShown = (uri: string, { start, end }: { start: { x: number; y: number }; end: { x: number; y: number } }): string | null => {
+    const buffer = term.buffer.active;
+    const line = buffer.getLine(start.y - 1);
+    if (!line) return null;
+    const shown = line.translateToString(false, start.x - 1, end.x);
+    if (shown === uri) return shown;
+    let first = start.y - 1;
+    while (first > 0 && buffer.getLine(first)?.isWrapped) first -= 1;
+    let logical = buffer.getLine(first)?.translateToString(false) ?? '';
+    for (let y = first + 1; buffer.getLine(y)?.isWrapped; y++) logical += buffer.getLine(y)?.translateToString(false) ?? '';
+    const from = (start.y - 1 - first) * term.cols + start.x - 1;
+    const at = logical.lastIndexOf(uri, from);
+    return at >= 0 && from + shown.length <= at + uri.length ? uri : shown;
+  };
+
+  // Hyperlinks a program names (OSC 8): http(s) only, the address shown, and asked first where the
+  // text says something else
+  term.options.linkHandler = {
+    hover(_event, uri) { wrap.title = `${plainText(uri, 300)}\n${openKey}click to open`; },
+    leave: restingTitle,
+    activate(event, uri, range) {
+      if (!clicked(event)) return;
+      const verdict = linkVerdict(uri, linkShown(uri, range));
+      if (verdict.kind === 'refuse') return;
+      const open = (): void => {
+        if (verdict.local && onOpenUrl) void onOpenUrl(verdict.url);
+        else window.open(verdict.url, '_blank', 'noopener,noreferrer');
+      };
+      if (verdict.kind === 'open') open();
+      else {
+        ask(`This link goes to ${verdict.host}, which its text does not say: ${plainText(verdict.url, 200)}`, [['Open', open], ['Cancel', () => {}]]);
+      }
+    },
+  };
+
   // File paths (including `/src/...` and `:line:col`) and HTTP(S) URLs open with Ctrl/Cmd+click or tap
   const LINK_RE = /(?:https?:\/\/[^\s"'<>()]+|\/(?:mnt\/)?(?:shared|home|src)\/[A-Za-z0-9._/@-]+(?::\d+(?::\d+)?)?)/gu;
   const linkProvider = typeof term.registerLinkProvider === 'function' ? term.registerLinkProvider({
@@ -424,10 +619,10 @@ export function createXtermTerminal(
         links.push({
           text: value,
           range: { start: { x: startX, y: lineNumber }, end: { x: endX, y: lineNumber } },
-          hover() { wrap.title = `${/Mac/u.test(navigator.platform) ? '⌘' : 'Ctrl+'}click to open`; },
-          leave() { wrap.removeAttribute('title'); },
+          hover() { wrap.title = `${openKey}click to open`; },
+          leave: restingTitle,
           activate(event: MouseEvent, linkText: string) {
-            if (!followsLink(event, { touch: Boolean(globalThis.matchMedia?.('(pointer: coarse)')?.matches) })) return;
+            if (!clicked(event)) return;
             if (/^https?:\/\//u.test(linkText)) {
               if (onOpenUrl && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/iu.test(linkText)) {
                 void onOpenUrl(linkText);
@@ -453,9 +648,20 @@ export function createXtermTerminal(
     redrawInlinePrompt();
   };
 
+  // The keys the program asked to tell apart (Shift+Enter): false where one was sent here. A tty
+  // back in line mode gets the usual codes, whatever a program that ended left behind.
+  const kitty = (ev: KeyboardEvent): boolean => {
+    if (!rawKeys || getLineTty?.()?.raw === false) return true;
+    const sequence = kittyKey(ev, protocols.kittyFlags(), { mac });
+    if (sequence === null) return true;
+    ev.preventDefault();
+    term.input(sequence, true);
+    return false;
+  };
+
   // Clipboard Copy (Ctrl+Shift+C / Cmd+C when text selected) & Paste (Ctrl+Shift+V / Cmd+V)
   term.attachCustomKeyEventHandler(ev => {
-    if (ev.type !== 'keydown') return true;
+    if (ev.type !== 'keydown') return ev.type !== 'keyup' || kitty(ev);
     const isCopy = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && ev.key.toLowerCase() === 'c';
     if (isCopy && term.hasSelection()) {
       const sel = term.getSelection();
@@ -466,7 +672,9 @@ export function createXtermTerminal(
     // (below), so Firefox and Safari need no clipboard permission prompt.
     const isPaste = ((ev.ctrlKey && ev.shiftKey) || ev.metaKey) && ev.key.toLowerCase() === 'v';
     if (isPaste) return false;
-    return true;
+    // The browser's own developer tools
+    if (ev.ctrlKey && ev.shiftKey && /^[ij]$/iu.test(ev.key)) return false;
+    return kitty(ev);
   });
   // Capture Ctrl+C while a shell command is running even if focus is on a child element
   // inside the terminal wrapper or before xterm translates the key to `\x03`.
@@ -485,7 +693,8 @@ export function createXtermTerminal(
     ev.preventDefault();
     ev.stopImmediatePropagation();
     if (!text) return;
-    if (rawKeys && onRawData) void onRawData(text);
+    // As the program asked for it (bracketed paste), in one call
+    if (rawKeys && onRawData) term.paste(sanitizePaste(text));
     // Several lines are one command, which runs on Enter and not before
     else if (isInlineShell) (busy ? typeAhead : insertInlineText)(text.replace(/\r\n?/gu, '\n').replace(/^\n+|\n+$/gu, ''));
   };
@@ -535,6 +744,7 @@ export function createXtermTerminal(
         const w = screen.offsetWidth, h = screen.offsetHeight;
         if (w && h && host.clientWidth && host.clientHeight) {
           const scale = Math.min(host.clientWidth / w, host.clientHeight / h);
+          gridScale = scale;
           Object.assign(element.style, {
             width: w + 'px', height: h + 'px', transformOrigin: 'top left',
             transform: 'translateX(' + ((host.clientWidth - w * scale) / 2) + 'px) scale(' + scale + ')',
@@ -545,7 +755,7 @@ export function createXtermTerminal(
         if (predictor.lineEcho) {
           // A layout change is not a guest acknowledgement. Retain the pending
           // canonical echo and cursor without adding bytes to the transcript.
-          term.write('\x1bc' + lastTuiText + predictor.lineEcho);
+          repaint(lastTuiText + predictor.lineEcho);
         } else {
           const snapshot = lastTuiText;
           lastTuiText = '';
@@ -568,6 +778,19 @@ export function createXtermTerminal(
   requestAnimationFrame(doFit);
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(doFit) : null;
   ro?.observe(host);
+
+  /** Clear and write the output again; a reader who scrolled up stays there. */
+  const repaint = (output: string, { fresh = 0, past = false }: { fresh?: number; past?: boolean } = {}): void => {
+    const buffer = term.buffer.active;
+    const up = buffer.baseY - buffer.viewportY;
+    protocols.write('\x1bc' + output, {
+      fresh, past,
+      done: () => {
+        if (up > 0) term.scrollToLine(Math.max(0, term.buffer.active.baseY - up));
+        speakAfterWrite('');
+      },
+    });
+  };
 
   const setPlainFull = (text: string): void => {
     plainLog = text;
@@ -737,11 +960,13 @@ export function createXtermTerminal(
 
   const setAnsiText = (
     text: string | null | undefined,
-    { force = false, historical = false, dropped = 0 }: { force?: boolean; historical?: boolean; dropped?: number } = {},
+    { force = false, historical = false, dropped = 0, position }: { force?: boolean; historical?: boolean; dropped?: number; position?: number } = {},
   ): void => {
     const next = String(text ?? '');
     if (dropped) lastTuiText = lastTuiText.slice(dropped);
     if (next === lastTuiText && !force && !predictor.hasUnreconciledEcho) return;
+    // How much of the end of this was never acted on. A past step is only looked at.
+    const fresh = program && !historical && position !== undefined ? freshChars(program.memory, next, position) : 0;
     // Foreground jobs emit a VT stream. A clear followed by cursor-addressed
     // writes is not a CRLF-delimited frame. Let xterm interpret the stream,
     // including after a resize. Rebuild if local echo moved the cursor or
@@ -777,7 +1002,10 @@ export function createXtermTerminal(
           bodyLines = bodyLines.map(row => clipAnsiLine(row, term.cols));
         }
         frame = `${prefix}${bodyLines.join('\r\n')}`;
-        term.write(`\x1b[?2026h\x1b[?1049h${frame}\x1b[?2026l`, () => speakAfterWrite(''));
+        const painted = synchronizedFrame(frame, next);
+        // What the frame adds after the output counts with it
+        const tail = painted.length - painted.indexOf(frame) - frame.length;
+        protocols.write(painted, { fresh: fresh ? Math.min(fresh, frame.length) + tail : 0, past: historical, done: () => speakAfterWrite('') });
         setPlainFull(frame);
         lastTuiText = next;
         return;
@@ -786,12 +1014,12 @@ export function createXtermTerminal(
     if (!replay && (lastTuiText || matched) && (stream ? extendsStream : next.startsWith(lastTuiText))) {
       const delta = next.slice(lastTuiText.length);
       if (delta) {
-        term.write(delta.slice(matched), () => speakAfterWrite(delta));
+        protocols.write(delta.slice(matched), { fresh, past: historical, done: () => speakAfterWrite(delta) });
         appendPlainDelta(delta, { speak: false });
       }
     } else {
       // Queue RIS (\x1bc) inside xterm's write buffer so full repaints never race with earlier writes.
-      term.write('\x1bc' + next, () => speakAfterWrite(''));
+      repaint(next, { fresh: Math.min(fresh, next.length), past: historical });
       setPlainFull(next);
     }
     lastTuiText = next;
@@ -802,6 +1030,8 @@ export function createXtermTerminal(
     predictor.clear();
     term.clear();
     term.reset();
+    protocols.reset();
+    closeAsk();
     lastTuiText = '';
     setPlainFull('');
     hintEl.hidden = true;
@@ -921,6 +1151,8 @@ export function createXtermTerminal(
   // Native xterm key handling
   const onKey = (data: string): void => {
     if (rawKeys && onRawData) {
+      // Each viewer's pointer crossing the terminal would otherwise write into a shared program
+      if (isIdleMotion(data) && !wrap.contains(doc.activeElement)) return;
       if (data === '\x03' && onInterrupt) { void onInterrupt(); return; }
       void onRawData(data);
       return;
@@ -1076,7 +1308,10 @@ export function createXtermTerminal(
       insertInlineText(data);
     }
   };
-  const dataSub = term.onData(onKey);
+  // Answers to the program's queries go their own way: they are not typing
+  const dataSub = term.onData(data => { if (protocols.typed(data)) onKey(data); });
+  // The old mouse encodings come as bytes; only those that are plain text go in
+  const binarySub = term.onBinary(data => { if (rawKeys && /^[\x00-\x7f]*$/u.test(data)) onKey(data); });
 
   // The command line as typed, for live presence ("Calm Otter is typing: ls"): after each key,
   // a bubbling `terminal-line` event with the line (helpers run after the handler above)
@@ -1110,6 +1345,11 @@ export function createXtermTerminal(
       themeObserver?.disconnect();
       linkProvider?.dispose?.();
       dataSub.dispose();
+      binarySub.dispose();
+      for (const sub of scrollSubs) sub.dispose();
+      protocols.dispose();
+      doc.removeEventListener('mousemove', onDrag, true);
+      doc.removeEventListener('mouseup', onDrag, true);
       wrap.removeEventListener('dragover', onDragOver);
       wrap.removeEventListener('dragleave', onDragLeave);
       wrap.removeEventListener('drop', onDrop);
