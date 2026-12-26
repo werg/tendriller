@@ -81,5 +81,13 @@ export function freshChars(memory: Pick<ProgramMemory, 'mark'>, text: string, po
   return text.length - at;
 }
 
+/**
+ * A view of the program closes: what it prints until the next one is replayed there, not new. A
+ * view that never showed anything leaves a program started here as it was.
+ */
+export function leaveProgram(memory: Pick<ProgramMemory, 'mark'>): void {
+  if (memory.mark) memory.mark = null;
+}
+
 /** This browser's programs. One for the page: whatever launches a program and whatever shows it. */
 export const programs = createProgramStore();

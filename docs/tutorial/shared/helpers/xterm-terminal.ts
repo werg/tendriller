@@ -25,7 +25,7 @@ import { followsLink, refocusAfterCommand } from './terminal-focus.ts';
 import { kittyKey } from './terminal-kitty.ts';
 import { createNoteLimiter, isIdleMotion, linkVerdict, plainText, sanitizePaste, synchronizedFrame, unscaled, type ProgramNote } from './terminal-osc.ts';
 import { attachProgramProtocols, type ProgramHooks } from './terminal-program.ts';
-import { freshChars, type ProgramMemory } from './terminal-who.ts';
+import { freshChars, leaveProgram, type ProgramMemory } from './terminal-who.ts';
 
 const XTERM_STYLE_ID = 'tendriller-xterm-css';
 
@@ -1338,6 +1338,7 @@ export function createXtermTerminal(
     getSize: () => ({ cols: term.cols, rows: term.rows }),
     getPlainText: () => plainMirror,
     destroy() {
+      if (program) leaveProgram(program.memory);
       clearRunningLine();
       clearTimeout(resizeTimer);
       clearTimeout(keyTimer);

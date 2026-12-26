@@ -184,7 +184,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/submission-state`** UI eligibility follows local signing/storage prerequisites, never peers, views or finality.
   `createSubmissionState`
 - **`@tendriller/kit/helpers/terminal-who`** Which browser speaks for a shared terminal program, and which of its output is new.
-  `createProgramStore`, `freshChars`, `programs`, `speaksFor`, `utf8Bytes`
+  `createProgramStore`, `freshChars`, `leaveProgram`, `programs`, `speaksFor`, `utf8Bytes`
 - **`@tendriller/kit/helpers/trust`** How a visitor knows a result.
   `FACT_BASES`, `PROGRESS_COUNTERS`, `TRUST_STATES`, `TRUST_TONES`, `buildAgreement`, `buildMatch`, `checkProofSummary`, `describeReads`, `explainCosts`, `formatBytes`, `namesText`, `normalizeAttestation`, `progressText`, `resultFact`, `resultMoment`, `runCheckProof`, `runVerify`, `trustBadge`, `verifySummary`, `windowWork`
 - **`@tendriller/kit/helpers/tunnel`** General-purpose browser helper & UI widget for E2EE live local webapp tunnels.

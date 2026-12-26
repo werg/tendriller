@@ -86,7 +86,7 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/sources': 'openSources',
   '@tendriller/kit/helpers/step-link': 'linkStep',
   '@tendriller/kit/helpers/submission-state': 'createSubmissionState',
-  '@tendriller/kit/helpers/terminal-who': 'createProgramStore freshChars programs speaksFor utf8Bytes',
+  '@tendriller/kit/helpers/terminal-who': 'createProgramStore freshChars leaveProgram programs speaksFor utf8Bytes',
   '@tendriller/kit/helpers/trust': 'FACT_BASES PROGRESS_COUNTERS TRUST_STATES TRUST_TONES buildAgreement buildMatch checkProofSummary describeReads explainCosts formatBytes namesText normalizeAttestation progressText resultFact resultMoment runCheckProof runVerify trustBadge verifySummary windowWork',
   '@tendriller/kit/helpers/tunnel': 'TUNNEL_ANNOUNCE_TOPIC TUNNEL_REQ_TOPIC TUNNEL_RES_TOPIC TUNNEL_WS_TOPIC createTunnelClient mountTunnelPreview normalizeTunnelId previewOriginForTunnel sanitizeTunnelPath watchTunnels',
   '@tendriller/kit/helpers/upstream-upgrade': 'mountBootRollbackPrompt mountRollbackControl mountUpgradePreviewBar mountUpstreamUpdateBanner',

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createProgramStore, freshChars, speaksFor, utf8Bytes } from '../../docs/tutorial/shared/helpers/terminal-who.ts';
+import { createProgramStore, freshChars, leaveProgram, speaksFor, utf8Bytes } from '../../docs/tutorial/shared/helpers/terminal-who.ts';
 
 const viewer = { historical: false, canWrite: true, local: false, sending: false };
 
@@ -42,4 +42,15 @@ test('output is new once; what was there at the first look of another browser is
   // An earlier step (a rewind) has nothing new, and neither has the way back
   assert.equal(freshChars(joined, 'h', 1), 0);
   assert.equal(freshChars(joined, `${text}!`, utf8Bytes(text) + 1), 0);
+});
+
+test('what a program prints while it has no view is not new in the next one', () => {
+  const store = createProgramStore();
+  store.launched('p');
+  const memory = store.of('p');
+  leaveProgram(memory);
+  assert.equal(freshChars(memory, 'ab', 2), 2, 'closed before it showed anything');
+  leaveProgram(memory);
+  assert.equal(freshChars(memory, 'abcd', 4), 0);
+  assert.equal(freshChars(memory, 'abcde', 5), 1);
 });
