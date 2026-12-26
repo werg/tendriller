@@ -62,8 +62,8 @@ test("the Desktop page, its Worker and its simulation worker build in a user's w
   const imported = new Set(wasmOs.map(([key]) => key.split('\0')[1]));
   for (const specifier of ['@chronolog/wasm-os/jobs', '@chronolog/wasm-os/http', '@chronolog/wasm-os/build-claims', '@chronolog/wasm-os/friendly-errors', '@chronolog/wasm-os/notebook-kernel'])
     assert.ok(imported.has(specifier), `the Desktop imports ${specifier}`);
-  for (const [key, target] of wasmOs) assert.match(target ?? '', /^node_modules\/@tendriller\/kit\/wasm-os\/src\/[\w-]+\.mjs$/u, `${key.replace('\0', ' imports ')} from the kit's Chronolog OS`);
-  assert.ok([...files.keys()].some(path => path.startsWith('node_modules/@tendriller/kit/wasm-os/src/')));
+  for (const [key, target] of wasmOs) assert.match(target ?? '', /^node_modules\/@tendriller\/kit\/wasm-os\/(?:src|dist)\/[\w-]+\.m?js$/u, `${key.replace('\0', ' imports ')} from the kit's Chronolog OS`);
+  assert.ok([...files.keys()].some(path => /^node_modules\/@tendriller\/kit\/wasm-os\/(?:src|dist)\//u.test(path)));
   const sharedBrowser = Object.entries(lock.resolutions).filter(([key]) => /\0@chronolog\/browser\/(?:viewer|domain)$/u.test(key));
   const sharedImported = new Set(sharedBrowser.map(([key]) => key.split('\0')[1]));
   for (const specifier of ['@chronolog/browser/viewer', '@chronolog/browser/domain'])

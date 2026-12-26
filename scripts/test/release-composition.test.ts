@@ -463,7 +463,7 @@ test('source-qualified graph carries the current plugin guidance and detects ZIP
   assert.deepEqual(execFileSync('unzip', ['-p', join(f.root, 'dist', plugin.file), skill]), readFileSync(join(f.root, 'plugin', skill)));
   assert.deepEqual(
     execFileSync('unzip', ['-p', join(f.root, 'dist', plugin.file), 'review/support/participant-lifecycle.mjs']),
-    readFileSync(join(f.root, 'docs/tutorial/shared/participant-lifecycle.mjs')),
+    readFileSync(join(f.root, 'docs/tutorial/shared/participant-lifecycle.ts')),
   );
   writeFileSync(join(f.root, 'dist', plugin.file), 'stale or altered guidance');
   assert.throws(() => verifyReleaseArtifacts(f.root, manifest), /does not match manifest/);

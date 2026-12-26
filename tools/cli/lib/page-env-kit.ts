@@ -12,13 +12,28 @@ import { importWasmOsModule } from './wasm-os-runtime.ts';
 /** Most bytes of packages one message to the page's owner carries. */
 const BATCH_BYTES = 32 * 1024 * 1024;
 
-const osEnv = (): Promise<typeof import('@chronolog/wasm-os/env')> => importWasmOsModule('env.mjs');
-const osConverge = (): Promise<typeof import('@chronolog/wasm-os/converge')> => importWasmOsModule('converge.mjs');
-const osCatalogue = (): Promise<typeof import('@chronolog/wasm-os/nix-catalogue-node')> => importWasmOsModule('nix-catalogue-node.mjs');
-const osCatalogueList = (): Promise<typeof import('@chronolog/wasm-os/nix-catalogue')> => importWasmOsModule('nix-catalogue.mjs');
-const osRootRun = (): Promise<typeof import('@chronolog/wasm-os/root-run')> => importWasmOsModule('root-run.mjs');
-const osEdit = (): Promise<typeof import('../../../node_modules/@chronolog/wasm-os/types/env-edit.mjs')> => importWasmOsModule('env-edit.mjs');
-const osPython = (): Promise<typeof import('../../../node_modules/@chronolog/wasm-os/types/python-libs.mjs')> => importWasmOsModule('python-libs.mjs');
+interface EnvEditModule {
+  searchPackages: (query: string) => Promise<unknown>;
+  addPackages: (
+    manifest: EnvManifest | null,
+    specs: readonly string[],
+  ) => Promise<{
+    added: Record<string, string>;
+    requiredBy: Record<string, readonly string[]>;
+  }>;
+}
+
+interface PythonLibsModule {
+  pythonPackages: Record<string, string>;
+}
+
+const osEnv = (): Promise<typeof import('@chronolog/wasm-os/env')> => importWasmOsModule('env');
+const osConverge = (): Promise<typeof import('@chronolog/wasm-os/converge')> => importWasmOsModule('converge');
+const osCatalogue = (): Promise<typeof import('@chronolog/wasm-os/nix-catalogue-node')> => importWasmOsModule('nix-catalogue-node');
+const osCatalogueList = (): Promise<typeof import('@chronolog/wasm-os/nix-catalogue')> => importWasmOsModule('nix-catalogue');
+const osRootRun = (): Promise<typeof import('@chronolog/wasm-os/root-run')> => importWasmOsModule('root-run');
+const osEdit = (): Promise<EnvEditModule> => importWasmOsModule('env-edit');
+const osPython = (): Promise<PythonLibsModule> => importWasmOsModule('python-libs');
 
 /** What a page can be asked to install without naming the page: the catalogue and the built-in tools. */
 export async function searchPagePackages(query: string) {

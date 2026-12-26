@@ -68,8 +68,9 @@ function resolveWasmOsDir(): string {
 }
 
 const wasmOsDir = resolveWasmOsDir();
-const osMod = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
-const pkgMod = await import(pathToFileURL(join(wasmOsDir, 'src/packages.mjs')).href);
+const wasmOsEntry = (stem: string) => existsSync(join(wasmOsDir, 'dist', `${stem}.js`)) ? join(wasmOsDir, 'dist', `${stem}.js`) : join(wasmOsDir, 'src', `${stem}.mjs`);
+const osMod = await import(pathToFileURL(wasmOsEntry('os')).href);
+const pkgMod = await import(pathToFileURL(wasmOsEntry('packages')).href);
 
 const {
   LogApplicationSession,

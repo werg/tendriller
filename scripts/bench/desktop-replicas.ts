@@ -1,4 +1,4 @@
-import { processTreeTopic } from '../../dist/kit/wasm-os/src/jobs.mjs';
+import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 // Independent native Desktop readers on the loopback fixture. They each
 // verify their own log, with shared compiled builtins but separate stores,
 // identities and connections. Guest controls have no membership or peer links.

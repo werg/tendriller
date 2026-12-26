@@ -6,6 +6,7 @@
 // are covered in Chronolog.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
@@ -47,7 +48,9 @@ interface EgressWindow extends Window {
 }
 
 const root = new URL('../../../', import.meta.url);
-const wasmOs = new URL('node_modules/@chronolog/wasm-os/src/', root);
+const wasmOsDist = existsSync(new URL('node_modules/@chronolog/wasm-os/dist/http.js', root));
+const wasmOs = new URL(wasmOsDist ? 'node_modules/@chronolog/wasm-os/dist/' : 'node_modules/@chronolog/wasm-os/src/', root);
+const wasmOsHttpEntry = wasmOsDist ? '/wasm-os/http.js' : '/wasm-os/http.mjs';
 const peerSession = new URL('node_modules/@chronolog/peer-session/', root);
 
 const listen = (server: Server): Promise<number> => new Promise(resolve => {
@@ -88,7 +91,7 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
       if (path === '/') {
         response.setHeader('Content-Type', 'text/html');
         response.end(`<!doctype html><meta charset="utf-8"><title>http egress</title>
-<script type="importmap">{"imports":{"@chronolog/peer-session/browser":"/peer-session/browser.mjs","@chronolog/peer-session/rules":"/peer-session/rules.mjs","@chronolog/wasm-os/http":"/wasm-os/http.mjs"}}</script>
+<script type="importmap">{"imports":{"@chronolog/peer-session/browser":"/peer-session/browser.mjs","@chronolog/peer-session/rules":"/peer-session/rules.mjs","@chronolog/wasm-os/http":"${wasmOsHttpEntry}"}}</script>
 <body><script type="module" src="/harness.mjs"></script></body>`);
         return;
       }
@@ -97,7 +100,7 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
       else if (/^\/desktop\/[a-z-]+\.mjs$/u.test(path)) file = new URL('docs/tutorial/templates' + path, root);
       // Any module of the wasm-os source the gateway imports (http.mjs reaches base64.mjs, which a
       // letters-only pattern refused, leaving the page waiting with no error)
-      else if (/^\/wasm-os\/[A-Za-z0-9/_.-]+\.mjs$/u.test(path) && !path.includes('..')) file = new URL(path.slice('/wasm-os/'.length), wasmOs);
+      else if (/^\/wasm-os\/[A-Za-z0-9/_.-]+\.m?js$/u.test(path) && !path.includes('..')) file = new URL(path.slice('/wasm-os/'.length), wasmOs);
       else if (/^\/peer-session\/[A-Za-z0-9/_.-]+\.mjs$/u.test(path) && !path.includes('..')) file = new URL(path.slice('/peer-session/'.length), peerSession);
       if (!file) { missing.push(path); response.writeHead(404); response.end(); return; }
       response.setHeader('Content-Type', 'text/javascript');

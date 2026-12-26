@@ -19,7 +19,7 @@ export async function serveWakePipeline(realModel: boolean) {
   if (sha(wav) !== fixture.sha256) throw new Error("Spoken fixture hash mismatch");
   assets.set("/known-speech.wav", { bytes: wav, type: "audio/wav" });
   if (realModel) {
-    const cache = execFileSync(process.execPath, ["scripts/e2e-speech-assets.mjs"], { encoding: "utf8", timeout: 150_000 }).trim();
+    const cache = execFileSync(process.execPath, ["scripts/e2e-speech-assets.ts"], { encoding: "utf8", timeout: 150_000 }).trim();
     for (const resource of RUNTIME_RESOURCES) {
       const bytes = await readFile(join(cache, resource.name));
       if (sha(bytes) !== resource.sha256) throw new Error("Speech resource hash mismatch");

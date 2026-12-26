@@ -216,7 +216,7 @@ test("the Desktop agent's OS upgrade in a workspace without the image names the 
     // The agent's device: the user's workspace, without the image package
     process.env.TENDRIL_SANDBOX_ROOT = workspaceWithoutImage(directory);
     assert.equal(resolveWasmOsDir(), process.env.TENDRIL_SANDBOX_ROOT);
-    const bare = await import(pathToFileURL(join(process.env.TENDRIL_SANDBOX_ROOT, 'src/os.mjs')).href) as { osImageRoot(cas: unknown): Promise<unknown> };
+    const bare = await importWasmOsModule('os', { root: process.env.TENDRIL_SANDBOX_ROOT }) as { osImageRoot(cas: unknown): Promise<unknown> };
     await assert.rejects(bare.osImageRoot(app.cas), /PREINSTALLED_IMAGE_MISSING/u);
 
     // No image on the host, or no host: the OS keeps its binding, and the result says why

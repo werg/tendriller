@@ -66,10 +66,11 @@ async function putDriveFileList(
 }
 
 const wasmOsDir = join(ROOT, 'node_modules/@chronolog/wasm-os');
-const osMod = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href);
+const wasmOsEntry = (stem: string) => existsSync(join(wasmOsDir, 'dist', `${stem}.js`)) ? join(wasmOsDir, 'dist', `${stem}.js`) : join(wasmOsDir, 'src', `${stem}.mjs`);
+const osMod = await import(pathToFileURL(wasmOsEntry('os')).href);
 const { readContinuationFile } = await import('@chronolog/wasm-os/continuation-file');
-const httpMod = await import(pathToFileURL(join(wasmOsDir, 'src/http.mjs')).href);
-const procTreeMod = await import(pathToFileURL(join(wasmOsDir, 'src/proc-tree.mjs')).href);
+const httpMod = await import(pathToFileURL(wasmOsEntry('http')).href);
+const procTreeMod = await import(pathToFileURL(wasmOsEntry('proc-tree')).href);
 const { createOsBridge } = await import(pathToFileURL(join(ROOT, 'session/os-bridge.ts')).href);
 const { installNpmPackage } = await import(pathToFileURL(join(ROOT, 'docs/tutorial/shared/helpers/pkg-registry.ts')).href);
 const {

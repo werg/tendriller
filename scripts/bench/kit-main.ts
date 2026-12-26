@@ -55,7 +55,7 @@ export function kitMainCost(root: string): KitMainCost | null {
   const sdk = join(root, 'server/public/_tendril/runtime', String(id), 'sdk');
   if (!existsSync(join(sdk, 'kit.mjs'))) return null;
   const { imports } = JSON.parse(readFileSync(join(sdk, 'importmap.json'), 'utf8')) as { imports: Record<string, string> };
-  const own = [...readFileSync(join(root, 'docs/tutorial/shared/index.mjs'), 'utf8').matchAll(/from '\.\/([^']+)\.mjs'/gu)]
+  const own = [...readFileSync(join(root, 'docs/tutorial/shared/index.ts'), 'utf8').matchAll(/from '\.\/([^']+)\.(?:ts|mjs)'/gu)]
     .map(([, module]) => imports[`@tendriller/kit/${module}`].split('/').at(-1)!);
   return { main: staticCost(sdk, ['kit.mjs']), single: staticCost(sdk, own) };
 }

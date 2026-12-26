@@ -7,7 +7,7 @@ import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { releaseOsImageDigest } from './lib/os-images.ts';
-import { resolveWasmOsDir } from '../tools/cli/lib/wasm-os-runtime.ts';
+import { importWasmOsModule } from '../tools/cli/lib/wasm-os-runtime.ts';
 import { exportFile, type ExportTarget } from './lib/package-exports.ts';
 
 const ROOT = join(import.meta.dirname, '..');
@@ -31,7 +31,7 @@ registerHooks({
 });
 
 const { DESKTOP_SANDBOX } = (await import('../docs/tutorial/templates/desktop/setup.ts')) as { DESKTOP_SANDBOX: { name: string } };
-const { osTopic } = (await import(pathToFileURL(join(resolveWasmOsDir(), 'src/os.mjs')).href)) as { osTopic: (name: string) => string };
+const { osTopic } = (await importWasmOsModule('os')) as { osTopic: (name: string) => string };
 const image = await releaseOsImageDigest(ROOT);
 const out = new URL('../docs/tutorial/templates/desktop/os-image.json', import.meta.url);
 writeFileSync(out, JSON.stringify({ format: 'chronolog-os-image/v1', topic: osTopic(DESKTOP_SANDBOX.name), image }, null, 2) + '\n');

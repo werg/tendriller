@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.ts';
+import { resolveWasmOsDir, wasmOsModulePath } from '../../tools/cli/lib/wasm-os-runtime.ts';
 
 export const OS_IMAGE_PROFILES: readonly (undefined)[] = Object.freeze([undefined]);
 /** Bumped when what the cache holds, or how its digest is taken, changes. */
@@ -60,7 +60,9 @@ interface WasmOsModule {
  * roots of the builds its packages pin (`builds`; none from a wasm-os that names none).
  */
 export async function osImage(): Promise<OsImageResult | null> {
-  const os = await import(pathToFileURL(join(resolveWasmOsDir(), 'src/os.mjs')).href) as WasmOsModule;
+  const osPath = wasmOsModulePath(resolveWasmOsDir(), 'os');
+  if (!osPath) return null;
+  const os = await import(pathToFileURL(osPath).href) as WasmOsModule;
   if (typeof os.osImageRoot !== 'function') return null;
   const { ContentAddressedStore, MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
@@ -91,8 +93,8 @@ export async function kitContent(): Promise<KitContentResult | null> {
  * the fill step's input. Null from a wasm-os without a catalogue.
  */
 export async function nixCatalogue(): Promise<NixCatalogueResult | null> {
-  const path = join(resolveWasmOsDir(), 'src/nix-catalogue-node.mjs');
-  if (!existsSync(path)) return null;
+  const path = wasmOsModulePath(resolveWasmOsDir(), 'nix-catalogue-node');
+  if (!path) return null;
   const { loadNixCatalogue, storeNixCatalogue } = await import(pathToFileURL(path).href) as {
     loadNixCatalogue: () => Promise<{ catalogue: { root: string } }>;
     storeNixCatalogue: (cas: unknown, opts: { source: { catalogue: { root: string } } }) => Promise<void>;
@@ -156,7 +158,8 @@ const installed = (dir: string | null): { version: string | null; files: string 
  */
 export async function sharedRootsKey(): Promise<{ key: string; missing: string[] }> {
   const wasmOsDir = resolveWasmOsDir();
-  const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href) as WasmOsModule;
+  const osPath = wasmOsModulePath(wasmOsDir, 'os');
+  const os = (osPath ? await import(pathToFileURL(osPath).href) : {}) as WasmOsModule;
   const peerSession = packageDir(wasmOsDir, '@chronolog/peer-session');
   const builderPeerSession = packageDir(fileURLToPath(new URL('../..', import.meta.url)), '@chronolog/peer-session');
   const inputs = {
@@ -186,7 +189,8 @@ const unavailable = (what: string, why: string): Error & { code: string } => Obj
 /** Compute the release's roots from the installed packages; throws when one cannot be computed. */
 async function computeSharedRoots(): Promise<SharedRoots> {
   const wasmOsDir = resolveWasmOsDir();
-  const os = await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href) as WasmOsModule;
+  const osPath = wasmOsModulePath(wasmOsDir, 'os');
+  const os = (osPath ? await import(pathToFileURL(osPath).href) : {}) as WasmOsModule;
   const version = (() => { try { return (JSON.parse(readFileSync(join(wasmOsDir, 'package.json'), 'utf8')) as { version?: string }).version ?? 'unknown'; } catch { return 'unknown'; } })();
   if (typeof os.osImageRoot !== 'function')
     throw unavailable('no OS image roots', `the installed @chronolog/wasm-os ${version} (${wasmOsDir}) has no osImageRoot, so it is older than the release's`);
@@ -249,6 +253,7 @@ export async function releaseSharedRoots(
 /** The identity a page bound to a shared release image will report. */
 export async function releaseOsImageDigest(root: string): Promise<string> {
   const { osImages } = await releaseSharedRoots(root);
-  const { osImageDigest } = await import(pathToFileURL(join(resolveWasmOsDir(), 'src/os.mjs')).href) as WasmOsModule;
+  const osPath = wasmOsModulePath(resolveWasmOsDir(), 'os')!;
+  const { osImageDigest } = await import(pathToFileURL(osPath).href) as WasmOsModule;
   return osImageDigest({ image: 'cas:sha256-' + osImages[0] });
 }

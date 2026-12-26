@@ -206,8 +206,18 @@ function tryWasmOsArtifact(wasmOsDir: string, name: string): string | null {
 
 const require = createRequire(import.meta.url);
 
+/** Resolve a module inside `@chronolog/wasm-os` across `dist/*.js` (0.16+) and `src/*.mjs` (0.15). */
+function wasmOsModulePath(dir: string, file: string): string | null {
+  const stem = file.replace(/\.(?:m?js|ts)$/u, '');
+  for (const rel of [`dist/${stem}.js`, `dist/${stem}.mjs`, `src/${stem}.mjs`, `src/${stem}.js`]) {
+    const full = join(dir, rel);
+    if (existsSync(full)) return full;
+  }
+  return null;
+}
+
 /**
- * Locate the `@chronolog/wasm-os` package root (containing `src/os.mjs` and `artifacts/`).
+ * Locate the `@chronolog/wasm-os` package root (containing `dist/os.js` or `src/os.mjs` and `artifacts/`).
  * Prefers explicit `TENDRIL_SANDBOX_ROOT`, then installed `@chronolog/wasm-os`, then bundled
  * `@tendriller/kit` / template fallback, then sibling `../chronolog-os/packages/wasm-os`.
  */
@@ -237,7 +247,7 @@ export function resolveWasmOsDir({ callerDir = null }: { callerDir?: string | nu
     resolve(process.cwd(), '../chronolog-os/packages/wasm-os'),
   );
   for (const dir of [...new Set(candidates)]) {
-    if (existsSync(join(dir, 'artifacts/chronolog-shell.wasm')) && existsSync(join(dir, 'src/os.mjs'))) {
+    if (existsSync(join(dir, 'artifacts/chronolog-shell.wasm')) && wasmOsModulePath(dir, 'os') !== null) {
       return dir;
     }
   }
@@ -267,7 +277,9 @@ function wasmOsArtifact(wasmOsDir: string, name: string): string {
  */
 export async function importWasmOs(file = 'os.mjs', options: { callerDir?: string | null } = {}) {
   const dir = resolveWasmOsDir(options);
-  return import(pathToFileURL(join(dir, 'src', file)).href);
+  const full = wasmOsModulePath(dir, file);
+  if (!full) throw new Error(`Missing @chronolog/wasm-os module ${file} in ${dir}`);
+  return import(pathToFileURL(full).href);
 }
 
 /**
@@ -467,7 +479,7 @@ export async function upgradeWasmOsTopic(
   { callerDir = null, host = null }: { callerDir?: string | null; host?: SharedImageHost | null } = {},
 ): Promise<{ upgraded: boolean; skipped?: string; procTreeDescriptorsAdded?: number }> {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const os = (await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href)) as Os;
+  const os = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'os')!).href)) as Os;
   const osTopicName = os.osTopic(name);
   if (!app.session.authority?.latest().registers.bindings?.has(osTopicName)) return { upgraded: false };
   const resolvedDomain = resolveSandboxDomain(app, domain, drive, osTopicName);
@@ -551,7 +563,7 @@ export async function upgradeWasmOsServices(
   { callerDir = null }: { callerDir?: string | null } = {},
 ) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const { upgradeOsServices } = (await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href)) as Os;
+  const { upgradeOsServices } = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'os')!).href)) as Os;
   return upgradeOsServices(app, { name, mail, sudo });
 }
 
@@ -627,7 +639,7 @@ async function prepareWasmOsTopic(
   { preparedPackages, preparedImage }: { preparedPackages?: PackageInput[]; preparedImage?: string | null } = {},
 ) {
   const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const os = (await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href)) as Os;
+  const os = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'os')!).href)) as Os;
   const { createOs, osTopic } = os;
   const topic = osTopic(name);
   let image: string | null | undefined = preparedImage;
@@ -935,7 +947,7 @@ export async function provisionDeclarativeSandbox(
     }
   }
   const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const os = (await import(pathToFileURL(join(wasmOsDir, 'src/os.mjs')).href)) as Os;
+  const os = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'os')!).href)) as Os;
   const { jobDescriptors, osTopic } = os;
   const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
   const files = Array.isArray(spec.seed) ? spec.seed : [];

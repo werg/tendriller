@@ -52,9 +52,19 @@ function candidateWasmOsDirs({ root = process.env.TENDRIL_SANDBOX_ROOT, workspac
   return [...new Set(dirs)];
 }
 
+/** Resolve a module file inside a `@chronolog/wasm-os` directory across both `dist/*.js` (0.16+) and `src/*.mjs` (0.15). */
+export function wasmOsModulePath(dir: string, file: string): string | null {
+  const stem = file.replace(/\.(?:m?js|ts)$/u, '');
+  for (const rel of [`dist/${stem}.js`, `dist/${stem}.mjs`, `src/${stem}.mjs`, `src/${stem}.js`]) {
+    const full = join(dir, rel);
+    if (existsSync(full)) return full;
+  }
+  return null;
+}
+
 export function resolveWasmOsDir(options: WasmOsLocatorOptions = {}): string {
   for (const dir of candidateWasmOsDirs(options)) {
-    if (existsSync(join(dir, 'src/os.mjs'))) return dir;
+    if (wasmOsModulePath(dir, 'os') !== null) return dir;
   }
   throw Object.assign(
     new Error('Chronolog Wasm OS runtime not found. Install @chronolog/wasm-os or set TENDRIL_SANDBOX_ROOT.'),
@@ -86,8 +96,8 @@ export function resolveWasmArtifact(name: string, options: WasmOsLocatorOptions 
 
 export function importWasmOsModule(file: string, options: WasmOsLocatorOptions = {}) {
   for (const dir of candidateWasmOsDirs(options)) {
-    const full = join(dir, 'src', file);
-    if (existsSync(full)) return import(pathToFileURL(full).href);
+    const full = wasmOsModulePath(dir, file);
+    if (full !== null) return import(pathToFileURL(full).href);
   }
   throw Object.assign(
     new Error(`Missing @chronolog/wasm-os module "${file}". Install @chronolog/wasm-os or set TENDRIL_SANDBOX_ROOT.`),

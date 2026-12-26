@@ -9,7 +9,7 @@ import { wordErrorRate } from "./speech-fixture.ts";
 test("pinned Cactus WASM and Whistle model recognize silence and a known spoken sentence", async ({ page }) => {
   test.skip(process.env.E2E_REAL_SPEECH !== "1", "Use npm run test:e2e:speech-real; CI also runs the cached model workflow");
   test.setTimeout(180_000);
-  const cache = execFileSync(process.execPath, ["scripts/e2e-speech-assets.mjs"], { encoding: "utf8", timeout: 150_000 }).trim();
+  const cache = execFileSync(process.execPath, ["scripts/e2e-speech-assets.ts"], { encoding: "utf8", timeout: 150_000 }).trim();
   const fixture = JSON.parse(await readFile("test/fixtures/speech/manifest.json", "utf8"));
   const spoken = await readFile(join("test/fixtures/speech", fixture.file));
   const wakeFixtures = JSON.parse(await readFile("test/fixtures/speech/wake-manifest.json", "utf8"));
@@ -117,7 +117,7 @@ test("pinned Cactus WASM and Whistle model recognize silence and a known spoken 
 test("built voice.mjs transcribeAudio runs real Cactus/Whistle WASM end-to-end and surfaces HTTP 404 details clearly", async ({ page }) => {
   test.skip(process.env.E2E_REAL_SPEECH !== "1", "Use npm run test:e2e:speech-real; CI also runs the cached model workflow");
   test.setTimeout(180_000);
-  const cache = execFileSync(process.execPath, ["scripts/e2e-speech-assets.mjs"], { encoding: "utf8", timeout: 150_000 }).trim();
+  const cache = execFileSync(process.execPath, ["scripts/e2e-speech-assets.ts"], { encoding: "utf8", timeout: 150_000 }).trim();
   const fixture = JSON.parse(await readFile("test/fixtures/speech/manifest.json", "utf8"));
   const spoken = await readFile(join("test/fixtures/speech", fixture.file));
   const runtime = JSON.parse(await readFile("dist/runtime/assets/manifest.json", "utf8"));

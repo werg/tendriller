@@ -90,7 +90,7 @@ const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/p
 // Hosted `page_env`: Chronolog OS's portable planner and its catalogue format, never its Node modules
 // (the Worker bundle may name no `node:` module, checked below).
 const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
-const isPortableOsModule = (input: string): boolean => /^node_modules\/@chronolog\/wasm-os\/(?:src|dist)\/[^/]+\.mjs$/.test(input);
+const isPortableOsModule = (input: string): boolean => /^node_modules\/@chronolog\/wasm-os\/(?:src|dist)\/[^/]+\.m?js$/.test(input);
 const isPortablePeerSessionArtifact = (input: string): boolean => /^node_modules\/@chronolog\/peer-session\/(?:(?:canonical|index|kernel|log-service|mirror|rules|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65|state-tree)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) {
   for (const path of walk(join(root, directory))) {

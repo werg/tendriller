@@ -92,7 +92,7 @@ export function writePackageTypes({ root, sdk, kit }: { root: string; sdk: strin
     const after = named.replaceAll(/(['"])@chronolog\/wasm-os(?:\/([\w-]+))?\1/gu, (_, quote: string, name = '.') => {
       const target = wasmOs[name === '.' ? '.' : './' + name];
       if (target === undefined) throw new Error('PACKAGE_TYPES_WASM_OS_EXPORT:' + name);
-      return quote + up + 'wasm-os/' + target.replace(/^\.\//u, '').replace(/\.d\.mts$/u, '.mjs') + quote;
+      return quote + up + 'wasm-os/' + target.replace(/^\.\//u, '').replace(/\.d\.(m?)ts$/u, (_, m: string) => `.${m}js`) + quote;
     });
     if (after !== before) writeFileSync(path, after);
   }

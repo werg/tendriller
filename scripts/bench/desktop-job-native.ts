@@ -1,4 +1,4 @@
-import { processTreeTopic } from '../../dist/kit/wasm-os/src/jobs.mjs';
+import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 // Exercise the shared job path without the browser's terminal or speculative previews.
 import assert from 'node:assert/strict';
 import { roomProcessPermissions, terminalJobUpdates } from '../../docs/tutorial/shared/helpers/proc-operation.ts';

@@ -26,12 +26,17 @@ const globals = globalThis as { __toolBuildsStored?: StoredToolBuilds };
  * A workspace with this checkout's wasm-os (its files copied, so it resolves packages from here),
  * and `companions` of tools, apps and peer-session linked beside it. Returns its @chronolog directory.
  */
+function wasmOsLayout(dir: string): { dir: string; osFile: string } {
+  return existsSync(join(dir, 'dist/os.js')) ? { dir: 'dist', osFile: 'dist/os.js' } : { dir: 'src', osFile: 'src/os.mjs' };
+}
+
 function workspace(directory: string, companions: string[] = ['wasm-os-tools', 'wasm-os-apps', 'peer-session']): string {
   const modules = join(directory, 'node_modules');
   const chronolog = join(modules, '@chronolog');
   mkdirSync(chronolog, { recursive: true });
   const source = resolveWasmOsDir();
-  cpSync(join(source, 'src'), join(chronolog, 'wasm-os/src'), { recursive: true });
+  const layout = wasmOsLayout(source);
+  cpSync(join(source, layout.dir), join(chronolog, 'wasm-os', layout.dir), { recursive: true });
   cpSync(join(source, 'package.json'), join(chronolog, 'wasm-os/package.json'));
   cpSync(join(source, 'artifacts'), join(chronolog, 'wasm-os/artifacts'), { recursive: true });
   for (const name of companions) symlinkSync(join(source, '..', name), join(chronolog, name));
@@ -111,7 +116,8 @@ test('a build whose installed wasm-os cannot compute the image roots, or that ha
     // A stale install: a wasm-os older than the release's, without osImageRoot
     const stale = join(directory, 'stale');
     const chronolog = workspace(stale);
-    writeFileSync(join(chronolog, 'wasm-os/src/os.mjs'), 'export const PREINSTALLED_DIR = null;\n');
+    const osFile = wasmOsLayout(join(chronolog, 'wasm-os')).osFile;
+    writeFileSync(join(chronolog, 'wasm-os', osFile), 'export const PREINSTALLED_DIR = null;\n');
     await withSandboxRoot(join(chronolog, 'wasm-os'), () => assert.rejects(releaseSharedRoots(stale),
       (error: CodedError) => error.code === 'SHARED_ROOTS_UNAVAILABLE' && /has no osImageRoot/u.test(error.message) && /run npm ci/u.test(error.message)));
     assert.equal(existsSync(join(stale, '.cache/os-images.json')), false, 'nothing is cached');
@@ -119,7 +125,7 @@ test('a build whose installed wasm-os cannot compute the image roots, or that ha
     // Images, but no tools or apps installed: no kit content root
     const bare = join(directory, 'bare');
     const without = workspace(bare, ['peer-session']);
-    writeFileSync(join(without, 'wasm-os/src/os.mjs'), `export const PREINSTALLED_DIR = null;
+    writeFileSync(join(without, 'wasm-os', osFile), `export const PREINSTALLED_DIR = null;
 export async function osImageRoot(cas) { return { ref: 'cas:sha256-' + 'b'.repeat(64) }; }\n`);
     await withSandboxRoot(join(without, 'wasm-os'), () => assert.rejects(releaseSharedRoots(bare),
       (error: CodedError) => error.code === 'SHARED_ROOTS_UNAVAILABLE' && /no kit content root/u.test(error.message) && /run npm ci/u.test(error.message)));
@@ -140,7 +146,8 @@ test('a host image stores the prebuilt tool builds its root pins, so the fill st
   const directory = ownedTempDir('os-images-builds-');
   try {
     const chronolog = workspace(directory, ['peer-session']);
-    writeFileSync(join(chronolog, 'wasm-os/src/os.mjs'), `export const PREINSTALLED_DIR = null;
+    const osFile = wasmOsLayout(join(chronolog, 'wasm-os')).osFile;
+    writeFileSync(join(chronolog, 'wasm-os', osFile), `export const PREINSTALLED_DIR = null;
 export async function osImageRoot(cas) { return { ref: 'cas:sha256-' + 'b'.repeat(64), builds: ['c'.repeat(64)] }; }
 export async function storeOsImageBuilds(cas) {
   const hash = await cas.put(new TextEncoder().encode('a prebuilt tool build'), [], 'public');

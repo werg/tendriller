@@ -262,9 +262,12 @@ export async function buildPublicArtifacts() {
   const osModules = (source: string, base: string): string =>
     source.replaceAll(/(['"])@chronolog\/wasm-os\/(stopped|run-output)\1/gu, (_, quote: string, name: string) => `${quote}${base}wasm-os-${name}.mjs${quote}`);
   for (const name of ['stopped', 'run-output']) {
-    const wasmOsModEntry = existsSync(join(root, 'node_modules/@chronolog/wasm-os/dist', name + '.mjs'))
-      ? join(root, 'node_modules/@chronolog/wasm-os/dist', name + '.mjs')
-      : join(root, 'node_modules/@chronolog/wasm-os/src', name + '.mjs');
+    const wasmOsModEntry = [
+      join(root, 'node_modules/@chronolog/wasm-os/dist', name + '.js'),
+      join(root, 'node_modules/@chronolog/wasm-os/dist', name + '.mjs'),
+      join(root, 'node_modules/@chronolog/wasm-os/src', name + '.mjs'),
+    ].find(existsSync);
+    if (!wasmOsModEntry) throw new Error(`Missing @chronolog/wasm-os module ${name} in dist/ or src/`);
     const built = await build({
       entryPoints: [wasmOsModEntry],
       outfile: join(sdk, `wasm-os-${name}.mjs`),
@@ -584,19 +587,18 @@ export async function buildPublicArtifacts() {
   // A user's workspace installs the kit, so Desktop and call pages build without a separate install.
   installKitSharedBrowser(kit, join(root, 'node_modules/@chronolog/browser'));
   // Inside @tendriller/kit (and standalone SEA binaries without separate @chronolog/wasm-os-tools),
-  // bundled artifacts live under ../artifacts/ alongside wasm-os/src/ (or wasm-os/dist/).
-  for (const candidate of ['wasm-os/dist/optional-artifacts.mjs', 'wasm-os/src/optional-artifacts.mjs']) {
-    const kitOptionalArtifacts = join(kit, candidate);
-    if (existsSync(kitOptionalArtifacts)) {
-      writeFileSync(
-        kitOptionalArtifacts,
-        readFileSync(kitOptionalArtifacts, 'utf8').replace(
-          "return resolve(import.meta.dirname, '..', '..', companion, 'artifacts', file)",
-          "const bundled = resolve(import.meta.dirname, '..', 'artifacts', file); return existsSync(bundled) ? bundled : resolve(import.meta.dirname, '..', '..', companion, 'artifacts', file)",
-        ),
-      );
-    }
-  }
+  // bundled artifacts live under ../artifacts/ alongside wasm-os/dist/ (or wasm-os/src/).
+  const kitOptionalArtifacts = ['wasm-os/dist/optional-artifacts.js', 'wasm-os/dist/optional-artifacts.mjs', 'wasm-os/src/optional-artifacts.mjs']
+    .map(candidate => join(kit, candidate))
+    .find(existsSync);
+  if (!kitOptionalArtifacts) throw new Error('Missing kit wasm-os optional-artifacts module');
+  const beforeOpt = readFileSync(kitOptionalArtifacts, 'utf8');
+  const afterOpt = beforeOpt.replace(
+    /return resolve\(import\.meta\.dirname,\s*['"]\.\.['"],\s*['"]\.\.['"],\s*companion,\s*['"]artifacts['"],\s*file\)/u,
+    "const bundled = resolve(import.meta.dirname, '..', 'artifacts', file); return existsSync(bundled) ? bundled : resolve(import.meta.dirname, '..', '..', companion, 'artifacts', file)",
+  );
+  if (afterOpt === beforeOpt) throw new Error(`Failed to patch bundled artifact fallback in ${kitOptionalArtifacts}`);
+  writeFileSync(kitOptionalArtifacts, afterOpt);
   // Rewrite any `@chronolog/wasm-os/<subpath>` imports in bundled kit helpers to
   // the kit's own `../wasm-os/<target>` copy so standalone starter kits work without
   // `@chronolog/wasm-os` installed separately in the consumer workspace.

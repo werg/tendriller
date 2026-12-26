@@ -1,4 +1,4 @@
-import { processTreeTopic } from '../../../dist/kit/wasm-os/src/jobs.mjs';
+import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 import { localLineEdit } from '../../../dist/kit/helpers/predictive-echo.mjs';
 import { editorExit } from '../../../docs/tutorial/templates/desktop/nano-exit.ts';
 import { nativeGrid } from './terminal-grid.ts';
@@ -6,17 +6,17 @@ import { buildProcUpdates, compactProvisionalOps } from '../../../dist/kit/helpe
 import type { ProvisionalOp } from '../../../dist/kit/helpers/provisional-proc.mjs';
 import { topicWake } from './terminal-delivery.ts';
 import { guestsOf } from '../../../dist/kit/helpers/local-sandbox.mjs';
-import { followOutput, outputLength } from '../../../dist/kit/wasm-os/src/run-output.mjs';
-import type { FollowedOutput } from '../../../dist/kit/wasm-os/src/run-output.mjs';
+import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
+import type { FollowedOutput } from '@chronolog/wasm-os/run-output';
 import { StringDecoder } from 'node:string_decoder';
 import { processWake } from '../../../dist/kit/helpers/process-scheduler.mjs';
 import { createSilenceWatch, silentWords } from '../../../dist/kit/helpers/silent-steps.mjs';
-import { createTypedInput, isLongInput } from '../../../dist/kit/wasm-os/src/typed-input.mjs';
+import { createTypedInput, isLongInput } from '@chronolog/wasm-os/typed-input';
 import { prepareProcessSubmission, procBasis, sameProcBasis, roomProcessPermissions, terminalJobUpdates } from '../../../dist/kit/helpers/proc-operation.mjs';
 import type { JobWindow } from '../../../dist/kit/helpers/proc-operation.mjs';
 import type { PageOwnerSession } from '@tendriller/core/native-owner';
 import type { LogSubmission } from '@chronolog/peer-session';
-import type { ProcRecord } from '../../../dist/kit/wasm-os/src/shapes.mjs';
+import type { ProcRecord } from '@chronolog/wasm-os/shapes';
 
 /**
  * A Desktop's session, opened here or reached through the owner. Queries and receipts answer their reducers' own shapes.
