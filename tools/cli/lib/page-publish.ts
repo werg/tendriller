@@ -1,5 +1,5 @@
 // Page building, initialization, /src seeding, and public/encrypted release publishing.
-import { parseJsonObject } from '../../../contract/json.ts';
+import { parseJsonObject } from './json.ts';
 import { handInVerifiedApp, releaseVerifiedApp, verifiedOf, writeVerifiedPage, type Verified } from './verified-page.ts';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises';

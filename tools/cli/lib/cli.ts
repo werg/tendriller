@@ -1,4 +1,4 @@
-import { parseJson, parseJsonObject } from '../../../contract/json.ts';
+import { parseJson, parseJsonObject } from './json.ts';
 import { listeningStatus, listenToPage, pageListening } from './page-listening.ts';
 import type { Listening } from './page-listening.ts';
 import { declaresConversation, readConversationReport, recordConversationDeclaration } from './conversation-delivery.ts';

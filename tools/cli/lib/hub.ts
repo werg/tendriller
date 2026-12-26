@@ -5,7 +5,7 @@
 // `@handle`, syncs git worktrees (flagging orphans), publishes rendered plans and custom
 // widgets, communicates over named channels with selective @handle wakeups, and runs
 // human-authorized host actions via an optional per-repo `.tendriller/hub-actions.mjs` script.
-import { parseJson } from '../../../contract/json.ts';
+import { parseJson } from './json.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';

@@ -10,7 +10,7 @@
 // An instance is built from its template's source on every build, so changing a template and
 // running `tendril page sync-template` updates every page made from it (UI and topic programs).
 // `tendril page eject` copies the source into pages/<slug>/ when one page must diverge.
-import { parseJson, parseJsonObject } from '../../../contract/json.ts';
+import { parseJson, parseJsonObject } from './json.ts';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';

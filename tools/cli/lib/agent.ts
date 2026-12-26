@@ -1,4 +1,4 @@
-import { parseJsonObject } from '../../../contract/json.ts';
+import { parseJsonObject } from './json.ts';
 import type { TypedPageExtensions } from '../../../session/page-session.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch as watchFiles, writeFileSync } from 'node:fs';
 import type { FSWatcher } from 'node:fs';

@@ -1,4 +1,4 @@
-import { parseJson, parseJsonObject } from '../../../contract/json.ts';
+import { parseJson, parseJsonObject } from './json.ts';
 import { once } from 'node:events';
 import type { Readable } from 'node:stream';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session';
