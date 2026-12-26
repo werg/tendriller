@@ -64,7 +64,7 @@ Open **Page options** on any published page to add it to your Home Screen (nativ
 - [Session pages](docs/SESSION_PAGES.md) — companion pages per coding session (`tendril session`) and portable fail-open hooks
 - [Live local webapp tunnels](docs/LIVE_TUNNELS.md) — E2EE loopback HTTP/WebSocket tunnels (`tendril tunnel`) into isolated preview sandboxes
 - [Page forks & selective merges](docs/PAGE_FORKS.md) — `tendril page fork|follow|merge` and Named Forks Gallery
-- [Verified information sharing](docs/INFORMATION_SHARING.md) — signed observations, zero-knowledge proofs, and cross-page outbox delivery
+- [Verified information sharing](docs/INFORMATION_SHARING.md) — signed rows that another page checks for itself, and data between domains and logs
 - [Outbound OAuth & org access](docs/OAUTH_CONNECTIONS.md) — Tier A/B third-party OAuth connections and org-group admission
 - [Namlu Spaces](docs/NAMLU.md) — shared Postgres databases (`tendril namlu`) and Sign in with Namlu
 - [Antigravity integration](docs/ANTIGRAVITY_INTEGRATION.md) — Antigravity CLI/App/IDE/SDK setup, `/mcp`, and conversation wake

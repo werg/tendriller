@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-26-one-name-per-mcp-tool",
+  "date": "2026-12-26",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "The old names of split tools and `os chat wait` are gone",
+  "summary": "`page_fs`, `page_notebook`, `page_env` and `account_action` are no longer accepted, and `tendril os chat wait` is retired.",
+  "body": "Use `page_fs_read` or `page_fs_write`, `page_notebook_read`, `page_env_read` or `page_env_write`, and `account_actions_read` or `account_action_run`; refresh your assistant's tool list. Instead of `tendril os chat wait` use `tendril listen <slug>`, `tendril hub wait` or `tendril session wait`.\n\nAlso fixed: two hosted MCP guest sessions whose ids differed only in letters got the same signing key; a branch route named `account:<id>` was refused; commands that open no session needed Chronolog installed.",
+  "docs_url": "/docs/MCP_AGENT_GUIDE.md",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

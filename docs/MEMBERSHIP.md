@@ -138,6 +138,21 @@ All of it is authority registers, so it changes over the page's life, and an opt
 
 Removing a device withdraws host access and rotates every held group; unheld groups suspend writes under the exposed epoch via `minWriteEpoch` until an authorized browser completes rotation.
 
+## Home's vault
+
+Home can keep a vault apart from the owner's daily devices: the two secrets behind the pseudonyms of one seat on a Membership Roll (`s_changing` and `s_lasting`). It is in Home's **Facets & Sign-in** tab (`homeFacets.*` owner methods, `session/log-home-facets.mjs`). The record lies in the key group `vault`. Every device that governs Home reads that group, so the secrets are sealed once more: to the devices that hold the vault, and to the recovery keyrings Home's log names (guardians' included).
+
+- **The first holder.** While nobody holds the vault, an administrator device starts it (**Initialize Vault**: the Roll's log ID, the seat and an optional handle) and holds it.
+- **Listing another device.** Open the tab on that device, give it a name and choose **List this device**. It is listed as a daily device, which never gets the secrets.
+- **Comparing the code.** A listed device writes its own name and keys, and every device shows 20 hex digits over those keys. Before a holder chooses **Let it hold the vault**, open the tab on the listed device and check that it shows the same code. If its keys changed meanwhile the request is refused (`DEVICE_KEYS_CHANGED`).
+- **Who decides.** Only a device that holds the vault changes who holds it, what a listed device may do, and the passes (`VAULT_ACCESS_REQUIRED`, or `vault_prover_required` from the log's program). An administrator does while no holder reads Home. Any other device can only list itself and its own keys.
+- **Taking it away.** **Take vault away** reseals the vault without that device. The device may have kept what it read: for one you no longer trust, use the emergency rotation, which makes new secrets and therefore new pseudonyms. The last holder can't be taken away (`LAST_VAULT_HOLDER`): let another device hold the vault first.
+
+A site can ask this Home to sign its owner in (`chronolog/home-signin/v1`, `requestHomeSignIn` from `@tendriller/core/home-signin`). Home opens a window where the owner picks the identity. It answers with a pseudonym: on a device that holds the vault and has synced the Membership Roll at once, and on a daily device once that has a pass for the place.
+
+- **Passes.** A daily device without one shows **Ask for a pass** in that window. **Facets & Sign-in** on a device that holds the vault then lists which device asks for which place, and **Sync Roll & Refresh Seasonal Passes** makes those passes. The window goes on by itself when the pass arrives. A pass lasts seven days, for one device, one pseudonym (which the device must have been given) and one place.
+- **By name.** The window can't sign in by name: the Membership Roll's service gives that proof (`POST /roll/named-proof`) only to somebody who is signed in there.
+
 ## Encrypted attachments
 
 Private `session.content.put` on a hosted page stores the bytes on the device and their ciphertext on the page's log service, retried on every sync until it arrives. The log service keeps the log's content for as long as the log keeps it; there is no per-item lease. The page owner's `content.status`, `content.retry` and `content.release` extensions (`contentExtensions` in `@tendriller/core/log-admission`, used by `helpers/lazy-media.mjs`) report where an item stands, sync now, and unpin it on this device. From a terminal, use `tendril content put`.

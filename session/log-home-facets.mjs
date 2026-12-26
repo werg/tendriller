@@ -189,6 +189,22 @@ export async function deviceCheckCode({ principalHex, homePublicKeyHex, wrapPubl
   return (bytesToHex(digest).slice(0, 20).match(/.{4}/gu) ?? []).join(' ');
 }
 
+/**
+ * Which devices wait for a pass this season: they have put out a key for a place, may use the pseudonym, and have no pass for it.
+ * @param {StoredHomeFacetsState} state @param {number} now
+ */
+function passRequestsOf(state, now) {
+  const season = defaultSeason(now);
+  return Object.values(state.deviceKeys)
+    .filter(dk => {
+      const grant = state.grants[`${dk.deviceId}:${dk.facetId}`], device = state.devices[dk.deviceId];
+      return dk.season === season && device && !device.revokedAtMs && grant && !grant.revokedAtMs
+        && (grant.expiresAtMs === undefined || grant.expiresAtMs > now)
+        && !Object.values(state.delegations).some(d => d.deviceId === dk.deviceId && d.facetId === dk.facetId && d.place === dk.place && d.seasonEndMs > now);
+    })
+    .map(dk => ({ deviceId: dk.deviceId, facetId: dk.facetId, place: dk.place, season: dk.season }));
+}
+
 /** @param {number} nowMs */
 function defaultSeason(nowMs) {
   return `season-${Math.floor(nowMs / WEEK_MS)}`;
@@ -596,6 +612,8 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
         keyIdHex: dk.keyIdHex,
         updatedAtMs: dk.updatedAtMs,
       })),
+      season: defaultSeason(nowMs()),
+      passRequests: passRequestsOf(state, nowMs()),
     };
   }
 
@@ -901,13 +919,15 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
    * Derive this device's unlinkable per-(facet, place, season) ML-DSA-65 public key in Worker RAM
    * and publish ONLY the public key (`publicKeyHex`, `keyIdHex`) to `homeFacets`.
    * Callable on ANY Home device (including `'daily_delegated'`), with zero private keys leaving RAM.
+   * For a device without the vault this is how it asks for a pass: `passRequests` of `status` lists it until a device with the vault has made one.
    *
-   * @param {{ facetId: string, place: string, season: string }} input
+   * @param {{ facetId: string, place: string, season?: string }} input `season`: the one of today, if nothing is given
    */
   async function prepareDelegationKey(input) {
-    if (!input || typeof input.facetId !== 'string' || typeof input.place !== 'string' || typeof input.season !== 'string') {
-      throw refused('DELEGATION_KEY_INVALID', 'facetId, place, and season are required.');
+    if (!input || typeof input.facetId !== 'string' || typeof input.place !== 'string' || (input.season !== undefined && typeof input.season !== 'string')) {
+      throw refused('DELEGATION_KEY_INVALID', 'facetId and place are required.');
     }
+    const season = input.season ?? defaultSeason(nowMs());
     const self = await getSelfDevice();
     const cur = readFacets();
     const facet = cur.facets[input.facetId];
@@ -918,7 +938,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
     const kp = deriveFacetDeviceKey(self.masterSeed, {
       facetSalt: hexToBytes(facet.saltHex),
       place: input.place,
-      season: input.season,
+      season,
     });
     try {
       const publicKeyHex = bytesToHex(kp.publicKey);
@@ -926,7 +946,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
         deviceId: self.deviceId,
         facetId: input.facetId,
         place: input.place,
-        season: input.season,
+        season,
         publicKeyHex,
         keyIdHex: kp.keyIdHex,
       });
@@ -934,7 +954,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
         deviceId: self.deviceId,
         facetId: input.facetId,
         place: input.place,
-        season: input.season,
+        season,
         publicKeyHex,
         keyIdHex: kp.keyIdHex,
       };

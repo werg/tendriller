@@ -1,8 +1,7 @@
-// Stale-while-revalidate first paint for
-// `createLiveView(session, derive, { persistKey, storage: liveViewStorage(profileId) })`.
+// Stale-while-revalidate first paint, from the snapshot a page kept of what it last derived.
 //
-// The live view writes every coherent snapshot it derives to this profile's IndexedDB
-// database `chronolog-views:<profileId>`. A page reads that copy at startup and paints it,
+// The page saves each snapshot its live view delivers (`savePersistedSnapshot`) in this profile's
+// IndexedDB database `chronolog-views:<profileId>`. It reads that copy at startup (`persistedSnapshot`) and paints it,
 // marked stale, before its Worker, WASM and local database are open; the live view then
 // replaces it with a current snapshot. Staleness window: from page start until the first
 // current read. Reloads may also paint this device's own previously derived view while its

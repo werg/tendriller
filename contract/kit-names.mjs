@@ -3,7 +3,7 @@
 export const KIT_FILES = Object.freeze({
   '@tendriller/kit/connect-view': 'mountConnectionView',
   '@tendriller/kit/connection': 'CHECKPOINT_REPLACED_NOTICE createOwnerConnection describeAdmissionStatus describeConnectionError observeAdmission waitingApprovalWords',
-  '@tendriller/kit/helpers/access-feedback': 'accessFeedback inviteLinkHint onlyWayIn',
+  '@tendriller/kit/helpers/access-feedback': 'accessFeedback inviteLinkHint onlyWayIn rejectionFeedback',
   '@tendriller/kit/helpers/activity-progress': 'createActivityTracker formatActivityBytes mountActivityHud',
   '@tendriller/kit/helpers/agent-connect': 'createAgentConnectGuide directAgentPrompt',
   '@tendriller/kit/helpers/agent-pipe': 'agentPipe',
@@ -46,7 +46,7 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/local-llm-server': 'createLocalLlmServer llmSummary',
   '@tendriller/kit/helpers/local-sandbox': 'guestsOf localProcessBranch localSandboxExtensions localVfsAdapter',
   '@tendriller/kit/helpers/markdown': 'MARKDOWN_STYLE renderInlineMarkdown renderMarkdown',
-  '@tendriller/kit/helpers/member-names': 'MAX_NAME anonymousLabel keyAlias memberLabel memberLabels validName',
+  '@tendriller/kit/helpers/member-names': 'MAX_NAME anonymousLabel bindSessionIdentity keyAlias memberLabel memberLabels validName',
   '@tendriller/kit/helpers/name-line': 'mountNameLine nameLineText',
   '@tendriller/kit/helpers/namlu': 'NamluError openSpaces statement',
   '@tendriller/kit/helpers/namlu-money': 'MONEY_ACCESS MoneyError forgetMoney holdReference money pageMoney',

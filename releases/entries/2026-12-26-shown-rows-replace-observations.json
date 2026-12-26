@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-26-shown-rows-replace-observations",
+  "date": "2026-12-26",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "Signed rows take the place of page observations",
+  "summary": "`session.observations` and `session.outbox` are gone. A page shows signed rows to another page with `session.show`, and the other one names it with `session.setSource`.",
+  "body": "The receiving program reads the rows as `tx.shown`, already checked. `session.sources()` lists the logs a page follows for people's rights.\n\nChronolog also moves verified data between the domains of one log and between logs: rows of another domain in a write, exports, messages a program sends with `outbox`, and proofs in zero knowledge.",
+  "docs_url": "/docs/INFORMATION_SHARING.md",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

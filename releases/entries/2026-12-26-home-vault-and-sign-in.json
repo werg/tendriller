@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-26-home-vault-and-sign-in",
+  "date": "2026-12-26",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Home's vault, and Sign in with Home",
+  "summary": "Home can keep a vault for pseudonyms, apart from the owner's daily devices, and answer a site's `chronolog/home-signin/v1` challenge in a window of its own.",
+  "body": "In Home's **Facets & Sign-in** tab a device lists itself with **List this device**, and a device that holds the vault lets it hold the vault or takes it away. Compare the code both devices show first. Only a holder decides, and the last holder can't be taken away.\n\nA page asks a person's Home to sign them in with `requestHomeSignIn` from `@tendriller/core/home-signin`; a Namlu page uses `connection.signInWithHome`. The window answers with a pseudonym: at once on a device that holds the vault and has synced the Membership Roll, and on a daily device after **Ask for a pass**, which a device with the vault then makes.",
+  "docs_url": "/docs/MEMBERSHIP.md#homes-vault",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

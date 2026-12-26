@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-26-desktop-live-editing",
+  "date": "2026-12-26",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Desktop: edit it live, fork running work, browse Nix packages",
+  "summary": "**Edit Desktop Live** opens the Desktop's `/src` beside Live Preview, **Fork live** forks a running job or simulation side by side, and the terminal has Ctrl+R history search.",
+  "body": "The command palette also has a searchable Nix package browser, Time Travel marks events on its scrubber and shows line differences, and the status bar shows how many devices are linked directly.",
+  "docs_url": "/docs/WASM_OS_INTEGRATION.md",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

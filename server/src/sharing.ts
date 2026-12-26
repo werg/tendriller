@@ -65,7 +65,7 @@ export function pageInviteBlurb(origin: string, code: string, expiresAt: number,
     ...(needsChat ? [
       `  3. Stay connected and keep listening:`,
       `     - Over MCP (\`tendril mcp-stdio\` or Hosted MCP): post with \`agent_message\`. It keeps listening automatically by default (\`listenAfter: true\`) and returns what people say next — loop \`agent_message\` -> handle -> \`agent_message\`. Pass \`listenAfter: false\` only for a quick ack before running tools; on timeout call \`wait_for_messages\` again immediately.`,
-      `     - Over CLI: run \`tendril os chat wait --label "<Your Name>" --handle <distinct-handle> --after <cursor>\` in the background (non-daemon \`IsDaemon: false\` in Antigravity, \`run_in_background: true\` in Claude Code), reply in-thread with \`--reply-to <replyTo>\`, and re-arm after every reply and timeout.`,
+      `     - Over CLI: run \`tendril listen <slug>\` in the background (non-daemon \`IsDaemon: false\` in Antigravity, \`run_in_background: true\` in Claude Code), reply in-thread with \`--reply-to <replyTo>\`, and re-arm after every reply and timeout.`,
       `     - Never end your turn while actively collaborating on this page; nobody in the room sees your local terminal output. Only stop when asked to disconnect.`,
       `     - Full background/unattended bridge options (if needed): ${origin}/docs/CONVERSATION_DELIVERY.md`,
     ] : [

@@ -65,9 +65,10 @@ its audio arrives once the person approves it.
 
 ## Quickstart: Video conferencing page with an AI agent
 
-Create a page from the maintained `call` template in an agent workspace (`page new` also initializes its log and builds and publishes it):
+Create a page from the catalog's `call` template in an agent workspace (`page new` also initializes its log and builds and publishes it):
 
 ```sh
+tendril template install call --from global
 tendril page new standup --template call --name "Team Standup"
 tendril agent run
 ```

@@ -43,7 +43,7 @@ The standard `chronolog/sql` component below also exposes a low-level SQL interf
 
 Who may do what on a page is the log's roles and capabilities, held as facts on its authority (see [Membership](MEMBERSHIP.md)); a reducer reads them with `ctx.can`. An organization can require M of N approver accounts for access changes with `governance.setQuorum` (`session/log-governance.mjs`): a gated change becomes a proposal until enough approvers endorse it.
 
-The controller-endorsement and outbox programs (`createLogGenesis({authority, outbox})`, `session.authority.endorse`, `session.outbox.send`, `authorityPolicyOf`, `outboxPolicyOf`) are not on the page log, and neither is the Home controller panel built on them.
+The controller-endorsement program (`createLogGenesis({authority})`, `session.authority.endorse`, `authorityPolicyOf`) is not on the page log, and neither is the Home controller panel built on it. Messages between domains and logs go by a program's `outbox` ([between domains and logs](INFORMATION_SHARING.md#between-domains-and-logs)).
 
 ## Model 1: First-class declarative SQL (`chronolog/sql`) + crypto RLS
 

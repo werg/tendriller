@@ -82,13 +82,28 @@ creator a key of its own instead of Home's inbox key; in the default mode the ho
 for the account's devices, so this adds no trust in it. Removing the page's `keyring:home` member rotates its keys and ends the link; removing
 Home's bookmark does not. Paranoid pages have no keyring for Home, so Home cannot open their keys; they still follow Home's list of people for roles.
 
-Home does not show rows: it publishes its list of people as a Chronolog delegation that
-linked pages follow. Copies follow their parent through family command facts ([page forks](PAGE_FORKS.md)).
+Home does not show rows. A linked page follows Home's log as a source of people's rights
+(`setSource('home', { logId })` and grants to `from:home/<audience>`), and a team's pages follow the
+roster log the same way. Copies follow their parent through family command facts ([page forks](PAGE_FORKS.md)).
 
-For values between the domains of one log, and for amounts between logs, Chronolog has queries across
-domains, exports and an outbox: see its
-[cross-domain guide](https://github.com/werg/chronolog/blob/HEAD/docs/CROSS_DOMAIN.md) and
-[verified pages](VERIFIED_PAGES.md).
+## Between domains and logs
+
+Chronolog moves verified data between the domains of one log and between logs in one way, described in
+its [cross-domain guide](https://github.com/werg/chronolog/blob/HEAD/docs/CROSS_DOMAIN.md):
+
+- A write shows rows of another domain of the same log: `submit({ updates, refs: [{ domain, path, fields }] })`.
+  The program reads them with `ctx.shownRow`.
+- A topic's binding `config.exports` names rows of the topic, or of a query over its database, that can
+  be shown one by one. Its other columns stay hidden.
+- A program sends messages by returning `outbox`. A topic takes them from the senders its binding's
+  `config.takesOutboxFrom` names. They are delivered once, by the devices or, between public logs, by the
+  service; `status.outbox` says what is pending.
+- A query reads other domains that its reader may see (`ctx.domain(name)`), and `sqlJoin` joins the
+  databases of several domains.
+- `proveBalanceRef` and `proveOutboxRef` prove in zero knowledge that a balance is large enough, or that
+  a message is there.
+
+[Verified pages](VERIFIED_PAGES.md) have their own rules.
 
 See the [design record](design/VERIFIABLE_INFORMATION_SHARING.md) for the decisions behind this and
 what remains.

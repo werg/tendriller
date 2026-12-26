@@ -39,7 +39,7 @@ Host account access and Chronolog membership grants are independent:
 - An invitee redeems a log invite (`redeem`) instead, so the invite's role holds. On a page in `approval` admission mode (Paranoid), a device stays a join request until an admitter approves it.
 - Once a device is a member, online admitters seal it every epoch of each key group they hold, or a passkey, Home, invite or central-access keyring delivers the keys. Ordinary work requires no host request.
 
-Commands fold in order of signed author time and fact id. A late earlier write inside the backdating window is reordered rather than lost; one that reaches no settlement signer within the window is refused as `late`. Direct WebRTC connections (calls, media) bypass the host; a member without one has no media path, only the log service's signals ([Peer connections](PEER_CONNECTIONS.md)).
+Commands fold in order of signed author time and fact id. A late earlier write is reordered rather than lost; one that reaches the settlement signers after they closed its date is refused as `late`, and the device writes it again under a new date. Direct WebRTC connections (calls, media) bypass the host; a member without one has no media path, only the log service's signals ([Peer connections](PEER_CONNECTIONS.md)).
 
 ## Signed code release
 

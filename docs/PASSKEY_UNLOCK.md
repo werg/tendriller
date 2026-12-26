@@ -78,3 +78,5 @@ A device of the owner's account that joined the page but holds no key yet choose
 
 Removing the `keyring:home` member (Devices and access) rotates the page's keys and ends the link; removing the bookmark in Home does not.
 
+Opening Home on a device does not give it Home's vault: see [Home's vault](MEMBERSHIP.md#homes-vault).
+

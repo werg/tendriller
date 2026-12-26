@@ -17,7 +17,7 @@ const runtime = startRuntime(configuration, {
 });
 ```
 
-The application and signal ports may instead be installed once after startup. Their readiness indicates installation only. The owned session supplies status, operation inspection and its signing identity (`session.identity.publicKey`).
+The application and signal ports may instead be installed once after startup. Their readiness indicates installation only. The owned session supplies status, operation inspection and its signing identity (`session.identity`: `publicKey`, and `id`, the key's id).
 
 The owning Worker explicitly opens its retained device and application session.
 This opens local storage and cached authority; materialization warms independently
@@ -33,6 +33,17 @@ new-device crypto and durable storage eligibility without opening a signer or
 data store. SQLite-CAS shares the same record store as event reducers. The browser may evict
 site storage or suspend a Worker; a successful probe is not a durability or
 Safari device-qualification guarantee.
+
+## What a page loads
+
+A page loads what few pages need with its first use, so keep imports narrow:
+
+- The content store comes with its first use: `session.content.put` as before, and `await
+  app.content.store()` for the store itself (`app` is the Worker's log session).
+- `@chronolog/peer-session/kernel` includes what runs processes, some 240 KB more (compressed). Import it
+  only in a page that runs them. A Worker that you bundle yourself and that makes its own sandbox takes
+  `QuickJsSandbox` from `@chronolog/peer-session/sandbox`; the `/_tendril/sdk/` import map has no entry
+  for it.
 
 ## Public services
 

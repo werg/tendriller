@@ -100,7 +100,7 @@ function buildExistingAgentHandoffPrompt(
     `     tendril join ${pageUrl || pageId || "<page-url-or-id>"}`,
     ...(needsChat ? [
       `2. Stay listening for messages: for Room Chat / Desktop pages run`,
-      `     tendril os chat wait --label "@${agent.handle}" --handle ${agent.handle} --after <cursor>`,
+      `     tendril listen <slug>`,
       `   in the background, reply in-thread with \`--reply-to <replyTo>\`, and re-arm after every reply/timeout.`,
       `   For other harnesses, check ${origin}/docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup.`,
     ] : [

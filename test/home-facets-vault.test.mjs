@@ -324,6 +324,19 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   const dailyVerified = await verifySignInWithHome(challengeDaily, dailyAssertion, { nowMs: clock.now });
   assert.equal(dailyVerified.ok, true, 'daily delegated device ZK assertion verifies cleanly');
 
+  // As the pages do it: the daily device asks for a pass to another place, a device with the vault sees that and makes it, and then nobody asks any more
+  const otherPlace = 'space:22222222-2222-4222-8222-222222222222';
+  const asked = await dailyDevice.methods['homeFacets.prepareDelegationKey']({ facetId: 'private-0', place: otherPlace });
+  /** @returns {Promise<any>} */
+  const seen = async () => { await vaultProver.app.sync(); return vaultProver.methods['homeFacets.status'](); };
+  await until(async () => (await seen()).passRequests.length === 1, 'vault prover sees who asks for a pass');
+  assert.deepEqual((await seen()).passRequests, [{ deviceId: dailyPreStatus.deviceId, facetId: 'private-0', place: otherPlace, season: asked.season }]);
+  assert.equal((await seen()).season, asked.season);
+  assert.equal((await vaultProver.methods['homeFacets.mintSeasonalDelegations']({
+    facetId: 'private-0', place: otherPlace, season: asked.season, seasonEndMs, targetDeviceIds: [dailyPreStatus.deviceId], validAtMs: clock.now,
+  })).minted.length, 1);
+  assert.deepEqual((await seen()).passRequests, []);
+
   // Vault Prover answers a fresh challenge for the SAME place & facet directly from homeVault
   const challengeProver = createSignInChallenge({
     place,

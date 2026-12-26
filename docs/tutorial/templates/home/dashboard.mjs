@@ -1750,6 +1750,10 @@ async function refreshFacetsPanel() {
     placeholder: 'Place to refresh passes for (optional, e.g. space:...)',
   }));
 
+  /** @param {{ deviceId: string, facetId: string, place: string }} request */
+  const requestKey = request => JSON.stringify([request.deviceId, request.facetId, request.place]);
+  const shownRequests = new Set(current.passRequests.map(requestKey));
+
   const syncBtn = /** @type {HTMLButtonElement} */ (el('button.ds-btn.sm', {
     type: 'button',
     onclick: async () => {
@@ -1758,14 +1762,26 @@ async function refreshFacetsPanel() {
         const origin = rollOriginInput.value.trim();
         await homeCall('homeFacets.syncRoll', origin ? { rollOrigin: origin } : {});
         const place = syncPlaceInput.value.trim();
-        if (place && isVaultProver && current.vaultInitialized) {
-          const season = `season-${Math.floor(Date.now() / (7 * 86_400_000))}`;
+        let made = 0;
+        if (isVaultProver && current.vaultInitialized) {
+          const { season, passRequests } = /** @type {HomeFacetsStatus} */ (await homeCall('homeFacets.status'));
           const seasonEndMs = Date.now() + 7 * 86_400_000;
-          for (const facet of current.facets.filter(f => f.kind === 'zk_pseudonym')) {
-            await homeCall('homeFacets.mintSeasonalDelegations', { facetId: facet.facetId, place, season, seasonEndMs });
+          /** @type {Map<string, { facetId: string, place: string, targetDeviceIds?: string[] }>} */
+          const wanted = new Map();
+          // Only what stood on this card when the button was pressed; a request that came since waits for the next press.
+          for (const { facetId, place: at, deviceId } of passRequests.filter(r => shownRequests.has(requestKey(r)))) {
+            const key = JSON.stringify([facetId, at]);
+            const one = wanted.get(key) ?? { facetId, place: at, targetDeviceIds: [] };
+            one.targetDeviceIds?.push(deviceId);
+            wanted.set(key, one);
+          }
+          if (place) for (const { facetId } of current.facets.filter(f => f.kind === 'zk_pseudonym')) wanted.set(JSON.stringify([facetId, place]), { facetId, place });
+          for (const one of wanted.values()) {
+            const { minted } = /** @type {{ minted: unknown[] }} */ (await homeCall('homeFacets.mintSeasonalDelegations', { ...one, season, seasonEndMs }));
+            made += minted.length;
           }
         }
-        toast('Membership Roll synced and seasonal passes refreshed.');
+        toast(made ? `Membership Roll synced. ${made === 1 ? '1 pass' : `${made} passes`} made.` : 'Membership Roll synced.');
         await refreshFacetsPanel();
       } catch (error) {
         toast(messageOf(error) || 'Could not sync Membership Roll.', { tone: 'danger' });
@@ -1820,7 +1836,13 @@ async function refreshFacetsPanel() {
       : [el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
           rollOriginInput,
           syncPlaceInput,
-          syncBtn)]),
+          syncBtn),
+        ...(isVaultProver && current.passRequests.length
+          ? [el('ul', { 'aria-label': 'Devices that ask for a pass', style: 'margin:0;padding-left:1.1rem;font-size:.86rem' },
+              ...current.passRequests.map(r => el('li',
+                el('strong', current.devices.find(d => d.deviceId === r.deviceId)?.label ?? r.deviceId),
+                ` asks for a pass to ${r.place} as “${current.facets.find(f => f.facetId === r.facetId)?.label ?? r.facetId}”.`)))]
+          : [])]),
   );
 
   // 2. Device × Facet capability matrix card
