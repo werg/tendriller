@@ -1,6 +1,6 @@
 # Verified sharing between Tendrils
 
-> **Retired page-session facade:** The earlier `session.observations` / `session.outbox` wrapper (`@tendriller/core/log-observations`, `page_observation_*`, and the `verified-poll` starter) has been removed because the page-log layer never verified or settled outbox certificates cryptographically. Verifiable cross-page and cross-domain sharing now builds directly on Chronolog's state-tree proofs, verified pages ([docs/VERIFIED_PAGES.md](VERIFIED_PAGES.md)), and `@chronolog/peer-session` proof primitives.
+> **Retired page-session facade:** The earlier `session.observations` / `session.outbox` wrapper (`@tendriller/core/log-observations`, `page_observation_*`, and the `verified-poll` starter) has been removed because the page-log layer never verified or settled outbox certificates cryptographically. Verifiable cross-page and cross-domain sharing now builds directly on Chronolog's unified `state-tree` + `shown` + declarative `exports` (`record64` / `balance16`) + fold-verified `outbox` (`takesOutboxFrom`, 64-byte `head` digest binding, automatic `outboxCourier`) + read-only `ctx.domain()` / `app.sqlJoin()` + Plonky3 BLAKE3 STARK `zk-shown` (`proveBalanceRef` / `proveOutboxRef`) primitives ([chronolog/docs/CROSS_DOMAIN.md](https://github.com/werg/chronolog/blob/HEAD/docs/CROSS_DOMAIN.md), [docs/VERIFIED_PAGES.md](VERIFIED_PAGES.md)).
 
 A Tendril can use a result computed from another page's log without trusting that page's
 devices, its host or any service to compute it. The receiving device checks the result itself: it
