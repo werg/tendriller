@@ -107,6 +107,10 @@ export async function sharedOsImage(
       if (!upload) return null;
       await uploadSharedImage(scratch, host, entry.root);
     }
+    // Keep only the tiny root metadata node in app.cas so readOsImageRoot works on private
+    // domains without fetching an undeclared hash or retaining 24k+ shared image nodes.
+    const rootNode = await scratch.get(entry.root, 'public');
+    if (rootNode) await app.cas.put(rootNode.bytes, [...rootNode.links], 'public');
     return local.ref;
   }
   // No image here: the host's root. Each candidate root is verified alone (`readOsImageRoot`).
