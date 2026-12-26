@@ -14,7 +14,17 @@
       ],
       "agents": false,
       "topics": [
-        "homeAccess"
+        "homeAccess",
+        "homeFacets"
+      ]
+    },
+    "vault": {
+      "members": [
+        "home-recovery"
+      ],
+      "agents": false,
+      "topics": [
+        "homeVault"
       ]
     }
   }

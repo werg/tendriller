@@ -26,6 +26,8 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['core-private-publication', '@tendriller/core/private-publication', 'core', 'private-publication'],
   ['core-release-url', '@tendriller/core/release-url', 'core', 'release-url'],
   ['core-home-link', '@tendriller/core/home-link', 'core', 'home-link'],
+  ['core-home-signin', '@tendriller/core/home-signin', 'core', 'home-signin'],
+  ['core-log-home-facets', '@tendriller/core/log-home-facets', 'core', 'log-home-facets'],
   ['core-page-notices', '@tendriller/core/page-notices', 'core', 'page-notices'],
   ['core-refused-writes', '@tendriller/core/refused-writes', 'core', 'refused-writes'],
   ['core-source', '@tendriller/core/source', 'core', 'source'],
@@ -164,6 +166,8 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   // `createLiveView` and nothing else, for a page without a log of its own: `/browser` takes fifteen times as much
   ['chronolog-live-view', '@chronolog/peer-session/live-view', 'peer-session', 'live-view.mjs'],
   ['chronolog-kernel', '@chronolog/peer-session/kernel', 'peer-session', 'kernel.mjs'],
+  ['chronolog-home-identity', '@chronolog/peer-session/home-identity', 'peer-session', 'home-identity.mjs'],
+  ['chronolog-zk-seat', '@chronolog/peer-session/zk-seat', 'peer-session', 'zk-seat.mjs'],
   ['wasm-os-browser', '@chronolog/wasm-os/browser', 'wasm-os', 'browser'],
   ['wasm-os-build-claims', '@chronolog/wasm-os/build-claims', 'wasm-os', 'build-claims'],
   ['wasm-os-effect-jobs', '@chronolog/wasm-os/effect-jobs', 'wasm-os', 'effect-jobs'],

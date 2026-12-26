@@ -3,6 +3,7 @@
 // Asset imports the kit's esbuild configuration resolves to URLs or text (scripts/build.mjs).
 declare module '@jitl/quickjs-ng-wasmfile-release-sync/wasm' { const url: string; export default url; }
 declare module '@chronolog/peer-session/sqlite-cas.wasm' { const url: string; export default url; }
+declare module '@chronolog/peer-session/zk-seat.wasm' { const url: string; export default url; }
 declare module '*.css' { const css: string; export default css; }
 
 // Optional pure-WASM Opus decoder a native page may install (media/native-audio.mjs).

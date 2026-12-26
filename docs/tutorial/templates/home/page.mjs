@@ -10,6 +10,13 @@ if (flow === 'home' || /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(flo
   const {connectArrival} = await import('./connect-arrival.mjs');
   if (request) await connectArrival(request);
   else document.getElementById('boot')?.replaceWith(Object.assign(document.createElement('p'), {textContent:'Invalid request. Start again from the page.'}));
+} else if (params.has('signin-with-home') && window.opener) {
+  const {homeSignInRequest} = await import('@tendriller/core/home-signin');
+  const request = homeSignInRequest(location.hash, window.opener);
+  history.replaceState(history.state, '', location.pathname + location.search);
+  const {signinArrival} = await import('./signin-arrival.mjs');
+  if (request) await signinArrival(request);
+  else document.getElementById('boot')?.replaceWith(Object.assign(document.createElement('p'), {textContent:'Invalid sign-in request. Start again from the site.'}));
 } else {
   await import('./dashboard.mjs');
 }

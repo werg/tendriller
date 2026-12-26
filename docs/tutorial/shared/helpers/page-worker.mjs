@@ -6,6 +6,7 @@
 // shared by its tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
+import zkSeatWasmUrl from '@chronolog/peer-session/zk-seat.wasm';
 import { createBrowserWasiRunLane, isReducerWorkerScope, preloadMLDSA65 } from '@chronolog/peer-session/worker';
 import {
   IndexedDbBytesStore,
@@ -605,6 +606,19 @@ export function servePageWorker({
                 centralAccessRoute, homeExtensions, homeGuardianRoutes, homeInboxRoute,
                 homePageRoutes, homeRecoveryBackup, hostKeysRoute, rosterDelegationSource, deviceNote,
               } = await import('@tendriller/core/log-home');
+              let zkSeatReady = /** @type {Promise<void> | null} */ (null);
+              const ensureZkSeatWasm = () => {
+                zkSeatReady ??= (async () => {
+                  const href = new URL(/** @type {string} */ (/** @type {unknown} */ (zkSeatWasmUrl)), self.location.href).href;
+                  const [bytes, { installZkSeatWasm }] = await Promise.all([
+                    fetch(href).then(r => { if (!r.ok) throw new Error(`zk-seat.wasm fetch failed (${r.status})`); return r.arrayBuffer(); }),
+                    import('@chronolog/peer-session/zk-seat'),
+                  ]);
+                  const mod = await WebAssembly.compile(bytes);
+                  installZkSeatWasm(mod);
+                })().catch(error => { zkSeatReady = null; throw error; });
+                return zkSeatReady;
+              };
               attachRegistered(home = homeExtensions(opened.app, {
                 identity: opened.identity,
                 backup: homeRecoveryBackup(base),
@@ -614,6 +628,7 @@ export function servePageWorker({
                 hostKeys: hostKeysRoute(base),
                 roster: rosterDelegationSource(base),
                 guardians: homeGuardianRoutes(base),
+                ensureZkSeatWasm,
                 sandbox: makeSandbox,
                 ready: opened.background, notes: { list: deviceNote(store, 'tendriller:home-list'), cameBack: deviceNote(store, 'tendriller:home-came-back') },
               }));

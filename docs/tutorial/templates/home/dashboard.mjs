@@ -1011,6 +1011,7 @@ for (const [id, label, ic] of [
   ['repositories', 'Repositories', 'branch'],
   ['releases', 'Releases', 'layers'],
   ['unlock', 'Device access', 'devices'],
+  ['facets', 'Facets & Sign-in', 'shield'],
   ['team', 'Team & members', 'users'],
   ['account', 'Account & billing', 'sliders'],
   ['feedback', 'Agent feedback', 'activity'],
@@ -1052,6 +1053,7 @@ const releasesWrap = el('div.home-card-stack', { hidden: true });
 const repositoriesWrap = el('div.home-card-stack', { hidden: true });
 const templatesWrap = el('div.home-card-stack', { hidden: true });
 const unlockWrap = el('div.home-card-stack', { hidden: true });
+const facetsWrap = el('div.home-card-stack', { hidden: true });
 const teamWrap = el('div.home-card-stack', { hidden: true });
 const accountWrap = el('div.home-card-stack', { hidden: true });
 const feedbackWrap = el('div.home-card-stack', { hidden: true });
@@ -1059,7 +1061,7 @@ let feedbackPanel = /** @type {ReturnType<typeof import('./feedback-triage.mjs')
 let feedbackChecked = false;
 const homeFooter = el('footer.home-footer');
 pagesWrap.append(heroSlot);
-shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, homeListSlot, upstreamBannerSlot, agentAsksSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, releasesWrap, unlockWrap, teamWrap, accountWrap, feedbackWrap, homeFooter);
+shell.main.append(navBar, setupSlot, contactsRequestSlot, recoveryBannerSlot, homeListSlot, upstreamBannerSlot, agentAsksSlot, noticesBannerSlot, pagesWrap, templatesWrap, repositoriesWrap, releasesWrap, unlockWrap, facetsWrap, teamWrap, accountWrap, feedbackWrap, homeFooter);
 
 function refreshSiteChrome() {
   const origin = serviceOriginUrl();
@@ -1273,6 +1275,7 @@ function switchTab(next) {
     .catch(error => { repositoriesWrap.textContent = messageOf(error) ?? ''; });
   templatesWrap.hidden = next !== 'templates';
   unlockWrap.hidden = next !== 'unlock';
+  facetsWrap.hidden = next !== 'facets';
   teamWrap.hidden = next !== 'team';
   accountWrap.hidden = next !== 'account';
   feedbackWrap.hidden = next !== 'feedback';
@@ -1306,6 +1309,7 @@ function switchTab(next) {
   }
   if (next === 'templates') void renderTemplates();
   if (next === 'unlock') void refreshTrustedContacts();
+  if (next === 'facets') void refreshFacetsPanel();
   if (next === 'team' && scopeParam.startsWith('team:')) void refreshTeamOverview();
   if (next === 'account') {
     if (!billingData) void refreshBillingData();
@@ -1678,6 +1682,336 @@ async function refreshTrustedContacts() {
     host,
   );
   await mountTrustedContacts(host, homeCall, { onChange: () => void refreshAccountOverview() });
+}
+
+/** @typedef {Awaited<ReturnType<ReturnType<typeof import('@tendriller/core/log-home-facets').homeFacetsExtensions>['methods']['homeFacets.status']>>} HomeFacetsStatus */
+
+const FACET_CAP_KEYS = /** @type {const} */ ([
+  ['read', 'Read'],
+  ['write', 'Write'],
+  ['share', 'Share'],
+  ['actFor', 'Agents'],
+  ['cas', 'Files'],
+  ['push', 'Push'],
+]);
+
+async function refreshFacetsPanel() {
+  if (!session || admissionState?.phase !== 'admitted') {
+    facetsWrap.replaceChildren(
+      el('section.ds-card',
+        el('div.ds-section-head', el('strong', 'Facets & Sign-in')),
+        el('p.ds-muted', { style: 'margin:0' }, 'Open your Personal Home on an admitted device to view your Membership Roll standing, pseudonyms, and device capabilities.'),
+      ),
+    );
+    return;
+  }
+
+  let st = /** @type {HomeFacetsStatus | null} */ (null);
+  try {
+    st = /** @type {HomeFacetsStatus} */ (await homeCall('homeFacets.status'));
+  } catch (error) {
+    facetsWrap.replaceChildren(
+      el('section.ds-card',
+        el('div.ds-section-head', el('strong', 'Facets & Sign-in')),
+        el('p.ds-muted', { style: 'margin:0' }, messageOf(error) || 'Facets status is not available yet.'),
+      ),
+    );
+    return;
+  }
+
+  const current = st;
+  const isVaultProver = current.tier === 'vault_prover' && current.holdsVault;
+  const activeDevices = current.devices.filter(d => !d.revokedAtMs);
+
+  // 1. Membership Roll standing & guardian vault-backup badge card
+  const rollOriginInput = /** @type {HTMLInputElement} */ (el('input.ds-input', {
+    type: 'url',
+    placeholder: 'https://namlu.org',
+    value: current.roll?.origin ?? '',
+  }));
+  const rollLogIdInput = /** @type {HTMLInputElement} */ (el('input.ds-input', {
+    type: 'text',
+    placeholder: 'Membership Roll log ID',
+    value: current.vault?.rollLogId ?? current.roll?.rollLogId ?? '',
+  }));
+  const seatInput = /** @type {HTMLInputElement} */ (el('input.ds-input', {
+    type: 'number',
+    min: '0',
+    placeholder: 'Seat #',
+    value: current.vault ? String(current.vault.seat) : '0',
+  }));
+  const handleInput = /** @type {HTMLInputElement} */ (el('input.ds-input', {
+    type: 'text',
+    placeholder: 'Optional handle (without @)',
+    value: current.vault?.handle ?? '',
+  }));
+  const syncPlaceInput = /** @type {HTMLInputElement} */ (el('input.ds-input', {
+    type: 'text',
+    placeholder: 'Place to refresh passes for (optional, e.g. space:...)',
+  }));
+
+  const syncBtn = /** @type {HTMLButtonElement} */ (el('button.ds-btn.sm', {
+    type: 'button',
+    onclick: async () => {
+      syncBtn.disabled = true;
+      try {
+        const origin = rollOriginInput.value.trim();
+        await homeCall('homeFacets.syncRoll', origin ? { rollOrigin: origin } : {});
+        const place = syncPlaceInput.value.trim();
+        if (place && isVaultProver && current.vaultInitialized) {
+          const season = `season-${Math.floor(Date.now() / (7 * 86_400_000))}`;
+          const seasonEndMs = Date.now() + 7 * 86_400_000;
+          for (const facet of current.facets.filter(f => f.kind === 'zk_pseudonym')) {
+            await homeCall('homeFacets.mintSeasonalDelegations', { facetId: facet.facetId, place, season, seasonEndMs });
+          }
+        }
+        toast('Membership Roll synced and seasonal passes refreshed.');
+        await refreshFacetsPanel();
+      } catch (error) {
+        toast(messageOf(error) || 'Could not sync Membership Roll.', { tone: 'danger' });
+      } finally {
+        syncBtn.disabled = false;
+      }
+    },
+  }, icon('sparkles'), el('span', 'Sync Roll & Refresh Seasonal Passes')));
+
+  const standingCard = el('section.ds-card',
+    el('div.ds-section-head',
+      el('div', { style: 'display:flex;align-items:center;gap:.45rem;flex-wrap:wrap' },
+        el('strong', 'Membership Roll & Vault Standing'),
+        isVaultProver
+          ? badge('Vault Prover', 'ok')
+          : badge('Daily Delegated — s_lasting never on this device', 'info'),
+        current.guardianRecoveryCoversVault
+          ? badge('Guardian vault backup active', 'ok')
+          : badge('No guardian vault backup yet', 'warn'),
+      ),
+    ),
+    el('p.ds-muted', { style: 'margin:0' },
+      current.vault
+        ? `Seat #${current.vault.seat}${current.vault.handle ? ` · @${current.vault.handle}` : ''} · Lasting generation #${current.vault.lastingGeneration}${current.roll?.epoch !== null && current.roll?.epoch !== undefined ? ` · Roll epoch ${current.roll.epoch} (${current.roll.seatsCount ?? 0} seats)` : ''}`
+        : isVaultProver
+          ? 'Initialize your encrypted Membership Roll vault to mint zero-knowledge pseudonym passes for your daily devices.'
+          : 'This daily device cannot read s_lasting. Initialize and sync the vault from a Vault Prover device.'),
+    ...(!current.vaultInitialized && isVaultProver
+      ? [el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.5rem' },
+          rollOriginInput, rollLogIdInput, seatInput, handleInput),
+        el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
+          el('button.ds-btn.cta.sm', {
+            type: 'button',
+            onclick: async () => {
+              try {
+                await homeCall('homeFacets.initVault', {
+                  rollOrigin: rollOriginInput.value.trim() || undefined,
+                  rollLogId: rollLogIdInput.value.trim(),
+                  seat: Number(seatInput.value) || 0,
+                  accountId: accountOverview?.account?.id || 'acct_home',
+                  handle: handleInput.value.trim() || null,
+                });
+                toast('Encrypted Home vault initialized.');
+                await refreshFacetsPanel();
+              } catch (error) {
+                toast(messageOf(error) || 'Could not initialize vault.', { tone: 'danger' });
+              }
+            },
+          }, icon('shield'), el('span', 'Initialize Vault')))]
+      : [el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
+          rollOriginInput,
+          syncPlaceInput,
+          syncBtn)]),
+  );
+
+  // 2. Device × Facet capability matrix card
+  const grantMap = new Map(current.grants.map(g => [`${g.deviceId}:${g.facetId}`, g]));
+  const newFacetLabel = /** @type {HTMLInputElement} */ (el('input.ds-input', {
+    type: 'text',
+    maxLength: 64,
+    placeholder: 'New private pseudonym label',
+  }));
+  const addFacetRow = isVaultProver
+    ? el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
+        newFacetLabel,
+        el('button.ds-btn.secondary.sm', {
+          type: 'button',
+          onclick: async () => {
+            const label = newFacetLabel.value.trim();
+            if (!label) return;
+            try {
+              await homeCall('homeFacets.createFacet', {
+                facetId: `private-${Date.now().toString(36)}`,
+                label,
+                kind: 'zk_pseudonym',
+              });
+              toast(`Created pseudonym “${label}”.`);
+              await refreshFacetsPanel();
+            } catch (error) {
+              toast(messageOf(error) || 'Could not create pseudonym.', { tone: 'danger' });
+            }
+          },
+        }, icon('plus'), el('span', 'Add private pseudonym')))
+    : null;
+
+  const matrixRows = el('div', { style: 'display:flex;flex-direction:column;gap:.75rem' });
+  if (activeDevices.length === 0 || current.facets.length === 0) {
+    matrixRows.append(el('p.ds-muted', { style: 'margin:0' }, 'No devices or facets registered yet.'));
+  } else {
+    for (const dev of activeDevices) {
+      const facetCards = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.6rem' });
+      for (const facet of current.facets) {
+        const grant = grantMap.get(`${dev.deviceId}:${facet.facetId}`);
+        const caps = /** @type {Record<string, boolean>} */ (/** @type {unknown} */ (grant?.caps ?? facet.defaultCaps));
+        const activeRole = grant && !grant.revokedAtMs ? grant.role : null;
+
+        const roleSelect = /** @type {HTMLSelectElement} */ (el('select.ds-input', {
+          style: 'width:auto;padding:.2rem .45rem;font-size:.8rem',
+          disabled: !isVaultProver,
+          onchange: async () => {
+            const val = roleSelect.value;
+            try {
+              if (val === 'none') {
+                await homeCall('homeFacets.setDeviceFacet', {
+                  deviceId: dev.deviceId,
+                  facetId: facet.facetId,
+                  role: activeRole ?? 'delegated',
+                  caps,
+                  revokedAtMs: Date.now(),
+                });
+              } else {
+                await homeCall('homeFacets.setDeviceFacet', {
+                  deviceId: dev.deviceId,
+                  facetId: facet.facetId,
+                  role: val,
+                  caps,
+                });
+              }
+              await refreshFacetsPanel();
+            } catch (error) {
+              toast(messageOf(error) || 'Could not update role.', { tone: 'danger' });
+              await refreshFacetsPanel();
+            }
+          },
+        },
+        el('option', { value: 'none', selected: activeRole === null }, 'No access'),
+        el('option', { value: 'delegated', selected: activeRole === 'delegated' }, 'Delegated'),
+        el('option', { value: 'prover', selected: activeRole === 'prover', disabled: dev.tier === 'daily_delegated' }, 'Prover'),
+        ));
+
+        const capToggles = el('div', { style: 'display:flex;flex-wrap:wrap;gap:.3rem' },
+          ...FACET_CAP_KEYS.map(([key, label]) => {
+            const on = Boolean(caps[key]);
+            return el('button', {
+              type: 'button',
+              disabled: !isVaultProver || !activeRole,
+              style: `font-size:.74rem;padding:.18rem .45rem;border-radius:999px;border:1px solid var(--ds-border,#d1d5db);cursor:${isVaultProver && activeRole ? 'pointer' : 'default'};background:${on && activeRole ? 'var(--ds-accent,#2563eb)' : 'transparent'};color:${on && activeRole ? '#fff' : 'inherit'}`,
+              onclick: async () => {
+                if (!activeRole) return;
+                const nextCaps = { ...caps, [key]: !on };
+                try {
+                  await homeCall('homeFacets.setDeviceFacet', {
+                    deviceId: dev.deviceId,
+                    facetId: facet.facetId,
+                    role: activeRole,
+                    caps: nextCaps,
+                  });
+                  await refreshFacetsPanel();
+                } catch (error) {
+                  toast(messageOf(error) || 'Could not update capability.', { tone: 'danger' });
+                }
+              },
+            }, label);
+          }),
+        );
+
+        facetCards.append(
+          el('div', { style: 'padding:.65rem;border:1px solid var(--ds-border,#e5e7eb);border-radius:10px;display:flex;flex-direction:column;gap:.45rem' },
+            el('div', { style: 'display:flex;align-items:center;justify-content:space-between;gap:.4rem' },
+              el('strong', { style: 'font-size:.88rem' }, facet.kind === 'named' ? facet.label : `${facet.label} (#${facet.slot})`),
+              roleSelect,
+            ),
+            capToggles,
+          ),
+        );
+      }
+
+      matrixRows.append(
+        el('div', { style: 'display:flex;flex-direction:column;gap:.45rem;padding-top:.4rem;border-top:1px solid var(--ds-border,#e5e7eb)' },
+          el('div', { style: 'display:flex;align-items:center;gap:.45rem;flex-wrap:wrap' },
+            el('strong', dev.label),
+            dev.deviceId === current.deviceId ? badge('This device', 'accent') : null,
+            dev.tier === 'vault_prover' ? badge('Vault Prover', 'ok') : badge('Daily Delegated', 'info'),
+          ),
+          facetCards,
+        ),
+      );
+    }
+  }
+
+  const matrixCard = el('section.ds-card',
+    el('div.ds-section-head',
+      el('div', { style: 'display:flex;align-items:center;gap:.45rem' },
+        el('strong', 'Device × Facet Capability Matrix'),
+        whatsThis('Control which devices can sign in with each Named or ZK Pseudonym facet and which capabilities they hold. Daily delegated devices can never hold Prover access or s_lasting.'),
+      ),
+    ),
+    ...(addFacetRow ? [addFacetRow] : []),
+    matrixRows,
+  );
+
+  // 3. Two-Path Recovery Controls card
+  const targetDeviceSelect = /** @type {HTMLSelectElement} */ (el('select.ds-input', { style: 'max-width:260px' },
+    el('option', { value: '' }, 'No specific device (rotate secret only)'),
+    ...activeDevices.map(d => el('option', { value: d.deviceId }, `${d.label} (${d.tier === 'vault_prover' ? 'Vault' : 'Daily'})`)),
+  ));
+
+  const lostDailyBtn = /** @type {HTMLButtonElement} */ (el('button.ds-btn.secondary.sm', {
+    type: 'button',
+    disabled: !isVaultProver || !current.vaultInitialized,
+    onclick: async () => {
+      const removeDeviceId = targetDeviceSelect.value || undefined;
+      if (!(await confirmInPlace(lostDailyBtn, {
+        message: 'Rotate s_changing to revoke the lost daily device? All your ZK pseudonyms (M) stay intact.',
+        confirmLabel: 'Rotate s_changing & keep pseudonyms',
+        cancelLabel: 'Cancel',
+      }))) return;
+      try {
+        await homeCall('homeFacets.rotateChangingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) });
+        toast('Rotated s_changing — pseudonyms preserved.');
+        await refreshFacetsPanel();
+      } catch (error) {
+        toast(messageOf(error) || 'Could not rotate s_changing.', { tone: 'danger' });
+      }
+    },
+  }, icon('key'), el('span', 'Lost daily device (revoke device & keep pseudonyms)')));
+
+  const emergencyVaultBtn = /** @type {HTMLButtonElement} */ (el('button.ds-btn.danger.sm', {
+    type: 'button',
+    disabled: !isVaultProver || !current.vaultInitialized,
+    onclick: async () => {
+      const removeDeviceId = targetDeviceSelect.value || undefined;
+      if (!(await confirmInPlace(emergencyVaultBtn, {
+        message: 'Emergency vault compromise: rotate BOTH s_changing and s_lasting? This clears all seasonal passes and creates brand-new pseudonyms going forward.',
+        confirmLabel: 'Rotate lasting secret (new pseudonyms)',
+        cancelLabel: 'Cancel',
+      }))) return;
+      try {
+        await homeCall('homeFacets.rotateLastingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) });
+        toast('Emergency rotation complete — lasting generation incremented and stale passes cleared.');
+        await refreshFacetsPanel();
+      } catch (error) {
+        toast(messageOf(error) || 'Could not rotate lasting secret.', { tone: 'danger' });
+      }
+    },
+  }, icon('shield'), el('span', 'Emergency vault compromise (rotate lasting secret — creates new pseudonyms)')));
+
+  const recoveryCard = el('section.ds-card',
+    el('div.ds-section-head', el('strong', 'Two-Path Secret Recovery')),
+    el('p.ds-muted', { style: 'margin:0' },
+      'Choose the recovery path matching what happened. Losing a daily device only requires rotating s_changing (keeping all your pseudonyms). Only rotate s_lasting if a Vault Prover device holding s_lasting was compromised.'),
+    el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' }, targetDeviceSelect),
+    el('div', { style: 'display:flex;gap:.6rem;flex-wrap:wrap' }, lostDailyBtn, emergencyVaultBtn),
+  );
+
+  facetsWrap.replaceChildren(standingCard, matrixCard, recoveryCard);
 }
 
 /** @param {MergedPage} item @param {string} label */

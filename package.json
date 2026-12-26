@@ -75,7 +75,7 @@
   "devDependencies": {
     "@chronolog/browser": "0.1.0",
     "@chronolog/pack": "0.4.1",
-    "@chronolog/peer-session": "0.4.1",
+    "@chronolog/peer-session": "file:test/artifacts/external/chronolog-peer-session-4cbf2d6e-dirty.tgz",
     "@chronolog/wasm-os": "0.14.0",
     "@chronolog/wasm-os-apps": "0.7.0",
     "@chronolog/wasm-os-nixpkgs": "file:test/artifacts/external/chronolog-wasm-os-nixpkgs-0.5.0.tgz",

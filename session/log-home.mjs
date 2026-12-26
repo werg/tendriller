@@ -23,6 +23,7 @@ import { homeKeyringIdentity, homeSealRoute, openHomeSeal, renewHomeKeyring, ret
 import { homeRemovalExtensions } from './log-home-removal.mjs';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions } from './log-home-guardians.mjs';
 export { homeGuardianRoutes } from './log-home-guardians.mjs';
+import { homeFacetsExtensions } from './log-home-facets.mjs';
 import { PAGE_ROLE_OF, PERSON_ACCOUNT, delegateToHome, delegateToRoster, homeDelegationGrants, homeDelegationCutTime, readHomeDelegation, rosterDelegationOf, rosterDelegationSource, signsHomeList, stopFollowingHome, watchHomeDelegation } from './log-home-delegation.mjs';
 export { rosterDelegationSource };
 
@@ -116,6 +117,8 @@ export { rosterDelegationSource };
  * @property {HostKeysRoute | null} [hostKeys]
  * @property {LogServiceApi | null} [roster]
  * @property {HomeGuardianRoutes | null} [guardians]
+ * @property {typeof globalThis.fetch} [fetch]
+ * @property {(() => Promise<void>) | null} [ensureZkSeatWasm]
  * @property {() => NonNullable<import('@chronolog/peer-session/log-service').OpenLogApplicationOptions['sandbox']>} [sandbox] Makes the sandbox of a page's log that Home opens (closing that log disposes it: never Home's own); default the runtime's own.
  * @property {Promise<unknown>} [ready] Settled once Home is open and its housekeeping done: Home's list and a removal left off wait for it.
  * @property {{ readonly list: import('./log-home-delegation.mjs').DeviceNote, readonly cameBack: import('./log-home-delegation.mjs').DeviceNote } | null} [notes] What this device keeps for itself: how it left Home's list, and whether it came back with a recovery code.
@@ -269,7 +272,7 @@ async function passkeyCipher(prf, logId, enrollment) {
  * following it on for a page along with Home's list.
  * @param {LogApplicationSession} app @param {HomeExtensionsOptions} options
  */
-export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, hostKeys = null, roster: rosterSource = null, guardians: guardianRoute = null, sandbox, ready = Promise.resolve(), notes = null }) {
+export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null, pages = null, central = null, hostKeys = null, roster: rosterSource = null, guardians: guardianRoute = null, fetch: fetchFn, ensureZkSeatWasm = null, sandbox, ready = Promise.resolve(), notes = null }) {
   /** This person's newest recovery code on the log, if any: its keyring's key and enrollment id. */
   const active = async () => {
     const found = ownRecoveryCodes(app).at(-1);
@@ -795,6 +798,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     forget: pageId => { void sessions.get(pageId)?.then(p => p.close()).catch(() => {}); sessions.delete(pageId); },
   });
   const contacts = homeGuardianExtensions(app, { links, accessHolder, route: guardianRoute, sandbox });
+  const facets = homeFacetsExtensions(app, { identity, ...(fetchFn ? { fetch: fetchFn } : {}), ensureZkSeatWasm });
   /** Take back this person's recovery codes but `except`; returns how many left (each removal rotates the page keys). */
   const removeRecoveryKeyrings = async (/** @type {string | null} */ except = null) => {
     let removed = 0;
@@ -805,6 +809,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     methods: {
       ...pageMethods,
       ...contacts.methods,
+      ...facets.methods,
       ...removal.methods,
       /** Home's devices and the role each holds on the pages Home links (the view Home will export to its pages). */
       'homeDevices.roster': () => { accessHolder(); return roster(links()); },
@@ -1000,6 +1005,7 @@ export function homeExtensions(app, { identity, backup, inbox: inboxRoute = null
     access: /** @type {OwnerAccess} */ ({
       ...Object.fromEntries(Object.keys(pageMethods).map(name => [name, ['homePages.access', 'homePages.asks'].includes(name) ? 'read' : 'write'])),
       ...contacts.access,
+      ...facets.access,
       ...removal.access,
       'homeCentral.status': 'read', 'homeCentral.set': 'write',
       'hostKeys.status': 'read', 'hostKeys.leave': 'write',
