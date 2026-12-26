@@ -513,3 +513,47 @@ test("only a vault holder changes who holds the vault, and a Home's first admini
   assert.equal(await write('register_device', { ...me, tier: 'daily_delegated' }), 'vault_prover_required');
   assert.equal(await write('register_device', { ...me, deviceId: 'another-name', tier: 'daily_delegated' }), 'vault_prover_required');
 });
+
+test('a holder lets a daily device hold the vault, and takes it away again', { timeout: 60_000 }, async t => {
+  const { openHomeDevice } = await homeDevices();
+  const laptop = await openHomeDevice(ACCOUNT_ID);
+  t.after(() => laptop.app.close().catch(() => {}));
+  await laptop.methods['homeFacets.initVault']({ rollLogId: 'roll:test', seat: 0, accountId: ACCOUNT_ID });
+  const phone = await openHomeDevice(ACCOUNT_ID);
+  t.after(() => phone.app.close().catch(() => {}));
+  const laptopId = (await laptop.methods['homeFacets.status']()).deviceId;
+  const both = async (check, label) => until(async () => {
+    await laptop.app.sync();
+    await phone.app.sync();
+    return check();
+  }, label);
+  const phoneEntry = async on => (await on.methods['homeFacets.status']()).devices.find(d => d.deviceId === phoneId);
+  await both(() => Boolean(/** @type {any} */ (phone.app.topic('homeFacets'))?.devices?.[laptopId]), 'the phone reads the list');
+  await phone.methods['homeFacets.registerDevice']({ tier: 'daily_delegated', label: 'Phone' });
+  const own = await phone.methods['homeFacets.status']();
+  const phoneId = own.deviceId;
+  await both(async () => Boolean(await phoneEntry(laptop)), 'the laptop reads that the phone is listed');
+  const listed = await phoneEntry(laptop);
+  assert.match(own.checkCode, /^(?:[0-9a-f]{4} ){4}[0-9a-f]{4}$/u);
+  assert.equal(listed.checkCode, own.checkCode, 'both screens show the same code for the phone');
+
+  const hold = (on, deviceId, holdsVault, checkCode) => on.methods['homeFacets.setVaultHolder']({ deviceId, holdsVault, checkCode });
+  await assert.rejects(hold(phone, phoneId, true, own.checkCode), { code: 'VAULT_ACCESS_REQUIRED' }, 'not the phone by itself');
+  await assert.rejects(hold(laptop, phoneId, true, '0000 0000 0000 0000 0000'), { code: 'DEVICE_KEYS_CHANGED' });
+  assert.equal((await phoneEntry(laptop)).tier, 'daily_delegated', 'nothing changed');
+  const laptopCode = (await laptop.methods['homeFacets.status']()).checkCode;
+  await assert.rejects(hold(laptop, laptopId, false, laptopCode), { code: 'LAST_VAULT_HOLDER' });
+  assert.equal((await laptop.methods['homeFacets.status']()).holdsVault, true);
+
+  await hold(laptop, phoneId, true, own.checkCode);
+  await both(async () => (await phone.methods['homeFacets.status']()).vaultInitialized, 'the phone opens the vault');
+  const promoted = await phone.methods['homeFacets.status']();
+  assert.equal(promoted.tier, 'vault_prover');
+  assert.deepEqual([promoted.vault?.rollLogId, promoted.vault?.seat], ['roll:test', 0]);
+
+  // Now the phone is a holder like the first, and may go on alone
+  await hold(phone, laptopId, false, laptopCode);
+  await both(async () => !(await laptop.methods['homeFacets.status']()).holdsVault, 'the laptop holds it no more');
+  assert.deepEqual(Object.keys(/** @type {any} */ (phone.app.topic('homeVault')).boxes), [phoneId]);
+  await assert.rejects(hold(laptop, laptopId, true, laptopCode), { code: 'VAULT_ACCESS_REQUIRED' });
+});

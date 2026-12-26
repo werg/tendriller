@@ -177,6 +177,18 @@ function safeOrigin(raw) {
   return url.origin;
 }
 
+/**
+ * What a device shows of its own keys, and what every other device shows of its entry in the list: 20 hex digits
+ * over the key it signs Home with and the two that the vault is sealed and proved with. A device writes its own
+ * name into the list, so a person compares this before the vault is sealed to it.
+ * @param {{ readonly principalHex: string, readonly homePublicKeyHex: string, readonly wrapPublicKeyHex: string }} device
+ */
+export async function deviceCheckCode({ principalHex, homePublicKeyHex, wrapPublicKeyHex }) {
+  const text = new TextEncoder().encode(['tendriller-home-device-v1', principalHex, homePublicKeyHex, wrapPublicKeyHex].join(':'));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', text));
+  return (bytesToHex(digest).slice(0, 20).match(/.{4}/gu) ?? []).join(' ');
+}
+
 /** @param {number} nowMs */
 function defaultSeason(nowMs) {
   return `season-${Math.floor(nowMs / WEEK_MS)}`;
@@ -537,6 +549,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
       homeKeyIdHex: self.homeSigning.keyIdHex,
       homePublicKeyHex: bytesToHex(self.homeSigning.publicKey),
       wrapPublicKeyHex: self.wrapPublicKeyHex,
+      checkCode: await deviceCheckCode({ principalHex: app.id, homePublicKeyHex: bytesToHex(self.homeSigning.publicKey), wrapPublicKeyHex: self.wrapPublicKeyHex }),
       tier,
       holdsVault: hasVaultBoxFor(self),
       canInitVault: canInitVault(state, vault),
@@ -561,7 +574,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
         seatsRootHex: state.roll.publicSeatsBundle?.point?.seatsRootHex ?? null,
         hasPublicSeatsBundle: Boolean(state.roll.publicSeatsBundle),
       } : null,
-      devices: Object.values(state.devices),
+      devices: await Promise.all(Object.values(state.devices).map(async d => ({ ...d, checkCode: await deviceCheckCode(d) }))),
       facets: Object.values(state.facets),
       grants: Object.values(state.grants),
       delegations: Object.entries(state.delegations).map(([key, d]) => ({
@@ -851,6 +864,37 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
       ...(input.revokedAtMs !== undefined ? { revokedAtMs: input.revokedAtMs } : {}),
     });
     return readFacets().grants[`${input.deviceId}:${input.facetId}`];
+  }
+
+  /**
+   * Let a listed device hold the vault, or no longer. Only a holder does this, and only for the keys whose
+   * `checkCode` (`status`) the person compared: a device may change its own entry at any time.
+   * A device that no longer holds it may have kept what it read; `rotateLastingSecret` is for one that is not trusted.
+   * @param {{ deviceId: string, holdsVault: boolean, checkCode: string }} input
+   */
+  async function setVaultHolder(input) {
+    if (!input || typeof input.deviceId !== 'string' || typeof input.holdsVault !== 'boolean' || typeof input.checkCode !== 'string') {
+      throw refused('VAULT_HOLDER_INVALID', 'deviceId, holdsVault and checkCode are required.');
+    }
+    await requireVaultState();
+    const state = readFacets();
+    const device = state.devices[input.deviceId];
+    if (!device || device.revokedAtMs) throw refused('UNKNOWN_OR_REVOKED_DEVICE', `Unknown or revoked device ${input.deviceId}.`);
+    if (await deviceCheckCode(device) !== input.checkCode) {
+      throw refused('DEVICE_KEYS_CHANGED', 'This device’s keys changed since you looked. Compare the code again.');
+    }
+    if (!input.holdsVault && vaultHolders(state).every(d => d.deviceId === device.deviceId)) {
+      throw refused('LAST_VAULT_HOLDER', 'This is the only device that holds the vault. Let another one hold it first.');
+    }
+    return registerDevice({
+      deviceId: device.deviceId,
+      label: device.label,
+      homeKeyIdHex: device.homeKeyIdHex,
+      homePublicKeyHex: device.homePublicKeyHex,
+      wrapPublicKeyHex: device.wrapPublicKeyHex,
+      principalHex: device.principalHex,
+      tier: input.holdsVault ? 'vault_prover' : 'daily_delegated',
+    });
   }
 
   /**
@@ -1460,6 +1504,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
       'homeFacets.registerDevice': registerDevice,
       'homeFacets.createFacet': createFacet,
       'homeFacets.setDeviceFacet': setDeviceFacet,
+      'homeFacets.setVaultHolder': setVaultHolder,
       'homeFacets.prepareDelegationKey': prepareDelegationKey,
       'homeFacets.syncRoll': syncRoll,
       'homeFacets.mintSeasonalDelegations': mintSeasonalDelegations,
@@ -1475,6 +1520,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
       'homeFacets.registerDevice': 'write',
       'homeFacets.createFacet': 'write',
       'homeFacets.setDeviceFacet': 'write',
+      'homeFacets.setVaultHolder': 'write',
       'homeFacets.prepareDelegationKey': 'write',
       'homeFacets.syncRoll': 'write',
       'homeFacets.mintSeasonalDelegations': 'write',

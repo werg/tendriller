@@ -1853,9 +1853,57 @@ async function refreshFacetsPanel() {
         }, icon('plus'), el('span', 'Add private pseudonym')))
     : null;
 
+  // A device lists itself; one that holds the vault then decides what it may do, and whether it holds the vault too
+  const ownEntry = current.devices.find(d => d.deviceId === current.deviceId);
+  const deviceNameInput = /** @type {HTMLInputElement} */ (el('input.ds-input', { type: 'text', maxLength: 64, placeholder: 'Name of this device, e.g. Phone', 'aria-label': 'Name of this device' }));
+  const listDeviceBtn = /** @type {HTMLButtonElement} */ (el('button.ds-btn.secondary.sm', {
+    type: 'button',
+    dataset: { action: 'list-device' },
+    onclick: async () => {
+      const label = deviceNameInput.value.trim();
+      if (!label) { deviceNameInput.focus(); return; }
+      listDeviceBtn.disabled = true;
+      try {
+        await homeCall('homeFacets.registerDevice', { tier: 'daily_delegated', label });
+        toast(`“${label}” is on the list. Give it access from a device that holds the vault.`);
+        await refreshFacetsPanel();
+      } catch (error) {
+        toast(messageOf(error) || 'Could not list this device.', { tone: 'danger' });
+      } finally {
+        listDeviceBtn.disabled = false;
+      }
+    },
+  }, icon('plus'), el('span', 'List this device')));
+  const listDeviceRow = ownEntry || current.canInitVault
+    ? null
+    : el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' }, deviceNameInput, listDeviceBtn);
+
+  /** @param {HomeFacetsStatus['devices'][number]} dev */
+  const vaultHolderButton = dev => {
+    const holds = dev.tier === 'vault_prover';
+    const button = /** @type {HTMLButtonElement} */ (el('button.ds-btn.secondary.sm', {
+      type: 'button',
+      dataset: { action: holds ? 'take-vault' : 'give-vault', device: dev.deviceId },
+      onclick: async () => {
+        if (!(await confirmInPlace(button, holds
+          ? { message: `“${dev.label}” can no longer open the vault. If you no longer trust it, use the emergency rotation below instead: it may have kept the secrets.`, confirmLabel: 'Take vault away', cancelLabel: 'Keep' }
+          : { message: `Open this tab on “${dev.label}”. Does it show ${dev.checkCode} for itself? It will hold all your pseudonyms’ secrets.`, confirmLabel: 'Same code, give it the vault', cancelLabel: 'Cancel', tone: 'neutral' }))) return;
+        try {
+          await homeCall('homeFacets.setVaultHolder', { deviceId: dev.deviceId, holdsVault: !holds, checkCode: dev.checkCode });
+          toast(holds ? `“${dev.label}” no longer holds the vault.` : `“${dev.label}” holds the vault too.`);
+        } catch (error) {
+          toast(messageOf(error) || 'Could not change who holds the vault.', { tone: 'danger' });
+        }
+        await refreshFacetsPanel();
+      },
+    }, icon('key'), el('span', holds ? 'Take vault away' : 'Let it hold the vault')));
+    return button;
+  };
+  const vaultHolderCount = activeDevices.filter(d => d.tier === 'vault_prover').length;
+
   const matrixRows = el('div', { style: 'display:flex;flex-direction:column;gap:.75rem' });
-  if (activeDevices.length === 0 || current.facets.length === 0) {
-    matrixRows.append(el('p.ds-muted', { style: 'margin:0' }, 'No devices or facets registered yet.'));
+  if (activeDevices.length === 0) {
+    matrixRows.append(el('p.ds-muted', { style: 'margin:0' }, 'No devices listed yet.'));
   } else {
     for (const dev of activeDevices) {
       const facetCards = el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:.6rem' });
@@ -1941,6 +1989,8 @@ async function refreshFacetsPanel() {
             el('strong', dev.label),
             dev.deviceId === current.deviceId ? badge('This device', 'accent') : null,
             dev.tier === 'vault_prover' ? badge('Vault Prover', 'ok') : badge('Daily Delegated', 'info'),
+            el('code.ds-muted', { style: 'font-size:.78rem', dataset: { checkCode: dev.deviceId } }, dev.checkCode),
+            isVaultProver && (dev.tier !== 'vault_prover' || vaultHolderCount > 1) ? vaultHolderButton(dev) : null,
           ),
           facetCards,
         ),
@@ -1955,6 +2005,8 @@ async function refreshFacetsPanel() {
         whatsThis('Control which devices can sign in with each Named or ZK Pseudonym facet and which capabilities they hold. Daily delegated devices can never hold Prover access or s_lasting.'),
       ),
     ),
+    ...(ownEntry?.revokedAtMs ? [el('p.ds-muted', { style: 'margin:0' }, 'This device was removed from the list.')] : []),
+    ...(listDeviceRow ? [listDeviceRow] : []),
     ...(addFacetRow ? [addFacetRow] : []),
     matrixRows,
   );
