@@ -62,8 +62,13 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
       await signIn(page);
       await page.getByRole('button', { name: 'New card' }).click({ timeout: 40_000 })
         .catch(async error => { throw new Error(`${error.message}\nThe page said: ${said.join('\n')}\nIt shows: ${await page.locator('body').innerText()}`); });
-      await page.getByLabel('Title').fill(card);
-      await page.getByLabel('Title').press('Enter');
+      const dialog = page.getByRole('dialog');
+      await dialog.waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(260);
+      await dialog.getByLabel('Title').fill(card);
+      await dialog.locator('button[data-sending="form"]:not([disabled])').waitFor({ timeout: 20_000 });
+      await page.waitForTimeout(260);
+      await dialog.getByLabel('Title').press('Enter');
       await expect(page.getByText(card)).toBeVisible({ timeout: 30_000 });
       expect(refused, 'what the policy refused of the platform itself').toEqual([]);
 
@@ -112,9 +117,10 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
       const page = await (await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1000, height: 700 } })).newPage(), n = Object.keys(ENGINES).indexOf(engine) + 3;
       await page.goto(starsUrl);
       await signIn(page);
-      await page.locator('.MuiRating-root label', { hasText: `${n} of 5` }).click({ timeout: 60_000 });
+      await page.locator('.MuiRating-root label').nth(n - 1).click({ timeout: 60_000 });
       const give = page.getByRole('button', { name: `Give ${n} stars` });
       await expect(give).toBeEnabled();
+      await page.waitForTimeout(260);
       await give.click();
       // The same person each time, so it's one gift
       await expect(page.getByText(`${n} stars from 1`)).toBeVisible({ timeout: 30_000 });
