@@ -10,12 +10,14 @@ import { handInVerifiedApp, releaseVerifiedApp, verifiedOf } from '../lib/verifi
 const app = { module: 'Board', topic: 'tasks', releases: 'app' };
 const theme = { light: {}, dark: {}, fontStack: 'system', baseFontPx: 16, radiusPx: 8 };
 
-test('a verified page names its app and at most a currency and a theme', async t => {
+test('a verified page names its app, and at most a currency or its owner\'s acts, and a theme', async t => {
   const folder = tempDir(t, 'verified-page-');
   assert.equal(verifiedOf({}, folder), null);
   assert.deepEqual(verifiedOf({ verified: app }, folder), app);
   assert.deepEqual(verifiedOf({ verified: { ...app, theme } }, folder), { ...app, theme });
   assert.deepEqual(verifiedOf({ verified: { ...app, currency: 'club points' } }, folder), { ...app, currency: 'club points' });
+  assert.deepEqual(verifiedOf({ verified: { ...app, owner: true } }, folder), { ...app, owner: true });
+  for (const more of [{ owner: false }, { owner: 'ada' }, { owner: true, currency: 'points' }]) assert.throws(() => verifiedOf({ verified: { ...app, ...more } }, folder), { code: 'verified_invalid' }, JSON.stringify(more));
   // It stands in the words of every payment
   assert.deepEqual(verifiedOf({ verified: { ...app, currency: '{{currency}}' } }, folder, { currency: 'gold' }), { ...app, currency: 'gold' });
   assert.throws(() => verifiedOf({ verified: { ...app, currency: '{{currency}}' } }, folder, { currency: 'gold (ours)' }), { code: 'verified_invalid' });

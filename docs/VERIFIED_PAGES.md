@@ -13,7 +13,7 @@ Start from the template:
 tendril page new board --template verified-board
 ```
 
-It has a task board. `verified-money` is a page with money of its own ([Money](#money)), and its settings are what the page and
+It has a task board, and under it what its owner does to the page ([below](#what-its-owner-does-in-the-page)). `verified-money` is a page with money of its own ([Money](#money)), and its settings are what the page and
 its money are called:
 
 ```sh
@@ -23,12 +23,12 @@ tendril page new club --template verified-money --param title="Our club" --param
 For an app of your own, write it in chronolog-ledger (`formal/ui/README.md` there) and make the folder:
 
 ```sh
-pnpm ui page Board <workspace>/pages/board
+pnpm ui page Tasks <workspace>/pages/board
 tendril page new board --name "Tasks"
 tendril page publish board --init     # the first time; then without --init
 ```
 
-The folder has `tendril.json` with `"verified": { "module", "topic", "releases" }` (plus optional `"theme"` and, for an app with money, `"currency"`), and
+The folder has `tendril.json` with `"verified": { "module", "topic", "releases" }` (plus optional `"theme"`, `"currency"` for an app with money, and `"owner": true` for one without that has its owner's acts in it), and
 `verified/` with the app's rules (`rules.mjs`), what each release is held to (`spec.json`), and the app with its proof
 (`app.release`). To release a new version, make the folder again and publish. If the proof doesn't hold for this log,
 publishing ends with `release_refused`. A Tendriller update that brings another version of the app language needs a new release
@@ -46,8 +46,8 @@ tendril page publish money --hand-in
 A page made from a template runs the template's app. Run `tendril page eject money` first, so that the page has files of its own
 to change.
 
-The page's log checks nothing yet, and the page stays as it is. On a page with money, its owner sees there that a version waits,
-with who handed it in, and lets it in or turns it down. The sheet for that gives two numbers: the version's, and that of the
+The page's log checks nothing yet, and the page stays as it is. Where the app has
+[its owner's acts](#what-its-owner-does-in-the-page), the owner sees there that a version waits, with who handed it in, and lets it in or turns it down. The sheet for that gives two numbers: the version's, and that of the
 words that it is held to. The command prints the same two for whoever handed it in, so compare them in another way than on
 the page. The sheet also says if the words change, that is, what the page's sheets say of each act. That is the one thing for
 which the topic is bound anew. Then the log checks the proof, as with any release, and if it doesn't hold the page stays as it was.
@@ -69,6 +69,25 @@ reaches nothing but the Guard. Code in the tab gets only the app's own calls (`o
 (`admission.redeem`), which lets their device in and does nothing else. So it can't write to a topic, bind one or change who is a member. `propose` asks for a command from any
 code; the Guard's own sheet over the page says what it is, and only a hand on that sends it.
 
+## What its owner does in the page
+
+`verified-board`, `verified-money` and every app with `Owner.beside` or `Keeper` in it (`formal/ui/README.md` in chronolog-ledger)
+let the page's administrators do this in the app itself, each act on a sheet that says who and what. Nobody else sees any of it. An
+app without money says `"owner": true` in `"verified"` for it, and `pnpm ui page` writes that. On any other verified page these
+acts are done with `tendril page invite`, `tendril page publish` and in Home.
+
+- **People.** Whoever may let others in sees who is on the page. They can make somebody an administrator, let them edit or only
+  read, and remove them, each on a sheet that says who and what. It holds for all devices of that person at once, with one
+  exception: a device that came by signing in alone does no more than write until somebody confirms that it is theirs. The page says
+  so then, but can't confirm a device yet. Nobody can do it to
+  themselves or to the page's creator, so the page always keeps an administrator. A role that comes from a Home's list, from
+  owning the page or from an organization is changed there, and the page says so. On a page with money, whoever is removed keeps
+  theirs, but can't pay with it on the page until they are let back in.
+- **Invitations.** They also make links, for one, ten or a hundred people and for a day, a week or a month. The sheet says that
+  whoever has the link can join, and as what. The link is shown once, to whoever made it, and isn't in the log. The list
+  has each one that still lets people in, and takes it back.
+- **New versions.** One that somebody handed in waits there ([New versions](#new-versions)).
+
 ## Money
 
 An app can have a ledger beside its topic (`Ui.Together` in chronolog-ledger; `formal/pay/Money.lean` is one that is ready to
@@ -82,16 +101,6 @@ money is called. That name is part of what the money is, so choose it before the
   out of what they put in for that. A payment that fits goes out at once, without the window. The ledger lets no more go in a
   day, whatever the device signs. The page lists each device that can pay so, with what is left today. Any device with the
   passkey can end one, or take back everything that was put in. A day ends at midnight UTC.
-- **People.** Whoever may let others in sees who is on the page. They can make somebody an administrator, let them edit or only
-  read, and remove them, each on a sheet that says who and what. It holds for all devices of that person at once, with one
-  exception: a device that came by signing in alone does no more than write until somebody confirms that it is theirs. The page says
-  so then, but can't confirm a device yet. Nobody can do it to
-  themselves or to the page's creator, so the page always keeps an administrator. A role that comes from a Home's list, from
-  owning the page or from an organization is changed there, and the page says so. Whoever is removed keeps their money, but can't
-  pay with it on the page until they are let back in.
-- **Invitations.** They also make links, for one, ten or a hundred people and for a day, a week or a month. The sheet says that
-  whoever has the link can join, and as what. The link is shown once, to whoever made it, and isn't in the log. The list
-  has each one that still lets people in, and takes it back.
 - **Who is who.** People are paid once they said, on a sheet, which passkey is theirs. Whoever is to do so needs to write
   (`tendril page invite money --email … --role writer`).
 

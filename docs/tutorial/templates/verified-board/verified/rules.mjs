@@ -1,4 +1,4 @@
-// @ts-nocheck Made of the app (ui page Board). Its log runs it.
+// @ts-nocheck Made of the app (ui page Tasks). Its log runs it.
 
 class Later { constructor(f) { this.f = f; this.v = undefined; } }
 const now = x => {

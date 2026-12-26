@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { fillPattern } from './template-registry.mjs';
 
-/** @typedef {{ module: string, releases: string, topic: string, currency?: string, theme?: import('@tendriller/kit/helpers/verified-owner').Theme }} Verified */
+/** @typedef {{ module: string, releases: string, topic: string, currency?: string, owner?: true, theme?: import('@tendriller/kit/helpers/verified-owner').Theme }} Verified */
 /** @typedef {import('./page-publish.mjs').PublishSession} PublishSession */
 const failure = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(new Error(message), { code });
 const TOPIC = /^[a-z][a-z0-9/_-]{0,63}$/u;
@@ -24,16 +24,17 @@ const CODE = ['page.mjs', 'worker.mjs', 'worker-extensions.mjs', 'domain.mjs', '
  */
 export function verifiedOf(manifest, directory, params) {
   if (manifest?.verified === undefined) return null;
-  const { module, topic, releases, currency: called, theme, ...more } = /** @type {Partial<Verified>} */ (manifest.verified ?? {});
+  const { module, topic, releases, currency: called, owner, theme, ...more } = /** @type {Partial<Verified>} */ (manifest.verified ?? {});
   const currency = params && typeof called === 'string' ? fillPattern(called, params) : called;
   if (typeof module !== 'string' || !module || typeof releases !== 'string' || !TOPIC.test(releases) || typeof topic !== 'string' || !TOPIC.test(topic) || topic === releases) {
     throw failure('verified_invalid', 'tendril.json "verified" needs "module", the app\'s module in Lean, "topic", where its state is, and "releases", another topic for its releases.');
   }
   if (currency !== undefined && (typeof currency !== 'string' || !CURRENCY.test(currency))) throw failure('verified_invalid', 'tendril.json "verified" "currency" is what the page\'s own money is called: up to 32 letters, digits, spaces, dots and dashes, such as "points".');
-  if (Object.keys(more).length) throw failure('verified_invalid', `tendril.json "verified" can have "module", "topic", "releases", "currency" and "theme", but not ${Object.keys(more).map(name => `"${name}"`).join(', ')}.`);
+  if (owner !== undefined && (/** @type {unknown} */ (owner) !== true || currency !== undefined)) throw failure('verified_invalid', 'tendril.json "verified" "owner" is true for an app without money that has its owner\'s acts under it (`Owner.beside`), and isn\'t there for any other. An app with a "currency" has them anyway.');
+  if (Object.keys(more).length) throw failure('verified_invalid', `tendril.json "verified" can have "module", "topic", "releases", "currency", "owner" and "theme", but not ${Object.keys(more).map(name => `"${name}"`).join(', ')}.`);
   const code = [...CODE.filter(name => existsSync(join(directory, name))), ...['worker', 'modules', 'copy', 'publication'].filter(name => /** @type {Record<string, unknown>} */ (manifest)[name] !== undefined).map(name => `"${name}" in tendril.json`)];
   if (code.length) throw failure('verified_code', `A verified page has no code of its own, but this one has ${code.join(', ')}. What it does belongs into the app.`);
-  return { module, topic, releases, ...(currency === undefined ? {} : { currency }), ...(theme ? { theme } : {}) };
+  return { module, topic, releases, ...(currency === undefined ? {} : { currency }), ...(owner ? { owner } : {}), ...(theme ? { theme } : {}) };
 }
 
 /** The files that it publishes: which app it is, and nothing that runs. @param {string} output @param {Record<string, unknown>} configuration @param {Verified} verified */
