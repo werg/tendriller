@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { setGlobalDispatcher } from 'undici';
-import { FIXTURE_OWNER, createLocalDispatcher, startAgentProgram, startPackedHost } from '../first-app-fixture.mjs';
+import { FIXTURE_OWNER, createLocalDispatcher, seedDesktopAssets, startAgentProgram, startPackedHost } from '../first-app-fixture.mjs';
 import { benchProxyWorker } from './host.mjs';
 import { stopRequested } from '../../tools/cli/lib/desktop-project.mjs';
 import { prepareWorld } from './workspace.mjs';
@@ -104,6 +104,7 @@ async function openProject() {
     const app = join(directory, 'application');
     const host = await startPackedHost({ root:join(directory,'bench-root'), engine:join(directory,'engine'),
       directory, port, seed:false, proxyScript:benchProxyWorker() });
+    await seedDesktopAssets(host, { root, directory });
     world = { host, app, preload:join(directory,'local-network.mjs'), cli:join(app,'node_modules/@tendriller/tools/bin/tendril.mjs') };
     return saved;
   }

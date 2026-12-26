@@ -4,6 +4,7 @@ import {readStep} from './step-program.mjs';
 import { mountPackage } from './package-view.mjs';
 import { mountSimulation } from './simulation-view.mjs';
 import { builtin } from './app-frame.mjs';
+import { builtinIsReady } from './app-assets.mjs';
 import { record, readPoint, writePoint } from './shared-points.mjs';
 import { mountLocalApp } from './app-timeline.mjs';
 import { frameSeats } from './turn-seats.mjs';
@@ -617,11 +618,24 @@ export function sharedGui({
       if (!app) return shown || wanted ? ensureApp() : undefined;
       if (!shown && !wanted && app.runtime !== 'fixed') return;
       if (app.runtime === 'fixed') {
+        const updateSimFork = () => {
+          const sim = /** @type {{ sealed?: number, start?: number, segment?: number } | null | undefined} */ (latest.sim);
+          if (!sim || !canWrite()) { setFork(null); return; }
+          const seg = Math.max(1, Number(sim.segment ?? 1));
+          const tick = Math.max(Number(sim.sealed ?? 0), Number(sim.start ?? 0)) * seg;
+          setFork({
+            label: '⑂ Fork live',
+            title: 'Fork this live simulation side-by-side at its latest sealed state — diverge independently',
+            enabled: canWrite(),
+            highlight: true,
+            run: () => launch(/** @type {BuiltinApp} */ (app), null, { id: latest.id, tick }),
+          });
+        };
         if (!simulation) {
           // Take over: a new shared window continues the match from a sealed tick
           const running = app;
           const fork = (/** @type {number} */ tick) => launch(running, null, { id: latest.id, tick });
-          setFork(null);
+          updateSimFork();
           simulation = mountSimulation(body, {
             app: /** @type {import('./simulation-view.mjs').SimApp} a fixed app is a simulation */ (/** @type {unknown} */ (running)),
             win: /** @type {import('./sim-tape.mjs').SimWindow} */ (/** @type {unknown} */ (latest)),
@@ -637,7 +651,10 @@ export function sharedGui({
             contentVisibility,
           });
           controller = /** @type {Controller} a simulation is never merged or advanced */ (/** @type {unknown} */ (simulation));
-        } else simulation.update(/** @type {import('./sim-tape.mjs').SimWindow} */ (/** @type {unknown} */ (latest)));
+        } else {
+          updateSimFork();
+          simulation.update(/** @type {import('./sim-tape.mjs').SimWindow} */ (/** @type {unknown} */ (latest)));
+        }
         return;
       }
       if (writing || advancing || hold) return;
@@ -780,17 +797,36 @@ export function sharedGui({
         }
         return;
       }
-      body.textContent = 'Loading shared application…';
       loading = true;
-      loadApp(/** @type {string} a gui window has one */ (win.appName), text => {
-        if (!closed) body.textContent = win.title + ' · ' + text;
+      const appName = /** @type {string} a gui window has one */ (win.appName);
+      /** @type {ReturnType<typeof setTimeout> | null} */
+      let loadingTimer = null;
+      const showLoading = (/** @type {string} */ text) => {
+        if (closed || app) return;
+        const pad = document.createElement('div');
+        pad.className = 'pane-pad';
+        pad.textContent = text;
+        body.replaceChildren(pad);
+      };
+      if (!builtinIsReady(appName)) {
+        loadingTimer = setTimeout(() => {
+          loadingTimer = null;
+          showLoading('Loading ' + (win.title || appName) + '…');
+        }, 120);
+      }
+      loadApp(appName, text => {
+        if (closed || app) return;
+        if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
+        showLoading(win.title + ' · ' + text);
       })
         .then((value) => {
+          if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
           if (value.build !== win.build) throw Error('This window needs its original build.');
           app = value;
           sync();
         })
         .catch((e) => {
+          if (loadingTimer) { clearTimeout(loadingTimer); loadingTimer = null; }
           if (closed) return;
           body.textContent = e.message;
           const retry = document.createElement('button');

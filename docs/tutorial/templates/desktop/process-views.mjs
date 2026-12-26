@@ -679,9 +679,13 @@ export function desktopProcessViews({
         state.committingBatch?.ops.findLast((/** @type {Op} */ op) => op.opKind === 'resize');
       const target = pending ?? cur;
       if (target?.cols === cols && target.rows === rows) return;
+      const stdinPending = Boolean(
+        state.localDraft?.ops.some((/** @type {Op} */ op) => op.opKind === 'stdin') ||
+        state.committingBatch?.ops.some((/** @type {Op} */ op) => op.opKind === 'stdin'),
+      );
       const promptPending = isPiAgent && state.localDraft?.ops.some((/** @type {Op} */ op) => op.opKind === 'stdin');
       const cooked = isCookedLineTty(cur);
-      provisional.enqueue({ opKind: 'resize', cols, rows, barrier: !promptPending && (force || narrowerThanRemote || cooked) });
+      provisional.enqueue({ opKind: 'resize', cols, rows, barrier: !stdinPending && !promptPending && (force || narrowerThanRemote || cooked) });
     };
 
     const syncTtySize = ({ force = false, fromShell = false } = {}) => {

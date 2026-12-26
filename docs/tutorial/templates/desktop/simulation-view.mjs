@@ -327,7 +327,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     <div class="sim-tools" hidden><span class="sim-tool-list"></span>
       <button data-sim="pause">Pause</button><button data-sim="step" title="Advance one generation">Step</button></div>
     <div class="sim-board-options" hidden>${LIFE_BOARD_OPTIONS}</div>
-    <div class="sim-scene"><div class="sim-intro"><b></b><p></p></div>
+    <div class="sim-scene"><div class="sim-intro" hidden><b></b><p></p></div>
       <canvas class="sim-live" tabindex="0" hidden></canvas><canvas class="sim-ghost" aria-hidden="true" hidden></canvas>
       <canvas class="sim-preview" hidden></canvas>
       <div class="sim-overlay" hidden tabindex="-1">
@@ -470,31 +470,57 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     if (activity.add(facts)) renderFeed();
   }
 
-  // The stamp under the pointer, as the engine will place it
+  // The stamp under the pointer, as the engine will place it, plus live remote P2P peer cursors.
   const ghost = /** @type {HTMLCanvasElement} */ (el('.sim-ghost'));
+  /** @type {Map<string, { x: number, y: number, colour: string, name: string, at: number }>} */
+  const remoteCursors = new Map();
+  let broadcastCursor = /** @type {(at: number[] | null) => void} */ (() => {});
+  const CURSOR_TTL_MS = 2500;
   function drawGhost(/** @type {number[] | null} */ at) {
     // Only a Life board has a ghost, and its controls are `lifeControls`
     const board = /** @type {LifeControls | undefined} */ (controls);
     const stamp = board && LIFE_STAMPS[board.tool];
-    ghost.hidden = !at || !board || canvas.dataset.input !== 'on' || canvas.hidden;
-    if (ghost.hidden || !at || !board) return;
+    const nowMs = performance.now();
+    for (const [id, cur] of remoteCursors) {
+      if (nowMs - cur.at > CURSOR_TTL_MS) remoteCursors.delete(id);
+    }
+    const showLocal = Boolean(at && board && canvas.dataset.input === 'on');
+    const showRemote = remoteCursors.size > 0;
+    ghost.hidden = canvas.hidden || (!showLocal && !showRemote);
+    if (ghost.hidden) return;
     if (ghost.width !== boardW || ghost.height !== boardH) { ghost.width = boardW; ghost.height = boardH; }
     const g = /** @type {CanvasRenderingContext2D} */ (ghost.getContext('2d'));
     g.clearRect(0, 0, boardW, boardH);
-    g.fillStyle = g.strokeStyle = seat >= 0 ? seatColour(seat).hex : WATCHER_COLOUR.hex;
-    // Drawing or erasing: the one cell under the cursor (the keyboard cursor shows here too)
-    if (!stamp) {
-      g.globalAlpha = 0.6;
-      g.fillRect(at[0], at[1], 1, 1);
-      g.globalAlpha = 1;
-      return;
+    if (showLocal && at && board) {
+      g.fillStyle = g.strokeStyle = seat >= 0 ? seatColour(seat).hex : WATCHER_COLOUR.hex;
+      // Drawing or erasing: the one cell under the cursor (the keyboard cursor shows here too)
+      if (!stamp) {
+        g.globalAlpha = 0.6;
+        g.fillRect(at[0], at[1], 1, 1);
+        g.globalAlpha = 1;
+      } else {
+        const cells = stampCells(board.tool, at[0], at[1], board.facing, boardW, boardH);
+        if (cells) for (const [x, y] of cells) g.fillRect(x, y, 1, 1);
+        else {
+          const [, x, y] = stampInput(board.tool, at[0], at[1], 0, boardW, boardH);
+          g.globalAlpha = 0.35;
+          g.fillRect(x, y, Math.min(stamp.w, boardW - x), Math.min(stamp.h, boardH - y));
+          g.globalAlpha = 1;
+        }
+      }
     }
-    const cells = stampCells(board.tool, at[0], at[1], board.facing, boardW, boardH);
-    if (cells) for (const [x, y] of cells) g.fillRect(x, y, 1, 1);
-    else {
-      const [, x, y] = stampInput(board.tool, at[0], at[1], 0, boardW, boardH);
-      g.globalAlpha = 0.35;
-      g.fillRect(x, y, Math.min(stamp.w, boardW - x), Math.min(stamp.h, boardH - y));
+    // Paint live remote P2P peers' colored brush cursors (crosshair + center cell)
+    for (const cur of remoteCursors.values()) {
+      const cx = Math.max(0, Math.min(boardW - 1, Math.round(cur.x)));
+      const cy = Math.max(0, Math.min(boardH - 1, Math.round(cur.y)));
+      g.fillStyle = cur.colour;
+      g.globalAlpha = 0.9;
+      g.fillRect(cx, cy, 1, 1);
+      g.globalAlpha = 0.65;
+      if (cx > 0) g.fillRect(cx - 1, cy, 1, 1);
+      if (cx + 1 < boardW) g.fillRect(cx + 1, cy, 1, 1);
+      if (cy > 0) g.fillRect(cx, cy - 1, 1, 1);
+      if (cy + 1 < boardH) g.fillRect(cx, cy + 1, 1, 1);
       g.globalAlpha = 1;
     }
   }
@@ -525,7 +551,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     const board = controls = lifeControls(canvas, app, el('.sim-tool-list'), name => {
       for (const b of /** @type {NodeListOf<HTMLElement>} */ (root.querySelectorAll('[data-tool]'))) b.setAttribute('aria-pressed', String(b.dataset.tool === name));
       btn('turn').hidden = !LIFE_STAMPS[name]?.turns;
-    }, at => { hoverCell = at && { x: at[0], y: at[1] }; drawGhost(at); }, register, lifeAlive);
+    }, at => { hoverCell = at && { x: at[0], y: at[1] }; drawGhost(at); broadcastCursor(at); }, register, lifeAlive);
     if (openCanvas) {
       canvas.addEventListener('pointerdown', () => { void ensureOpenCanvasSeat(); }, true);
     }
@@ -857,8 +883,11 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     showTouch();
   }
 
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let introTimer = null;
   function stop() {
     generation++;
+    if (introTimer) { clearTimeout(introTimer); introTimer = null; }
     sound?.hush();
     live?.close();
     live = null;
@@ -879,7 +908,16 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
     live = { close() { lifetime.abort(); worker.close(); } };
     status.textContent = 'Loading…';
     el('.sim-intro p').textContent = 'Loading Wasm engine…';
-    loadingReport = text => { if (valid()) { status.textContent = 'Loading · ' + text; el('.sim-intro p').textContent = text; } };
+    introTimer = setTimeout(() => {
+      introTimer = null;
+      if (valid() && canvas.hidden) intro.hidden = false;
+    }, 120);
+    loadingReport = text => {
+      if (!valid()) return;
+      status.textContent = 'Loading · ' + text;
+      el('.sim-intro p').textContent = text;
+      if (canvas.hidden) intro.hidden = false;
+    };
     try {
       const bytes = await data().finally(() => { loadingReport = null; });
       if (app.sound) sound ??= createSoundPlayer({ wad: bytes });
@@ -907,6 +945,7 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
       showPlayers(booted.frame.players);
       soundable = !!booted.sound;
       renderSound();
+      if (introTimer) { clearTimeout(introTimer); introTimer = null; }
       canvas.hidden = false;
       intro.hidden = true;
       status.textContent = '';
@@ -943,15 +982,52 @@ export function mountSimulation(body, { app, win, os, session, tabId, canWrite, 
         announceWatcher();
         watchTimer = setInterval(announceWatcher, 10_000);
       }
+      let lastCursorSentAt = 0;
+      broadcastCursor = at => {
+        if (!valid() || document.hidden || app.pointer !== 'life') return;
+        const nowMs = performance.now();
+        if (at && nowMs - lastCursorSentAt < 50) return;
+        lastCursorSentAt = nowMs;
+        const colour = seat >= 0 ? seatColour(seat).hex : WATCHER_COLOUR.hex;
+        const payload = at ? { x: at[0], y: at[1], colour, name: myLabel() ?? '' } : { gone: true };
+        void joined.signals.send('cursor', payload).catch(() => {});
+      };
+      const cursorSweep = app.pointer === 'life' ? setInterval(() => {
+        if (remoteCursors.size > 0) drawGhost(hoverCell && [hoverCell.x, hoverCell.y]);
+      }, 900) : null;
       lifetime.addEventListener('abort', () => {
         if (watchTimer) clearInterval(watchTimer);
+        if (cursorSweep) clearInterval(cursorSweep);
+        broadcastCursor = () => {};
+        remoteCursors.clear();
         joined.close();
         viewersOf = () => [];
       }, { once: true });
       void (async () => {
-        for await (const frame of joined.signals.subscribe({ topics: ['sim', 'watch'], signal: lifetime })) {
+        for await (const frame of joined.signals.subscribe({ topics: ['sim', 'watch', 'cursor'], signal: lifetime })) {
           if (frame.topic === 'watch') {
             if (frame.authorId !== selfAuthor) lastSpectatorAt = performance.now();
+            continue;
+          }
+          if (frame.topic === 'cursor') {
+            if (frame.authorId === selfAuthor) continue;
+            const p = /** @type {{ gone?: boolean, x?: number, y?: number, colour?: string, name?: string } | null | undefined} */ (frame.payload);
+            if (!p || p.gone || !Number.isFinite(p.x) || !Number.isFinite(p.y)) {
+              remoteCursors.delete(frame.authorId);
+            } else {
+              const peerSeat = current.seats.findIndex(s => s?.author === frame.authorId);
+              const colour = typeof p.colour === 'string' && /^#[0-9a-f]{3,8}$/iu.test(p.colour)
+                ? p.colour
+                : (peerSeat >= 0 ? seatColour(peerSeat).hex : WATCHER_COLOUR.hex);
+              remoteCursors.set(frame.authorId, {
+                x: /** @type {number} */ (p.x),
+                y: /** @type {number} */ (p.y),
+                colour,
+                name: typeof p.name === 'string' ? p.name.slice(0, 24) : '',
+                at: performance.now(),
+              });
+            }
+            drawGhost(hoverCell && [hoverCell.x, hoverCell.y]);
             continue;
           }
           const from = current.seats.findIndex(s => s?.author === frame.authorId);
@@ -1498,7 +1574,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
       <button data-sim="pause">Pause</button><button data-sim="step" title="Advance one generation">Step</button></div>
     <div class="sim-board-options" hidden>${LIFE_BOARD_OPTIONS}</div>
     <div class="sim-scene">
-      <div class="sim-intro"><b></b><p></p></div>
+      <div class="sim-intro" hidden><b></b><p></p></div>
       <canvas class="sim-live" tabindex="0" hidden></canvas>
       <canvas class="sim-ghost" aria-hidden="true" hidden></canvas>
       <div class="sim-overlay" hidden tabindex="-1">
@@ -1691,7 +1767,10 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
     }
   }
 
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let soloIntroTimer = null;
   function stopLoop() {
+    if (soloIntroTimer) { clearTimeout(soloIntroTimer); soloIntroTimer = null; }
     if (timer) { clearInterval(timer); timer = null; }
     worker?.close();
     worker = null;
@@ -1706,8 +1785,16 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
     const gen = ++runId;
     const valid = () => !closed && gen === runId;
     el('.sim-intro p').textContent = 'Loading Wasm engine…';
+    soloIntroTimer = setTimeout(() => {
+      soloIntroTimer = null;
+      if (valid() && canvas.hidden) intro.hidden = false;
+    }, 120);
     try {
-      assetPromise ??= simulationData(app, text => { if (valid()) el('.sim-intro p').textContent = text; });
+      assetPromise ??= simulationData(app, text => {
+        if (!valid()) return;
+        el('.sim-intro p').textContent = text;
+        if (canvas.hidden) intro.hidden = false;
+      });
       const { bytes } = await assetPromise;
       if (!valid()) return;
       if (app.sound) sound ??= createSoundPlayer({ wad: bytes });
@@ -1718,6 +1805,7 @@ export function mountLocalSimulation(body, { app, visible = true, onReady = null
       showHud(booted.frame.players);
       soundable = !!booted.sound;
       renderSound();
+      if (soloIntroTimer) { clearTimeout(soloIntroTimer); soloIntroTimer = null; }
       canvas.hidden = false;
       intro.hidden = true;
       overlay.hidden = started;

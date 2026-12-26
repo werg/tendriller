@@ -1895,6 +1895,15 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .sb-net-warn { display: none; width: 7px; height: 7px; border-radius: 99px; flex: none; background: var(--os-warn); }
 #sb-session[data-net=warn] .sb-net-warn { display: inline-block; }
 #sb-session[data-net=danger] .sb-net-warn { display: inline-block; background: var(--os-danger); }
+.sb-p2p { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px; border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--os-ok) 38%, var(--os-line)); background: color-mix(in srgb, var(--os-ok) 12%, var(--os-surface));
+  color: var(--os-ink); font: 650 11px/1 var(--os-font-sans); letter-spacing: .01em; flex: none; user-select: none; }
+.sb-p2p[hidden] { display: none; }
+.sb-p2p[data-state=relay] { border-color: color-mix(in srgb, var(--os-warn) 42%, var(--os-line)); background: color-mix(in srgb, var(--os-warn) 10%, var(--os-surface)); }
+.sb-p2p-dot { width: 6px; height: 6px; border-radius: 99px; flex: none; background: var(--os-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--os-ok) 25%, transparent); animation: sb-p2p-pulse 2s ease-in-out infinite; }
+.sb-p2p[data-state=relay] .sb-p2p-dot { background: var(--os-warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--os-warn) 20%, transparent); animation: none; }
+@keyframes sb-p2p-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .sb-p2p-dot { animation: none; } }
 #topbar #sb-agent .app-icon { --s: 16px; border-radius: 5px; box-shadow: none; }
 #sb-agent[data-activity=working] .app-icon { animation: sb-agent-pulse 1.6s ease-in-out infinite; }
 #topbar #sb-agent[data-activity=trouble] { border-color: color-mix(in srgb, var(--os-warn) 65%, transparent); }
@@ -2144,6 +2153,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <span class="sb-net-warn" aria-hidden="true"></span>
             <b id="people-count" hidden>1</b>
           </button>
+          <span class="sb-p2p" id="sb-p2p" hidden title="Direct WebRTC peer connection status"><span class="sb-p2p-dot" aria-hidden="true"></span><span id="sb-p2p-text"></span></span>
           <button type="button" class="sb-chip" id="sb-agent" popovertarget="agent-pop" hidden aria-label="Agent">
             <span class="app-icon" data-icon="agent"></span>
             <span class="sb-chip-text" id="agent-activity-text">Agent</span>
@@ -2286,6 +2296,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <button type="button" role="menuitem" data-ctx="terminal"><span>New Terminal</span></button>
             <button type="button" role="menuitem" data-ctx="files"><span>Open Files</span></button>
             <button type="button" role="menuitem" data-ctx="preview"><span>Live Preview</span></button>
+            <button type="button" role="menuitem" data-ctx="edit-desktop"><span>Edit Desktop Live</span></button>
             <hr>
             <button type="button" role="menuitem" data-ctx="customize"><span>Customize Wallpaper &amp; Theme…</span></button>
             <button type="button" role="menuitem" data-ctx="rooms"><span>Launch or Join a Shared VM…</span></button>
@@ -2338,6 +2349,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <div class="dock-grid">
                 <button type="button" id="open-files"><span class="app-icon" data-icon="folder"></span><span class="app-name">Files</span></button>
                 <button type="button" id="open-preview"><span class="app-icon" data-icon="globe"></span><span class="app-name">Live Preview</span></button>
+                <button type="button" id="open-edit-desktop"><span class="app-icon" data-icon="remix"></span><span class="app-name">Edit Desktop Live</span></button>
                 <button type="button" id="open-shared-browser"><span class="app-icon" data-icon="browser"></span><span class="app-name">Shared Browser</span></button>
                 <button type="button" id="open-room-chat" data-shared-only disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
                 <button type="button" id="open-shared-rooms-drawer"><span class="app-icon" data-icon="rooms"></span><span class="app-name">Shared VMs</span></button>

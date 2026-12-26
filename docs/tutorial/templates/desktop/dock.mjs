@@ -28,6 +28,7 @@ export function closeDesktopDock() {
  * @param {(options: { forceNew: boolean }) => Promise<unknown>} options.openTerminal
  * @param {(button: HTMLElement) => (() => unknown) | null} [options.openPrivately]
  * @param {(() => unknown) | null} [options.openCustomize]
+ * @param {(() => unknown) | null} [options.openEditDesktop]
  * @param {(() => unknown) | null} [options.openSharedRooms]
  * @param {(() => unknown) | null} [options.toggleTheme]
  * @param {(() => unknown) | null} [options.showDesktop]
@@ -41,7 +42,7 @@ export function closeDesktopDock() {
 export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
   openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, reportError = () => {},
   openConnectAgent = () => {}, openTerminal, openPrivately = () => null,
-  openCustomize = null, openSharedRooms = null, toggleTheme = null, showDesktop = null, commands = () => [],
+  openCustomize = null, openEditDesktop = null, openSharedRooms = null, toggleTheme = null, showDesktop = null, commands = () => [],
   setTour, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
   // "New Terminal" always opens a fresh terminal in the active scope (private or shared).
   $('open-local-shell').onclick = () => {
@@ -51,6 +52,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
   if ($('open-pi')) $('open-pi').onclick = () => void launchProcApp('pi', { kind: 'tui', tty: { cols: 72, rows: 16, raw: true }, args: ['pi', '/mnt/shared'] });
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'Files', 'file-explorer'); };
   if ($('open-preview')) $('open-preview').onclick = () => { setTour(false); openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview'); };
+  if ($('open-edit-desktop') && openEditDesktop) $('open-edit-desktop').onclick = () => { setTour(false); openEditDesktop(); };
   if ($('open-shared-browser')) $('open-shared-browser').onclick = () => { setTour(false); openLocalWorkspaceApp('local-browser', 'Shared Browser', 'shared-browser'); };
   const openForksGallery = () => {
     setTour(false);
@@ -160,6 +162,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     }
     const allWins = getWindows();
     if (openSharedRooms) items.push({ cat: 'Action', icon: 'rooms', label: 'Shared VMs · Join or Launch', hint: 'Multiplayer VM', run: () => openSharedRooms() });
+    if (openEditDesktop) items.push({ cat: 'Action', icon: 'remix', label: 'Edit Desktop Live · Customize & Rebuild /src', hint: 'Self-hosting', run: () => openEditDesktop() });
     if (openCustomize) items.push({ cat: 'Action', icon: 'palette', label: 'Customize OS · Wallpaper, Theme & Name', hint: 'Appearance', run: () => openCustomize() });
     if (toggleTheme) items.push({ cat: 'Action', icon: 'palette', label: 'Toggle Dark / Light Theme', hint: 'Theme', run: () => toggleTheme() });
     // What the status bar keeps in popovers (session, agent, trust, time travel) is one search away here.
