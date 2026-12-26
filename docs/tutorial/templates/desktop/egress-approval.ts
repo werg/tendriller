@@ -8,10 +8,11 @@ import { resolveDesktopDomain } from './domain-id.ts';
 // processes' requests; nothing goes through the host.
 //
 // What a person sees: a dialog that says who (which program, started by you), what (the site and
-// the address) and why (the program asked for it), with Allow once, Always allow <site> (for
-// downloads only: a request that sends data always asks) and Don't allow. Remembered sites are
-// listed under "Network access you allowed", where each can be revoked. The choices live in this
-// browser profile's page storage, so removing the page's data from the device forgets them.
+// the address) and why (the program asked for it), with Allow once, Always allow <site> and
+// Don't allow. Always allow remembers the site for later requests, including ones that send
+// data. Remembered sites are listed under "Network access you allowed", where each can be
+// revoked. The choices live in this browser profile's page storage, so removing the page's
+// data from the device forgets them.
 //
 //   approvalMemory(storage)          remembered sites: list, remembered, remember, revoke
 //   createApprover({ memory, ask })  the gateway's approve({ origin, method, program, pid, url, urls })
@@ -89,10 +90,10 @@ export function approvalMemory(storage: Store | null | undefined, { now = () => 
 }
 
 /**
- * The gateway's `approve`: a remembered site answers 'origin' without asking (downloads only);
- * otherwise `ask(request)` resolves to 'once', 'always' or 'deny'. One question at a time, so a
- * burst of requests (pip's index page, then its files) never stacks dialogs; a site allowed
- * always while others waited answers them too.
+ * The gateway's `approve`: a remembered site answers 'origin' without asking; otherwise
+ * `ask(request)` resolves to 'once', 'always' or 'deny'. One question at a time, so a burst
+ * of requests (pip's index page, then its files) never stacks dialogs; a site allowed always
+ * while others waited answers them too.
  */
 export function createApprover({ memory, ask }: { memory: Pick<ReturnType<typeof approvalMemory>, 'remembered' | 'remember'>; ask: Ask }) {
   let queue: Promise<unknown> = Promise.resolve();
@@ -112,14 +113,13 @@ export function createApprover({ memory, ask }: { memory: Pick<ReturnType<typeof
     urls?: readonly string[];
   }): Promise<HttpApproval> {
     const verb = String(method || 'GET').toUpperCase();
-    const download = SAFE_METHODS.has(verb);
     const turn = queue.then(async (): Promise<HttpApproval> => {
-      if (download && memory.remembered(origin)) return 'origin';
+      if (memory.remembered(origin)) return 'origin';
       let choice: string;
-      try { choice = await ask({ origin, method: verb, program, pid, url, urls, canRemember: download }); }
+      try { choice = await ask({ origin, method: verb, program, pid, url, urls, canRemember: true }); }
       catch { choice = 'deny'; }
-      if (choice === 'always' && download) { memory.remember(origin, program); return 'origin'; }
-      if (choice === 'once' || choice === 'always') return 'once';
+      if (choice === 'always') { memory.remember(origin, program); return 'origin'; }
+      if (choice === 'once') return 'once';
       return 'denied';
     });
     queue = turn.catch(() => {});
@@ -297,20 +297,22 @@ export function mountEgress({
 const hostOf = (origin: string): string => { try { return new URL(origin).host; } catch { return String(origin); } };
 
 /** The question, in plain words: who asks, for what, and what happens to the answer. */
-export function approvalText({ origin, method, program, pid, url, urls = [], canRemember }: Omit<ApprovalRequest, 'program' | 'pid' | 'url'> & Partial<ApprovalRequest>) {
+export function approvalText({ origin, method = 'GET', program, pid, url, urls = [] }: Omit<ApprovalRequest, 'program' | 'pid' | 'url'> & Partial<ApprovalRequest>) {
   const site = hostOf(origin);
   const who = program ?? 'A program';
   const many = urls.length > 1;
-  const what = canRemember ? `download ${many ? `${urls.length} files ` : ''}from ${site}` : `send data to ${site} (${method})`;
+  const verb = String(method || 'GET').toUpperCase();
+  const download = SAFE_METHODS.has(verb);
+  const what = download ? `download ${many ? `${urls.length} files ` : ''}from ${site}` : `send data to ${site} (${verb})`;
   return {
-    title: canRemember ? `Allow ${who} to use the network?` : `Allow ${who} to send data?`,
+    title: download ? `Allow ${who} to use the network?` : `Allow ${who} to send data?`,
     lead: `${who}${pid ? ` (${pid})` : ''}, which you started, wants to ${what}.`,
     detail: url ?? origin,
     // The rest of what one answer releases
     more: many ? { label: `and ${urls.length - 1} more`, urls: urls.slice(1) } : null,
     note: `Your browser makes ${many ? `these ${urls.length} requests` : 'this one request'} directly to the site, without cookies or saved logins. ` +
       'The answer is saved in this page, so everyone here sees the same result.',
-    always: canRemember ? `Always allow ${site}` : null,
+    always: `Always allow ${site}`,
   };
 }
 
@@ -384,7 +386,7 @@ export function showApprovals({ memory, openDialog, doc = globalThis.document }:
   render();
   const off = memory.onChange(render);
   const intro = doc.createElement('p');
-  intro.textContent = 'Programs you start may download from these sites without asking. Revoke one to be asked again. Sending data always asks.';
+  intro.textContent = 'Programs you start may use these sites without asking. Revoke one to be asked again.';
   const dialog = openDialog({ title: 'Network access you allowed', body: [intro, list], actions: [{ text: 'Done', value: 'done' }] });
   void dialog.closed.then(off);
   return dialog;

@@ -1,5 +1,5 @@
 // Network access approved by the person who started the program (docs/tutorial/templates/desktop/
-// egress-approval.ts): remembered sites, the question queue, writes that always ask, revoke, and one real gateway
+// egress-approval.ts): remembered sites, the question queue, Always allow for writes, revoke, and one real gateway
 // (@chronolog/wasm-os/http) releasing this owner's request and nobody else's.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -68,16 +68,27 @@ test('Allow once asks again; Always allow remembers the site; Don’t allow refu
   assert.equal(approvalMemory(storage).remembered(PYPI), true);
 });
 
-test('a request that sends data always asks, even to a remembered site, and cannot be remembered', async () => {
-  const memory = approvalMemory(memoryStorage());
-  memory.remember(PYPI, 'pip (Python)');
+test('Always allow remembers a site for later requests, including ones that send data', async () => {
+  const memory = approvalMemory(memoryStorage(), { now: () => 1000 });
   const asked: ApprovalRequest[] = [];
-  const approve = createApprover({ memory, ask: async request => { asked.push(request); return 'always'; } });
-  assert.equal(await approve({ origin: PYPI, method: 'POST' }), 'once', 'Always for a write is only once');
-  assert.equal(asked.length, 1, 'a write to a remembered site still asks');
-  assert.equal(asked[0].canRemember, false);
-  assert.equal(memory.list().length, 1);
-  assert.equal(approvalText(asked[0]).always, null);
+  const answers: Array<'always' | 'deny'> = ['always', 'deny', 'always'];
+  const approve = createApprover({ memory, ask: async request => { asked.push(request); return answers.shift() ?? ''; } });
+  assert.equal(await approve({ origin: PYPI, method: 'POST', program: 'Python', pid: 'py-1', url: PYPI + '/upload' }), 'origin');
+  assert.equal(asked.length, 1, 'the first write asks');
+  assert.deepEqual(asked[0], { origin: PYPI, method: 'POST', program: 'Python', pid: 'py-1', url: PYPI + '/upload', urls: [PYPI + '/upload'], canRemember: true });
+  assert.equal(approvalText(asked[0]).always, 'Always allow pypi.org');
+  assert.match(approvalText(asked[0]).lead, /send data to pypi\.org \(POST\)/u);
+  assert.deepEqual(memory.list(), [{ origin: PYPI, program: 'Python', at: 1000 }]);
+  assert.equal(await approve({ origin: PYPI, method: 'POST' }), 'origin', 'a remembered site does not ask for a write');
+  assert.equal(await approve({ origin: PYPI, method: 'GET' }), 'origin', 'a remembered site does not ask for a download');
+  assert.equal(asked.length, 1);
+  // Another site's write is asked about, and refused.
+  assert.equal(await approve({ origin: 'https://example.org', method: 'PUT' }), 'denied');
+  assert.equal(asked.length, 2);
+  assert.equal(memory.remembered('https://example.org'), false);
+  memory.revoke(PYPI);
+  assert.equal(await approve({ origin: PYPI, method: 'DELETE' }), 'origin', 'a revoked site is asked again');
+  assert.equal(asked.length, 3);
 });
 
 test('one answer for many addresses: the question counts and names every one of them', async () => {
@@ -115,10 +126,11 @@ test('one question at a time: requests waiting behind an Always allow are answer
   const approve = createApprover({ memory, ask: () => { asks++; return new Promise(resolve => { release = resolve; }); } });
   const first = approve({ origin: PYPI, program: 'pip (Python)' });
   const second = approve({ origin: PYPI, program: 'pip (Python)' });
+  const third = approve({ origin: PYPI, method: 'POST', program: 'pip (Python)' });
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(asks, 1, 'the second request waits for the first answer');
+  assert.equal(asks, 1, 'the later requests wait for the first answer');
   release?.('always');
-  assert.deepEqual(await Promise.all([first, second]), ['origin', 'origin']);
+  assert.deepEqual(await Promise.all([first, second, third]), ['origin', 'origin', 'origin']);
   assert.equal(asks, 1);
 });
 
