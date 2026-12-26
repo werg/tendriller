@@ -405,9 +405,9 @@ test('page_fs writes to /src compare and swap on the hash the read returned', as
   assert.equal(fsFiles.get('/src/app.js'), 'let a = 4\n');
 });
 
-test('page_fs writes a file with expectedVersion null only where there is none', async () => {
+test('page_fs_write writes a file with expectedVersion null only where there is none', async () => {
   const { session, files } = makeMockSession();
-  const write = (/** @type {string} */ content) => dispatchSandboxMcpTool(session, 'page_fs', { op: 'write', path: '/shared/once.txt', content, expectedVersion: null });
+  const write = (/** @type {string} */ content) => dispatchSandboxMcpTool(session, 'page_fs_write', { op: 'write', path: '/shared/once.txt', content, expectedVersion: null });
   await write('first\n');
   await assert.rejects(write('second\n'), (/** @type {Error & { code?: string }} */ err) => err.code === 'vfs:version_conflict');
   assert.equal(files.get('/shared/once.txt')?.text, 'first\n');

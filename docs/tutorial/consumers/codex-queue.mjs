@@ -56,7 +56,7 @@ import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 /** @typedef {{ page: string, pageId: string, supported: boolean, missing: string[], docs?: string, next?: string }} RequestSupport */
 const executeFile = promisify(execFile);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/u;
-const DEVICE = /^[a-f0-9]{3904}$/u;
+import { DEVICE_ID_RE as DEVICE, answeredBy, channelOf, messageOf } from './queue-core.mjs';
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 const digest = (/** @type {unknown} */ value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(Error(message), { code });
@@ -166,20 +166,6 @@ export async function checkCodexQueueSupport(options) {
     throw fail('CODEX_QUEUE_UNSUPPORTED', 'This Codex CLI must support queue --thread --message --resume --remote.');
   }
 }
-
-/** An `agent/message` payload, as written by whoever sent it. @param {RetainedEvent} event */
-const payloadOf = event => /** @type {{ channel?: unknown, to?: unknown, hopCount?: unknown, expectReply?: unknown } | null | undefined} */ (event.payload);
-const channelOf = (/** @type {RetainedEvent} */ event) => (payloadOf(event)?.channel === 'agents' ? 'agents' : 'chat');
-const messageOf = (/** @type {RetainedEvent} */ event) => {
-  const payload = payloadOf(event);
-  return { author: event.author, operationId: event.operationId, channel: /** @type {AgentMessage['channel']} */ (channelOf(event)),
-    to: /** @type {string[]} */ (Array.isArray(payload?.to) ? payload.to : []),
-    hopCount: Number.isSafeInteger(payload?.hopCount) ? /** @type {number} */ (payload?.hopCount) : 0,
-    expectReply: payload?.expectReply !== false };
-};
-// This agent's durable reply, under the shared workspace signer, answers the message.
-const answeredBy = (/** @type {Pick<AgentFeed, 'messages' | 'activity'>} */ feed, /** @type {string} */ self) => new Set([...feed.messages, ...feed.activity]
-  .flatMap(item => item.author === self && item.inReplyTo ? [JSON.stringify([item.inReplyTo.author, item.inReplyTo.operationId])] : []));
 
 /**
  * A request is a selected-channel agentMessage this agent should answer under the roster read now.

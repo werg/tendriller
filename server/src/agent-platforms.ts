@@ -113,7 +113,7 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
   ]),
   makePlatform("hermes", "Hermes", "cli-and-mcp", (base) => [
     `Begin with ${base}/api/readiness, ${base}/api/service, ${base}/.well-known/tendriller.json, and ${base}/docs/BUILD_AN_APP.md.`,
-    `Choose \`sql\` or \`events\` profile before installing the immutable release kit, and deliver the verified live page URL.`,
+    `Install the standalone \`tendril\` binary from this service, create the page with \`tendril page new\`, and deliver the verified live page URL.`,
   ]),
 ];
 

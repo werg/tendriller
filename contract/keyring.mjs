@@ -16,12 +16,8 @@
 // - `recovery`: a Home recovery code;
 // - `home`: a Personal Home's link to a page (its secret kept in Home's access group).
 import { deriveLogPrincipal } from '@chronolog/peer-session/log-service';
+import { bytesToHex, hexToBytes } from './codec.mjs';
 /** @typedef {'account' | 'page' | 'recovery' | 'home'} KeyringScope */
-
-/** @param {Uint8Array} bytes */
-const bytesToHex = bytes => { let out = ''; for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0'); return out; };
-/** @param {string} hex */
-const hexToBytes = hex => { const out = new Uint8Array(hex.length / 2); for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16); return out; };
 
 export const KEYRING_SUBJECT = 'keyring';
 /** @type {readonly KeyringScope[]} */

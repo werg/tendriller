@@ -1,16 +1,20 @@
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { MLDSA65_PUBLIC_KEY_BYTES } from '@chronolog/peer-session/browser';
 
+/** @type {import('@chronolog/peer-session/browser').ApplicationInputSchema} */
 const id = { type: 'string', minLength: 1, maxLength: 128 };
+/** @type {import('@chronolog/peer-session/browser').ApplicationInputSchema} */
 const signerKeySchema = {
   anyOf: [
     { type: 'string', minLength: 64, maxLength: 64 },
     { type: 'string', minLength: MLDSA65_PUBLIC_KEY_BYTES * 2, maxLength: MLDSA65_PUBLIC_KEY_BYTES * 2 },
   ],
 };
+/** @type {import('@chronolog/peer-session/browser').ApplicationInputSchema} */
 const quantity = { type: 'integer', minimum: 0, maximum: 1_000_000 };
 
 // These schemas are embedded in the pinned program and used by generated clients.
+/** @type {Record<string, { description: string, input: import('@chronolog/peer-session/browser').ApplicationInputSchema }>} */
 export const inventoryCommands = {
   initialize: {
 description: 'Create inventory tables, RLS triggers, and initial rows as an atomic SQLite-CAS migration.',
@@ -55,6 +59,7 @@ input: { type: 'object', properties: { sql: { type: 'string', minLength: 1, maxL
   }
 };
 
+/** @type {Record<string, { description: string, input: import('@chronolog/peer-session/browser').ApplicationInputSchema }>} */
 export const inventoryQueries = {
   inventory: {
 description: 'Derive rows, balances, details and schema from one coherent current local snapshot.',
@@ -62,7 +67,7 @@ input: { type: 'null' }
   },
   schema: {
 description: 'Inspect SQLite-CAS tables, columns, user-owned objects, and active write RLS policies.',
-input: { type: 'object', properties: {} }
+input: { type: 'object', properties: {}, additionalProperties: false }
   },
   sql: {
 description: 'Execute a read-only SQL query against the deterministic SQLite-CAS inventory state.',

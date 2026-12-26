@@ -77,3 +77,45 @@ export function validName(name) {
   // eslint-disable-next-line no-control-regex
   return typeof name === 'string' && name.length > 0 && name.length <= MAX_NAME && name.trim().length > 0 && !/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/u.test(name);
 }
+
+/**
+ * Bind a page session's 64-hex principal identity and admission roster into reusable `isMe`,
+ * `nameOf`, and `resolve` helpers (replacing hand-rolled identity logic across templates).
+ * @param {{ readonly id?: string | null, readonly identity?: { readonly id?: string | null, readonly principalId?: string | null, readonly publicKey?: string | null } | null }} session
+ * @param {{
+ *   getMembers?: () => Iterable<NamedMember & { readonly principalId?: string, readonly self?: boolean, readonly label?: string | null, readonly subject?: string | null }> | null | undefined,
+ *   setResolver?: ((fn: (key: string) => { name: string, kind?: string } | null) => void) | null,
+ * }} [options]
+ */
+export function bindSessionIdentity(session, { getMembers = () => [], setResolver = null } = {}) {
+  const principalId = String(session?.identity?.principalId ?? session?.identity?.id ?? session?.id ?? session?.identity?.publicKey ?? '').toLowerCase();
+  const publicKey = String(session?.identity?.publicKey ?? '').toLowerCase();
+  const isMe = (/** @type {unknown} */ value) => {
+    if (typeof value !== 'string' || !value) return false;
+    const low = value.toLowerCase();
+    return (Boolean(principalId) && low === principalId) || (Boolean(publicKey) && low === publicKey);
+  };
+  const findMember = (/** @type {string} */ low) => {
+    for (const m of getMembers() ?? []) {
+      const mId = String(m?.principalId ?? m?.principalHex ?? m?.publicKey ?? '').toLowerCase();
+      if (mId && mId === low) return m;
+    }
+    return null;
+  };
+  const resolve = (/** @type {string} */ key) => {
+    if (!key) return null;
+    const low = String(key).toLowerCase();
+    if (isMe(low)) return { name: 'You' };
+    const hit = findMember(low);
+    if (!hit) return null;
+    if (hit.self) return { name: 'You' };
+    const name = hit.displayName?.trim() || hit.label?.trim() || anonymousLabel(low);
+    return { name, ...(hit.subject ? { kind: hit.subject } : {}) };
+  };
+  const nameOf = (/** @type {string | null | undefined} */ key) => {
+    if (!key) return 'Anonymous';
+    return resolve(key)?.name ?? anonymousLabel(key);
+  };
+  if (typeof setResolver === 'function') setResolver(resolve);
+  return Object.freeze({ principalId, publicKey, isMe, nameOf, resolve });
+}

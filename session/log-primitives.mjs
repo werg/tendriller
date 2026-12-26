@@ -38,19 +38,10 @@ export function isQuorumRequired(err) {
   return err instanceof Error && /** @type {Error & { code?: string }} */ (err).code === 'AUTHORITY_QUORUM_REQUIRED';
 }
 
-/** @param {Uint8Array} bytes */
-export function bytesToHex(bytes) {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
-  return out;
-}
+import { bytesToHex, hexToBytes as decodeHex } from '../contract/codec.mjs';
+export { bytesToHex };
 
 /** @param {string} hex */
 export function hexToBytes(hex) {
-  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[0-9a-fA-F]*$/u.test(hex)) {
-    throw new Error('INVALID_HEX');
-  }
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return out;
+  try { return decodeHex(hex); } catch { throw new Error('INVALID_HEX'); }
 }

@@ -22,6 +22,8 @@ import {
 import { createNotesReader } from './domain.mjs';
 import { preparePhotoSource } from './evidence.mjs';
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
+import { bindSessionIdentity } from '@tendriller/kit/helpers/member-names';
+import { rejectionFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { pageApiBase } from '@tendriller/kit/helpers/page-api';
 
 // A shared notebook: write on any device, even offline. Every note opens on its own page (#/notes/<id>);
@@ -90,7 +92,7 @@ let media;
 let mediaUrls;
 /** @type {ReturnType<typeof createSignalRequests> | undefined} */
 let appRequests;
-let me = /** @type {string | null} */ (null);
+let me = /** @type {ReturnType<typeof bindSessionIdentity> | null} */ (null);
 /** @type {Note[]} */
 let notes = [];
 /** @typedef {{ value: unknown, stale?: boolean, revision?: { digest?: string } }} NotesSnapshot */
@@ -230,8 +232,8 @@ const collection = mountCollection(notesBox, {
   },
   filters: [
     { id: 'all', label: 'All' },
-    { id: 'mine', label: 'Yours', test: n => n.author === me },
-    { id: 'others', label: 'From others', test: n => n.author !== me },
+    { id: 'mine', label: 'Yours', test: n => Boolean(me?.isMe(n.author)) },
+    { id: 'others', label: 'From others', test: n => !me?.isMe(n.author) },
   ],
   sorts: [
     { id: 'new', label: 'Newest first', compare: (a, b) => ts(b) - ts(a) || (a.id < b.id ? 1 : -1) },
@@ -470,7 +472,7 @@ function outboxReason(watch) {
   if (inspection === null) return { kind: 'unsent', text: 'Not saved yet. Your words are kept here.' };
   if (!inspection) return null;
   if (inspection.excluded) return { kind: 'late', text: 'This edit arrived too late to count.' };
-  if (inspection.materialized?.outcome === 'rejected') return { kind: 'rejected', text: `Another edit landed first${inspection.materialized.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : ''}.` };
+  if (inspection.materialized?.outcome === 'rejected') return { kind: 'rejected', text: rejectionFeedback(inspection.materialized, { fallback: `Another edit landed first${inspection.materialized.rejectionCode ? ` (${inspection.materialized.rejectionCode})` : ''}.` }) };
   return null;
 }
 let outboxSignature = '';
@@ -623,12 +625,13 @@ async function connect() {
       onRetry: ({ delayMs }) => { retryNotice = `Can’t reach the server. Trying again in ${Math.ceil(delayMs / 1000)} s; your draft stays on this device.`; renderConnection(); },
     });
     retryNotice = '';
-    session = attachment.session; me = session.identity.publicKey;
+    session = attachment.session; me = bindSessionIdentity(session);
     reads = currentSnapshotReads(session);
     // People and devices by name where the notebook knows one; "You" for this device.
     setIdentityResolver(key => {
-      if (key === me) return { name: 'You' };
-      const member = admissionState?.members?.find(item => item.publicKey?.toLowerCase() === key);
+      if (me?.isMe(key)) return { name: 'You' };
+      const low = typeof key === 'string' ? key.toLowerCase() : '';
+      const member = admissionState?.members?.find(item => item.principalId?.toLowerCase() === low || item.publicKey?.toLowerCase() === low);
       const label = member?.label && !/^browser device$/i.test(member.label) ? member.label : null;
       if (member) return { name: label ?? undefined, kind: member.subject === 'agent' ? 'agent' : 'person' };
       // A guest's note carries the name it wrote under, if it kept one

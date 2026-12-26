@@ -120,23 +120,40 @@ export const topics = Object.freeze({
   // The declared owner-only key group keeps this topic on the owner's devices.
   personal: Object.freeze({ module: '@app/memory' }),
 });
-// Its declared key groups, as template.json declares them (the page's Worker creates a browser-first log with them)
-export const groups = Object.freeze({ personal: Object.freeze({ members: ['owner'], agents: false, topics: ['personal'] }) });
+// Its declared key groups, matching tendril.json (the page's Worker creates a browser-first log with them).
+export const groups = Object.freeze({
+  personal: Object.freeze({ members: ['owner'], agents: false, topics: ['personal'] }),
+});
 
 // The owner is a visible part of each route. No argument can redirect a signed command.
+/** @param {string} name @param {string} topic */
 export function knowledgeCommandName(name, topic) {
   return topic === 'personal' ? 'personal' + name[0].toUpperCase() + name.slice(1) : name;
 }
+/** @typedef {{ id: string, title: string, body: string, tags: string[], author: string, createdAt?: string, updatedAt?: string, embedModel?: string, score?: number, lexicalRank?: number, vectorDistance?: number }} Memory */
+/** @typedef {{ initialized: boolean, items: Memory[], tags: { name: string, count: number }[], total: number }} Knowledge */
+
+/**
+ * @template {{ description: string }} Contract
+ * @template Options, Defined
+ * @param {Record<string, Contract>} contracts
+ * @param {(options: Options) => Defined} define
+ * @param {'command' | 'query'} method
+ */
 const routes = (contracts, define, method) => Object.fromEntries(
   ['memory', 'personal'].flatMap(topic => Object.entries(contracts).map(([name, contract]) => [
-    knowledgeCommandName(name, topic), define({ ...contract, description: (topic === 'personal' ? 'Personal: ' : 'Shared: ') + contract.description, topic, [method]: name }),
+    knowledgeCommandName(name, topic), define(/** @type {Options} */ ({ ...contract, description: (topic === 'personal' ? 'Personal: ' : 'Shared: ') + contract.description, topic, [method]: name })),
   ])),
 );
 
+/**
+ * @param {import('@chronolog/peer-session').LogReadView} view
+ * @param {{ topic?: string, query?: string, mode?: string, tag?: string, limit?: number }} [params]
+ */
 export const deriveKnowledge = (view, params = {}) => {
   const { topic = 'memory', ...args } = params;
   if (topic !== 'memory' && topic !== 'personal') throw new Error('Unknown knowledge topic');
-  return view.query(topic, { query: 'search', arguments: args });
+  return /** @type {Promise<Knowledge>} */ (view.query(topic, { query: 'search', arguments: args }));
 };
 
 export const definition = defineApplication({

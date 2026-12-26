@@ -10,16 +10,17 @@ import {
   mldsa65PublicKeyFromSeedSync, signMLDSA65Sync, verifyMLDSA65,
 } from '@chronolog/peer-session/signing';
 
+import { bytesToHex, hexToBytes as decodeHex } from './codec.mjs';
+
 export const SIGNING_ALGORITHM = CHRONOLOG_ALGORITHM;
 export const SIGNING_CONTEXT = CHRONOLOG_CONTEXT;
 export const SIGNING_PUBLIC_KEY_BYTES = MLDSA65_PUBLIC_KEY_BYTES;
 export const SIGNATURE_BYTES = MLDSA65_SIGNATURE_BYTES;
-/** @param {Uint8Array} bytes */
-export const bytesToHex = bytes => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+export { bytesToHex };
 /** @param {string} hex */
 export function hexToBytes(hex) {
   if (typeof hex !== 'string' || !/^(?:[0-9a-f]{2})+$/u.test(hex)) throw new TypeError('Expected canonical lowercase hex');
-  return Uint8Array.from(hex.match(/../gu) ?? [], byte => parseInt(byte, 16));
+  return decodeHex(hex);
 }
 /** @param {Uint8Array} seed */
 function checkSeed(seed) {

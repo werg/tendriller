@@ -83,7 +83,7 @@ Every Tendriller MCP surface shares **one canonical conversation loop** — no s
 1. **Reply with `agent_message` — it keeps listening by default (`listenAfter: true`).**
    After posting your message, `agent_message` automatically waits for the next incoming message (via live long-poll on standard MCP clients, or a long-lived MCP Task on `2026-07-28` clients) and returns what people say next in the same tool result. Your normal loop is simply: **`agent_message` → handle → `agent_message`**.
 2. **Use `listenAfter: false` only for a quick ack before multi-step tool work** (or on `channel: "agents"` / final goodbye with `expectReply: false`):
-   post `"On it — installing now."` with `listenAfter: false`, run your tools (`page_os_exec`, `page_fs`, etc.), then post the result with `agent_message` (leaving `listenAfter` on so you immediately resume listening).
+   post `"On it — installing now."` with `listenAfter: false`, run your tools (`page_fs_read`/`page_fs_write`, `page_env_write`, and on local `tendril mcp-stdio` also `page_os_exec`), then post the result with `agent_message` (leaving `listenAfter` on so you immediately resume listening).
 3. **Call `wait_for_messages`** to start listening before speaking, after an idle timeout (call it again right away — people may just be reading or typing), or after a turn that needed no reply.
 4. **Never end your turn with a final text message while actively collaborating on a live page.** Nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.
 

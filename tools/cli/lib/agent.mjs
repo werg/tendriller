@@ -7,6 +7,7 @@ import { ownerRestores, reseedPublication } from './page-lifecycle.mjs';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, watch as watchFiles, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
+import { samePrincipal } from '@tendriller/core/principal';
 import { attachAgentContentPinner } from '@tendriller/core/publication-blobs';
 import { pullAgentConnections } from './connections.mjs';
 import { createAgentHealthTracker, peerLinkReporter } from './health.mjs';
@@ -112,7 +113,8 @@ function appendPageError(/** @type {string | null} */ directory, /** @type {Page
 /** @param {PageOwner['session']} session @param {string} authorId */
 async function isAdmittedErrorSender(session, authorId) {
   if (!authorId || typeof authorId !== 'string') return false;
-  if (session?.identity?.publicKey && authorId === session.identity.publicKey) return true;
+  const selfId = session?.identity?.principalId ?? session?.identity?.id ?? session?.identity?.publicKey ?? null;
+  if (selfId && samePrincipal(authorId, selfId)) return true;
   try {
     return await session?.can?.('reader', authorId) === true
       || await session?.can?.('writer', authorId) === true

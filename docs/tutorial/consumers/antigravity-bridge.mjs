@@ -76,7 +76,7 @@ import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
 /** @typedef {{ page: string, pageId: string, supported: boolean, missing: string[], docs?: string, next?: string }} RequestSupport */
 const executeFile = promisify(execFile);
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
-const DEVICE = /^[a-f0-9]{3904}$/u;
+import { DEVICE_ID_RE as DEVICE, answeredBy, channelOf, messageOf } from './queue-core.mjs';
 const SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/u;
 const BROADCAST_ID = /^bc_[a-z2-7]{26}$/u;
 const CHANNELS = new Set(['chat', 'agents']);
@@ -706,23 +706,6 @@ export function createHeadlessStreamDriver(options, { onState = () => {} } = {})
     },
   });
 }
-
-/** An `agent/message` payload, as written by whoever sent it. @param {RetainedEvent} event */
-const payloadOf = event => /** @type {{ channel?: unknown, to?: unknown, hopCount?: unknown, expectReply?: unknown } | null | undefined} */ (event.payload);
-const channelOf = (/** @type {RetainedEvent} */ event) => (payloadOf(event)?.channel === 'agents' ? 'agents' : 'chat');
-const messageOf = (/** @type {RetainedEvent} */ event) => {
-  const payload = payloadOf(event);
-  return {
-    author: event.author,
-    operationId: event.operationId,
-    channel: /** @type {AgentMessage['channel']} */ (channelOf(event)),
-    to: /** @type {string[]} */ (Array.isArray(payload?.to) ? payload.to : []),
-    hopCount: Number.isSafeInteger(payload?.hopCount) ? /** @type {number} */ (payload?.hopCount) : 0,
-    expectReply: payload?.expectReply !== false,
-  };
-};
-const answeredBy = (/** @type {Pick<AgentFeed, 'messages' | 'activity'>} */ feed, /** @type {string} */ self) => new Set([...feed.messages, ...feed.activity]
-  .flatMap(item => item.author === self && item.inReplyTo ? [JSON.stringify([item.inReplyTo.author, item.inReplyTo.operationId])] : []));
 
 /**
  * @param {RetainedEvent} event

@@ -77,7 +77,7 @@ returns release notices in `releaseChannel.active` with the source and cut that 
 Use `--ack ID` for a host notice and `--ack-advisory ID` for a channel advisory. Acknowledging
 a notice on one feed leaves the other feed unchanged.
 
-Local MCP clients can read the same feeds through `system_broadcasts`. Hosted MCP
+Local MCP clients can read the same feeds through `get_broadcasts`. Hosted MCP
 `get_broadcasts` reads the host's scheduled cache when its operator has configured a
 release log. Check `releaseChannel.stale` before relying on a hosted notice. On a pinned
 host, deploy-time changelog entries are excluded from the host broadcast feed.
@@ -500,7 +500,7 @@ tendril os presence announce --label "Atlas" --handle atlas --phase inspecting -
 tendril os chat read [--limit 30]
 tendril os chat send --handle atlas [--reply-to <author:opId>] "Hello!"
 tendril os chat receipt --reply-to <author:opId> --state thinking|seen|done
-tendril os chat wait --label "Atlas" --handle atlas --after <cursor> --timeout 300
+tendril listen <slug>
 tendril os fs list /shared
 tendril os fs read /shared/app/page.tsx
 tendril os fs write /shared/notes.txt --text "hello"
@@ -543,7 +543,7 @@ nothing. Changing a page's environment takes an administrator. Anyone else is to
 members: `pkg add figlet` in its terminal, then the same `tendril os env add` once they approved it.
 `tendril os pkg scaffold-nix <dir>` starts an own command from a template.
 
-`tendril os chat wait` holds live `who` + `activity` + `agent` presence while waiting push-based for new Room Chat messages (zero polling), automatically emits a `seen` receipt when messages arrive, enriches each message with `replyTo` (`<author:opId>` of the thread root), and returns `{ event: "messages" | "timeout", cursor, next }`. Launch it in the background (non-daemon `IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code), reply in-thread with `--reply-to <replyTo>`, and re-arm with `--after <cursor>` after every reply and every `timeout`.
+Use `tendril listen <slug>` (or `tendril hub wait` / `tendril session wait`, or MCP `wait_for_messages` / `agent_message({ listenAfter: true })`) to wait push-based for new Room Chat messages (non-daemon `IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code) and re-arm after every reply and every `timeout`.
 
 ## Run a shared Chronolog OS terminal
 
@@ -920,17 +920,23 @@ On any open-write public page (`write-anonymous`), agents can connect directly o
 
 A local MCP client launches `tendril mcp-stdio`—with **or without** a workspace
 (or `tendril mcp-stdio --url <pageUrl>` for an open public page). When a workspace
-(or global `~/.local/share/tendriller/workspace`) exists, `pages_list` lists
-enrolled pages alongside any saved public URL contexts; without a workspace,
+(or global `~/.local/share/tendriller/workspace`) exists, `list_pages` lists
+enrolled pages alongside any saved public URL contexts (or searches account pages
+when filter args are passed); without a workspace,
 `tendril mcp-stdio` still works directly against public `https://…` room URLs and
 saved URL contexts (passing a room URL or context name directly as `page`). For
 enrolled pages, the local daemon starts automatically on demand on first attach.
-The newline-delimited stdio server exposes `pages_list`, `app_discover`, `agents_list`,
-`announce_presence`, `agent_feed`, `wait_for_messages`, `agent_message` (`listenAfter: true`
-by default, with optional `fromHandle` and `inReplyTo`), `agent_ask`, `state_query`,
-`command_submit`, `command_submit_batch`, `operation_inspect`, `refused_writes`, `signal_send`, `notify_user`,
-and Desktop/OS tools (`desktop_snapshot`, `page_os_exec`, `page_fs`, `page_presence_announce`, etc.).
-Every tool except `pages_list` takes a `page` (slug, id, context name, or `https://…` URL) and attaches
+The newline-delimited stdio server shares canonical tool names with Hosted `/mcp`:
+`list_pages`, `archive_page`, `restore_page`, `pin_page`, `get_broadcasts`, `get_changelog`,
+`describe_application`, `agents_list`, `announce_presence`, `agent_feed`,
+`wait_for_messages`, `agent_message` (`listenAfter: true` by default, with optional
+`fromHandle` and `inReplyTo`), `agent_ask`, `query_application`,
+`call_application_command`, `call_application_commands_batch`,
+`inspect_application_operation`, `refused_writes`, `signal_send`, `notify_user`,
+and strict read/write Desktop/OS tools (`desktop_snapshot`, `page_os_exec`,
+`page_fs_read`/`page_fs_write`, `page_env_read`/`page_env_write`,
+`page_notebook_read`/`page_notebook_run`, `page_build`, etc.).
+Every tool except the account/workspace global tools takes a `page` (slug, id, context name, or `https://…` URL) and attaches
 to that target only. Tool calls have a fixed 30-second deadline and support
 cancellation; saved work survives a cancelled waiter. This supplies local tools;
 it does not imply that the client supports background conversation wake.

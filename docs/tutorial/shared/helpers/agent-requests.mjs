@@ -436,7 +436,7 @@ export function shouldAgentRespond(message, { selfPublicKey, selfHandle, roster,
   const primaryId = listed?.primary_agent_id ?? listed?.primaryId ?? null;
   const selfEntry = agents.find(a => {
     const entryHex = normalizeAuthorHex(a.public_key ?? a.publicKey);
-    return (entryHex !== null && entryHex === selfHex)
+    return sameAuthor(entryHex, selfHex)
       || (cleanSelfHandle && String(a.handle ?? '').toLowerCase() === cleanSelfHandle);
   });
   if (!selfEntry) return false;
@@ -487,9 +487,10 @@ export function unconfirmedChatDelivery(message, { roster, liveMap, feed, firstO
     || now - ageAnchor < 10_000 || messageDelivery(message, feed) !== 'delivered') return false;
   return !(roster?.agents ?? []).some(agent => {
     const key = normalizeAuthorHex(agent.public_key);
-    const worker = key ? liveMap?.[key] : null;
+    const pid = key?.length === 3904 ? principalOfSubject(deviceSubjectOf(key)) : key;
+    const worker = (pid ? liveMap?.[pid] : null) ?? (key ? liveMap?.[key] : null);
     return worker?.enrolled === true && worker.chatReceiverActive === true
-      && shouldAgentRespond(message, { selfPublicKey: key, selfHandle: agent.handle, roster });
+      && shouldAgentRespond(message, { selfPublicKey: pid ?? key, selfHandle: agent.handle, roster });
   });
 }
 

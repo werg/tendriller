@@ -418,7 +418,9 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     const sub = args[0] ?? 'members';
     if (sub === 'members' || sub === 'status') {
       const [members, invites] = await Promise.all([session.members(), session.can?.('admit') ? session.invites() : []]);
-      return { members, invites, self: session.identity.publicKey };
+      const { principalIdOf } = await import('@tendriller/core/principal');
+      const selfId = session.identity.principalId ?? session.identity.id ?? principalIdOf(session.identity.publicKey);
+      return { members, invites, self: session.identity.publicKey, ...(selfId ? { selfId } : {}) };
     }
     if (sub === 'set-member') {
       const member = jsonInput(args[1], 'admission set-member JSON ({ publicKey, role: admin|writer|reader })');
@@ -427,7 +429,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
       return { admitted: member.publicKey ?? member.principalHex, role: roleOf(member) };
     }
     if (sub === 'remove-member') {
-      const publicKey = required(args[1], 'a 3904-hex member publicKey');
+      const publicKey = required(args[1], 'a member principal id (64-hex) or 3904-hex publicKey');
       // Removing a member rotates the page key: it cannot read later writes
       await session.removeDevice(publicKey);
       return { removed: publicKey };
@@ -456,7 +458,7 @@ export async function runSessionCommand(owned, command, args, options = {}, { si
     }
     if (sub === 'recovery-clear') return ownerCall(session, 'recovery.clear');
     if (sub === 'recovery-request') return ownerCall(session, 'recovery.request', args[1] ? { label: args[1] } : {});
-    if (sub === 'recovery-approve') return ownerCall(session, 'recovery.approve', required(args[1], 'the requesting device\'s 3904-hex publicKey (recovery-status lists it)'));
+    if (sub === 'recovery-approve') return ownerCall(session, 'recovery.approve', required(args[1], 'the requesting device\'s 64-hex principal id or 3904-hex publicKey (recovery-status lists it)'));
     if (sub === 'recovery-cancel') return ownerCall(session, 'recovery.cancel', args[1]);
     if (sub === 'recovery-complete') return ownerCall(session, 'recovery.complete');
     throw Error('Use admission members|name|set-member|remove-member|invite|revoke-invite|recovery-status|recovery-setup|recovery-clear|recovery-request|recovery-approve|recovery-cancel|recovery-complete');

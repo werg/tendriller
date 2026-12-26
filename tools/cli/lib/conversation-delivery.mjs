@@ -265,7 +265,11 @@ export function monitorConversationDelivery(session, { root, pageId, slug, decla
         if (checkEnded) return;
         // This device's own workers, from its own presence: a peer or an arbitrary enrolled
         // browser is not proof of our receiver.
-        const active = live?.[session.identity?.publicKey ?? '']?.chatReceiverActive === true;
+        const id = /** @type {{ id?: string, principalId?: string, publicKey?: string } | undefined} */ (session.identity);
+        const selfId = id?.principalId ?? id?.id ?? null;
+        const selfPk = id?.publicKey ?? '';
+        const active = (selfId ? live?.[selfId]?.chatReceiverActive === true : false)
+          || (selfPk ? live?.[selfPk]?.chatReceiverActive === true : false);
         publish(active);
       } });
       // The helper emits an empty final snapshot when its stream ends. Keep the

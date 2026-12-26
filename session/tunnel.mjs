@@ -11,6 +11,7 @@
  */
 
 import { sealKeyBytes, openKeyBytes } from '../contract/key-envelope.mjs';
+import { samePrincipal } from '../contract/principal.mjs';
 
 /** @typedef {import('./tunnel-types.mjs').TunnelSession} TunnelSession */
 /** @typedef {import('./tunnel-types.mjs').TunnelSignal} TunnelSignal */
@@ -1068,17 +1069,7 @@ export function watchTunnels(session, { onChange, signal, tunnelId = null, peer:
     expiryTimer.unref?.();
   };
 
-  // Accept either a 64-hex principal id (Chronolog 0.4.0) or a 3904-hex ML-DSA-65 public key (mocks & legacy callers).
-  let /** @type {Promise<string | null> | null} */ resolvedPeerPromise = null;
-  const matchesPeer = async (/** @type {string} */ peer) => {
-    if (!requestedPeer || peer === requestedPeer) return true;
-    if (requestedPeer.length !== 3904) return false;
-    resolvedPeerPromise ??= import('@chronolog/peer-session')
-      .then(({ deviceSubjectOf, principalOfSubject }) => principalOfSubject(deviceSubjectOf(requestedPeer)))
-      .catch(() => null);
-    const resolved = await resolvedPeerPromise;
-    return resolved !== null && peer === resolved;
-  };
+  const matchesPeer = async (/** @type {string} */ peer) => !requestedPeer || samePrincipal(peer, requestedPeer);
 
   const loop = (async () => {
     try {

@@ -124,7 +124,7 @@ it('serves zero-install page-scoped anonymous MCP on write-anonymous pages with 
   // 2. Tool list exposes guest sandbox + chat + listen tools and ZERO admin tools
   const listed = await callPublicMcp(origin, { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, { sessionId: sid1 });
   const names = (listed.body.result.tools as Array<{ name: string }>).map(t => t.name);
-  for (const expected of ['announce_presence', 'agent_feed', 'agent_message', 'wait_for_messages', 'desktop_snapshot', 'page_fs']) {
+  for (const expected of ['announce_presence', 'agent_feed', 'agent_message', 'wait_for_messages', 'desktop_snapshot', 'page_fs_read', 'page_fs_write', 'page_notebook_read', 'page_notebook_run']) {
     expect(names).toContain(expected);
   }
   // A server runs none of a page's programs: such a tool is not offered, and a call says what does run it
@@ -132,7 +132,7 @@ it('serves zero-install page-scoped anonymous MCP on write-anonymous pages with 
   const command = await callPublicMcp(origin, { jsonrpc: '2.0', id: 21, method: 'tools/call', params: { name: 'page_os_exec', arguments: { cmd: 'uname -s' } } }, { sessionId: sid1 });
   expect(command.body.result).toMatchObject({ isError: true, structuredContent: { code: 'needs_own_device' } });
   expect(command.body.result.structuredContent.message).toContain('tendril mcp-stdio --url');
-  for (const forbidden of ['page_env', 'desktop_install_app', 'page_devices', 'account_action', 'device_remove']) {
+  for (const forbidden of ['page_fs', 'page_notebook', 'page_env', 'page_env_read', 'page_env_write', 'desktop_install_app', 'page_devices', 'account_action', 'device_remove']) {
     expect(names).not.toContain(forbidden);
   }
 
@@ -218,7 +218,8 @@ it('serves zero-install page-scoped anonymous MCP on write-anonymous pages with 
   expect(chatTools).toContain('wait_for_messages');
   expect(chatTools).toContain('desktop_snapshot');
   expect(chatTools).not.toContain('page_os_exec');
-  expect(chatTools).not.toContain('page_fs');
+  expect(chatTools).not.toContain('page_fs_read');
+  expect(chatTools).not.toContain('page_fs_write');
 
   const blockedExec = await req(`${origin}/_tendril/mcp?scope=chat`, {
     method: 'POST',

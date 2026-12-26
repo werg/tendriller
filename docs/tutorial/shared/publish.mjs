@@ -28,12 +28,9 @@ const traceSpan = (name, run) => {
  * settles. Before the page has a log, the host serves it as the page's bootstrap release (a
  * browser-first page's first deploy) until the log names one.
  * @param {PublishContext} context
- * @param {{ root?: URL, session?: PublishingSession, derivation?: unknown, branch?: string }} [options] `root` is required.
+ * @param {{ root?: URL, session?: PublishingSession, branch?: string }} [options] `root` is required.
  */
-export async function publishPage(context, { root, session, derivation, branch } = {}) {
-  if (derivation) {
-    throw Object.assign(Error('Release provenance (a derivation claim) is not on the page log yet; publish without it.'), { code: 'publish_provenance_unported' });
-  }
+export async function publishPage(context, { root, session, branch } = {}) {
   /** @type {{ path: string, bytes: Uint8Array }[]} */ const entries = [];
   async function visit(/** @type {URL} */ base, prefix = '') {
     for (const item of await readdir(base, { withFileTypes: true })) {
@@ -103,7 +100,7 @@ async function publishPrepared(context, { session, branch, files, assets, treeRo
  * @param {{
  *   session?: PublishingSession & { readonly extensions?: { call?(name: string, args: unknown[]): Promise<unknown> } },
  *   publicRoot?: URL, encryptedFiles?: readonly PrivateFile[], externalBlobs?: readonly PrivateFile[], entry?: string,
- *   css?: readonly string[], params?: Readonly<Record<string, unknown>>, group?: string, branch?: string, derivation?: unknown,
+ *   css?: readonly string[], params?: Readonly<Record<string, unknown>>, group?: string, branch?: string,
  * }} [options] `session` is required.
  */
 export async function publishEncryptedPage(context, {
@@ -116,12 +113,8 @@ export async function publishEncryptedPage(context, {
   params,
   group = 'default',
   branch = 'main',
-  derivation,
 } = {}) {
   if (!session?.extensions?.call) throw Error('publishEncryptedPage requires the page’s session (start tendril agent run).');
-  if (derivation) {
-    throw Object.assign(Error('Release provenance (a derivation claim) is not on the page log yet; publish without it.'), { code: 'publish_provenance_unported' });
-  }
   const files = [...encryptedFiles, ...externalBlobs].map(file => ({
     path: file.path, bytes: file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes), ...(file.type ? { type: file.type } : {}),
   }));

@@ -54,23 +54,15 @@ export function isPlainObject(value) {
 /** @template {string} T @param {readonly T[]} list @param {unknown} value @returns {value is T} */
 const isOneOf = (list, value) => list.includes(/** @type {T} */ (value));
 
-/** @param {Uint8Array} bytes */
-export function toBase64Url(bytes) {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
+import { fromBase64Url as decodeBase64Url, toBase64Url } from './codec.mjs';
+export { toBase64Url };
 
 /** @param {string} value */
 export function fromBase64Url(value) {
   if (typeof value !== 'string' || !value || !B64URL_RE.test(value)) {
     throw new TypeError('Invalid base64url value');
   }
-  const padded = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (value.length % 4)) % 4);
-  const raw = atob(padded);
-  const out = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
-  return out;
+  return decodeBase64Url(value);
 }
 
 /**

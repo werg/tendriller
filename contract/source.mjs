@@ -10,8 +10,9 @@
 // stdio MCP and the browser kit, over a page log session whose owner serves `source.meta|init`
 // and `branches.*` (session/log-source.mjs). It works in Node, browsers, Workers and hosted MCP
 // (zero `node:*`).
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { contentResourceHashes, encodeGitCommitPayload, openContentList, parseCasRef, readBlobDag, sha1Bytes } from '@chronolog/peer-session/kernel';
+import { hexToBytes } from './codec.mjs';
+import { principalIdOf } from './principal.mjs';
 import { upstreamLayers } from './source-layers.mjs';
 
 /** @typedef {import('./source-types.mjs').SourceSession} SourceSession */
@@ -77,8 +78,6 @@ const failure = (code, message = code, extra = {}) => Object.assign(new Error(me
 const notGiven = type => async sha => { throw failure('source_object_unavailable', `The import has no ${type} ${sha} and no way to load it`); };
 /** @param {Uint8Array} bytes */
 const toHex = bytes => { let out = ''; for (const b of bytes) out += HEX[b >>> 4] + HEX[b & 15]; return out; };
-/** @param {string} hex */
-const hexToBytes = hex => { const out = new Uint8Array(hex.length / 2); for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16); return out; };
 /** @param {readonly Uint8Array[]} parts */
 const concat = parts => {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
@@ -577,7 +576,7 @@ export function createSourceRepo(session, { topic = SOURCE_TOPIC } = {}) {
     const key = session.publicKeyHex ?? session.identity?.publicKey;
     if (!key) throw failure('source_identity_required', 'This session reads the page without a device key.');
     const hex = typeof key === 'string' ? key : toHex(key);
-    return hex.length === 3904 ? principalOfSubject(deviceSubjectOf(hex)) : hex;
+    return principalIdOf(hex) ?? hex;
   };
   if (!session?.content || typeof session.query !== 'function' || typeof session.extensions?.call !== 'function') {
     throw failure('source_session_invalid', 'createSourceRepo needs a page log session with content and its owner (source.meta).');

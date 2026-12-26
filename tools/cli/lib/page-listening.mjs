@@ -253,14 +253,15 @@ async function runningAgent(/** @type {Workspace} */ workspace) {
 
 /** Hex keys and 64-hex principal ids of every agent on the page: their writes never wake anyone. */
 async function agentKeys(/** @type {Workspace} */ workspace, /** @type {ListenPage} */ page, /** @type {AbortSignal} */ signal) {
-  const [info, { deviceSubjectOf, principalOfSubject }] = await Promise.all([
+  const [info, { principalIdOf }] = await Promise.all([
     /** @type {Promise<{ agents?: { public_key?: unknown }[] } | null>} */ ((await workspace.client()).page(page.id).request('', { signal }).catch(() => null)),
-    import('@chronolog/peer-session'),
+    import('@tendriller/core/principal'),
   ]);
   return new Set((Array.isArray(info?.agents) ? info.agents : []).flatMap(agent => {
     if (typeof agent?.public_key !== 'string') return [];
     const hex = /^[0-9a-f]{3904}$/iu.test(agent.public_key) ? agent.public_key.toLowerCase() : Buffer.from(agent.public_key, 'base64url').toString('hex');
-    return hex.length === 3904 ? [hex, principalOfSubject(deviceSubjectOf(hex))] : [hex];
+    const pid = principalIdOf(hex);
+    return pid && pid !== hex ? [hex, pid] : [hex];
   }));
 }
 
@@ -375,7 +376,14 @@ export async function listenToPage(/** @type {Workspace} */ workspace, /** @type
     // one check says what is there now, so it asks first
     const synced = !once || await catchUp(session, lifetime);
     const ignored = await agentKeys(workspace, page, lifetime);
-    if (session.identity?.publicKey) ignored.add(String(session.identity.publicKey).toLowerCase());
+    if (session.identity?.id) ignored.add(String(session.identity.id).toLowerCase());
+    if (session.identity?.publicKey) {
+      const pk = String(session.identity.publicKey).toLowerCase();
+      ignored.add(pk);
+      const { principalIdOf } = await import('@tendriller/core/principal');
+      const pid = principalIdOf(pk);
+      if (pid) ignored.add(pid);
+    }
     const state = await readState(workspace, page.id);
     const replay = Boolean(flags['replay-pending']);
     let from = (replay ? state?.acked : state?.next) ?? null;

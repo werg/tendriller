@@ -104,13 +104,13 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
   assert.equal(synced.active.length, 1);
   assert.equal(synced.active[0].id, upgradeNotice.payload.id);
 
-  // Local stdio MCP exposes system_broadcasts tool so the agent decides how to act.
+  // Local stdio MCP exposes get_broadcasts tool so the agent decides how to act.
   const mcpRes = await handleStdioMcpMessage(fake({
     list: async () => [],
     broadcasts: async ({ acknowledgeId } = {}) => acknowledgeId
       ? { scope: 'host-local', ...await acknowledgeWorkspaceBroadcast(workspace, acknowledgeId) }
       : syncWorkspaceBroadcasts(workspace),
-  }), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'system_broadcasts', arguments: {} } });
+  }), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_broadcasts', arguments: {} } });
   assert.equal(mcpRes.result.structuredContent.active.length, 1);
 
   // Acknowledging removes it from active() without deleting history.
@@ -119,7 +119,7 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
     broadcasts: async ({ acknowledgeId } = {}) => acknowledgeId
       ? { scope: 'host-local', ...await acknowledgeWorkspaceBroadcast(workspace, acknowledgeId) }
       : syncWorkspaceBroadcasts(workspace),
-  }), { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'system_broadcasts', arguments: { acknowledgeId: upgradeNotice.payload.id } } });
+  }), { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_broadcasts', arguments: { acknowledgeId: upgradeNotice.payload.id } } });
   assert.equal(ackRes.result.structuredContent.acknowledged, true);
 
   const afterAck = await syncWorkspaceBroadcasts(workspace);
@@ -292,7 +292,7 @@ test('workspace MCP notices keep the release cut and host signature in separate 
   const { workspaceBroadcastFeed } = await import('../lib/system-broadcasts.mjs');
   const pages = { list: async () => [], broadcasts: options => workspaceBroadcastFeed(workspace, { ...options, fetcher }) };
   const call = (args = {}) => handleStdioMcpMessage(fake(pages), { jsonrpc: '2.0', id: 1, method: 'tools/call',
-    params: { name: 'system_broadcasts', arguments: args } });
+    params: { name: 'get_broadcasts', arguments: args } });
   const cli = fileURLToPath(new URL('../bin/tendril.mjs', import.meta.url));
   const run = promisify(execFile);
   const command = (...args) => run(process.execPath, [cli, 'broadcasts', '--workspace', dir, ...args], {

@@ -56,7 +56,6 @@ export const SHARED_SDK_ENTRIES = Object.freeze([
   ['kit-signal-request', '@tendriller/kit/helpers/signal-request', 'kit', 'helpers/signal-request'],
   ['kit-tunnel', '@tendriller/kit/helpers/tunnel', 'kit', 'helpers/tunnel'],
   ['kit-upstream-upgrade', '@tendriller/kit/helpers/upstream-upgrade', 'kit', 'helpers/upstream-upgrade'],
-  ['kit-verified-observations', '@tendriller/kit/helpers/verified-observations', 'kit', 'helpers/verified-observations'],
   ['kit-visibility', '@tendriller/kit/helpers/visibility', 'kit', 'helpers/visibility'],
   ['kit-media-panel', '@tendriller/kit/media/panel', 'kit', 'media/panel'],
   ['kit-media-call-room', '@tendriller/kit/media/call-room', 'kit', 'media/call-room'],

@@ -189,7 +189,6 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `TUNNEL_ANNOUNCE_TOPIC`, `TUNNEL_REQ_TOPIC`, `TUNNEL_RES_TOPIC`, `TUNNEL_WS_TOPIC`, `createTunnelClient`, `mountTunnelPreview`, `normalizeTunnelId`, `previewOriginForTunnel`, `sanitizeTunnelPath`, `watchTunnels`
 - **`@tendriller/kit/helpers/upstream-upgrade`** @tendriller/kit/helpers/upstream-upgrade — Agent-free fast-forward upgrade banner, sticky Published Branch View Preview Bar (`P~upgrade-*` / `#~upgrade-*`), 1-click append-only Rollback, and Boot-Failure Watchdog recovery.
   `mountBootRollbackPrompt`, `mountRollbackControl`, `mountUpgradePreviewBar`, `mountUpstreamUpdateBanner`
-- **`@tendriller/kit/helpers/verified-observations`** Verified results from other pages, and this page's own results for others to verify.
   `downloadObservation`, `mountObservation`, `observationStatusLabel`, `shareObservation`, `verifierUrl`, `watchObservation`
 - **`@tendriller/kit/helpers/vfs-bridge`** Reusable `chronolog/vfs` bridge reducer for shared Tendriller workspaces.
   `createVfsBridge`

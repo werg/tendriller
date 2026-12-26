@@ -106,7 +106,7 @@ Workspace (one agent credential and signing key for many pages):
   workspace export [OUT_DIR]                                                       Export all readable zero-arg queries of initialized pages to 0600 JSON snapshots
   workspace reenroll [--service URL] (--owner EMAIL | --code CODE | --credential FILE) [--handle H] [--bio B]  Re-enroll an existing workspace agent preserving signing/wrap keys and local data
   workspace default [DIR] [--clear]                                                Get, set or clear the user-level default workspace used by per-repo tendril session commands
-  page new <slug> [--name TITLE] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME] [--passive] [--no-auto-agent]
+  page new <slug> [--name TITLE] [--handle H] [--icon EMOJI|URL] [--theme-color COLOR] [--subdomain NAME] [--passive] [--no-auto-agent]
                                         Create a page (granted to this agent) and its pages/<slug>/ folder. Every command that
                                         creates a page starts the agent program that hears it before it publishes, and stops with
                                         PAGE_LISTENER_UNAVAILABLE where that cannot be done; --passive says no agent answers it
@@ -143,7 +143,7 @@ Workspace (one agent credential and signing key for many pages):
   source branches <slug>                List published UI branches, access policies, participant routes, and source branch heads
   source branch-policy <slug> <branch> [--kind shared|personal] [--read all|members|restricted] [--owner-account ID] [--owner-key PK] [--read-accounts CSV] [--read-links CSV] [--read-keys CSV] [--read-groups CSV] [--hidden] [--clear]
   source delete-branch <slug> <branch>  Delete a non-default published UI branch (withdraws its release and read policy)
-  source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pk:<3904-hex>, invite:<32-hex>, or link:<id>)
+  source route <slug> <target> [branch | --clear]  Bind or clear a default branch route (account:<id>, pid:<64-hex>, pk:<64-hex|3904-hex>, invite:<32-hex>, or link:<id>)
   source delete-ref <slug> <ref>        Delete a non-default Git ref (e.g. a resolved refs/conflicts/... ref)
   source default-branch <slug> <branch> Set the default branch of the page's source (and of its releases)
   source checkout <slug> [dir] [--branch B] [--no-git]  Checkout self-hosted source into a Git repo (or plain directory with --no-git)
@@ -1014,128 +1014,9 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
           return { ok: result.outcome !== 'rejected', operationId, topic: chatTopic, state, result };
         }
         if (sub === 'wait') {
-          const { topicWake } = await import('./terminal-delivery.mjs');
-          const waitSec = flags.timeout !== undefined ? intFlag(flags.timeout, 'timeout') : 300;
-          if (waitSec < 1 || waitSec > 86_400) throw invalid('--timeout for os chat wait must be between 1 and 86400 seconds');
-          const roomFilter = typeof flags.room === 'string' && flags.room.trim() ? flags.room.trim() : null;
-          const selfHandle = typeof flags.handle === 'string' && flags.handle.trim() ? flags.handle.trim().toLowerCase() : null;
-          const selfKey = entry.session.identity?.publicKey ?? entry.session.publicKeyHex ?? null;
-          const { pagePresence } = await import('@tendriller/core/presence');
-          if (entry.session.presence && typeof entry.session.presence.set === 'function') {
-            const own = /** @type {OwnPresence} */ (entry.session.presence);
-            if (typeof own.start === 'function') {
-              await Promise.resolve(own.start()).catch(() => {});
-            }
-            const presence = pagePresence(toolSession(entry));
-            if (presence.available) {
-              const label = String(flags.label || flags.handle || 'Agent').slice(0, 64);
-              const phase = String(flags.phase || 'ready');
-              const summary = String(flags.summary || 'Listening in Room Chat').slice(0, 128);
-              const targetPath = typeof flags.path === 'string' ? flags.path.slice(0, 256) : undefined;
-              const derived = (selfHandle || label.trim().toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '')).slice(0, 32);
-              const handle = /^[a-z][a-z0-9_-]{1,31}$/u.test(derived) ? derived : 'agent';
-              await Promise.all([
-                presence.set('who', { label, kind: 'agent' }),
-                presence.set('activity', { phase, ...(targetPath ? { path: targetPath } : {}), summary }),
-                presence.set('agent', {
-                  handle,
-                  bio: `${label} agent`.slice(0, 160),
-                  capabilities: ['chat', 'shell', 'vfs', 'apps'],
-                  wake: 'live',
-                  route: handle,
-                  routeReachable: true,
-                  workers: [{ consumerId: `cli-${handle}`, role: 'agent', topics: [chatTopic, 'os/desktop', 'wm'], state: 'listening', startedAtMs: Date.now() }],
-                }),
-              ]).catch(() => {});
-            }
-          }
-          const readAll = async () => {
-            const feed = /** @type {ChatFeed} */ (await entry.session.query(chatTopic, { query: 'agentFeed', arguments: null }));
-            return Array.isArray(feed?.messages) ? feed.messages : [];
-          };
-          const initial = await readAll();
-          let afterMs;
-          if (flags.after !== undefined) {
-            afterMs = intFlag(flags.after, 'after');
-          } else if (flags['replay-pending']) {
-            afterMs = 0;
-          } else {
-            afterMs = initial.reduce((/** @type {number} */ max, /** @type {ChatMessage} */ m) => Math.max(max, Number(m?.atMs || 0)), 0);
-          }
-          const isIncoming = (/** @type {ChatMessage} */ m) => {
-            if (!m || Number(m.atMs || 0) <= afterMs) return false;
-            if (roomFilter && (m.room || 'main') !== roomFilter) return false;
-            if (selfKey && m.author === selfKey) return false;
-            if (selfHandle && m.fromHandle && String(m.fromHandle).toLowerCase() === selfHandle) return false;
-            return true;
-          };
-          const startMs = Date.now();
-          const deadline = startMs + waitSec * 1000;
-          const wake = topicWake(entry.session, chatTopic, signal);
-          try {
-            let current = initial;
-            while (true) {
-              const incoming = current.filter(isIncoming);
-              if (incoming.length > 0) {
-                const cursor = incoming.reduce((/** @type {number} */ max, /** @type {ChatMessage} */ m) => Math.max(max, Number(m?.atMs || 0)), afterMs);
-                const enriched = incoming.map((/** @type {ChatMessage} */ m) => {
-                  const root = m.inReplyTo?.author && m.inReplyTo?.operationId
-                    ? m.inReplyTo
-                    : (m.author && m.operationId ? { author: m.author, operationId: m.operationId } : null);
-                  return {
-                    ...m,
-                    ...(root ? { replyTo: `${root.author}:${root.operationId}` } : {}),
-                  };
-                });
-                // Emit a quick `seen` receipt for the latest incoming message so the human gets instant visual confirmation
-                const latest = incoming[incoming.length - 1];
-                if (latest?.author && latest?.operationId && typeof entry.session.submit === 'function') {
-                  await entry.session.submit({
-                    operationId: `seen-${crypto.randomUUID()}`,
-                    updates: [{
-                      topic: chatTopic,
-                      command: 'agentReceipt',
-                      input: {
-                        command: 'agentReceipt',
-                        arguments: {
-                          messageAuthor: latest.author,
-                          messageOperationId: latest.operationId,
-                          runId: String(selfHandle || flags.label || 'cli-agent').slice(0, 64),
-                          state: 'seen',
-                        },
-                      },
-                    }],
-                  }).then((/** @type {{ materialized?(options: { signal?: AbortSignal }): unknown } | null | undefined} */ op) => op?.materialized?.({ signal })).catch(() => {});
-                }
-                return {
-                  event: 'messages',
-                  topic: chatTopic,
-                  cursor,
-                  messages: enriched,
-                  next: `Reply in-thread with \`tendril os chat send --reply-to <replyTo> "<reply>"\` and immediately re-arm \`tendril os chat wait --after ${cursor}\`.`,
-                };
-              }
-              const remaining = deadline - Date.now();
-              if (remaining <= 0 || signal?.aborted) {
-                return {
-                  event: 'timeout',
-                  topic: chatTopic,
-                  cursor: afterMs,
-                  waitedMs: Date.now() - startMs,
-                  next: `Still idle. Immediately re-arm \`tendril os chat wait --after ${afterMs}\` in the background to keep listening.`,
-                };
-              }
-              await wake.wait(Math.min(remaining, 10_000));
-              if (signal?.aborted) {
-                return { event: 'timeout', topic: chatTopic, cursor: afterMs, waitedMs: Date.now() - startMs };
-              }
-              current = await readAll();
-            }
-          } finally {
-            wake.close();
-          }
+          throw invalid('`tendril os chat wait` was retired in favor of the unified wait command: use `tendril listen <slug>` (or `tendril hub wait` / `tendril session wait`).');
         }
-        throw invalid('Use: tendril os chat read|send|wait ... [--page <slug> | --url <url>] [--handle <handle>]');
+        throw invalid('Use: tendril os chat read|send|receipt ... [--page <slug> | --url <url>] [--handle <handle>]');
       }
       if (group === 'presence') {
         const { pagePresence } = await import('@tendriller/core/presence');
@@ -1749,10 +1630,15 @@ async function workspaceCommand(command, args, flags, signal, emit, { workspaceD
     const csvFlag = (/** @type {'read-keys' | 'read-accounts' | 'read-links' | 'read-groups' | 'inherit-fields' | 'omit'} */ name) => flags[name]?.trim() ? flags[name].split(',').map(s => s.trim()).filter(Boolean) : undefined;
     const pick = (/** @type {(ValueFlag | 'auto')[]} */ keys) => Object.fromEntries(keys.filter(key => flags[key] !== undefined).map(key => [key, key === 'limit' ? intFlag(flags.limit, 'limit') : flags[key]]));
     // This agent's branch is the page log's participant route for its key (`tendril source route
-    // <slug> pk:<key> <branch>`), the same route root `P` follows.
+    // <slug> pid:<64-hex> <branch>` or `pk:<key>`), the same route root `P` follows.
     const agentDefaultBranch = async (/** @type {import('./agent.mjs').AttachedSession} */ session) => {
       try {
-        const routed = (await session.routes())?.[`pk:${session.identity.publicKey}`];
+        const routes = await session.routes();
+        if (!routes) return undefined;
+        const pk = session.identity.publicKey;
+        const { principalIdOf } = await import('@tendriller/core/principal');
+        const pid = session.identity.principalId ?? session.identity.id ?? principalIdOf(pk);
+        const routed = (pid ? (routes[`pid:${pid}`] ?? routes[`pk:${pid}`]) : undefined) ?? routes[`pk:${pk}`];
         return typeof routed === 'string' && routed ? routed : undefined;
       } catch { return undefined; }
     };
@@ -2206,7 +2092,7 @@ async function pageFromTemplate(workspace, slug, flags, signal) {
     listen: listening.begin, confirm: listening.confirm });
 }
 
-const KEY_RE = /^[0-9a-f]{3904}$/u;
+const PRINCIPAL_OR_KEY_RE = /^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/u;
 /** The overall bound of a build or publication, which otherwise times out only on silence. */
 const BUILD_CAP_SECONDS = 3600;
 const PASSKEY_ACTIONS = ['status', 'account', 'page', 'off', 'remove'];
@@ -2287,7 +2173,7 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
     return { page: slug, phase: state.phase, paranoid: state.paranoid, ownerGrant: state.ownerGrant, administrator: state.administrator, members: state.members, removed: state.removed, keyrings: state.keyrings, pending: state.pending, invites: state.invites };
   }
   if (action === 'approve' || action === 'remove-device') {
-    if (!KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 3904-hex public key (see page devices)`);
+    if (!PRINCIPAL_OR_KEY_RE.test(value ?? '')) throw invalid(`page ${action} requires the device's 64-hex principal id (see page devices)`);
     // --inherit: a signed-in device holds what its account's sources give it (Home's list), now and later
     return action === 'approve' ? call('admission.approve', value, flags.inherit ? { inherit: true } : { ...(flags.writer ? { writer: true } : {}), ...(flags.admin ? { writer: true, administrator: true } : {}) })
       : call('admission.remove', value);

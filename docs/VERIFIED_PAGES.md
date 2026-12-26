@@ -59,9 +59,12 @@ money is called. That name is part of what the money is, so choose it before the
 
 An app that signs payments and has no topic of its own (`Pay` or `Account`) can't be a page. `pnpm ui page` says so.
 
-## Components and themes
+## Components, themes, and fallback display
 
-An app is drawn with Material UI, charts and trees included. Its colours, font and sizes can be the page's own:
+An app is drawn with Material UI (charts and trees included) or Radix UI (`@radix-ui/react-*`, lazy-loaded only when a page
+uses it). If a component library ever fails to load or throws during render — or if a visitor opens the page with
+`?fallback=1` — the tab automatically switches to a zero-library plain HTML fallback display while keeping every Guard
+check active. Its colours, font and sizes can be the page's own:
 
 ```json
 "verified": { "module": "Board", "topic": "tasks", "releases": "app", "theme": {
@@ -76,8 +79,9 @@ letters than are written. Publishing ends with what is wrong if some text couldn
 ## Verifying the code the host serves
 
 Every Tendriller release builds a canonical `platform-manifest.json` (`tendriller-platform-files/v1`) listing the
-SHA-256 and byte length of every served platform file — `/_tendril/sdk/*` (the verified-page renderer, Worker, React,
-React Aria, Material UI, `guard.wasm`, and shared chunks), `/_tendril/runtime/<id>/*`, `/_tendril/sw.js`,
+SHA-256 and byte length of every served platform file — `/_tendril/sdk/*` (the verified-page renderer
+`kit-verified-page.mjs`, the verified Worker `kit-verified-worker.mjs` carrying the Guard, React, Material UI, and
+shared chunks), `/_tendril/runtime/<id>/*`, `/_tendril/sw.js`,
 `/_tendril/receipt-verifier.wasm`, `/verify/*`, optional runtime resources, and the exact hashes of the fixed inline
 scripts injected by the host — along with the `sourceCommit`. That manifest's hash (`platformId`) and its public CAS
 blob are signed into the Chronolog release log under `shell/tendriller-platform/files`, and the host serves the same

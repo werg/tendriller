@@ -25,10 +25,26 @@ const CSS = `
   .empty{display:grid;justify-items:center;gap:6px;text-align:center;padding:2rem 1rem;color:var(--ds-muted,#5a676b)}
   .empty .big{font-size:2rem}
 `;
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {Partial<HTMLElementTagNameMap[K]>} [props]
+ * @param {...(Node | string | null)} children
+ */
 const h = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children.filter(c => c != null)); return n; };
 const LANES = [['decision', 'Decisions', '✅'], ['action', 'Action items', '🎯'], ['note', 'Notes', '📝']];
-const when = ms => new Date(ms).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+const when = (/** @type {number} */ ms) => new Date(ms).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
 
+/**
+ * What the call page hands a shared view as `ctx.app`.
+ * @typedef {{ session?: import('@tendriller/core/browser-owner').BrowserPageSession, room?: import('@tendriller/kit/ui/call-room').MediaRoom, callId?: string }} CallApp
+ */
+/** @typedef {{ notes?: import('@tendriller/kit/ui/call-room').CallNote[], utterances?: import('@tendriller/kit/media/call-room').CallUtterance[] }} CallState */
+
+/**
+ * @param {HTMLElement | ShadowRoot} root
+ * @param {import('@tendriller/core/contract').SlotContext<CallApp>} ctx
+ */
 export function mount(root, ctx) {
   const meta = h('span', { className: 'meta' }, 'Opening…');
   const body = h('div', { className: 'notes' });
@@ -44,9 +60,9 @@ export function mount(root, ctx) {
         typeof session.members === 'function' ? Promise.resolve(session.members()).catch(() => []) : [],
       ]);
       if (ctx.signal.aborted) return;
-      const labels = memberLabels(members);
-      const nameOf = key => labels.get(String(key ?? '').toLowerCase()) ?? anonymousLabel(key);
-      const state = reply?.value;
+      const labels = memberLabels(/** @type {import('@tendriller/kit/helpers/member-names').NamedMember[]} */ (members));
+      const nameOf = (/** @type {string | null | undefined} */ key) => labels.get(String(key ?? '').toLowerCase()) ?? anonymousLabel(key);
+      const state = /** @type {{ value?: CallState } | undefined} */ (reply)?.value;
       const notes = state?.notes ?? [], lines = state?.utterances ?? [];
       meta.textContent = notes.length || lines.length ? `${notes.length} noted · ${lines.length} saved lines` : 'Nothing yet';
       if (!notes.length && !lines.length) {
@@ -54,7 +70,7 @@ export function mount(root, ctx) {
           h('span', {}, 'During a call, add notes, decisions and actions from the Notes tab, or turn on “Save transcript”. They show up here for everyone on the page.')));
         return;
       }
-      // An empty lane renders nothing (a null child would show as the text "null").
+      // replaceChildren writes a null as the text "null": drop the empty lanes first.
       body.replaceChildren(...[
         ...LANES.map(([kind, title, mark]) => {
           const items = notes.filter(n => n.kind === kind);
@@ -62,7 +78,7 @@ export function mount(root, ctx) {
         }),
         lines.length ? h('details', {}, h('summary', {}, `Saved transcript (${lines.length} lines)`),
           ...lines.slice(-200).map(u => h('div', { className: 'line' }, h('b', {}, nameOf(u.author)), h('span', {}, when(u.startedAtMs)), h('div', {}, u.text)))) : null,
-      ].filter(Boolean));
+      ].filter(part => part !== null));
     } catch { /* the snapshot is still opening */ }
   };
   const off = typeof session?.onChange === 'function' ? session.onChange(() => { void refresh(); }) : () => {};

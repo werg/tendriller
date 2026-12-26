@@ -80,7 +80,7 @@ function agent(label, rpc = overCli()) {
       const run = answer.data?.result ?? answer.data ?? {};
       return { ...answer, code: run.exitCode ?? null, out: String(run.stdout ?? ''), err: String(run.stderr ?? (answer.failed ? answer.text : '')), reason: answer.data?.reason ?? answer.data?.rejectionCode ?? null };
     },
-    fs: (op, path, more = {}) => call('page_fs', { op, path, ...more }),
+    fs: (op, path, more = {}) => call(['read', 'list', 'symbols', 'search'].includes(op) ? 'page_fs_read' : 'page_fs_write', { op, path, ...more }),
   };
 }
 const ROOT = '/mnt/shared/agent-battery';
@@ -106,7 +106,7 @@ const soon = async (ask, right) => { let r; for (let i = 0; i < 20; i++) { r = a
 const guest = agent('Guest', overHttp());
 step('address', 'it says what runs commands', async () => {
   const { tools } = await guest.rpc('tools/list', {});
-  want(tools.some(tool => tool.name === 'page_fs') && !tools.some(tool => tool.name === 'page_os_exec'), tools.map(tool => tool.name).join(' '));
+  want(tools.some(tool => tool.name === 'page_fs_read') && tools.some(tool => tool.name === 'page_fs_write') && !tools.some(tool => tool.name === 'page_os_exec'), tools.map(tool => tool.name).join(' '));
   const r = await guest.call('page_os_exec', { cmd: 'uname -s' }); want(r.failed && r.data?.code === 'needs_own_device' && /mcp-stdio --url/u.test(r.text), r.text);
 });
 step('address', 'it reads what a command wrote, and writes on', async () => {
@@ -118,7 +118,7 @@ step('address', 'it reads what a command wrote, and writes on', async () => {
 step('address', 'it talks', async () => { const r = await guest.call('agent_message', { text: 'Hello from the address', listenAfter: false, expectReply: false }); want(!r.failed, r.text); });
 step('address', 'a file outside the drive takes a program, and it says so', async () => { const r = await guest.fs('read', '/proc/version'); want(r.failed && r.data?.code === 'needs_own_device', r.text); });
 
-step('files', 'write, read and edit with page_fs', async () => {
+step('files', 'write, read and edit with page_fs_read/page_fs_write', async () => {
   let r = await ada.fs('write', '/shared/agent-battery/a.txt', { content: 'one\ntwo\n' }); want(!r.failed, r.text);
   r = await ada.fs('edit', '/shared/agent-battery/a.txt', { oldText: 'two', newText: 'zwei' }); want(!r.failed, r.text);
   r = await ada.fs('read', '/shared/agent-battery/a.txt'); want(r.data?.content === 'one\nzwei\n', r.text);

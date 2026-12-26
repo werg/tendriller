@@ -202,7 +202,7 @@ test('a refused write is reported to the agent that made it: once with an answer
 
   const pages = { list: async () => [], open: async () => ({ ...owned, detach: async () => {} }) };
   const call = (name, args) => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
-  const told = async () => (await call('operation_inspect', { operationId: 'another' })).result.structuredContent.refusedWrites?.map(write => write.operationId);
+  const told = async () => (await call('inspect_application_operation', { operationId: 'another' })).result.structuredContent.refusedWrites?.map(write => write.operationId);
   assert.deepEqual(await told(), ['empty-note'], 'the next answer says it');
   assert.equal(await told(), undefined, 'and later answers do not repeat it');
   assert.deepEqual((await call('refused_writes', { dismiss: 'empty-note' })).result.structuredContent.refusedWrites, []);

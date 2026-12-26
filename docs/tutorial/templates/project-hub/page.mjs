@@ -8,6 +8,7 @@ import { liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState } from
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { memberLabel } from '@tendriller/kit/helpers/member-names';
+import { rejectionFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { mountBranchSwitcher } from '@tendriller/kit/helpers/branch-view';
 import { createPageRouter } from '@tendriller/kit/helpers/router';
@@ -343,9 +344,10 @@ async function submitChat(room, input) {
       void refreshFeed();
     } else if (result.outcome === 'rejected') {
       draft.pending = null;
-      draft.notice = result.rejectionCode === 'writer_required'
-        ? 'You need write access to send messages. Your draft is still here.'
-        : `Message rejected (${result.rejectionCode ?? 'unknown reason'}). Your draft is still here.`;
+      draft.notice = `${rejectionFeedback(result, {
+        writer_required: 'You need write access to send messages.',
+        fallback: `Message rejected (${result.rejectionCode ?? 'unknown reason'}).`,
+      })} Your draft is still here.`;
     }
   } catch { /* A missing acknowledgment leaves the original attempt available to check. */ }
   finally {
@@ -360,18 +362,19 @@ async function submitHostCommand(name, input) {
   const op = await command(name, input);
   const result = await op.materialized({ signal: AbortSignal.timeout(10_000) });
   if (result.outcome === 'accepted') return;
-  const reason = /** @type {Record<string, string>} */ ({
-    action_unavailable: 'This request has already changed. Check its current status.',
-    AGENT_DECIDE_ALREADY_DECIDED: 'Someone has already answered this request.',
-    AGENT_CANNOT_DECIDE: 'Only a person can answer this request.',
-    writer_required: 'You need write access to change this request.',
-    action_exists: 'This request is already in Launch requests.',
-    runner_target_required: 'Choose a registered runner before submitting.',
-    too_many_host_actions: 'The launch queue is full. Cancel an unused request or wait for a runner.',
-  })[result.rejectionCode ?? ''];
-  throw Error(reason ?? (result.outcome === 'rejected'
-    ? `The request was rejected (${result.rejectionCode ?? 'unknown reason'}).`
-    : 'The outcome is unconfirmed. Check Launch requests before submitting again.'));
+  if (result.outcome === 'rejected') {
+    throw Error(rejectionFeedback(result, {
+      action_unavailable: 'This request has already changed. Check its current status.',
+      AGENT_DECIDE_ALREADY_DECIDED: 'Someone has already answered this request.',
+      AGENT_CANNOT_DECIDE: 'Only a person can answer this request.',
+      writer_required: 'You need write access to change this request.',
+      action_exists: 'This request is already in Launch requests.',
+      runner_target_required: 'Choose a registered runner before submitting.',
+      too_many_host_actions: 'The launch queue is full. Cancel an unused request or wait for a runner.',
+      fallback: `The request was rejected (${result.rejectionCode ?? 'unknown reason'}).`,
+    }));
+  }
+  throw Error('The outcome is unconfirmed. Check Launch requests before submitting again.');
 }
 
 /** @param {string} text */

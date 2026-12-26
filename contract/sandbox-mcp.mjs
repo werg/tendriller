@@ -37,14 +37,17 @@ import { buildProcExecutionTimeline, replayProcFromFrame } from './proc-debugger
 export const SANDBOX_MCP_TOOL_NAMES = new Set([
   'page_tool_run',
   'page_os_exec',
-  'page_fs',
+  'page_fs_read',
+  'page_fs_write',
   'page_fork_and_test',
-  'page_notebook',
+  'page_notebook_read',
+  'page_notebook_run',
   'desktop_snapshot',
   'desktop_open_app',
   'desktop_draw_excalidraw',
   'desktop_notebook_run',
-  'page_env',
+  'page_env_read',
+  'page_env_write',
   'desktop_install_app',
   'source_check',
   'page_test',
@@ -64,16 +67,27 @@ export const isSandboxMcpTool = (name) => SANDBOX_MCP_TOOL_NAMES.has(name);
  */
 export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[]} */ ([
   {
-    name: 'page_env',
-    description: 'Set up what a page\'s Linux has installed, in one call: {"add": ["nixpkgs:figlet", "pypi:rich"]}. Applies at once; preview: true only shows the plan. With no change it lists what is installed; search finds packages (skip one marked unavailable). nixpkgs:<name> works everywhere; a program built on the page installs as page:/shared/tool.wasm (rename with mytool=page:/…). pypi:, npm: and local files need the tendril CLI or its local MCP server. manifest takes a whole chronolog.env.json or its lock. Changes need an administrator; for others the error says how to ask the page\'s members.',
+    name: 'page_env_read',
+    description: 'List the packages installed in a page’s Linux, or search the packages that can be installed.',
+    scope: 'applications:read',
+    readOnly: true,
+    administers: true,
+    properties: {
+      search: { type: 'string', maxLength: 128, description: 'Words to find in names, commands and descriptions; empty lists every package. Leave out to list what is installed.' },
+      topic: { type: 'string', maxLength: 128 },
+    },
+    required: [],
+  },
+  {
+    name: 'page_env_write',
+    description: 'Install or remove packages in a page’s Linux: {"add": ["nixpkgs:figlet", "pypi:rich"]}. Applies at once; preview: true only shows the plan. nixpkgs:<name> works everywhere; page:/shared/tool.wasm installs a program built on the page (rename with mytool=page:/…). pypi:, npm: and local files need the tendril CLI or local MCP server. manifest takes a whole chronolog.env.json or its lock. Needs an administrator.',
     scope: 'applications:write',
     readOnly: false,
     administers: true,
     properties: {
       add: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 1024 }, maxItems: 64 },
       remove: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 }, maxItems: 64, description: 'Installed names, or the specs they came from. What came only with them goes too.' },
-      search: { type: 'string', maxLength: 128, description: 'Words to find in names, commands and descriptions; empty lists everything.' },
-      manifest: { type: 'object' },
+      manifest: { type: 'object', description: 'A whole chronolog.env.json, or its lock.' },
       prune: { type: 'boolean', description: 'With manifest: also remove what it does not list.' },
       preview: { type: 'boolean' },
       topic: { type: 'string', maxLength: 128 },
@@ -83,7 +97,7 @@ export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[
   },
   {
     name: 'desktop_install_app',
-    description: 'Install, upgrade or remove (remove: true) a Desktop window app: a Wasm GUI program of at most 1 MiB from the page\'s drive (vfsPath) or packageBase64. Needs an administrator. Commands for the terminal install with page_env.',
+    description: 'Install, upgrade or remove (remove: true) a Desktop window app: a Wasm GUI program of at most 1 MiB from the page\'s drive (vfsPath) or packageBase64. Needs an administrator. Commands for the terminal install with page_env_write.',
     scope: 'applications:write',
     readOnly: false,
     administers: true,
@@ -197,7 +211,7 @@ export const DEVBOX_MCP_TOOL_SPECS = Object.freeze(/** @type {DevBoxMcpToolSpec[
   },
   {
     name: 'sandbox_take_back_command',
-    description: 'Take back the one command a page stopped at, so that the changes waiting behind it go on. Only for members who may moderate the page. It is dropped for everyone and cannot be undone: call it with factId alone first, tell the person what it asks, and pass confirmed: true once they agree. factId is in `stopped` of desktop_snapshot, app_discover or describe_application.',
+    description: 'Take back the one command a page stopped at, so that the changes waiting behind it go on. Only for members who may moderate the page. It is dropped for everyone and cannot be undone: call it with factId alone first, tell the person what it asks, and pass confirmed: true once they agree. factId is in `stopped` of desktop_snapshot or describe_application.',
     scope: 'applications:write',
     readOnly: false,
     administers: true,
@@ -224,22 +238,16 @@ export function sandboxMcpToolAccess(name, params = {}) {
   const p = isPlainObject(params) ? params : {};
   if (name === 'page_tool_run') return p.preview !== false ? 'read' : 'write';
   if (name === 'page_os_exec') return (p.preview === true || p.ephemeral === 'always') ? 'read' : 'write';
-  if (name === 'page_fs') {
-    const op = typeof p.op === 'string' ? p.op : 'read';
-    return (op === 'read' || op === 'list' || op === 'symbols' || op === 'search') ? 'read' : 'write';
-  }
+  if (name === 'page_fs_read' || name === 'page_notebook_read' || name === 'page_env_read') return 'read';
+  if (name === 'page_fs_write' || name === 'page_notebook_run') return 'write';
   if (name === 'page_fork_and_test') {
     const needsWrite = p.publishOnPass === true || (typeof p.proposeTitle === 'string' && p.proposeTitle.trim().length > 0);
     return needsWrite ? 'write' : 'read';
   }
-  if (name === 'page_notebook') {
-    const op = typeof p.op === 'string' ? p.op : 'status';
-    return (op === 'status' || op === 'outputs') ? 'read' : 'write';
-  }
   if (name === 'desktop_snapshot' || name === 'source_check' || name === 'page_machine_fork' || name === 'page_proc_debug') return 'read';
   if (name === 'page_test') return p.preview !== false ? 'read' : 'write';
   if (name === 'desktop_open_app' || name === 'desktop_draw_excalidraw' || name === 'desktop_notebook_run') return 'write';
-  if (name === 'page_env') return p.preview !== true && (list(p.add).length > 0 || list(p.remove).length > 0 || isPlainObject(p.manifest)) ? 'write' : 'read';
+  if (name === 'page_env_write') return p.preview === true ? 'read' : 'write';
   if (name === 'desktop_install_app') return p.preview === true ? 'read' : 'write';
   return 'write';
 }
@@ -300,9 +308,14 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
     });
   }
 
-  if (name === 'page_fs') {
+  if (name === 'page_fs_read' || name === 'page_fs_write') {
+    const allowed = name === 'page_fs_read' ? ['read', 'list', 'symbols', 'search'] : ['write', 'edit', 'rm'];
+    const op = typeof p.op === 'string' ? p.op : allowed[0];
+    if (!allowed.includes(op)) {
+      throw Object.assign(new Error(`${name}: op must be one of ${allowed.join(', ')}.`), { code: 'invalid_arguments' });
+    }
     return pageFsOp(session, {
-      op: typeof p.op === 'string' ? p.op : 'read',
+      op,
       ...str('path'),
       ...str('content'),
       ...str('oldText'),
@@ -335,9 +348,14 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
     });
   }
 
-  if (name === 'page_notebook') {
+  if (name === 'page_notebook_read' || name === 'page_notebook_run') {
+    const allowed = name === 'page_notebook_read' ? ['status', 'outputs'] : ['run', 'continue', 'fork'];
+    const op = typeof p.op === 'string' ? p.op : allowed[0];
+    if (!allowed.includes(op)) {
+      throw Object.assign(new Error(`${name}: op must be one of ${allowed.join(', ')}.`), { code: 'invalid_arguments' });
+    }
     return notebookSandboxOp(session, {
-      op: typeof p.op === 'string' ? p.op : 'status',
+      op,
       ...str('pid'),
       ...str('cell'),
       ...str('source'),
@@ -391,14 +409,32 @@ export async function dispatchSandboxMcpTool(session, name, params = {}, { devic
     });
   }
 
-  if (name === 'page_env') {
+  if (name === 'page_env_read') {
     if (!envKit) throw Object.assign(new Error('This connection cannot read the package catalogue.'), { code: 'os_unavailable' });
     return pageEnv(session, await envKit(), {
-      add: list(p.add),
-      remove: list(p.remove),
-      manifest: isPlainObject(p.manifest) ? /** @type {EnvManifest | EnvLock} pageEnv checks its format */ (/** @type {unknown} */ (p.manifest)) : null,
-      prune: p.prune === true,
+      add: [],
+      remove: [],
+      manifest: null,
+      prune: false,
       search: typeof p.search === 'string' ? p.search : null,
+      preview: false,
+      ...str('topic'),
+    });
+  }
+
+  if (name === 'page_env_write') {
+    if (!envKit) throw Object.assign(new Error('This connection cannot read the package catalogue.'), { code: 'os_unavailable' });
+    const add = list(p.add), remove = list(p.remove);
+    const manifest = isPlainObject(p.manifest) ? /** @type {EnvManifest | EnvLock} pageEnv checks its format */ (/** @type {unknown} */ (p.manifest)) : null;
+    if (add.length === 0 && remove.length === 0 && !manifest) {
+      throw Object.assign(new Error('Say what to add or remove, or pass a manifest. page_env_read lists what is installed.'), { code: 'invalid_arguments' });
+    }
+    return pageEnv(session, await envKit(), {
+      add,
+      remove,
+      manifest,
+      prune: p.prune === true,
+      search: null,
       preview: p.preview === true,
       ...str('topic'),
       ...str('operationId'),

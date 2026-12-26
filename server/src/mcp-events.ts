@@ -6,6 +6,7 @@
 // time, so a scan and a delivery never overlap.
 
 import { decodeAnyEntry, hexToBytes, readContents, readEntry, type LogEntry, type StoredLogEntry } from '@chronolog/peer-session';
+import { isAddressedToAgent } from '../../contract/agent-routing.mjs';
 import { activeGrant } from './accounts/oauth-data';
 import { pageAgents } from './agent-grants';
 import { selectedApplication } from './application';
@@ -222,21 +223,11 @@ export function noteEventWrite(t: Tendril): void {
 export interface Listener { readonly publicKey: string; readonly handle: string; readonly primary: boolean }
 
 /**
- * Whether a person's command is a message for this assistant. The same rule as the kit's
- * `shouldAgentRespond` for a message a person wrote (test: mcp-events.public.test.ts compares them),
- * and an answer to a question the assistant asked.
+ * Whether a person's command is a message for this assistant. Delegates to the single canonical
+ * `isAddressedToAgent` rule in `contract/agent-routing.mjs` shared with `shouldAgentRespond`.
  */
 export function commandIsFor(command: string, input: unknown, listener: Listener): boolean {
-  if (!isPlainObject(input)) return false;
-  if (command === 'agentDecide') return String(input.messageAuthor).toLowerCase() === listener.publicKey;
-  if (command !== 'agentMessage' || input.ask || input.expectReply === false || Number(input.hopCount ?? 0) >= 5) return false;
-  const to = Array.isArray(input.to) ? input.to.map(key => String(key).toLowerCase()) : [];
-  const handles = Array.isArray(input.toHandles) ? input.toHandles.map(handle => String(handle).toLowerCase()) : [];
-  if (to.includes('*') || handles.includes('*')) return true;
-  const keyed = to.includes(listener.publicKey);
-  if (handles.length) return handles.includes(listener.handle) && (!to.length || keyed);
-  if (to.length) return keyed;
-  return input.channel !== 'agents' && listener.primary;
+  return isAddressedToAgent(command, input, listener);
 }
 
 function entryIsFor(entry: LogEntry, listener: Listener): boolean {

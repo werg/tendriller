@@ -869,8 +869,8 @@ it('the tools that replaced a mixed one keep to their half, and a refused argume
   const asked = await call('account_action_run', { action: 'page.archive', params: { pageId: f.page.id } });
   expect(asked.value.reviewUrl, JSON.stringify(asked.body)).toContain(ISSUER);
   expect((await call('account_actions_read', { request_id: asked.value.request_id ?? asked.value.id })).result.isError, JSON.stringify(asked.value)).not.toBe(true);
-  // The old name still answers a client that saved it
-  expect((await call('account_action')).value).toMatchObject({ delegation: 'scoped' });
+  // Legacy combined `account_action` is removed; `account_action_run` requires an action
+  expect((await call('account_action')).result.isError).toBe(true);
   expect((await call('account_action_run')).value).toMatchObject({ code: 'invalid_arguments', message: expect.stringContaining('action') });
   expect((await call('list_pages', { limit: 'many' })).result.isError).not.toBe(true);
   expect((await call('list_tendrils', { cursor: 5 })).value).toMatchObject({ code: 'invalid_arguments', message: 'cursor: Expected string' });

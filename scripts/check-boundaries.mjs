@@ -24,6 +24,8 @@ const authorityImports = new Set([
 // share one implementation. They may use only these portable Chronolog entry points; JSDoc and the
 // `-types.d.mts` files may also name the types of those entry points.
 const contractCodecImports = new Map([
+  // Canonical 64-hex PrincipalId / 3904-hex pubkey identity helpers shared across all layers
+  ['contract/principal.mjs', new Set(['@chronolog/peer-session'])],
   // Broadcast signatures: Chronolog's one ML-DSA-65 (the browser runtime loads it as a separate asset)
   ['contract/signatures.mjs', new Set(['@chronolog/peer-session/signing'])],
   ['contract/keyring.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
@@ -117,7 +119,7 @@ for (const [directory, higher] of lowerLayers) for (const path of walk(join(root
 }
 // Main-window sharing helpers receive an owned session interface. Their local
 // dependency closure may use the portable browser API, never initialize an owner.
-const sharingHelpers = ['session/home-link.mjs'];
+const sharingHelpers = ['session/home-link.mjs', 'session/home-signin.mjs'];
 const inspectedSharing = new Set();
 while (sharingHelpers.length) {
   const path = resolve(root, sharingHelpers.pop());

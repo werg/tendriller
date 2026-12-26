@@ -4,7 +4,7 @@ import { env } from 'cloudflare:workers';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import { hostedMcpTools } from '../src/mcp-gateway';
-import { HALVES, toolListed, toolWithheld } from '../src/mcp-tool-list';
+import { toolListed, toolWithheld } from '../src/mcp-tool-list';
 import { route } from '../src/router';
 
 const ISSUER = 'https://tendriller.dev', CLAUDE = 'https://claude.ai/oauth/mcp-oauth-client-metadata', CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
@@ -49,9 +49,13 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
   });
 
   it('no tool both reads and writes, takes an HTTP method, or reaches another company’s service', async () => {
-    const tools = await listed(), names = tools.map(tool => tool.name);
-    for (const old of ['page_fs', 'page_notebook', 'page_env', 'account_action', 'list_external_connections', 'connect_external_provider', 'invoke_external_connection'])
+    const tools = await listed(), names = tools.map(tool => tool.name), allNames = hostedMcpTools.map(tool => tool.name);
+    for (const old of ['page_fs', 'page_notebook', 'page_env', 'account_action']) {
+      expect(allNames).not.toContain(old);
       expect(names).not.toContain(old);
+    }
+    for (const external of ['list_external_connections', 'connect_external_provider', 'invoke_external_connection'])
+      expect(names).not.toContain(external);
     for (const tool of tools) {
       expect(Object.keys(tool.inputSchema.properties), tool.name).not.toContain('method');
       const ops: string[] = tool.inputSchema.properties.op?.enum ?? [], reads = ops.filter(op => /^(read|list|search|symbols|status|outputs|inspect|replay)$/u.test(op));
@@ -66,12 +70,14 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
     for (const [what, text] of [['instructions', instructions], ...(await listed()).map(tool => [tool.name, tool.description])]) expect(text, what).not.toMatch(steering);
   });
 
-  it('Claude can call what it is shown and nothing else; other clients keep the names they saved', () => {
+  it('Claude can call what it is shown and nothing else; non-Claude clients can use external connections', () => {
     for (const client of [CLAUDE, CODE]) for (const { name } of hostedMcpTools) expect(toolWithheld(name, client) === null, name).toBe(toolListed(name, client));
-    expect(toolWithheld('page_fs', CLAUDE)).toContain('page_fs_read or page_fs_write');
-    for (const name of ['page_fs', 'page_env', 'account_action', 'invoke_external_connection']) expect(toolWithheld(name, CHATGPT)).toBeNull();
+    expect(toolWithheld('invoke_external_connection', CLAUDE)).toContain('not offered to Claude');
+    expect(toolWithheld('invoke_external_connection', CHATGPT)).toBeNull();
     expect(toolListed('invoke_external_connection', CHATGPT)).toBe(true);
-    for (const [name, half] of Object.entries(HALVES)) for (const at of [name, half.method]) expect(hostedMcpTools.map(tool => tool.name)).toContain(at);
+    for (const canonical of ['page_fs_read', 'page_fs_write', 'page_notebook_read', 'page_notebook_run', 'page_env_read', 'page_env_write', 'account_actions_read', 'account_action_run']) {
+      expect(hostedMcpTools.map(tool => tool.name)).toContain(canonical);
+    }
   });
 
   it('serves the connector’s page with setup, examples, privacy and help', async () => {

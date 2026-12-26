@@ -1,3 +1,4 @@
+import { principalIdOf } from '@tendriller/core/principal';
 import { RELEASE_ADVISORY_ID } from './release-channels.mjs';
 // Local stdio MCP server for coding agents. JSON-RPC 2.0 over newline-delimited
 // stdin/stdout, serving every workspace page; each tool names its `page`.
@@ -5,7 +6,8 @@ import { once } from 'node:events';
 import { computerTools, isComputerTool, runComputerTool } from './computer-tools.mjs';
 import { studioTools, isStudioTool, runStudioTool } from './studio-tools.mjs';
 import { handleMcpBuildTool, isMcpBuildTool, unifiedBuildTools } from './mcp-build-handlers.mjs';
-import { findR0vm, handleMcpAdminTool, isMcpAdminTool } from './mcp-admin-handlers.mjs';
+import { handleMcpAdminTool, isMcpAdminTool } from './mcp-admin-handlers.mjs';
+import { isNamluTool, NAMLU_MCP_TOOLS, NAMLU_TOOL_NAMES } from './mcp-namlu-handlers.mjs';
 import { DEVBOX_MCP_TOOL_SPECS, discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool, summarizeStops } from '@tendriller/core/tool-discovery';
 import { FEEDBACK_TOOL_SCHEMA } from '@tendriller/core/feedback';
 import {
@@ -25,49 +27,27 @@ import { refusedWritesOf } from './session.mjs';
 import { stashLocalFeedback } from './feedback.mjs';
 import { publicServiceOrigin } from './guide.mjs';
 
-export { findR0vm };
-
 const PROTOCOL_VERSION = '2025-11-25';
 
-const PAGE = { type: 'string', minLength: 1, maxLength: 256, description: 'Workspace page slug, page id, saved URL context name, or public https:// room URL (see pages_list).' };
+const PAGE = { type: 'string', minLength: 1, maxLength: 256, description: 'Workspace page slug, page id, saved URL context name, or public https:// room URL (see list_pages).' };
 const TOOL_SPECS = [
   ...unifiedBuildTools,
   ...computerTools,
   ...studioTools,
   {
-    name: 'namlu_introduce',
-    description: 'Ask to use your person\'s Namlu Spaces (shared Postgres). Returns approveUrl to show them; once they approve, namlu_status reports approved.',
-    inputSchema: { type: 'object', properties: { name: { type: 'string', minLength: 2, maxLength: 32 }, description: { type: 'string', maxLength: 300 }, url: { type: 'string', maxLength: 256, description: 'The Namlu service, the first time.' } }, additionalProperties: false },
-  },
-  {
-    name: 'namlu_status',
-    description: 'Whether this agent is admitted on Namlu, and the Spaces open to it.',
-    inputSchema: { type: 'object', properties: { helper: { type: 'string', maxLength: 32 } }, additionalProperties: false },
-  },
-  {
-    name: 'namlu_sql',
-    description: 'Run one SQL statement in a Namlu Space as this agent. Values go in params as $1, $2, …',
-    inputSchema: { type: 'object', properties: { space: { type: 'string', minLength: 1, maxLength: 128 }, sql: { type: 'string', minLength: 1 }, params: { type: 'array' }, helper: { type: 'string', maxLength: 32 } }, required: ['space', 'sql'], additionalProperties: false },
-  },
-  {
-    name: 'namlu_helper',
-    description: 'Create a key for a sub-agent and sign for it, with no more access than yours. It passes helper: <name> (or runs tendril namlu … --helper <name>).',
-    inputSchema: { type: 'object', properties: { name: { type: 'string', minLength: 2, maxLength: 32 }, access: { type: 'string', enum: ['look', 'work', 'share'] }, spaces: { type: 'array', items: { type: 'string' } } }, required: ['name'], additionalProperties: false },
-  },
-  {
-    name: 'namlu_components',
-    description: 'Search the components and interfaces people published in Namlu\'s catalog. Build on one with source_upstream_add, passing its address and commit.',
-    inputSchema: { type: 'object', properties: { query: { type: 'string', maxLength: 100 }, kind: { type: 'string', enum: ['interface', 'component'] }, app: { type: 'string', maxLength: 63 }, cursor: { type: 'string', maxLength: 128 } }, additionalProperties: false },
-  },
-  {
-    name: 'namlu_publish',
-    description: 'List a public page\'s source in Namlu\'s catalog under your person\'s handle. `target` is one of your page slugs or an address. The page must publish namlu-component.json; without it the error says what to put there.',
-    inputSchema: { type: 'object', properties: { target: { type: 'string', maxLength: 512 }, name: { type: 'string', minLength: 2, maxLength: 63 }, title: { type: 'string', minLength: 1, maxLength: 100 }, description: { type: 'string', maxLength: 2000 }, kind: { type: 'string', enum: ['component', 'interface'] }, release: { type: 'string', minLength: 1, maxLength: 64 }, commit: { type: 'string', pattern: '^[0-9a-f]{40}$' }, apps: { type: 'array', maxItems: 20, items: { type: 'string' } } }, required: ['target', 'name', 'title', 'release'], additionalProperties: false },
-  },
-  {
-    name: 'pages_list',
-    description: 'List the workspace pages this agent serves, with their slugs, ids and whether the agent program runs them.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    name: 'list_pages',
+    description: 'List the workspace pages this agent serves, or search every account page (active, archived, or archived with the host copy deleted) when filter arguments are supplied.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        search: { type: 'string', maxLength: 100 },
+        state: { type: 'string', enum: ['all', 'active', 'archived', 'host_data_deleted', 'pinned'] },
+        sort: { type: 'string', enum: ['last_active', 'created', 'size'] },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        cursor: { type: 'string', maxLength: 64 },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'page_tool_run',
@@ -116,18 +96,14 @@ const TOOL_SPECS = [
     },
   },
   {
-    name: 'page_fs',
-    description: 'Unified Chronolog POSIX filesystem & code-intelligence tool: read, write, optimistic edit, list, rm, AST symbols, or zero-commit ripgrep search across /mnt (shared drive), /src (live Git source repo), /db (schema.sql, tables/*.jsonl|csv, writable /db/exec), /www (served bundle), /proc, and /sys/topics/*. A read returns the file\'s version; pass it as expectedVersion to write only if the file is still what you read (edit does this itself).',
+    name: 'page_fs_read',
+    description: 'Read a file, list a folder, inspect AST symbols, or run ripgrep search across /mnt (shared drive), /src (live Git source repo), /db, /www, /proc, and /sys/topics/*. A read returns the file’s version.',
     inputSchema: {
       type: 'object',
       properties: {
         page: PAGE,
-        op: { type: 'string', enum: ['read', 'write', 'edit', 'list', 'rm', 'symbols', 'search'] },
+        op: { type: 'string', enum: ['read', 'list', 'symbols', 'search'], default: 'read' },
         path: { type: 'string', maxLength: 512 },
-        content: { type: 'string' },
-        oldText: { type: 'string' },
-        newText: { type: 'string' },
-        replaceAll: { type: 'boolean' },
         recursive: { type: 'boolean' },
         pattern: { type: 'string' },
         glob: { type: 'string', maxLength: 128 },
@@ -135,10 +111,32 @@ const TOOL_SPECS = [
         drive: { type: 'string', minLength: 1, maxLength: 64 },
         topic: { type: 'string', minLength: 1, maxLength: 128 },
         domain: { type: 'string', minLength: 1, maxLength: 64 },
-        operationId: { type: 'string', minLength: 1, maxLength: 128 },
-        expectedVersion: { type: ['string', 'integer', 'null'], minLength: 1, maxLength: 128, description: 'For write: the version a read returned, to write only if nobody changed the file since; null to write only if there is no file yet.' },
       },
-      required: ['page', 'op'],
+      required: ['page'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_fs_write',
+    description: 'Write, edit, or delete a file across /mnt (shared drive), /src (live Git source repo), or /db/exec. Pass expectedVersion from page_fs_read to write only if the file is unchanged.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        op: { type: 'string', enum: ['write', 'edit', 'rm'] },
+        path: { type: 'string', maxLength: 512 },
+        content: { type: 'string' },
+        oldText: { type: 'string' },
+        newText: { type: 'string' },
+        replaceAll: { type: 'boolean' },
+        recursive: { type: 'boolean' },
+        drive: { type: 'string', minLength: 1, maxLength: 64 },
+        topic: { type: 'string', minLength: 1, maxLength: 128 },
+        domain: { type: 'string', minLength: 1, maxLength: 64 },
+        operationId: { type: 'string', minLength: 1, maxLength: 128 },
+        expectedVersion: { type: ['string', 'integer', 'null'], minLength: 1, maxLength: 128, description: 'For write: the version page_fs_read returned, to write only if nobody changed the file since; null to write only if there is no file yet.' },
+      },
+      required: ['page', 'op', 'path'],
       additionalProperties: false,
     },
   },
@@ -213,13 +211,30 @@ const TOOL_SPECS = [
     },
   })),
   {
-    name: 'page_notebook',
-    description: 'Inspect, run cells on, fork, or cooperatively continue a shared Python notebook kernel on the procs topic alongside human peers.',
+    name: 'page_notebook_read',
+    description: 'Inspect a shared Python notebook kernel on the procs topic: whether it is running or the output of its cells.',
     inputSchema: {
       type: 'object',
       properties: {
         page: PAGE,
-        op: { type: 'string', enum: ['status', 'outputs', 'run', 'continue', 'fork'] },
+        op: { type: 'string', enum: ['status', 'outputs'], default: 'status' },
+        pid: { type: 'string', minLength: 1, maxLength: 64 },
+        cell: { type: 'string', minLength: 1, maxLength: 64 },
+        topic: { type: 'string', minLength: 1, maxLength: 64 },
+        domain: { type: 'string', minLength: 1, maxLength: 64 },
+      },
+      required: ['page'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_notebook_run',
+    description: 'Run cells on, fork, or cooperatively continue a shared Python notebook kernel on the procs topic alongside human peers.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        page: PAGE,
+        op: { type: 'string', enum: ['run', 'continue', 'fork'], default: 'run' },
         pid: { type: 'string', minLength: 1, maxLength: 64 },
         cell: { type: 'string', minLength: 1, maxLength: 64 },
         source: { type: 'string' },
@@ -302,33 +317,22 @@ const TOOL_SPECS = [
     },
   },
   {
-    name: 'pages_search',
-    description: 'Search every account page this agent can see (active, archived, or archived with the host copy deleted), with active-page and storage usage. Total pages are unlimited; only active pages count toward the plan limit.',
-    inputSchema: { type: 'object', properties: {
-      search: { type: 'string', maxLength: 100 },
-      state: { type: 'string', enum: ['all', 'active', 'archived', 'host_data_deleted', 'pinned'] },
-      sort: { type: 'string', enum: ['last_active', 'created', 'size'] },
-      limit: { type: 'integer', minimum: 1, maximum: 100 },
-      cursor: { type: 'string', maxLength: 64 },
-    }, additionalProperties: false },
-  },
-  {
-    name: 'page_archive',
+    name: 'archive_page',
     description: 'Archive a page (for example a finished session page) to free an active slot. Nothing is deleted on any device.',
     inputSchema: { type: 'object', properties: { page: PAGE }, required: ['page'], additionalProperties: false },
   },
   {
-    name: 'page_restore',
+    name: 'restore_page',
     description: 'Restore an archived page; when its host copy was deleted, the running agent program re-seeds it from this workspace.',
     inputSchema: { type: 'object', properties: { page: PAGE }, required: ['page'], additionalProperties: false },
   },
   {
-    name: 'page_pin',
+    name: 'pin_page',
     description: 'Pin (pinned: true) or unpin a page. Pinned pages are never archived or deleted automatically.',
     inputSchema: { type: 'object', properties: { page: PAGE, pinned: { type: 'boolean' } }, required: ['page', 'pinned'], additionalProperties: false },
   },
   {
-    name: 'system_broadcasts',
+    name: 'get_broadcasts',
     description: 'Read verified host-local broadcasts and release-channel advisories for this workspace. The two feeds have separate provenance and acknowledgements.',
     inputSchema: {
       type: 'object',
@@ -340,7 +344,7 @@ const TOOL_SPECS = [
     },
   },
   {
-    name: 'platform_changelog',
+    name: 'get_changelog',
     description: 'Fetch notable Tendriller platform changelog entries (new features, deprecations/sunsets, breaking upgrades, security advisories). Use when returning to a fallow workspace.',
     inputSchema: {
       type: 'object',
@@ -354,12 +358,12 @@ const TOOL_SPECS = [
     },
   },
   {
-    name: 'app_discover',
+    name: 'describe_application',
     description: 'Inspect the connected Tendriller application descriptor, allowed commands/queries, and current session status.',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   },
   {
-    name: 'command_submit',
+    name: 'call_application_command',
     description: 'Submit one idempotent application command with a stable operationId.',
     inputSchema: {
       type: 'object',
@@ -374,7 +378,7 @@ const TOOL_SPECS = [
     },
   },
   {
-    name: 'command_submit_batch',
+    name: 'call_application_commands_batch',
     description: 'Submit a sequential submission batch of up to 32 idempotent commands.',
     inputSchema: {
       type: 'object',
@@ -401,7 +405,7 @@ const TOOL_SPECS = [
     },
   },
   {
-    name: 'operation_inspect',
+    name: 'inspect_application_operation',
     description: 'Inspect an operation by its original operationId and return its honest lifecycle state.',
     inputSchema: {
       type: 'object',
@@ -420,7 +424,7 @@ const TOOL_SPECS = [
     },
   },
   {
-    name: 'state_query',
+    name: 'query_application',
     description: 'Run a declared coherent read query on the local application session.',
     inputSchema: {
       type: 'object',
@@ -506,7 +510,7 @@ const TOOL_SPECS = [
         operationId: { type: 'string', minLength: 1, maxLength: 512, description: 'Optional idempotency key (auto-generated if omitted; supply the same ID on retry).' },
         inReplyTo: {
           type: 'object',
-          properties: { author: { type: 'string', minLength: 3904, maxLength: 3904 }, operationId: { type: 'string', minLength: 1, maxLength: 512 } },
+          properties: { author: { anyOf: [{ type: 'string', minLength: 64, maxLength: 64 }, { type: 'string', minLength: 3904, maxLength: 3904 }] }, operationId: { type: 'string', minLength: 1, maxLength: 512 } },
           required: ['author', 'operationId'],
           additionalProperties: false,
         },
@@ -573,12 +577,12 @@ const TOOL_SPECS = [
   {
     name: 'device_approve',
     description: 'Approve a pending device (see page_devices). A new device of an account that is already a member joins at that account\'s role; anyone else as a writer unless `role` says otherwise. Administrator only.',
-    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{3904}$' }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, required: ['publicKey'], additionalProperties: false },
+    inputSchema: { type: 'object', properties: { principalId: { type: 'string', pattern: '^[0-9a-f]{64}$' }, publicKey: { type: 'string', pattern: '^(?:[0-9a-f]{64}|[0-9a-f]{3904})$' }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, additionalProperties: false },
   },
   {
     name: 'device_remove',
     description: 'Remove one device or agent (or deny a pending one) and rotate the page key. A person\'s last device removes the person, as account_remove does. Administrator only.',
-    inputSchema: { type: 'object', properties: { publicKey: { type: 'string', pattern: '^[0-9a-f]{3904}$' } }, required: ['publicKey'], additionalProperties: false },
+    inputSchema: { type: 'object', properties: { principalId: { type: 'string', pattern: '^[0-9a-f]{64}$' }, publicKey: { type: 'string', pattern: '^(?:[0-9a-f]{64}|[0-9a-f]{3904})$' } }, additionalProperties: false },
   },
   {
     name: 'account_remove',
@@ -591,62 +595,6 @@ const TOOL_SPECS = [
     inputSchema: { type: 'object', properties: { accountId: { type: 'string', minLength: 1, maxLength: 256 }, role: { type: 'string', enum: ['reader', 'writer', 'admin'] } }, required: ['accountId'], additionalProperties: false },
   },
   {
-    name: 'page_observations',
-    description: 'Verified observations on this page (docs/INFORMATION_SHARING.md): its exports (projections it shares), its connections (results it expects from other pages) with this device\'s verdict for each (verified, behind, incomparable, pending, conflict), and the evidence this device verified.',
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-  },
-  {
-    name: 'page_observation_export',
-    description: 'Define an export: a named projection of one topic another page or anyone can verify (`query`: the topic program\'s answer to that input; else the topic state at `path`; or `program`, a page program over the signed facts of the topic\'s domain that is shared only with a proof, page_observation_prove). Defined on this agent\'s device. `withdraw: true` removes it.',
-    inputSchema: { type: 'object', properties: {
-      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, topic: { type: 'string', minLength: 1, maxLength: 256 },
-      query: {}, path: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'integer' }] }, maxItems: 64 },
-      program: { type: 'object', description: 'A PageSequenceProgram (Chronolog docs/PAGE_OBSERVATIONS.md, "Proof evidence")' },
-      domain: { type: 'string', minLength: 1, maxLength: 64 }, withdraw: { type: 'boolean' },
-    }, required: ['name'], additionalProperties: false },
-  },
-  {
-    name: 'page_observation_consent',
-    description: 'Declare on this page\'s log, signed, that an export may be shared with `to` (`*` for anyone, `self` for this page, or page log ids): every certificate then carries this consent and receivers refuse what it does not cover. Replaces the export\'s earlier consent. `withdraw: true` withdraws it (receivers refuse its certificates from then on). Administrator only; the outbox must be installed.',
-    inputSchema: { type: 'object', properties: {
-      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' },
-      to: { anyOf: [{ type: 'string', maxLength: 64 }, { type: 'array', items: { type: 'string', maxLength: 64 }, minItems: 1, maxItems: 64 }] },
-      withdraw: { type: 'boolean' },
-    }, required: ['name'], additionalProperties: false },
-  },
-  {
-    name: 'page_observation_prove',
-    description: 'Prove a page-program export (one defined with `program`) on this machine and attach the proof: the agent reads the export\'s signed facts, runs Chronolog\'s owner-run prover (`prover`: the path of tools/prove-page-observation.mjs in a Chronolog checkout with built proof artifacts, or CHRONOLOG_PAGE_PROVER; RISC Zero, several GiB of memory, about 2.8M cycles per signed fact: CPU hours for a handful of facts, a GPU prover beyond a few dozen), verifies the receipts with the pinned verifier and keeps them for sharing. The facts and traces stay on this machine and are deleted afterwards. `bundle` attaches a proof made elsewhere instead. With `to` (`self` or a page log id), also delivers the proof certificate through the outbox. Administrator only.',
-    inputSchema: { type: 'object', properties: {
-      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, prover: { type: 'string', minLength: 1, maxLength: 4096 },
-      bundle: { type: 'string', minLength: 2, maxLength: 67108864 }, to: { type: 'string', pattern: '^(?:self|[0-9a-f]{64})$' },
-      timeoutMinutes: { type: 'integer', minimum: 1, maximum: 2880, default: 720 },
-    }, required: ['name'], additionalProperties: false },
-  },
-  {
-    name: 'page_observation_share',
-    description: 'Share an export\'s current result. Returns the certificate id, the result and the packet (text): anyone verifies it with page_observation_verify, the static verifier at <service>/verify/, or verifyPageObservation, with nothing else. With `to` (another page\'s 64-hex log id), also delivers it through this page\'s outbox (a public page; its administrator installs the outbox, `install: true`), where that page\'s devices take and verify it. Replay packets disclose the facts they cover; a page-program export shares its attached proof (page_observation_prove), which discloses none. Every packet carries the export\'s consent (page_observation_consent): receivers refuse what it does not cover.',
-    inputSchema: { type: 'object', properties: {
-      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, to: { type: 'string', pattern: '^(?:self|[0-9a-f]{64})$' },
-      install: { type: 'boolean' }, includePacket: { type: 'boolean', default: true },
-    }, required: ['name'], additionalProperties: false },
-  },
-  {
-    name: 'page_observation_verify',
-    description: 'Verify a packet (as page_observation_share or a page\'s "Download certificate" gives it) on this agent\'s device: re-fold its signed facts, or check its proof with the pinned verifier. Returns what it establishes (source log, domain, projection, result, coverage, evidence). `keep: true` keeps it as this device\'s evidence of its source (it then counts for matching connections).',
-    inputSchema: { type: 'object', properties: { packet: { type: 'string', minLength: 2, maxLength: 67108864 }, keep: { type: 'boolean' } }, required: ['packet'], additionalProperties: false },
-  },
-  {
-    name: 'page_observation_connect',
-    description: 'Expect a result from another page under a local name: its 64-hex log id, the projection (`topic` with `query` or `path`) and, to follow its outbox, its page address (`sourcePage`, https). The agent reads that page\'s public log as any visitor can and verifies each delivery addressed to this page. `disconnect: true` removes the connection. Returns the connection\'s state.',
-    inputSchema: { type: 'object', properties: {
-      name: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' }, source: { type: 'string', pattern: '^[0-9a-f]{64}$' },
-      sourcePage: { type: 'string', maxLength: 2048 }, topic: { type: 'string', minLength: 1, maxLength: 256 },
-      query: {}, path: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'integer' }] }, maxItems: 64 },
-      domain: { type: 'string', minLength: 1, maxLength: 64 }, disconnect: { type: 'boolean' },
-    }, required: ['name'], additionalProperties: false },
-  },
-  {
     name: 'reducers_inspect',
     description: 'The program (content hash) each topic is bound to on this page\'s log, and any sealed action such as a protected repository\'s or effects program\'s binding (`tendril reducers inspect`).',
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
@@ -654,18 +602,19 @@ const TOOL_SPECS = [
 ];
 // Every page-scoped tool takes `page`; the agent program attaches to that page only.
 const GLOBAL_TOOLS = new Set([
-  'namlu_introduce', 'namlu_status', 'namlu_sql', 'namlu_helper', 'namlu_components', 'namlu_publish',
-  'pages_list', 'pages_search', 'page_archive', 'page_restore', 'page_pin',
-  'system_broadcasts', 'platform_changelog', 'report_feedback',
+  ...NAMLU_TOOL_NAMES,
+  'list_pages', 'archive_page', 'restore_page', 'pin_page',
+  'get_broadcasts', 'get_changelog', 'report_feedback',
 ]);
 // Source tools come from the shared contract table (`@tendriller/core/source-tools`), loaded lazily
 // so the standalone CLI has no top-level core import.
 let sourceToolsModule;
 const loadSourceTools = () => (sourceToolsModule ??= import('@tendriller/core/source-tools'));
-/** Every local tool: the page and agent tools below plus the shared source tools. */
-export async function listTools() {
+/** Every local tool: the page and agent tools below plus the shared source tools (and optional Namlu tools). @param {{ namlu?: unknown }} [pages] */
+export async function listTools(pages) {
   const { sourceToolDescriptors } = await loadSourceTools();
-  return [...TOOLS, ...sourceToolDescriptors({ page: PAGE })];
+  const extra = typeof pages?.namlu === 'function' ? NAMLU_MCP_TOOLS : [];
+  return [...TOOLS, ...extra, ...sourceToolDescriptors({ page: PAGE })];
 }
 export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool : { ...tool, inputSchema: { ...tool.inputSchema,
   properties: { page: PAGE, ...tool.inputSchema.properties }, required: ['page', ...(/** @type {{ required?: string[] }} */ (tool.inputSchema).required ?? [])] } });
@@ -711,8 +660,8 @@ export const TOOLS = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool :
  *   importmapPath: string, includeAgentsChannel: boolean, includePacket: boolean, input: unknown, inReplyTo: unknown, install: boolean, keep: unknown, lift: boolean,
  *   limit: number, limits: unknown, lint: boolean, lintOnly: boolean, listenAfter: boolean, message: string, method: string, minAgeDays: number, minEntries: number,
  *   minify: boolean, name: string, operationId: string, outDir: string, packet: unknown, page: string, pageDir: string, path: string | string[], payload: unknown,
- *   pinned: boolean, preview: boolean, commitSha: string, program: string, prover: string, publicKey: string, publish: boolean, publishBranch: string, query: string, ref: string,
- *   replyToUser: unknown, role: string, since: string, sinceCore: string, source: string, sourceFiles: Record<string, string>, sourcePage: string,
+ *   pinned: boolean, preview: boolean, commitSha: string, principalId: string, publicKey: string, publish: boolean, publishBranch: string, query: string, ref: string,
+ *   replyToUser: unknown, role: string, search: string, since: string, sinceCore: string, sort: string, source: string, sourceFiles: Record<string, string>, sourcePage: string, state: string,
  *   stopOnError: boolean, tag: string, url: string, helper: string, space: string, sql: string, params: unknown[], target: string, spaces: string[], ttl: number, kind: string,
  *   release: string, commit: string, apps: string[], cursor: string, app: string, description: string, text: string, timeoutMinutes: number, timeoutMs: number, timeoutSeconds: number, title: string, to: string | string[],
  *   topic: string, topics: unknown, dismiss: string, sendAgain: string, treeRoot: string, ttlMs: number, wait: 'stored' | 'materialized' | 'finalized', withdraw: unknown, withdrawBy: string }>} ToolArguments
@@ -779,7 +728,7 @@ function validateArguments(name, raw, tools) {
       throw invalid('Every command needs a name, input and stable operationId');
   };
   if (!GLOBAL_TOOLS.has(/** @type {string} */ (name)) && (typeof args.page !== 'string' || !args.page.trim() || args.page.length > 256)) throw invalid('Supply the page slug, id, context name, or public https:// room URL');
-  if (name === 'system_broadcasts') {
+  if (name === 'get_broadcasts') {
     if (args.acknowledgeId !== undefined && (typeof args.acknowledgeId !== 'string' || !/^bc_[a-z2-7]{26}$/.test(args.acknowledgeId))) {
       throw invalid('acknowledgeId must be a valid broadcast id (bc_...)');
     }
@@ -788,25 +737,25 @@ function validateArguments(name, raw, tools) {
     }
     if (args.acknowledgeId !== undefined && args.acknowledgeAdvisoryId !== undefined) throw invalid('Choose one acknowledgement');
   }
-  if (name === 'platform_changelog') {
+  if (name === 'get_changelog') {
     if (args.since !== undefined && (typeof args.since !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(args.since))) throw invalid('since must be YYYY-MM-DD');
     if (args.sinceCore !== undefined && (typeof args.sinceCore !== 'string' || !args.sinceCore.trim() || args.sinceCore.length > 64)) throw invalid('sinceCore must be a version string');
     if (args.category !== undefined && !['feature', 'deprecation', 'breaking', 'security'].includes(/** @type {string} */ (args.category))) throw invalid('category must be feature, deprecation, breaking, or security');
     if (args.limit !== undefined && outside(args.limit, 1, 200)) throw invalid('limit must be 1..200');
   }
-  if (name === 'command_submit') command({ ...args, page: undefined });
-  if (name === 'command_submit_batch') {
+  if (name === 'call_application_command') command({ ...args, page: undefined });
+  if (name === 'call_application_commands_batch') {
     if (!Array.isArray(args.commands) || args.commands.length > 32) throw invalid('Supply 0..32 commands');
     for (const item of args.commands) {
       command(item);
       if (Object.keys(item).some(key => !['command', 'input', 'operationId'].includes(key))) throw invalid('Unknown command field');
     }
   }
-  if (name === 'operation_inspect' && (typeof args.operationId !== 'string' || !args.operationId.trim() || args.operationId.length > 512))
+  if (name === 'inspect_application_operation' && (typeof args.operationId !== 'string' || !args.operationId.trim() || args.operationId.length > 512))
     throw invalid('Supply the original operationId');
   if (name === 'refused_writes' && [args.dismiss, args.sendAgain].filter(value => value !== undefined).some(value => typeof value !== 'string' || !value.trim() || value.length > 512))
     throw invalid('Name a refused write by its operationId');
-  if (name === 'state_query' && (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 128)) throw invalid('Supply a query name');
+  if (name === 'query_application' && (typeof args.query !== 'string' || !args.query.trim() || args.query.length > 128)) throw invalid('Supply a query name');
   if (name === 'signal_send') {
     if (typeof args.topic !== 'string' || !args.topic.trim() || args.topic.length > 128) throw invalid('Supply a signal topic');
     if (args.ttlMs !== undefined && outside(args.ttlMs, 100, 60_000)) throw invalid('ttlMs must be 100..60000');
@@ -836,12 +785,15 @@ function validateArguments(name, raw, tools) {
     }
   }
   if (name === 'agent_ask') {
-    if (typeof args.to !== 'string' || !args.to.trim() || args.to.length > 3904) throw invalid('to must be an agent @handle or 3904-hex public key');
+    if (typeof args.to !== 'string' || !args.to.trim() || args.to.length > 3904) throw invalid('to must be an agent @handle, 64-hex principal id, or 3904-hex public key');
     if (typeof args.method !== 'string' || !args.method.trim() || args.method.length > 128) throw invalid('method required');
     if (args.timeoutMs !== undefined && outside(args.timeoutMs, 500, 60_000)) throw invalid('timeoutMs must be 500..60000');
   }
-  if ((name === 'device_approve' || name === 'device_remove') && (typeof args.publicKey !== 'string' || !/^[0-9a-f]{3904}$/u.test(args.publicKey)))
-    throw invalid('publicKey must be the device\'s 3904-hex public key (see page_devices)');
+  if ((name === 'device_approve' || name === 'device_remove')) {
+    const target = args.principalId ?? args.publicKey;
+    if (typeof target !== 'string' || !/^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/u.test(target))
+      throw invalid('Supply principalId (64-hex) or publicKey (3904-hex) from page_devices');
+  }
   if (name === 'device_approve' && args.role !== undefined && !['reader', 'writer', 'admin'].includes(/** @type {string} */ (args.role))) throw invalid('role must be reader, writer or admin');
   if ((name === 'account_remove' || name === 'account_let_back_in') && (typeof args.accountId !== 'string' || !args.accountId.trim() || args.accountId.length > 256)) throw invalid('Supply the account id (see page_devices)');
   if (args.wait !== undefined && !['stored', 'materialized', 'finalized'].includes(/** @type {string} */ (args.wait))) throw invalid('wait must be stored, materialized or finalized');
@@ -908,7 +860,11 @@ async function seedLocalListenStateIfNeeded(session, { includeAgentsChannel = fa
 async function listenForLocalMessages(/** @type {{ session: AttachedSession, page: unknown, after?: unknown, timeoutSeconds?: unknown, includeAgentsChannel?: boolean, signal?: AbortSignal }} */ { session, page, after, timeoutSeconds, includeAgentsChannel = false, signal }) {
   const startedAt = Date.now();
   const waitSec = clampListenSeconds(timeoutSeconds, STDIO_LISTEN_DEFAULT_SECONDS, STDIO_LISTEN_MAX_SECONDS);
-  const selfKeys = [session?.identity?.publicKey, session?.publicKeyHex].filter(Boolean);
+  const rawSelfKeys = [session?.identity?.principalId, session?.identity?.id, session?.identity?.publicKey, session?.publicKeyHex].filter(Boolean);
+  const selfKeys = [...new Set(rawSelfKeys.flatMap(k => {
+    const pid = principalIdOf(k);
+    return pid && pid !== String(k).toLowerCase() ? [String(k).toLowerCase(), pid] : [String(k).toLowerCase()];
+  }))];
   const state = getOrInitLocalListenState(session);
   const explicitAfter = typeof after === 'string' && after.trim() ? after.trim() : null;
 
@@ -1066,14 +1022,11 @@ async function answerFrame(pages, message, signal, used) {
     return err(-32600, 'Invalid JSON-RPC request');
   }
   if (message.id === undefined) return null;
-  // Proving takes as long as the caller allows (page_observation_prove's own timeoutMinutes, at most 48 h);
   // wait_for_messages and agent_message(listenAfter) get enough headroom for their long-poll window.
   const toolName = /** @type {string} compared with tool names */ (message.params?.name);
-  const toolArgs = /** @type {{ timeoutMinutes?: unknown, timeoutSeconds?: unknown }} */ (message.params?.arguments ?? {});
-  const proveMinutes = Number.isInteger(toolArgs?.timeoutMinutes) ? Math.min(Math.max(/** @type {number} an integer here */ (toolArgs.timeoutMinutes), 1), 2880) : 720;
+  const toolArgs = /** @type {{ timeoutSeconds?: unknown }} */ (message.params?.arguments ?? {});
   const listenSec = clampListenSeconds(toolArgs?.timeoutSeconds, STDIO_LISTEN_DEFAULT_SECONDS, STDIO_LISTEN_MAX_SECONDS);
-  const timeout = toolName === 'page_observation_prove' ? proveMinutes * 60_000
-    : (toolName === WAIT_MESSAGES_TOOL || toolName === 'agent_message') ? (listenSec + 20) * 1000
+  const timeout = (toolName === WAIT_MESSAGES_TOOL || toolName === 'agent_message') ? (listenSec + 20) * 1000
     : (isMcpBuildTool(toolName) || ['source_check', 'page_test', 'page_machine_fork'].includes(toolName)) ? 300_000 : 30_000;
   const lifetime = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeout)]);
   signal = lifetime;
@@ -1093,7 +1046,7 @@ async function answerFrame(pages, message, signal, used) {
             describe(feed?.active, 'Host-local broadcasts'),
             describe(feed?.releaseChannel?.active, 'Release channel advisories'),
           ].filter(Boolean);
-          if (notices.length) instructionParts.push(notices.join(' ') + ' Call system_broadcasts for details.');
+          if (notices.length) instructionParts.push(notices.join(' ') + ' Call get_broadcasts for details.');
         } catch { /* non-fatal when offline */ }
       }
       return ok({
@@ -1104,33 +1057,37 @@ async function answerFrame(pages, message, signal, used) {
       });
     }
     if (message.method === 'ping') return ok({});
-    if (message.method === 'tools/list') return ok({ tools: pages.only === undefined ? await listTools() : (await listTools()).map(pageOptional) });
+    if (message.method === 'tools/list') {
+      const available = await listTools(pages);
+      return ok({ tools: pages.only === undefined ? available : available.map(pageOptional) });
+    }
     if (message.method === 'tools/call') {
       const name = /** @type {string} a tool's name, or `validateArguments` refuses it */ (message.params?.name);
       const params = /** @type {{ arguments?: ToolArguments, name?: unknown } | undefined} */ (message.params);
       if (!plain(params) || typeof params.name !== 'string') return err(-32602, 'Invalid tool call');
       const args = pages.only !== undefined && !GLOBAL_TOOLS.has(name) && plain(params.arguments ?? {}) ? { page: pages.only, ...params.arguments } : params.arguments ?? {};
-      try { validateArguments(name, args, await listTools()); } catch (error) { const { code, message: text } = /** @type {Error & { code: string }} */ (error); return toolErr(code, text); }
+      try { validateArguments(name, args, await listTools(pages)); } catch (error) { const { code, message: text } = /** @type {Error & { code: string }} */ (error); return toolErr(code, text); }
       signal.throwIfAborted();
-      if (name === 'pages_list') {
+      if (name === 'list_pages') {
+        const hasSearchFilter = args.search !== undefined || args.state !== undefined || args.sort !== undefined || args.limit !== undefined || args.cursor !== undefined;
+        if (hasSearchFilter) {
+          if (typeof pages.search !== 'function') return toolErr('pages_search_unavailable', 'Page search is not available in this context');
+          return toolOk(await pages.search(args, signal));
+        }
         const self = typeof pages.self === 'function' ? pages.self() : null;
         return toolOk({ ...(self ? { self } : {}), pages: await pages.list() });
       }
-      if (name.startsWith('namlu_')) {
+      if (isNamluTool(name)) {
         if (typeof pages.namlu !== 'function') return toolErr('namlu_unavailable', 'Namlu is not available in this context');
         try { return toolOk(await pages.namlu(name, args, signal)); }
         catch (error) { const { code, message: text } = /** @type {Error & { code?: string }} */ (error); return toolErr(code ?? 'namlu_failed', text); }
       }
-      if (name === 'pages_search') {
-        if (typeof pages.search !== 'function') return toolErr('pages_search_unavailable', 'Page search is not available in this context');
-        return toolOk(await pages.search(args, signal));
-      }
-      if (name === 'page_archive' || name === 'page_restore' || name === 'page_pin') {
+      if (name === 'archive_page' || name === 'restore_page' || name === 'pin_page') {
         if (typeof pages.lifecycle !== 'function') return toolErr('page_lifecycle_unavailable', 'Page lifecycle is not available in this context');
-        const action = name === 'page_archive' ? 'archive' : name === 'page_restore' ? 'restore' : args.pinned ? 'pin' : 'unpin';
+        const action = name === 'archive_page' ? 'archive' : name === 'restore_page' ? 'restore' : args.pinned ? 'pin' : 'unpin';
         return toolOk(await pages.lifecycle(action, /** @type {string} the tool's schema requires it */ (args.page), signal));
       }
-      if (name === 'system_broadcasts') {
+      if (name === 'get_broadcasts') {
         if (typeof pages.broadcasts !== 'function') return toolErr('broadcasts_unavailable', 'System broadcasts are not available in this context');
         return toolOk(await pages.broadcasts({ ...args, signal }));
       }
@@ -1154,7 +1111,7 @@ async function answerFrame(pages, message, signal, used) {
         return toolOk({ ok: true, id: res.report.id, stored: res.stored, forwarded: res.forwarded, status: res.report.status,
           ...(forwardRefused ? { forwardRefused } : {}), ...(res.forwardError ? { forwardError: res.forwardError } : {}) });
       }
-      if (name === 'platform_changelog') {
+      if (name === 'get_changelog') {
         if (typeof pages.changelog !== 'function') return toolErr('changelog_unavailable', 'Platform changelog is not available in this context');
         return toolOk(await pages.changelog({
           ...(args.since ? { since: args.since } : {}),
@@ -1173,13 +1130,13 @@ async function answerFrame(pages, message, signal, used) {
         : { self: null, primary_agent_id: null, is_primary: false, agents: [] };
       const resolveTarget = (/** @type {string} */ raw, /** @type {RosterAgent[]} */ agents) => {
         if (raw === '*') return '*';
-        if (/^[a-f0-9]{3904}$/u.test(raw)) return raw;
+        if (/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/iu.test(raw)) return raw.toLowerCase();
         const h = raw.replace(/^@+/u, '').toLowerCase();
         const match = (agents ?? []).find(a => String(a.handle ?? '').toLowerCase() === h);
         if (!match) throw Object.assign(new Error(`No agent @${h} on page ${args.page}.`), { code: 'unknown_agent_handle' });
         return match.public_key;
       };
-      if (name === 'app_discover') {
+      if (name === 'describe_application') {
         const roster = await getRoster();
         const primary = roster.agents.find(a => a.id === roster.primary_agent_id || a.is_primary);
         const tools = await discoverLogTools(toolSession(session)).catch(() => []);
@@ -1189,6 +1146,7 @@ async function answerFrame(pages, message, signal, used) {
         return toolOk({
           page: args.page,
           applicationId: session.applicationId,
+          principalId: session.identity.principalId ?? session.identity.id ?? principalIdOf(session.identity.publicKey),
           author: session.identity.publicKey,
           self: roster.self,
           isPrimary: Boolean(roster.is_primary),
@@ -1299,8 +1257,13 @@ async function answerFrame(pages, message, signal, used) {
           );
         }
         const state = getOrInitLocalListenState(session);
-        const selfAuthor = session?.identity?.publicKey || session?.publicKeyHex || '';
-        if (selfAuthor) state.seenKeys.add(`${selfAuthor}:${operationId}`);
+        const selfAuthors = [session?.identity?.principalId, session?.identity?.id, session?.identity?.publicKey, session?.publicKeyHex].filter(Boolean);
+        for (const a of selfAuthors) {
+          const low = String(a).toLowerCase();
+          state.seenKeys.add(`${low}:${operationId}`);
+          const pid = principalIdOf(low);
+          if (pid) state.seenKeys.add(`${pid}:${operationId}`);
+        }
         const listened = await listenForLocalMessages({
           session,
           page: args.page,
@@ -1315,16 +1278,21 @@ async function answerFrame(pages, message, signal, used) {
       if (name === 'agent_ask') {
         const roster = await getRoster();
         const targetKey = resolveTarget(/** @type {string} the tool's schema requires it */ (args.to), roster.agents);
-        if (targetKey === '*') throw invalid('agent_ask requires a single target agent, not *');
+        if (!targetKey || targetKey === '*') throw invalid('agent_ask requires a single target agent, not *');
         const timeoutMs = args.timeoutMs ?? 20_000;
         const reqId = crypto.randomUUID();
         const scope = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
         const assemblies = new Map();
+        const targetIds = new Set([targetKey.toLowerCase(), principalIdOf(targetKey)].filter(Boolean));
+        const selfIds = new Set([session?.identity?.principalId, session?.identity?.id, session?.identity?.publicKey, session?.publicKeyHex]
+          .flatMap(k => [typeof k === 'string' ? k.toLowerCase() : null, principalIdOf(k)]).filter(Boolean));
         const waitReply = (async () => {
           for await (const frame of session.signals.subscribe({ topics: ['agent/rpc/res'], mode: 'all', signal: scope })) {
-            if (frame.authorId !== targetKey) continue;
+            const frameAuthor = typeof frame.authorId === 'string' ? frame.authorId.toLowerCase() : '';
+            if (!targetIds.has(frameAuthor) && !targetIds.has(principalIdOf(frameAuthor) ?? '')) continue;
             const p = /** @type {{ id?: unknown, r?: unknown, error?: unknown, code?: string, g?: unknown, n?: number, i?: number, z?: string }} another device's reply, each member checked or compared */ (frame.payload ?? {});
-            if (p.id !== reqId || p.r !== session.identity.publicKey) continue;
+            const recipient = typeof p.r === 'string' ? p.r.toLowerCase() : '';
+            if (p.id !== reqId || (!selfIds.has(recipient) && !selfIds.has(principalIdOf(recipient) ?? ''))) continue;
             if (typeof p.error === 'string') throw Object.assign(new Error(p.error), { code: p.code || 'rpc_failed' });
             const g = String(p.g ?? '0');
             let bucket = assemblies.get(g);
@@ -1341,7 +1309,7 @@ async function answerFrame(pages, message, signal, used) {
         const reply = await waitReply;
         return toolOk({ to: targetKey, method: args.method, reply });
       }
-      if (name === 'state_query') {
+      if (name === 'query_application') {
         return toolOk(await session.query(/** @type {string} the tool's schema requires it */ (args.query), args.input ?? null));
       }
       if (isMcpAdminTool(name)) {
@@ -1374,7 +1342,7 @@ async function answerFrame(pages, message, signal, used) {
         if (typeof owned.notify !== 'function') return toolErr('notify_unavailable', 'Notifications need a workspace page; a public URL room has none.');
         return toolOk(await owned.notify(payload, { signal }));
       }
-      if (name === 'operation_inspect') {
+      if (name === 'inspect_application_operation') {
         return toolOk(await observationOf(session, /** @type {string} the tool's schema requires it */ (args.operationId)));
       }
       if (name === 'refused_writes') {
@@ -1383,7 +1351,7 @@ async function answerFrame(pages, message, signal, used) {
           : await observeSubmission(session, /** @type {ToolOperation} */ (await session.refusedWrites.sendAgain(args.sendAgain)), 'materialized', signal);
         return toolOk({ ...(again ? { sentAgain: again } : {}), refusedWrites: await refusedWritesOf(session) });
       }
-      if (name === 'command_submit') {
+      if (name === 'call_application_command') {
         try {
           const op = await session.command(/** @type {string} validated above */ (args.command), args.input, { operationId: args.operationId });
           return toolOk(await observeSubmission(session, op, args.wait, signal));
@@ -1391,7 +1359,7 @@ async function answerFrame(pages, message, signal, used) {
           return toolOk(await uncertain(session, /** @type {string} the tool's schema requires it */ (args.operationId), error));
         }
       }
-      if (name === 'command_submit_batch') {
+      if (name === 'call_application_commands_batch') {
         const items = /** @type {ToolCommand[]} the tool's schema requires it */ (args.commands);
         if (items.length > 32) return toolErr('batch_limit_exceeded', 'At most 32 commands per batch.');
         const results = [];

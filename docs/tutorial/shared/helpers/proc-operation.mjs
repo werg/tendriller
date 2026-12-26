@@ -375,9 +375,9 @@ export function createProcOutbox({ storage, key, scope, pid, topic = 'procs', au
  * @param {Record<string, unknown>} window `openWindow`'s arguments.
  * @param {string} operationId
  */
-export async function submitProcessWindow(session, proc, window, operationId) {
+export async function submitProcessWindow(session, proc, window, operationId, { domain = 'app' } = {}) {
   const open = { topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: window } };
-  const ref = await session.submit({ domain: 'os', operationId, updates: [proc, open], attest: true });
+  const ref = await session.submit({ domain, operationId, updates: [proc, open], attest: true });
   // A session's handle answers by `materialized`; a branch's answer is itself the outcome
   const result = /** @type {SettledWrite} */ (await /** @type {{ materialized: () => Promise<unknown> }} */ (ref).materialized());
   if (result.outcome !== 'accepted' || result.conflictRecorded) {

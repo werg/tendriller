@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { callbackUrl, publicAddress, signedHeaders, webhookKey } from '../src/mcp-event-webhook';
 import { commandIsFor } from '../src/mcp-events';
 import { shouldAgentRespond, type AgentMessage } from '../../docs/tutorial/shared/helpers/agent-requests.mjs';
@@ -38,20 +39,28 @@ describe('MCP Events webhooks', () => {
 
 it('reads a person\'s message as the kit\'s shouldAgentRespond does', () => {
   const me = 'a'.repeat(3904), other = 'b'.repeat(3904), person = 'c'.repeat(3904);
+  const mePid = principalOfSubject(deviceSubjectOf(me)), otherPid = principalOfSubject(deviceSubjectOf(other));
   const base: Partial<AgentMessage> & { to: string[] } = { channel: 'chat', to: [], text: 'hi' };
   const messages: (typeof base)[] = [
     base, { ...base, channel: 'agents' }, { ...base, room: 'side' }, { ...base, expectReply: false }, { ...base, hopCount: 5 }, { ...base, hopCount: 4 },
     { ...base, ask: { kind: 'question', options: [] } }, { ...base, to: ['*'] }, { ...base, toHandles: ['*'], channel: 'agents' },
-    { ...base, to: [me] }, { ...base, to: [me.toUpperCase()] }, { ...base, to: [other] }, { ...base, to: [me], channel: 'agents' },
-    { ...base, toHandles: ['Chatgpt'] }, { ...base, toHandles: ['codex'] }, { ...base, toHandles: ['chatgpt'], to: [other] }, { ...base, toHandles: ['chatgpt', 'codex'], to: [me, other] },
+    { ...base, to: [me] }, { ...base, to: [me.toUpperCase()] }, { ...base, to: [mePid] }, { ...base, to: [mePid.toUpperCase()] }, { ...base, to: [other] }, { ...base, to: [otherPid] }, { ...base, to: [me], channel: 'agents' }, { ...base, to: [mePid], channel: 'agents' },
+    { ...base, toHandles: ['Chatgpt'] }, { ...base, toHandles: ['codex'] }, { ...base, toHandles: ['chatgpt'], to: [other] }, { ...base, toHandles: ['chatgpt'], to: [mePid] }, { ...base, toHandles: ['chatgpt', 'codex'], to: [me, other] },
   ];
   for (const primary of [true, false]) {
     const roster = { primary_agent_id: primary ? 'mcp:g' : 'agent-2', agents: [{ id: 'mcp:g', handle: 'chatgpt', public_key: me }, { id: 'agent-2', handle: 'codex', public_key: other }] };
-    for (const message of messages) expect(commandIsFor('agentMessage', message, { publicKey: me, handle: 'chatgpt', primary }), JSON.stringify({ primary, ...message, to: message.to.length }))
-      .toBe(shouldAgentRespond({ ...message, author: person }, { selfPublicKey: me, selfHandle: 'chatgpt', roster }));
+    for (const message of messages) {
+      expect(commandIsFor('agentMessage', message, { publicKey: me, handle: 'chatgpt', primary }), JSON.stringify({ primary, ...message, to: message.to.length }))
+        .toBe(shouldAgentRespond({ ...message, author: person }, { selfPublicKey: me, selfHandle: 'chatgpt', roster }));
+      // Primary-agent lookup with 64-hex selfPublicKey and no selfHandle must also agree.
+      expect(shouldAgentRespond({ ...message, author: person }, { selfPublicKey: mePid, roster }))
+        .toBe(shouldAgentRespond({ ...message, author: person }, { selfPublicKey: me, roster }));
+    }
   }
   const listener = { publicKey: me, handle: 'chatgpt', primary: true };
   expect(commandIsFor('agentDecide', { messageAuthor: me, decision: 'yes' }, listener)).toBe(true);
+  expect(commandIsFor('agentDecide', { messageAuthor: mePid, decision: 'yes' }, listener)).toBe(true);
   expect(commandIsFor('agentDecide', { messageAuthor: other, decision: 'yes' }, listener)).toBe(false);
+  expect(commandIsFor('agentDecide', { messageAuthor: otherPid, decision: 'yes' }, listener)).toBe(false);
   expect(commandIsFor('agentReceipt', { messageAuthor: me }, listener)).toBe(false);
 });

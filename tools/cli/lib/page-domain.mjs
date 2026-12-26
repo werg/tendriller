@@ -7,8 +7,6 @@
 //   topics      the topic bindings: `{ module, export?, initialState?, config?, domain? }`
 //               `module: null` reserves a domain slot for a reducer installed by setup.
 //   groups      the declared key groups: `{ members, agents?, topics?, policy? }`
-//   observations  verified observations: `{ exports?, connections?, outbox? }`
-//               (session/log-observations.mjs, docs/INFORMATION_SHARING.md)
 //
 // The module's other exports are code or constants the page's own files import (a view, a reducer
 // source, a helper, or an UPPER_SNAKE_CASE constant like `MAX_LENGTH`): functions, strings, and
@@ -23,7 +21,6 @@ export const PAGE_DOMAIN_DECLARATIONS = Object.freeze({
   imports: null,
   topics: Object.freeze(['module', 'export', 'initialState', 'config', 'domain']),
   groups: Object.freeze(['label', 'members', 'agents', 'topics', 'policy']),
-  observations: Object.freeze(['exports', 'connections', 'outbox']),
 });
 
 /** @param {string} code @param {string} message */
@@ -54,7 +51,7 @@ export function assertPageDomain(domain, { slug = '' } = {}) {
     const fields = PAGE_DOMAIN_DECLARATIONS[/** @type {keyof typeof PAGE_DOMAIN_DECLARATIONS} */ (name)];
     if (value === undefined || value === null) continue;
     if (!plain(value)) throw failure('DOMAIN_EXPORT_UNKNOWN', `${slug ? `pages/${slug}/` : ''}domain.mjs exports ${quoted(name)} as something other than an object.`);
-    if (name === 'definition' || name === 'observations') {
+    if (name === 'definition') {
       for (const key of Object.keys(/** @type {object} */ (value))) if (!fields?.includes(key)) throw unknownField(slug, name, key);
     } else if (fields) {
       // topics and groups map a name to one declaration each

@@ -13,6 +13,7 @@ import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-elemen
 import { currentSnapshotReads, liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
+import { bindSessionIdentity } from '@tendriller/kit/helpers/member-names';
 import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
 import { COMPONENTS, mountArtifacts, mountBurndown, mountCharts, mountControls, mountData, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
 import { createSessionReader } from './domain.mjs';
@@ -184,12 +185,13 @@ function mountFallbackChat(container, cause) {
   const refresh = async () => {
     if (!session) return;
     const feed = /** @type {{ value: import('@tendriller/kit/helpers/agent-requests').AgentFeed }} */ (await session.query('agentFeed', null)).value;
-    const mine = session.identity.publicKey;
+    const mine = bindSessionIdentity(session);
     list.replaceChildren(...feed.messages.slice(-200).map(message => {
-      const li = document.createElement('li'); li.dataset.role = message.author === mine ? 'user' : 'agent';
+      const isMine = mine.isMe(message.author);
+      const li = document.createElement('li'); li.dataset.role = isMine ? 'user' : 'agent';
       li.textContent = message.text;
       const meta = document.createElement('small');
-      meta.textContent = message.author === mine ? (/** @type {Record<string, string>} */ ({ delivered: 'Delivered', seen: 'Seen', thinking: 'Working on it', answered: 'Answered' })[messageDelivery(message, feed)] ?? '') : 'Agent';
+      meta.textContent = isMine ? (/** @type {Record<string, string>} */ ({ delivered: 'Delivered', seen: 'Seen', thinking: 'Working on it', answered: 'Answered' })[messageDelivery(message, feed)] ?? '') : 'Agent';
       li.append(meta);
       return li;
     }));
@@ -203,10 +205,11 @@ function mountFallbackChat(container, cause) {
 const PRESENCE_TEXT = /** @type {Record<string, string>} */ ({ online: 'Agent live', busy: 'Agent working', offline: 'Agent offline', stopped: 'Agent paused', unknown: 'Standby' });
 /** @param {Attachment['session']} session */
 function watchPresence(session) {
+  const mine = bindSessionIdentity(session);
   presence = watchAgentsPresence(session, { onChange(map) {
     // The runtime chat shows each agent's live state and delivery promise from this map
     window.tendril?.agents?.reportLiveStatus?.(map);
-    const states = Object.entries(map).filter(([key]) => key !== session.identity.publicKey).map(([, value]) => value.state);
+    const states = Object.entries(map).filter(([key]) => !mine.isMe(key)).map(([, value]) => value.state);
     const state = states.includes('busy') ? 'busy' : states.includes('online') ? 'online' : states.includes('stopped') ? 'stopped' : states.includes('offline') ? 'offline' : 'unknown';
     $('#agent-presence').dataset.state = state; $('#agent-presence').textContent = PRESENCE_TEXT[state];
   } });

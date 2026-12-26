@@ -24,7 +24,8 @@ try {
   const { showVerified } = await import('../vendor/verified-app/tab.js');
   // A page's money is somebody's passkey's, and the window that signs for it is the service's
   const approval = verified?.currency === undefined || !configuration.serviceOrigin ? undefined : new URL('/passkey/approve', String(configuration.serviceOrigin)).href;
-  await showVerified(place, /** @type {import('../vendor/verified-app/tab.js').Session} */ (/** @type {unknown} */ (session)), { ...(verified?.theme ? { theme: verified.theme } : {}), ...(approval ? { approval } : {}) });
+  const fallback = new URLSearchParams(location.search).get('fallback') === '1';
+  await showVerified(place, /** @type {import('../vendor/verified-app/tab.js').Session} */ (/** @type {unknown} */ (session)), { ...(verified?.theme ? { theme: verified.theme } : {}), ...(approval ? { approval } : {}), ...(fallback ? { fallback } : {}) });
 } catch (error) {
   place.replaceChildren(say(`This page could not be opened. ${why(error)}`));
 }

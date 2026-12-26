@@ -5,6 +5,9 @@ export const ASSISTANT_GUIDES = Object.freeze({
   deployment: '/docs/DEPLOYMENT_GUIDE.md', delivery: '/docs/AGENT_DELIVERY.md', conversation: '/docs/CONVERSATION_DELIVERY.md',
   oauth: '/docs/OAUTH_CONNECTIONS.md', pricing: '/docs/PRICING.md', self_hosting: '/docs/SELF_HOSTING.md', changelog: '/docs/CHANGELOG.md', troubleshooting: '/docs/TROUBLESHOOTING.md', security: '/docs/SECURITY_SCENARIOS.md',
   wasm_os: '/docs/WASM_OS_INTEGRATION.md', page_forks: '/docs/PAGE_FORKS.md',
+  verified_pages: '/docs/VERIFIED_PAGES.md', project_hub: '/docs/PROJECT_HUB.md', session_pages: '/docs/SESSION_PAGES.md',
+  live_tunnels: '/docs/LIVE_TUNNELS.md', self_hosted_source: '/docs/SELF_HOSTED_SOURCE.md',
+  namlu: '/docs/NAMLU.md', information_sharing: '/docs/INFORMATION_SHARING.md',
 });
 
 // Build substitutes the exact checkout into both packed SDK and host.
@@ -82,8 +85,13 @@ export function onboardingDescriptor(base, { templateCatalogUrl = DEFAULT_GLOBAL
       browser: url('/docs/BROWSER_API.md'),
       cli: url('/docs/tools/CLI.md'),
       multi_page_agents: url('/docs/MULTI_PAGE_AGENTS.md'),
-      project_hub: url('/docs/PROJECT_HUB.md'),
-      live_tunnels: url('/docs/LIVE_TUNNELS.md'),
+      project_hub: url(ASSISTANT_GUIDES.project_hub),
+      session_pages: url(ASSISTANT_GUIDES.session_pages),
+      live_tunnels: url(ASSISTANT_GUIDES.live_tunnels),
+      self_hosted_source: url(ASSISTANT_GUIDES.self_hosted_source),
+      verified_pages: url(ASSISTANT_GUIDES.verified_pages),
+      namlu: url(ASSISTANT_GUIDES.namlu),
+      information_sharing: url(ASSISTANT_GUIDES.information_sharing),
       conversation_delivery: url(ASSISTANT_GUIDES.conversation),
       oauth: url(ASSISTANT_GUIDES.oauth),
       pricing: url(ASSISTANT_GUIDES.pricing),

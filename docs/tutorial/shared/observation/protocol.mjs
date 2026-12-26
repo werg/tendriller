@@ -31,7 +31,7 @@ export const id = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9.
  * @param {unknown} value
  * @returns {value is string}
  */
-export const deviceId = value => typeof value === 'string' && /^[a-f0-9]{3904}$/u.test(value);
+export const deviceId = value => typeof value === 'string' && /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/u.test(value);
 
 /**
  * An object with the expected keys, each field read as the type the caller's next checks require.

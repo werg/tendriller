@@ -16,19 +16,10 @@
 /** @typedef {{ readonly purpose: 'connect' | 'unlock', readonly request: string, readonly logId: string, readonly origin: string, readonly pageId: string }} HomeLinkRequest */
 /** @typedef {'opening' | 'waiting-approval' | 'checking'} HomeRequestState */
 
+import { NONCE_RE as NONCE, randomNonce as nonce, secureOrigin } from './home-popup.mjs';
+
 export const HOME_LINK_SOURCE = 'tendriller-home-link';
 const HEX64 = /^[0-9a-f]{64}$/u;
-const NONCE = /^[0-9a-f]{32}$/u;
-const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
-
-/** @param {string} raw */
-function secureOrigin(raw) {
-  let url;
-  try { url = new URL(raw); } catch { return null; }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) return null;
-  return url.origin;
-}
 
 /**
  * Open Home in a pop-up for `purpose` (`connect` or `unlock`) and answer it from this page:

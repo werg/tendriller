@@ -14,22 +14,15 @@ import { HttpError } from './http';
 import { createWrapKeyPair, MLKEM_SEED_BYTES, isSigningPublicKeyHex, mldsa65PublicKeyFromSeedSync } from '@chronolog/peer-session';
 import { sealKeyEnvelope, openKeyEnvelope } from '../../contract/key-envelope.mjs';
 
+import { bytesToHex, hexToBytes as decodeHex } from '../../contract/codec.mjs';
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-export function bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, '0');
-  return out;
-}
+export { bytesToHex };
 
 export function hexToBytes(hex: string): Uint8Array {
-  if (typeof hex !== 'string' || hex.length % 2 !== 0 || !/^[a-f0-9]*$/iu.test(hex)) {
-    throw new HttpError(400, 'invalid_hex');
-  }
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return out;
+  try { return decodeHex(hex); } catch { throw new HttpError(400, 'invalid_hex'); }
 }
 
 export function unbase64url(encoded: string): Uint8Array {

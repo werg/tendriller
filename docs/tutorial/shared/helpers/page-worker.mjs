@@ -397,7 +397,6 @@ function lazyOsTools(app, cfg = null) {
  * @param {OpenLogPageOptions['imports']} [options.imports]
  * @param {OpenLogPageOptions['topics']} [options.topics]
  * @param {PageOwnerOptions['groups']} [options.groups]
- * @param {PageOwnerOptions['observations']} [options.observations]
  * @param {((context: PageWorkerContext) => PageWorkerExtension | void | Promise<PageWorkerExtension | void>) | null} [options.extensions]
  * @param {((context: PageWorkerContext, owner: Readonly<Record<string, Method>>) => Promise<Required<Pick<PageWorkerExtension, 'methods'>> & { subscribe(tell: (message: unknown) => void): () => void, close(): unknown }>) | null} [options.only]
  *   The tab may call these methods, hand over an invitation to the page (`admission.redeem`) and call what only reads, and nothing else: neither the session's writes nor the page owner's. No code of the page runs in the Worker then (`extensions`).
@@ -421,7 +420,6 @@ export function servePageWorker({
   imports,
   topics,
   groups,
-  observations,
   extensions: extra = null, only = null,
   configUrl = './configuration.json',
   derive = undefined, builders, compute, settlement,
@@ -542,7 +540,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => { mark('worker:roles-failed', { error: codeOf(error) ?? 'roles_failed' }); } });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, observations: observations ?? null, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             const upstreamStart = /** @type {{ log?: unknown } | undefined} */ (configuration.upstreamStart);
@@ -699,7 +697,7 @@ export function servePageWorker({
               async close() {
                 stopPrewarm(); stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
                 for (const fn of dynamicClosers) await Promise.resolve().then(fn).catch(() => {});
-                await page.close?.().catch(() => {}); await /** @type {Promise<unknown> | undefined} */ (local?.close?.())?.catch(() => {}); rtc.close(); await follower?.close().catch(() => {}); store.close?.();
+                await Promise.resolve(page.close?.()).catch(() => {}); await /** @type {Promise<unknown> | undefined} */ (local?.close?.())?.catch(() => {}); rtc.close(); await follower?.close().catch(() => {}); store.close?.();
               },
             };
           } catch (error) {

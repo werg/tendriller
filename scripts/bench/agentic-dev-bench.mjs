@@ -3,13 +3,13 @@
  * Real-world Agentic Dev Workflow Benchmark Suite for Chronolog OS & Tendriller.
  *
  * Measures end-to-end latency, phase breakdown, fuel, log operations, and RSS for:
- *   1. Code edit + test + speculative branch (`page_fs`, `page_os_exec`, `page_fork_and_test`)
+ *   1. Code edit + test + speculative branch (`page_fs_read`/`page_fs_write`, `page_os_exec`, `page_fork_and_test`)
  *   2. In-VM C / Nix-style package -> Wasm compilation (`wcc` and full `cc`/Clang + `make`)
- *      + `wasm-tools validate` + `page_env` (`page:/…`) + running `/pkg/<tool>`
+ *      + `wasm-tools validate` + `page_env_write` (`page:/…`) + running `/pkg/<tool>`
  *   3. Self-hosted OS Desktop Demo UI build (all ~60+ real Desktop `.mjs` files, `worker.mjs`,
  *      `sim/simulation-worker.mjs`, `domain.mjs` lint, dynamic imports, `/_tendril/sdk/*` importmap)
  *      100% INSIDE the VM — both cold full build and warm 1-file edit rebuild!
- *   4. Agentic codebase observation (`desktop_snapshot`, `page_fs`, `inspectPageAst`)
+ *   4. Agentic codebase observation (`desktop_snapshot`, `page_fs_read`, `inspectPageAst`)
  *
  * Usage:
  *   node scripts/bench/agentic-dev-bench.mjs [--json out.json] [--filter w1,w2,w3,w4] [--skip-clang]
@@ -299,7 +299,7 @@ try {
   // ---------------------------------------------------------------------------
   if (runSection('w1')) {
     console.log('\n--- Workflow 1: Code Edit + Build + Speculative Fork/Test ---');
-    const r1a = await timed('w1:page_fs edit + symbols', async () => {
+    const r1a = await timed('w1:page_fs_write/read edit + symbols', async () => {
       await pageFsOp(session, { op: 'edit', path: '/shared/app/page.tsx', oldText: 'Hello Chronolog', newText: 'Hello Chronolog v2' });
       const syms = await pageFsOp(session, { op: 'symbols', path: '/shared/app/page.tsx' });
       return { symbols: syms.symbols?.length ?? 0 };
@@ -354,7 +354,7 @@ try {
       });
       record({ ...r2a, meta: r2a.value });
 
-      const r2b = await timed('w2b:page_env(page:) -> /pkg/wordstats + execute', async () => {
+      const r2b = await timed('w2b:page_env_write(page:) -> /pkg/wordstats + execute', async () => {
         const inst = await pageEnv(session, await localPageEnvKit(session, { app: session }), { add: ['page:/shared/builds/wordstats.wasm'], topic: 'os/desktop' });
         if (!('changed' in inst) || !inst.changed) throw new Error('wordstats install failed');
         const run = await execOsSandbox(session, {
@@ -380,7 +380,7 @@ try {
       });
       record({ ...r2c, meta: r2c.value });
 
-      const r2d = await timed('w2d:page_env(page:) -> /pkg/cstats + execute', async () => {
+      const r2d = await timed('w2d:page_env_write(page:) -> /pkg/cstats + execute', async () => {
         const inst = await pageEnv(session, await localPageEnvKit(session, { app: session }), { add: ['page:/shared/src/cstats/cstats.wasm'], topic: 'os/desktop' });
         if (!('changed' in inst) || !inst.changed) throw new Error('cstats install failed');
         const run = await execOsSandbox(session, {

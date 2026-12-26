@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { findR0vm, handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
-import { handleMcpAdminTool } from '../lib/mcp-admin-handlers.mjs';
+import { rmSync } from 'node:fs';
+import { handleStdioMcpMessage, serveStdioMcp } from '../lib/mcp-stdio.mjs';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.mjs';
 import { fake } from '../../../scripts/test/helpers/fake.mjs';
 
@@ -16,7 +14,7 @@ test('invalid complete batches submit no commands, including malformed later ent
   let calls = 0;
   const owned = { session: { command: async () => { calls++; } } };
   for (const commands of [null, {}, [null], [{ command: 'add', input: {}, operationId: 'first' }, null]]) {
-    const result = await handleStdioMcpMessage(pagesOf(owned), call('command_submit_batch', { commands }));
+    const result = await handleStdioMcpMessage(pagesOf(owned), call('call_application_commands_batch', { commands }));
     assert.equal(result.result.isError, true);
   }
   assert.equal(calls, 0);
@@ -24,7 +22,7 @@ test('invalid complete batches submit no commands, including malformed later ent
 test('batch materialization wait failures preserve durable work and never assert rejection', async () => {
   const state = stored('original');
   const owned = { session: { command: async () => ({ materialized: async () => { throw Error('response lost'); } }), operations:{get:async()=>({inspect:()=>state})} } };
-  const response = await mcp(owned, call('command_submit_batch', {commands:[{command:'add',input:{},operationId:'original'}],wait:'materialized'}));
+  const response = await mcp(owned, call('call_application_commands_batch', {commands:[{command:'add',input:{},operationId:'original'}],wait:'materialized'}));
   assert.deepEqual(response.result.structuredContent.results[0].operation,state);
   assert.equal(response.result.structuredContent.results[0].error.code,'operation_uncertain');
 });
@@ -32,7 +30,7 @@ test('a lost command admission response remains inspectable under its original l
   const operationId = 'scope#' + 'x'.repeat(506), state = stored(operationId);
   const response = await mcp({ session: {
     command: async () => { throw Error('admission reply lost'); }, operations:{get: async id => { assert.equal(id,operationId);return {inspect:()=>state}; }},
-  } }, call('command_submit', { command:'add',input:{},operationId }));
+  } }, call('call_application_command', { command:'add',input:{},operationId }));
   assert.deepEqual(response.result.structuredContent.operation,state);
   assert.equal(response.result.structuredContent.error.code,'operation_uncertain');
 });
@@ -40,19 +38,19 @@ test('default command success acknowledges storage without network, materializer
   const state=stored('original');let waits=0;
   const response=await mcp({session:{command:async()=>({id:state.opId,operationId:'original',inspect:()=>state,
     materialized:async()=>{waits++;throw Error('offline');},finalized:async()=>{waits++;throw Error('unsupported');}})}},
-    call('command_submit',{command:'add',input:{},operationId:'original'}));
+    call('call_application_command',{command:'add',input:{},operationId:'original'}));
   assert.equal(response.result.structuredContent.stored,true);assert.equal(response.result.structuredContent.materialized,null);assert.equal(waits,0);
 });
 test('an unknown wait is refused before anything is submitted, naming the values',async()=>{
   let calls=0;
-  const response=await mcp({session:{command:async()=>{calls++;}}},call('command_submit',{command:'add',input:{},operationId:'original',wait:'retained'}));
+  const response=await mcp({session:{command:async()=>{calls++;}}},call('call_application_command',{command:'add',input:{},operationId:'original',wait:'retained'}));
   assert.match(JSON.stringify(response),/wait must be stored, materialized or finalized/);assert.equal(calls,0);
 });
 test('no-finality explicit waits report unsupported while preserving the stored operation',async()=>{
   const state=stored('original');
   const response=await mcp({session:{operations:{get:async()=>({inspect:()=>state})},command:async()=>({
     finalized:async()=>{throw Object.assign(Error('No finality configured'),{code:'FINALITY_UNSUPPORTED'});}})}},
-    call('command_submit',{command:'add',input:{},operationId:'original',wait:'finalized'}));
+    call('call_application_command',{command:'add',input:{},operationId:'original',wait:'finalized'}));
   assert.equal(response.result.structuredContent.error.code,'FINALITY_UNSUPPORTED');assert.equal(response.result.structuredContent.operation.stored,true);
 });
 test('stdio accepts cancellation while a tool awaits materialization without discarding stored work', async () => {
@@ -61,7 +59,7 @@ test('stdio accepts cancellation while a tool awaits materialization without dis
   const state=stored('original');
   const owned={session:{command:async()=>({materialized:async({signal})=>{submitted();await new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));}}),operations:{get:async()=>({inspect:()=>state})}}};
   const serving=serveStdioMcp(pagesOf(owned),{input,output});
-  input.write(JSON.stringify(call('command_submit',{command:'add',input:{},operationId:'original',wait:'materialized'}))+'\n');await started;
+  input.write(JSON.stringify(call('call_application_command',{command:'add',input:{},operationId:'original',wait:'materialized'}))+'\n');await started;
   input.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/cancelled',params:{requestId:1}})+'\n');await new Promise(resolve=>output.once('data',resolve));input.end();await serving;
   const reply=JSON.parse(text.trim());assert.equal(reply.id,1);assert.equal(reply.result.structuredContent.operation.stored,true);
 });
@@ -70,119 +68,19 @@ test('stdio bounds individual input frames', async () => {
   input.end('x'.repeat(1024*1024+1));await assert.rejects(serving,/exceeds 1 MiB/);
 });
 
-test('page lifecycle tools search, archive, restore and pin without attaching a session', async () => {
+test('page lifecycle tools list, search, archive, restore and pin without attaching a session', async () => {
   const calls = [];
   const pages = { ...pagesOf({}), open: async () => { throw Error('lifecycle tools must not attach'); },
     search: async filters => { calls.push(['search', filters]); return { pages: [{ id: 'aaaaaaaaaaaa', lifecycle: 'archived' }], total: 1, next_cursor: null }; },
     lifecycle: async (action, page) => { calls.push([action, page]); return { id: 'aaaaaaaaaaaa', lifecycle: action === 'archive' ? 'archived' : 'active' }; } };
   const run = (name, args, id) => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
-  assert.equal((await run('pages_search', { state: 'archived', search: 'session' }, 1)).result.structuredContent.total, 1);
-  assert.equal((await run('page_archive', { page: 'notes' }, 2)).result.structuredContent.lifecycle, 'archived');
-  assert.equal((await run('page_restore', { page: 'notes' }, 3)).result.structuredContent.lifecycle, 'active');
-  await run('page_pin', { page: 'notes', pinned: false }, 4);
+  assert.equal((await run('list_pages', {}, 0)).result.structuredContent.pages[0].slug, 'notes');
+  assert.equal((await run('list_pages', { state: 'archived', search: 'session' }, 1)).result.structuredContent.total, 1);
+  assert.equal((await run('archive_page', { page: 'notes' }, 2)).result.structuredContent.lifecycle, 'archived');
+  assert.equal((await run('restore_page', { page: 'notes' }, 3)).result.structuredContent.lifecycle, 'active');
+  await run('pin_page', { page: 'notes', pinned: false }, 4);
   assert.deepEqual(calls, [['search', { state: 'archived', search: 'session' }], ['archive', 'notes'], ['restore', 'notes'], ['unpin', 'notes']]);
-  assert.equal((await run('page_pin', { page: 'notes' }, 5)).result.isError, true);
-});
-
-test('observation tools call the page owner\'s observations and outbox, and deliver only when asked', async () => {
-  const calls = [];
-  const source = 'a'.repeat(64), target = 'b'.repeat(64);
-  const owned = { session: { extensions: { call: async (method, args) => {
-    calls.push([method, args]);
-    if (method === 'observations.share') return { name: 'tally', certificate: 'cas:sha256-' + 'c'.repeat(64), source, result: { present: true, value: 3 }, packet: '{"format":"x"}' };
-    if (method === 'observations.connect') return { name: 'poll', source, domain: 'app', projection: args[0].query, page: 'https://poll.test/' };
-    if (method === 'observations.get') return { name: args[0], status: 'verified' };
-    if (method === 'observations.verify') return { source, evidence: 'replay' };
-    return { ok: true };
-  } } } };
-  const shared = await mcp(owned, call('page_observation_share', { name: 'tally', includePacket: false }));
-  assert.deepEqual(shared.result.structuredContent, { page: 'notes', name: 'tally', certificate: 'cas:sha256-' + 'c'.repeat(64), source, result: { present: true, value: 3 } });
-  await mcp(owned, call('page_observation_share', { name: 'tally', to: target, install: true }));
-  await mcp(owned, call('page_observation_export', { name: 'tally', topic: 'poll', query: { query: 'tally', arguments: null } }));
-  const connected = await mcp(owned, call('page_observation_connect', { name: 'poll', source, sourcePage: 'https://poll.test', topic: 'poll', query: { kind: 'tally' } }));
-  assert.equal(connected.result.structuredContent.state.status, 'verified');
-  assert.deepEqual((await mcp(owned, call('page_observation_verify', { packet: '{"format":"x"}' }))).result.structuredContent, { page: 'notes', kept: false, verdict: { source, evidence: 'replay' } });
-  assert.deepEqual(calls.map(([method]) => method), ['observations.share', 'observations.share', 'outbox.install', 'outbox.send',
-    'observations.defineExport', 'observations.connect', 'observations.get', 'observations.verify']);
-  assert.deepEqual(calls[3][1], ['tally', target, {}]);
-  assert.deepEqual(calls[5][1], [{ name: 'poll', source, topic: 'poll', query: { kind: 'tally' }, page: 'https://poll.test' }]);
-});
-
-test('proof and consent tools attach a bundle, declare consent and deliver the proof certificate', async () => {
-  const calls = [];
-  const program = { profile: { kind: 'signed-updates' }, output: { kind: 'count' } };
-  const owned = { session: { extensions: { call: async (method, args) => {
-    calls.push([method, args]);
-    if (method === 'observations.attachProof') return { source: 'a'.repeat(64), evidence: 'page-proof', result: { present: true, value: 2 } };
-    if (method === 'observations.consent') return { name: args[0], to: args[1] };
-    return { ok: true };
-  } } } };
-  await mcp(owned, call('page_observation_export', { name: 'tally', topic: 'ballots', program }));
-  const consent = await mcp(owned, call('page_observation_consent', { name: 'tally', to: '*' }));
-  assert.deepEqual(consent.result.structuredContent, { page: 'notes', consent: { name: 'tally', to: '*' } });
-  const proved = await mcp(owned, call('page_observation_prove', { name: 'tally', bundle: '{"format":"chronolog-page-proof-bundle/v1"}', to: 'self' }));
-  assert.equal(proved.result.structuredContent.verdict.evidence, 'page-proof');
-  await mcp(owned, call('page_observation_consent', { name: 'tally', withdraw: true }));
-  assert.deepEqual(calls, [
-    ['observations.defineExport', [{ name: 'tally', topic: 'ballots', projection: { kind: 'page-sequence', program } }]],
-    ['observations.consent', ['tally', '*']],
-    ['observations.attachProof', ['tally', '{"format":"chronolog-page-proof-bundle/v1"}']],
-    ['outbox.send', ['tally', 'self', { evidence: 'proof' }]],
-    ['observations.withdrawConsent', ['tally']],
-  ]);
-});
-
-test('proving starts the prover with RISC Zero\'s r0vm, and refuses before reading witnesses without one', async t => {
-  const dir = ownedTempDir('tendril-prove-test-');
-  const saved = { PATH: process.env.PATH, RISC0_SERVER_PATH: process.env.RISC0_SERVER_PATH, CARGO_HOME: process.env.CARGO_HOME };
-  t.after(() => { for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v; rmSync(dir, { recursive: true, force: true }); });
-  // A stand-in prover: writes a bundle naming the r0vm it was given
-  const prover = join(dir, 'prove.mjs'), r0vm = join(dir, 'bin', 'r0vm');
-  writeFileSync(prover, "import { writeFileSync } from 'node:fs';\nwriteFileSync(process.argv[3], JSON.stringify({ r0vm: process.env.RISC0_SERVER_PATH }));\n");
-  const calls = [];
-  const owned = { session: { extensions: { call: async (method, args) => {
-    calls.push([method, args]);
-    if (method === 'observations.witnesses') return { authenticate: {}, project: {} };
-    if (method === 'observations.attachProof') return { evidence: 'page-proof', bundle: args[1] };
-    return { ok: true };
-  } } } };
-  // No r0vm anywhere: refused, and the witnesses (the private ballots) are never read
-  delete process.env.RISC0_SERVER_PATH; process.env.PATH = join(dir, 'bin'); process.env.CARGO_HOME = join(dir, 'cargo');
-  assert.equal(findR0vm(), null);
-  const refused = await mcp(owned, call('page_observation_prove', { name: 'tally', prover }));
-  assert.equal(refused.result.structuredContent.code, 'page_prover_unavailable');
-  assert.deepEqual(calls, []);
-  // r0vm on PATH: the prover runs with it as RISC0_SERVER_PATH
-  mkdirSync(join(dir, 'bin'), { recursive: true }); writeFileSync(r0vm, '');
-  assert.equal(findR0vm(), r0vm);
-  const proved = await mcp(owned, call('page_observation_prove', { name: 'tally', prover }));
-  assert.deepEqual(JSON.parse(proved.result.structuredContent.verdict.bundle), { r0vm });
-  assert.deepEqual(calls.map(([method]) => method), ['observations.witnesses', 'observations.attachProof']);
-  // An explicit RISC0_SERVER_PATH wins, and must exist
-  process.env.RISC0_SERVER_PATH = join(dir, 'missing-r0vm');
-  assert.equal(findR0vm(), null);
-});
-
-test('proving stops its prover when the call is cancelled or the client goes away', async t => {
-  const dir = ownedTempDir('tendril-prove-cancel-');
-  const saved = process.env.RISC0_SERVER_PATH;
-  t.after(() => { if (saved === undefined) delete process.env.RISC0_SERVER_PATH; else process.env.RISC0_SERVER_PATH = saved; rmSync(dir, { recursive: true, force: true }); });
-  const prover = join(dir, 'prove.mjs'), pidFile = join(dir, 'pid'), r0vm = join(dir, 'r0vm');
-  writeFileSync(r0vm, '');
-  process.env.RISC0_SERVER_PATH = r0vm;
-  // A stand-in prover that records its pid and then runs until it is killed
-  writeFileSync(prover, `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 1000);\n`);
-  const session = { extensions: { call: async () => ({ authenticate: {}, project: {} }) } };
-  const lifetime = new AbortController();
-  const proving = handleMcpAdminTool({ name: 'page_observation_prove', args: { name: 'tally', prover }, session: fake(session), signal: lifetime.signal });
-  const outcome = proving.then(() => 'finished', error => error.code);
-  for (let waited = 0; !existsSync(pidFile) && waited < 10_000; waited += 25) await new Promise(resolve => setTimeout(resolve, 25));
-  const pid = Number(readFileSync(pidFile, 'utf8'));
-  lifetime.abort(new Error('MCP input closed'));
-  assert.equal(await outcome, 'page_proof_cancelled');
-  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' }, 'the prover is gone');
-  // A call already cancelled never starts one
-  await assert.rejects(handleMcpAdminTool({ name: 'page_observation_prove', args: { name: 'tally', prover }, session: fake(session), signal: AbortSignal.abort(new Error('gone')) }), /gone/);
+  assert.equal((await run('pin_page', { page: 'notes' }, 5)).result.isError, true);
 });
 
 test('a feedback report is forwarded, with its token, only to the workspace\'s own HTTPS service', async t => {
@@ -325,19 +223,75 @@ test('a server of one page needs no page argument and takes no other page', asyn
     if (page !== 'notes') throw Object.assign(new Error('Unknown page'), { code: 'page_not_found' });
     return { session: { operations: { get: async () => null } } };
   } });
-  const inspect = args => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'operation_inspect', arguments: { operationId: 'x', ...args } } });
+  const inspect = args => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'inspect_application_operation', arguments: { operationId: 'x', ...args } } });
   assert.equal((await inspect({})).result.isError, undefined);
   assert.equal((await inspect({ page: 'other' })).result.isError, true);
   assert.deepEqual(opened, ['notes', 'other']);
   const { result } = await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.deepEqual(result.tools.find(tool => tool.name === 'operation_inspect').inputSchema.required, ['operationId']);
+  assert.deepEqual(result.tools.find(tool => tool.name === 'inspect_application_operation').inputSchema.required, ['operationId']);
+  // Namlu tools are omitted when pages.namlu is absent, and legacy combined/observation names are gone
+  const names = result.tools.map(t => t.name);
+  for (const absent of ['namlu_sql', 'page_fs', 'page_notebook', 'page_env', 'page_observations', 'pages_list', 'app_discover', 'command_submit', 'state_query', 'operation_inspect']) {
+    assert.equal(names.includes(absent), false, `expected ${absent} to be absent`);
+  }
+  for (const present of ['list_pages', 'describe_application', 'query_application', 'call_application_command', 'page_fs_read', 'page_fs_write', 'page_notebook_read', 'page_notebook_run', 'page_env_read', 'page_env_write']) {
+    assert.equal(names.includes(present), true, `expected ${present} to be present`);
+  }
   // A server of several pages still asks which
-  const several = await handleStdioMcpMessage(pagesOf({}), { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'operation_inspect', arguments: { operationId: 'x' } } });
+  const several = await handleStdioMcpMessage(pagesOf({}), { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'inspect_application_operation', arguments: { operationId: 'x' } } });
   assert.equal(several.result.structuredContent.code, 'invalid_arguments');
 });
 test('a failed call says what it goes back to', async () => {
   const fault = new Error('OS_RUN_FAULT: This device could not finish this command.', { cause: new Error('FOLD_INTERRUPTED: host fault', { cause: new Error('disk full') }) });
-  const refused = await mcp({ session: { operations: { get: async () => { throw Object.assign(fault, { code: 'OS_RUN_FAULT' }); } } } }, call('operation_inspect', { operationId: 'x' }));
+  const refused = await mcp({ session: { operations: { get: async () => { throw Object.assign(fault, { code: 'OS_RUN_FAULT' }); } } } }, call('inspect_application_operation', { operationId: 'x' }));
   assert.equal(refused.result.isError, true);
   assert.deepEqual(refused.result.structuredContent, { code: 'OS_RUN_FAULT', message: fault.message, details: 'disk full' });
+});
+test('Chronolog 0.4.1 64-hex principal ids work across device_approve, device_remove, agent_message, and wait_for_messages', async () => {
+  const { deviceSubjectOf, principalOfSubject } = await import('@chronolog/peer-session');
+  const selfPk = 'a'.repeat(3904);
+  const selfPid = principalOfSubject(deviceSubjectOf(selfPk));
+  const otherPid = 'b'.repeat(64);
+  const approved = [], removed = [], submitted = [];
+  const feedMessages = [{ author: selfPid, operationId: 'self-op-1', atMs: 1000, channel: 'chat', room: 'main', text: 'my own 64-hex message' }];
+  const owned = {
+    session: {
+      identity: { publicKey: selfPk },
+      query: async (q) => q === 'agentFeed' ? { messages: feedMessages, activity: [] } : null,
+      subscribe: () => () => {},
+      command: async (cmd, input, opts) => {
+        submitted.push({ cmd, input, opts });
+        return { id: 'c'.repeat(64), operationId: opts.operationId, inspect: () => stored(opts.operationId), materialized: async () => ({ outcome: 'accepted' }) };
+      },
+      extensions: {
+        call: async (method, args) => {
+          if (method === 'admission.approve') { approved.push(args); return { ok: true }; }
+          if (method === 'admission.remove') { removed.push(args); return { ok: true }; }
+          return { ok: true };
+        },
+      },
+    },
+  };
+  const appRes = await mcp(owned, call('device_approve', { publicKey: otherPid, role: 'writer' }));
+  assert.equal(appRes.result.isError, undefined);
+  assert.equal(approved[0]?.[0], otherPid);
+
+  const remRes = await mcp(owned, call('device_remove', { publicKey: otherPid }));
+  assert.equal(remRes.result.isError, undefined);
+  assert.equal(removed[0]?.[0], otherPid);
+
+  const msgRes = await mcp(owned, call('agent_message', {
+    text: 'replying to 64-hex principal',
+    to: [otherPid],
+    inReplyTo: { author: otherPid, operationId: 'prev-1' },
+    listenAfter: false,
+  }));
+  assert.equal(msgRes.result.isError, undefined);
+  assert.deepEqual(submitted[0]?.input?.to, [otherPid]);
+  assert.equal(submitted[0]?.input?.inReplyTo?.author, otherPid);
+
+  // Own 64-hex messages must never self-echo in wait_for_messages even when session.identity only holds 3904-hex publicKey.
+  const waited = await mcp(owned, call('wait_for_messages', { after: 'earlier:0', timeoutSeconds: 0 }));
+  assert.equal(waited.result.structuredContent.status, 'timeout');
+  assert.equal(waited.result.structuredContent.messages.length, 0);
 });

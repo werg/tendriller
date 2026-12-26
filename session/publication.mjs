@@ -8,6 +8,8 @@
 //   DAG refs): the release as content-addressed data, which the CAS mirror serves and a
 //   derivation names as its output.
 
+import { canonicalRouteKey } from '../contract/principal.mjs';
+
 /** @typedef {import('./log-primitives.mjs').LogApplicationSession} LogApplicationSession */
 /** @typedef {import('./log-primitives.mjs').OwnerAccess} OwnerAccess */
 /** @typedef {import('@chronolog/peer-session/log-service').AuthorityAssertion} AuthorityAssertion */
@@ -161,7 +163,7 @@ export async function publishPageRelease({ request, session, files, assets, tree
 
 const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
 const ROUTE_KEY = /^(?:(?:acct|account):.{1,256}|(?:pid|pk):[0-9a-f]{64,4096}|invite:[0-9a-f]{32,64}|link:.{1,256})$/u;
-const normalizeRouteKey = (/** @type {string} */ key) => key.startsWith('account:') ? `acct:${key.slice('account:'.length)}` : key.startsWith('pk:') && key.length === 67 ? `pid:${key.slice(3)}` : key;
+const normalizeRouteKey = (/** @type {string} */ key) => canonicalRouteKey(key) ?? key;
 const branchFailure = (/** @type {string} */ code, message = code) => Object.assign(Error(message), { code });
 
 /**

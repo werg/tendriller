@@ -16,7 +16,7 @@ another website builder does not attach an application to this session.
 
 This guide is available through `tendril_guide` even before account linking.
 Use its `topic` argument for the maintained instructions themselves: `build`,
-`capabilities`, `sensors`, `connect`, `delivery`, `oauth`, `pricing`, `self_hosting`, `changelog` or `troubleshooting`. You do not need a web
+`capabilities`, `sensors`, `connect`, `delivery`, `conversation`, `oauth`, `pricing`, `self_hosting`, `changelog`, `security`, `wasm_os`, `page_forks`, `verified_pages`, `project_hub`, `session_pages`, `live_tunnels`, `self_hosted_source`, `namlu`, `information_sharing`, or `troubleshooting`. You do not need a web
 browsing tool to read those documents. Use the `serviceOrigin` returned by MCP
 throughout; staging must stay on staging.
 
@@ -48,10 +48,9 @@ email, account credentials or application keys.
 > `~/.tendriller/feedback/reports.jsonl` on local stdio MCP so they can be triaged from the admin
 > dashboard.
 >
-> **OS & Sandbox interaction tools:** On pages running `@chronolog/wasm-os`, use `page_os_exec`
-> (CLI-equivalent shell execution, auto-ephemeral reads), `page_fs` (`op: read | write | edit | list | rm | symbols | search`),
-> `page_fork_and_test` (O(1) speculative fork + diff + optional `publishOnPass` or `proposeTitle`),
-> and `page_notebook` (`op: status | outputs | run | continue | fork` on live shared Python kernels).
+> **OS & Sandbox interaction tools:** On pages running `@chronolog/wasm-os`:
+> - **Unified read/write split across Hosted `/mcp`, `/_tendril/mcp`, and local `tendril mcp-stdio`:** use `page_fs_read` (`read | list | symbols | search`), `page_fs_write` (`write | edit | rm`), `page_notebook_read` (`status | outputs`), `page_notebook_run` (`run | continue | fork`), and `page_env_read` / `page_env_write`.
+> - **Local `tendril mcp-stdio` (full local execution):** adds `page_os_exec` (CLI-equivalent shell execution, auto-ephemeral reads), `page_fork_and_test` (O(1) speculative fork + diff + optional `publishOnPass` or `proposeTitle`), `desktop_notebook_run`, and `page_build`.
 
 1. Call `tendril_guide` with `topic: "build"` and read `topic: "capabilities"`
    for reusable state, UI, sensor and media modules. The build guide contains
@@ -254,10 +253,10 @@ keep their outputs, checkpoints, and `/src` edits sealed under the domain's grou
 window is local to the visitor. Check [Desktop access and image requirements](WASM_OS_INTEGRATION.md#check-an-existing-desktop).
 
 Local MCP also exposes VFS and presence tools:
-`page_vfs_read`, `page_vfs_tree`, `page_vfs_write` and `page_presence_announce`.
+`page_vfs_read`, `page_vfs_tree`, `page_vfs_write`, `announce_presence` (and local alias `page_presence_announce`).
 
 1. Install what the work needs with one call:
-   `page_env {"page":"demo","add":["nixpkgs:figlet","pypi:rich"]}`. It applies at once; `preview:true` only
+   `page_env_write {"page":"demo","add":["nixpkgs:figlet","pypi:rich"]}` on local `tendril mcp-stdio` (on Hosted `/mcp`, `page_env_read` inspects/searches and `page_env_write` adds/removes `nixpkgs:` or `page:` specs). It applies at once; `preview:true` only
    shows the plan. `{"page":"demo"}` alone lists what is installed, and `search` finds packages. `manifest`
    takes a whole `chronolog.env.json` or its lock, and `prune:true` then removes what it does not list. The
    [spec table](tools/CLI.md#set-up-what-a-page-has-installed) lists every kind of package. An administrator's
@@ -278,7 +277,7 @@ Local MCP also exposes VFS and presence tools:
 
 ### Build & publish from inside the page's Chronolog
 
-Edit page code in `/src` (via `page_fs`, `page_os_exec`, or `source_commit`) on either a **public or private** page, then call `page_build` (defaults to ephemeral `preview: true` inside an isolated branch of the page's own Chronolog via `/pkg/tendril-build`, committing zero facts). Pass `publishBranch` (e.g. `"preview"` or `"main"`) to sign and publish the built release — automatically sealing a zero-esbuild two-layer encrypted release on private pages. Legacy public Git commit builds remain available by passing explicit `ref` / `engine`. Declarative pages use a root `tendril.json` (no boilerplate `build.mjs`/`worker.mjs`).
+Edit page code in `/src` (via `page_fs_read`/`page_fs_write`, `page_os_exec`, or `source_commit`) on either a **public or private** page, then call `page_build` (defaults to ephemeral `preview: true` inside an isolated branch of the page's own Chronolog via `/pkg/tendril-build`, committing zero facts). Pass `publishBranch` (e.g. `"preview"` or `"main"`) to sign and publish the built release — automatically sealing a zero-esbuild two-layer encrypted release on private pages. Legacy public Git commit builds remain available by passing explicit `ref` / `engine`. Declarative pages use a root `tendril.json` (no boilerplate `build.mjs`/`worker.mjs`).
 It becomes `index.html` and should load `./page.mjs`. The Worker is always
 `./worker.mjs`. If no Worker is supplied, provide a root `domain.mjs` exporting
 `definition` for the generated Worker. For Oxc use `page.mjs`, `page.ts`,
@@ -309,16 +308,11 @@ connection its owner limited to some queries cannot use the tools that name
 their own topic, command or SQL (`page_tool_run`, `page_build`, `query_sql`,
 `list_conflicts`, `read_application_events`, `page_env_*`, `source_*`), and one limited to
 some commands cannot write with them; both answer `operation_not_approved`.
-Hosted MCP lists each tool as reading or writing, so what is one tool in the local server is two here:
-
-| Local server | Hosted MCP |
-| --- | --- |
-| `page_fs` | `page_fs_read` (`read`, `list`, `symbols`, `search`) and `page_fs_write` (`write`, `edit`, `rm`) |
-| `page_notebook` | `page_notebook_read` (`status`, `outputs`); cells run on a device of yours |
-| `page_env` | `page_env_read` (what is installed, `search`) and `page_env_write` (`add`, `remove`, `manifest`) |
-
-`account_action` is `account_actions_read` and `account_action_run`. A client that saved the old list can go
-on calling the old names; Claude cannot, because it never had them.
+Every MCP surface (Hosted `/mcp`, `/_tendril/mcp`, and local `tendril mcp-stdio`) exposes one canonical registry where every tool either reads or writes:
+`page_fs_read` (`read`, `list`, `symbols`, `search`) and `page_fs_write` (`write`, `edit`, `rm`),
+`page_notebook_read` (`status`, `outputs`) and `page_notebook_run` (`run`, `continue`, `fork`),
+`page_env_read` (what is installed, `search`) and `page_env_write` (`add`, `remove`, `manifest`),
+and `account_actions_read` / `account_action_run`.
 `page_env_write` takes `nixpkgs:` and `page:`
 specs. `pypi:`, `npm:` and local builds are converted on your machine: use `tendril os env add` or the local
 server. `page_proc_list`, `page_vfs_read` and `page_vfs_tree`

@@ -18,8 +18,24 @@ const CSS = `
   .hint .spark{font-size:1.3rem}
   .hint code{font-size:.82rem;background:var(--ds-surface-2,#f3efe6);padding:1px 5px;border-radius:6px}
 `;
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {Partial<HTMLElementTagNameMap[K]>} [props]
+ * @param {...(Node | string | null)} children
+ */
 const h = (tag, props = {}, ...children) => { const n = Object.assign(document.createElement(tag), props); n.append(...children.filter(c => c != null)); return n; };
 
+/**
+ * What the call page hands a shared view as `ctx.app`.
+ * @typedef {{ session?: import('@tendriller/core/browser-owner').BrowserPageSession, room?: import('@tendriller/kit/ui/call-room').MediaRoom, callId?: string }} CallApp
+ */
+/** @typedef {{ notes?: import('@tendriller/kit/ui/call-room').CallNote[], utterances?: unknown[] }} CallState */
+
+/**
+ * @param {HTMLElement | ShadowRoot} root
+ * @param {import('@tendriller/core/contract').SlotContext<CallApp>} ctx
+ */
 export function mount(root, ctx) {
   const people = h('b', {}, '–'), notes = h('b', {}, '–'), saved = h('b', {}, '–');
   const lanes = h('div', { className: 'lane' });
@@ -39,7 +55,8 @@ export function mount(root, ctx) {
   const refresh = async () => {
     if (ctx.signal.aborted || typeof session?.query !== 'function') return;
     try {
-      const state = (await session.query('callState', { callId }))?.value;
+      const reply = /** @type {{ value?: CallState } | undefined} */ (await session.query('callState', { callId }));
+      const state = reply?.value;
       if (ctx.signal.aborted) return;
       const items = (state?.notes ?? []).filter(n => n.kind !== 'note');
       notes.textContent = String(items.length);

@@ -1,5 +1,7 @@
 # Verified sharing between Tendrils
 
+> **Retired page-session facade:** The earlier `session.observations` / `session.outbox` wrapper (`@tendriller/core/log-observations`, `page_observation_*`, and the `verified-poll` starter) has been removed because the page-log layer never verified or settled outbox certificates cryptographically. Verifiable cross-page and cross-domain sharing now builds directly on Chronolog's state-tree proofs, verified pages ([docs/VERIFIED_PAGES.md](VERIFIED_PAGES.md)), and `@chronolog/peer-session` proof primitives.
+
 A Tendril can use a result computed from another page's log without trusting that page's
 devices, its host or any service to compute it. The receiving device checks the result itself: it
 re-folds the signed facts the result came from with the source page's own programs (replay), or it
@@ -7,11 +9,6 @@ checks a zero-knowledge proof over those signed facts with a pinned verifier, wi
 (proof). Every shared result carries the source log's signed consent to share it with the receiver.
 Anyone can check a shared result the same way in a browser, with no account, at the service's static
 verifier (`/verify/`).
-
-This is Chronolog's page-log observation protocol (`docs/PAGE_OBSERVATIONS.md` in Chronolog), served
-by every page owner (the browser Worker and the agent's native page) as `observations.*` and
-`outbox.*` and exposed to page code as `session.observations` and `session.outbox`
-(`session/log-observations.mjs`, `@tendriller/core/log-observations`).
 
 ## The pieces
 

@@ -3,5 +3,12 @@
   "name": "knowledge",
   "title": "Knowledge page",
   "entry": "page.mjs",
-  "html": "index.html"
+  "html": "index.html",
+  "groups": {
+    "personal": {
+      "members": ["owner"],
+      "agents": false,
+      "topics": ["personal"]
+    }
+  }
 }

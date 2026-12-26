@@ -39,7 +39,10 @@ test.beforeAll(async () => {
     return ws.patchPageUrl(id);
   };
   privateUrl = await make('notes', 'notes');
-  publicUrl = await make('poll', 'verified-poll');
+  const publicCreated = await ws.tendril('page', 'new', 'public-notes', '--template', 'notes', '--access', 'read', '--handle', `keeper-public-${process.pid}`, '--param', 'title=public-notes');
+  const publicId: string = publicCreated.id ?? publicCreated.page?.id;
+  ids.push(publicId);
+  publicUrl = ws.patchPageUrl(publicId);
   ws.startAgent();
   await ws.waitFor(event => event.page === ids[0] && event.canAuthor === true, 'the page is ready', 90_000);
   // The owner's first device is asked once how their devices unlock; those of the tests come after it

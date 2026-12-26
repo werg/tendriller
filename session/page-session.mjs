@@ -4,6 +4,7 @@
 // up with the page (`awaiting-admission`, `catching-up`, `current`, `unknown`).
 
 import { withStops } from '../contract/page-stops.mjs';
+import { principalIdOf } from '../contract/principal.mjs';
 import { pagePresence } from './presence.mjs';
 import { followRefusedWrites } from './refused-writes.mjs';
 
@@ -14,7 +15,6 @@ const PAGE_DOMAIN = 'app';
 /** @typedef {import('@chronolog/peer-session/log-service').RemoteLogApplication} RemoteLogApplication */
 /** @typedef {import('@chronolog/peer-session/log-service').LogApplicationStatus} LogApplicationStatus */
 /** @typedef {import('@chronolog/peer-session').ApplicationDefinition} ApplicationDefinition */
-/** @typedef {import('./log-observations.mjs').ObservationMethods} ObservationMethods */
 /** @typedef {import('./presence.mjs').PagePresence} PagePresence */
 /** @typedef {Parameters<LogApplicationSession['onChange']>[0]} ChangeListener */
 /** @typedef {Parameters<ChangeListener>[0]} LogChange */
@@ -28,7 +28,7 @@ const PAGE_DOMAIN = 'app';
  *   readonly extensions: { readonly history: 'awaiting-admission' | 'current' | 'catching-up' | 'unknown' },
  * }} PageStatus
  */
-/** A holder of a key group, as another holder sees it. @typedef {{ readonly publicKey: string, readonly accountId: string | null, readonly self: boolean, readonly agent: boolean, readonly owner: boolean, readonly label: string | null }} GroupHolder */
+/** A holder of a key group, as another holder sees it. @typedef {{ readonly principalId: string, readonly publicKey: string, readonly accountId: string | null, readonly self: boolean, readonly agent: boolean, readonly owner: boolean, readonly label: string | null }} GroupHolder */
 /**
  * Who reads a topic: everyone on the page, or a group's holders (named to a holder only).
  * @typedef {{ readonly target: unknown, readonly everyone: boolean, readonly public?: boolean, readonly group?: string, readonly canRead: boolean, readonly label: string | null, readonly policy?: unknown, readonly members: readonly GroupHolder[] }} GroupVisibility
@@ -38,29 +38,6 @@ const PAGE_DOMAIN = 'app';
  * @typedef {object} PageGroups
  * @property {() => Promise<unknown>} status
  * @property {(target: string | { readonly group?: string } | null | undefined) => Promise<GroupVisibility>} visibility Who reads a topic or a group.
- */
-/**
- * Verified observations between pages (session/log-observations.mjs), as the page's owner serves them.
- * @typedef {object} PageObservations
- * @property {() => ReturnType<ObservationMethods['observations.exports']>} exports
- * @property {ObservationMethods['observations.defineExport']} defineExport
- * @property {ObservationMethods['observations.withdrawExport']} withdrawExport
- * @property {ObservationMethods['observations.share']} share
- * @property {ObservationMethods['observations.verify']} verify
- * @property {ObservationMethods['observations.receive']} receive
- * @property {ObservationMethods['observations.connect']} connect
- * @property {ObservationMethods['observations.disconnect']} disconnect
- * @property {ObservationMethods['observations.connections']} connections
- * @property {ObservationMethods['observations.get']} get
- * @property {ObservationMethods['observations.evidence']} evidence
- * @property {ObservationMethods['observations.follow']} follow
- * @property {(listener: () => void) => () => void} onChange Hear when this device's evidence or connections change; returns the stop.
- */
-/**
- * @typedef {object} PageOutbox
- * @property {ObservationMethods['outbox.install']} install
- * @property {ObservationMethods['outbox.send']} send
- * @property {ObservationMethods['outbox.deliveries']} deliveries
  */
 /** @typedef {{ call(name: string, args?: readonly unknown[]): Promise<unknown>, subscribe?(listener: (message: unknown) => void): () => void }} PageExtensions The owner methods beside the session. */
 /** @typedef {ReturnType<LogApplicationSession['signals']['subscribe']> extends AsyncIterable<infer T> ? T : never} LogSignal */
@@ -82,7 +59,7 @@ const PAGE_DOMAIN = 'app';
  * @property {(listener: (status: PageStatus) => void) => () => void} onStatus Hears the current status first, then every change.
  * @property {PagePresence} presence The page's one presence (this device's state in sections): not Chronolog's own `presence`.
  * @property {string} applicationId
- * @property {{ readonly publicKey: string }} identity
+ * @property {{ readonly id: string, readonly principalId: string, readonly publicKey: string }} identity
  * @property {() => Promise<DefinitionDescription>} describe
  * @property {(options?: { signal?: AbortSignal }) => AsyncIterable<LogChange>} changes
  * @property {RemoteLogApplication['operations']} operations
@@ -90,8 +67,6 @@ const PAGE_DOMAIN = 'app';
  * @property {PageSignals} signals
  * @property {RemoteLogApplication['extensions']} extensions
  * @property {PageGroups} [groups]
- * @property {PageObservations} [observations]
- * @property {PageOutbox} [outbox]
  * @property {import('./refused-writes.mjs').RefusedWrites} refusedWrites What this device wrote and the page refused, until it was told.
  */
 /**
@@ -236,7 +211,8 @@ export function pageSession(log, { applicationId = log.applicationId, definition
   const session = withStops(log);
   const rawId = typeof id === 'string' && id ? id : /** @type {{ readonly id?: unknown }} */ (session).id;
   const sessionId = typeof rawId === 'string' && rawId ? rawId : null;
-  const identity = Object.freeze({ publicKey: session.publicKeyHex, ...(sessionId ? { id: sessionId } : {}) });
+  const principalId = sessionId ?? principalIdOf(session.publicKeyHex) ?? session.publicKeyHex;
+  const identity = Object.freeze({ id: principalId, principalId, publicKey: session.publicKeyHex });
   const describe = async () => {
     if (definition === null) throw Object.assign(Error('This page has no application definition: its commands and queries are not declared'), { code: 'APPLICATION_DEFINITION_MISSING' });
     return describeDefinition(definition);
@@ -274,37 +250,6 @@ export function pageSession(log, { applicationId = log.applicationId, definition
   const groups = extensions?.call ? Object.freeze({
     status: () => extensions.call('groups.status', []),
     visibility: (/** @type {Parameters<PageGroups['visibility']>[0]} */ target) => /** @type {Promise<GroupVisibility>} */ (extensions.call('groups.visibility', [typeof target === 'object' && target?.group ? { group: target.group } : target])),
-  }) : undefined;
-  // Verified observations between pages (session/log-observations.mjs), as the page's owner serves
-  // them: packets travel as text, verdicts are this device's own
-  /**
-   * @template {keyof ObservationMethods} M
-   * @param {M} name @param {Parameters<ObservationMethods[M]>} args
-   * @returns {ReturnType<ObservationMethods[M]>}
-   */
-  const call = (name, args) => /** @type {ReturnType<ObservationMethods[M]>} */ (/** @type {PageExtensions} */ (extensions).call(name, args));
-  /** @type {PageObservations | undefined} */
-  const observations = extensions?.call ? Object.freeze({
-    exports: () => call('observations.exports', []),
-    defineExport: spec => call('observations.defineExport', [spec]),
-    withdrawExport: name => call('observations.withdrawExport', [name]),
-    share: (name, options = {}) => call('observations.share', [name, options]),
-    verify: packet => call('observations.verify', [packet]),
-    receive: packet => call('observations.receive', [packet]),
-    connect: connection => call('observations.connect', [connection]),
-    disconnect: name => call('observations.disconnect', [name]),
-    connections: () => call('observations.connections', []),
-    get: name => call('observations.get', [name]),
-    evidence: () => call('observations.evidence', []),
-    follow: name => call('observations.follow', [name]),
-    /** Hear when this device's evidence or connections change (`() => void`); returns the stop. */
-    onChange: listener => extensions.subscribe?.(message => { if (/** @type {{ topic?: unknown } | null} */ (message)?.topic === 'observations') listener(); }) ?? (() => {}),
-  }) : undefined;
-  /** @type {PageOutbox | undefined} */
-  const outbox = extensions?.call ? Object.freeze({
-    install: domain => call('outbox.install', [domain]),
-    send: (name, target, options = {}) => call('outbox.send', [name, target, options]),
-    deliveries: target => call('outbox.deliveries', [target]),
   }) : undefined;
   const { refusedWrites, noted } = followRefusedWrites(session, extensions);
   // A write's inspection names the page's application identity, as the session does (the log
@@ -347,8 +292,6 @@ export function pageSession(log, { applicationId = log.applicationId, definition
       if (property === 'content') return content;
       if (property === 'extensions' && extensions) return extensions;
       if (property === 'groups' && groups) return groups;
-      if (property === 'observations' && observations) return observations;
-      if (property === 'outbox' && outbox) return outbox;
       if (property === 'changes') return (options = {}) => changeStream(target, options);
       if (property === 'status') return pageStatus(target);
       if (property === 'onStatus') return onStatus;

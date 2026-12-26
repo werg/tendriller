@@ -18,7 +18,8 @@
  *   calls, withdrawn on DELETE) so browser tabs show the live agent badge and resolve its name
  *   in Room Chat.
  */
-import { bindApplicationSession, deviceSubjectOf, principalOfSubject, type ApplicationDefinition } from '@chronolog/peer-session';
+import { bindApplicationSession, type ApplicationDefinition } from '@chronolog/peer-session';
+import { principalIdOf } from '../../contract/principal.mjs';
 import {
   MemoryBytesStore,
   createLogIdentity,
@@ -44,7 +45,9 @@ import {
 import {
   dispatchSandboxMcpTool,
   isSandboxMcpTool,
+  sandboxMcpToolAccess,
 } from '../../contract/sandbox-mcp.mjs';
+import { bytesToHex, hexToBytes, hmacSha256 } from '../../contract/codec.mjs';
 import { openAnonymousWrites } from './log-authority';
 import { pageLogId, pageLogParanoid, pageLogRegisters } from './log-service';
 import { pageDefinition } from './log-definition';
@@ -111,19 +114,9 @@ const READ_ONLY_TOOLS = new Set([
   'describe_application',
   'query_application',
   'desktop_snapshot',
+  'page_fs_read',
+  'page_notebook_read',
 ]);
-
-function hexToBytes(hex: string): Uint8Array {
-  const out = new Uint8Array(hex.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-  return out;
-}
-
-function bytesToHex(bytes: Uint8Array): string {
-  let out = '';
-  for (const b of bytes) out += b.toString(16).padStart(2, '0');
-  return out;
-}
 
 function pageMcpSecret(t: Tendril): Uint8Array {
   const existing = t.db.get<string | null>(SECRET_DB_KEY, null);
@@ -131,12 +124,6 @@ function pageMcpSecret(t: Tendril): Uint8Array {
   const fresh = crypto.getRandomValues(new Uint8Array(32));
   t.db.set(SECRET_DB_KEY, bytesToHex(fresh));
   return fresh;
-}
-
-async function hmacSha256(secret: Uint8Array, label: string): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey('raw', secret.slice().buffer, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(label));
-  return new Uint8Array(sig);
 }
 
 async function deriveGuestSeeds(t: Tendril, sessionId: string): Promise<{ signingSeed: Uint8Array; wrapSeed: Uint8Array }> {
@@ -336,7 +323,7 @@ async function guestWaitAnswer(t: Tendril, guest: PublicGuestSession, wait: Gues
     waited: { ...found, elapsedSeconds, ...(found.ownerWrote ? {} : { timedOut: true }) },
     readFeed: guestPage(t, guest).readFeed,
     baselineKey: wait.baselineKey,
-    selfKeys: [guest.publicKeyHex, ...(guest.publicKeyHex.length === 3904 ? [principalOfSubject(deviceSubjectOf(guest.publicKeyHex))] : [])],
+    selfKeys: [guest.publicKeyHex, ...(principalIdOf(guest.publicKeyHex) ? [principalIdOf(guest.publicKeyHex)!] : [])],
     onLatestKey: (latest) => {
       guest.meta.lastFeedKey = latest;
       saveSessionMeta(t, guest.id, guest.meta);
@@ -656,11 +643,12 @@ export async function handlePublicPageMcp(
     }
 
     if (isSandboxMcpTool(name)) {
-      if (name !== 'desktop_snapshot') await requireWritesOpen(t.env);
+      const isWrite = sandboxMcpToolAccess(name, args) === 'write';
+      if (isWrite) await requireWritesOpen(t.env);
       const res = await runSession(async ({ app }) => dispatchSandboxMcpTool(app, name, args, {
         deviceKey: guest.publicKeyHex,
       }));
-      if (name !== 'desktop_snapshot') notifyPageLogWrite(t);
+      if (isWrite) notifyPageLogWrite(t);
       return toolOk(res);
     }
 

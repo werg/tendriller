@@ -37,16 +37,11 @@
 /** @typedef {{ sourceCommit: string | null, sourceTreeHash: string | null, lockfileHash: string | null, packageIntegrities: Record<string, string> }} SlsaMaterials */
 /** @typedef {{ lintOk: boolean | null, testSummary: { ok: boolean, passed: number, failed: number, total: number, receiptHash: string } | null }} SlsaVerification */
 
+import { bytesToHex } from './codec.mjs';
+
 export const SLSA_PROVENANCE_FORMAT = 'tendriller/slsa-provenance/v1';
 
 const TEXT_ENCODER = new TextEncoder();
-
-/** @param {Uint8Array} bytes */
-function bytesToHex(bytes) {
-  let hex = '';
-  for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
-  return hex;
-}
 
 /** @param {unknown} value */
 function normalizeOptionalString(value) {

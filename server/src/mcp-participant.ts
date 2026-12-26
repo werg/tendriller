@@ -11,7 +11,8 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, deviceSubjectOf, domainLabel, normalizeJsonValue, principalOfSubject, type ApplicationDefinition } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { principalIdOf } from '../../contract/principal.mjs';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
 import { readHistoryEvents } from '../../contract/history-events.mjs';
@@ -583,7 +584,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         builtinTools: ['agents_list', 'agent_message', 'agent_feed', WAIT_TOOL,
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
           'inspect_application_operation',
-          ...(rawAccessAllowed(caps, 'read') ? ['page_fs_read', 'page_fs_write', 'page_notebook_read', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'page_env_read', 'page_env_write', 'desktop_install_app', 'page_proc_debug'] : []),
+          ...(rawAccessAllowed(caps, 'read') ? ['page_fs_read', 'page_fs_write', 'page_notebook_read', 'page_notebook_run', 'page_tool_run', 'desktop_snapshot', 'desktop_open_app', 'desktop_draw_excalidraw', 'page_env_read', 'page_env_write', 'desktop_install_app', 'page_proc_debug'] : []),
           ...(mayTakeBack && rawAccessAllowed(caps, 'write') ? ['sandbox_take_back_command'] : []),
           ...new Set(computer.map(({ name }) => name))],
       },
@@ -640,7 +641,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     }
     const feed = await readHostedChatFeed();
     const messages: IncomingFeedMessage[] = feed ? extractNewFeedMessages(feed, {
-      selfKeys: [conn.public_key, ...(conn.public_key.length === 3904 ? [principalOfSubject(deviceSubjectOf(conn.public_key))] : [])],
+      selfKeys: [conn.public_key, ...(principalIdOf(conn.public_key) ? [principalIdOf(conn.public_key)!] : [])],
       afterKey: typeof params.baselineKey === 'string' ? params.baselineKey : null,
     }).messages : [];
     return json({ value: { ...start, messages } });
@@ -696,7 +697,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       const to = (Array.isArray(params.to) ? params.to : []).map((target: unknown) => {
         if (target === '*') return '*';
         const raw = string(target, 3904);
-        if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
+        if (/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/iu.test(raw)) return raw.toLowerCase();
         if (/^[A-Za-z0-9+/_-]{2603}=?$/u.test(raw)) return toHex(raw);
         const handle = raw.replace(/^@+/, '').toLowerCase();
         const hit = roster.agents.find(a => a.handle === handle);

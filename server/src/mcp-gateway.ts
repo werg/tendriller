@@ -38,7 +38,7 @@ import { recordAgentFeedback } from './feedback';
 import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.mjs';
 import { sha256Hex } from './ids';
 import { OWNED_WAIT_SCOPE, ownedPage, ownedWaitResult, requireOwnedPage } from './mcp-owned-wait';
-import { HALVES, repeatable, toolListed, toolTitle, toolWithheld } from './mcp-tool-list';
+import { repeatable, toolListed, toolTitle, toolWithheld } from './mcp-tool-list';
 import { validateSchema } from '../../contract/index.mjs';
 import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
 import {
@@ -128,19 +128,6 @@ const tools = [
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
   tool('pin_page', 'Pin or unpin a page. Pinned pages are never archived or deleted automatically.',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' }, pinned: { type: 'boolean' } }, ['page', 'pinned'], false),
-  tool(
-    'account_action',
-    'Execute or propose any delegatable host action (page delete/purge/fork/subdomain/trust-version/display-links/guests/agent-grants, account settings/name/home/domains/agent-revoke/oauth-revoke, or team CRUD/members/invites/routes/transfer/releases). Executes immediately when this MCP grant has delegation="trusted"; otherwise returns a single-click owner reviewUrl. Call with no action to list available actions and current delegation level.',
-    'tendrils:create',
-    {
-      action: { type: 'string', maxLength: 64, description: 'Action name (e.g. page.delete, team.create, account.settings). Omit to list all actions.' },
-      params: { type: 'object', description: 'Action parameters.' },
-      check: { type: 'boolean', description: 'Dry-run to check whether this action runs approval-free or requires owner review.' },
-      request_id: { type: 'string', pattern: '^[a-f0-9-]{36}$', description: 'Poll an existing pending owner-review request by ID.' },
-    },
-    [],
-    false,
-  ),
   tool('account_actions_read', 'List the account actions this assistant can run or request, and whether they run at once or wait for the owner’s approval. With `request_id`, show what became of one request.',
     'tendrils:create', { request_id: { type: 'string', pattern: '^[a-f0-9-]{36}$', description: 'A request that account_action_run returned.' } }, []),
   tool('account_action_run', 'Run one account action from account_actions_read: delete or fork a page, change its address or who can use it, change account settings, or manage a team. It runs at once only if the owner set this connection to trusted. Otherwise it changes nothing and returns a `reviewUrl` where the owner approves it.',
@@ -389,32 +376,11 @@ const tools = [
       operationId: { type: 'string', minLength: 1, maxLength: 128 },
     },
     ['applicationId'], false),
-  tool('page_fs', 'Unified Chronolog POSIX filesystem & code-intelligence tool: read, write, optimistic edit, list, rm, AST symbols, or zero-commit ripgrep search across /mnt (shared drive), /src (live Git source repo), /db (schema.sql, tables/*.jsonl|csv, writable /db/exec), /www (served bundle), /proc, and /sys/topics/*. A read returns the file\'s version; pass it as expectedVersion to write only if the file is still what you read (edit does this itself).',
-    'applications:write',
-    {
-      ...app,
-      op: { type: 'string', enum: ['read', 'write', 'edit', 'list', 'rm', 'symbols', 'search'] },
-      path: { type: 'string', maxLength: 512 },
-      content: { type: 'string' },
-      oldText: { type: 'string' },
-      newText: { type: 'string' },
-      replaceAll: { type: 'boolean' },
-      recursive: { type: 'boolean' },
-      pattern: { type: 'string' },
-      glob: { type: 'string', maxLength: 128 },
-      ignoreCase: { type: 'boolean' },
-      drive: { type: 'string', minLength: 1, maxLength: 64 },
-      topic: { type: 'string', minLength: 1, maxLength: 128 },
-      domain: { type: 'string', minLength: 1, maxLength: 64 },
-      operationId: { type: 'string', minLength: 1, maxLength: 128 },
-      expectedVersion: { type: ['string', 'integer', 'null'], minLength: 1, maxLength: 128, description: 'For write: the version a read returned, to write only if nobody changed the file since; null to write only if there is no file yet.' },
-    },
-    ['applicationId', 'op'], false),
   tool('page_fs_read', 'Read a file, list a folder, list a source file’s symbols or search text in a connected page’s files. Folders: /mnt (shared drive), /src (source), /db (database schema and tables), /www (what is served), /proc and /sys/topics. A read returns the file’s version.',
     'applications:read',
     {
       ...app,
-      op: { type: 'string', enum: [...HALVES.page_fs_read!.ops!], default: 'read' },
+      op: { type: 'string', enum: ['read', 'list', 'symbols', 'search'], default: 'read' },
       path: { type: 'string', maxLength: 512 },
       recursive: { type: 'boolean' },
       pattern: { type: 'string', description: 'For search: the text or regular expression to find.' },
@@ -429,7 +395,7 @@ const tools = [
     'applications:write',
     {
       ...app,
-      op: { type: 'string', enum: [...HALVES.page_fs_write!.ops!] },
+      op: { type: 'string', enum: ['write', 'edit', 'rm'] },
       path: { type: 'string', maxLength: 512 },
       content: { type: 'string' },
       oldText: { type: 'string' },
@@ -471,11 +437,22 @@ const tools = [
       proposalPath: { type: 'string', maxLength: 256 },
     },
     ['applicationId'], false),
-  tool('page_notebook', 'Inspect, run cells on, fork, or cooperatively continue a shared Python notebook kernel on the procs topic alongside human peers.',
+  tool('page_notebook_read', 'Read a shared Python notebook on a connected page: whether its kernel is running, or the output of its cells.',
+    'applications:read',
+    {
+      ...app,
+      op: { type: 'string', enum: ['status', 'outputs'], default: 'status' },
+      pid: { type: 'string', minLength: 1, maxLength: 64 },
+      cell: { type: 'string', minLength: 1, maxLength: 64 },
+      topic: { type: 'string', minLength: 1, maxLength: 64 },
+      domain: { type: 'string', minLength: 1, maxLength: 64 },
+    },
+    ['applicationId']),
+  tool('page_notebook_run', 'Run cells on, fork, or cooperatively continue a shared Python notebook kernel on the procs topic alongside human peers.',
     'applications:write',
     {
       ...app,
-      op: { type: 'string', enum: ['status', 'outputs', 'run', 'continue', 'fork'] },
+      op: { type: 'string', enum: ['run', 'continue', 'fork'], default: 'run' },
       pid: { type: 'string', minLength: 1, maxLength: 64 },
       cell: { type: 'string', minLength: 1, maxLength: 64 },
       source: { type: 'string' },
@@ -485,17 +462,6 @@ const tools = [
       domain: { type: 'string', minLength: 1, maxLength: 64 },
     },
     ['applicationId'], false),
-  tool('page_notebook_read', 'Read a shared Python notebook on a connected page: whether its kernel is running, or the output of its cells.',
-    'applications:read',
-    {
-      ...app,
-      op: { type: 'string', enum: [...HALVES.page_notebook_read!.ops!], default: 'status' },
-      pid: { type: 'string', minLength: 1, maxLength: 64 },
-      cell: { type: 'string', minLength: 1, maxLength: 64 },
-      topic: { type: 'string', minLength: 1, maxLength: 64 },
-      domain: { type: 'string', minLength: 1, maxLength: 64 },
-    },
-    ['applicationId']),
   tool('page_build', 'Build, lint, AST-inspect, and optionally publish a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local CLI or downloads. Supports building directly from /src (the mounted Git source repo), /mnt/shared/app, or pageDir: "auto". Defaults to preview: true on an isolated branch; pass publishBranch to store built assets and publish a signed release to $publications.',
     'applications:write',
     {
@@ -596,27 +562,6 @@ const tools = [
       sourceFiles: { type: 'object', additionalProperties: { type: 'string' } },
     },
     ['applicationId']),
-  tool('page_env_read', 'List the packages installed in a connected page’s Linux, or search the packages that can be installed.',
-    'applications:read',
-    {
-      ...app,
-      search: { type: 'string', maxLength: 128, description: 'Words to find in names, commands and descriptions; empty lists every package. Leave out to list what is installed.' },
-      topic: { type: 'string', maxLength: 128 },
-    },
-    ['applicationId']),
-  tool('page_env_write', 'Install or remove packages in a connected page’s Linux, for example {"add": ["nixpkgs:figlet"]}. nixpkgs:<name> comes from the package list, page:/shared/tool.wasm is a program built on the page. Needs an administrator of the page. `preview: true` only shows the plan.',
-    'applications:write',
-    {
-      ...app,
-      add: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 1024 }, maxItems: 64 },
-      remove: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 }, maxItems: 64, description: 'Installed names, or the specs they came from. What came only with them goes too.' },
-      manifest: { type: 'object', description: 'A whole chronolog.env.json, or its lock.' },
-      prune: { type: 'boolean', description: 'With manifest: also remove what it does not list.' },
-      preview: { type: 'boolean' },
-      topic: { type: 'string', maxLength: 128 },
-      operationId: { type: 'string', minLength: 1, maxLength: 128 },
-    },
-    ['applicationId'], false),
   ...DEVBOX_MCP_TOOL_SPECS.map(spec => tool(
     spec.name,
     spec.description,
@@ -632,17 +577,6 @@ const tools = [
 /** A tool hosted MCP refuses: it runs a program, or the page log does not offer what it needs yet. */
 function hostedToolUnported(name: string): boolean {
   return Object.hasOwn(UNPORTED_TOOLS, name) || PROGRAM_TOOLS.has(name);
-}
-
-/** The page's own method and arguments for a listed tool. A tool that does half of an older one keeps to its half. */
-function halfOf(name: string, args: Record<string, unknown>): { method: string; args: Record<string, unknown> } {
-  const half = HALVES[name];
-  if (!half) return { method: name, args };
-  const op = args.op ?? half.ops?.[0];
-  if (half.ops && !half.ops.includes(op as string)) throw new HttpError(400, 'invalid_arguments', `op: expected one of ${half.ops.join(', ')}.`);
-  if (name === 'page_env_write' && args.add === undefined && args.remove === undefined && args.manifest === undefined)
-    throw new HttpError(400, 'invalid_arguments', 'Say what to add or remove, or pass a manifest. page_env_read lists what is installed.');
-  return { method: half.method, args: half.ops ? { ...args, op } : args };
 }
 
 /** What a refusal means and what to do, where the code that refused gave only a code. */
@@ -1296,7 +1230,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
             : await setPinned(env, principal.account, page, args.pinned === true);
         return complete(toolResult(result));
       }
-      if (selected.name === 'account_action' || selected.name === 'account_actions_read' || selected.name === 'account_action_run') {
+      if (selected.name === 'account_actions_read' || selected.name === 'account_action_run') {
         const grantRow = await env.ACCOUNTS.prepare('SELECT delegation FROM integration_oauth_grants WHERE id = ? AND account_id = ?')
           .bind(principal.grant, principal.account)
           .first<{ delegation: AgentDelegation }>();
@@ -1435,8 +1369,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
             formatReplyWithoutListen({ sentSummary: _listen.sentSummary, replyTool: 'agent_message', waitTool: WAIT_TOOL, plain: true })));
         }
       }
-      const { method: pageMethod, args: pageArgs } = halfOf(selected.name, args);
-      const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, pageMethod, pageArgs);
+      const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
       if (isPlainObject(value) && typeof value._text === 'string') {
         const { _text, ...clean } = value;
         return complete(toolResult(clean, modern, _text));

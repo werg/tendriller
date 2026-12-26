@@ -47,4 +47,39 @@ export function inviteLinkHint(invite, binding) {
  * @param {readonly string[]} [without]
  */
 export const onlyWayIn = (state, without = []) => state?.phase === 'admitted' && state.administrator && !state.recovery
-  && !state.members.some(m => !m.self && !m.visiting && !without.includes(m.publicKey) && !m.scopes?.some(scope => scope.startsWith('keyring:invite')));
+  && !state.members.some(m => !m.self && !m.visiting && !without.includes(m.principalId ?? m.publicKey) && !m.scopes?.some(scope => scope.startsWith('keyring:invite')));
+
+/**
+ * Translate reducer/SQL rejection codes (`rls_denied:<table>:<op>`, `admin_required`,
+ * `writer_required`, `STALE`, `not_found`, etc.) into consistent plain-language feedback.
+ * Accepts either a raw rejection code string or a materialized result object (`{ rejectionCode }`).
+ * @param {string | { readonly rejectionCode?: string | null } | null | undefined} rejectionOrResult
+ * @param {Readonly<Record<string, string>>} [customMap]
+ * @param {string} [fallback]
+ * @returns {string}
+ */
+export function rejectionFeedback(rejectionOrResult, customMap = {}, fallback = customMap.fallback ?? 'That change was not accepted.') {
+  const raw = typeof rejectionOrResult === 'object' && rejectionOrResult !== null
+    ? rejectionOrResult.rejectionCode
+    : rejectionOrResult;
+  const code = String(raw ?? '').trim();
+  if (!code) return fallback;
+  if (Object.hasOwn(customMap, code) && code !== 'fallback') return customMap[code];
+  const lower = code.toLowerCase();
+  if (lower.startsWith('rls_denied') || lower.includes('rls')) {
+    return 'You do not have permission to change that record. Ask its owner or an administrator for access.';
+  }
+  if (lower === 'admin_required' || lower === 'administrator_required') {
+    return 'Only a page administrator can make that change.';
+  }
+  if (lower === 'writer_required') {
+    return 'Only writers and administrators can edit this page.';
+  }
+  if (lower === 'stale' || lower === 'conflict') {
+    return 'Someone else changed this item first. Review the latest version and try again.';
+  }
+  if (lower === 'not_found') {
+    return 'That item no longer exists.';
+  }
+  return fallback;
+}

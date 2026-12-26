@@ -154,10 +154,10 @@ const agentRunLane = () => (nativeRunLane ??= createNodeWasiRunLane({ workerUrl:
 /**
  * @template {Definition | undefined} [D=undefined] With a definition the session has its `command` and `query`.
  * @param {PageContext} context
- * @param {{ definition?: D, observations?: NonNullable<Parameters<typeof pageOwnerExtensions>[1]>['observations'] }
+ * @param {{ definition?: D }
  *   & Partial<Pick<LogPageOptions, 'deferInitialBindings' | 'deferHandover' | 'imports' | 'topics' | 'privateLog' | 'groups' | 'derive' | 'builders' | 'compute' | 'settlement' | 'syncIntervalMs' | 'prefetch' | 'checkpoints'>>} [options]
  */
-export async function openNativePage(context, { deferInitialBindings = false, deferHandover = false, definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, syncIntervalMs, prefetch, checkpoints = { publishEvery: 64 }, observations = null } = {}) {
+export async function openNativePage(context, { deferInitialBindings = false, deferHandover = false, definition, imports, topics, privateLog, groups, derive, builders, compute, settlement, syncIntervalMs, prefetch, checkpoints = { publishEvery: 64 } } = {}) {
   context.signal?.throwIfAborted();
   const store = await NativeBytesStore.open(context.devicePath ?? join(context.page.directory, 'log.sqlite'));
   /** @type {Awaited<ReturnType<typeof openLogPage>>} */ let opened;
@@ -208,7 +208,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
     onError: (/** @type {unknown} */ error) => context.report({ admission: 'roles_failed', code: /** @type {{ code?: string } | null | undefined} */ (error)?.code ?? 'roles_failed' }),
   });
   // Chronolog 0.4.0 loads the receipt verifier itself when a run or proof needs it.
-  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, observations, store, groups: groups ?? null });
+  const owned = pageOwnerExtensions(app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, store, groups: groups ?? null });
   const forks = forkExtensions(app), releases = privateReleaseExtensions(app), branches = branchExtensions(app);
   const extensions = { ...owned, methods: { ...owned.methods, ...forks.methods, ...releases.methods, ...branches.methods }, access: { ...owned.access, ...forks.access, ...releases.access, ...branches.access } };
   // Report each device (or passkey) that joins while the agent runs; it seals them the page keys
@@ -263,7 +263,7 @@ export async function openNativePage(context, { deferInitialBindings = false, de
       stopNotices?.();
       rtc.close();
       links.close();
-      await owned.close?.().catch(() => {});
+      await Promise.resolve(owned.close?.()).catch(() => {});
       // The open's housekeeping (roles, Home, central access) lands before the agent lets go,
       // bounded when shutting down via an aborted signal so SIGTERM exits promptly.
       const bg = opened.background;

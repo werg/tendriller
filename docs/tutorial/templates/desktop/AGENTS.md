@@ -27,12 +27,12 @@ All topics share one unified domain (`app`) backed by Chronolog's per-topic & mu
 
 ## Unified Chronolog POSIX / Plan 9 Namespace
 
-Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and `page_fs` call shares **one unified Unix filesystem** backed directly by CAS and Chronolog topics (zero copies, 100% deterministic):
+Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and file tool (`page_fs_read`/`page_fs_write` across Hosted `/mcp`, `/_tendril/mcp`, and local `tendril mcp-stdio`) shares **one unified Unix filesystem** backed directly by CAS and Chronolog topics (zero copies, 100% deterministic):
 
 | Mount | Backed By | Mode | Examples |
 | --- | --- | --- | --- |
 | `/mnt` | `chronolog/vfs` | **RW** | Shared demand-paged workspace (`/mnt/shared/app`, `/mnt/shared/apps`) |
-| `/src` | `source` (`chronolog/source`) | **RW** | Live Git source repository (~3 MiB lean UI)! Editable directly in Files `/src` (`Cmd+S` commits!), shell (`rg openWindow /src`, `sed -i ... /src/page.mjs`), or `page_fs`, plus `/src/.branches/<branch>/...` and `tendril-build page /src --out /tmp/dist` |
+| `/src` | `source` (`chronolog/source`) | **RW** | Live Git source repository (~3 MiB lean UI)! Editable directly in Files `/src` (`Cmd+S` commits!), shell (`rg openWindow /src`, `sed -i ... /src/page.mjs`), or `page_fs_read`/`page_fs_write`, plus `/src/.branches/<branch>/...` and `tendril-build page /src --out /tmp/dist` |
 | `/db` | `db` / `sql` (`chronolog/sql`) | **RW** | Zero-copy demand-paged SQLite at `/db/main.sqlite` — **directly writable** (`sqlite3 /db/main.sqlite "INSERT ..."` auto-commits via `/db/exec`!), Python `sqlite3.connect('/db/main.sqlite')`, live table views at `/db/db/tables/<table>.{jsonl,csv}`, `/db/db/schema.sql`, and inline SQL runner in Files `/db` |
 | `/www` | `$publications` | **RO** | Currently served UI bundle (`cat /www/index.html`, `/www/.branches/<branch>/...`, `/www/.meta.json`) |
 | `/proc` | `proc-tree/*` | **RO** | Live running Chronolog processes (`/proc/<pid>/status.json`, `/proc/<pid>/cmdline`, `/proc/<pid>/stdout`, `/proc/self/info.json`) |
@@ -53,24 +53,24 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
    - `stopped`: commands the page waits at because a device could not finish them. While one is listed, no write applies (`FOLD_STOPPED`), and sending it again does not help. `next` says who can take it back. If you may, ask the people first, then call `sandbox_take_back_command` with its `factId` and `confirmed: true`.
 4. **Say hello and stay listening in Room Chat:**
    - **MCP (`<pageUrl>_tendril/mcp`, Hosted `/mcp`, or `tendril mcp-stdio`):** Call `agent_message` (`channel: "chat"`). **`agent_message` keeps listening automatically by default (`listenAfter: true`)** and returns the next incoming message(s) in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`** without ever dropping out! For multi-step tool work, send a quick ack with `listenAfter: false`, run the tools, then reply with `agent_message` (`listenAfter: true`). If a listen times out, call `wait_for_messages` again immediately.
-   - **CLI (`tendril os chat`):** Say hello with `tendril os chat send --handle <handle> "Hello!"` (note the returned `cursor`), then immediately launch a non-daemon background waiter (`IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code):
+   - **CLI (`tendril listen`):** Say hello with `tendril os chat send --handle <handle> "Hello!"`, then launch a non-daemon background waiter (`IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code):
      ```sh
-     tendril os chat wait --label "<Your Name>" --handle <handle> --after <cursor> --timeout 300
+     tendril listen <slug>
      ```
-     It holds live presence, auto-emits a `seen` receipt, and returns `{ event: "messages", cursor, messages: [{ ..., replyTo }] }`. Always reply in-thread using `--reply-to <replyTo>`, send `tendril os chat receipt --reply-to <replyTo> --state thinking` before slow work, and re-arm `tendril os chat wait --after <cursor>` after every reply and every `timeout`.
+     Reply in-thread using `tendril os chat send --reply-to <replyTo>`, send `tendril os chat receipt --reply-to <replyTo> --state thinking` before slow work, and re-arm `tendril listen <slug>` after every reply and every `timeout`.
    - **Never end your turn with a final text message while actively collaborating on this VM.** Nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.
 
 ## Common Recipes
 
 ### 1. Edit & Verify the Live Preview Web App (`/shared/app`)
-- Edit `/shared/app/page.tsx`, `/shared/app/index.html`, or `/shared/app/api.mjs` (`api.py`) using `page_fs` (`op: "write"` or `"edit"`).
-- Build on-sandbox with `page_os_exec` (`cmd: "tendril-build /mnt/shared/app/page.tsx -o /mnt/shared/app/page.mjs"`) or `page_build`.
+- Edit `/shared/app/page.tsx`, `/shared/app/index.html`, or `/shared/app/api.mjs` (`api.py`) using `page_fs_write` with `op: "write"` or `"edit"`.
+- Build on-sandbox (local `tendril mcp-stdio`) with `page_os_exec` (`cmd: "tendril-build /mnt/shared/app/page.tsx -o /mnt/shared/app/page.mjs"`) or `page_build`.
 - Open Live Preview on the user's screen if needed, then re-read `desktop_snapshot` → inspect `previewStatus.buildError` and `previewStatus.consoleErrors` to catch and fix any runtime/console errors autonomously.
 
 ### 2. Launch & Control Desktop Apps
 - **Launch any app:** Use MCP `desktop_open_app` (or `call_application_command` → `openWindow`) with `kind: "gui"` and `appName` in `["excalidraw", "notebook", "life", "chess", "freedoom", "fifteen", "net", "mines"]`, or `kind: "terminal"`.
 - **Draw in Excalidraw:** Use MCP `desktop_draw_excalidraw` with structured shapes (`rectangle`, `ellipse`, `diamond`, `text`, `arrow`) — it creates/updates an Excalidraw window and commits the `saveGui` checkpoint live so every connected browser renders your diagram immediately.
-- **Run Python Notebook cells:** Use MCP `desktop_notebook_run` (or `page_notebook`) to run Python code in the shared Notebook kernel and append outputs visibly for all peers.
+- **Run Python Notebook cells:** Use `page_notebook_run` or `desktop_notebook_run`; inspect cells and outputs with `page_notebook_read`.
 - **Restyle / Redecorate the VM:** Call `setDesktopMeta` with `{ name, description, style: { wallpaper, accent, theme, chrome } }`.
 
 ### 3. Build & Convert Nix / C / C++ Packages to Wasm Inside the VM
@@ -88,22 +88,22 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
   wasm-tools validate /mnt/shared/src/<pkg>/<tool>.wasm
   ```
 - **Hot-install directly from VM VFS into `/pkg/<name>` (zero base64 round-trip!):**
-  - MCP `page_env` with `{ "add": ["page:/shared/builds/<tool>.wasm"] }`
+  - MCP: `page_env_write` with `{ "add": ["page:/shared/builds/<tool>.wasm"] }`
   - Or CLI: `tendril os env add page:/shared/builds/<tool>.wasm --page <slug>`
   - Once installed, `/pkg/<tool>` is immediately executable by every human, browser tab, and agent in the VM!
 
 ### 4. Edit, Rebuild & Deploy the Desktop UI Itself Inside the VM
 The Desktop UI is declarative (`tendril.json` with `entry: "page.mjs"`, declarative `worker: { ... }`, `modules: ["sim", "worker-extensions.mjs"]`) and builds **100% inside the VM** via `/pkg/tendril-build` (Oxc Wasm) against the host's pre-bundled `/_tendril/sdk/*` runtime importmap (zero local `node_modules` or esbuild needed):
-- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using shell commands (`rg`, `sed`, `cp`, `echo … > file`), the Files or MCP `page_fs` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit! Interactive programs (`nano`, a `python3` prompt, a notebook cell) can read `/src` but not write it.
+- **Read & edit directly at `/src`** (mounted live from `chronolog/source`!) using shell commands (`rg`, `sed`, `cp`, `echo … > file`), the Files app, or MCP `page_fs_read`/`page_fs_write` (`op: "read" | "edit" | "write"`, `path: "/src/page.mjs"`). Every write to `/src` commits atomically as a deterministic Git commit! Interactive programs (`nano`, a `python3` prompt, a notebook cell) can read `/src` but not write it.
 - **Build directly from `/src` inside the VM (incremental!):**
   ```sh
   tendril-build page /src --out /mnt/shared/desktop-dist --importmap /pkg/tendriller-sdk/lib/importmap.json --lint /src/domain.mjs --minify --incremental
   ```
-  Or call MCP `page_build` (`pageDir: "/src"` or `"auto"`, returns deterministic `treeRoot` + `lint` diagnostics) followed by `page_preview` (publishes to a live preview branch `P~<branch>/` without touching `main`!).
+  Or call local `tendril mcp-stdio` `page_build` (`pageDir: "/src"` or `"auto"`, returns deterministic `treeRoot` + `lint` diagnostics) followed by `page_preview` (publishes to a live preview branch `P~<branch>/` without touching `main`!).
 
 ### 5. Install packages
 ```sh
-tendril os env add nixpkgs:nasm pypi:rich --page <slug>   # or MCP page_env { "add": ["nixpkgs:nasm", "pypi:rich"] }
+tendril os env add nixpkgs:nasm pypi:rich --page <slug>   # MCP: page_env_write { "add": ["nixpkgs:nasm", "pypi:rich"] }
 ```
 They are commands and libraries of the terminal at once, for everyone. `tendril os env search <words>` finds packages, `env list` shows what is installed, `env remove` removes with what came only for it, and `env apply chronolog.env.json` sets up a whole environment. An own command installs the same way: `./tool.wasm`, a project folder or a flake.
 

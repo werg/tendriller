@@ -24,7 +24,6 @@ import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removable, removeAccoun
 import { takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
-import { observationExtensions } from './log-observations.mjs';
 import { refusalExtensions } from './log-refusals.mjs';
 import { approveWithKeyring, keyringsSettingUp, onKeyringSetup, settingUpKeyring } from './log-member-keys.mjs';
 import { arrivalsOf, seenDevices } from './log-arrivals.mjs';
@@ -435,7 +434,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
   const labelOf = (/** @type {string} */ key) => members.find(m => m.principalHex === key)?.displayName ?? anonymousLabel(key);
   /** @type {KeyringEntry[]} */
   const allKeyrings = members.filter(m => keyringScopeOf(m) !== null)
-    .map(m => ({ publicKey: m.principalHex, scope: keyringScopeOf(m), admits: m.role === 'owner' || m.role === 'administrator', made: keyringOrigin(app, m, labelOf), ...(settingUp.has(m.principalHex) ? { settingUp: /** @type {const} */ (true) } : {}) }));
+    .map(m => ({ principalId: m.principalHex, publicKey: m.principalHex, scope: keyringScopeOf(m), admits: m.role === 'owner' || m.role === 'administrator', made: keyringOrigin(app, m, labelOf), ...(settingUp.has(m.principalHex) ? { settingUp: /** @type {const} */ (true) } : {}) }));
   const keyrings = allKeyrings.filter(k => !k.settingUp);
   const late = member ? untilLate(app, now) : null, waitingForKeys = late !== null;
   // Approval mode (paranoid): signed-in devices wait as requests until an admitter lets them in
@@ -455,6 +454,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     /** While this device waits on a page where several approve: who has to confirm it still (`approvalNeeded`). */
     approval: waits ? approvalNeeded(app) : null,
     logId: app.logId,
+    principalId: self,
     publicKey: self,
     /** What an approver compares with this device: the first 16 hex digits of its key, in fours. */
     fingerprint: fingerprintOf(self),
@@ -479,6 +479,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     /** For administrators: people removed from the page, who stay out until one lets them back in (`admission.letBackIn`). */
     removed: administrator ? removedAccounts(app).map(accountId => ({ accountId, throughHome: homeListsAccount(app, accountId), needsOwner: needsOwner(app, accountId), label: registersOf(app)?.displayNames.get(`acct:${accountId}`) ?? registersOf(app)?.displayNames.get(`account:${accountId}`) ?? null })) : [],
     members: members.map(m => ({
+      principalId: m.principalHex,
       publicKey: m.principalHex,
       self: m.principalHex === self,
       subject: keyringScopeOf(m) || m.principalHex === contactsKeyring ? KEYRING_SUBJECT : m.accountId?.startsWith('agent:') ? 'agent' : 'device',
@@ -514,6 +515,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
     })),
     // Devices that signed in while the page requires approval, or that nothing on the page names
     pending: admits ? requests.map(r => { const accountRole = accountRoleOf(registersOf(app), r.accountId); return {
+      principalId: r.principalHex,
       publicKey: r.principalHex,
       accountId: r.accountId,
       label: r.accountId,
@@ -1155,12 +1157,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
 
 /**
  * Everything a page Worker serves beside its session: the `admission.*`, `log.*`, `groups.*`, `source.*`,
- * `recovery.*`, `observations.*`, `outbox.*`, `refusals.*` and `page.*` (a command the page stopped at) methods and, when the
+ * `recovery.*`, `refusals.*` and `page.*` (a command the page stopped at) methods and, when the
  * page has one, its application definition (`app.definition`), which the tab binds so
  * `session.command(name, input)` and `session.query(name, input)` follow its routes.
- * `observations` is the page's declaration of verified observations (exports, connections,
- * outbox; session/log-observations.mjs), applied on open; `store` is the device store the
- * owner opened the session over, where connections keep their source page's address.
  * @param {LogApplicationSession} app
  * @param {{
  *   definition?: unknown,
@@ -1170,16 +1169,14 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   departures?: FetchDepartures | null,
  *   signIn?: Parameters<typeof recoveryExtensions>[1] extends { signIn?: infer S } | undefined ? S : never,
  *   names?: PageNames | null,
- *   observations?: import('./log-observations.mjs').ObservationsDeclaration | null,
  *   store?: Pick<import('@chronolog/peer-session').BytesStore, 'get' | 'put'> | null,
- *   verifier?: (() => Promise<Uint8Array>) | null,
  *   groups?: DeclaredGroups,
  *   refresh?: (() => Promise<unknown>) | null,
  *   home?: boolean,
  *   upstreams?: import('./log-upstreams.mjs').UpstreamReach,
  * }} [options]
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, inviteSignIn, departures = null, signIn, names = null, observations = null, store = null, verifier = null, groups: declaredGroups = null, refresh = null, home = false, upstreams: reach = undefined } = {}) {
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, inviteSignIn, departures = null, signIn, names = null, store = null, groups: declaredGroups = null, refresh = null, home = false, upstreams: reach = undefined } = {}) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail, inviteSignIn, departures, groups: declaredGroups, refresh, store, home, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
@@ -1189,7 +1186,6 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
   const upstreams = upstreamExtensions(app, reach);
   const content = contentExtensions(app);
   const recovery = recoveryExtensions(app, { signIn });
-  const observed = observationExtensions(app, { declared: observations, store, verifier });
   const refusals = refusalExtensions(app);
   const stops = stopExtensions(app);
   const plain = definition ? JSON.parse(JSON.stringify(definition)) : null;
@@ -1232,12 +1228,10 @@ export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEm
     },
   };
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...observed.methods, ...refusals.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...observed.access, ...refusals.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
-    subscribe: (/** @type {(message: unknown) => void} */ emit) => { const ends = [admission, observed, refusals].map(part => part.subscribe(emit)); return () => { for (const end of ends) end(); }; },
-    /** The observation declaration applied (exports defined, connections followed). */
-    observationsReady: observed.ready,
-    close: () => { refusals.close(); return observed.close(); },
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...refusals.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
+    access: /** @type {OwnerAccess} */ ({ ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...refusals.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' }),
+    subscribe: (/** @type {(message: unknown) => void} */ emit) => { const ends = [admission, refusals].map(part => part.subscribe(emit)); return () => { for (const end of ends) end(); }; },
+    close: () => { refusals.close(); },
   };
 }
 
@@ -1326,7 +1320,7 @@ export function groupExtensions(app) {
         // Its holders, as far as a holder may know; a viewer outside the group learns nothing about them
         const owners = new Set([...accountRoles(registersOf(app))].filter(([, r]) => r === 'owner').map(([a]) => a));
         const members = g.held ? app.members().filter(m => m.capabilities.includes('read') && app.holdsGroup(group, m.principalHex) && m.keyringScope === undefined).map(m => ({
-          publicKey: m.principalHex, accountId: m.accountId ?? null, self: m.principalHex === app.id,
+          principalId: m.principalHex, publicKey: m.principalHex, accountId: m.accountId ?? null, self: m.principalHex === app.id,
           agent: /^(?:agent|mcp):/u.test(m.accountId ?? ''), owner: m.principalHex === app.genesis.creator || owners.has(m.accountId ?? ''),
           label: m.accountId ?? null,
         })) : [];
