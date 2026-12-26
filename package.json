@@ -75,12 +75,12 @@
   },
   "devDependencies": {
     "@chronolog/browser": "0.1.0",
-    "@chronolog/pack": "0.4.1",
-    "@chronolog/peer-session": "file:test/artifacts/external/chronolog-peer-session-4cbf2d6e-dirty.tgz",
-    "@chronolog/wasm-os": "0.14.0",
-    "@chronolog/wasm-os-apps": "0.7.0",
-    "@chronolog/wasm-os-nixpkgs": "file:test/artifacts/external/chronolog-wasm-os-nixpkgs-0.5.0.tgz",
-    "@chronolog/wasm-os-tools": "0.10.0",
+    "@chronolog/pack": "0.7.2",
+    "@chronolog/peer-session": "0.7.2",
+    "@chronolog/wasm-os": "0.16.0",
+    "@chronolog/wasm-os-apps": "0.9.0",
+    "@chronolog/wasm-os-nixpkgs": "file:test/artifacts/external/chronolog-wasm-os-nixpkgs-0.7.0.tgz",
+    "@chronolog/wasm-os-tools": "0.12.0",
     "@cloudflare/vitest-plugin": "^1.13.2",
     "@cloudflare/workers-types": "^5.20261113.1",
     "@codemirror/autocomplete": "^6.20.4",
@@ -121,9 +121,6 @@
     "node": ">=24"
   },
   "overrides": {
-    "ws": "8.23.1",
-    "@chronolog/wasm-os": {
-      "@chronolog/peer-session": "$@chronolog/peer-session"
-    }
+    "ws": "8.23.1"
   }
 }
