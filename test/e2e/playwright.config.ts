@@ -45,7 +45,7 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   webServer: {
-    command: "node scripts/e2e-server.mjs --entry dist/engine/worker.mjs --no-bundle",
+    command: "node scripts/e2e-server.ts --entry dist/engine/worker.mjs --no-bundle",
     cwd: "../..",
     url: `${LOCAL_WORKER_SERVICE}/health`,
     ignoreHTTPSErrors: true,

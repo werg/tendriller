@@ -143,9 +143,9 @@ try {
       values.image,
       ...(values['browser-controls'] || application ? ['xvfb-run', '-a', '--server-args=-screen 0 1920x1080x24'] : []),
       'node',
-      ...(chaos ? ['/workspace/scripts/test-chaos.mjs', '--first-app-archive', `/workspace/dist/${kit}`, '--network',
+      ...(chaos ? ['/workspace/scripts/test-chaos.ts', '--first-app-archive', `/workspace/dist/${kit}`, '--network',
         '--report', '/evidence/chaos.json', ...chaosArgs] :
-        application ? ['/workspace/scripts/test-first-app.mjs', '--first-app-archive', `/workspace/dist/${kit}`,
+        application ? ['/workspace/scripts/test-first-app.ts', '--first-app-archive', `/workspace/dist/${kit}`,
         '--network-lab-profile', values.profile!, '--report', '/evidence/first-app.json'] :
         [values['browser-controls'] ? '/lab/browser-probe.ts' : '/lab/control-probe.ts']),
     ], { stdio: 'inherit' });
