@@ -538,12 +538,6 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
   // Other dependency-internal dynamic imports stay bundled (every file costs a host reservation).
   const homeModules = ["first-run", "dashboard", "connect-arrival", "home-session"];
   const homeImports = new Set(homeModules.map(name => `./${name}.mjs`));
-  // The verifier payloads are dynamic imports in the pinned SDK. Keep one
-  // published copy of each, fetched only when that verifier is requested.
-  // General splitting creates dozens of files, each needing a host reservation.
-  const chunks = join(dirname(fileURLToPath(import.meta.resolve("@chronolog/peer-session/browser"))), "chunks");
-  const verifierFiles = readdirSync(chunks).filter(name =>
-    /^(?:page-replay-wasm|attest-quorum-wasm|finality-verifiers-wasm\.generated|finality-sequence-wasm\.generated|receipt-verifier-wasm)-[A-Z0-9]+\.mjs$/u.test(name)).sort();
   const tendrilManifest = JSON.parse(readFileSync(join(homeSrc, "tendril.json"), "utf8"));
   const homeWorkerOpts = tendrilManifest.worker && typeof tendrilManifest.worker === "object" && !Array.isArray(tendrilManifest.worker)
     ? tendrilManifest.worker
@@ -554,9 +548,6 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     setup(builder) {
       builder.onResolve({ filter: /^\.\/.*\.mjs$/ }, args => {
         if (args.resolveDir === homeSrc && homeImports.has(args.path)) return {path:args.path, external:true};
-        if (args.kind === "dynamic-import" && args.resolveDir === chunks && verifierFiles.includes(args.path.slice(2))) {
-          return {path:args.path, external:true};
-        }
         // Home declares `sandbox: false` and `worker: { home: true }` (no localSandbox / osTools / browser-os-setup).
         if (args.kind === "dynamic-import" && homeDisabledWorkerImports.has(args.path) && args.importer.includes("page-worker")) {
           return { path: args.path, namespace: "home-disabled-worker" };
@@ -595,13 +586,12 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
       page: join(homeSrc, "page.mjs"),
       worker: "virtual:home-worker",
       ...Object.fromEntries(homeModules.map(name => [name, join(homeSrc, name + ".mjs")])),
-      ...Object.fromEntries(verifierFiles.map(name => [name.replace(/\.mjs$/u, ""), join(chunks, name)])),
     },
     outdir: homeOut,
     bundle: true,
     format: "esm",
     splitting: true,
-    chunkNames: "chunk-[name]-[hash]",
+    chunkNames: "chunks/[name]-[hash]",
     minify: true,
     target: "es2022",
     entryNames: "[name]",
@@ -617,7 +607,6 @@ export async function buildHomeBundle(sdkDir, kitDir, runtimeId) {
     "page.mjs",
     "worker.mjs",
     ...homeModules.map(name => `${name}.mjs`),
-    ...verifierFiles,
   ];
   const homeChunkFiles = Object.keys(/** @type {import("esbuild").Metafile} */ (homeBuilt.metafile).outputs)
     .map(path => relative(homeOut, resolve(path)).replaceAll("\\", "/"))

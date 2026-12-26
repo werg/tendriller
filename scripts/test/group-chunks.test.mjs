@@ -137,3 +137,24 @@ test('what only a lazy import needs does not keep files apart, and it stays lazy
   const seen = await realm(out, 'worker.mjs', `const later = await m.load(); return later.z;`);
   assert.deepEqual([seen.before.toSorted(), seen.value, seen.after.filter(name => name === 'z').length], [['x', 'y'], 'xz', 1]);
 });
+
+test('root-level chunks moved under chunks/ rewrite relative imports from their destination path', async t => {
+  const root = tempDir(t, 'group-chunks-root-');
+  const source = join(root, 'source');
+  await mkdir(source);
+  for (const [name, text] of Object.entries(SOURCES)) await writeFile(join(source, name), text);
+  const out = join(root, 'out');
+  const result = await build({
+    absWorkingDir: root, entryPoints: ENTRIES.map(entry => join(source, `${entry}.js`)), outdir: out, bundle: true, format: 'esm',
+    splitting: true, minify: true, chunkNames: 'chunk-[name]-[hash]', outExtension: { '.js': '.mjs' }, metafile: true,
+  });
+  await mkdir(join(out, 'chunks'), { recursive: true });
+  await writeFile(join(out, 'package.json'), '{"type":"module"}');
+  const entries = ENTRIES.map(entry => `${entry}.mjs`);
+  const chunks = Object.keys(result.metafile.outputs).map(path => posix.relative('out', path)).filter(path => !entries.includes(path));
+  await groupChunks({ directory: out, entries, chunks, roots: [['worker.mjs'], ['page.mjs']], minimum: 4096 });
+  for (const entry of ['worker.mjs', 'page.mjs', 'extra.mjs']) {
+    const res = await realm(out, entry, 'const later = await m.load(); return Boolean(later);');
+    assert.equal(res.value, true, `${entry} loads static and lazy chunks without 404s`);
+  }
+});

@@ -291,12 +291,12 @@ export async function groupChunks({ directory, entries, chunks, roots, minify = 
     output.set(groupPath(group), result.outputFiles[0].text);
   }
   for (const [file, module] of modules) {
-    if (!member.has(file)) output.set(pathOf(file), rewrite(module, file));
+    if (!member.has(file)) output.set(pathOf(file), rewrite(module, pathOf(file)));
   }
   for (const file of stubs) {
     const { group, names } = /** @type {{ group: string[], names: Map<string, string> }} */ (member.get(file));
     const list = [...names].map(([name, renamed]) => `${renamed} as ${name}`);
-    output.set(pathOf(file), `export{${list}}from${JSON.stringify(relative(file, groupPath(group)))};\n`);
+    output.set(pathOf(file), `export{${list}}from${JSON.stringify(relative(pathOf(file), groupPath(group)))};\n`);
   }
   for (const file of chunks) rmSync(join(directory, file));
   for (const [file, source] of output) writeFileSync(join(directory, file), source);
