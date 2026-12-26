@@ -21,7 +21,7 @@ const signIn = async (page: Page, email = EMAIL) => {
   await page.getByRole('button', { name: 'Continue locally' }).click();
 };
 
-let ws: AgentWorkspace, url: string, id: string, starsUrl: string, starsId: string;
+let ws: AgentWorkspace, url: string, id: string, teamUrl: string, teamId: string, starsUrl: string, starsId: string;
 test.beforeAll(async () => {
   test.setTimeout(240_000);
   ws = await createAgentWorkspace('e2e-verified-');
@@ -29,6 +29,10 @@ test.beforeAll(async () => {
   const created = await ws.tendril('page', 'new', 'board', '--template', 'verified-board', '--handle', `keeper-${process.pid}`, '--param', 'title=Our tasks');
   id = created.id ?? created.page?.id;
   url = await ws.patchPageUrl(id);
+  // Its owner's first device there is the one that invites: a later one that only signed in may write, and no more until it is confirmed
+  const team = await ws.tendril('page', 'new', 'team', '--template', 'verified-board', '--handle', `team-${process.pid}`, '--param', 'title=Our team');
+  teamId = team.id ?? team.page?.id;
+  teamUrl = await ws.patchPageUrl(teamId);
   // From a folder that `ui page` made: an app that is drawn with Material UI
   await cp(new URL('./fixtures/verified-stars', import.meta.url), join(ws.app, 'pages/stars'), { recursive: true });
   const stars = await ws.tendril('page', 'new', 'stars', '--name', 'Stars', '--handle', `stars-${process.pid}`);
@@ -45,7 +49,7 @@ test.beforeAll(async () => {
   await page.waitForURL(url, { timeout: 60_000 });
   await browser.close();
 });
-test.afterAll(async () => { await ws?.cleanup([id, starsId].filter(Boolean)); });
+test.afterAll(async () => { await ws?.cleanup([id, teamId, starsId].filter(Boolean)); });
 
 for (const [engine, launch] of Object.entries(ENGINES)) {
   test(`people work with a proved app, and nothing else writes, in ${engine}`, async () => {
@@ -147,7 +151,7 @@ test('its owner invites somebody and says what they may do, and nobody else sees
     return { page, press };
   };
   try {
-    const ada = await open(url, EMAIL);
+    const ada = await open(teamUrl, EMAIL);
     await ada.press('Invite');
     await expect(ada.page.getByText('Whoever has the link, and only the first who does')).toBeVisible();
     await ada.press('Make the link');

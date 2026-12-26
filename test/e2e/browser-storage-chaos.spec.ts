@@ -14,7 +14,8 @@ async function buildLogBundle(): Promise<string> {
       resolveDir: process.cwd(),
       loader: 'js',
     },
-    bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022',
+    // One file: without the compiler that only builds programs, which a page loads apart, and small enough to publish
+    bundle: true, minify: true, external: ['binaryen'], write: false, format: 'esm', platform: 'browser', target: 'es2022',
   })).outputFiles[0]!.text;
   return cachedLogBundle;
 }
