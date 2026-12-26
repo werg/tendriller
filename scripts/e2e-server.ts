@@ -93,7 +93,7 @@ async function main(): Promise<void> {
     // Disposable account for GDPR export & account deletion E2E.
     `INSERT INTO accounts (id, created_at, email) VALUES ('e2e-delete', ${now}, 'delete-me@example.test')`,
     `INSERT INTO identities (provider, subject, account_id, login, email, created_at) VALUES ('github', 'e2e-delete-subject', 'e2e-delete', 'e2e-delete', 'delete-me@example.test', ${now})`,
-    `INSERT INTO identity_emails (provider, subject, email) VALUES ('github', 'e2e-delete-subject', 'e2e-delete', 'delete-me@example.test')`,
+    `INSERT INTO identity_emails (provider, subject, email) VALUES ('github', 'e2e-delete-subject', 'delete-me@example.test')`,
     `INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES ('${deleteHash}', 'e2e-delete', ${now}, ${now + 86_400_000})`,
     // Test-access account for /auth/test E2E.
     `INSERT INTO accounts (id, created_at, email) VALUES ('${testAccessAccountId}', ${now}, 'test-access@example.test')`,
