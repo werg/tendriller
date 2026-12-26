@@ -7,7 +7,8 @@ import { parseArgs } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { describeReadiness, describeService, requireCreationReady, requireService, requireServiceOrigin } from '../../contract/client.mjs';
 import { CORE_RELEASE, CONTRACT_VERSION } from '../../contract/index.mjs';
-import { sourceIdentity, verifyFirstAppProfiles } from '../release-composition.mjs';
+import { packedArchive, sourceIdentity, verifyFirstAppProfiles } from '../release-composition.mjs';
+import { readSessionPin } from '../session-pin.mjs';
 import { readReviewAccess } from './access.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -76,10 +77,22 @@ export function reviewComposition(root, { source = sourceIdentity(root) } = {}) 
   assert.equal(sessionSource?.dirty, false);
   assert(sha.test(sessionSource.source) && sha.test(sessionSource.sourceTree), 'Exact Chronolog session provenance is required');
   const pin = pkg.devDependencies?.['@chronolog/peer-session'];
-  assert(typeof pin === 'string' && pin.startsWith('file:'), 'Use the pinned public session archive');
-  const pinnedPath = resolve(root, pin.slice(5)), scoped = relative(root, pinnedPath);
-  assert(scoped && !isAbsolute(scoped) && scoped !== '..' && !scoped.startsWith('..' + sep), 'Session pin escapes the source checkout');
-  assert.equal(hash(readFileSync(pinnedPath)), session.sha256, 'Composition uses a different session than the source pin');
+  if (typeof pin === 'string' && pin.startsWith('file:')) {
+    const pinnedPath = resolve(root, pin.slice(5)), scoped = relative(root, pinnedPath);
+    assert(scoped && !isAbsolute(scoped) && scoped !== '..' && !scoped.startsWith('..' + sep), 'Session pin escapes the source checkout');
+    assert.equal(hash(readFileSync(pinnedPath)), session.sha256, 'Composition uses a different session than the source pin');
+  } else {
+    assert(typeof pin === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(pin), 'Use the pinned public session archive');
+    const pinned = readSessionPin(root);
+    assert.equal(sessionSource.source, pinned.source, 'Composition uses a different session than the source pin');
+    const installedProof = readFileSync(resolve(root, 'node_modules/@chronolog/peer-session/provenance.json'));
+    const sessionArchive = packedArchive(resolve(root, 'dist', session.file));
+    assert.equal(hash(sessionArchive.read('provenance.json')), hash(installedProof), 'Composition session archive differs from the pinned npm package');
+    const proof = JSON.parse(installedProof.toString('utf8'));
+    for (const [file, expectedDigest] of Object.entries(proof.sha256 ?? {})) {
+      assert.equal(hash(sessionArchive.read(file)), expectedDigest, `Composition session archive file mismatch: ${file}`);
+    }
+  }
   return {
     build: { coreRelease: manifest.version, runtimeId: manifest.runtime, sourceCommit: source.source, compositionId: id },
     sourceTree: source.sourceTree,
