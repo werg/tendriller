@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { assets, manifest as runtimeManifest } from '../tools/preview/lib/preview-bundle.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -64,6 +65,13 @@ const sourceReaders = { name: 'source-readers', setup(builder) {
   builder.onResolve({ filter: /^\.{1,2}\/(?:.*\/)?source\.mjs$/ }, ({ kind }) => (kind === 'dynamic-import' ? { path: '@tendriller/core/source', external: true } : undefined));
 } };
 
+// What makes a device's id from its key is a few lines of Chronolog's: bundled, so that a command that
+// opens no session starts without Chronolog installed.
+const deviceIds = { name: 'device-ids', setup(builder) {
+  const path = fileURLToPath(import.meta.resolve('@chronolog/peer-session/canonical'));
+  builder.onResolve({ filter: /^@chronolog\/peer-session\/canonical$/ }, () => ({ path }));
+} };
+
 async function bundle(source, target, plugins = []) {
   const result = await build({ absWorkingDir: root, entryPoints: [join(root, source)], outfile: join(out, target),
     bundle: true, platform: 'node', format: 'esm', target: 'node24', logLevel: 'warning', metafile: true,
@@ -71,7 +79,7 @@ async function bundle(source, target, plugins = []) {
     // @chronolog/pack (the pinned page and reducer builds) is bundled: it is tooling, not part of
     // the application's session, and it loads its pinned esbuild-wasm from this package's own
     // dependencies (see `dependencies` below).
-    external: ['bufferutil', 'utf-8-validate', '@chronolog/peer-session', '@chronolog/peer-session/*', 'esbuild-wasm', 'esbuild', '@tendriller/core/native-owner', '@tendriller/core/ipc', '@tendriller/core/source', '@tendriller/core/source-tools', '@tendriller/core/source-upstreams', '@tendriller/core/upstream', '@tendriller/core/publication', '@tendriller/core/sandbox-build', '@tendriller/core/os-bridge', '@tendriller/core/view-protocol', '@tendriller/kit', '@tendriller/kit/*'], plugins: [embeddedRuntime, sourceReaders, ...plugins],
+    external: ['bufferutil', 'utf-8-validate', '@chronolog/peer-session', '@chronolog/peer-session/*', 'esbuild-wasm', 'esbuild', '@tendriller/core/native-owner', '@tendriller/core/ipc', '@tendriller/core/source', '@tendriller/core/source-tools', '@tendriller/core/source-upstreams', '@tendriller/core/upstream', '@tendriller/core/publication', '@tendriller/core/sandbox-build', '@tendriller/core/os-bridge', '@tendriller/core/view-protocol', '@tendriller/kit', '@tendriller/kit/*'], plugins: [embeddedRuntime, sourceReaders, deviceIds, ...plugins],
     banner: { js: "import {createRequire as bundleRequire} from 'node:module'; const require=bundleRequire(import.meta.url);" },
   });
   for (const input of Object.keys(result.metafile.inputs)) inputs.add(input);

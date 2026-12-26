@@ -25,7 +25,7 @@ const authorityImports = new Set([
 // `-types.d.mts` files may also name the types of those entry points.
 const contractCodecImports = new Map([
   // Canonical 64-hex PrincipalId / 3904-hex pubkey identity helpers shared across all layers
-  ['contract/principal.mjs', new Set(['@chronolog/peer-session'])],
+  ['contract/principal.mjs', new Set(['@chronolog/peer-session/canonical'])],
   // Broadcast signatures: Chronolog's one ML-DSA-65 (the browser runtime loads it as a separate asset)
   ['contract/signatures.mjs', new Set(['@chronolog/peer-session/signing'])],
   ['contract/keyring.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
@@ -88,7 +88,7 @@ const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/p
 // (the Worker bundle may name no `node:` module, checked below).
 const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
 const isPortableOsModule = input => /^node_modules\/@chronolog\/wasm-os\/src\/[^/]+\.mjs$/.test(input);
-const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:index|kernel|log-service|mirror|rules|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65|state-tree)\.wasm)$/.test(input);
+const isPortablePeerSessionArtifact = input => /^node_modules\/@chronolog\/peer-session\/(?:(?:canonical|index|kernel|log-service|mirror|rules|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65|state-tree)\.wasm)$/.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) for (const path of walk(join(root, directory))) {
   if (!/\.(ts|mjs|mts)$/.test(path)) continue;
   const rel = relative(root, path);

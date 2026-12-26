@@ -7,7 +7,7 @@
 // - Full 1,952-byte (3,904-hex) ML-DSA-65 public keys belong strictly at cryptographic boundaries
 //   (key generation, signature verification, host attestation, and account/agent registration).
 
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { principalOf } from '@chronolog/peer-session/canonical';
 import { bytesToHex, fromBase64Url } from './codec.mjs';
 
 /** 32-byte lowercase hex Chronolog PrincipalId. @typedef {string} PrincipalId */
@@ -74,7 +74,7 @@ export function principalIdOf(value) {
   if (/^[0-9a-f]{64}$/iu.test(trimmed)) return trimmed.toLowerCase();
   const pkHex = normalizeSigningPublicKeyHex(trimmed);
   if (!pkHex) return null;
-  return principalOfSubject(deviceSubjectOf(pkHex));
+  return principalOf(pkHex);
 }
 
 /**
