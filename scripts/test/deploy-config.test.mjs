@@ -47,7 +47,6 @@ test('every Worker config binds and keeps exactly the exported Durable Object cl
   const entry = readFileSync(new URL('../../server/src/index.ts', import.meta.url), 'utf8');
   const current = new Set([...entry.matchAll(/^export \{ ([^}]+) \} from/gm)].flatMap(([, names]) =>
     names.split(',').map(name => name.trim().split(/\s+as\s+/).at(-1))));
-  const retiring = new Set([...entry.matchAll(/^export class (\w+)\b/gm)].map(([, name]) => name));
   // The Worker exports the permanent classes
   // (the local dev host and branch previews bind the same names)
   assert.deepEqual([...current].sort(), Object.values(DURABLE_OBJECT_CLASSES).sort());
@@ -62,7 +61,6 @@ test('every Worker config binds and keeps exactly the exported Durable Object cl
     const hosted = file === 'wrangler.staging.jsonc' || file === 'wrangler.production.jsonc';
     for (const [name, entry] of Object.entries(config.exports)) {
       if (current.has(name)) assert.deepEqual(entry, { type: 'durable-object', storage: 'sqlite' }, `${file} keeps ${name}`);
-      else if (hosted && retiring.has(name)) assert.deepEqual(entry, { type: 'durable-object', storage: 'sqlite' }, `${file} temporarily retains ${name} for rebind`);
       else assert.ok(hosted && entry.state === 'deleted', `${file} names ${name}, which server/src/index.ts does not export`);
     }
     assert.ok([...current].every(name => config.exports[name]), `${file} must keep every current class`);
