@@ -3,7 +3,7 @@
 // image this device ships only when the host lacks them (once for every page of the host), and
 // names the root; a device without the image package names the host's copy.
 import { ContentAddressedStore, MemoryBytesStore, encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
-import type { LogApplicationSession } from '@chronolog/peer-session';
+import { publicNames, type LogApplicationSession } from '@chronolog/peer-session';
 import type * as WasmOs from '@chronolog/wasm-os';
 
 const toBase64 = (bytes: Uint8Array): string => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
@@ -107,10 +107,37 @@ export async function sharedOsImage(
       if (!upload) return null;
       await uploadSharedImage(scratch, host, entry.root);
     }
-    // Keep only the tiny root metadata node in app.cas so readOsImageRoot works on private
-    // domains without fetching an undeclared hash or retaining 24k+ shared image nodes.
-    const rootNode = await scratch.get(entry.root, 'public');
-    if (rootNode) await app.cas.put(rootNode.bytes, [...rootNode.links], 'public');
+    // Check whether the page's log service actually holds this shared image root (e.g. via
+    // shared contentInStore). When it does, copy only the root metadata node and its tiny job
+    // descriptor nodes into app.cas so private-domain bindings see them as public without
+    // retaining or re-uploading 24k+ image/kit nodes. When the service doesn't hold the root
+    // (such as a standalone test LogService without shared content), materialize into app.cas.
+    const service = app.session?.host;
+    const logId = app.session?.logId;
+    const serviceHolds = service && typeof service.holdsContent === 'function' && typeof logId === 'string'
+      ? await service.holdsContent(logId, publicNames([entry.root])).then(r => (r?.held ?? []).includes(entry.root), () => false)
+      : false;
+    if (!serviceHolds) {
+      await os.osImageRoot(app.cas);
+    } else {
+      const rootNode = await scratch.get(entry.root, 'public');
+      if (rootNode) {
+        await app.cas.put(rootNode.bytes, [...rootNode.links], 'public');
+        try {
+          const parsed = JSON.parse(new TextDecoder().decode(rootNode.bytes)) as { jobs?: Record<string, string | { descriptor?: string }> };
+          const jobHashes = new Set<string>();
+          for (const v of Object.values(parsed.jobs ?? {})) {
+            const ref = typeof v === 'string' ? v : v?.descriptor;
+            const m = typeof ref === 'string' ? /^cas:sha256-([0-9a-f]{64})$/u.exec(ref) : null;
+            if (m?.[1]) jobHashes.add(m[1]);
+          }
+          for (const hash of jobHashes) {
+            const jobNode = await scratch.get(hash, 'public');
+            if (jobNode) await app.cas.put(jobNode.bytes, [...jobNode.links], 'public');
+          }
+        } catch { /* ignore malformed metadata */ }
+      }
+    }
     return local.ref;
   }
   // No image here: the host's root. Each candidate root is verified alone (`readOsImageRoot`).
