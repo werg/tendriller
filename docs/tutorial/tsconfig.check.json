@@ -110,6 +110,6 @@
     }
   },
   "include": ["**/*.mjs", "**/*.js", "**/*.d.ts", "**/*.d.mts"],
-  // doom-engine.mjs is Emscripten output (rebuilt by the Freedoom bundle script), not authored JS.
-  "exclude": ["node_modules", "templates/desktop/doom-engine.mjs"]
+  // doom-engine.mjs is Emscripten output; shared/vendor/verified-app/tab-*.js are minified esbuild chunks built by chronolog-ledger.
+  "exclude": ["node_modules", "templates/desktop/doom-engine.mjs", "shared/vendor/verified-app/tab-*.js"]
 }

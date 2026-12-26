@@ -13,8 +13,8 @@ export const tellVerified = async (verified, files) => tell(verified, { ...files
  */
 export const verifiedDomain = ({ module, topic, releases }) => ({
   definition: defineApplication({ id: 'verified-page', version: '1', commands: {}, queries: {
-    state: defineQuery({ description: `What the app ${module} of this page stands at.`, input: { type: 'null' }, topic, query: 'state' }),
+    ...(topic ? { state: defineQuery({ description: `What the app ${module} of this page stands at.`, input: { type: 'null' }, topic, query: 'state' }) } : {}),
     release: defineQuery({ description: 'Which release of the app this page runs, and who handed it in.', input: { type: 'null' }, topic: releases, query: 'release' }),
   } }),
-  topics: { [topic]: { module: null }, [releases]: { module: null } },
+  topics: { ...(topic ? { [topic]: { module: null } } : {}), [releases]: { module: null } },
 });

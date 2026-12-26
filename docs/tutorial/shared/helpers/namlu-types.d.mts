@@ -128,6 +128,20 @@ export type NamluReturned =
   | { type: 'rules'; status: string | null }
   | { type: 'connect' | 'payment' | 'hold' | 'capture' | 'allowance' | 'rules'; status: 'failed'; error: NamluError };
 
+/** Options for Chronolog "Sign in with Home" (named seat OR keyless ZK pseudonym facet). */
+export interface NamluHomeSignInRequest {
+  /** Address of the user's Tendriller Personal Home (opens popup), unless `signChallenge` is supplied directly. */
+  readonly homeUrl?: string;
+  /** Target Space id (defaults to the first Space in `sources` whose `space` is a UUID, or `'namlu:api'`). */
+  readonly spaceId?: string;
+  /** Preferred facet mode offered to Home. */
+  readonly preferredFacetKind?: 'named' | 'zk_pseudonym';
+  /** Optional display label for a ZK pseudonym inside the Space. */
+  readonly displayLabel?: string;
+  /** Optional headless / worker callback that answers a `chronolog/home-signin/v1` challenge directly. */
+  readonly signChallenge?: (challenge: Record<string, unknown>) => Promise<Record<string, unknown>>;
+}
+
 /** What belongs to all Spaces of the page. */
 export interface NamluConnection {
   /** What a full-page redirect was for, once at start-up; null without one. */
@@ -137,6 +151,11 @@ export interface NamluConnection {
    * the person says, the page is connected.
    */
   connect(request?: { choose?: boolean; allow?: NamluAllow }): Promise<{ allowance?: NamluAllowance }>;
+  /**
+   * Authenticate directly with Chronolog "Sign in with Home" (Named seat path proof OR Keyless ZK Pseudonym proof),
+   * bypassing centralized OAuth redirects and cookies.
+   */
+  signInWithHome(request?: NamluHomeSignInRequest): Promise<{ readonly authMode: string; readonly subjectId: string; readonly markHex: string | null }>;
   disconnect(): Promise<void>;
   readonly connected: boolean;
   /** The person's money in one of the Spaces. `unit` by name, else the service's first. */

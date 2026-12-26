@@ -384,6 +384,91 @@ export function openSpaces(options) {
   async function disconnect() { if (read()) await (await windows.load()).disconnect(); }
 
   /**
+   * Authenticate directly with Chronolog "Sign in with Home" (Named seat OR Keyless ZK Pseudonym).
+   * Fetches a `chronolog/home-signin/v1` challenge from Namlu, asks the user's Tendriller Home
+   * (or headless `signChallenge` callback) to answer with a chosen Facet, and exchanges the verified
+   * Chronolog proof for a Space/API access token — no centralized OAuth login or cookies.
+   * @type {NamluConnection['signInWithHome']}
+   */
+  async function signInWithHome(request = {}) {
+    if (!p.online()) throw new NamluError('offline', 'This device is offline.');
+    const sourceEntries = Object.entries(options.sources);
+    const firstSpaceId = request.spaceId ?? sourceEntries.find(([, s]) => UUID_RE.test(s.space))?.[1].space;
+    const place = firstSpaceId ? `space:${firstSpaceId}` : 'namlu:api';
+    const challengeRes = await send(`${service}/auth/home/challenge`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        place,
+        spaceId: firstSpaceId ?? null,
+        allowNamed: request.preferredFacetKind !== 'zk_pseudonym',
+        allowZkPseudonym: true,
+      }),
+    });
+    if (!challengeRes.ok || !challengeRes.body?.challenge) {
+      throw failure(challengeRes.status, challengeRes.body);
+    }
+    const challenge = /** @type {Record<string, unknown>} */ (challengeRes.body.challenge);
+    /** @type {Record<string, unknown>} */
+    let assertion;
+    if (typeof request.signChallenge === 'function') {
+      assertion = await request.signChallenge(challenge);
+    } else if (request.homeUrl) {
+      const { requestHomeSignIn } = await import('./home-signin.mjs');
+      const win = p.window;
+      if (!win) throw new NamluError('no_window', 'Sign in with Home popup requires a browser window.');
+      assertion = await requestHomeSignIn(/** @type {Window} */ (win), {
+        homeUrl: request.homeUrl,
+        challenge,
+        preferredFacetKind: request.preferredFacetKind,
+        displayLabel: request.displayLabel,
+      }).ready;
+    } else {
+      throw new NamluError('home_required', 'Provide homeUrl or signChallenge for Sign in with Home.');
+    }
+
+    const verifyRes = await send(`${service}/auth/home/verify`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        challenge,
+        assertion,
+        spaceId: firstSpaceId ?? null,
+        enroll: Boolean(firstSpaceId),
+      }),
+    });
+    if (!verifyRes.ok || typeof verifyRes.body?.access_token !== 'string') {
+      throw failure(verifyRes.status, verifyRes.body);
+    }
+    /** @type {Record<string, NamluGranted>} */
+    const grantedSources = {};
+    for (const [name, src] of sourceEntries) {
+      const id = UUID_RE.test(src.space) ? src.space : firstSpaceId;
+      if (id) {
+        grantedSources[name] = {
+          id,
+          name,
+          rights: src.rights === 'write' && verifyRes.body?.identity?.caps?.write !== false ? 'write' : 'read',
+        };
+      }
+    }
+    await locked(async () => write({
+      access_token: verifyRes.body.access_token,
+      refresh_token: typeof verifyRes.body.refresh_token === 'string' ? verifyRes.body.refresh_token : '',
+      expires_at: Date.now() + Number(verifyRes.body.expires_in || 300) * 1000,
+      sources: grantedSources,
+    }));
+    refused = null;
+    networkDown = false;
+    changed();
+    return {
+      authMode: String(verifyRes.body.identity?.authMode ?? 'chronolog_zk_pseudonym'),
+      subjectId: String(verifyRes.body.identity?.subjectId ?? ''),
+      markHex: typeof verifyRes.body.identity?.markHex === 'string' ? verifyRes.body.identity.markHex : null,
+    };
+  }
+
+  /**
    * The person's money in one of the Spaces, and what this page may spend of it.
    * @param {string} source The page's name for that Space @param {string} [unit] @returns {NamluMoney}
    */
@@ -443,6 +528,7 @@ export function openSpaces(options) {
       /** Await it at start-up: it completes a connection or approval that came back by redirect. */
       ready,
       connect,
+      signInWithHome,
       disconnect,
       get connected() { return Boolean(read()); },
       /** `source`: the page's name for a Space; `unit` by name, else the service's first. */
