@@ -761,18 +761,18 @@
     "note": "Written from desktop-int (integration b03d1ad7 dist, 3 devices, 5 commands each, load 5-10). Counts are medians at 1.5x and always enforced; times only with --enforce-times. A private shell echo should cost 0 host requests; its 2 (p90 12) are mesh rendezvous (sendSignal), see docs/PERFORMANCE_FINDINGS.md finding 8."
   },
   "pageSizes": {
-    "note": "Files and brotli bytes each kind of page loads from the built SDK before it runs (scripts/bench/page-sizes.mjs, scripts/test/page-sizes.test.mjs). Measured on Chronolog 0.6.0 + @chronolog/browser 0.1.0: 35 and 1,115,279; 11 and 16,854; 38 and 1,122,737. The 38 KB over 0.4.1 are Chronolog's kernel, with threads, sockets and several places per function to pause. `aSpaceAdds`: what a Space adds to a page that has its log.",
+    "note": "Files and brotli bytes each kind of page loads from the built SDK before it runs (scripts/bench/page-sizes.mjs, scripts/test/page-sizes.test.mjs). Measured on Chronolog 0.7.0 + @chronolog/browser 0.1.0: 34 and 883,615; 11 and 16,854; 37 and 891,073. What runs processes (240 KB) is not among them: only `@chronolog/peer-session/kernel` has it, so nothing that every page loads may import that entry. `aSpaceAdds`: what a Space adds to a page that has its log.",
     "log only": {
-      "files": 35,
-      "bytes": 1123000
+      "files": 34,
+      "bytes": 891000
     },
     "Space only": {
       "files": 13,
       "bytes": 19500
     },
     "log and Space": {
-      "files": 38,
-      "bytes": 1130000
+      "files": 37,
+      "bytes": 898500
     },
     "aSpaceAdds": 7500
   }

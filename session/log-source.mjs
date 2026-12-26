@@ -11,7 +11,7 @@ import { domainLabel } from './log-primitives.mjs';
 import { bindLogTopics } from './log-bindings.mjs';
 import { PAGE_SOURCE_TOPIC, contentImports } from './log-page.mjs';
 import { putContentBatch, sourceContentOptions } from '../contract/content-batch.mjs';
-import { casRef, contentListNodes } from '@chronolog/peer-session/kernel';
+import { casRef, contentListNodes } from '@chronolog/peer-session';
 import { readSourceTreeText } from '../contract/source.mjs';
 import { readDriveListText } from '../contract/vfs-write-tree.mjs';
 
@@ -106,7 +106,7 @@ export async function putSourceObjects(app, topic, items) {
  * @param {LogApplicationSession} app @param {Uint8Array} text @param {readonly string[]} names
  */
 async function putDriveList(app, text, names) {
-  const { hash } = /** @type {{ hash: string }} */ (await app.content.store.put(text, { visibility: 'public' }));
+  const { hash } = /** @type {{ hash: string }} */ (await (await app.content.store()).put(text, { visibility: 'public' }));
   const { root, nodes } = contentListNodes(casRef(hash), names);
   for (const node of nodes) await app.cas.put(node.bytes, node.links, 'public');
   // What the host does not take now goes with the write that declares the list

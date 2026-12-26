@@ -16,7 +16,7 @@ async function storedAs(domains: object[], registeredGroups: string[] = []) {
       authority: { latest: () => ({ registers: { groups: new Map(registeredGroups.map(g => [g, {}])), bindings: new Map() } }) },
       publishContent: async () => {},
     },
-    content: { store: { put: async (_bytes: Uint8Array, options: object) => { stored.push(options); return { hash: 'cd'.repeat(32) }; } } },
+    content: { store: async () => ({ put: async (_bytes: Uint8Array, options: object) => { stored.push(options); return { hash: 'cd'.repeat(32) }; } }) },
   } as unknown as Parameters<typeof hostedSourceSession>[0]);
   const meta = await session.extensions.call('source.meta') as { privateLog: boolean };
   await session.extensions.call('source.put', ['source', [{ bytes: new Uint8Array([1]), mediaType: 'text/plain' }]]);

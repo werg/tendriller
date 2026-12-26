@@ -10,7 +10,7 @@
 // stdio MCP and the browser kit, over a page log session whose owner serves `source.meta|init`
 // and `branches.*` (session/log-source.mjs). It works in Node, browsers, Workers and hosted MCP
 // (zero `node:*`).
-import { contentResourceHashes, encodeGitCommitPayload, openContentList, parseCasRef, readBlobDag, sha1Bytes } from '@chronolog/peer-session/kernel';
+import { contentResourceHashes, encodeGitCommitPayload, openContentList, parseCasRef, readBlobDag, sha1Bytes } from '@chronolog/peer-session';
 import { hexToBytes } from './codec.mjs';
 import { principalIdOf } from './principal.mjs';
 import { upstreamLayers } from './source-layers.mjs';

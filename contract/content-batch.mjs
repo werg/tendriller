@@ -8,7 +8,7 @@
 // An item that names other content (a directory of a source tree, the file list of a drive write)
 // is stored behind a content list, which links it and all it names: the write that names the list is
 // taken only once the host holds all of it.
-import { casRef, contentListNodes } from '@chronolog/peer-session/kernel';
+import { casRef, contentListNodes } from '@chronolog/peer-session';
 
 /** @typedef {{ readonly bytes: Uint8Array, readonly mediaType: string, readonly names?: readonly unknown[] }} ContentBatchItem `names`: the content references the bytes name */
 /** @typedef {{ readonly visibility: 'public' } | { readonly visibility: 'private', readonly group?: string, readonly deduplicate: true }} ContentBatchOptions */
@@ -17,7 +17,7 @@ import { casRef, contentListNodes } from '@chronolog/peer-session/kernel';
  * What a batch needs of a log application session.
  * @typedef {{
  *   readonly content: {
- *     readonly store: { put(bytes: Uint8Array, options: object): Promise<ContentRef> },
+ *     store(): Promise<{ put(bytes: Uint8Array, options: object): Promise<ContentRef> }>,
  *     put(bytes: Uint8Array, options: object): Promise<unknown>,
  *   },
  *   readonly session: { publishContent(roots: readonly string[]): Promise<unknown> },
@@ -56,8 +56,9 @@ export async function putContentBatch(app, items, options) {
     throw Object.assign(new Error('Send [{ bytes, mediaType }].'), { code: 'content_batch_invalid' });
   }
   const refs = [], /** @type {string[]} */ stored = [];
+  const store = await app.content.store();
   for (const { bytes, mediaType, names } of items) {
-    const ref = await app.content.store.put(bytes, { ...options, mediaType });
+    const ref = await store.put(bytes, { ...options, mediaType });
     stored.push(rootOf(ref));
     if (!names) { refs.push(ref); continue; }
     const { root, nodes } = contentListNodes(ref, names);

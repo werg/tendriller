@@ -66,7 +66,7 @@ const FOLLOW_INTERVAL_MS = 60_000, FOLLOW_IDLE_MS = 10 * 60_000;
  * @property {OpenedLogPage['names']} names
  * @property {string} base
  * @property {PageConfiguration} configuration
- * @property {import('@chronolog/peer-session/kernel').QuickJsSandbox} sandbox
+ * @property {import('@chronolog/peer-session/sandbox').QuickJsSandbox} sandbox
  * @property {ReturnType<typeof createBuiltinRuntime>} builtins
  * @property {() => unknown} warmRunLane
  */
@@ -546,7 +546,7 @@ export function servePageWorker({
           });
           quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
-          const [store, quickJsWasm, , { QuickJsSandbox }] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise, import('@chronolog/peer-session/kernel')]);
+          const [store, quickJsWasm, , { QuickJsSandbox }] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise, import('@chronolog/peer-session/sandbox')]);
           sqliteHintStore = store;
           // On a warm reopen of a private SQLite page (whose host stays blind to private builtins),
           // start compiling cached `sqlite-cas.wasm` immediately in parallel with `openLogPage`.
