@@ -16,7 +16,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/connect-view`** A state-aware connection card for createOwnerConnection.
   `mountConnectionView`
 - **`@tendriller/kit/connection`** Optional presentation controller for local owner opening, not a peer authoring gate.
-  `CHECKPOINT_REPLACED_NOTICE`, `createOwnerConnection`, `describeAdmissionStatus`, `describeConnectionError`, `observeAdmission`, `waitingApprovalWords`
+  `CHECKPOINT_REPLACED_NOTICE`, `createOwnerConnection`, `describeAdmissionStatus`, `describeConnectionError`, `observeAdmission`, `visitsPage`, `waitingApprovalWords`
 - **`@tendriller/kit/helpers/access-feedback`** Human-facing recovery instructions.
   `accessFeedback`, `inviteLinkHint`, `onlyWayIn`, `rejectionFeedback`
 - **`@tendriller/kit/helpers/activity-progress`** Unified >1s progress indication for Chronolog OS and Tendriller pages.

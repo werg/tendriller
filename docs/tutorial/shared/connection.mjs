@@ -25,6 +25,7 @@ const homeLink = () => import('@tendriller/core/home-link');
  * @property {unknown} [passkeyUnlock]
  * @property {unknown} [homeUnlock]
  * @property {boolean} [homeRecoveryEnabled] A recovery code of this person's lets the device in.
+ * @property {string} [access] Who reads and writes without an invitation: `private`, `read`, `write` or `write-anonymous`.
  * @property {boolean} [keysLate]
  * @property {boolean} [keysNeedMember]
  * @property {number} [savedWrites]
@@ -147,6 +148,12 @@ function waitingProgress(/** @type {ConnectionStatus | null | undefined} */ stat
 }
 
 /**
+ * Somebody who opened a page that anyone may read, and is no member of it: they wait for nobody.
+ * @param {{ readonly phase?: string | null, readonly access?: string } | null | undefined} admission
+ */
+export const visitsPage = admission => admission?.phase === 'waiting-admission' && admission.access !== undefined && admission.access !== 'private';
+
+/**
  * @param {ConnectionStatus | null | undefined} status
  * @param {ConnectionAdmission | null} admission
  * @returns {ConnectionDescription}
@@ -156,6 +163,11 @@ function describeAccess(status, admission) {
   // A member keeps its page and goes on writing locally; only the host stopped serving it
   if (phase !== 'removed' && String(admission?.error ?? '').includes('PRINCIPAL_SUSPENDED'))
     return { phase: phase === 'admitted' ? 'connected' : 'key-required', ...(phase ? { admissionPhase: phase } : {}), membershipEnded: true, notice: MEMBERSHIP_ENDED.detail, ...MEMBERSHIP_ENDED };
+  if (visitsPage(admission)) {
+    return status?.canAuthor ? { phase: 'connected', admissionPhase: 'visiting', title: 'Open to everyone', detail: 'Anyone can read this page and add to it.' }
+      : { phase: 'connected', admissionPhase: 'visiting', readOnly: true, title: 'Read-only access',
+        detail: admission?.access === 'read' ? 'Anyone can read this page. Only its members can change it.' : 'Anyone can read this page. Sign in to add to it.' };
+  }
   if (admission && phase === 'waiting-admission') {
     const detail = admission.homeSharing ? 'Open Devices and access to unlock this Tendril with your Home.'
       : admission.passkeyUnlock ? 'Open Devices and access to use your passkey on this browser.'

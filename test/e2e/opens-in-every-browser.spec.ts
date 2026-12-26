@@ -42,7 +42,7 @@ test.beforeAll(async () => {
   const publicCreated = await ws.tendril('page', 'new', 'public-notes', '--template', 'notes', '--access', 'read', '--handle', `keeper-public-${process.pid}`, '--param', 'title=public-notes');
   const publicId: string = publicCreated.id ?? publicCreated.page?.id;
   ids.push(publicId);
-  publicUrl = ws.patchPageUrl(publicId);
+  publicUrl = await ws.patchPageUrl(publicId);
   ws.startAgent();
   await ws.waitFor(event => event.page === ids[0] && event.canAuthor === true, 'the page is ready', 90_000);
   // The owner's first device is asked once how their devices unlock; those of the tests come after it
@@ -83,8 +83,9 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
     const browser = await launch();
     try {
       await opens(browser, 'public page', publicUrl, async page => {
-        await expect(page.locator('#question')).toBeVisible({ timeout: 60_000 });
-        await expect(page.locator('#question')).not.toHaveText('Opening…', { timeout: 60_000 });
+        // Nobody signed in: they read it, and wait for nobody to let them in
+        await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'read', { timeout: 60_000 });
+        await expect(page.getByText('waiting for approval')).toHaveCount(0);
       });
       await opens(browser, 'Home', `${SERVICE}/home`, async page => {
         await signIn(page);

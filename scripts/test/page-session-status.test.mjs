@@ -11,7 +11,8 @@ function fakeLog() {
   return {
     applicationId: 'app', publicKeyHex: 'ab'.repeat(1952),
     get status() { return status; },
-    isMember: () => true,
+    member: true,
+    isMember() { return this.member; },
     onStatus(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     emit(next) { status = { ...status, ...next }; for (const listener of listeners) listener(status); },
     // Chronolog's peer mesh: the session's direct links, one per linked session of a device
@@ -69,6 +70,15 @@ test('before the first sync, a page opened offline says so and one opened online
   onLine = false;
   log.emit({ lastSyncAtMs: 7, syncError: null });
   assert.equal(history(), 'current', 'a host that answered was synced with, whatever the browser says');
+});
+
+test('somebody who visits a page that anyone may read waits for nobody, and somebody it is closed to does', () => {
+  const log = fakeLog(), status = () => pageSession(/** @type {typeof fake<Parameters<typeof pageSession>[0]>} */ (fake)(log)).status;
+  log.member = false;
+  log.emit({ canAuthor: false, standing: null });
+  assert.deepEqual([status().extensions.history, status().keyState], ['current', 'ready']);
+  log.emit({ standing: { reads: false, waits: true } });
+  assert.deepEqual([status().extensions.history, status().keyState], ['awaiting-admission', 'missing-keys']);
 });
 
 test('a session without a mesh, or whose list fails, reports no peers', () => {

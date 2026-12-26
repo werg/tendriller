@@ -66,3 +66,17 @@ test('submission state distinguishes waiting for keys, waiting-approval, removed
   assert.equal(ui.snapshot.readOnly, true);
   assert.match(ui.snapshot.message, /can read this page but not change it/);
 });
+
+test('a visitor of a page that anyone may read can read it, and writes where anyone may write', () => {
+  const ui = createSubmissionState(), visitor = (/** @type {string} */ access) => ui.admission({ phase: 'waiting-admission', access, members: [] });
+  ui.update({ attached: true });
+  ui.application({ phase: 'ready', canAuthor: false });
+  visitor('read');
+  assert.deepEqual([ui.snapshot.readOnly, ui.snapshot.canSubmit], [true, false]);
+  assert.match(ui.snapshot.message, /You can read this page/);
+  ui.application({ phase: 'ready', canAuthor: true });
+  visitor('write-anonymous');
+  assert.deepEqual([ui.snapshot.readOnly, ui.snapshot.canSubmit], [false, true]);
+  visitor('private');
+  assert.deepEqual([ui.snapshot.readOnly, ui.snapshot.canSubmit], [false, false]);
+});

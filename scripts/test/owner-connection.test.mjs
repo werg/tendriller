@@ -155,3 +155,11 @@ test('a member the host serves nothing until its membership is confirmed keeps t
   assert.equal(describeConnectionError(Error(error)).action, 'sign-in');
   assert.equal(describeAdmissionStatus({ canAuthor: true, keyState: 'ready' }, { phase: 'admitted', error: null, members: [{ self: true, writer: true }] }).membershipEnded, undefined);
 });
+
+test('a visitor of a page that anyone may read is not told to wait for anybody', () => {
+  const visitor = (/** @type {string} */ access, canAuthor = false) => describeAdmissionStatus({ canAuthor }, { phase: 'waiting-admission', access, members: [] });
+  assert.deepEqual([visitor('read').phase, visitor('read').readOnly, visitor('read').detail], ['connected', true, 'Anyone can read this page. Only its members can change it.']);
+  assert.match(visitor('write').detail ?? '', /Sign in to add to it/);
+  assert.deepEqual([visitor('write-anonymous', true).phase, visitor('write-anonymous', true).readOnly], ['connected', undefined]);
+  assert.equal(visitor('private').phase, 'key-required');
+});

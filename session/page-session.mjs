@@ -79,15 +79,22 @@ const PAGE_DOMAIN = 'app';
  */
 
 /**
+ * Whether this device waits to be let in. Somebody who only visits a page that anyone may read is no
+ * member of it either, and waits for nobody: Chronolog says where it may not read (`status.standing`).
+ * @param {Pick<LogSession, 'isMember'>} session @param {Pick<LogApplicationStatus, 'standing'>} status
+ */
+const waitsOutside = (session, status) => !session.isMember() && Boolean(status.standing);
+
+/**
  * How far this device has caught up with the page, for zero-record copy and sync badges. Before the
  * first sync, a browser that says it is offline makes it `unknown`: Chronolog's `status.online` is
  * whether the session means to sync, and it keeps trying (a host on this machine still answers).
  * @param {Pick<LogSession, 'isMember' | 'status'>} session
- * @param {Pick<LogApplicationStatus, 'lastSyncAtMs' | 'online'>} [status]
+ * @param {Pick<LogApplicationStatus, 'lastSyncAtMs' | 'online' | 'standing'>} [status]
  * @returns {PageStatus['extensions']['history']}
  */
 export function pageHistory(session, status = session.status) {
-  if (!session.isMember()) return 'awaiting-admission';
+  if (waitsOutside(session, status)) return 'awaiting-admission';
   if (status.lastSyncAtMs !== null && status.lastSyncAtMs !== undefined) return 'current';
   return status.online && globalThis.navigator?.onLine !== false ? 'catching-up' : 'unknown';
 }
@@ -112,12 +119,12 @@ export function directPeers(session) {
  * @returns {PageStatus}
  */
 export function pageStatus(session, status = session.status) {
-  const member = session.isMember();
+  const visits = !session.isMember() && !status.standing && status.lastSyncAtMs !== null && status.lastSyncAtMs !== undefined;
   // A member waits for a key (a passkey, the host's courier or a member online seals it) while
   // Chronolog names one it misses (`missingKeys`, so `awaitingKeys`): a fact it stopped reading at,
   // the current key of a group it holds, or the key a write of its own waits for. A member that is
   // admitted is not yet one that can read and write. A remote session's status says the same
-  const ready = (member || status.canAuthor) && !status.awaitingKeys;
+  const ready = (session.isMember() || visits || status.canAuthor) && !status.awaitingKeys;
   return Object.freeze({
     ...status,
     keyState: ready ? 'ready' : 'missing-keys',
