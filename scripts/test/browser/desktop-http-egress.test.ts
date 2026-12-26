@@ -97,7 +97,10 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
       }
       let file: URL | null = null;
       if (path === '/harness.mjs') file = new URL('scripts/test/browser/fixtures/http-egress-harness.ts', root);
-      else if (/^\/desktop\/[a-z-]+\.mjs$/u.test(path)) file = new URL('docs/tutorial/templates' + path, root);
+      else if (/^\/desktop\/[a-z-]+\.(?:mjs|ts)$/u.test(path)) {
+        const candidate = new URL('docs/tutorial/templates' + path, root);
+        file = existsSync(candidate) ? candidate : new URL('docs/tutorial/templates' + path.replace(/\.mjs$/u, '.ts'), root);
+      }
       // Any module of the wasm-os source the gateway imports (http.mjs reaches base64.mjs, which a
       // letters-only pattern refused, leaving the page waiting with no error)
       else if (/^\/wasm-os\/[A-Za-z0-9/_.-]+\.m?js$/u.test(path) && !path.includes('..')) file = new URL(path.slice('/wasm-os/'.length), wasmOs);

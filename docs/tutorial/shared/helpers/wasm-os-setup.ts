@@ -776,7 +776,9 @@ export async function prepareProcTree(
       putApps.push({ name, kind, descriptorRef: descRef });
     }
   }
-  const { putProcTreeProgram } = await import(pathToFileURL(join(wasmOsDir ?? resolveWasmOsDir(), 'src', 'proc-tree.mjs')).href);
+  const procTreePath = wasmOsModulePath(wasmOsDir ?? resolveWasmOsDir(), 'proc-tree');
+  if (!procTreePath) throw new Error('Missing @chronolog/wasm-os module proc-tree');
+  const { putProcTreeProgram } = await import(pathToFileURL(procTreePath).href);
   return { std, module: await putProcTreeProgram(app.cas), registeredApps: putApps.filter(Boolean) };
 }
 
