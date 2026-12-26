@@ -68,8 +68,11 @@ it('one of several browsers goes alone; all of them, or the last one, is the per
   expect(await can(laptop.app, p.app)).toEqual(NEITHER);
   expect(await can(phone.app, p.app)).toEqual(BOTH);
   expect(await newBrowser(p, ann)).toEqual(BOTH);
-  await methods['admission.removeAccount'](ann.accountId);
+  // Once, however many browsers they have, and never the page's creator
+  expect((methods['admission.removable'] as () => { who: string }[])().map(r => r.who)).toEqual([ann.accountId]);
+  await methods['admission.removePerson'](ann.accountId);
   expect(await can(phone.app, p.app)).toEqual(NEITHER);
+  expect((methods['admission.removable'] as () => unknown[])()).toEqual([]);
   expect(await newBrowser(p, ann)).toBe(OUT);
   await expect(methods['admission.letBackIn'](p.h.account!)).rejects.toMatchObject({ code: 'ACCOUNT_NOT_REMOVED' });
 });

@@ -118,6 +118,13 @@ test('the owner begins a currency, and people pay one another by passkey', async
   await expect(ada.page.getByText('This device: 15.00 points')).toBeVisible({ timeout: 60_000 });
   await expect(bea.page.getByText('17.50 points').first()).toBeVisible({ timeout: 60_000 });
 
+  // Whoever is removed is out at once
+  await expect(ada.page.getByText('Who is here')).toBeVisible();
+  await ada.press('Remove');
+  await expect(ada.page.getByText('Their devices are out at once')).toBeVisible();
+  await ada.press('Remove them');
+  await expect(ada.page.getByRole('button', { name: 'Remove', exact: true })).toHaveCount(0, { timeout: 60_000 });
+
   // It is on the log, and the page knows the passkey again
   await ada.page.reload();
   await expect(ada.page.getByText('967.50 points').first()).toBeVisible({ timeout: 90_000 });

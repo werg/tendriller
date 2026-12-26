@@ -52,6 +52,8 @@ money is called. That name is part of what the money is, so choose it before the
 - **Small payments.** People can set some aside for the device they are at, for 30 days. What fits is then paid without the
   window. The ledger lets the device have no more than that, whatever it signs, and it can be taken back from any device with
   the passkey.
+- **Removing people.** The owner sees who is on the page and can remove somebody, on a sheet that says who. All their devices are
+  out at once. Their money stays theirs, but they can't pay with it on the page until they are let back in.
 - **Who is who.** People are paid once they said, on a sheet, which passkey is theirs. Whoever is to do so needs to write
   (`tendril page invite money --email … --role writer`).
 

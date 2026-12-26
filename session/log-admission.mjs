@@ -20,7 +20,7 @@ import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite,
 import { approvalNeeded, approves, codeForWaiting, confirmDevice, keyringOrigin, ownRecoveryCodes, thisDevice } from './log-approval.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
-import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removeAccount, removeDevice, removedAccounts, requireOutranks } from './log-removal.mjs';
+import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removable, removeAccount, removeDevice, removedAccounts, removePerson, requireOutranks } from './log-removal.mjs';
 import { takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
@@ -990,6 +990,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       await letBackIn(app, accountId, roleOf(role ?? 'writer'));
       return state();
     },
+    /** Who is here that this device's person can remove, and removing one of them, whether they have an account here or not. */
+    'admission.removable': () => removable(app, self),
+    'admission.removePerson': async (/** @type {string} */ who) => { await removePerson(app, who, self); return state(); },
     /** Remove a person: every device of the account, which stays out until `admission.letBackIn` (session/log-removal.mjs). */
     'admission.removeAccount': async (/** @type {string} */ accountId) => {
       await removeAccount(app, accountId, self);
@@ -1107,8 +1110,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   /** @type {OwnerAccess} */
   const access = {
     'admission.throughKeyring': 'read', 'admission.takeBack': 'write', 'admission.takeOverBack': 'write', 'admission.confirmDevice': 'write', 'releases.notices': 'read',
-    'admission.state': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
-    'admission.hostKey': 'write', 'admission.confirmDevices': 'write', 'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
+    'admission.state': 'read', 'admission.removable': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
+    'admission.hostKey': 'write', 'admission.confirmDevices': 'write', 'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.removePerson': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
     'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.history': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',
     'admission.keyring.status': 'read', 'admission.keyring.unlock': 'read',
     'admission.recoveryCode.set': 'write', 'admission.recoveryCode.open': 'read',

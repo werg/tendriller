@@ -101,6 +101,25 @@ export async function removeDevice(app, publicKey, self = undefined, _views = []
   }
 }
 
+/**
+ * The people that `removePerson` takes off the page until somebody lets them in again, with what they call themselves:
+ * by their account, or by their device if they came with an invitation that is joined without one.
+ * @param {LogApplicationSession} app @param {string | null} [self] @returns {{ who: string, name: string }[]}
+ */
+export function removable(app, self = undefined) {
+  /** @type {Map<string, string>} */
+  const people = new Map();
+  for (const { accountId, displayName, keyringScope, principalHex } of app.members()) {
+    if (keyringScope !== undefined || principalHex === app.id) continue;
+    if (!accountId) people.set(principalHex, displayName || '');
+    else if (keepsOut(app, accountId, self)) people.set(accountId, people.get(accountId) || displayName || '');
+  }
+  return [...people].map(([who, name]) => ({ who, name }));
+}
+
+/** Remove somebody that `removable` names. @param {LogApplicationSession} app @param {string} who @param {string | null} [self] */
+export const removePerson = (app, who, self = undefined) => (app.members().some(m => m.principalHex === who) ? removeDevice(app, who, self) : removeAccount(app, who, self));
+
 /** The accounts kept out of the page. @param {LogApplicationSession} app @returns {string[]} */
 export const removedAccounts = app => memberships(app).filter(m => m.group === REMOVED_GROUP && m.member.startsWith('acct:')).map(m => m.member.slice('acct:'.length)).sort();
 
