@@ -122,8 +122,13 @@ export async function can(device: LogApplicationSession, from: LogApplicationSes
   const notes = async (app: LogApplicationSession) => await app.query('notes', null) as string[];
   const note = `note ${++written}`, mine = `note ${++written}`;
   await from.write('notes', 'add', note); await from.sync();
-  await device.sync().catch(() => {});
-  const read = await notes(device).then(list => list.includes(note), () => false);
+  // A device that has just joined computes the topic beside its first sync, and has an empty one for some 100 ms
+  let read = false;
+  for (const end = Date.now() + 2000; !read && Date.now() < end; await new Promise(next => setTimeout(next, 20))) {
+    const synced = await device.sync().then(() => true, () => false);
+    read = await notes(device).then(list => list.includes(note), () => false);
+    if (!synced || !device.can('read')) break;
+  }
   await device.write('notes', 'add', mine).catch(() => {});
   await device.sync().catch(() => {});
   await from.sync();
