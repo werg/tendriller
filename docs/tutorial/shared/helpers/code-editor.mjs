@@ -250,6 +250,7 @@ function themeExtensionsFor(doc) {
  * @property {(next: string | null | undefined) => void} setValue
  * @property {(language: string | null | undefined) => void} setLanguage
  * @property {(readOnly: unknown) => void} setReadOnly
+ * @property {(line: number, col?: number) => void} goToLine
  * @property {() => void} focus
  * @property {() => void} destroy
  */
@@ -376,6 +377,18 @@ export function createCodeEditor(container, {
     /** @param {unknown} flag */
     setReadOnly(flag) {
       view.dispatch({ effects: readOnlyCompartment.reconfigure(EditorState.readOnly.of(Boolean(flag))) });
+    },
+    /** Jump cursor and scroll smoothly to 1-indexed line & column. */
+    goToLine(line, col = 1) {
+      const lineNo = Math.max(1, Math.min(view.state.doc.lines, Math.trunc(Number(line) || 1)));
+      const info = view.state.doc.line(lineNo);
+      const offset = Math.max(0, Math.min(info.length, Math.trunc((Number(col) || 1) - 1)));
+      const pos = info.from + offset;
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+      });
+      view.focus();
     },
     focus: () => view.focus(),
     destroy: () => { themeObserver?.disconnect(); view.destroy(); },

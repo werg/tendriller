@@ -2350,6 +2350,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <button type="button" id="open-files"><span class="app-icon" data-icon="folder"></span><span class="app-name">Files</span></button>
                 <button type="button" id="open-preview"><span class="app-icon" data-icon="globe"></span><span class="app-name">Live Preview</span></button>
                 <button type="button" id="open-edit-desktop"><span class="app-icon" data-icon="remix"></span><span class="app-name">Edit Desktop Live</span></button>
+                <button type="button" id="open-nix-packages"><span class="app-icon" data-icon="app"></span><span class="app-name">Nix Packages</span></button>
                 <button type="button" id="open-shared-browser"><span class="app-icon" data-icon="browser"></span><span class="app-name">Shared Browser</span></button>
                 <button type="button" id="open-room-chat" data-shared-only disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
                 <button type="button" id="open-shared-rooms-drawer"><span class="app-icon" data-icon="rooms"></span><span class="app-name">Shared VMs</span></button>
@@ -2636,6 +2637,13 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
       <section id="build-your-own" class="explain-block build-own" aria-labelledby="build-own-heading">
         <h3 id="build-own-heading" data-copy="welcome.own.title">Use it in your own app</h3>
         <p data-copy="welcome.own.p1">The desktop is one app built on the sandbox. To build another, add the sandbox to your own code with the <code>@chronolog/wasm-os</code> package, or have an agent make a page with Tendriller, where every page comes with a sandbox. It is all open source.</p>
+        <div class="nix-cmd">
+          <pre>import { openSandbox } from '@chronolog/wasm-os'
+const box = await openSandbox(app, { name: 'dev' })
+await box.run('python3 -c "print(2**100)" > /mnt/out.txt')
+const trial = await box.fork({ label: 'experiment' }) // CoW branch</pre>
+          <button type="button" class="copy-cmd-btn" data-copy-cmd="import { openSandbox } from '@chronolog/wasm-os'&#10;const box = await openSandbox(app, { name: 'dev' })&#10;await box.run('python3 -c &quot;print(2**100)&quot; > /mnt/out.txt')&#10;const trial = await box.fork({ label: 'experiment' })" data-stay-welcome>Copy</button>
+        </div>
         <div class="build-own-actions">
           <button type="button" class="btn-hero-sec" data-build="remix">Remix this page</button>
           <a class="btn-hero-sec" href="https://github.com/werg/chronolog-os/blob/main/docs/AGENTIC_SANDBOX_GUIDE.md" target="_blank" rel="noopener">Add the sandbox to your code ↗</a>

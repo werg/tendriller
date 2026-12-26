@@ -21,6 +21,10 @@ import {
   readBuiltVfsFiles,
   registerVirtualPort,
 } from '@tendriller/kit/helpers/source-preview';
+import { extractBuildErrorLocation } from './diff-utils.mjs';
+
+const PRIVATE_SRC_DRAFT_PREFIX = '/shared/.src-draft';
+const PRIVATE_SRC_WORK_DIR = '/shared/builds/src-work';
 
 export { buildPreviewDocument, dispatchPreviewRequest, dispatchVirtualPortRequest, listVirtualPorts, postHmrPatch, registerVirtualPort };
 
@@ -33,11 +37,15 @@ export { buildPreviewDocument, dispatchPreviewRequest, dispatchVirtualPortReques
  */
 export async function srcTreeSignature(os, session = null, srcDir = '/src') {
   const clean = srcDir.replace(/\/+$/u, '') || '/src';
-  const [headSha, entries] = await Promise.all([
+  const [headSha, entries, draftEntries] = await Promise.all([
     currentSourceHeadSha(os, session, clean).catch(() => ''),
     os.tree(clean).list().catch(() => []),
+    os.tree(PRIVATE_SRC_DRAFT_PREFIX).list().catch(() => []),
   ]);
-  const list = /** @type {{ path?: string, size?: number, version?: unknown }[]} */ (/** @type {unknown} */ (Array.isArray(entries) ? entries : []));
+  const list = /** @type {{ path?: string, size?: number, version?: unknown }[]} */ (/** @type {unknown} */ ([
+    ...(Array.isArray(entries) ? entries : []),
+    ...(Array.isArray(draftEntries) ? draftEntries : []),
+  ]));
   const filesDigest = list
     .map(e => `${e.path}:${e.size ?? 0}:${e.version ?? ''}`)
     .sort()
@@ -80,6 +88,7 @@ export function privatePreviewOs(drive) {
  * @param {() => boolean} [options.canWrite]
  * @param {() => boolean} [options.canPublish]
  * @param {string} [options.initialDir]
+ * @param {boolean} [options.privateSrc]
  * @param {((path: string) => unknown) | null} [options.onOpenFile]
  * @param {((telemetry: Telemetry) => unknown) | null} [options.onTelemetry]
  * @param {((release: { branch: string, files: BuiltFiles, commitSha: string | null }) => Promise<Staged> | Staged) | null} [options.onStagePreview]
@@ -91,6 +100,7 @@ export function createLivePreview(container, {
   canWrite = () => true,
   canPublish = () => false,
   initialDir = '/shared/app',
+  privateSrc = false,
   onOpenFile = null,
   onTelemetry = null,
   onStagePreview = null,
@@ -218,6 +228,33 @@ export function createLivePreview(container, {
   }
   syncReleaseBar();
 
+  const errorBar = document.createElement('div');
+  errorBar.className = 'lp-error-bar';
+  errorBar.hidden = true;
+  errorBar.setAttribute('role', 'alert');
+  errorBar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:6px 10px;border-bottom:1px solid #b45309;background:#2b1d0e;color:#fde68a;font:12px/1.35 var(--mono,monospace)';
+  const errorText = document.createElement('span');
+  errorText.style.cssText = 'flex:1;min-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+  const jumpErrorBtn = mkBtn('Jump to error →', 'Open the offending file and line in Files');
+  jumpErrorBtn.hidden = true;
+  jumpErrorBtn.style.cssText = 'background:#b45309;color:#fff;border-color:transparent';
+  errorBar.append(errorText, jumpErrorBtn);
+
+  const showBuildError = (/** @type {string} */ detail, /** @type {string} */ baseDir) => {
+    const firstLine = detail.split('\n').find(l => l.trim()) || 'Build failed';
+    errorText.textContent = firstLine.slice(0, 140);
+    const loc = extractBuildErrorLocation(detail, baseDir);
+    if (loc && onOpenFile) {
+      jumpErrorBtn.hidden = false;
+      jumpErrorBtn.textContent = `Jump to ${loc.path.split('/').pop()}:${loc.line} →`;
+      jumpErrorBtn.onclick = () => void onOpenFile(`${loc.path}:${loc.line}:${loc.col}`);
+    } else {
+      jumpErrorBtn.hidden = true;
+    }
+    errorBar.hidden = false;
+  };
+  const clearBuildError = () => { errorBar.hidden = true; jumpErrorBtn.hidden = true; };
+
   const iframe = document.createElement('iframe');
   iframe.title = 'Live App Preview';
   iframe.sandbox = 'allow-scripts';
@@ -253,7 +290,7 @@ export function createLivePreview(container, {
   logEl.style.cssText = 'overflow:auto;padding:0 8px 6px;font:11.5px/1.35 var(--mono,monospace);max-height:130px';
   apiDrawer.append(apiSummary, apiForm, logEl);
 
-  root.append(bar, releaseBar, iframe, apiDrawer);
+  root.append(bar, releaseBar, errorBar, iframe, apiDrawer);
   container.replaceChildren(root);
 
   function renderLog() {
@@ -393,9 +430,18 @@ export function createLivePreview(container, {
     try {
       if (rawDir === '/src') {
         const watchedBefore = await srcTreeSignature(os, session, '/src');
+        let effectiveSrcDir = '/src';
+        if (privateSrc) {
+          const drafts = await os.tree(PRIVATE_SRC_DRAFT_PREFIX).list().catch(() => []);
+          const draftFiles = (Array.isArray(drafts) ? drafts : []).filter(e => e.kind === 'file');
+          if (draftFiles.length > 0) {
+            await os.run(`rm -rf /mnt${PRIVATE_SRC_WORK_DIR} && mkdir -p /mnt${PRIVATE_SRC_WORK_DIR} && cp -r /src/. /mnt${PRIVATE_SRC_WORK_DIR}/ && cp -r /mnt${PRIVATE_SRC_DRAFT_PREFIX}/. /mnt${PRIVATE_SRC_WORK_DIR}/`, { mode: 'commit' });
+            effectiveSrcDir = `/mnt${PRIVATE_SRC_WORK_DIR}`;
+          }
+        }
         const built = await buildSelfHostedSource(os, {
           session,
-          srcDir: '/src',
+          srcDir: effectiveSrcDir,
           outDir: SRC_PREVIEW_OUT,
           canWrite: canWrite(),
         });
@@ -404,10 +450,12 @@ export function createLivePreview(container, {
         if (!built.ok) {
           const detail = /** @type {string} a failed build says why */ (built.error);
           statusEl.textContent = `/src build failed (${buildMs}ms): ${detail.slice(0, 64)}`;
+          showBuildError(detail, '/src');
           iframe.srcdoc = `<!doctype html><body style="margin:0;padding:16px;background:#1a1512;color:#fde68a;font:13px/1.45 system-ui,sans-serif"><strong>Build failed for /src</strong><pre style="white-space:pre-wrap;margin:8px 0 0;font-family:monospace">${detail.replace(/</gu, '&lt;')}</pre></body>`;
           emitTelemetry({ appDir: '/src', status: 'build_error', commitSha, buildMs, handlerPath: null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
           return { ok: false, commitSha, buildMs };
         }
+        clearBuildError();
         await loadApp({ force });
         const hmrTag = statusEl.textContent?.includes('(HMR)') ? ' (HMR)' : '';
         statusEl.textContent = `Live · /src built in ${buildMs}ms${hmrTag}`;
@@ -425,10 +473,12 @@ export function createLivePreview(container, {
         if (!res?.ok) {
           const detail = String(res?.stderr || res?.reason || 'Build failed');
           statusEl.textContent = `Build failed (${buildMs}ms): ${detail.slice(0, 72)}`;
+          showBuildError(detail, appDir);
           iframe.srcdoc = `<!doctype html><body style="margin:0;padding:16px;background:#1a1512;color:#fde68a;font:13px/1.45 system-ui,sans-serif"><strong>Build failed for ${src}</strong><pre style="white-space:pre-wrap;margin:8px 0 0;font-family:monospace">${detail.replace(/</gu, '&lt;')}</pre></body>`;
           emitTelemetry({ appDir, status: 'build_error', buildMs, handlerPath: handlerPath || null, buildError: detail.slice(0, 2000), consoleErrors: [] }, { immediate: true });
           return { ok: false, buildMs };
         }
+        clearBuildError();
       }
       await loadApp({ force });
       return { ok: true, buildMs: Math.round(performance.now() - started) };

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A long-lived local Desktop for manual profiling. Start one packed host, then
 // publish as many template revisions as needed against the same page and log.
+import { watch } from 'node:fs';
 import { cp, readFile, rm, writeFile, rename } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -20,9 +21,10 @@ const { values } = parseArgs({ options: {
   'cold-images': { type: 'boolean' },
   'local-bridge': { type: 'boolean' },
   'local-terminal': { type: 'boolean' },
+  watch: { type: 'boolean' },
 } });
 if (values.help) {
-  console.log(`node scripts/bench/desktop-host.mjs [--root DIR] [--port 8798] [--local-terminal] [--local-bridge] [--cold-images]
+  console.log(`node scripts/bench/desktop-host.mjs [--root DIR] [--port 8798] [--watch] [--local-terminal] [--local-bridge] [--cold-images]
 
 Use Node 24 with the packed dist archives and installed OS images in DIR
 (default this checkout). Listen on loopback with the fixture HTTPS certificate.
@@ -34,6 +36,7 @@ Wait for READY, then open the printed URL in a browser.
 
 SIGUSR2 requests a redeploy. SIGINT or SIGTERM shuts down after current work.
 Closing stdin leaves the host running. A restart creates a fresh room.
+--watch automatically redeploys on edits in docs/tutorial/templates/{desktop,commons}.
 --cold-images bypasses local public image reuse for a cold setup.
 --local-bridge includes the checkout OS bridge in this Desktop only.
 --local-terminal also bundles the current terminal and operation helpers into the temporary kit.
@@ -49,6 +52,9 @@ setGlobalDispatcher(dispatcher);
 const persistent = values['state-dir'];
 const directory = persistent ? resolve(persistent) : ownedTempDir('desktop-host-');
 let world, agent, commands, stopping = false, redeploy = false;
+/** @type {import('node:fs').FSWatcher[]} */
+const watchers = [];
+let watchTimer = null;
 let wake;
 function ready(url) {
   console.log('WORKSPACE', world.app);
@@ -170,6 +176,21 @@ async function serve() {
     else if (line.trim() === 'redeploy') refresh();
     else log('Commands are redeploy and quit');
   });
+  if (values.watch) {
+    const watchDirs = [join(root, 'docs/tutorial/templates/desktop'), join(root, 'docs/tutorial/templates/commons')];
+    for (const dir of watchDirs) {
+      const w = watch(dir, { recursive: true }, (_ev, filename) => {
+        if (!filename || filename.startsWith('.') || filename.endsWith('~')) return;
+        clearTimeout(watchTimer);
+        watchTimer = setTimeout(() => {
+          log(`watch: changed ${filename} -> auto-redeploying…`);
+          refresh();
+        }, 350);
+      });
+      watchers.push(w);
+    }
+    log('Watching docs/tutorial/templates/{desktop,commons} for live auto-redeploy.');
+  }
   // Serialize publications and coalesce repeated requests while a build runs.
   while (!stopping) {
     if (!redeploy) await new Promise(resolve => { wake = resolve; });
@@ -192,6 +213,8 @@ try {
   await serve();
 } finally {
   stopping = true;
+  clearTimeout(watchTimer);
+  for (const w of watchers) try { w.close(); } catch {}
   commands?.close();
   try { await agent?.stop(); }
   finally {
