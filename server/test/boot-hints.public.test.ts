@@ -114,7 +114,7 @@ describe('the builtins a page\'s programs use (log-builtins.ts)', () => {
     const direct = put("import { open } from 'chronolog:sqlite';\nexport function reduce() {}");
     const viaStd = put("import { sql } from 'chronolog/sql';\nexport const reduce = () => sql;");
     const helper = put("import 'chronolog/sqlite-helpers';");
-    const viaHelper = put("import { x } from './helper.ts';\nexport const reduce = () => x;");
+    const viaHelper = put("import { x } from './helper.mjs';\nexport const reduce = () => x;");
     const dynamic = put("export async function reduce() { await import('chronolog:sqlite'); }");
     const plain = put("import { crdt } from 'chronolog/crdt';\nexport const reduce = () => crdt;");
     const crdt = put('export const crdt = 1;');
@@ -125,7 +125,7 @@ describe('the builtins a page\'s programs use (log-builtins.ts)', () => {
   });
 
   it('ends on a module the host does not hold, an import cycle or a module that is too large', async () => {
-    const a = put("import './b.ts';"), b = put("import './a.ts';");
+    const a = put("import './b.mjs';"), b = put("import './a.mjs';");
     expect(await bindingsBuiltins([binding('x', a, { './a.mjs': a, './b.mjs': b })], read)).toEqual([]);
     expect(await bindingsBuiltins([binding('x', `cas:sha256-${'f'.repeat(64)}`)], read)).toEqual([]);
     const big = `import 'chronolog:sqlite';${' '.repeat(1024 * 1024)}`;

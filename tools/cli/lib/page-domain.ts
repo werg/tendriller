@@ -4,7 +4,7 @@
 //
 //   definition  the application's commands and queries (`defineApplication`)
 //   imports     the pinned reducer sources, by specifier
-//   topics      the topic bindings: `{ module, export?, initialState?, config?, domain? }`
+//   topics      the topic bindings: `{ module, export?, initialState?, config?, domain?, builtins? }`
 //               `module: null` reserves a domain slot for a reducer installed by setup.
 //   groups      the declared key groups: `{ members, agents?, topics?, policy? }`
 //
@@ -19,7 +19,7 @@ const APP_CONSTANT = /^[A-Z][A-Z0-9_]+$/u;
 export const PAGE_DOMAIN_DECLARATIONS = Object.freeze({
   definition: Object.freeze(['id', 'version', 'commands', 'queries', 'execution'] as const),
   imports: null,
-  topics: Object.freeze(['module', 'export', 'initialState', 'config', 'domain'] as const),
+  topics: Object.freeze(['module', 'export', 'initialState', 'config', 'domain', 'builtins'] as const),
   groups: Object.freeze(['label', 'members', 'agents', 'topics', 'policy'] as const),
 });
 

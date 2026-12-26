@@ -354,8 +354,9 @@ test('a refusal its caller expects is not told: closing a window whose process i
   const followed = followRefusals(session, { onRefused: refusal => told.push(refusal.code) });
   const denied = (code?: string | null): boolean => /denied|permission|unauthori[sz]ed/iu.test(code ?? '');
   // As page.mjs's closeWindowAndProcess does, through submitShared
+  const submitWithExpected = followed.submit as (submission: { updates: TestUpdate[] }, options?: { expected?: ((code?: string | null) => boolean) | null }) => ReturnType<typeof followed.submit>;
   const submitShared = async (updates: TestUpdate[], { expected = null }: { expected?: ((code?: string | null) => boolean) | null } = {}) => {
-    const op = await followed.submit({ updates, ...(expected ? { expected } : {}) } as Parameters<typeof followed.submit>[0]);
+    const op = await submitWithExpected({ updates }, { expected });
     const done = await op.materialized();
     if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op });
   };
@@ -372,7 +373,7 @@ test('a refusal its caller expects is not told: closing a window whose process i
   assert.deepEqual(closed, ['term']);
   assert.deepEqual(told, [], 'the handled denial is no news');
   // An unexpected refusal of the same write is still told
-  await followed.submit({ updates: [update('proc-tree/sh', 'signal', { pid: 'sh', signal: 'SIGKILL' })] });
+  await submitWithExpected({ updates: [update('proc-tree/sh', 'signal', { pid: 'sh', signal: 'SIGKILL' })] }, { expected: code => code === 'other' });
   await settle();
   assert.deepEqual(told, ['proc:signal_denied']);
 });

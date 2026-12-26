@@ -46,7 +46,7 @@ test('coalesced save keys use the same guarded interaction as individual keys', 
     const exit = nanoExitController(fake(term), () => assert.fail('unexpected guest round trip'), fake({
       show() {},
       hide() {},
-      transact: (action: string, name: string) => { saves.push([action, name]); },
+      transact: (action: string, name: string) => { saves.push([action, name]); return true; },
     }));
     for (const chunk of chunks) assert.equal(exit.input(chunk), true);
     assert.deepEqual(saves, [['save', 'notes.txt']]);

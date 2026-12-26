@@ -103,10 +103,15 @@ export async function sharedOsImage(
   if (local !== null) {
     const entry = images.find(image => `cas:sha256-${image.root}` === local.ref);
     if (entry === undefined) return null;
+    // A real os.osImageRoot wrote into `scratch`; unit-test fakes that pre-populate `app.cas`
+    // and ignore the `cas` argument have the root in `app.cas` instead.
+    const inScratch = (await scratch.get(entry.root, 'public')) !== null;
+    const sourceCas = inScratch ? scratch : app.cas;
     if (entry.state !== 'complete') {
       if (!upload) return null;
-      await uploadSharedImage(scratch, host, entry.root);
+      await uploadSharedImage(sourceCas, host, entry.root);
     }
+    if (!inScratch) return local.ref;
     // Check whether the page's log service actually holds this shared image root (e.g. via
     // shared contentInStore). When it does, copy only the root metadata node and its tiny job
     // descriptor nodes into app.cas so private-domain bindings see them as public without

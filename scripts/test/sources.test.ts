@@ -92,7 +92,7 @@ test('what was saved shows first, and a source that hangs or is not allowed hold
 test('a page with only its own log loads nothing of this', async () => {
   const kit = new URL('../../docs/tutorial/shared/', import.meta.url);
   // The kit's barrel, which pages import, and the Worker's helper
-  for (const start of ['index.mjs', 'helpers/page-worker.mjs']) {
+  for (const start of ['index.ts', 'helpers/page-worker.ts']) {
     const loaded = new Set<string>(), queue = [new URL(start, kit).href];
     for (const href of queue) {
       if (loaded.has(href)) continue;
@@ -102,7 +102,7 @@ test('a page with only its own log loads nothing of this', async () => {
       for (const [, from] of text.matchAll(/^import\s*'(\.[^']+)'/gmu)) queue.push(new URL(from, href).href);
     }
     assert.ok(loaded.size > 1);
-    assert.deepEqual([...loaded].filter(href => /\/helpers\/(sources|namlu|namlu-space)\.mjs$/u.test(href)), [], start);
+    assert.deepEqual([...loaded].filter(href => /\/helpers\/(sources|namlu|namlu-space)\.ts$/u.test(href)), [], start);
   }
   assert.deepEqual(openSources({ applicationId: 'app' } as Parameters<typeof openSources>[0]), {});
 });

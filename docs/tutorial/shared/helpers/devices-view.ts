@@ -183,7 +183,7 @@ const button = (
   }: { className?: string; iconName?: string; dataset?: Record<string, string>; [key: string]: unknown } = {},
 ): HTMLButtonElement => {
   const node = element('button', { type: 'button', className, ...props }, iconName ? icon(iconName) : null, text);
-  node.addEventListener('click', onClick);
+  node.addEventListener('click', (event) => onClick(event ?? ({ currentTarget: node } as unknown as MouseEvent)));
   return node;
 };
 

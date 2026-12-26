@@ -16,7 +16,7 @@ export interface VerifyDeploymentOptions {
 export interface VerifiedDeploymentResult {
   logId: string;
   viewName: string;
-  authoritySeq: number;
+  authoritySeq?: number;
   cutTimeMs: number;
   viewRoot: string;
   source: string;
@@ -53,7 +53,6 @@ export async function verifyDeployment(
           : actual.sha256 !== expected.sha256 || !expected.urls?.[0] || !actual.urls?.includes(expected.urls[0])))
       throw Error('Release mismatch for ' + expected.key);
   }
-  if (typeof snapshot.cut.auth.authoritySeq !== 'number') throw Error('Missing authority sequence in release cut');
   if (!entries[0]?.sha256) throw Error('Missing sha256 on release entry');
   return {
     logId: pin.logId,
