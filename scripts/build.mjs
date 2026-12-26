@@ -786,7 +786,9 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
     if (!resolved) throw new Error(`Unresolved shared SDK entry "${bundleName}" (${kind}:${subpath}).`);
     return [bundleName, resolved];
   }));
-  const isolatedEntries = new Set(["kit-private-shell", "kit-verified-worker"]);
+  // Loaded on demand and by few pages, and complete by themselves: no page's shared files are split for them
+  const standaloneEntries = ["core-home-signin", "chronolog-zk-seat"].filter(name => Object.hasOwn(entryMap, name));
+  const isolatedEntries = new Set(["kit-private-shell", "kit-verified-worker", ...standaloneEntries]);
   const sharedEntryMap = Object.fromEntries(Object.entries(entryMap).filter(([name]) => !isolatedEntries.has(name)));
   const sdkCommon = /** @satisfies {import('esbuild').BuildOptions} */ ({
     outdir: sdkOut,
@@ -811,6 +813,7 @@ export async function buildSharedSdkBundle(sdkDir, kitDir, runtimeId) {
       chunkNames: "chunks/[name]-[hash]",
       metafile: true,
     }),
+    ...standaloneEntries.map(name => build({ ...sdkCommon, entryPoints: { [name]: /** @type {string} */ (entryMap[name]) }, splitting: false })),
     ...(Object.hasOwn(entryMap, "kit-private-shell") ? [build({
       ...sdkCommon,
       entryPoints: { "kit-private-shell": entryMap["kit-private-shell"] },
