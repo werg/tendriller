@@ -48,6 +48,16 @@ if (command === 'commit') {
   const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).trim().split('\n');
   if (!entries.every(isDeploymentPath)) throw Error('The deployment holds a path outside the release');
   execFileSync('tar', ['-xzf', archive, '-C', root]);
+  // Fetch any npm-pinned @chronolog archives the live release needs so bench/run.mjs can install
+  // the exact live version even without running `npm ci` in the live checkout.
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+  const specs = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.optionalDependencies };
+  for (const name of ['peer-session', 'pack']) {
+    const spec = specs[`@chronolog/${name}`];
+    if (typeof spec !== 'string' || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(spec)) continue;
+    const tgz = await download(`https://registry.npmjs.org/@chronolog/${name}/-/${name}-${spec}.tgz`);
+    await writeFile(join(root, 'dist', `chronolog-${name}-${spec}.tgz`), tgz);
+  }
   const proof = JSON.parse(await readFile(join(root, 'dist/engine/provenance.json'), 'utf8'));
   console.log(`live release ${commit}: ${manifest.version}, engine built from ${proof.source}`);
 } else throw Error('usage: node scripts/bench/live-release.mjs commit | fetch <checkout>');

@@ -88,6 +88,76 @@ const NOTEBOOK_KERNEL_TOPIC_RE = /^proc-tree\/(?:nb-|tpl-python-kernel-)/u;
 const PROC_TOPIC_RE = /^proc-tree\//u;
 const TREE_QUERY = { query: 'list', arguments: { history: 'refs' } };
 
+/**
+ * Decide whether an already-mounted window's controller needs `update(win, ...)` for a snapshot
+ * tick whose changed topics are `changedTopics`.
+ *
+ * Returns `true` whenever `changedTopics` is null, undefined, or empty (full refresh or local UI
+ * sync), or whenever any topic relevant to `win` appears in `changedTopics`.
+ *
+ * @param {Pick<DesktopWindow, 'kind' | 'procTopic' | 'appName' | 'isLocal'>} win
+ * @param {ReadonlySet<string> | readonly string[] | null | undefined} changedTopics
+ * @param {{ osTopic?: string }} [options]
+ * @returns {boolean}
+ */
+export function shouldUpdateMountedWindow(win, changedTopics, { osTopic = 'os/desktop' } = {}) {
+  if (!changedTopics) return true;
+  const isSet = changedTopics instanceof Set;
+  if (!isSet && !Array.isArray(changedTopics)) return true;
+  const size = isSet ? changedTopics.size : changedTopics.length;
+  if (size === 0) return true;
+  const has = isSet
+    ? (/** @type {string} */ topic) => changedTopics.has(topic)
+    : (/** @type {string} */ topic) => changedTopics.includes(topic);
+
+  // Window manager state can update any mounted window (title, seats, attached pid/procTopic, apps).
+  if (has('wm')) return true;
+
+  // Any window attached to a specific process tree updates when that tree changes.
+  if (win.procTopic && has(win.procTopic)) return true;
+
+  switch (win.kind) {
+    case 'terminal':
+      return has('os/journals') || has(osTopic) || has('vfs');
+    case 'tui':
+    case 'canvas':
+    case 'view':
+    case 'notebook':
+      if (!win.procTopic) {
+        for (const topic of changedTopics) {
+          if (PROC_TOPIC_RE.test(topic)) return true;
+        }
+      }
+      return false;
+    case 'procs':
+      if (has(osTopic) || has('sudo')) return true;
+      for (const topic of changedTopics) {
+        if (PROC_TOPIC_RE.test(topic)) return true;
+      }
+      return false;
+    case 'file-explorer':
+      return has('vfs') || has('source') || has('source/desktop') || has('$publications');
+    case 'live-preview':
+      return has('vfs') || has('source') || has('source/desktop');
+    case 'shared-browser':
+      return has('browser');
+    case 'gui':
+      if (win.appName === 'notebook') {
+        for (const topic of changedTopics) {
+          if (NOTEBOOK_KERNEL_TOPIC_RE.test(topic)) return true;
+        }
+      }
+      return false;
+    case 'local-app':
+    case 'forks-gallery':
+    case 'connect-agent':
+    case 'puzzles':
+      return false;
+    default:
+      return true;
+  }
+}
+
 function safeTopicKey(/** @type {DesktopView} */ view, /** @type {string} */ topic) {
   if (typeof view?.topicSource !== 'function') return null;
   try {

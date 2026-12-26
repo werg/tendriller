@@ -3,6 +3,7 @@ import { engineSupport } from './engine-support.mjs';
 import { resolveDesktopDomain } from './domain-id.mjs';
 import { agentActivityWord, renderAgentPresenceBar, renderPresenceListEl } from './desktop-agent-presence.mjs';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess } from './startup.mjs';
+import { shouldUpdateMountedWindow } from './desktop-store.mjs';
 import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
 import { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.mjs';
 import { createProcsWindowMounter, createShellWindowMounter } from './shell-window.mjs';
@@ -1454,7 +1455,8 @@ const boot = async () => {
         if (win) focusAnyWindow(win);
       } }] });
   }
-  function syncWindows() {
+  function syncWindows(/** @type {ReadonlySet<string> | null} */ changedTopics = null) {
+    const topics = changedTopics instanceof Set ? changedTopics : null;
     const all = allWindows();
     const activeIds = new Set(all.map(w => w.id));
     /** @type {PageWindow[]} */
@@ -1632,6 +1634,7 @@ const boot = async () => {
     for (const win of all) {
       // Made below when this is a new window
       let entry = /** @type {MountedWindow} */ (mounted.get(win.id));
+      const isNew = !entry;
       // The window list and history live in the room snapshot. A spectator
       // need not load every iframe to see the tabs. Keep existing controllers
       // alive for pending saves, and let background package providers run.
@@ -2023,7 +2026,9 @@ const boot = async () => {
 
       const wasHidden = entry.el.hidden;
       const shouldHide = !visibleIds.has(win.id);
-      entry.el.classList.toggle('focused', win.id === focused);
+      const wasFocused = entry.el.classList.contains('focused');
+      const isFocused = win.id === focused;
+      entry.el.classList.toggle('focused', isFocused);
       entry.el.hidden = shouldHide;
       // Lazy by default: a window off stage stops replaying and rendering until it is shown again.
       if (wasHidden !== shouldHide || entry.shown === undefined) {
@@ -2081,7 +2086,9 @@ const boot = async () => {
       entry.titleSpan.textContent = displayTitle(win);
       entry.el.setAttribute('aria-label', `${displayTitle(win)} · ${win.isLocal ? 'Private' : 'Shared'} window`);
       renderFork(win);
-      entry.controller.update?.(win, { vfsLastOpId: snapshot.vfsLastOpId ?? null });
+      if (isNew || wasHidden !== shouldHide || wasFocused !== isFocused || shouldUpdateMountedWindow(win, topics, { osTopic: OS_TOPIC })) {
+        entry.controller.update?.(win, { vfsLastOpId: snapshot.vfsLastOpId ?? null });
+      }
     }
     // An item may apply now that did not before (a process's first checkpoint): show its ⋯ button
     refreshWindowMenus();
@@ -3081,7 +3088,7 @@ const boot = async () => {
     if (button && !button.hidden) button.disabled = false;
   }
   for (const launch of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('[data-quick-exp="pi"]'))) launch.disabled = false;
-  $('welcome').addEventListener('welcomechange', syncWindows);
+  $('welcome').addEventListener('welcomechange', () => syncWindows());
   syncWindows();
   performance.mark('desktop.interactive');
   // Nothing warms at start: a launcher warms its app on hover or focus (local-apps.mjs)
@@ -3473,6 +3480,7 @@ const boot = async () => {
     }) : null;
     live.subscribe(snap => {
       if (snap?.value) {
+        const wasReady = workspaceReady;
         const changedAuthority = workspaceReady && snapshot.authorityRoot !== /** @type {PageSnapshot} */ (snap.value).authorityRoot;
         snapshot = /** @type {PageSnapshot} what `derive` answered */ (snap.value);
         if (changedAuthority) void refreshAccess().catch(warnOn('Refreshing workspace access'));
@@ -3550,7 +3558,7 @@ const boot = async () => {
         if ((sharedScope() || isTransitoryRoom()) && snapshot.wm?.desktopMeta) {
           applyDesktopMeta(snapshot.wm.desktopMeta);
         }
-        syncWindows();
+        syncWindows(wasReady && !changedAuthority ? (snapshot.changedTopics ?? null) : null);
         syncRoomChat();
         // Hydrate live room-meta (shared rooms) or persisted private customization once connected.
         if (workspaceReady && !roomMeta && isTransitoryRoom()) {

@@ -127,12 +127,34 @@ function processTopicOf(submission) {
   return submission.selectProcess?.topic ?? submission.updates?.find(u => u.topic === 'procs' || isProcessTreeTopic(u.topic))?.topic;
 }
 
+// Fast scalar fingerprint short-circuit for `ProcRecord` comparison before deep recursive
+// `sameValue`, rejecting in O(1) when high-churn process fields differ while still checking
+// nested fields (permissions, frames, child output) when the fingerprint matches.
+/** @param {ProcRecord | null | undefined} a @param {ProcRecord | null | undefined} b @returns {boolean} */
+function sameProcRecord(a, b) {
+  if (Object.is(a, b)) return true;
+  if (!a || !b) return false;
+  if (
+    a.step !== b.step ||
+    a.stateRoot !== b.stateRoot ||
+    a.status !== b.status ||
+    a.stdoutBytes !== b.stdoutBytes ||
+    a.stderrBytes !== b.stderrBytes ||
+    a.checkpointRoot !== b.checkpointRoot ||
+    a.stdout?.length !== b.stdout?.length ||
+    a.stderr?.length !== b.stderr?.length
+  ) {
+    return false;
+  }
+  return sameValue(a, b);
+}
+
 /** @param {ProcMap} procs @param {ProcMap | null | undefined} previous @returns {ProcessRow[]} */
 function processRows(procs, previous) {
   return Object.entries(procs).map(/** @returns {ProcessRow} */ ([pid, proc]) => {
     const prior = previous?.[pid];
     if (!prior || !proc) return [pid, proc];
-    if (proc.step === prior.step && sameValue(proc, prior)) return [pid];
+    if (sameProcRecord(proc, prior)) return [pid];
     const history = proc.stepHistory;
     const old = prior.stepHistory;
     if (!Array.isArray(history) || !history.length || !Array.isArray(old)) return [pid, proc];
@@ -273,6 +295,8 @@ export function localVfsAdapter(branch, vfsTopic = 'vfs', { osTopic = 'os/deskto
   const utf8Dec = new TextDecoder();
   const utf8Enc = new TextEncoder();
   const b64ToBytes = (/** @type {string} */ b64) => {
+    const fromBase64 = /** @type {{ fromBase64?: (value: string) => Uint8Array<ArrayBuffer> }} */ (/** @type {unknown} */ (Uint8Array)).fromBase64;
+    if (typeof fromBase64 === 'function') return fromBase64(b64);
     const bin = atob(b64);
     const out = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);

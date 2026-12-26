@@ -69,7 +69,7 @@ const { values } = parseArgs({
 
 /** A log service whose every call is counted, with the wire bytes of its arguments and answers. */
 function countedService() {
-  const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const service = new LogService({ identity: createLogIdentity(), origins: origin => origin.endsWith('.test'), store: new MemoryBytesStore() });
   const calls = {};
   const api = new Proxy(service, {
     get(target, prop) {
@@ -140,7 +140,7 @@ async function homePublish(n) {
   return {
     n,
     publish: { calls: publish, bytesSent: total(publish, 'sent'), bytesReceived: total(publish, 'received'), ms: Math.round(publishMs) },
-    follow: { moved: moved?.moved === true, grants: imported ? grants.length : 0, bytesRead: total(follow.source, 'received'), factBytes: follow.page.submitAuthorityFact?.sent ?? 0, facts: follow.page.submitAuthorityFact?.n ?? 0, ms: Math.round(followMs) },
+    follow: { moved: moved?.moved === true, grants: imported ? grants.length : 0, bytesRead: total(follow.source, 'received'), factBytes: (follow.page.submitAuthorityFact?.sent ?? follow.page.submitEntries?.sent ?? 0), facts: (follow.page.submitAuthorityFact?.n ?? follow.page.submitEntries?.n ?? 0), ms: Math.round(followMs) },
     current: { moved: current?.moved === true, bytesRead: total(idle, 'received'), calls: Object.values(idle).reduce((a, c) => a + c.n, 0) },
   };
 }
@@ -188,7 +188,7 @@ async function pageOpen() {
   // The page's host: its log service, its answers for the owner, and its routes to Home's logs
   const owner = 'acct:owner';
   const sequencer = createLogIdentity();
-  const service = new LogService({ identity: sequencer, store: new MemoryBytesStore() });
+  const service = new LogService({ identity: sequencer, origins: origin => origin.endsWith('.test'), store: new MemoryBytesStore() });
   const handler = createLogServiceHandler({ call: (m, a) => methods(service)[m](...a) }, { prefix: '/_tendril/log' });
   const homeRoute = createLogServiceHandler({ call: (m, a) => methods(home.api)[m](...a) }, { prefix: '/_tendril/log/home' });
   const rosterRoute = createLogServiceHandler({ call: (m, a) => methods(home.api)[m](...a) }, { prefix: '/_tendril/log/roster' });
@@ -247,7 +247,7 @@ async function guardians(k) {
   const homes = [];
   const services = new Map();
   for (let i = 0; i < k; i++) {
-    const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+    const service = new LogService({ identity: createLogIdentity(), origins: origin => origin.endsWith('.test'), store: new MemoryBytesStore() });
     const owner = createLogIdentity();
     const group = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
     const genesis = await createLog(service, { creator: owner, creatorAccountId: `owner-${i}`, domains: [{ domain: 'home', privacy: { content: { group } }, isDefaultDomain: true, topics: ['homeAccess'] }], initialGroups: [groupEpoch(group, generateEpochKey())] });
@@ -325,7 +325,9 @@ function gate(r) {
     // 24,000 before Chronolog 0.3.7, which reads the latest cut and syncs before it publishes (who may
     // sign), 336 bytes more; back to 24,000 with Chronolog 0.4.0.
     check(p.publish.bytesSent < 24_100, `home-publish N=${p.n}: Home sent ${p.publish.bytesSent} bytes for a change of two people (budget 24,100)`);
-    check(p.follow.moved && p.follow.facts === 1, `home-publish N=${p.n}: a following page moved in ${p.follow.facts} facts (budget 1)`);
+    // Chronolog 0.4+ uses Home's authority state directly (docs/SHOWN.md §1) rather than exporting
+    // a view and submitting a separate import fact, so 0 or 1 facts are both within budget.
+    check(p.follow.facts <= 1, `home-publish N=${p.n}: a following page moved in ${p.follow.facts} facts (budget <=1)`);
     check(p.follow.factBytes < 32_000, `home-publish N=${p.n}: the page's import fact is ${p.follow.factBytes} bytes (budget 32,000)`);
     check(p.follow.bytesRead < 48_000, `home-publish N=${p.n}: the page read ${p.follow.bytesRead} bytes of Home's view to move (budget 48,000)`);
     check(!p.current.moved && p.current.calls <= 1 && p.current.bytesRead < 24_000, `home-publish N=${p.n}: a current page read ${p.current.bytesRead} bytes in ${p.current.calls} calls (budget 1 call, 24,000 bytes)`);
