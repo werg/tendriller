@@ -29,6 +29,7 @@ export function closeDesktopDock() {
  * @param {(button: HTMLElement) => (() => unknown) | null} [options.openPrivately]
  * @param {(() => unknown) | null} [options.openCustomize]
  * @param {(() => unknown) | null} [options.openEditDesktop]
+ * @param {(() => unknown) | null} [options.openNixPackages]
  * @param {(() => unknown) | null} [options.openSharedRooms]
  * @param {(() => unknown) | null} [options.toggleTheme]
  * @param {(() => unknown) | null} [options.showDesktop]
@@ -42,7 +43,7 @@ export function closeDesktopDock() {
 export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
   openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, reportError = () => {},
   openConnectAgent = () => {}, openTerminal, openPrivately = () => null,
-  openCustomize = null, openEditDesktop = null, openSharedRooms = null, toggleTheme = null, showDesktop = null, commands = () => [],
+  openCustomize = null, openEditDesktop = null, openNixPackages = null, openSharedRooms = null, toggleTheme = null, showDesktop = null, commands = () => [],
   setTour, getWindows, onFullscreenToggle = () => {}, toggleLayout, toggleFollow }) {
   // "New Terminal" always opens a fresh terminal in the active scope (private or shared).
   $('open-local-shell').onclick = () => {
@@ -53,6 +54,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
   if ($('open-files')) $('open-files').onclick = () => { setTour(false); openLocalWorkspaceApp('local-files', 'Files', 'file-explorer'); };
   if ($('open-preview')) $('open-preview').onclick = () => { setTour(false); openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview'); };
   if ($('open-edit-desktop') && openEditDesktop) $('open-edit-desktop').onclick = () => { setTour(false); openEditDesktop(); };
+  if ($('open-nix-packages') && openNixPackages) $('open-nix-packages').onclick = () => { setTour(false); closeDesktopDock(); openNixPackages(); };
   if ($('open-shared-browser')) $('open-shared-browser').onclick = () => { setTour(false); openLocalWorkspaceApp('local-browser', 'Shared Browser', 'shared-browser'); };
   const openForksGallery = () => {
     setTour(false);
@@ -163,6 +165,7 @@ export function mountDesktopDock({ getOs, launchProcApp, launchDemoWorkspace,
     const allWins = getWindows();
     if (openSharedRooms) items.push({ cat: 'Action', icon: 'rooms', label: 'Shared VMs · Join or Launch', hint: 'Multiplayer VM', run: () => openSharedRooms() });
     if (openEditDesktop) items.push({ cat: 'Action', icon: 'remix', label: 'Edit Desktop Live · Customize & Rebuild /src', hint: 'Self-hosting', run: () => openEditDesktop() });
+    if (openNixPackages) items.push({ cat: 'Action', icon: 'app', label: 'Nix Packages · Browse & Install Wasm Tools', hint: 'nixpkgs', run: () => openNixPackages() });
     if (openCustomize) items.push({ cat: 'Action', icon: 'palette', label: 'Customize OS · Wallpaper, Theme & Name', hint: 'Appearance', run: () => openCustomize() });
     if (toggleTheme) items.push({ cat: 'Action', icon: 'palette', label: 'Toggle Dark / Light Theme', hint: 'Theme', run: () => toggleTheme() });
     // What the status bar keeps in popovers (session, agent, trust, time travel) is one search away here.

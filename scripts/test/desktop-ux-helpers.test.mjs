@@ -403,3 +403,54 @@ test('srcTreeSignature detects uncommitted VFS edits in /src even when Git HEAD 
   const sig3 = await srcTreeSignature(os, null, '/src');
   assert.notEqual(sig3, sig1, 'uncommitted VFS edit in /src must change srcTreeSignature');
 });
+
+test('srcTreeSignature also detects Private Mode /shared/.src-draft overlay edits', async () => {
+  const { srcTreeSignature } = await import('../../docs/tutorial/templates/desktop/live-preview.mjs');
+  let draftEntries = [];
+  /** @type {import('@tendriller/kit/helpers/source-preview').PreviewOs} */
+  const os = fake({
+    file: () => ({ readText: async () => '' }),
+    tree: dir => ({
+      list: async () => (dir === '/shared/.src-draft' ? draftEntries : [{ path: '/src/index.html', kind: 'file', size: 120, version: 1 }]),
+    }),
+    run: async () => ({ ok: true, stdout: 'abc1234\n', exitCode: 0 }),
+  });
+  const baseSig = await srcTreeSignature(os, null, '/src');
+  draftEntries = [{ path: '/shared/.src-draft/index.html', kind: 'file', size: 132, version: 1 }];
+  const draftSig = await srcTreeSignature(os, null, '/src');
+  assert.notEqual(draftSig, baseSig, 'saving a private /src draft must change srcTreeSignature');
+});
+
+test('diffLines, parseFileLocation, extractBuildErrorLocation, and longestCommonPrefix handle positive and negative cases', async () => {
+  const { diffLines, parseFileLocation, extractBuildErrorLocation, longestCommonPrefix } = await import('../../docs/tutorial/templates/desktop/diff-utils.mjs');
+
+  // diffLines: identical -> 0 changes
+  const same = diffLines('a\nb\nc', 'a\nb\nc');
+  assert.equal(same.added, 0);
+  assert.equal(same.removed, 0);
+  assert.equal(same.rows.length, 0);
+
+  // diffLines: targeted edit keeps context and marks del/add accurately
+  const edited = diffLines('line1\nline2\nline3\nline4', 'line1\nline2-new\nline3\nline4\nline5');
+  assert.equal(edited.added, 2);
+  assert.equal(edited.removed, 1);
+  assert.ok(edited.rows.some(r => r.type === 'del' && r.text === 'line2' && r.oldLine === 2));
+  assert.ok(edited.rows.some(r => r.type === 'add' && r.text === 'line2-new' && r.newLine === 2));
+  assert.ok(edited.rows.some(r => r.type === 'add' && r.text === 'line5' && r.newLine === 5));
+
+  // parseFileLocation
+  assert.deepEqual(parseFileLocation('/shared/app/page.tsx:14:2'), { path: '/shared/app/page.tsx', line: 14, col: 2 });
+  assert.deepEqual(parseFileLocation('/src/index.html:9'), { path: '/src/index.html', line: 9, col: null });
+  assert.deepEqual(parseFileLocation('/src/index.html'), { path: '/src/index.html', line: null, col: null });
+  assert.deepEqual(parseFileLocation('/src/index.html:abc'), { path: '/src/index.html:abc', line: null, col: null });
+
+  // extractBuildErrorLocation
+  assert.deepEqual(extractBuildErrorLocation('Error in /mnt/shared/app/page.tsx:22:5: Unexpected token'), { path: '/shared/app/page.tsx', line: 22, col: 5 });
+  assert.deepEqual(extractBuildErrorLocation('Syntax error at page.mjs:7:12', '/src'), { path: '/src/page.mjs', line: 7, col: 12 });
+  assert.equal(extractBuildErrorLocation('Build failed without line numbers'), null);
+
+  // longestCommonPrefix
+  assert.equal(longestCommonPrefix(['/shared/app/page.tsx', '/shared/app/page.mjs']), '/shared/app/page.');
+  assert.equal(longestCommonPrefix(['alpha', 'beta']), '');
+  assert.equal(longestCommonPrefix([]), '');
+});

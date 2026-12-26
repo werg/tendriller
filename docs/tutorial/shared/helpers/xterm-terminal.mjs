@@ -146,6 +146,7 @@ function stripAnsi(text) {
  * @param {(() => unknown) | null} [options.onInterrupt]
  * @param {((size: TerminalSize) => unknown) | null} [options.onResize]
  * @param {((path: string) => unknown) | null} [options.onOpenPath]
+ * @param {((url: string) => unknown) | null} [options.onOpenUrl]
  * @param {((files: File[]) => unknown) | null} [options.onDropFiles]
  * @param {number} [options.predictMinCol]
  * @param {boolean} [options.predictStyled]
@@ -165,6 +166,7 @@ export function createXtermTerminal(container, {
   onInterrupt = null,
   onResize = null,
   onOpenPath = null,
+  onOpenUrl = null,
   onDropFiles = null,
   predictMinCol = 0,
   predictStyled = false,
@@ -194,6 +196,8 @@ export function createXtermTerminal(container, {
   let cursor = 0;
   let busy = false;
   let promptActive = false;
+  /** @type {{ query: string, matchIdx: number, savedLine: string, savedCursor: number } | null} */
+  let reverseSearch = null;
   /** What was typed while a command ran, key by key: the prompt or the program it opened gets it. @type {string[]} */
   let ahead = [];
 
@@ -372,8 +376,8 @@ export function createXtermTerminal(container, {
     if (onInterrupt) void onInterrupt();
   };
 
-  // File paths and addresses open with Ctrl+click (⌘ on a Mac), or a tap: (`/shared/...`, `/home/...`, `/mnt/...`) and HTTP(S) URLs
-  const LINK_RE = /(?:https?:\/\/[^\s"'<>()]+|\/(?:mnt\/)?(?:shared|home)\/[A-Za-z0-9._/@-]+)/gu;
+  // File paths (including `/src/...` and `:line:col`) and HTTP(S) URLs open with Ctrl/Cmd+click or tap
+  const LINK_RE = /(?:https?:\/\/[^\s"'<>()]+|\/(?:mnt\/)?(?:shared|home|src)\/[A-Za-z0-9._/@-]+(?::\d+(?::\d+)?)?)/gu;
   const linkProvider = typeof term.registerLinkProvider === 'function' ? term.registerLinkProvider({
     provideLinks(lineNumber, callback) {
       const line = term.buffer.active.getLine(lineNumber - 1);
@@ -394,7 +398,11 @@ export function createXtermTerminal(container, {
           activate(/** @type {MouseEvent} */ event, /** @type {string} */ linkText) {
             if (!followsLink(event, { touch: Boolean(globalThis.matchMedia?.('(pointer: coarse)')?.matches) })) return;
             if (/^https?:\/\//u.test(linkText)) {
-              window.open(linkText, '_blank', 'noopener,noreferrer');
+              if (onOpenUrl && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/iu.test(linkText)) {
+                void onOpenUrl(linkText);
+              } else {
+                window.open(linkText, '_blank', 'noopener,noreferrer');
+              }
             } else if (onOpenPath) {
               const normalized = linkText.startsWith('/mnt/') ? linkText.slice(4) : linkText;
               void onOpenPath(normalized);
@@ -831,17 +839,51 @@ export function createXtermTerminal(container, {
       hintEl.hidden = true;
       return;
     }
+    const lastSpace = prefix.lastIndexOf(' ');
+    const token = prefix.slice(lastSpace + 1);
     if (items.length === 1) {
-      const lastSpace = prefix.lastIndexOf(' ');
-      const next = (lastSpace >= 0 ? `${prefix.slice(0, lastSpace + 1)}${items[0]}` : items[0]) + ' ';
+      const suffix = items[0].endsWith('/') ? '' : ' ';
+      const next = (lastSpace >= 0 ? `${prefix.slice(0, lastSpace + 1)}${items[0]}` : items[0]) + suffix;
       lineBuf = next + lineBuf.slice(cursor);
       cursor = next.length;
       hintEl.hidden = true;
       redrawInlinePrompt();
       return;
     }
+    // Extend to the longest common prefix across candidates (bash/zsh style)
+    let common = items[0];
+    for (let i = 1; i < items.length; i++) {
+      let k = 0;
+      const max = Math.min(common.length, items[i].length);
+      while (k < max && common.charCodeAt(k) === items[i].charCodeAt(k)) k++;
+      common = common.slice(0, k);
+      if (!common) break;
+    }
+    if (common.length > token.length) {
+      const next = lastSpace >= 0 ? `${prefix.slice(0, lastSpace + 1)}${common}` : common;
+      lineBuf = next + lineBuf.slice(cursor);
+      cursor = next.length;
+      redrawInlinePrompt();
+    }
     hintEl.textContent = items.join('   ');
     hintEl.hidden = false;
+  };
+
+  const findReverseMatch = (/** @type {string} */ query, /** @type {number} */ startIdx) => {
+    const q = query.toLowerCase();
+    for (let i = Math.min(startIdx, history.length - 1); i >= 0; i--) {
+      if (!q || String(history[i]).toLowerCase().includes(q)) return i;
+    }
+    return -1;
+  };
+
+  const drawReverseSearch = () => {
+    if (!reverseSearch) return;
+    const matched = reverseSearch.matchIdx >= 0 ? String(history[reverseSearch.matchIdx] ?? '') : '';
+    const label = reverseSearch.matchIdx >= 0 ? 'reverse-i-search' : 'failed reverse-i-search';
+    promptActive = true;
+    term.write(`${rewindToPromptStart()}\x1b[2m(${label})\`${reverseSearch.query}\`: \x1b[0m${matched}`);
+    promptCursorRowOffset = 0;
   };
 
   // Native xterm key handling
@@ -854,6 +896,60 @@ export function createXtermTerminal(container, {
     if (!isInlineShell || busy) {
       if (data === '\x03' && onInterrupt) triggerInterrupt();
       else if (isInlineShell) typeAhead(data);
+      return;
+    }
+    if (reverseSearch) {
+      if (data === '\x12') { // Ctrl+R: cycle to older match
+        const nextIdx = findReverseMatch(reverseSearch.query, reverseSearch.matchIdx - 1);
+        if (nextIdx >= 0) reverseSearch.matchIdx = nextIdx;
+        drawReverseSearch();
+        return;
+      }
+      if (data === '\x03' || data === '\x07' || data === '\x1b') { // Ctrl+C / Ctrl+G / Esc cancels
+        lineBuf = reverseSearch.savedLine;
+        cursor = reverseSearch.savedCursor;
+        reverseSearch = null;
+        redrawInlinePrompt();
+        return;
+      }
+      if (data === '\r') { // Enter runs the matched command immediately
+        const cmd = reverseSearch.matchIdx >= 0 ? String(history[reverseSearch.matchIdx] ?? '') : reverseSearch.savedLine;
+        reverseSearch = null;
+        lineBuf = cmd;
+        cursor = cmd.length;
+        void submitLine(lineBuf, { echoed: false });
+        return;
+      }
+      if (data === '\t' || data === '\x1b[C' || data === '\x1b[D' || data === '\x05' || data === '\x01') {
+        const cmd = reverseSearch.matchIdx >= 0 ? String(history[reverseSearch.matchIdx] ?? '') : reverseSearch.savedLine;
+        reverseSearch = null;
+        lineBuf = cmd;
+        cursor = data === '\x01' ? 0 : cmd.length;
+        redrawInlinePrompt();
+        return;
+      }
+      if (data === '\x7f' || data === '\b') {
+        reverseSearch.query = reverseSearch.query.slice(0, -1);
+        reverseSearch.matchIdx = findReverseMatch(reverseSearch.query, history.length - 1);
+        drawReverseSearch();
+        return;
+      }
+      if (!data.startsWith('\x1b') && data >= ' ') {
+        reverseSearch.query += data;
+        reverseSearch.matchIdx = findReverseMatch(reverseSearch.query, history.length - 1);
+        drawReverseSearch();
+        return;
+      }
+      return;
+    }
+    if (data === '\x12') { // Ctrl+R enters reverse history search
+      reverseSearch = {
+        query: '',
+        matchIdx: history.length - 1,
+        savedLine: lineBuf,
+        savedCursor: cursor,
+      };
+      drawReverseSearch();
       return;
     }
     if (data === '\x03') {

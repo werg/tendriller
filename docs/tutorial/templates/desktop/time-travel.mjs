@@ -22,6 +22,7 @@ import { desktopShortcuts } from './desktop-keys.mjs';
 import { registerTourStep } from './tour.mjs';
 import { createForkShelf, diffSections, diffSummary } from './machine-forks.mjs';
 import { addWindowMenuItem } from './window-menu.mjs';
+import { diffLines } from './diff-utils.mjs';
 
 /** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
 /** @typedef {import('@chronolog/wasm-os/timeline').PastView} PastView */
@@ -64,7 +65,18 @@ const STYLE = `
 #tt-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-2) max(var(--os-space-3), var(--tray-reserve, 12px)) var(--os-space-2) var(--os-space-3);
   background:var(--os-surface);border-top:1px solid var(--os-line);color:var(--os-ink);font:var(--os-text-sm)/1.3 var(--os-font-sans)}
 #tt-bar[hidden]{display:none}
-#tt-bar .tt-range{flex:1 1 220px;min-width:160px;accent-color:var(--os-warn)}
+#tt-bar .tt-range{flex:1 1 220px;min-width:160px;accent-color:var(--os-warn);width:100%}
+#tt-bar .tt-track-wrap{flex:1 1 220px;min-width:160px;display:grid;gap:2px}
+#tt-bar .tt-markers{position:relative;height:10px;width:100%}
+#tt-bar .tt-dot{position:absolute;top:1px;width:8px;height:8px;padding:0;border:0;border-radius:99px;transform:translateX(-50%);cursor:pointer;opacity:.85;background:var(--os-info,#38bdf8)}
+#tt-bar .tt-dot[data-tone=self]{background:var(--os-accent,#6ed39f)}
+#tt-bar .tt-dot[data-tone=agent]{background:var(--os-violet,#c4b5fd)}
+#tt-bar .tt-dot[data-tone=fork]{background:var(--os-warn,#f3b544)}
+#tt-bar .tt-dot[aria-current=true]{transform:translateX(-50%) scale(1.45);opacity:1;outline:2px solid var(--os-ink)}
+.tt-diff-box{width:100%;margin:4px 0 6px;padding:6px 8px;border-radius:var(--os-r-sm);background:var(--os-surface-2);font:11.5px/1.4 var(--os-font-mono);max-height:14rem;overflow:auto;white-space:pre-wrap;word-break:break-word}
+.tt-diff-add{background:rgba(110,211,159,.14);color:var(--os-ok,#6ed39f);padding:0 4px}
+.tt-diff-del{background:rgba(240,123,77,.14);color:var(--os-danger,#f07b4d);padding:0 4px}
+.tt-diff-ctx{padding:0 4px;opacity:.78}
 #tt-bar output{flex:1 1 100%;order:9;color:var(--os-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media (min-width:760px){#tt-bar output{flex:0 1 38%;order:0}}
 .tt-viewing-past #desktop{filter:saturate(.35) opacity(.25)}
@@ -287,15 +299,49 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     // agent chip's "Review & rewind", the Welcome checklist and Alt+Shift+[ (`open()`).
 
     const range = el(doc, 'input', { type: 'range', min: '0', max: '0', value: '0', className: 'tt-range', 'aria-label': 'Moment to show' });
+    const markers = el(doc, 'div', { className: 'tt-markers', 'aria-label': 'Timeline event markers' });
+    const trackWrap = el(doc, 'div', { className: 'tt-track-wrap' }, range, markers);
     const output = el(doc, 'output', { 'aria-live': 'off' }, 'Now');
-    const back = button('', { variant: 'ghost', size: 'sm', label: 'One moment earlier', title: 'One moment earlier (Alt+Shift+[)', onClick: () => void timeline?.step(-1) });
+    const back = button('', { variant: 'ghost', size: 'sm', label: 'One moment earlier', title: 'One moment earlier (Alt+Shift+[)', onClick: () => { stopPlay(); void timeline?.step(-1); } });
     back.textContent = '◀';
-    const fwd = button('', { variant: 'ghost', size: 'sm', label: 'One moment later', title: 'One moment later (Alt+Shift+])', onClick: () => void timeline?.step(+1) });
+    const fwd = button('', { variant: 'ghost', size: 'sm', label: 'One moment later', title: 'One moment later (Alt+Shift+])', onClick: () => { stopPlay(); void timeline?.step(+1); } });
     fwd.textContent = '▶';
-    const now = button('Now', { variant: 'primary', size: 'sm', title: 'Back to the present', onClick: () => timeline?.backToNow() });
+    /** @type {ReturnType<typeof setInterval> | null} */
+    let playTimer = null;
+    const stopPlay = () => {
+      if (playTimer) { clearInterval(playTimer); playTimer = null; }
+      playBtn.textContent = '▶ Play';
+      playBtn.setAttribute('aria-pressed', 'false');
+    };
+    const playBtn = button('▶ Play', {
+      variant: 'ghost',
+      size: 'sm',
+      title: 'Animate through workspace history',
+      onClick: () => {
+        if (playTimer) { stopPlay(); return; }
+        const list = moments();
+        if (list.length < 2) return;
+        playBtn.textContent = '⏸ Pause';
+        playBtn.setAttribute('aria-pressed', 'true');
+        if (timeline?.state.mode !== 'past') void timeline?.view(0);
+        playTimer = setInterval(() => {
+          const cur = timeline?.state;
+          if (!cur || cur.mode !== 'past') { stopPlay(); return; }
+          const idx = cur.moments.findIndex(m => m.id === cur.selected?.id);
+          if (idx < 0 || idx >= cur.moments.length - 1) {
+            stopPlay();
+            timeline?.backToNow();
+            return;
+          }
+          void timeline?.step(+1);
+        }, 900);
+      },
+    });
+    playBtn.setAttribute('aria-pressed', 'false');
+    const now = button('Now', { variant: 'primary', size: 'sm', title: 'Back to the present', onClick: () => { stopPlay(); timeline?.backToNow(); } });
     now.dataset.action = 'tt-now';
-    const close = button('×', { variant: 'ghost', size: 'sm', label: 'Close history', onClick: () => { timeline?.backToNow(); showBar(false); } });
-    const bar = el(doc, 'section', { id: 'tt-bar', hidden: true, 'aria-label': 'History of this computer' }, badge('History', 'warn', { dot: false }), back, range, fwd, now, output, close);
+    const close = button('×', { variant: 'ghost', size: 'sm', label: 'Close history', onClick: () => { stopPlay(); timeline?.backToNow(); showBar(false); } });
+    const bar = el(doc, 'section', { id: 'tt-bar', hidden: true, 'aria-label': 'History of this computer' }, badge('History', 'warn', { dot: false }), back, playBtn, trackWrap, fwd, now, output, close);
     if (taskbar?.parentNode) taskbar.parentNode.insertBefore(bar, taskbar); else chassis.append(bar);
 
     // Scrubbing shows the moment's text at once and opens the machine there when the thumb rests
@@ -303,6 +349,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     let settle;
     const moments = () => timeline?.state.moments ?? [];
     range.addEventListener('input', () => {
+      stopPlay();
       const i = Number(range.value);
       const m = i >= moments().length - 1 ? null : moments()[i];
       output.textContent = m ? momentText(m, { who }) : 'Now';
@@ -328,6 +375,43 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       range.disabled = count < 2;
       const index = state.mode === 'past' ? state.moments.findIndex(m => m.id === state.selected?.id) : count - 1;
       range.value = String(Math.max(0, index));
+      playBtn.disabled = count < 2;
+      // Render color-coded clickable event dots along the timeline track
+      if (count >= 2) {
+        const stride = Math.max(1, Math.ceil(count / 60));
+        /** @type {HTMLButtonElement[]} */
+        const dots = [];
+        for (let i = 0; i < count; i += stride) {
+          const m = state.moments[i];
+          const text = momentText(m, { who });
+          const tone = /fork/iu.test(text)
+            ? 'fork'
+            : /agent/iu.test(text)
+              ? 'agent'
+              : m?.author === deps?.session?.publicKeyHex
+                ? 'self'
+                : 'peer';
+          const pct = count > 1 ? (i / (count - 1)) * 100 : 100;
+          const dot = el(doc, 'button', {
+            type: 'button',
+            className: 'tt-dot',
+            title: text,
+            'aria-label': text,
+            'aria-current': String(i === index),
+            dataset: { tone },
+          });
+          dot.style.left = `${pct.toFixed(2)}%`;
+          dot.onclick = () => {
+            stopPlay();
+            if (i >= count - 1) timeline?.backToNow();
+            else void timeline?.view(i);
+          };
+          dots.push(dot);
+        }
+        markers.replaceChildren(...dots);
+      } else {
+        markers.replaceChildren();
+      }
       output.textContent = state.loading && !count ? 'Loading history…' : state.error ? 'History unavailable: ' + state.error
         : state.mode === 'past' ? momentText(state.selected, { who }) : count ? `Now · ${count === 1 ? '1 moment' : `${count} moments`}` : 'Now · nothing has changed yet';
       range.setAttribute('aria-valuetext', output.textContent);
@@ -571,10 +655,59 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
         if (item.kind === 'process') return null;
         return button(`Open in ${target.label}`, { size: 'sm', variant: 'ghost', onClick: () => { dialog.close('open'); target.open(item); } });
       };
+      const readFileText = async (/** @type {Machine} */ machine, /** @type {string} */ path) => {
+        const res = /** @type {string | { text?: unknown } | null | undefined} */ (await machine.query('vfs', { query: 'readRange', arguments: { path, length: PREVIEW_BYTES, encoding: 'utf8' } }).catch(() => null));
+        return typeof res === 'string' ? res : typeof res?.text === 'string' ? res.text : '';
+      };
+      const renderItemRow = (/** @type {DiffItem} */ item) => {
+        const li = el(doc, 'li', { dataset: { kind: item.kind, id: item.id } },
+          el(doc, 'code', {}, item.id), item.text ? ' ' + item.text : null, ...item.sides.map(side => sideButton(side, item)));
+        if (item.kind === 'file') {
+          /** @type {HTMLElement | null} */
+          let diffBox = null;
+          const diffBtn = button('Diff', {
+            size: 'sm',
+            variant: 'ghost',
+            onClick: async () => {
+              if (diffBox) {
+                diffBox.remove();
+                diffBox = null;
+                diffBtn.textContent = 'Diff';
+                return;
+              }
+              diffBtn.disabled = true;
+              try {
+                const [beforeText, afterText] = await Promise.all([
+                  readFileText(left.machine, item.id),
+                  readFileText(right.machine, item.id),
+                ]);
+                const { rows, added, removed } = diffLines(beforeText, afterText);
+                diffBox = el(doc, 'div', { className: 'tt-diff-box' });
+                if (!rows.length) {
+                  diffBox.textContent = 'Identical UTF-8 preview (binary or metadata change).';
+                } else {
+                  diffBox.append(el(doc, 'div', { className: 'tt-note' }, `+${added} / -${removed} lines (${left.label} → ${right.label})`));
+                  for (const row of rows.slice(0, 180)) {
+                    const cls = row.type === 'add' ? 'tt-diff-add' : row.type === 'del' ? 'tt-diff-del' : 'tt-diff-ctx';
+                    const mark = row.type === 'add' ? '+' : row.type === 'del' ? '-' : ' ';
+                    const num = row.newLine ?? row.oldLine ?? '';
+                    diffBox.append(el(doc, 'div', { className: cls }, `${String(num).padStart(4, ' ')} ${mark} ${row.text}`));
+                  }
+                }
+                li.append(diffBox);
+                diffBtn.textContent = 'Hide diff';
+              } finally {
+                diffBtn.disabled = false;
+              }
+            },
+          });
+          li.append(diffBtn);
+        }
+        return li;
+      };
       body.replaceChildren(el(doc, 'p', { dataset: { summary: 'true' } }, summary), ...sections.flatMap(section => [
         el(doc, 'h3', {}, `${section.title} (${section.total})`),
-        el(doc, 'ul', {}, section.items.map(item => el(doc, 'li', { dataset: { kind: item.kind, id: item.id } },
-          el(doc, 'code', {}, item.id), item.text ? ' ' + item.text : null, ...item.sides.map(side => sideButton(side, item)))),
+        el(doc, 'ul', {}, section.items.map(renderItemRow),
           section.more ? el(doc, 'li', { className: 'tt-note' }, `and ${section.more} more`) : null),
       ]));
     } catch (error) {

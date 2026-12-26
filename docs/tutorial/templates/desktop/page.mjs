@@ -82,6 +82,7 @@ const loadEgress = lazyModule(() => import('./egress-approval.mjs'));
 const loadRootRuns = lazyModule(() => import('./root-runs.mjs'));
 const loadInvite = lazyModule(() => import('./invite.mjs'));
 const loadSharedBrowser = lazyModule(() => import('./shared-browser.mjs'));
+const loadNixPackages = lazyModule(() => import('./nix-packages.mjs'));
 
 // The shapes the Desktop passes around. Modules take `Pick<DesktopContext, …>` of what they use.
 /** @typedef {import('./desktop-store.mjs').DesktopWindow} DesktopWindow */
@@ -1947,9 +1948,13 @@ const boot = async () => {
             const localOs = privateExplorerOs(localVfsAdapter(branch, 'vfs'));
             const localSession = /** @type {import('./workspace-apps.mjs').ExplorerSession} the branch answers the explorer's queries */ (/** @type {unknown} */ ({
               applicationId: configuration?.applicationId ?? 'private-os',
-              query: (/** @type {Parameters<DesktopBranch['query']>[0]} */ topic, /** @type {Parameters<DesktopBranch['query']>[1]} */ input) => branch.query(topic, input),
+              content: session?.content,
+              query: (/** @type {Parameters<DesktopBranch['query']>[0]} */ topic, /** @type {Parameters<DesktopBranch['query']>[1]} */ input) =>
+                (topic === 'source' || topic === 'source/desktop' || topic === '$publications') && session
+                  ? session.query(topic, input)
+                  : branch.query(topic, input),
             }));
-            return createFileExplorer(body, { os: localOs, session: localSession, canWrite: () => true, onPreview, activity });
+            return createFileExplorer(body, { os: localOs, session: localSession, canWrite: () => true, onPreview, privateSrc: true, activity });
           }
           return createFileExplorer(body, { os, session, canWrite, whereFrom: path => desktopTrust.openFile(path),
             copyLink: path => timeTravel.copyLink({ file: path }, path), onPreview, activity });
@@ -1959,7 +1964,7 @@ const boot = async () => {
           const initialDir = win.initialDir === '/src' ? '/src' : '/shared/app';
           if (isPrivateMode()) {
             const localOs = privatePreviewOs(localVfsAdapter(ensureLocalSandboxBranch(), 'vfs'));
-            return createLivePreview(body, { os: localOs, initialDir, canWrite: () => true, onOpenFile: path => openFileInWorkspace(path) });
+            return createLivePreview(body, { os: localOs, session, initialDir, privateSrc: true, canWrite: () => true, onOpenFile: path => openFileInWorkspace(path) });
           }
           let reportedErrorBefore = false;
           const onTelemetry = (/** @type {import('./live-preview.mjs').Telemetry} */ payload) => {
@@ -2097,10 +2102,21 @@ const boot = async () => {
 
   function renderInspector(/** @type {PageWindow | undefined} */ win) {
     const proc = procOf(win);
+    const marks = (performance.getEntriesByType?.('mark') ?? [])
+      .filter(e => /^(?:desktop|runtime|worker)\b/u.test(e.name))
+      .slice(-10)
+      .map(e => `  ${e.name}: ${Math.round(e.startTime)} ms`);
+    const measures = (performance.getEntriesByType?.('measure') ?? [])
+      .filter(e => /^(?:desktop|runtime|worker)\b/u.test(e.name))
+      .slice(-10)
+      .map(e => `  ${e.name}: ${Math.round(e.duration)} ms`);
     $('inspector-data').textContent = [
       `Database Merkle root: ${snapshot.dbRoot ?? '—'}`,
+      `Direct WebRTC peers: ${directPeerCount}`,
       ...(proc ? [`Checkpoint: ${proc.checkpointRoot ?? '—'}`, `RAM root: ${proc.ramRoot ?? '—'}`,
         `Package CAS reference: ${proc.descriptorRef ?? '—'}`, `Fuel used: ${proc.fuelUsed ?? '0'}`] : []),
+      ...(marks.length ? ['', 'Boot & lifecycle marks:', ...marks] : []),
+      ...(measures.length ? ['', 'Recent execution measures:', ...measures] : []),
     ].join('\n');
   }
   $('workspace-inspector').ontoggle = () => {
@@ -2903,6 +2919,21 @@ const boot = async () => {
     void openFileInWorkspace('/src/index.html');
   };
 
+  const openNixPackages = () => {
+    void loadNixPackages().then(({ openNixPackagesDialog }) => {
+      openNixPackagesDialog({
+        installedPackages: () => Object.keys(snapshot.os?.packages ?? {}),
+        isShared: () => sharedScope(),
+        runInTerminal: async cmd => {
+          minimizeWelcome();
+          const id = await openTerminal({ shared: sharedScope() });
+          const terminal = await untilMounted(id);
+          void terminal.runCommand?.(cmd);
+        },
+      });
+    }).catch(reportError);
+  };
+
   const dock = mountDesktopDock({ getOs: () => os, launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
     openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, reportError,
     openConnectAgent,
@@ -2910,6 +2941,7 @@ const boot = async () => {
     openPrivately: button => (sharedScope() && privateLaunch(button) ? () => launchPrivately(button) : null),
     openCustomize: openCustomizePanel,
     openEditDesktop,
+    openNixPackages,
     openSharedRooms: () => openSharedVms(),
     commands: paletteCommands,
     toggleTheme: () => {

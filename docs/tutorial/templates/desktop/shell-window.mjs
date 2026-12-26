@@ -255,6 +255,10 @@ export function createShellWindowMounter(ctx) {
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
       prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
       onOpenPath: (/** @type {string} */ path) => void openFileInWorkspace(path),
+      onOpenUrl: () => {
+        const previewBtn = document.getElementById('open-preview');
+        previewBtn?.click();
+      },
       onDropFiles: (/** @type {File[]} */ files) => activity.track('Upload', async report => {
         const os = getOs();
         for (let i = 0; i < files.length; i++) {
@@ -276,16 +280,30 @@ export function createShellWindowMounter(ctx) {
         const os = getOs();
         const lastSpace = prefix.lastIndexOf(' ');
         const token = prefix.slice(lastSpace + 1);
-        const candidates = new Set(['ls', 'll', 'la', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'npx', 'pip', 'pytest', 'node', 'js', 'py', 'python', 'python3', 'curl', 'wget', 'make', 'zip', 'unzip', 'chmod', 'ln', 'file', 'dd', 'timeout', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'wcc', 'oxc', 'ast', 'clear', 'help']);
-        for (const name of Object.keys(snapshot.os?.packages ?? {})) candidates.add(name);
-        for (const name of snapshot.jobs ?? []) candidates.add(name);
+        const isFirstWord = lastSpace < 0;
+        const candidates = new Set();
+        if (isFirstWord && !token.includes('/')) {
+          for (const c of ['ls', 'll', 'la', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'npx', 'pip', 'pytest', 'node', 'js', 'py', 'python', 'python3', 'curl', 'wget', 'make', 'zip', 'unzip', 'chmod', 'ln', 'file', 'dd', 'timeout', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'wcc', 'oxc', 'ast', 'pkg', 'clear', 'help']) candidates.add(c);
+          for (const name of Object.keys(snapshot.os?.packages ?? {})) candidates.add(name);
+          for (const name of snapshot.jobs ?? []) candidates.add(name);
+        }
         try {
-          const vfsPath = cwd.startsWith('/mnt') ? (cwd.slice(4) || '/') : '/';
-          /** @type {{ name?: string, path: string }[]} */
-          const entries = branch ? /** @type {{ path: string }[]} */ (await branch.query('vfs', { query: 'readdir', arguments: { path: vfsPath } })) : await os.tree(vfsPath).list();
-          for (const entry of entries) candidates.add(entry.name ?? /** @type {string} */ (entry.path.split('/').pop()));
+          const slashIdx = token.lastIndexOf('/');
+          const dirPrefix = slashIdx >= 0 ? token.slice(0, slashIdx + 1) : '';
+          const leafPrefix = slashIdx >= 0 ? token.slice(slashIdx + 1) : token;
+          const resolvedDir = dirPrefix ? normalizeMountPath(cwd, dirPrefix) : cwd;
+          const vfsPath = resolvedDir.startsWith('/mnt') ? (resolvedDir.slice(4) || '/') : resolvedDir;
+          /** @type {{ name?: string, path: string, kind?: string }[]} */
+          const entries = branch
+            ? /** @type {{ path: string, kind?: string }[]} */ (await branch.query('vfs', { query: 'readdir', arguments: { path: vfsPath } }))
+            : await os.tree(vfsPath).list();
+          for (const entry of entries) {
+            const name = entry.name ?? /** @type {string} */ (entry.path.split('/').pop());
+            if (!name || !name.startsWith(leafPrefix)) continue;
+            candidates.add(`${dirPrefix}${name}${entry.kind === 'dir' ? '/' : ''}`);
+          }
         } catch (error) { backgroundError(error, 'Reading terminal completions'); }
-        return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 12);
+        return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 16);
       },
       onSubmit: (/** @type {string} */ raw) => progress('Terminal', async report => {
         const snapshot = getSnapshot();

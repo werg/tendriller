@@ -8,6 +8,9 @@ import { diffSurface, observePaths } from '@tendriller/kit/helpers/interaction';
 import { followOutput } from '@chronolog/wasm-os/run-output';
 import { resolveDesktopDomain } from './domain-id.mjs';
 import { keyLabel } from './desktop-keys.mjs';
+import { diffLines, parseFileLocation } from './diff-utils.mjs';
+
+const PRIVATE_SRC_DRAFT_PREFIX = '/shared/.src-draft';
 
 /** @typedef {ReturnType<typeof observePaths>} ObservedPaths */
 /** @typedef {{ phase: string, changes: { key: unknown, label: string }[] }} Comparison */
@@ -228,6 +231,7 @@ export function privateExplorerOs(drive) {
  * @param {((path: string) => unknown) | null} [options.whereFrom]
  * @param {((path: string) => unknown) | null} [options.copyLink]
  * @param {((path: string) => unknown) | null} [options.onPreview]
+ * @param {boolean} [options.privateSrc]
  * @param {import('./page.mjs').DesktopContext['activity'] | null} [options.activity]
  */
 export function createFileExplorer(container, {
@@ -240,6 +244,8 @@ export function createFileExplorer(container, {
   copyLink = null,
   // "Live Preview": open web app files right in the Live Preview window
   onPreview = null,
+  // Private Mode `/src` live editing writes to a local VFS draft overlay (`/shared/.src-draft/*`)
+  privateSrc = false,
   activity = null,
 }) {
   const trackFiles = (/** @type {string} */ detail, /** @type {(report: (detail: string, progress?: { fraction: number }) => unknown) => Promise<unknown>} */ fn) => (activity ? activity.track('Files', fn, { detail }) : fn(() => {}));
@@ -342,6 +348,10 @@ export function createFileExplorer(container, {
     linkBtn.hidden = true;
     previewBtn.hidden = true;
     svgToggleBtn.hidden = true;
+    diffBtn.hidden = true;
+    revertBtn.hidden = true;
+    diffDrawer.hidden = true;
+    diffOpen = false;
     viewerBody.replaceChildren();
     currentDir = '/';
     expanded.clear();
@@ -400,9 +410,13 @@ export function createFileExplorer(container, {
   const fileBtns = document.createElement('div');
   fileBtns.className = 'fe-file-btns';
   const saveBtn = makeBtn('Save', 'Save changes to VFS (Ctrl/Cmd+S)', 'save', 'primary');
+  const diffBtn = makeBtn('Diff', 'Show line diff against saved/published content', 'diff');
+  const revertBtn = makeBtn('Revert', 'Discard edits and restore saved/published version', 'revert');
   const svgToggleBtn = makeBtn('Source', 'Toggle SVG preview / source', 'svg-toggle');
   const delBtn = makeBtn('Delete', 'Delete this file from VFS', 'delete');
   saveBtn.hidden = true;
+  diffBtn.hidden = true;
+  revertBtn.hidden = true;
   svgToggleBtn.hidden = true;
   delBtn.hidden = true;
   const whereBtn = makeBtn('Where from?', 'Which command made this file, who ran it, when, and whether your browser checked it', 'where-from');
@@ -419,8 +433,13 @@ export function createFileExplorer(container, {
       else if (selectedPath) void onPreview(selectedPath);
     };
   }
-  fileBtns.append(previewBtn, whereBtn, linkBtn, saveBtn, svgToggleBtn, delBtn);
+  fileBtns.append(previewBtn, diffBtn, revertBtn, whereBtn, linkBtn, saveBtn, svgToggleBtn, delBtn);
   fileHead.append(fileMeta, fileBtns);
+
+  const diffDrawer = document.createElement('div');
+  diffDrawer.className = 'fe-diff-drawer';
+  diffDrawer.hidden = true;
+  diffDrawer.style.cssText = 'max-height:220px;overflow:auto;border-bottom:1px solid var(--border,rgba(128,128,128,.22));background:var(--os-surface-2,#121c17);font:11.5px/1.4 var(--font-mono,monospace);padding:6px 10px';
 
   sqlBar = document.createElement('form');
   sqlBar.className = 'fe-sql-bar';
@@ -515,7 +534,7 @@ export function createFileExplorer(container, {
 
   const viewerBody = document.createElement('div');
   viewerBody.className = 'fe-viewer';
-  right.append(fileHead, sqlBar, viewerBody);
+  right.append(fileHead, sqlBar, diffDrawer, viewerBody);
 
   split.append(left, right);
   root.append(toolbar, createBar, split);
@@ -531,6 +550,10 @@ export function createFileExplorer(container, {
   /** @type {import('@tendriller/kit/helpers/code-editor').CodeEditor | null} */
   let editor = null;
   let dirty = false;
+  let diffOpen = false;
+  /** @type {string | null} */
+  let baselineText = null;
+  let hasPrivateDraft = false;
   let svgSourceMode = false;
   /** @type {string | null} */
   let createMode = null; // 'file' | 'folder'
@@ -595,7 +618,30 @@ export function createFileExplorer(container, {
     crumbsEl.replaceChildren(...items);
   };
 
-  const isEditableSrc = () => activeMount === 'src' && Boolean(selectedPath) && selectedPath !== '/.meta.json' && Boolean(session?.content);
+  const isEditableSrc = () => activeMount === 'src' && Boolean(selectedPath) && selectedPath !== '/.meta.json' && (privateSrc || Boolean(session?.content));
+  const renderDiffDrawer = () => {
+    if (!diffOpen || !editor || baselineText === null) { diffDrawer.hidden = true; return; }
+    const { rows, added, removed, truncated } = diffLines(baselineText, editor.getValue());
+    diffDrawer.hidden = false;
+    const head = document.createElement('div');
+    head.style.cssText = 'display:flex;justify-content:space-between;margin-bottom:4px;font-weight:600;color:var(--os-muted,#9bb2a6)';
+    head.textContent = rows.length
+      ? `+${added} / -${removed} lines${truncated ? ' (large file summary)' : ''}`
+      : 'No changes compared to baseline.';
+    const pre = document.createElement('div');
+    pre.style.cssText = 'white-space:pre-wrap;word-break:break-word';
+    for (const row of rows.slice(0, 220)) {
+      const line = document.createElement('div');
+      const bg = row.type === 'add' ? 'rgba(110,211,159,.14)' : row.type === 'del' ? 'rgba(240,123,77,.14)' : 'transparent';
+      const fg = row.type === 'add' ? '#6ed39f' : row.type === 'del' ? '#f07b4d' : 'inherit';
+      line.style.cssText = `background:${bg};color:${fg};padding:0 4px`;
+      const mark = row.type === 'add' ? '+' : row.type === 'del' ? '-' : ' ';
+      const num = row.newLine ?? row.oldLine ?? '';
+      line.textContent = `${String(num).padStart(4, ' ')} ${mark} ${row.text}`;
+      pre.append(line);
+    }
+    diffDrawer.replaceChildren(head, pre);
+  };
   const syncWriteButtons = () => {
     const writableMnt = canWrite() && activeMount === 'mnt';
     const writableSrc = canWrite() && isEditableSrc();
@@ -604,6 +650,31 @@ export function createFileExplorer(container, {
     uploadBtn.disabled = !writableMnt;
     saveBtn.disabled = !(writableMnt ? (dirty && Boolean(fileRevision)) : (writableSrc && dirty)) || Boolean(savingFile);
     delBtn.disabled = !writableMnt || !fileRevision || Boolean(savingFile);
+    const hasChanges = Boolean(editor && baselineText !== null && (dirty || hasPrivateDraft));
+    diffBtn.hidden = !hasChanges;
+    revertBtn.hidden = !hasChanges || Boolean(savingFile);
+    diffBtn.setAttribute('aria-pressed', String(diffOpen));
+    if (diffOpen) renderDiffDrawer();
+  };
+  diffBtn.onclick = () => {
+    diffOpen = !diffOpen;
+    diffBtn.setAttribute('aria-pressed', String(diffOpen));
+    renderDiffDrawer();
+  };
+  revertBtn.onclick = async () => {
+    if (!editor || baselineText === null || !selectedPath) return;
+    if (activeMount === 'src' && privateSrc && hasPrivateDraft) {
+      const relPath = selectedPath.replace(/^\/+/u, '');
+      await os.file(`${PRIVATE_SRC_DRAFT_PREFIX}/${relPath}`).remove({}).catch(() => {});
+      hasPrivateDraft = false;
+    }
+    editor.setValue(baselineText);
+    dirty = false;
+    diffOpen = false;
+    diffDrawer.hidden = true;
+    fileSubEl.textContent = 'Reverted to baseline';
+    syncWriteButtons();
+    if (activeMount === 'src' && privateSrc) void refreshTree({ keepSelection: true });
   };
 
   // The tree is one Tab stop: the arrow keys move inside it, and open and close folders
@@ -765,9 +836,21 @@ export function createFileExplorer(container, {
       const text = active.getValue();
       const relPath = selectedPath.replace(/^\/+/u, '');
       const pending = savingFile = /** @type {Saving} */ ({ editor: active });
-      const saveHandle = activity?.start('Files', { detail: `Committing /src/${relPath}…` }) ?? null;
+      const saveHandle = activity?.start('Files', { detail: privateSrc ? `Saving private /src/${relPath}…` : `Committing /src/${relPath}…` }) ?? null;
       syncWriteButtons();
       try {
+        if (privateSrc) {
+          fileSubEl.textContent = 'Saving private /src draft…';
+          await os.file(`${PRIVATE_SRC_DRAFT_PREFIX}/${relPath}`).writeText(text, { mediaType: mediaTypeFor(selectedPath) });
+          if (disposed || editor !== active) return;
+          hasPrivateDraft = true;
+          dirty = text !== active.getValue();
+          fileSubEl.textContent = dirty
+            ? 'Newer edits unsaved'
+            : `✓ Saved local /src draft · ${formatBytes(text.length)} (Live Preview updates automatically)`;
+          void refreshTree({ keepSelection: true });
+          return;
+        }
         fileSubEl.textContent = 'Committing to /src…';
         const { createSourceRepo } = await loadSourceRepo();
         const repo = createSourceRepo(/** @type {Parameters<typeof createSourceRepo>[0]} src is editable only with a whole session */ (/** @type {unknown} */ (session)), { topic: activeSrcTopic });
@@ -780,6 +863,7 @@ export function createFileExplorer(container, {
         if (committed.outcome === 'conflict') throw new Error(`the branch changed first. Your commit is kept at ${committed.conflictRef}.`);
         if (committed.outcome === 'rejected') throw new Error(committed.rejectionCode ?? 'rejected');
         if (disposed || editor !== active) return;
+        baselineText = text;
         dirty = text !== active.getValue();
         const shortSha = String(committed.commitSha ?? '').slice(0, 8);
         fileSubEl.textContent = dirty
@@ -830,6 +914,7 @@ export function createFileExplorer(container, {
           return;
         }
         fileRevision = next;
+        baselineText = text;
         dirty = text !== active.getValue();
         if (pending.queued === undefined || pending.queued === text || !canWrite()) break;
         text = pending.queued;
@@ -884,7 +969,20 @@ export function createFileExplorer(container, {
       renderCrumbs();
       renderTree();
       disposeEditor();
-      const editable = activeMount === 'src' && path !== '/.meta.json' && canWrite() && Boolean(session?.content);
+      const editable = activeMount === 'src' && path !== '/.meta.json' && canWrite() && (privateSrc || Boolean(session?.content));
+      let displayText = text;
+      baselineText = text;
+      hasPrivateDraft = false;
+      if (activeMount === 'src' && privateSrc && path !== '/.meta.json') {
+        const relPath = path.replace(/^\/+/u, '');
+        const draftSnap = await os.file(`${PRIVATE_SRC_DRAFT_PREFIX}/${relPath}`).readSnapshot().catch(() => null);
+        if (typeof draftSnap?.text === 'string') {
+          displayText = draftSnap.text;
+          hasPrivateDraft = true;
+        }
+      }
+      diffOpen = false;
+      diffDrawer.hidden = true;
       filePathEl.textContent = `/${activeMount}${path}`;
       svgToggleBtn.hidden = true;
       delBtn.hidden = true;
@@ -893,14 +991,16 @@ export function createFileExplorer(container, {
       previewBtn.hidden = !(onPreview && activeMount === 'src' && path !== '/.meta.json');
       saveBtn.hidden = !editable;
       fileSubEl.textContent = editable
-        ? `${formatBytes(text.length)} · writable /src Git repo (${keyLabel('Mod+S')} commits directly)`
-        : `${formatBytes(text.length)} · live /${activeMount} mount (read-only view; edit via Terminal or Agent)`;
+        ? (privateSrc
+          ? `${formatBytes(displayText.length)} · local /src live draft${hasPrivateDraft ? ' (modified)' : ''} (${keyLabel('Mod+S')} rebuilds preview)`
+          : `${formatBytes(displayText.length)} · writable /src Git repo (${keyLabel('Mod+S')} commits directly)`)
+        : `${formatBytes(displayText.length)} · live /${activeMount} mount (read-only view; edit via Terminal or Agent)`;
       const edHost = document.createElement('div');
       edHost.className = 'fe-editor-host';
       viewerBody.replaceChildren(edHost);
       const { createCodeEditor } = editorModule;
       editor = createCodeEditor(edHost, {
-        value: text,
+        value: displayText,
         language: path,
         label: `${editable ? 'Edit' : 'View'} /${activeMount}${path}`,
         readOnly: !editable,
@@ -909,9 +1009,11 @@ export function createFileExplorer(container, {
           onChange: () => {
             if (!dirty) {
               dirty = true;
-              fileSubEl.textContent = `Unsaved edits (${keyLabel('Mod+S')} to commit to /src)`;
-              syncWriteButtons();
+              fileSubEl.textContent = privateSrc
+                ? `Unsaved local draft (${keyLabel('Mod+S')} to rebuild preview)`
+                : `Unsaved edits (${keyLabel('Mod+S')} to commit to /src)`;
             }
+            syncWriteButtons();
           },
           onSave: () => void saveCurrent(),
         } : {}),
@@ -1014,6 +1116,10 @@ export function createFileExplorer(container, {
     // Text files were read above, with the editor
     const text = /** @type {NonNullable<typeof snap>} */ (snap).text;
     if (disposed || selectedPath !== path) return;
+    baselineText = text ?? '';
+    hasPrivateDraft = false;
+    diffOpen = false;
+    diffDrawer.hidden = true;
     saveBtn.hidden = false;
     fileSubEl.textContent = `${formatBytes(text?.length ?? 0)} · ${mediaTypeFor(path)}`;
     const edHost = document.createElement('div');
@@ -1030,8 +1136,8 @@ export function createFileExplorer(container, {
         if (!dirty) {
           dirty = true;
           fileSubEl.textContent = `Unsaved edits (${keyLabel('Mod+S')} to save)`;
-          syncWriteButtons();
         }
+        syncWriteButtons();
       },
       onSave: () => void saveCurrent(),
     });
@@ -1358,24 +1464,26 @@ export function createFileExplorer(container, {
   // Keep a file opened by the caller before the first tree read lands.
   void refreshTree({ keepSelection: true });
   const openMountAwarePath = async (/** @type {unknown} */ rawPath) => {
-    const clean = String(rawPath ?? '').trim();
+    const { path: clean, line, col } = parseFileLocation(String(rawPath ?? ''));
     const mountMatch = /^\/(src|db|www|proc|sys)(\/.*)?$/u.exec(clean);
     if (mountMatch) {
       const targetMount = mountMatch[1];
       const rel = mountMatch[2] && mountMatch[2] !== '/' ? mountMatch[2] : null;
       if (activeMount !== targetMount) {
         await switchMount(targetMount, { openTarget: rel });
-        return;
+      } else if (rel) {
+        await openFile(rel);
       }
-      if (rel) await openFile(rel);
+      if (line && editor) editor.goToLine(line, col ?? 1);
       return;
     }
     const mntPath = clean.startsWith('/mnt/') ? clean.slice(4) : clean;
     if (activeMount !== 'mnt') {
       await switchMount('mnt', { openTarget: mntPath });
-      return;
+    } else {
+      await openFile(mntPath);
     }
-    await openFile(mntPath);
+    if (line && editor) editor.goToLine(line, col ?? 1);
   };
   return {
     refresh: () => refreshTree({ keepSelection: true }),
