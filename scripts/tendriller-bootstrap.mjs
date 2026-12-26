@@ -324,7 +324,7 @@ var log = (message) => {
 var fail3 = (exitCode, code, message, extra = {}) => Object.assign(new Error(message), { exitCode, code, ...extra });
 var MINIMUM_NODE_MAJOR = 24;
 async function run() {
-  const nodeMajor = Number.parseInt(process.versions.node.split(".")[0], 10);
+  const nodeMajor = Number.parseInt(process.versions.node.split(".")[0] ?? "", 10);
   const denoGlobal = globalThis.Deno;
   if (!process.versions.bun && !denoGlobal && !(nodeMajor >= MINIMUM_NODE_MAJOR)) {
     throw fail3(
