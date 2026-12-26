@@ -9,7 +9,7 @@
 //      derived per-(facet, place, season) public keys, and ML-KEM-768 HPKE-sealed seasonal `DelegatedFacetBundle`s.
 //   3. All raw secrets (`s_changing`, `s_lasting`, device master seed derived via HKDF from `identity.signingSeed`,
 //      derived ML-DSA-65 facet keys, STARK proving, and HPKE open/seal) remain strictly inside Worker RAM.
-import { deviceSubjectOf, principalOfSubject, signMLDSA65Sync } from '@chronolog/peer-session';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import {
   AUDIENCE_CURRENT_MEMBER,
   FULL_FACET_CAPS,
@@ -570,6 +570,7 @@ export function homeFacetsExtensions(
     };
     const self = await getSelfDevice();
     await grantVaultAccess(app.id);
+    const { signMLDSA65Sync } = await import('@chronolog/peer-session/signing');
     const recoveryProof = {
       publicKeyHex: keyring.publicKeyHex,
       signatureHex: bytesToHex(signMLDSA65Sync(
