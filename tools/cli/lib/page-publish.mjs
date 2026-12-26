@@ -1,5 +1,5 @@
 // Page building, initialization, /src seeding, and public/encrypted release publishing.
-import { releaseVerifiedApp, verifiedOf, writeVerifiedPage } from './verified-page.mjs';
+import { handInVerifiedApp, releaseVerifiedApp, verifiedOf, writeVerifiedPage } from './verified-page.mjs';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -194,7 +194,7 @@ async function pageBuildPlan(workspace, slug, context, pageDir = join(workspace.
  */
 async function folderBuildPlan(workspace, slug, context, pageDir) {
   const source = await pageSourceForDir(workspace.root, slug, pageDir);
-  const verified = verifiedOf(source.manifest, source.directory);
+  const verified = verifiedOf(source.manifest, source.directory, source.params);
   if (verified) {
     const { pageConfiguration } = await import('./page-config.mjs');
     return { mode: 'external', reason: 'verified', source, publication: { mode: 'public' }, verified,
@@ -214,7 +214,7 @@ async function folderBuildPlan(workspace, slug, context, pageDir) {
       throw failure('page_build_missing', `pages/${slug} needs tendril.json, build.mjs, or an index.html. If the page was made on another machine, its source is still there: get it with tendril source checkout ${slug}, or copy pages/${slug} over.`);
     }
   }
-  const rawParams = (source.instance ? source.instance.params : source.params) ?? {};
+  const rawParams = source.params ?? {};
   const manifestUpstream = source.manifest?.upstream ?? source.template?.manifest?.upstream ?? null;
   const params = manifestUpstream && !Array.isArray(manifestUpstream) && !rawParams.upstream ? { ...rawParams, upstream: manifestUpstream } : rawParams;
   const template = source.instance && source.template ? { name: source.template.name, version: source.template.version } : source.origin;
@@ -398,7 +398,7 @@ async function initializePageSource(workspace, slug, { context, resolved, genesi
   // The domain says only what a page log reads; anything else fails here by name
   ensureKitPackageResolution(workspace.root);
   const domainScript = join(resolved.directory, 'domain.mjs');
-  const verified = verifiedOf(resolved.manifest, resolved.directory);
+  const verified = verifiedOf(resolved.manifest, resolved.directory, resolved.params);
   const domain = verified ? (await importSharedKitModule(workspace.root, 'helpers/verified-owner.mjs')).verifiedDomain(verified)
     : existsSync(domainScript) ? assertPageDomain(await import(pathToFileURL(domainScript).href), { slug }) : null;
   const declared = await import('./page-groups.mjs').then(m => m.pageGroupDeclarations(workspace.root, slug));
@@ -1015,6 +1015,21 @@ export async function buildAndPublishWorkspacePage(workspace, slug, {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, page);
   return publishBuildPlan(workspace, slug, page, plan, { branch, group, mode, bootstrap, derivation, skipPublicShell, sandbox, attach, signal, timings });
+}
+
+/**
+ * Hands in a new version of a verified page's app, for an owner to let in on the page (docs/VERIFIED_PAGES.md "New versions"). Nothing is published by that.
+ * @param {Workspace} workspace @param {string} slug @param {{ context?: PageContext, attach?: Attach, signal?: AbortSignal }} [options]
+ */
+export async function handInWorkspacePage(workspace, slug, { context, attach, signal } = {}) {
+  const page = context ?? await workspace.pageContext(slug, { signal }), plan = await pageBuildPlan(workspace, slug, page), verified = 'verified' in plan ? plan.verified : null;
+  if (!verified) throw failure('verified_invalid', `pages/${slug} is no verified page, so there is no app to hand in. Publish it with \`tendril page publish ${slug}\`.`);
+  const { withSession } = await import('./session.mjs');
+  const kit = await importSharedKitModule(workspace.root, 'helpers/verified-owner.mjs');
+  return withSession((/** @type {{ signal?: AbortSignal }} */ options) => (attach ?? ((ref, o) => attachOrOpenPageSession(workspace, ref, page, o)))(slug, options), async ({ session }) => {
+    const is = await handInVerifiedApp(session, plan.source.directory, verified, kit);
+    return { ...is, next: is.handedIn ? `An owner lets it in on the page. Tell them its number, ${is.number}, and that of its words, ${is.words}, in another way than on the page, so that they can compare.` : 'The page has this version already, or it waits for an owner.' };
+  }, { signal });
 }
 
 /** @param {BuildPlan} plan @param {PublicationTarget} target */

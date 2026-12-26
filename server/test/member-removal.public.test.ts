@@ -69,12 +69,45 @@ it('one of several browsers goes alone; all of them, or the last one, is the per
   expect(await can(phone.app, p.app)).toEqual(BOTH);
   expect(await newBrowser(p, ann)).toEqual(BOTH);
   // Once, however many browsers they have, and never the page's creator
-  expect((methods['admission.removable'] as () => { who: string }[])().map(r => r.who)).toEqual([ann.accountId]);
+  expect((methods['admission.people'] as () => { who: string }[])().map(r => r.who)).toEqual([ann.accountId]);
   await methods['admission.removePerson'](ann.accountId);
   expect(await can(phone.app, p.app)).toEqual(NEITHER);
-  expect((methods['admission.removable'] as () => unknown[])()).toEqual([]);
+  expect((methods['admission.people'] as () => unknown[])()).toEqual([]);
   expect(await newBrowser(p, ann)).toBe(OUT);
   await expect(methods['admission.letBackIn'](p.h.account!)).rejects.toMatchObject({ code: 'ACCOUNT_NOT_REMOVED' });
+});
+
+it('an owner says what somebody may do, on all of their devices, and nobody says it of themselves', { timeout: 180_000 }, async () => {
+  const p = await page({ 'github-org:acme': 'writer' });
+  const { methods } = admissionExtensions(p.app), people = methods['admission.people'] as () => { who: string, role: string }[];
+  const set = methods['admission.setRole'] as (who: string, role: string) => Promise<unknown>, roleOf = (who: Person) => people().find(x => x.who === who.accountId)?.role;
+  const ann = await member(72040, []);
+  await p.app.grant({ subject: `acct:${ann.accountId}`, role: 'writer', target: 'page' });
+  const [laptop, phone] = [await p.join(ann), await p.join(ann)];
+  // As the invitation left it that she came with
+  await p.app.grant({ subject: laptop.identity.publicKeyHex, role: 'writer', target: 'page' });
+  await p.app.sync();
+  expect(roleOf(ann)).toBe('writer');
+  await set(ann.accountId, 'reader');
+  expect(roleOf(ann)).toBe('reader');
+  for (const d of [laptop, phone]) { await d.app.sync(); expect([d.app.can('read'), d.app.can('write')]).toEqual([true, false]); }
+  // A device that came by signing in alone only writes until somebody confirms it, and whoever gives the role hears of that
+  expect(await set(ann.accountId, 'administrator')).toMatchObject({ unconfirmed: 2 });
+  expect(roleOf(ann)).toBe('administrator');
+  await phone.app.sync();
+  expect([phone.app.can('write'), phone.app.can('admit')]).toEqual([true, false]);
+  await p.app.confirmDevice(phone.identity.id);
+  await phone.app.sync();
+  expect(phone.app.can('admit')).toBe(true);
+  const hers = admissionExtensions(phone.app).methods['admission.setRole'] as typeof set;
+  for (const who of [ann.accountId, phone.identity.publicKeyHex, p.h.account!]) await expect(hers(who, 'reader'), who).rejects.toMatchObject({ code: 'PERSON_NOT_HERE' });
+  await expect(set('nobody', 'reader')).rejects.toMatchObject({ code: 'PERSON_NOT_HERE' });
+  // Somebody whose organization gives them more has to hear of it, since the role alone would not hold them to it
+  const bob = await member(72041, ['github-org:acme']), his = await p.join(bob);
+  await p.app.sync();
+  const answer = await set(bob.accountId, 'reader').then(() => null, error => error.code);
+  await his.app.sync();
+  expect(his.app.can('write')).toBe(answer === 'ROLE_ELSEWHERE');
 });
 
 it('a removal holds for every sign-in and device, at once and later', { timeout: 180_000 }, async () => {

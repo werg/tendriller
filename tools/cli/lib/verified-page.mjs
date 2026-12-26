@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { fillPattern } from './template-registry.mjs';
 
 /** @typedef {{ module: string, releases: string, topic: string, currency?: string, theme?: import('@tendriller/kit/helpers/verified-owner').Theme }} Verified */
 /** @typedef {import('./page-publish.mjs').PublishSession} PublishSession */
@@ -18,11 +19,13 @@ const CODE = ['page.mjs', 'worker.mjs', 'worker-extensions.mjs', 'domain.mjs', '
  * `"verified"` of a page's tendril.json, or null for another page.
  * @param {{ verified?: unknown, worker?: unknown, modules?: unknown, copy?: unknown, publication?: unknown } | null | undefined} manifest
  * @param {string} directory
+ * @param {import('./template-registry.mjs').TemplateParams} [params] Of the template it is made from, for `{{…}}` in the currency's name.
  * @returns {Verified | null}
  */
-export function verifiedOf(manifest, directory) {
+export function verifiedOf(manifest, directory, params) {
   if (manifest?.verified === undefined) return null;
-  const { module, topic, releases, currency, theme, ...more } = /** @type {Partial<Verified>} */ (manifest.verified ?? {});
+  const { module, topic, releases, currency: called, theme, ...more } = /** @type {Partial<Verified>} */ (manifest.verified ?? {});
+  const currency = params && typeof called === 'string' ? fillPattern(called, params) : called;
   if (typeof module !== 'string' || !module || typeof releases !== 'string' || !TOPIC.test(releases) || typeof topic !== 'string' || !TOPIC.test(topic) || topic === releases) {
     throw failure('verified_invalid', 'tendril.json "verified" needs "module", the app\'s module in Lean, "topic", where its state is, and "releases", another topic for its releases.');
   }
@@ -44,24 +47,52 @@ export async function writeVerifiedPage(output, configuration, verified) {
   return output;
 }
 
+/** @typedef {typeof import('@tendriller/kit/helpers/verified-owner')} OwnerKit The workspace's. */
+/** What stands in `verified/`. @param {string} directory @param {Verified} verified */
+async function filesOf(directory, verified) {
+  const file = async (/** @type {string} */ name) => await readFile(join(directory, 'verified', name)).catch(() => { throw failure('verified_missing', `${join(directory, 'verified', name)} isn't there. Make it with \`pnpm ui page ${verified.module} <this folder>\`.`); });
+  return { rules: (await file('rules.mjs')).toString('utf8'), spec: await file('spec.json'), release: await file('app.release') };
+}
+/** What an owner sees on the sheet that lets it in, and compares. @param {string} ref */
+const numberOf = ref => ref.slice('cas:sha256-'.length);
+/** Writes to the topic of the releases, or says why not. @param {PublishSession} session @param {{ topic: string, command: string, input: unknown }} update @param {readonly string[]} refs */
+async function tellReleases(session, update, refs) {
+  const app = /** @type {any} */ (session), operation = await app.submit({ operationId: randomBytes(16).toString('hex'), updates: [update], content: refs.map(numberOf) }), done = await operation.materialized();
+  if (done.outcome !== 'rejected') return;
+  const code = String(done.rejectionCode), why = code.startsWith('app:not_proved') ? `its proof doesn't hold for what this log asks of a release (${code})` : code.startsWith('app:nothing_released') ? 'an owner has to publish the page once before' : code;
+  throw failure('release_refused', `The page's log refused this release: ${why}.`);
+}
+
+/**
+ * Hands the app in for an owner to let in, on the page and on a sheet of its own (docs/VERIFIED_PAGES.md "New versions"). Whoever may write can.
+ * @param {PublishSession} session @param {string} directory @param {Verified} verified @param {OwnerKit} kit
+ * @returns {Promise<{ handedIn: boolean, number: string, words: string }>} `handedIn`: false if the page runs it already, or it waits already.
+ */
+export async function handInVerifiedApp(session, directory, verified, kit) {
+  const files = await filesOf(directory, verified), { handIn } = await kit.tellVerified(verified, files), { input } = handIn;
+  const numbers = { number: numberOf(input.handIn), words: numberOf(input.spec) };
+  const now = /** @type {{ release?: string, waits?: { release: string, spec: string } } | null} */ (await session.query(handIn.topic, null));
+  if (now?.release === input.handIn || (now?.waits?.release === input.handIn && now.waits.spec === input.spec)) return { handedIn: false, ...numbers };
+  for (const [ref, bytes] of /** @type {const} */ ([[input.handIn, files.release], [input.spec, files.spec]])) {
+    const put = await /** @type {any} */ (session).content.put(new Uint8Array(bytes), { visibility: 'public' });
+    if (put.hash !== numberOf(ref)) throw Error('This page stores content in another way than its app was made for.');
+  }
+  await tellReleases(session, handIn, [input.handIn, input.spec]);
+  return { handedIn: true, ...numbers };
+}
+
 /**
  * Tells the page's log its rules, what a release is held to, and the release. What it has already it isn't told again.
- * @param {PublishSession} session @param {string} directory @param {Verified} verified @param {typeof import('@tendriller/kit/helpers/verified-owner')} kit The workspace's.
+ * @param {PublishSession} session @param {string} directory @param {Verified} verified @param {OwnerKit} kit
  * @returns {Promise<{ released: boolean }>}
  */
 export async function releaseVerifiedApp(session, directory, verified, kit) {
-  const file = async (/** @type {string} */ name) => await readFile(join(directory, 'verified', name)).catch(() => { throw failure('verified_missing', `${join(directory, 'verified', name)} isn't there. Make it with \`pnpm ui page ${verified.module} <this folder>\`.`); });
-  const told = await kit.tellVerified(verified, { rules: (await file('rules.mjs')).toString('utf8'), spec: await file('spec.json'), release: await file('app.release') });
+  const told = await kit.tellVerified(verified, await filesOf(directory, verified));
   const call = /** @type {(name: string, args: unknown[]) => Promise<unknown>} */ (session.extensions?.call?.bind(session.extensions));
   if (!call) throw Object.assign(Error('Releasing an app needs the page owner (tendril agent run).'), { code: 'OWNER_UNREACHABLE' });
   await call('log.bind', [told.bind]);
-  const { topic, command, input } = told.release, app = /** @type {any} */ (session);
-  const now = /** @type {{ release?: string } | null} */ (await app.query(topic, null));
-  if (now?.release === input.release) return { released: false };
-  const operation = await app.submit({ operationId: randomBytes(16).toString('hex'), updates: [{ topic, command, input }], content: [input.release.slice('cas:sha256-'.length)] }), done = await operation.materialized();
-  if (done.outcome === 'rejected') {
-    const why = done.rejectionCode === 'app:not_proved' ? 'its proof doesn\'t hold for what this log asks of a release' : done.rejectionCode;
-    throw failure('release_refused', `The page's log refused this release: ${why}.`);
-  }
+  const { release } = told.release.input, now = /** @type {{ release?: string } | null} */ (await session.query(told.release.topic, null));
+  if (now?.release === release) return { released: false };
+  await tellReleases(session, told.release, [release]);
   return { released: true };
 }

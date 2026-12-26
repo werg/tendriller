@@ -178,6 +178,8 @@ describe('getting into a private page alone, the host keeping a key (the default
   it('a link for several people to write; somebody removed stays out, on every device and with the same link', async () => {
     const { p, owner, page } = await pageOfAHome(), guest = await person();
     const invite = await page.admission['admission.invite']!({ role: 'writer', binding: { kind: 'public', max: 5 } });
+    // Through the service, where they sign in: the page shows itself to nobody that it doesn't know
+    expect(invite.link).toBe(`${BASE}/invite/${p.id}/${invite.inviteId}#${invite.fragment}`);
     await close(page);
     await alone(await enterByInvite(p, guest, invite), { sees: ['from the first device'], writes: 'from a guest', by: redeem(invite.fragment) });
     await comesBy(p, owner, page, ['from a guest'], guest);

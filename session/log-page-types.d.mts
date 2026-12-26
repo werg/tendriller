@@ -38,6 +38,8 @@ export interface PageLogInfo {
   readonly role: string | null;
   readonly mayCreate?: boolean;
   readonly owner?: string | null;
+  /** Where the service takes the page's invitations, up to the invite's id. */
+  readonly invitesAt?: string;
   /** The invite a guest came through, redeemed on the log. */
   readonly invite?: unknown;
   /** Set on a shared room. */

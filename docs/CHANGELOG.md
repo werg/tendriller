@@ -78,6 +78,18 @@ Core `0.3.0-rc.17` · Slug `2026-12-26-lighter-pages` · Changelog only
 
 Reference: [/docs/BROWSER_API.md](https://tendriller.dev/docs/BROWSER_API.md)
 
+<a id="2026-12-26-invite-links-any-page"></a>
+
+### 2026-12-26 · [Feature] Invite links for anyone work on every page
+
+Core `0.3.0-rc.17` · Slug `2026-12-26-invite-links-any-page` · Changelog only
+
+A link for anyone, or for several people, now goes through the service's invite route, like one for an email address. On a page that isn't open to everybody it ended at "This page belongs to another account".
+
+`admission.invite` answers with `link` for these too, and so does `homePages.invite` in Home. Links made before in the devices panel or in Home don't get people in: make new ones.
+
+Reference: [/docs/SESSION_BOOTSTRAP.md](https://tendriller.dev/docs/SESSION_BOOTSTRAP.md)
+
 <a id="2026-12-26-home-vault-and-sign-in"></a>
 
 ### 2026-12-26 · [Feature] Home's vault, and Sign in with Home

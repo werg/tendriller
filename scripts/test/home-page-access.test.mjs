@@ -108,7 +108,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   let published = null;
   const homeMethods = homeExtensions(homeDevice.app, { identity: homeDevice.identity, backup: fake(async () => ({})),
     inbox: async input => { if (input) published = input.wrapKeyHex; return { wrapKeyHex: published }; },
-    pages: homePageRoutes(HOME, host.homeFetch) }).methods;
+    pages: homePageRoutes(HOME, host.homeFetch, 'https://service.example/invite/homeaaaaaaaa/') }).methods;
   host.setHomeInbox((await homeMethods['homeInbox.ensure']()).inbox);
 
   // The owner's laptop creates the private page; it links itself to Home with an owner keyring
@@ -136,6 +136,7 @@ test('Home manages a linked private page as its keyring: invites that carry the 
   assert.ok('fragment' in invite, 'an owner invites at once, with no proposal');
   assert.equal(invite.carriesKeys, true);
   assert.match(invite.fragment, /^invite=[0-9a-f]{64}$/u);
+  assert.equal(invite.link, `https://service.example/invite/${PAGE_ID}/${invite.inviteId}#${invite.fragment}`, 'they sign in at the service, as the page shows itself to nobody it does not know');
   const bound = await homeMethods['homePages.invite'](PAGE_ID, { role: 'writer', email: 'friend@example.test' });
   assert.ok('fragment' in bound, 'and binds the email invite');
   assert.equal(host.emailBindings.get(bound.inviteId), 'friend@example.test');

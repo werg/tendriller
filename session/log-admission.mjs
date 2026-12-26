@@ -20,7 +20,7 @@ import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite,
 import { approvalNeeded, approves, codeForWaiting, confirmDevice, keyringOrigin, ownRecoveryCodes, thisDevice } from './log-approval.mjs';
 import { governanceExtensions, governed } from './log-governance.mjs';
 import { approvalRole, homeListsAccount } from './log-home-delegation.mjs';
-import { letBackIn, letDeviceBackIn, mayBan, needsOwner, removable, removeAccount, removeDevice, removedAccounts, removePerson, requireOutranks } from './log-removal.mjs';
+import { letBackIn, letDeviceBackIn, mayBan, needsOwner, otherPeople, removeAccount, removeDevice, removedAccounts, removePerson, requireOutranks, setPersonRole } from './log-removal.mjs';
 import { takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.mjs';
 import { recoveryExtensions } from './log-recovery.mjs';
 import { nameExtensions } from './log-names.mjs';
@@ -609,6 +609,7 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  * @param {{
  *   onJoined?: () => Promise<unknown>,
  *   inviteEmail?: InviteEmail | null,
+ *   invitesAt?: string | null,
  *   inviteSignIn?: OpenedLogPage['inviteSignIn'],
  *   departures?: FetchDepartures | null,
  *   joinName?: () => Promise<string | undefined>,
@@ -618,10 +619,10 @@ export async function admissionState(app, { now = Date.now() } = {}) {
  *   store?: Pick<import('@chronolog/peer-session').BytesStore, 'get' | 'put'> | null,
  *   home?: boolean,
  *   ownDevicesAfterMs?: number,
- * }} [options] `store` is this device's own, where it keeps which devices the person has seen (without
+ * }} [options] `invitesAt`: where the service takes invitations (`PageLogInfo`). `store` is this device's own, where it keeps which devices the person has seen (without
  * one there are no `own-device` notices); `home`: this is the person's Home; `ownDevicesAfterMs`: how long after the opening it looks for them. `refresh` asks the host again what it offers this page, and acts on it (openLogPage's `refreshRoles`).
  */
-export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined, refresh = null, store = null, home = false, ownDevicesAfterMs = OWN_DEVICES_AFTER_MS } = {}) {
+export function admissionExtensions(app, { onJoined = async () => {}, inviteEmail = null, invitesAt = null, inviteSignIn = async () => null, departures: fetchDepartures = null, joinName = async () => undefined, groups = null, self = undefined, refresh = null, store = null, home = false, ownDevicesAfterMs = OWN_DEVICES_AFTER_MS } = {}) {
   // Devices that join while this owner runs are announced ("New device signed in")
   let /** @type {Set<string> | null} */ known = null, /** @type {ReadonlySet<string>} */ atOpening = new Set();
   /** @type {AdmissionNotice[]} */
@@ -788,7 +789,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       const fragment = `invite=${invite.token}`;
       // An email invite opens through the service's invite route, which checks the signed-in address
       // (the host keeps the binding; the log keeps role, uses and expiry). Withdraw it if binding fails.
-      let link = null;
+      // So does any other to a page that isn't open to everybody: without an account the host shows nobody that page
+      let link = invitesAt && accessOf(app) === 'private' ? `${invitesAt}${invite.inviteId}#${fragment}` : null;
       if (email !== null && inviteEmail) {
         try { link = `${(await inviteEmail({ inviteId: invite.inviteId, email })).link}#${fragment}`; } catch (error) {
           await app.revokeInvite(invite.inviteId).catch(() => {});
@@ -1000,8 +1002,9 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
       await letBackIn(app, accountId, roleOf(role ?? 'writer'));
       return state();
     },
-    /** Who is here that this device's person can remove, and removing one of them, whether they have an account here or not. */
-    'admission.removable': () => removable(app, self),
+    /** The others that are here and what they may do, whether they have an account here or not; giving one of them another role; and removing them. */
+    'admission.people': () => otherPeople(app, self).map(({ role, ...who }) => ({ ...who, role: VIEW_ROLE[role] ?? 'writer' })),
+    'admission.setRole': async (/** @type {string} */ who, /** @type {RoleInput} */ role) => { const { unconfirmed } = await setPersonRole(app, who, roleOf(role), self); return { ...await state(), unconfirmed }; },
     'admission.removePerson': async (/** @type {string} */ who) => { await removePerson(app, who, self); return state(); },
     /** Remove a person: every device of the account, which stays out until `admission.letBackIn` (session/log-removal.mjs). */
     'admission.removeAccount': async (/** @type {string} */ accountId) => {
@@ -1108,7 +1111,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   // A log with a quorum (session/log-governance.mjs) turns these into proposals its approvers endorse:
   // they then answer `{ proposed, state }`
   const byName = /** @type {Record<string, (...args: never[]) => unknown>} */ (methods);
-  for (const name of ['admission.approve', 'admission.remove', 'admission.removeAccount', 'admission.removeDeparted', 'admission.letBackIn', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.history', 'admission.ban', 'admission.withdraw']) {
+  for (const name of ['admission.approve', 'admission.setRole', 'admission.removePerson', 'admission.remove', 'admission.removeAccount', 'admission.removeDeparted', 'admission.letBackIn', 'admission.paranoid', 'admission.ownerGrant', 'admission.access', 'admission.guests', 'admission.history', 'admission.ban', 'admission.withdraw']) {
     const direct = byName[name];
     byName[name] = async (...args) => {
       const outcome = await governed(app, () => direct(...args));
@@ -1120,8 +1123,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
   /** @type {OwnerAccess} */
   const access = {
     'admission.throughKeyring': 'read', 'admission.takeBack': 'write', 'admission.takeOverBack': 'write', 'admission.confirmDevice': 'write', 'releases.notices': 'read',
-    'admission.state': 'read', 'admission.removable': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
-    'admission.hostKey': 'write', 'admission.confirmDevices': 'write', 'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.removePerson': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
+    'admission.state': 'read', 'admission.people': 'read', 'admission.refresh': 'read', 'admission.redeem': 'read',
+    'admission.hostKey': 'write', 'admission.confirmDevices': 'write', 'admission.invite': 'write', 'admission.revokeInvite': 'write', 'admission.approve': 'write', 'admission.setRole': 'write', 'admission.removePerson': 'write', 'admission.remove': 'write', 'admission.removeAccount': 'write', 'admission.removeDeparted': 'write', 'admission.letBackIn': 'write',
     'admission.paranoid': 'write', 'admission.ownerGrant': 'write', 'admission.access': 'write', 'admission.guests': 'write', 'admission.history': 'write', 'admission.ban': 'write', 'admission.withdraw': 'write',
     'admission.keyring.status': 'read', 'admission.keyring.unlock': 'read',
     'admission.recoveryCode.set': 'write', 'admission.recoveryCode.open': 'read',
@@ -1173,6 +1176,7 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   definition?: unknown,
  *   onJoined?: () => Promise<unknown>,
  *   inviteEmail?: InviteEmail | null,
+ *   invitesAt?: string | null,
  *   inviteSignIn?: OpenedLogPage['inviteSignIn'],
  *   departures?: FetchDepartures | null,
  *   signIn?: Parameters<typeof recoveryExtensions>[1] extends { signIn?: infer S } | undefined ? S : never,
@@ -1184,8 +1188,8 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
  *   upstreams?: import('./log-upstreams.mjs').UpstreamReach,
  * }} [options]
  */
-export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, inviteSignIn, departures = null, signIn, names = null, store = null, groups: declaredGroups = null, refresh = null, home = false, upstreams: reach = undefined } = {}) {
-  const admission = admissionExtensions(app, { onJoined, inviteEmail, inviteSignIn, departures, groups: declaredGroups, refresh, store, home, ...(names ? { joinName: names.joinName } : {}) });
+export function pageOwnerExtensions(app, { definition = null, onJoined, inviteEmail, invitesAt, inviteSignIn, departures = null, signIn, names = null, store = null, groups: declaredGroups = null, refresh = null, home = false, upstreams: reach = undefined } = {}) {
+  const admission = admissionExtensions(app, { onJoined, inviteEmail, invitesAt, inviteSignIn, departures, groups: declaredGroups, refresh, store, home, ...(names ? { joinName: names.joinName } : {}) });
   const naming = names ? nameExtensions(names) : { methods: {}, access: {} };
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);

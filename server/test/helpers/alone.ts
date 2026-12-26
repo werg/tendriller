@@ -85,7 +85,7 @@ export async function open(at: Entry, { store = new MemoryBytesStore(), identity
   const opened = await openLogPage({ base: at.base, store, ...(identity ? { identity } : {}), privateLog: true, syncIntervalMs: 0, peers: false, sandbox, fetch: fetcher, ...program } as Parameters<typeof openLogPage>[0]);
   const device: Device = { app: opened.app as unknown as LogApplicationSession, store, at, fetch: fetcher, background: opened.background as Device['background'],
     invite: (opened.page as { invite?: string }).invite ?? null,
-    admission: admissionExtensions(opened.app, { inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, refresh: opened.refreshRoles }).methods as unknown as Device['admission'] };
+    admission: admissionExtensions(opened.app, { inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, refresh: opened.refreshRoles }).methods as unknown as Device['admission'] };
   running.add(device);
   return device;
 }

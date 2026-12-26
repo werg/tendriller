@@ -64,6 +64,19 @@
       "broadcast": null
     },
     {
+      "slug": "2026-12-26-invite-links-any-page",
+      "date": "2026-12-26",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Invite links for anyone work on every page",
+      "summary": "A link for anyone, or for several people, now goes through the service's invite route, like one for an email address. On a page that isn't open to everybody it ended at \"This page belongs to another account\".",
+      "body": "`admission.invite` answers with `link` for these too, and so does `homePages.invite` in Home. Links made before in the devices panel or in Home don't get people in: make new ones.",
+      "docs_path": "/docs/SESSION_BOOTSTRAP.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-26-home-vault-and-sign-in",
       "date": "2026-12-26",
       "category": "feature",

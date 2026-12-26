@@ -6,7 +6,7 @@ import { ledgerTopics, tell } from '../vendor/verified-app/owner.js';
 /** @typedef {import('../vendor/verified-app/tab.js').UiTheme} Theme */
 const ours = (/** @type {string} */ name) => readFile(new URL(`../vendor/verified-app/${name}`, import.meta.url));
 /** @param {Parameters<typeof tell>[0]} verified @param {Omit<Parameters<typeof tell>[1], 'checker' | 'ledger'>} files */
-export const tellVerified = async (verified, files) => tell(verified, { ...files, checker: await ours('lean-program.wasm'), ...(verified.currency === undefined ? {} : { ledger: await ours('ledger.wasm') }) });
+export const tellVerified = async (verified, files) => tell(verified, { ...files, checker: await ours('lean-program.wasm'), ...(verified.currency === undefined ? {} : { ledger: { program: await ours('ledger.wasm'), accounts: await ours('account.wasm') } }) });
 
 /**
  * What such a page has in place of a `domain.mjs`. Agents can read what the app stands at, and write nothing, as nobody does but by the app.

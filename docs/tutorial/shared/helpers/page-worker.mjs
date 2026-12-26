@@ -612,7 +612,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => { mark('worker:roles-failed', { error: codeOf(error) ?? 'roles_failed' }); } });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             const upstreamStart = /** @type {{ log?: unknown } | undefined} */ (configuration.upstreamStart);
@@ -694,7 +694,7 @@ export function servePageWorker({
                 identity: opened.identity,
                 backup: homeRecoveryBackup(base),
                 inbox: homeInboxRoute(base),
-                pages: homePageRoutes(base),
+                pages: homePageRoutes(base, undefined, opened.page.invitesAt),
                 central: centralAccessRoute(new URL('_tendril/log/central-access', base).href),
                 hostKeys: hostKeysRoute(base),
                 roster: rosterDelegationSource(base),

@@ -245,8 +245,8 @@ export async function buildPublicArtifacts() {
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(root, 'docs/tutorial/templates/commons', file), destination);
   }
-  // The verified board has its proved app with it, which the first-app download needn't carry
-  cpSync(join(root, 'docs/tutorial/templates/verified-board'), join(kit, 'templates/verified-board'), { recursive: true });
+  // The verified templates have their proved apps with them, which the first-app download needn't carry
+  for (const name of ['verified-board', 'verified-money']) cpSync(join(root, 'docs/tutorial/templates', name), join(kit, 'templates', name), { recursive: true });
   // Ship desktop template code, visual assets & core metadata in @tendriller/kit without embedding
   // the multi-megabyte game payloads (puzzles, NetHack, Freedoom; stored separately in docs/tutorial/templates/desktop-assets/).
   const DESKTOP_KIT_ASSETS = new Set([

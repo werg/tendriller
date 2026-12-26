@@ -603,7 +603,7 @@ export async function joinExistingPage(workspace, { pageRef, code, slug, handle,
     admissionPhase,
     next: admissionPhase === 'waiting-admission'
       ? `Ask the owner to keep ${page.bare_url ?? page.page_url} open so encryption keys transfer (or approve this device in Devices & access if Paranoid mode is on). The local owner daemon starts automatically on demand.`
-      : `Connected to ${page.slug}. Use \`tendril os snapshot\`, \`tendril os chat send\`, \`tendril os chat wait\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
+      : `Connected to ${page.slug}. Use \`tendril os snapshot\`, \`tendril os chat send\`, \`tendril listen ${page.slug}\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
   };
 }
 
@@ -1200,7 +1200,7 @@ export async function openWorkspace({ root = findWorkspace(), fetch: fetcher, We
       };
       if (source.manifest) {
         const domainPath = join(source.directory, 'domain.mjs');
-        const verified = verifiedOf(source.manifest, source.directory);
+        const verified = verifiedOf(source.manifest, source.directory, source.params);
         const domain = verified ? (await importSharedKitModule(root, 'helpers/verified-owner.mjs')).verifiedDomain(verified)
           : existsSync(domainPath) ? await import(pathToFileURL(domainPath).href) : {};
         const nativeMod = await loadNative();

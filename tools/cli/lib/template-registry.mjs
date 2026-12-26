@@ -609,7 +609,7 @@ export async function importSharedKitModule(/** @type {string} */ root, /** @typ
 export async function instanceSource(template, instance, output) {
   const directory = template.codeDirectory;
   const manifest = /** @type {PageManifest | null} */ (await readJson(join(directory, PAGE_MANIFEST_FILE), true));
-  return { kind: 'instance', directory, output, instance, template,
+  return { kind: 'instance', directory, output, instance, template, params: instance.params ?? {},
     manifest: manifest?.format === PAGE_MANIFEST_FORMAT ? manifest : null };
 }
 
