@@ -46,7 +46,7 @@ async function main(): Promise<void> {
   // The large Desktop app bundles (Chess, Freedoom, Excalidraw, Puzzles) load from the FILES bucket
   // under _tendril/assets, as on a deployment; seed them into this server's own store (dev.ts does
   // the same for `npm run dev`)
-  const seeded = await ensureLocalDesktopAssets({ persistTo: state, configPath: resolve(config) });
+  const seeded = await ensureLocalDesktopAssets({ persistTo: state, configPath: resolve(config), concurrency: 1 });
   if (seeded.total) console.log(`Seeded ${seeded.installed}/${seeded.total} desktop assets`);
   const sql = [
     `UPDATE service_state SET mode = 'open' WHERE id = 1`,
