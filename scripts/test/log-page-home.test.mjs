@@ -357,14 +357,14 @@ test('one person cannot require two approvals, whatever codes and devices they h
   await laptop.app.close();
 });
 
-test('the Home template on the log: the owner links a page and prepares its access entry; an agent reads the directory, never the access group', { timeout: 120_000 }, async () => {
+test('the Home template on the log: the owner links a page and prepares its access entry; an agent reads the directory, never the access or vault group', { timeout: 120_000 }, async () => {
   const home = await import('../../docs/tutorial/templates/home/domain.mjs');
   const host = pageHost();
   const builtins = createBuiltinRuntime();
   const open = (fetchAs, extra = {}) => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
     definition: home.definition, builtins, syncIntervalMs: 0, ...fetchAs, ...extra });
   const owner = await open({ fetch: host.fetchAs('acct:owner') });
-  assert.deepEqual(owner.app.genesis.domains.map(d => d.domain), ['app', 'g-access']);
+  assert.deepEqual(owner.app.genesis.domains.map(d => d.domain), ['app', 'g-access', 'g-vault']);
   const target = { id: 'notes', title: 'Notes', url: 'https://notes.example.test/', origin: 'https://notes.example.test', logId: 'ab'.repeat(32) };
   await (await owner.app.write('home', 'connect_link', { command: 'connect_link', arguments: target })).finalized();
   const directory = await owner.app.query('home', { query: 'directory', arguments: {} });
@@ -385,6 +385,7 @@ test('the Home template on the log: the owner links a page and prepares its acce
   await handKeys(owner);
   await agent.app.caughtUp();
   assert.equal(agent.app.holdsGroup(agent.app.groupOfTopic('homeAccess')), false);
+  assert.equal(agent.app.holdsGroup(agent.app.groupOfTopic('homeVault')), false, 'nor the group of the owner\'s vault');
   assert.deepEqual((await agent.app.query('home', { query: 'directory', arguments: {} })).links.map(l => l.id), ['notes']);
   await assert.rejects(agent.app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId: target.logId } }), { code: 'GROUP_NOT_HELD' });
   for (const s of [agent, roles, owner]) await s.app.close();

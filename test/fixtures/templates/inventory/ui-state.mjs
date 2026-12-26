@@ -2,8 +2,10 @@
 /** @typedef {import('@tendriller/core/browser-owner').BrowserPageSession} Session */
 /** @typedef {{ operationId: string, command: string, input: unknown, authorTimestampMs?: string | number, reference?: { applicationId: string, author: string } }} Pending */
 
+/** What the page shows of the stock. @typedef {{ stock: { id: string, units: number }[] }} Inventory */
+
 /**
- * @param {{ revision?: unknown, value: import('./domain.mjs').Inventory } | null | undefined} snapshot
+ * @param {{ revision?: unknown, value: Inventory } | null | undefined} snapshot
  * @param {{ from: unknown, to: unknown, units: unknown, expectedSource?: number, expectedDestination?: number, transferId?: string }} input
  * @param {string} operationId
  */

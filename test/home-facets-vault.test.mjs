@@ -199,7 +199,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   assert.equal(statusWithGuardians.guardianRecoveryCoversVault, true);
 
   // Verify raw homeVault topic NEVER contains plaintext s_changing or s_lasting!
-  const rawVaultTopic = vaultProver.app.topic('homeVault');
+  const rawVaultTopic = /** @type {{ boxes: Record<string, unknown> }} */ (vaultProver.app.topic('homeVault'));
   assert.equal('changingSecretHex' in rawVaultTopic, false, 'homeVault on-log MUST NOT contain plaintext s_changing');
   assert.equal('lastingSecretHex' in rawVaultTopic, false, 'homeVault on-log MUST NOT contain plaintext s_lasting');
   assert.ok(rawVaultTopic.boxes[`recovery:${guardSetup.guardians.keyringHex}`], 'guardian recovery box exists in homeVault');
@@ -221,7 +221,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   assert.equal(dailyPreStatus.holdsVault, false, 'daily device MUST NOT hold a vault box');
   assert.equal(dailyPreStatus.tier, 'daily_delegated');
   assert.equal(dailyPreStatus.vault, null, 'daily device MUST NOT decrypt homeVault / s_lasting');
-  const dailyRawVault = dailyDevice.app.topic('homeVault');
+  const dailyRawVault = /** @type {{ boxes?: Record<string, unknown> } | null} */ (dailyDevice.app.topic('homeVault'));
   assert.equal(dailyRawVault?.boxes?.[dailyPreStatus.deviceId], undefined, 'no vault box sealed for daily device');
 
   // Register daily device in homeFacets as daily_delegated
@@ -318,7 +318,6 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   });
   const dailyVerified = await verifySignInWithHome(challengeDaily, dailyAssertion, { nowMs: clock.now });
   assert.equal(dailyVerified.ok, true, 'daily delegated device ZK assertion verifies cleanly');
-  if (!dailyVerified.ok) throw new Error(dailyVerified.reason);
 
   // Vault Prover answers a fresh challenge for the SAME place & facet directly from homeVault
   const challengeProver = createSignInChallenge({
@@ -337,7 +336,6 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   });
   const proverVerified = await verifySignInWithHome(challengeProver, proverAssertion, { nowMs: clock.now });
   assert.equal(proverVerified.ok, true, 'vault prover ZK assertion verifies cleanly');
-  if (!proverVerified.ok) throw new Error(proverVerified.reason);
 
   // Same deterministic ZK mark M and pseudonym UUID, different unlinkable device keys!
   assert.equal(dailyVerified.identity.markHex, proverVerified.identity.markHex, 'daily device and vault prover share exact same mark M');
@@ -397,7 +395,6 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   });
   const afterChangingVerified = await verifySignInWithHome(challengeAfterChanging, afterChangingAssertion, { nowMs: clock.now });
   assert.equal(afterChangingVerified.ok, true);
-  if (!afterChangingVerified.ok) throw new Error(afterChangingVerified.reason);
   assert.equal(afterChangingVerified.identity.markHex, originalMarkHex, 'rotating s_changing preserves deterministic mark M');
 
   // 6. Path 2 Recovery (Emergency Vault Compromise): rotate BOTH s_changing AND s_lasting -> fresh mark M'!
@@ -436,7 +433,6 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   });
   const afterLastingVerified = await verifySignInWithHome(challengeAfterLasting, afterLastingAssertion, { nowMs: clock.now });
   assert.equal(afterLastingVerified.ok, true, 'fresh post-emergency assertion verifies cleanly');
-  if (!afterLastingVerified.ok) throw new Error(afterLastingVerified.reason);
   assert.notEqual(
     afterLastingVerified.identity.markHex,
     originalMarkHex,
