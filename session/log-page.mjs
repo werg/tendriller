@@ -268,7 +268,7 @@ export const PAGE_SOURCE_TOPIC = 'source';
  * The domains of a new page log: the app's topics in one domain, encrypted under one key group
  * unless the page is public, and each declared group's topics in a domain of their own
  * (`g-<label>`), encrypted under the group's key group (`groupIds[label]`), public page or not.
- * @param {{ readonly topics?: Readonly<Record<string, Pick<PageTopicBinding, 'domain'> & { readonly module?: unknown }>>, readonly privateLog: boolean, readonly group?: string, readonly groups?: Readonly<Record<string, GroupDeclaration>>, readonly groupIds?: Readonly<Record<string, string>> }} options
+ * @param {{ readonly topics?: Readonly<Record<string, Pick<PageTopicBinding, 'domain' | 'factFuel'> & { readonly module?: unknown }>>, readonly privateLog: boolean, readonly group?: string, readonly groups?: Readonly<Record<string, GroupDeclaration>>, readonly groupIds?: Readonly<Record<string, string>> }} options
  * @returns {NonNullable<Parameters<typeof createLog>[1]['domains']>[number][]}
  */
 export function pageLogDomains({ topics, privateLog, group, groups = {}, groupIds = {} }) {
@@ -288,6 +288,8 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
   // domain's key (none on a public page).
   /** @type {Map<string, string[]>} */
   const named = new Map();
+  /** What one entry may spend there, where a topic asks for more than Chronolog gives by itself. @type {Map<string, number>} */
+  const fuel = new Map();
   for (const name of names) {
     const domain = topics?.[name]?.domain;
     if (domain === undefined) continue;
@@ -296,6 +298,8 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
     }
     if (grouped.has(name)) throw Object.assign(Error(`Topic ${name} is in a key group and names a domain: a group's topics fold in the group's domain`), { code: 'PAGE_LOG_DOMAIN_INVALID' });
     named.set(domain, [...(named.get(domain) ?? []), name]);
+    const factFuel = topics?.[name]?.factFuel;
+    if (factFuel !== undefined) fuel.set(domain, Math.max(fuel.get(domain) ?? 0, factFuel));
   }
   // Every page log has a `source` topic for its Git repository (contract/source.mjs), bound on
   // first use: public on a public page, under the page's key on a private one — unless a declared
@@ -308,7 +312,7 @@ export function pageLogDomains({ topics, privateLog, group, groups = {}, groupId
   const privacy = { content: privateLog ? { group: /** @type {string} */ (group) } : /** @type {const} */ ('public') };
   return [
     { domain: 'app', privacy, isDefaultDomain: true, topics: defaults },
-    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, privacy, isDefaultDomain: false, topics: list.sort() })),
+    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => ({ domain, privacy, isDefaultDomain: false, topics: list.sort(), ...(fuel.has(domain) ? { factFuel: fuel.get(domain) } : {}) })),
     ...declared.map(decl => ({ domain: groupDomainName(decl.label), privacy: { content: { group: groupIds[decl.label] } }, isDefaultDomain: false, topics: decl.topics })),
   ];
 }

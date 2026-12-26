@@ -21,10 +21,11 @@ tendril page new board --name "Tasks"
 tendril page publish board --init     # the first time; then without --init
 ```
 
-The folder has `tendril.json` with `"verified": { "module", "topic", "releases" }` (plus optional `"theme"`), and
+The folder has `tendril.json` with `"verified": { "module", "topic", "releases" }` (plus optional `"theme"` and, for an app with money, `"currency"`), and
 `verified/` with the app's rules (`rules.mjs`), what each release is held to (`spec.json`), and the app with its proof
 (`app.release`). To release a new version, make the folder again and publish. If the proof doesn't hold for this log,
-publishing ends with `release_refused`.
+publishing ends with `release_refused`. A Tendriller update that brings another version of the app language needs a new release
+of each app too: until then the page says what its app lacks.
 
 ## What the page can't have
 
@@ -35,10 +36,26 @@ images and fonts.
 The document, its script and the Worker are Tendriller's, and the page's Content-Security-Policy lets no other script run. The
 Worker has the page's key and log, and the Guard beside them. The app runs in a Worker of its own, which has no origin and
 reaches nothing but the Guard. Code in the tab gets only the app's own calls (`open`, `did`, `confirm`, `cancel`, `propose`,
-`picture`, `close`), so it can't write to a topic, bind one or change who is a member. `propose` asks for a command from any
+`answer`, `passkey`, `usePasskey`, `picture`, `close`), and hands over the invitation that somebody came with
+(`admission.redeem`), which lets their device in and does nothing else. So it can't write to a topic, bind one or change who is a member. `propose` asks for a command from any
 code; the Guard's own sheet over the page says what it is, and only a hand on that sends it.
 
-A verified page has no ledger yet, so an app that signs payments (`Pay` or `Account`) can't be one. `pnpm ui page` says so.
+## Money
+
+An app can have a ledger beside its topic (`Ui.Together` in chronolog-ledger; `formal/pay/Money.lean` is one that is ready to
+use). `pnpm ui page Money <workspace>/pages/money` makes it, with `"currency": "points"` in `"verified"`: what the page's own
+money is called. That name is part of what the money is, so choose it before the page is first published.
+
+- **Beginning.** The page's owner says in the page how much there is to be. It is all theirs at first, and stays that much.
+- **Whose it is.** Money belongs to a passkey and not to a device. A window of Tendriller's own (`/passkey/approve`, on the
+  service's address) shows each transaction, read from its own bytes, and signs it. The page never gets the passkey.
+- **Small payments.** People can set some aside for the device they are at, for 30 days. What fits is then paid without the
+  window. The ledger lets the device have no more than that, whatever it signs, and it can be taken back from any device with
+  the passkey.
+- **Who is who.** People are paid once they said, on a sheet, which passkey is theirs. Whoever is to do so needs to write
+  (`tendril page invite money --email … --role writer`).
+
+An app that signs payments and has no topic of its own (`Pay` or `Account`) can't be a page. `pnpm ui page` says so.
 
 ## Components and themes
 

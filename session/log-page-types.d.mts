@@ -70,6 +70,8 @@ export interface PageTopicBinding {
   readonly config?: unknown;
   /** The domain the topic folds in (1–16 lowercase letters and digits), apart from the app's topics. */
   readonly domain?: string;
+  /** The most that one entry in that domain may spend being computed, where Chronolog's own limit is too little, as for a ledger. A log fixes it as it begins. */
+  readonly factFuel?: number;
 }
 export type PageTopics = Readonly<Record<string, PageTopicBinding>>;
 

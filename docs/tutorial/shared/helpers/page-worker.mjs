@@ -400,7 +400,7 @@ function lazyOsTools(app, cfg = null) {
  * @param {PageOwnerOptions['observations']} [options.observations]
  * @param {((context: PageWorkerContext) => PageWorkerExtension | void | Promise<PageWorkerExtension | void>) | null} [options.extensions]
  * @param {((context: PageWorkerContext) => Promise<Required<Pick<PageWorkerExtension, 'methods'>> & { subscribe(tell: (message: unknown) => void): () => void, close(): unknown }>) | null} [options.only]
- *   The tab may call these methods and what only reads, and nothing else: neither the session's writes nor the page owner's. No code of the page runs in the Worker then (`extensions`).
+ *   The tab may call these methods, hand over an invitation to the page (`admission.redeem`) and call what only reads, and nothing else: neither the session's writes nor the page owner's. No code of the page runs in the Worker then (`extensions`).
  * @param {string} [options.configUrl]
  * @param {OpenLogPageOptions['derive']} [options.derive]
  * @param {OpenLogPageOptions['builders']} [options.builders]
@@ -685,7 +685,11 @@ export function servePageWorker({
             // A template's own owner methods (when passed directly to servePageWorker)
             if (extra) attachRegistered(await extra(extensionCtx()));
             const alone = only ? await only(extensionCtx()) : null;
-            if (alone) dynamicClosers.push(alone.close);
+            if (alone) {
+              dynamicClosers.push(alone.close);
+              // Whoever was invited has the invitation in the address, which only the tab sees. All it does is let this device in
+              alone.methods['admission.redeem'] = async (/** @type {string} */ invitation) => { await methods['admission.redeem'](invitation); };
+            }
             return {
               session: opened.app,
               ...(alone ? { access: /** @type {const} */ ('read'), extensions: { methods: alone.methods, access: Object.fromEntries(Object.keys(alone.methods).map(name => [name, /** @type {const} */ ('read')])), subscribe: alone.subscribe } }

@@ -137,6 +137,9 @@ test('a topic that names a domain folds in a domain of its own, with the page\'s
   assert.deepEqual(pageLogDomains(fake({ topics: split, privateLog: false })).map((d) => [d.domain, labelOf(d), d.isDefaultDomain, d.topics]),
     [['app', 'public', true, ['notes', 'source']], ['side', 'public', false, ['board']]]);
   assert.deepEqual(pageLogDomains({ topics: split, privateLog: true, group: 'k'.repeat(32) }).map((d) => labelOf(d)), ['k'.repeat(32), 'k'.repeat(32)]);
+  // A ledger's entries may take more than a note's: the domain gets the most that one of its topics asks for
+  const paid = { ...split, 'account/*': { domain: 'ledger', factFuel: 7 }, 'row/*': { domain: 'ledger', factFuel: 9 } };
+  assert.deepEqual(pageLogDomains(fake({ topics: paid, privateLog: false })).map((d) => [d.domain, d.factFuel]), [['app', undefined], ['ledger', 9], ['side', undefined]]);
   // A public page's key group keeps its topics out of the public domain
   assert.deepEqual(pageLogDomains(fake({ topics: { notes: topics.notes, ballots: topics.notes }, privateLog: false, groups: { ballots: { label: 'ballots', topics: ['ballots'] } }, groupIds: { ballots: 'b'.repeat(64) } }))
     .map((d) => [d.domain, labelOf(d), d.topics]), [['app', 'public', ['notes', 'source']], ['g-ballots', 'b'.repeat(64), ['ballots']]]);

@@ -19,6 +19,7 @@ export default defineConfig({
     "declared-groups-and-privacy.spec.ts",
     "opens-in-every-browser.spec.ts",
     "verified-page.spec.ts",
+    "verified-money.spec.ts",
     "alone-on-a-private-page.spec.ts",
     "offline-branches-and-removal.spec.ts",
     "page-forks.spec.ts",

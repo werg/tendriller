@@ -5,8 +5,10 @@ import { verifiedApp } from '../vendor/verified-app/worker.js';
 
 /** @typedef {import('../vendor/verified-app/worker.js').Verified} Verified */
 
-servePageWorker({ only: ({ app, configuration }) => {
-  const verified = /** @type {{ verified?: Verified }} */ (configuration).verified;
+servePageWorker({ only: async context => {
+  const verified = /** @type {{ verified?: Verified }} */ (context.configuration).verified;
   if (!verified) throw Object.assign(Error('This page does not say which app it runs.'), { code: 'VERIFIED_APP_MISSING' });
-  return verifiedApp({ app }, verified);
+  // The ledger's part is loaded only for a page that has money
+  const world = verified.currency === undefined ? undefined : (await import('../vendor/verified-app/money.js')).moneyWorld({ ...verified, currency: verified.currency });
+  return verifiedApp(context, verified, world);
 } });

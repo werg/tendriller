@@ -9,12 +9,14 @@ import { verifiedOf } from '../lib/verified-page.mjs';
 const app = { module: 'Board', topic: 'tasks', releases: 'app' };
 const theme = { light: {}, dark: {}, fontStack: 'system', baseFontPx: 16, radiusPx: 8 };
 
-test('a verified page names its app and at most a theme', async t => {
+test('a verified page names its app and at most a currency and a theme', async t => {
   const folder = tempDir(t, 'verified-page-');
   assert.equal(verifiedOf({}, folder), null);
   assert.deepEqual(verifiedOf({ verified: app }, folder), app);
   assert.deepEqual(verifiedOf({ verified: { ...app, theme } }, folder), { ...app, theme });
-  // Such a page has no ledger to run on. It would be published and never open
+  assert.deepEqual(verifiedOf({ verified: { ...app, currency: 'club points' } }, folder), { ...app, currency: 'club points' });
+  // It stands in the words of every payment
+  for (const currency of ['', ' points', 'points to Bea (directory)', 'po\u200bints', 'p'.repeat(33), 5]) assert.throws(() => verifiedOf({ verified: { ...app, currency } }, folder), { code: 'verified_invalid' }, String(currency));
   assert.throws(() => verifiedOf({ verified: { ...app, ledger: true } }, folder), /but not "ledger"/u);
   assert.throws(() => verifiedOf({ verified: { module: 'Pay', releases: 'app' } }, folder), { code: 'verified_invalid' });
   assert.throws(() => verifiedOf({ verified: { ...app, topic: 'app' } }, folder), { code: 'verified_invalid' });
