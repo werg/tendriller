@@ -50,12 +50,10 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-node@v7
+      - uses: ./.github/actions/node-modules
         with:
           node-version: 24
-          cache: npm
-      - uses: ./.github/actions/external-artifacts
-      - run: npm ci
+          flavor: playwright-v1.65.0-noble
       - name: Check selected host source and readiness before restoring the release
         run: node scripts/review/preflight.ts --source-only --origin "$REVIEW_ORIGIN"
       - uses: actions/download-artifact@v8

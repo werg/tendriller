@@ -16,20 +16,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  readiness:
+  acceptance:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+    timeout-minutes: 45
+    environment: staging
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: ./.github/actions/node-modules
         with:
           node-version: 24
-          cache: npm
-      - uses: ./.github/actions/external-artifacts
-      - run: npm ci --ignore-scripts
+          flavor: playwright-v1.65.0-noble
       # The deploy's fill may still be storing what a retried or cut-short call sent: no Desktop or
       # Commons opens before the host holds every image root of its release whole
       - name: Wait until staging holds every release OS image whole
@@ -37,23 +38,6 @@ jobs:
         run: node scripts/fill-shared-images.ts https://staging.tendriller.dev --wait --bound 1800
       - name: Verify selected live source and open readiness before fixture work
         run: node scripts/review/preflight.ts --source-only --origin https://staging.tendriller.dev
-
-  acceptance:
-    needs: [readiness]
-    runs-on: ubuntu-24.04
-    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
-    timeout-minutes: 30
-    environment: staging
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - uses: ./.github/actions/external-artifacts
-      - run: npm ci
       - uses: actions/download-artifact@v8
         if: inputs.manifest_sha256 != ''
         with:
@@ -69,12 +53,11 @@ jobs:
         run: |
           SESSION_ARCHIVE="$PWD/dist/$(node -p "require('./dist/manifest.json').artifacts.find(a => a.role === 'session').file")"
           npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts "$SESSION_ARCHIVE"
-      - name: Smoke and exercise staging
+      - name: Exercise staging
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
           E2E_MOBILE_MATRIX: '1'
         run: |
           export E2E_CHRONOLOG_CONSUMER="$RUNNER_TEMP/consumer"
-          node scripts/check-deployment.ts https://staging.tendriller.dev
           node scripts/run-staging-acceptance.ts

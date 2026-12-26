@@ -3,14 +3,16 @@ import { packArchive } from './archive-metadata.ts';
 // imported by the Worker or the browser runtime.
 import { build, type Plugin } from 'esbuild';
 import { writeEntryTypes } from './lib/package-types.ts';
+import { linkBuiltPackages } from './lib/link-packages.ts';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
 import { resolve, join, basename } from 'node:path';
 import { createRequire } from 'node:module';
-import { assets, manifest as runtimeManifest } from '../tools/preview/lib/preview-bundle.ts';
 
 const root = resolve(import.meta.dirname, '..');
+linkBuiltPackages(root);
+const { assets, manifest: runtimeManifest } = await import('../tools/preview/lib/preview-bundle.ts');
 const dist = join(root, 'dist');
 const out = join(dist, 'tools');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {

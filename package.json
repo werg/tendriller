@@ -42,7 +42,7 @@
     "test:consumer": "node scripts/private-tmp.ts node scripts/test-consumer.ts",
     "build:artifacts": "npm run build && npm run build:tools",
     "build:sea": "node scripts/build-sea.ts",
-    "build:tools": "npm --prefix tools ci && node scripts/build-tools.ts",
+    "build:tools": "node scripts/build-tools.ts",
     "test:tools": "node scripts/test-cache/run.ts tools",
     "test:tools:browser": "npm --prefix tools run test:browser",
     "release:artifacts": "node scripts/release.ts",

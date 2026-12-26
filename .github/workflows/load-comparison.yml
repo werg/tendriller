@@ -68,7 +68,6 @@ jobs:
         if: env.SELF == '' && inputs.packages != ''
         run: |
           TENDRILLER_EXPECTED_MANIFEST_SHA256=$(sha256sum dist/manifest.json | cut -c1-64) node scripts/deployment-bundle.ts
-          npm --prefix tools ci
       - name: The commit to compare with
         id: live
         env:

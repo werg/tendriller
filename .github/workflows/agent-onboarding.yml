@@ -18,16 +18,19 @@ jobs:
   sql-starter:
     name: Guarded SQL starter from public artifacts
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 20
+    container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           path: core
           persist-credentials: false
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE/core"
       - uses: ./core/.github/actions/node-modules
         with:
           node-version: 24
+          flavor: playwright-v1.65.0-noble
           directory: core
       - name: Read the canonical public session pin
         id: session
@@ -41,13 +44,11 @@ jobs:
         working-directory: core
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
-      - name: Install the pinned Chronolog session consumer and Chromium
+      - name: Install the pinned Chronolog session consumer
         working-directory: core
         run: |
           SESSION_ARCHIVE="$PWD/dist/$(node -p "require('./dist/manifest.json').artifacts.find(a => a.role === 'session').file")"
           npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts "$SESSION_ARCHIVE"
-          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list* /etc/apt/sources.list.d/microsoft-prod.sources*
-          node node_modules/@playwright/test/cli.js install --with-deps chromium
       - name: Qualify actual signed SQL tutorial UI, enrollment, replication and reopen
         working-directory: core
         timeout-minutes: 6
