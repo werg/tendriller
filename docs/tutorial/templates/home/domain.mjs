@@ -256,8 +256,9 @@ const applicationProgram = {
 `;
 
 // Vault-only Roll secrets (`homeVault`) in the dedicated `vault` key group.
-// Daily-driver `'delegated'` owner devices NEVER hold `keys:vault`; only prover devices
-// and the guardian recovery keyring do. Agents are always rejected.
+// The boxes are what keeps the secrets from the person's other devices: a device that governs Home
+// reads every key group of it, this one too. So only a device the vault was sealed to (`holders`)
+// writes it, or an administrator while none of those reads Home. Agents are always rejected.
 const homeVaultProgramSource = `
 const hex64 = /^[0-9a-f]{64}$/;
 const boxKeyRe = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,160}$/;
@@ -268,10 +269,10 @@ const applicationProgram = {
     if (!ctx.can('writer')) return { ok: false, code: 'writer_required' };
     const { command, arguments: input } = tx.payload ?? {};
     const now = Number(tx.authorTimestampMs);
-    if (command === 'clear') {
-      if (!ctx.can('administrator')) return { ok: false, code: 'admin_required' };
-      return { ok: true, state: null };
-    }
+    const holding = (state?.holders ?? []).filter(device => ctx.can('reader', device));
+    if (holding.length > 0 && !holding.includes(tx.author)) return { ok: false, code: 'vault_prover_required' };
+    if (holding.length === 0 && !ctx.can('administrator')) return { ok: false, code: 'admin_required' };
+    if (command === 'clear') return { ok: true, state: null };
     if (command !== 'set' || !input || typeof input !== 'object') {
       return { ok: false, code: 'invalid_home_vault' };
     }
@@ -292,6 +293,10 @@ const applicationProgram = {
     const rawBoxes = input.boxes;
     if (!rawBoxes || typeof rawBoxes !== 'object' || Array.isArray(rawBoxes)) {
       return { ok: false, code: 'invalid_vault_boxes' };
+    }
+    const holders = input.holders;
+    if (!Array.isArray(holders) || holders.length === 0 || holders.length > 64 || !holders.every(h => typeof h === 'string' && hex64.test(h))) {
+      return { ok: false, code: 'invalid_vault_holders' };
     }
     const entries = Object.entries(rawBoxes);
     if (entries.length === 0 || entries.length > 64) return { ok: false, code: 'invalid_vault_boxes' };
@@ -315,6 +320,7 @@ const applicationProgram = {
         handle,
         rotatedAtMs,
         lastingGeneration,
+        holders,
         boxes,
       },
     };
@@ -339,6 +345,9 @@ const applicationProgram = {
 // Home's Faceted Device Delegation Matrix & Roll cache (`homeFacets`) in the `access` key group.
 // Readable by ALL Home owner devices (including daily `'delegated'` devices); agents excluded.
 // Daily devices unwrap ONLY their own HPKE-sealed seasonal credentials without touching `homeVault`.
+// The vault is sealed to the devices this list calls `vault_prover`, so only one of those changes who
+// is on it, what a device may do and the passes. An administrator does while no such device reads
+// Home (none yet, or all lost and removed). Any other device lists itself and its own keys.
 const homeFacetsProgramSource = `
 const hex64 = /^[0-9a-f]{64}$/;
 const hexPub = /^[0-9a-f]{3904}$/;
@@ -383,6 +392,10 @@ const applicationProgram = {
           deviceKeys: state.deviceKeys ?? {},
         }
       : emptyState();
+    const listed = Object.values(cur.devices);
+    const provers = listed.filter(d => d.tier === 'vault_prover' && !d.revokedAtMs && ctx.can('reader', d.principalHex));
+    const manages = provers.length > 0 ? provers.some(d => d.principalHex === tx.author) : ctx.can('administrator');
+    const proverRequired = { ok: false, code: 'vault_prover_required' };
 
     if (command === 'sync_roll') {
       if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_roll' };
@@ -391,6 +404,8 @@ const applicationProgram = {
       const signerPublicKeyHex = typeof input.signerPublicKeyHex === 'string' ? input.signerPublicKeyHex : '';
       if ((origin && !originRe.test(origin)) || !rollLogId || rollLogId.length > 128) return { ok: false, code: 'invalid_roll' };
       if (signerPublicKeyHex && !hexPub.test(signerPublicKeyHex)) return { ok: false, code: 'invalid_roll_signer' };
+      const known = cur.roll;
+      if (!manages && known && (known.rollLogId !== rollLogId || (known.signerPublicKeyHex && known.signerPublicKeyHex !== signerPublicKeyHex))) return proverRequired;
       const lastSyncedAtMs = typeof input.lastSyncedAtMs === 'number' && Number.isFinite(input.lastSyncedAtMs) ? input.lastSyncedAtMs : now;
       const publicSeatsBundle = input.publicSeatsBundle ?? null;
       return {
@@ -410,14 +425,20 @@ const applicationProgram = {
       const homeKeyIdHex = typeof input.homeKeyIdHex === 'string' ? input.homeKeyIdHex : '';
       const homePublicKeyHex = typeof input.homePublicKeyHex === 'string' ? input.homePublicKeyHex : '';
       const wrapPublicKeyHex = typeof input.wrapPublicKeyHex === 'string' ? input.wrapPublicKeyHex : '';
-      const principalHex = typeof input.principalHex === 'string' && hex64.test(input.principalHex) ? input.principalHex : undefined;
+      const principalHex = input.principalHex ?? cur.devices[deviceId]?.principalHex;
       if (!idRe.test(deviceId) || !label || (tier !== 'vault_prover' && tier !== 'daily_delegated')) {
         return { ok: false, code: 'invalid_device' };
       }
       if (!hex64.test(homeKeyIdHex) || !hexPub.test(homePublicKeyHex) || !hexWrap.test(wrapPublicKeyHex)) {
         return { ok: false, code: 'invalid_device_keys' };
       }
+      if (typeof principalHex !== 'string' || !hex64.test(principalHex)) return { ok: false, code: 'invalid_device_principal' };
       const existing = cur.devices[deviceId];
+      if (!manages) {
+        const itself = principalHex === tx.author && (!existing || existing.principalHex === tx.author);
+        const wasRevoked = listed.some(d => d.principalHex === tx.author && d.revokedAtMs);
+        if (tier !== 'daily_delegated' || !itself || wasRevoked) return proverRequired;
+      }
       if (!existing && Object.keys(cur.devices).length >= MAX_DEVICES) return { ok: false, code: 'too_many_devices' };
       const nextDevices = {
         ...cur.devices,
@@ -428,7 +449,7 @@ const applicationProgram = {
           homePublicKeyHex,
           wrapPublicKeyHex,
           tier,
-          ...(principalHex ? { principalHex } : existing?.principalHex ? { principalHex: existing.principalHex } : {}),
+          principalHex,
           addedAtMs: existing?.addedAtMs ?? now,
         },
       };
@@ -447,6 +468,7 @@ const applicationProgram = {
       const deviceId = typeof input?.deviceId === 'string' ? input.deviceId.trim() : '';
       const existing = cur.devices[deviceId];
       if (!existing) return { ok: false, code: 'unknown_device' };
+      if (!manages && existing.principalHex !== tx.author) return proverRequired;
       const revokedAtMs = typeof input?.revokedAtMs === 'number' && Number.isFinite(input.revokedAtMs) ? input.revokedAtMs : now;
       const nextDevices = { ...cur.devices, [deviceId]: { ...existing, revokedAtMs } };
       const nextGrants = { ...cur.grants };
@@ -478,6 +500,7 @@ const applicationProgram = {
         return { ok: false, code: 'invalid_facet_params' };
       }
       const existing = cur.facets[facetId];
+      if (existing && !manages) return proverRequired;
       if (!existing && Object.keys(cur.facets).length >= MAX_FACETS) return { ok: false, code: 'too_many_facets' };
       const nextFacets = {
         ...cur.facets,
@@ -495,6 +518,7 @@ const applicationProgram = {
     }
 
     if (command === 'set_grant') {
+      if (!manages) return proverRequired;
       if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_grant' };
       const deviceId = typeof input.deviceId === 'string' ? input.deviceId.trim() : '';
       const facetId = typeof input.facetId === 'string' ? input.facetId.trim() : '';
@@ -531,6 +555,7 @@ const applicationProgram = {
       const keyIdHex = typeof input.keyIdHex === 'string' ? input.keyIdHex : '';
       const device = cur.devices[deviceId];
       if (!device || device.revokedAtMs) return { ok: false, code: 'unknown_or_revoked_device' };
+      if (!manages && device.principalHex !== tx.author) return proverRequired;
       if (!cur.facets[facetId] || !place || place.length > 256 || !season || season.length > 64) {
         return { ok: false, code: 'invalid_device_key' };
       }
@@ -550,6 +575,7 @@ const applicationProgram = {
     }
 
     if (command === 'put_delegation') {
+      if (!manages) return proverRequired;
       if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_delegation' };
       const deviceId = typeof input.deviceId === 'string' ? input.deviceId.trim() : '';
       const facetId = typeof input.facetId === 'string' ? input.facetId.trim() : '';
@@ -600,6 +626,7 @@ const applicationProgram = {
     }
 
     if (command === 'clear_delegations') {
+      if (!manages) return proverRequired;
       const filterDeviceId = typeof input?.deviceId === 'string' ? input.deviceId : null;
       const filterFacetId = typeof input?.facetId === 'string' ? input.facetId : null;
       const nextDelegations = {};
@@ -650,8 +677,8 @@ export const topics = {
 };
 
 // Home's access directory & facets matrix are shared across the owner's devices (no agents).
-// Home's Roll vault (`homeVault`) is in a dedicated `vault` key group WITHOUT `'owner'` in its
-// members so daily-driver `'delegated'` owner devices NEVER auto-receive `keys:vault`.
+// Home's Roll vault (`homeVault`) is in a key group of its own, for the owner's devices (they govern
+// Home) and its recovery; its secrets are sealed once more, to the devices that hold the vault.
 export const groups = {
   access: { members: ['owner', 'home-recovery'], agents: false, topics: ['homeAccess', 'homeFacets'] },
   vault: { members: ['home-recovery'], agents: false, topics: ['homeVault'] },
@@ -730,6 +757,7 @@ export const definition = defineApplication({
           handle: { anyOf: [{ type: 'null' }, { type: 'string', maxLength: 128 }] },
           rotatedAtMs: { type: 'number' },
           lastingGeneration: { type: 'integer', minimum: 1 },
+          holders: { type: 'array', minItems: 1, maxItems: 64, items: homeAccessId },
           boxes: {
             type: 'object',
             properties: {},
@@ -743,7 +771,7 @@ export const definition = defineApplication({
             },
           },
         },
-        required: ['rollLogId', 'seat', 'accountId', 'boxes'],
+        required: ['rollLogId', 'seat', 'accountId', 'holders', 'boxes'],
       },
     }),
     clearHomeVault: defineCommand({
@@ -832,7 +860,7 @@ export const definition = defineApplication({
           tier: { type: 'string', enum: ['vault_prover', 'daily_delegated'] },
           principalHex: homeAccessId,
         },
-        required: ['deviceId', 'label', 'homeKeyIdHex', 'homePublicKeyHex', 'wrapPublicKeyHex', 'tier'],
+        required: ['deviceId', 'label', 'homeKeyIdHex', 'homePublicKeyHex', 'wrapPublicKeyHex', 'tier', 'principalHex'],
       },
     }),
     revokeFacetDevice: defineCommand({

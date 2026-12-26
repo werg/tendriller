@@ -1781,7 +1781,9 @@ async function refreshFacetsPanel() {
         el('strong', 'Membership Roll & Vault Standing'),
         isVaultProver
           ? badge('Vault Prover', 'ok')
-          : badge('Daily Delegated — s_lasting never on this device', 'info'),
+          : current.canInitVault
+            ? badge('No vault yet', 'warn')
+            : badge('Daily Delegated — s_lasting never on this device', 'info'),
         current.guardianRecoveryCoversVault
           ? badge('Guardian vault backup active', 'ok')
           : badge('No guardian vault backup yet', 'warn'),
@@ -1790,10 +1792,10 @@ async function refreshFacetsPanel() {
     el('p.ds-muted', { style: 'margin:0' },
       current.vault
         ? `Seat #${current.vault.seat}${current.vault.handle ? ` · @${current.vault.handle}` : ''} · Lasting generation #${current.vault.lastingGeneration}${current.roll?.epoch !== null && current.roll?.epoch !== undefined ? ` · Roll epoch ${current.roll.epoch} (${current.roll.seatsCount ?? 0} seats)` : ''}`
-        : isVaultProver
+        : current.canInitVault
           ? 'Initialize your encrypted Membership Roll vault to mint zero-knowledge pseudonym passes for your daily devices.'
           : 'This daily device cannot read s_lasting. Initialize and sync the vault from a Vault Prover device.'),
-    ...(!current.vaultInitialized && isVaultProver
+    ...(current.canInitVault
       ? [el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.5rem' },
           rollOriginInput, rollLogIdInput, seatInput, handleInput),
         el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },

@@ -1,8 +1,9 @@
 // Worker-RAM Home Facets & Vault Controller (`homeFacets.*` RPC methods on Personal Home).
 //
 // Security boundaries enforced strictly inside Worker RAM:
-//   1. `homeVault` lives in Home's dedicated `vault` key group (`members: ['home-recovery']`, NO `'owner'`).
-//      Daily-driver `'daily_delegated'` owner devices NEVER receive `keys:<vaultGroup>` and NEVER see `s_lasting`!
+//   1. `homeVault` lives in Home's dedicated `vault` key group. A device that governs Home reads every key
+//      group, so what keeps `s_lasting` from a `'daily_delegated'` device is that it is sealed to the
+//      `vault_prover` devices alone, and that only one of those changes who they are (`app/home-facets`).
 //   2. `homeFacets` lives in Home's `access` key group (`agents: false`), readable by all owner Home devices.
 //      It caches the verified zero-leak `PublicSeatsBundle`, device security tiers, facets, device×facet grants,
 //      derived per-(facet, place, season) public keys, and ML-KEM-768 HPKE-sealed seasonal `DelegatedFacetBundle`s.
@@ -68,6 +69,7 @@ import { confirmMemberKeys } from './log-member-keys.mjs';
  * @property {string | null} handle
  * @property {number} rotatedAtMs
  * @property {number} lastingGeneration
+ * @property {string[]} holders The devices it is sealed to, by the key they sign Home with
  * @property {Record<string, SealedEnvelope>} boxes
  */
 
@@ -79,7 +81,7 @@ import { confirmMemberKeys } from './log-member-keys.mjs';
  * @property {string} homePublicKeyHex
  * @property {string} wrapPublicKeyHex
  * @property {'vault_prover' | 'daily_delegated'} tier
- * @property {string} [principalHex]
+ * @property {string} principalHex
  * @property {number} addedAtMs
  * @property {number} [revokedAtMs]
  */
@@ -367,6 +369,9 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
     }
   };
   const readFacets = () => readFacetsState(app.topic('homeFacets'));
+  /** The devices that hold the vault and still read Home; they alone manage it (`app/home-facets`). */
+  const vaultHolders = (/** @type {StoredHomeFacetsState} */ state) =>
+    Object.values(state.devices).filter(d => d.tier === 'vault_prover' && !d.revokedAtMs && app.isReader(d.principalHex));
   const nowMs = () => app.session.nowMs();
 
   /**
@@ -388,12 +393,16 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
     // 1. Always seal to active vault_prover devices (including self unless excluded)
     /** @type {Map<string, string>} */
     const recipients = new Map();
+    /** @type {Set<string>} */
+    const holders = new Set();
     if (excludeDeviceId !== self.deviceId) {
       recipients.set(self.deviceId, self.wrapPublicKeyHex);
+      holders.add(app.id);
     }
-    for (const dev of Object.values(state.devices)) {
-      if (dev.tier === 'vault_prover' && !dev.revokedAtMs && dev.deviceId !== excludeDeviceId && HEX_WRAP.test(dev.wrapPublicKeyHex)) {
+    for (const dev of vaultHolders(state)) {
+      if (dev.deviceId !== excludeDeviceId && HEX_WRAP.test(dev.wrapPublicKeyHex)) {
         recipients.set(dev.deviceId, dev.wrapPublicKeyHex);
+        holders.add(dev.principalHex);
       }
     }
     // 2. Seal to Chronolog guardian & recovery keyrings via regs.wrapKeys (auto-recoverable via k-of-n guardians!)
@@ -424,6 +433,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
       handle: vault.handle ?? null,
       rotatedAtMs: vault.rotatedAtMs,
       lastingGeneration: vault.lastingGeneration,
+      holders: [...holders],
       boxes,
     });
   }
@@ -502,6 +512,10 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
     };
   }
 
+  /** Whether this device may start the vault: nobody else holds one, and it has none yet. */
+  const canInitVault = (/** @type {StoredHomeFacetsState} */ state, /** @type {StoredHomeVault | null} */ vault) =>
+    vault === null && app.can('admin') && vaultHolders(state).every(d => d.principalHex === app.id);
+
   async function status() {
     const self = await getSelfDevice();
     const state = readFacets();
@@ -525,6 +539,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
       wrapPublicKeyHex: self.wrapPublicKeyHex,
       tier,
       holdsVault: hasVaultBoxFor(self),
+      canInitVault: canInitVault(state, vault),
       vaultInitialized: vault !== null,
       vault: vault ? {
         version: vault.version,
@@ -587,11 +602,12 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
     if (!input || typeof input.rollLogId !== 'string' || !input.rollLogId.trim() || !Number.isSafeInteger(input.seat) || input.seat < 0 || typeof input.accountId !== 'string' || !input.accountId.trim()) {
       throw refused('VAULT_INIT_INVALID', 'rollLogId, non-negative seat, and accountId are required to initialize the vault.');
     }
-    const vaultGroup = vaultGroupOf();
-    if (!vaultGroup || !app.holdsGroup(vaultGroup)) {
-      if (!app.can('admin')) throw refused('VAULT_ACCESS_REQUIRED', 'Use a Home administrator device to initialize the vault.');
-      await grantVaultAccess(app.id);
+    if (!app.can('admin')) throw refused('VAULT_ACCESS_REQUIRED', 'Use a Home administrator device to initialize the vault.');
+    if (!canInitVault(readFacets(), await readVault())) {
+      throw refused('VAULT_ALREADY_INITIALIZED', 'This Home already has a vault. Use the device that holds it.');
     }
+    const vaultGroup = vaultGroupOf();
+    if (!vaultGroup || !app.holdsGroup(vaultGroup)) await grantVaultAccess(app.id);
     const self = await getSelfDevice();
     const now = nowMs();
     const changingSecretHex = input.changingSecretHex ?? randomHex32();
@@ -623,7 +639,8 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
         changingSecretHex,
         lastingSecretHex,
         rotatedAtMs: now,
-        lastingGeneration: 1,
+        // After a vault whose devices are all gone, the next one
+        lastingGeneration: (readRawVault()?.lastingGeneration ?? 0) + 1,
       },
       self,
       readFacets(),
@@ -721,16 +738,17 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
     const wrapPublicKeyHex = input.wrapPublicKeyHex ?? (isSelf ? self.wrapPublicKeyHex : '');
     const principalHex = input.principalHex
       ? (DEVICE_KEY_OR_ID.test(input.principalHex) ? principalOfSubject(deviceSubjectOf(input.principalHex)) : '')
-      : (isSelf ? app.id : undefined);
+      : (isSelf ? app.id : readFacets().devices[deviceId]?.principalHex ?? '');
 
     if (!HEX64.test(homeKeyIdHex) || !HEX_PUB.test(homePublicKeyHex) || !HEX_WRAP.test(wrapPublicKeyHex)) {
       throw refused('DEVICE_KEYS_INVALID', 'Valid homeKeyIdHex, homePublicKeyHex, and wrapPublicKeyHex are required.');
     }
+    if (!HEX64.test(principalHex)) throw refused('DEVICE_PRINCIPAL_REQUIRED', 'principalHex is required: the key the device signs Home with.');
 
     if (input.tier === 'vault_prover') {
       await requireVaultHolder();
-      if (principalHex) await grantVaultAccess(principalHex);
-    } else if (principalHex && (await holdsVault()) && principalHex !== app.id) {
+      await grantVaultAccess(principalHex);
+    } else if ((await holdsVault()) && principalHex !== app.id) {
       await revokeVaultAccess(principalHex).catch(() => {});
     }
 
@@ -741,7 +759,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
       homePublicKeyHex,
       wrapPublicKeyHex,
       tier: input.tier,
-      ...(principalHex ? { principalHex } : {}),
+      principalHex,
     });
 
     // If this device holds the vault, re-seal vault boxes so newly promoted provers get a box and downgraded devices lose theirs!
@@ -1175,7 +1193,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
     const rotated = rotateVaultChangingSecret(vault, now);
     try {
       if (input.removeDeviceId && removedDevice) {
-        if (removedDevice.principalHex && removedDevice.principalHex !== app.id) {
+        if (removedDevice.principalHex !== app.id) {
           await revokeVaultAccess(removedDevice.principalHex).catch(() => {});
         }
         await writeTopic(app, 'homeFacets', 'revoke_device', {
@@ -1254,7 +1272,7 @@ export function homeFacetsExtensions(app, { identity, fetch: fetcher = globalThi
     const rotated = rotateVaultLastingSecret(vault, now);
     try {
       if (input.removeDeviceId && removedDevice) {
-        if (removedDevice.principalHex && removedDevice.principalHex !== app.id) {
+        if (removedDevice.principalHex !== app.id) {
           await revokeVaultAccess(removedDevice.principalHex).catch(() => {});
         }
         await writeTopic(app, 'homeFacets', 'revoke_device', {
