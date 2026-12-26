@@ -753,10 +753,17 @@ export function admissionExtensions(app, { onJoined = async () => {}, inviteEmai
     },
     /** Followed-release notices this device has not shown yet (`app.releaseNotices()`): withdrawn, refused, or waiting for an administrator. */
     'releases.notices': async () => (typeof app.releaseNotices === 'function' ? [...await app.releaseNotices()] : []),
-    /** The person knows these devices of their account (an `own-device` notice): this device names them no more. */
+    /**
+     * The person says that these devices of their account are theirs (an `own-device` notice). One that only signed in can do no more than
+     * write until a confirmed device of the same person says so on the log: this one does, if it is one. Then it names them no more.
+     */
     'admission.confirmDevices': async (/** @type {readonly string[]} */ devices) => {
       const members = new Set((await app.members()).map(m => m.principalHex));
       const theirs = devices.map(key => principalOfSubject(deviceSubjectOf(key))).filter(id => members.has(id));
+      const regs = registersOf(app), own = regs?.accounts.get(app.id);
+      if (regs && own !== undefined && regs.settledJoins.get(app.id) !== false) {
+        for (const id of theirs) if (regs.settledJoins.get(id) === false && regs.accounts.get(id) === own) await app.confirmDevice(id);
+      }
       await seen?.confirm(theirs);
       // One that came while the page was open has a notice of that too
       for (let i = notices.length - 1; i >= 0; i -= 1) { const n = notices[i]; if ('publicKey' in n && theirs.includes(/** @type {any} */ (n.publicKey))) notices.splice(i, 1); }

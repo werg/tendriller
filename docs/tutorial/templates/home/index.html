@@ -208,7 +208,7 @@
       overflow-x: auto; scrollbar-width: none;
     }
     .home-nav::-webkit-scrollbar { display: none; }
-    .home-tablist { display: flex; align-items: center; gap: .25rem; flex: 0 1 auto; min-width: 0; }
+    .home-tablist { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; flex: 0 1 auto; min-width: 0; }
     .home-tab {
       display: inline-flex; align-items: center; gap: .45rem; flex: none;
       min-height: 2.35rem; padding: .35rem .92rem; border: 0; border-radius: 999px;
@@ -518,7 +518,7 @@
     /* Cards, grids, notices, disclosures, meters */
     .home-card-stack { display: grid; gap: 1rem; min-width: 0; }
     .home-card-stack > * { min-width: 0; }
-    .home-card-stack .ds-card { display: grid; gap: .85rem; }
+    .home-card-stack .ds-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; }
     .home-card-stack .ds-card > .ds-section-head { margin-bottom: 0; }
     .home-account-top { display: grid; gap: 1rem; }
     @container (min-width: 52rem) {

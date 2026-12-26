@@ -133,8 +133,8 @@ export async function signinArrival(request) {
           status.textContent = `${origin} is asking you to sign in to ${place}.`;
 
           const securityBadge = isVaultProver
-            ? badge('Vault Prover', 'ok')
-            : badge('Daily Delegated — s_lasting never on this device', 'info');
+            ? badge('Holds the vault', 'ok')
+            : badge('Daily device', 'info');
 
           const facetList = el('div', {
             role: 'radiogroup',
@@ -147,7 +147,7 @@ export async function signinArrival(request) {
               el('p.ds-muted', { style: 'margin:0' },
                 isVaultProver
                   ? 'No authorized facets match this site yet. Initialize your Home vault or create a private pseudonym below.'
-                  : 'No authorized facets are delegated to this daily device yet. Grant access from a Vault Prover device.'),
+                  : 'No authorized facets are delegated to this daily device yet. Give it one from a device that holds the vault.'),
             );
           }
 

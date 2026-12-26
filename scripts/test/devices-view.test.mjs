@@ -149,7 +149,7 @@ test('a device of the person’s own account that joined while they were away is
   assert.match((await mounted(t, state(news({ way: null, atMs: null })))).text(), /joined earlier\. Was that you/);
   // The first opening on a device lists them plainly, without asking
   const first = (await mounted(t, state([{ id: 'own-devices', kind: 'own-devices', subject: 'device', devices: [own({})] }]))).text();
-  assert.match(first, /Your devices with access to this page:.*Ada .*signed in with your account.*OK/s);
+  assert.match(first, /Your devices with access to this page\. If they are all yours, each can do here what you can:.*Ada .*signed in with your account.*These are mine/s);
   assert.doesNotMatch(first, /Was that you|New since/);
   // Brought forward only where it joined before this page was opened, not where the two open it side by side
   let forward = 0;

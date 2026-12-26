@@ -467,7 +467,12 @@ test('a device names the devices of its own account that joined while it was awa
   // Nor does the laptop's, while the phone does not know the laptop; once it does, one confirmation was enough
   await phone.until(() => /** @type {any} any: the program's own state */ (phone.app.topic('homeAccess'))?.confirmed?.[laptop.key]?.length === 2);
   assert.deepEqual((await phone.notices()).map(n => n.devices).flat().sort(), [laptop.key, tablet.key].sort());
+  // A device that only signed in does no more than write, and those that it calls its person's do no more for it. The word of the one that made Home counts for the log too
+  await phone.app.sync();
+  assert.deepEqual([laptop, tablet].map(d => phone.app.can('bind', d.key)), [false, false]);
   await phone.confirm([laptop.key]);
+  await laptop.until(() => laptop.app.can('bind'));
+  assert.deepEqual([laptop, tablet].map(d => laptop.app.can('bind', d.key)), [true, false]);
   assert.deepEqual(await phone.notices(), []);
   for (const open of [phone, laptop, tablet]) await open.app.close();
 });
