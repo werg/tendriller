@@ -265,7 +265,7 @@ test('universal first-app kit selects its single portable exact graph for both e
   assert.equal(kitFiles.format, 'tendriller-kit-files-v1');
   assert.equal(kitFiles.compositionId, composition.id);
   assert.deepEqual(Object.keys(kitFiles.files), [...TUTORIAL_FILES].sort());
-  for (const file of ['setup.mjs', 'templates/notes/page.mjs', 'consumers/codex-queue.mjs']) {
+  for (const file of ['setup.ts', 'templates/notes/page.ts', 'consumers/codex-queue.ts']) {
     assert.equal(kitFiles.files[file], digest(execFileSync('tar', ['-xOf', archive, file])));
   }
   const selected = composition.components.filter(item => composition.profiles.events.packages.includes(item.role));
@@ -396,10 +396,10 @@ test('release rejects a stale served starter even with a matching core version',
   mkdirSync(directory);
   for (const file of TUTORIAL_FILES) {
     mkdirSync(dirname(join(directory, file)), { recursive: true });
-    writeFileSync(join(directory, file), file === 'templates/notes/domain.mjs' ? 'stale' : readFileSync(tutorialSource(f.root, file)));
+    writeFileSync(join(directory, file), file === 'templates/notes/domain.ts' ? 'stale' : readFileSync(tutorialSource(f.root, file)));
   }
   execFileSync('tar', ['-czf', join(f.root, 'server/public/downloads/tendriller-first-app.tgz'), '-C', directory, ...TUTORIAL_FILES]);
-  assert.throws(f.prepare, /Starter source is stale: templates\/notes\/domain\.mjs/);
+  assert.throws(f.prepare, /Starter source is stale: templates\/notes\/domain\.ts/);
 });
 
 test('first-app composition rejects dirty or non-zero-native-build companion packages', t => {

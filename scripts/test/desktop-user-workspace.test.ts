@@ -49,14 +49,16 @@ test("the Desktop page, its Worker and its simulation worker build in a user's w
   const kit = join(directory, 'node_modules/@tendriller/kit');
   // The template as the kit ships it, standalone modules included
   const template = join(kit, 'templates/desktop');
-  const sim = (await readdir(join(template, 'sim')).catch(() => [] as string[])).filter(file => file.endsWith('.mjs')).map(file => `sim/${file}`).sort();
-  assert.ok(sim.length > 0, "the kit ships the Desktop's simulation worker (build.mjs modules: ['sim'])");
+  const sim = (await readdir(join(template, 'sim')).catch(() => [] as string[])).filter(file => /\.(?:ts|mjs)$/u.test(file)).map(file => `sim/${file}`).sort();
+  assert.ok(sim.length > 0, "the kit ships the Desktop's simulation worker (build.ts modules: ['sim'])");
   const pageDir = join(directory, 'pages/desktop');
   await cp(template, pageDir, { recursive: true });
   const esbuild = await import(join(directory, 'node_modules/esbuild/lib/main.js'));
+  const entry = existsSync(join(pageDir, 'page.ts')) ? 'page.ts' : 'page.mjs';
+  const workerEntry = existsSync(join(pageDir, 'worker.ts')) ? 'worker.ts' : existsSync(join(pageDir, 'worker.mjs')) ? 'worker.mjs' : null;
   const { lock, files } = await collectPageBuild({
-    esbuild, workspaceRoot: directory, pageDir, rootDir: pageDir, entry: 'page.mjs',
-    workerEntry: existsSync(join(pageDir, 'worker.mjs')) ? 'worker.mjs' : null, modules: sim, sharedDir: kit,
+    esbuild, workspaceRoot: directory, pageDir, rootDir: pageDir, entry,
+    workerEntry, modules: sim, sharedDir: kit,
   });
   const wasmOs = Object.entries(lock.resolutions).filter(([key]) => /\0@chronolog\/wasm-os(?:\/|$)/u.test(key));
   const imported = new Set(wasmOs.map(([key]) => key.split('\0')[1]));
@@ -74,13 +76,14 @@ test("the Desktop page, its Worker and its simulation worker build in a user's w
   // Node runtime execution (tendril page new / init / agent) must also import domain.mjs cleanly
   // in a user workspace that installs only @tendriller/kit and never @chronolog/browser directly.
   const { execFileSync } = await import('node:child_process');
+  const domainFile = existsSync(join(pageDir, 'domain.ts')) ? 'domain.ts' : 'domain.mjs';
   const resolved = execFileSync(process.execPath, [
     '--input-type=module',
     '-e',
     `import { ensureKitPackageResolution } from ${JSON.stringify(join(root, 'tools/cli/lib/kit-resolve.ts'))};
      import { pathToFileURL } from 'node:url';
      ensureKitPackageResolution(${JSON.stringify(directory)});
-     const domain = await import(pathToFileURL(${JSON.stringify(join(pageDir, 'domain.mjs'))}).href);
+     const domain = await import(pathToFileURL(${JSON.stringify(join(pageDir, domainFile))}).href);
      console.log(JSON.stringify({ id: domain.definition?.id, hasBrowserTopic: Boolean(domain.topics?.browser) }));`,
   ], { cwd: directory, encoding: 'utf8' });
   const parsed = JSON.parse(resolved.trim()) as { id?: string; hasBrowserTopic?: boolean };
