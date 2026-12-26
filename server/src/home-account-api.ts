@@ -287,6 +287,8 @@ export async function handleHomeAccountRequest(
         subdomainUsed: billing?.usage.subdomains ?? 0,
         subdomainLimit: ent ? (ent.unlimitedHost ? null : ent.quotas.customSubdomains) : 0,
         customDomainAllowed: Boolean(ent && (ent.unlimitedHost || ent.quotas.customDomain)),
+        customDomainUsed: billing?.usage.customDomains ?? 0,
+        customDomainLimit: ent ? (ent.unlimitedHost ? null : ent.quotas.customDomains) : 0,
         linkedProviders: (linkedRows.results ?? []).map(r => r.provider).sort(),
         providersConfigured: {
           github: Boolean(t.env.GITHUB_CLIENT_ID && t.env.GITHUB_CLIENT_SECRET),

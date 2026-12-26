@@ -19,6 +19,7 @@ const loadVerifier = (cfg: TendrilConfig): (() => Promise<VerifyBroadcast>) => {
 };
 
 const VISIBILITY_THROTTLE_MS = 5 * 60 * 1000;
+const IDLE_VISIBILITY_THROTTLE_MS = 30 * 60 * 1000;
 
 function isSafeDocsUrl(raw: string | null | undefined): raw is string {
   if (!raw || typeof raw !== "string") return false;
@@ -155,7 +156,10 @@ export function createBroadcastsStore(cfg: TendrilConfig, options: { autoFetch?:
 
   const onVisibility = () => {
     if (disposed || typeof document === "undefined" || document.hidden) return;
-    if (Date.now() - lastCheckedAt >= VISIBILITY_THROTTLE_MS) void refresh();
+    const throttle = entries.length === 0 && !(cfg.broadcastLatestSeq && cfg.broadcastLatestSeq > 0)
+      ? IDLE_VISIBILITY_THROTTLE_MS
+      : VISIBILITY_THROTTLE_MS;
+    if (Date.now() - lastCheckedAt >= throttle) void refresh();
   };
 
   if (options.autoFetch && typeof window !== "undefined" && typeof document !== "undefined") {

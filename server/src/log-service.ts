@@ -40,7 +40,8 @@ import { accountActive, authenticateLocalPage, currentPrincipal, isTransitoryRoo
 import { ephemeralExpiry } from './lifetime';
 import type { RoomStyle, RoomVisibility } from './owner-pages';
 import { HttpError, json, readJson } from './http';
-import { ACCOUNT_STORAGE_LIMIT } from './limits';
+import { cachedAccountEntitlements } from './billing/entitlements';
+import { PLANS } from './billing/plans';
 import { requireWritesOpen } from './service-state';
 import { agentLogUrls } from './agent-log-route';
 import { logServiceOriginRule, publicBase } from './urls';
@@ -1637,10 +1638,27 @@ export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'contentSize',
 ]);
 
+const LOG_BYTES_CACHE_TTL_MS = 30_000;
+const cachedLogBytes = new WeakMap<Tendril, { bytes: number; expiresAt: number }>();
+
 async function checkLogStorageBudget(tendril: Tendril): Promise<void> {
+  const owner = tendril.db.get<string | null>('owner_account', null);
+  const ent = owner ? await cachedAccountEntitlements(tendril.env, owner).catch(() => null) : null;
+  if (ent?.unlimitedHost) return;
+  const pageLimit = ent?.quotas.pageStorageBytes ?? PLANS.free.quotas.pageStorageBytes;
   let sqlBytes = 0;
   try { sqlBytes = tendril.ctx.storage.sql.databaseSize; } catch { return; }
-  if (sqlBytes + await notaryLogBytes(tendril.env,tendril.tid) >= ACCOUNT_STORAGE_LIMIT) {
+  const now = Date.now();
+  const cached = cachedLogBytes.get(tendril);
+  let logBytes: number;
+  if (cached && cached.expiresAt > now && sqlBytes + cached.bytes < pageLimit * 0.8) {
+    logBytes = cached.bytes;
+  } else {
+    logBytes = await notaryLogBytes(tendril.env, tendril.tid);
+    cachedLogBytes.set(tendril, { bytes: logBytes, expiresAt: now + LOG_BYTES_CACHE_TTL_MS });
+  }
+  if (sqlBytes + logBytes >= pageLimit) {
+    cachedLogBytes.delete(tendril);
     throw new HttpError(413, 'quota', 'Page storage limit reached');
   }
 }

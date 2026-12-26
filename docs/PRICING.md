@@ -15,21 +15,25 @@ Start free and build freely: **offline work and direct peer-to-peer sync stay fr
 
 ## Plans & limits
 
-| Capability | Free ($0) | Pro ($12/mo · $100/yr) | Team ($39/mo · $320/yr) | Self-Hosted ($0 OSS) |
+| Capability | Free ($0) | Pro ($12/mo · $120/yr) | Team ($49/mo · $480/yr) | Self-Hosted ($0 OSS) |
 | --- | --- | --- | --- | --- |
 | Pages (total, including archived) | Unlimited | Unlimited | Unlimited | Unlimited |
 | Active pages | 20 | 100 | 1,000 | Unlimited |
-| Published asset storage (R2) | 1 GB (100 MB/page) | 20 GB (250 MB/page) | 100 GB (500 MB/page) | Unlimited (your R2) |
+| App, log & file storage (R2) | 2 GB (200 MB/page) | 25 GB (500 MB/page) | 150 GB (1 GB/page) | Unlimited (your R2) |
+| Retained publication versions per page | 3 | 15 | 30 | 3 (configurable) |
 | Agents | 5 | 25 | 100 | Unlimited |
 | Guests per page | 10 | 50 | 250 | Unlimited |
 | Page service a day, all pages together (requests · storage rows read · written), from 00:00 UTC | 50,000 · 20 million · 200,000 | 1 million · 100 million · 1 million | 5 million · 400 million · 4 million | Unlimited |
 | Direct P2P WebRTC sync | Unlimited | Unlimited | Unlimited | Unlimited |
-| Hosted call media: SFU group video + TURN relay for direct links (`peers/ice`), [metered by the host](#how-media-is-metered) | 2 GB/mo trial (TURN only) | 100 GB/mo | 500 GB/mo | Unlimited (your CF keys; 1 TB/mo free from CF) |
-| Hosted MCP (`/mcp`) | 10 pages · 10,000 calls/mo · 50 MB sync store | 100 pages · 250,000 calls/mo · 500 MB/page | 1,000 pages · 1 million calls/mo · 2 GB/page | Unlimited |
+| Hosted call media: SFU group video + TURN relay for direct links (`peers/ice`), [metered by the host](#how-media-is-metered) | 2 GB/mo (up to 4 peers · 480p SFU preview + TURN) | 100 GB/mo (up to 12 peers · 720p) | 300 GB/mo (up to 50 peers · 1080p) | Unlimited (your CF keys; 1 TB/mo free from CF) |
+| Hosted MCP (`/mcp`) | 5 pages · 10,000 calls/mo · 100 MB sync store | 100 pages · 250,000 calls/mo · 500 MB/page | 1,000 pages · 1 million calls/mo · 2 GB/page | Unlimited |
+| Durable Cloud Agents & Page AI Compute (`/dashboard/cloud-agents`, `/_tendril/ai/*`) | — (local `tendril agent run` & peer inference always free) | **3** cross-tendril agents + opt-in Page AI APIs (`chat`, `decide`, `image`, `embed`, `audio`) · **500** hosted AI units/mo (Workers AI, cost-scaled) + **unlimited BYOK** (0 hosted units) | **15** cross-tendril agents + opt-in Page AI APIs · **2,500** hosted AI units/mo + **unlimited BYOK** | Unlimited |
 | Outbound OAuth & org tie-ins | Tier A (`agent-held`, zero-trust) | + Tier B **host-brokered personal OAuth** | + **Team OAuth tie-ins** (GitHub Org/Team & Google Workspace admission, auto-offboarding & shared page-custody OAuth) | All enabled |
-| Named page subdomains (`/dashboard/domains#subdomains`) | — (generated ID) | **25** pages (`my-app.tendriller.dev`) | **100** pages (`my-app.tendriller.dev`) | Unlimited |
-| Custom page domains (`/dashboard/domains`) | — | — | Included (`app.yourteam.com`) | Included |
-| Opt-in Pay-As-You-Go overage | Off (hard stop + P2P fallback) | $0.10/GB media · $2/10k MCP calls | $0.08/GB media · $1.50/10k MCP calls | None (Cloudflare bills you directly for what you use there) |
+| Named page subdomains (`/dashboard/domains#subdomains`) | — (free semantic `<slug>-<id4>`) | **25** pages (`my-app.tendriller.dev`) | **100** pages (`my-app.tendriller.dev`) | Unlimited |
+| Custom page domains (`/dashboard/domains`) | — | **3** domains (`app.yourdomain.com`) | **25** domains (`app.yourteam.com`) | Unlimited |
+| Opt-in Pay-As-You-Go overage | Off (hard stop + P2P fallback) | $0.10/GB media · $2/10k MCP calls · $2/100 hosted AI turns | $0.08/GB media · $1.50/10k MCP calls · $1.50/100 hosted AI turns | None (Cloudflare bills you directly for what you use there) |
+
+**Anonymous public page traffic isolation.** Anonymous traffic on an open-read public page is metered against its own per-page daily allowance (50% of the owner's plan daily service quota) rather than the owner's private account quota—so a traffic spike on one public page cannot knock out the owner's private pages or signed-in access.
 
 **Names you give up.** When you clear or change a page's name, remove a verified custom domain, or delete the page or your account, the name stays reserved for a year. You can take it back for any of your pages at any time until then; to everybody else it is not available. A page that passes to another owner of its team keeps its names.
 
@@ -37,7 +41,7 @@ Start free and build freely: **offline work and direct peer-to-peer sync stay fr
 
 One monthly media allowance covers the two things that cost the host money: the call SFU and TURN relay. Both are charged to the account that owns the page, whoever is in the call. Direct peer-to-peer media (the page mesh, and calls that stay a mesh) never passes through either and is never charged.
 
-- **Call SFU (Pro, Team).** The host creates every SFU session and track, so it computes the charge itself. Each track a participant pulls costs its bitrate ceiling for as long as it is pulled: 128 kbps for audio, and for video 2.5 Mbps on Pro (720p) or 4.5 Mbps on Team (1080p). A 30-minute 720p call with audio, pulled by one participant, is about 590 MB. Publishing costs nothing; only what the SFU sends out does. Pulls are prepaid one minute ahead and renewed by the call's heartbeat (every 15 s). A participant whose heartbeat stops is disconnected from the SFU within a minute and charged up to that point. The host caps each sender at the same bitrates, so the charge is an upper bound on what Cloudflare carries. What a device says it received is kept as a diagnostic only and never changes the charge.
+- **Call SFU (all plans).** The host creates every SFU session and track, so it computes the charge itself. Each track a participant pulls costs its bitrate ceiling for as long as it is pulled: 128 kbps for audio, and for video 1.2 Mbps on Free (480p preview, up to 4 peers), 2.5 Mbps on Pro (720p, up to 12 peers), or 4.5 Mbps on Team (1080p, up to 50 peers). A 30-minute 720p call with audio, pulled by one participant, is about 590 MB. Publishing costs nothing; only what the SFU sends out does. Pulls are prepaid one minute ahead and renewed by the call's heartbeat (every 15 s). A participant whose heartbeat stops is disconnected from the SFU within a minute and charged up to that point. The host caps each sender at the same bitrates, so the charge is an upper bound on what Cloudflare carries. What a device says it received is kept as a diagnostic only and never changes the charge.
 - **TURN relay (all plans).** Each TURN credential `peers/ice` issues is tagged with a random identifier tied to the page owner's account. Every 15 minutes the host reads Cloudflare's TURN analytics for those identifiers and adds the relayed egress to the owner's media usage. The numbers are about 15–30 minutes behind real time.
 - **Running out.** When the allowance is used up and pay-as-you-go is off, or its spend cap is reached, `peers/ice` answers STUN only with `turnUnavailable.reason: "media_quota_exhausted"`, and new SFU sessions and pulls are refused (`429`, `quota: "media_bytes"`). Live SFU sessions end at their next heartbeat (`continueSfu: false`) or at the page's next check, and calls fall back to the direct mesh. The owner's outstanding TURN credentials are revoked at the next usage check. Links and calls that can connect directly keep working.
 - **Where to see it.** The usage figures in `/dashboard/billing`, Home, `GET /api/agent` (`account.usage.mediaBytes`) and MCP `get_profile` include SFU and TURN together.

@@ -19,6 +19,7 @@ export interface PolarProductCatalog {
 export interface PolarMeterCatalog {
   media_egress_gb: string;
   mcp_overage_calls: string;
+  cloud_ai_units: string;
 }
 
 export interface PolarUsageEvent {
@@ -57,6 +58,7 @@ export function parsePolarMeters(env: Env): PolarMeterCatalog {
   const fallback: PolarMeterCatalog = {
     media_egress_gb: "media_egress_gb",
     mcp_overage_calls: "mcp_overage_calls",
+    cloud_ai_units: "cloud_ai_units",
   };
   if (!env.POLAR_METERS_JSON) return fallback;
   try {
@@ -64,6 +66,7 @@ export function parsePolarMeters(env: Env): PolarMeterCatalog {
     return {
       media_egress_gb: typeof parsed.media_egress_gb === "string" && parsed.media_egress_gb ? parsed.media_egress_gb : fallback.media_egress_gb,
       mcp_overage_calls: typeof parsed.mcp_overage_calls === "string" && parsed.mcp_overage_calls ? parsed.mcp_overage_calls : fallback.mcp_overage_calls,
+      cloud_ai_units: typeof parsed.cloud_ai_units === "string" && parsed.cloud_ai_units ? parsed.cloud_ai_units : fallback.cloud_ai_units,
     };
   } catch {
     return fallback;

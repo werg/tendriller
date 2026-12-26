@@ -43,7 +43,8 @@ describe("Complimentary premium access", () => {
       expect(ent.billingPlan).toBe("free");
       expect(ent.quotas).toEqual({ ...planSpec(plan).quotas, paygAllowed: false,
         paygMediaCentsPerGb: planSpec("free").quotas.paygMediaCentsPerGb,
-        paygMcpCentsPer10k: planSpec("free").quotas.paygMcpCentsPer10k });
+        paygMcpCentsPer10k: planSpec("free").quotas.paygMcpCentsPer10k,
+        paygCloudTurnsCentsPer100: planSpec("free").quotas.paygCloudTurnsCentsPer100 });
       expect(ent.paygEnabled).toBe(false);
       expect(ent.premiumGrant).toEqual({ id: input.id, plan, expiresAt: input.expiresAt });
       expect(ent.subscription).toBeNull();
@@ -120,7 +121,7 @@ describe("Complimentary premium access", () => {
     expect((await getAccountEntitlements(env, id, now)).premiumGrant).toEqual({ id: foreverId, plan: "pro", expiresAt: null });
     const farFuture = now + 10 * 365 * DAY;
     expect((await getAccountEntitlements(env, id, farFuture)).plan).toBe("pro");
-    expect(await accountLimits(env, id)).toEqual({ activePages: 100, residents: 100, storage: 20 * GB });
+    expect(await accountLimits(env, id)).toEqual({ activePages: 100, residents: 100, storage: 25 * GB });
     await recordAccountUsage(env, id, { mcpCalls: 5, mediaBytes: 4096 }, farFuture);
     expect((await getAccountEntitlements(env, id, farFuture)).usage).toMatchObject({
       mcpCalls: 5, complimentaryMcpCalls: 5, mediaBytes: 4096, complimentaryMediaBytes: 4096,
@@ -141,7 +142,7 @@ describe("Complimentary premium access", () => {
     await createPremiumGrant(env, ACTOR, input, now - 2 * DAY);
     expect((await getAccountEntitlements(env, id, input.expiresAt - 1)).plan).toBe("pro");
     expect((await getAccountEntitlements(env, id, input.expiresAt)).plan).toBe("free");
-    expect(await accountLimits(env, id)).toEqual({ activePages: 20, residents: 20, storage: GB });
+    expect(await accountLimits(env, id)).toEqual({ activePages: 20, residents: 20, storage: 2 * GB });
     for (let i = 0; i < 20; i++) await page(id);
     await expect(page(id)).rejects.toThrow("account_tendrils_full");
     const retry = await createPremiumGrant(env, ACTOR, input);
@@ -206,7 +207,7 @@ describe("Complimentary premium access", () => {
       expect((await getAccountEntitlements(env, id)).plan).toBe("unlimited");
       expect(await accountLimits(env, id)).toEqual({ activePages: null, residents: null, storage: null });
     } finally {
-      await env.ACCOUNTS.prepare("UPDATE service_state SET account_page_cap = 20, account_resident_cap = 20, account_storage_cap = ? WHERE id = 1").bind(GB).run();
+      await env.ACCOUNTS.prepare("UPDATE service_state SET account_page_cap = 20, account_resident_cap = 20, account_storage_cap = ? WHERE id = 1").bind(2 * GB).run();
     }
   });
 

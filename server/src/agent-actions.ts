@@ -36,6 +36,8 @@ import {
 } from './page-lifecycle';
 import { requireWritesOpen } from './service-state';
 import { setPageSubdomain } from './subdomains';
+import { attachCloudAgentToPage, detachCloudAgentFromPage } from './cloud-agents/service';
+import { deletePageAiConfig, upsertPageAiConfig } from './page-ai/service';
 import { provisionHomeWithSteward } from './steward';
 import { dispatchTeamsAction, normalizeRoutePath, validateTeamSlug } from './teams';
 import { barePageUrl, publicBase } from './urls';
@@ -254,6 +256,73 @@ const ACTIONS: Record<string, ActionSpec> = {
     async execute(env, accountId, _actor, p) {
       const result = await purgeTransitoryChildren(env, accountId, p.pageId as string);
       return { receipt: result };
+    },
+  },
+  'page.ai.configure': {
+    description: 'Enable, update, or disable stateless Page AI Compute (/_tendril/ai/*) on this page (Pro/Team/Self-Hosted; supports Workers AI or BYOK keys)',
+    fields: ['pageId', 'enabled', 'provider', 'callerPolicy', 'dailyUnitCap', 'allowModelOverride', 'tasks', 'chatModel', 'decideModel', 'imageModel', 'embedModel', 'audioModel'],
+    parse(raw) {
+      checkAllowedKeys(raw, this.fields);
+      const out: Record<string, unknown> = { pageId: pageIdParam(raw) };
+      if (raw.enabled !== undefined) out.enabled = reqBool(raw.enabled, 'enabled');
+      if (raw.provider !== undefined) out.provider = str(raw.provider, 64, 'provider');
+      if (raw.callerPolicy !== undefined) out.callerPolicy = str(raw.callerPolicy, 32, 'callerPolicy');
+      if (raw.dailyUnitCap !== undefined) {
+        const cap = Number(raw.dailyUnitCap);
+        if (!Number.isSafeInteger(cap) || cap < 1 || cap > 10_000) throw bad('dailyUnitCap must be an integer 1..10000.');
+        out.dailyUnitCap = cap;
+      }
+      if (raw.allowModelOverride !== undefined) out.allowModelOverride = reqBool(raw.allowModelOverride, 'allowModelOverride');
+      if (raw.tasks !== undefined) {
+        if (!isPlainObject(raw.tasks)) throw bad('tasks must be an object of booleans.');
+        out.tasks = raw.tasks;
+      }
+      for (const f of ['chatModel', 'decideModel', 'imageModel', 'embedModel', 'audioModel'] as const) {
+        if (raw[f] !== undefined) out[f] = str(raw[f], 128, f);
+      }
+      return out;
+    },
+    async execute(env, accountId, _actor, p) {
+      const pageId = p.pageId as string;
+      if (p.enabled === false) {
+        const deleted = await deletePageAiConfig(env, accountId, pageId);
+        return { receipt: { pageId, enabled: false, deleted } };
+      }
+      const config = await upsertPageAiConfig(env, accountId, pageId, p);
+      return { receipt: { pageId, config } };
+    },
+  },
+  'cloud_agent.attach': {
+    description: 'Attach or detach an account-owned durable Cloud Agent on this page with scoped capabilities and trigger policy',
+    fields: ['agentId', 'pageId', 'triggerPolicy', 'capabilities', 'autoReply', 'detach'],
+    parse(raw) {
+      checkAllowedKeys(raw, this.fields);
+      const agentId = str(raw.agentId, 64, 'agentId');
+      if (!/^ca_[a-z2-7]+$/.test(agentId)) throw bad('agentId must be a Cloud Agent id (ca_...).');
+      const out: Record<string, unknown> = { agentId, pageId: pageIdParam(raw) };
+      if (raw.triggerPolicy !== undefined) out.triggerPolicy = str(raw.triggerPolicy, 32, 'triggerPolicy');
+      if (raw.capabilities !== undefined) {
+        if (!isPlainObject(raw.capabilities)) throw bad('capabilities must be an object.');
+        out.capabilities = raw.capabilities;
+      }
+      if (raw.autoReply !== undefined) out.autoReply = reqBool(raw.autoReply, 'autoReply');
+      if (raw.detach !== undefined) out.detach = reqBool(raw.detach, 'detach');
+      return out;
+    },
+    async execute(env, accountId, _actor, p) {
+      const agentId = p.agentId as string;
+      const pageId = p.pageId as string;
+      if (p.detach === true) {
+        const detached = await detachCloudAgentFromPage(env, accountId, agentId, pageId);
+        return { receipt: { agentId, pageId, detached } };
+      }
+      const attachment = await attachCloudAgentToPage(env, accountId, agentId, {
+        pageId,
+        triggerPolicy: p.triggerPolicy,
+        capabilities: p.capabilities,
+        autoReply: p.autoReply,
+      });
+      return { receipt: { attachment } };
     },
   },
   'page.restore': {

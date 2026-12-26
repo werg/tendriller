@@ -9,6 +9,7 @@ import { DEVBOX_MCP_TOOL_SPECS } from "../../contract/sandbox-mcp.mjs";
  * or WebSocket adapter proxy.
  */
 import { archivePage, lifecycleUsage, listAccountPages, parseListQuery, restorePage, setPinned } from './page-lifecycle';
+import { createOwnerPage } from './owner-pages';
 import { actionCatalog, delegationManagePath, submitAgentAction, type AgentDelegation } from './agent-actions';
 import { registerAccountAgent } from './agents';
 import { getAccountEntitlements } from './billing/entitlements';
@@ -124,6 +125,13 @@ const tools = [
     }, []),
   tool('archive_page', 'Archive a page to free an active-page slot. Nothing is deleted on any device; the page stays listed and can be restored.',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
+  tool('create_page', 'Create a new Tendriller page owned by the linked account. Returns the new page id and URL.',
+    'tendrils:create', {
+      name: { type: 'string', minLength: 1, maxLength: 100, description: 'Display name for the new page.' },
+      publicRead: { type: 'boolean', description: 'When true, allow signed-out visitors to read the page.' },
+      icon: { type: 'string', maxLength: 16, description: 'Optional emoji or short icon label.' },
+      theme_color: { type: 'string', maxLength: 32, description: 'Optional CSS hex theme color.' },
+    }, ['name'], false),
   tool('restore_page', 'Restore an archived page to active (archiving the least recently used idle page first if the account is at its active limit). When the host copy was deleted, the result says reseed: "required": a device or the agent that has the page re-seeds it (tendril page restore <slug>).',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
   tool('pin_page', 'Pin or unpin a page. Pinned pages are never archived or deleted automatically.',
@@ -1256,12 +1264,17 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
                 teamOrgOAuth: ent.quotas.teamOrgOAuth,
                 customSubdomains: ent.quotas.customSubdomains,
                 customDomain: ent.quotas.customDomain,
+                customDomains: ent.quotas.customDomains,
+                cloudAgents: ent.quotas.cloudAgents,
+                cloudAgentByok: ent.quotas.cloudAgentByok,
+                cloudAgentHostedTurnsPerMonth: ent.quotas.cloudAgentHostedTurnsPerMonth,
               },
               usage: {
                 period: ent.usage.period,
                 resetsAt: ent.usage.resetsAt,
                 mcpCalls: ent.usage.mcpCalls,
                 mediaBytes: ent.usage.mediaBytes,
+                cloudAgentTurns: ent.usage.cloudAgentTurns,
               },
               ...(pageUsage ? { pages: pageUsage } : {}),
               billingUrl: `${config.issuer}/dashboard/billing`,
@@ -1287,6 +1300,16 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         if (typeof args.limit === 'number') query.searchParams.set('limit', String(args.limit));
         const [listing, usage] = await Promise.all([listAccountPages(env, principal.account, parseListQuery(query)), lifecycleUsage(env, principal.account)]);
         return complete(toolResult({ ...listing, usage }));
+      }
+      if (selected.name === 'create_page') {
+        const created = await createOwnerPage(env, principal.account, {
+          name: string(args.name, 100),
+          publicRead: args.publicRead === true,
+          ...(typeof args.icon === 'string' && args.icon.trim() ? { icon: args.icon.trim().slice(0, 16) } : {}),
+          ...(typeof args.theme_color === 'string' && args.theme_color.trim() ? { theme_color: args.theme_color.trim().slice(0, 32) } : {}),
+          activitySummary: `Created via MCP (${principal.client})`,
+        });
+        return complete(toolResult(created));
       }
       if (selected.name === 'archive_page' || selected.name === 'restore_page' || selected.name === 'pin_page') {
         const page = string(args.page, 12);

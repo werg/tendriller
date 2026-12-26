@@ -169,7 +169,7 @@ describe('page request cost and admission', () => {
         reads.length = 0;
         const allowed = await router.fetch(url + '_tendril/service', { headers: requestHeaders });
         expect(allowed.status).toBe(200); await allowed.text();
-        expect(reads.length, reads.join('\n')).toBe(url === h.page_url ? 1 : 2);
+        expect(reads.length, reads.join('\n')).toBe(1);
         expect(reads[0]).toContain('visitor_active');
       }
       await env.ACCOUNTS.prepare('UPDATE accounts SET suspended_at=? WHERE id=?').bind(Date.now(), account).run();

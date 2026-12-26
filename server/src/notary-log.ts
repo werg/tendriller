@@ -15,7 +15,11 @@ import type { BytesStore } from '@chronolog/peer-session/kernel';
 import type { Env } from './env';
 import { logServiceOriginRule } from './urls';
 import { HttpError } from './http';
-import { transact, createPureR2LogStore, createReadOnlyR2LogStore, type R2TransactStats } from './log-r2-store';
+import { transact, createPureR2LogStore, createReadOnlyR2LogStore, notaryLogBytes, type R2TransactStats } from './log-r2-store';
+import { cachedAccountEntitlements } from './billing/entitlements';
+import { PLANS } from './billing/plans';
+import { MB } from './limits';
+import { runQuotaCheck } from './page-lifecycle';
 export { createPureR2LogStore } from './log-r2-store';
 // The Chronolog log types the host's own modules use (log-anchors.ts), from this adapter only
 export type { DomainLogGenesis, SettlementPolicy } from '@chronolog/peer-session/log-service';
@@ -173,6 +177,8 @@ type HostOptions = Omit<Parameters<typeof openLogServiceHost>[0], 'store' | 'ide
   /** A write reached a log this host signs votes for (log-anchors.ts): its duty is due. */
   onAnchorDue?: (genesis: DomainLogGenesis) => void;
   onR2Stats?: (stats: R2TransactStats) => void;
+  /** Plan-aware byte cap enforced atomically on R2 log commits (`null` = unlimited). */
+  maxLogBytes?: number | null;
   /** Whether the host refuses an account a sign-in the log has not seen yet. */
   noSignIn?: (account: string) => boolean;
   /** Awaited once a call that changed a log's authority is committed, before it answers. */
@@ -191,7 +197,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
   // Each call runs on a service built for its transaction, which ends with the call: no timer of
   // its own outlives it, so voting runs on the page object's alarm (log-anchors.ts)
   // `pageRpc` is this host's own; Chronolog refuses an option it does not know (OPTION_UNKNOWN)
-  const { onAnchorDue, onR2Stats, pageRpc: _pageRpc, publicParents, noSignIn, onAuthority, ...serviceOpts } = opts;
+  const { onAnchorDue, onR2Stats, maxLogBytes, pageRpc: _pageRpc, publicParents, noSignIn, onAuthority, ...serviceOpts } = opts;
   // Every page's service reads through to the host's one copy of its admitted OS images and kit
   // content (shared-content.ts), plus any public ancestor page's immutable public CAS for same-host
   // forks (zero-copy lineage read-through).
@@ -285,7 +291,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
           await writeState(store, { ...state, authority: crypto.randomUUID() });
       }
       return { value, notify };
-    }, onR2Stats);
+    }, { ...(onR2Stats ? { onStats: onR2Stats } : {}), ...(maxLogBytes !== undefined ? { maxBytes: maxLogBytes } : {}) });
     rememberSignedRead(method, args, tid, opts.now ?? Date.now);
     for (const send of notify) send();
     for (const [logId, change] of changed) await onAuthority?.(logId, change);
@@ -363,6 +369,9 @@ export const setNotaryPageState = (env: Env, tid: string, state: PageState) =>
 interface PageIndex {
   log_id: string | null;
   open_readers: number;
+  owner_account: string | null;
+  log_bytes: number;
+  account_reserved: number | null;
   page_url: string | null;
   parent_id: string | null;
   signal_listeners_until: number | null;
@@ -390,7 +399,8 @@ async function loadPageIndex(env: Env, tid: string): Promise<PageIndex | null> {
     tid,
     () =>
       env.ACCOUNTS.prepare(
-        `SELECT t.log_id,t.open_readers,t.signal_listeners_until,
+        `SELECT t.log_id,t.open_readers,t.signal_listeners_until,t.owner_account,t.log_bytes,
+          a.reserved AS account_reserved,
           json_extract(t.summary_json,'$.page_url') AS page_url,
           json_extract(t.summary_json,'$.parent_id') AS parent_id
         FROM tendrils t LEFT JOIN accounts a ON a.id=t.owner_account
@@ -521,14 +531,33 @@ export async function handleStatelessLogRoute(
   const accept = req.headers.get('accept') ?? '';
   const load = async (): Promise<Response> => {
     const tStart = performance.now();
-    const [accounts, publicParents] = await Promise.all([
+    const isWriteMethod = !isBlob && !LOG_SERVICE_READ_ONLY.has(method);
+    const [accounts, publicParents, ownerEnt] = await Promise.all([
       method === 'getContent' || method === 'holdsContent' || isBlob
         ? Promise.resolve(null)
         : notaryAccounts(env, tid),
       index.parent_id && (isBlob || CONTENT_AWARE_METHODS.has(method))
         ? resolvePublicParents(env, tid, index.parent_id)
         : Promise.resolve([] as PublicParentRef[]),
+      isWriteMethod && index.owner_account
+        ? cachedAccountEntitlements(env, index.owner_account).catch(() => null)
+        : Promise.resolve(null),
     ]);
+    let maxLogBytes: number | null | undefined;
+    if (isWriteMethod) {
+      if (ownerEnt?.unlimitedHost) {
+        maxLogBytes = null;
+      } else {
+        const pageLimit = ownerEnt?.quotas.pageStorageBytes ?? PLANS.free.quotas.pageStorageBytes;
+        if (ownerEnt && ownerEnt.quotas.storageBytes !== null) {
+          const otherBytes = Math.max(0, (index.account_reserved ?? 0) - (index.log_bytes ?? 0));
+          const accountRemaining = Math.max(0, ownerEnt.quotas.storageBytes - otherBytes);
+          maxLogBytes = Math.min(pageLimit, accountRemaining);
+        } else {
+          maxLogBytes = pageLimit;
+        }
+      }
+    }
     const tD1 = performance.now() - tStart;
     const serviceKey = serviceIdentityForPage(env, tid).publicKeyHex;
     let r2: R2TransactStats | null = null;
@@ -543,6 +572,7 @@ export async function handleStatelessLogRoute(
       // The standing a join needs is the one its account has now
       noSignIn: (id) => accounts?.refused('selfAdmit', id) ?? false,
       pageRpc: true,
+      ...(maxLogBytes !== undefined ? { maxLogBytes } : {}),
       ...(publicParents.length > 0 ? { publicParents } : {}),
       onR2Stats: (s) => { r2 = s; },
       // A page whose log the host anchors (host finality): its object runs the duty, debounced
@@ -603,8 +633,8 @@ export async function handleStatelessLogRoute(
             try { joiner = bytesToHex(decodeAnyEntry(selfEntry).head.by); } catch { /* ignore */ }
           }
           if (m === 'deleteLog' || (m === 'giveCopy' && (args[2] as { body?: { end?: string } } | undefined)?.body?.end === 'log')) {
-            await env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?')
-              .bind(m === 'deleteLog' ? null : id, tid)
+            await env.ACCOUNTS.prepare(m === 'deleteLog' ? 'UPDATE tendrils SET log_id=NULL, log_bytes=0 WHERE id=?' : 'UPDATE tendrils SET log_id=? WHERE id=?')
+              .bind(...(m === 'deleteLog' ? [tid] : [id, tid]))
               .run();
             if (m === 'deleteLog') await env.ACCOUNTS.prepare('DELETE FROM page_org_members WHERE page_id=?').bind(tid).run();
             invalidateNotaryPage(tid);
@@ -690,10 +720,39 @@ export async function handleStatelessLogRoute(
       if (context) context.waitUntil(deliverNotice());
       else await deliverNotice();
     }
-    if (!isBlob && !LOG_SERVICE_READ_ONLY.has(method) && res.ok && index.open_readers) {
-      const clearBoot = invalidateLogBoot(env.PUBLIC_BASE, tid, effectiveLogId);
-      if (context) context.waitUntil(clearBoot);
-      else await clearBoot;
+    if (!isBlob && !LOG_SERVICE_READ_ONLY.has(method) && res.ok) {
+      if (index.open_readers) {
+        const clearBoot = invalidateLogBoot(env.PUBLIC_BASE, tid, effectiveLogId);
+        if (context) context.waitUntil(clearBoot);
+        else await clearBoot;
+      }
+      // Coalesce R2 log size accounting to 1 MiB buckets so ordinary small ops cost zero D1 writes,
+      // while multi-megabyte log/SQLite/CAS growth is reflected in accounts.reserved & storage quotas.
+      if (method !== 'deleteLog') {
+        const syncLogBytes = async () => {
+          const actual = await notaryLogBytes(env, tid);
+          const bucket = Math.floor(actual / MB) * MB;
+          const prev = index.log_bytes ?? 0;
+          if (bucket === prev) return;
+          try {
+            await env.ACCOUNTS.prepare('UPDATE tendrils SET log_bytes = ? WHERE id = ? AND log_bytes != ?')
+              .bind(bucket, tid, bucket).run();
+            invalidateNotaryPage(tid);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.includes('account_full') && index.owner_account && bucket > prev) {
+              const freed = await runQuotaCheck(env, index.owner_account, { needBytes: bucket - prev }).catch(() => ({ deleted: [] }));
+              if (freed.deleted.length > 0) {
+                await env.ACCOUNTS.prepare('UPDATE tendrils SET log_bytes = ? WHERE id = ? AND log_bytes != ?')
+                  .bind(bucket, tid, bucket).run().catch(() => {});
+                invalidateNotaryPage(tid);
+              }
+            }
+          }
+        };
+        if (context) context.waitUntil(syncLogBytes());
+        else await syncLogBytes();
+      }
     }
     const tTotal = performance.now() - tStart;
     const timedHeaders = new Headers(answer.headers);

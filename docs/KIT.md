@@ -27,6 +27,8 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `agentPipe`
 - **`@tendriller/kit/helpers/agent-requests`**
   `AGENT_PIPE_REDUCER_SOURCE`, `AGENT_REACTIONS`, `DELIVERY_LABELS`, `agentBusCommands`, `agentBusQueries`, `agentBusTopics`, `agentEventTopics`, `agentProgramQueries`, `agentRequestCommands`, `agentRequestQueries`, `agentRequestTopics`, `announceAgentPresence`, `askItems`, `askPeople`, `deliveryPromise`, `evaluateFailover`, `messageDelivery`, `normalizeAuthorHex`, `normalizePublicKeyHex`, `openAsks`, `parseAddressing`, `readAgentFeed`, `roomHushed`, `sameAuthor`, `shouldAgentRespond`, `streamAgentReply`, `unconfirmedChatDelivery`, `verifiedAgentHandle`, `watchAgentStreams`, `watchAgentsPresence`
+- **`@tendriller/kit/helpers/ai`** Browser-side client helper for opt-in stateless Page AI Compute (`/_tendril/ai/*`).
+  `createPageAi`
 - **`@tendriller/kit/helpers/boot-fetch`** Boot downloads that must survive a flaky first visit.
   `bootRetryDelay`, `createBootNotice`, `fetchBootJson`, `fetchBootJsonOnce`, `fetchBootResponse`, `loadPublicConfiguration`, `pageRequestCache`, `pageRequestUrl`, `startPageLookup`, `transientBootError`
 - **`@tendriller/kit/helpers/branch-diff`** Interactive SQL + UI Time-Travel & Branch Diffing helper (`@tendriller/kit/helpers/branch-diff`).

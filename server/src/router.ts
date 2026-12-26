@@ -32,6 +32,8 @@ import { listFeedbackForAdmin, recordAgentFeedback, updateFeedbackStatusForAdmin
 import { budgetWebhook } from "./budget";
 import { polarWebhookRoute, pricingPage, routeBillingDashboard, selfHostPage } from "./billing/routes";
 import { resolveCustomDomainRequest, routeCustomDomains } from "./custom-domains";
+import { routeAccountCloudAgents, routeAccountLlmKeys, routeCloudAgentsDashboard } from "./cloud-agents/routes";
+import { routeAccountPageAi } from "./page-ai/routes";
 import { resolveSubdomainRequest } from "./subdomains";
 import { isTunnelPreviewHost, routeTunnelPreview } from "./tunnel-preview";
 import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from "./accounts/page";
@@ -98,7 +100,8 @@ async function forward(env: Env, id: string, kind: string, req: Request, url: UR
     /^_tendril\/(?:manage|report|lifecycle(?:\/keep)?)$/.test(rest) ||
     /^_tendril\/account\/(?:billing(?:\/(?:checkout|portal|payg))?|pages\/bulk|domains\/delete|delete|t\/[a-z2-7]{12}\/delete)$/.test(rest) ||
     req.method === 'DELETE' && /^_tendril\/(?:links\/[A-Za-z0-9_-]{1,64}|push\/subscribe)$/.test(rest));
-  const quota = !recovery ? await enforcePreDoQuota(env, id) : null;
+  const anonymous = !req.headers.get("Cookie") && !req.headers.get("Authorization");
+  const quota = !recovery ? await enforcePreDoQuota(env, id, { anonymous }) : null;
   const res = await stub(env, id).fetch(new Request(target, init));
   if (quota?.warningHeader && res.status !== 101) {
     const out = new Response(res.body, res);
@@ -749,6 +752,15 @@ async function routeInner(
     const teamApi = await handleTeamsApiRoute(req, env, url);
     if (teamApi) return teamApi;
   }
+  if (path === "/api/account/llm-keys" || path.startsWith("/api/account/llm-keys/")) {
+    return routeAccountLlmKeys(req, env, url);
+  }
+  if (path === "/api/account/cloud-agents" || path.startsWith("/api/account/cloud-agents/")) {
+    return routeAccountCloudAgents(req, env, url);
+  }
+  if (path === "/api/account/page-ai" || path.startsWith("/api/account/page-ai/")) {
+    return routeAccountPageAi(req, env, url);
+  }
   if (path.startsWith("/api/account/")) {
     const accountPages = await routeAccountPagesApi(req, env, url);
     if (accountPages) return accountPages;
@@ -795,6 +807,7 @@ async function routeInner(
   }
   if (path === "/self-host") return selfHostPage(req, env);
   if (path === "/dashboard/domains" || path.startsWith("/dashboard/domains/")) return routeCustomDomains(req, env, url);
+  if (path === "/dashboard/cloud-agents" || path.startsWith("/dashboard/cloud-agents/")) return routeCloudAgentsDashboard(req, env, url);
   if (path === "/dashboard/billing" || path.startsWith("/dashboard/billing/")) return routeBillingDashboard(req, env, url);
   if (path === "/dashboard/export" || path === "/dashboard/delete") return accountData(req, env, url);
   // Prepare release announcements while the visitor chooses access. The document

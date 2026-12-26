@@ -32,14 +32,46 @@ describe("Per-page custom domains (Team & Self-Hosted)", () => {
     }), env);
     expect(freeAttempt.status).toBe(402);
 
-    // Upgrade to Team -> can add a custom domain (self-hosted DoH TXT flow)
-    await applyPlanToAccount(env, h.account!, "team");
+    // Upgrade to Pro -> can add up to 3 custom domains, and the 4th is rejected with 429 quota_exceeded
+    await applyPlanToAccount(env, h.account!, "pro");
+    const extraPages = await Promise.all([create({ name: "P2" }), create({ name: "P3" }), create({ name: "P4" })]);
+    for (const p of extraPages) {
+      await env.ACCOUNTS.prepare("UPDATE tendrils SET owner_account = ? WHERE id = ?").bind(h.account!, p.id).run();
+    }
     const addRes = await route(new Request(`${BASE}/dashboard/domains`, {
       method: "POST",
       headers: { Cookie: h.session!, Origin: BASE, "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ tendril_id: h.id, hostname: "tracker.yourteam.test" }),
     }), env);
     expect(addRes.status).toBe(201);
+    const add2 = await route(new Request(`${BASE}/dashboard/domains`, {
+      method: "POST",
+      headers: { Cookie: h.session!, Origin: BASE, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ tendril_id: extraPages[0]!.id, hostname: "two.yourteam.test" }),
+    }), env);
+    expect(add2.status).toBe(201);
+    const add3 = await route(new Request(`${BASE}/dashboard/domains`, {
+      method: "POST",
+      headers: { Cookie: h.session!, Origin: BASE, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ tendril_id: extraPages[1]!.id, hostname: "three.yourteam.test" }),
+    }), env);
+    expect(add3.status).toBe(201);
+    const overProCap = await route(new Request(`${BASE}/dashboard/domains`, {
+      method: "POST",
+      headers: { Cookie: h.session!, Origin: BASE, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ tendril_id: extraPages[2]!.id, hostname: "four.yourteam.test" }),
+    }), env);
+    expect(overProCap.status).toBe(429);
+    expect(await overProCap.json()).toMatchObject({ error: { code: "quota_exceeded", quota: "custom_domains", plan: "pro", used: 3, limit: 3 } });
+
+    // Upgrade to Team -> unlocks up to 25 custom domains
+    await applyPlanToAccount(env, h.account!, "team");
+    const add4 = await route(new Request(`${BASE}/dashboard/domains`, {
+      method: "POST",
+      headers: { Cookie: h.session!, Origin: BASE, "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ tendril_id: extraPages[2]!.id, hostname: "four.yourteam.test" }),
+    }), env);
+    expect(add4.status).toBe(201);
     const added = await addRes.json() as {
       hostname: string;
       status: string;

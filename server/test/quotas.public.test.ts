@@ -91,4 +91,21 @@ describe("Per-tier quotas, cost guardrails, and coalesced metering", () => {
     expect(html).toContain("/self-host");
   });
 
+  it("accounts Chronolog log_bytes alongside published reserved bytes against account storage_cap", async () => {
+    const h = await create();
+    const MB = 1024 * 1024;
+    await env.ACCOUNTS.prepare("UPDATE accounts SET storage_cap = ? WHERE id = ?").bind(4 * MB, h.account!).run();
+    await env.ACCOUNTS.prepare("UPDATE tendrils SET reserved = ?, log_bytes = ? WHERE id = ?").bind(2 * MB, 2 * MB, h.id).run();
+    const acct = await env.ACCOUNTS.prepare("SELECT reserved FROM accounts WHERE id = ?").bind(h.account!).first<{ reserved: number }>();
+    expect(acct?.reserved).toBe(4 * MB);
+    // Growing log_bytes past the 4 MB account cap fails atomically with account_full
+    await expect(
+      env.ACCOUNTS.prepare("UPDATE tendrils SET log_bytes = ? WHERE id = ?").bind(3 * MB, h.id).run(),
+    ).rejects.toThrow("account_full");
+    // Releasing log_bytes (e.g. on deleteLog / host_data_deleted) frees account reserved bytes immediately
+    await env.ACCOUNTS.prepare("UPDATE tendrils SET log_bytes = 0 WHERE id = ?").bind(h.id).run();
+    const after = await env.ACCOUNTS.prepare("SELECT reserved FROM accounts WHERE id = ?").bind(h.account!).first<{ reserved: number }>();
+    expect(after?.reserved).toBe(2 * MB);
+  });
+
 });

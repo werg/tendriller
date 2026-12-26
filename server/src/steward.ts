@@ -394,10 +394,34 @@ async function provisionHomeWithStewardInner(
   };
 }
 
-/** Resolve an existing Personal Home without allocating pages during navigation. */
+/** Resolve an existing Personal Home without allocating pages or waking its DO when D1 has a fresh summary. */
 export async function resolvePersonalHome(env: Env, accountId: string): Promise<string | null> {
   const homes = await getAccountHomes(env, accountId);
   if (homes.account) {
+    // Prefer the synced D1 index row so `/home` navigation does not wake the Home DO + R2 on every visit.
+    if (env.ACCOUNTS) {
+      const row = await env.ACCOUNTS.prepare(
+        "SELECT state, held, host_data_deleted_at, summary_json, summary_synced_at FROM tendrils WHERE id = ? AND owner_account = ?",
+      ).bind(homes.account.id, accountId).first<{
+        state: string;
+        held: number;
+        host_data_deleted_at: number | null;
+        summary_json: string | null;
+        summary_synced_at: number | null;
+      }>().catch(() => null);
+      if (row) {
+        if (row.held) return '/dashboard/recovery?reason=held';
+        if (row.state === 'archived' || row.host_data_deleted_at !== null) return '/dashboard/recovery?reason=archived';
+        if (row.summary_synced_at !== null && row.summary_json) {
+          try {
+            const parsed = JSON.parse(row.summary_json) as { open_url?: string; held?: boolean; lifecycle?: string };
+            if (parsed.held) return '/dashboard/recovery?reason=held';
+            if (parsed.lifecycle === 'archived' || parsed.lifecycle === 'host_data_deleted') return '/dashboard/recovery?reason=archived';
+            return parsed.open_url || homes.account.bare_url;
+          } catch { /* fall through to DO summary */ }
+        }
+      }
+    }
     const summaryRes = await env.TENDRIL.get(env.TENDRIL.idFromName(homes.account.id)).fetch(new Request('https://tendril.internal/account/summary', {
       headers: { 'x-account-id': accountId },
       signal: AbortSignal.timeout(2500),

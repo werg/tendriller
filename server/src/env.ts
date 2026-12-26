@@ -1,15 +1,16 @@
 // Worker environment shared by the service routes and per-tendril objects.
-import type { CloudAgentBinding } from './cloud-agent';
+import type { WorkersAiBinding } from './cloud-agents/types';
 
 export interface Env {
   TENDRIL: DurableObjectNamespace;
   AGENT_HUB: DurableObjectNamespace;
+  CLOUD_AGENT?: DurableObjectNamespace;
   ACCOUNTS: D1Database;
   CREATE_RATE?: RateLimit;
   AGENT_RATE?: RateLimit;
   PAGE_RATE: RateLimit;
   ACCOUNT_RATE: RateLimit;
-  AI?: CloudAgentBinding;
+  AI?: WorkersAiBinding;
   /** Exact public page IDs, added by the operator after the current owner's explicit opt-in. */
   CLOUD_AGENT_PAGE_IDS?: string;
   /** Operator-funded test pages within the allowlist. No changes to account entitlements. */

@@ -133,7 +133,9 @@ describe("TURN credentials for direct links", () => {
     const free = await ice(h);
     expect(free.turnEnabled).toBe(true);
     expect(free.turnUnavailable).toBeNull();
-    expect(free.sfuAvailable).toBe(false);
+    expect(free.sfuAvailable).toBe(true);
+    expect(free.sfuLimits.maxPeers).toBe(4);
+    expect(free.sfuLimits.maxHeight).toBe(480);
     expect(free.expiresAtMs).toBeGreaterThan(Date.now() + 50 * 60_000);
     expect(free.mediaQuota.limitBytes).toBe(2 * GB);
     const mint = fake.calls.find(call => call.url.includes("generate-ice-servers"))!;
@@ -296,9 +298,21 @@ describe("Call SFU metering", () => {
     const h = await create();
     const fake = fakeCloudflare();
     const t0 = Date.now();
-    // Free plans have no SFU
+    // Free plans include a 4-peer 480p SFU preview within the 2 GB/mo trial, capping the 5th peer at 429
     await configure(h);
-    await expect(sfu(h)("sessions", { callId: "standup", peerId: "aa".repeat(1952) })).rejects.toMatchObject({ status: 402, extra: expect.objectContaining({ quota: "sfu" }) });
+    const previewRun = sfu(h);
+    const previewSessions: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const joined = await previewRun("sessions", { callId: "preview", peerId: (i + 32).toString(16).repeat(1952) });
+      expect(joined.status).toBe(201);
+      expect(joined.body).toMatchObject({ maxPeers: 4, maxHeight: 480 });
+      previewSessions.push(joined.body.sessionId);
+    }
+    await expect(previewRun("sessions", { callId: "preview", peerId: "ee".repeat(1952) }))
+      .rejects.toMatchObject({ status: 429, extra: expect.objectContaining({ quota: "sfu", limit: 4 }) });
+    for (const sessionId of previewSessions) {
+      await previewRun("close", { sessionId }, "PUT");
+    }
 
     const { run, a, b, published } = await callWithPull(h, t0);
     // The host caps the publisher's answer at what it charges

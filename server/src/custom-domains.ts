@@ -10,7 +10,7 @@ import { brandMark } from "./brand";
 import { serviceSession } from "./accounts/auth";
 import { accountNav, icon, renderShell, servicePage } from "./accounts/ui";
 import { copyAttrs, renderCopyText, SITE_COPY } from "./site-copy";
-import { cachedAccountEntitlements, getAccountEntitlements } from "./billing/entitlements";
+import { cachedAccountEntitlements, getAccountEntitlements, quotaError } from "./billing/entitlements";
 import { accountCanManageTeamPage } from "./teams";
 import { TtlCache } from "./isolate-cache";
 import { heldForAnother } from "./released-names";
@@ -218,8 +218,8 @@ export async function lookupActiveCustomDomain(env: Env, host: string): Promise<
   ).bind(host).first<CustomDomainRow>(), env.ACCOUNTS).catch(() => null);
 }
 
-export const customDomainEntitled = (ent: { unlimitedHost: boolean; quotas: { customDomain: boolean } } | null): boolean =>
-  Boolean(ent && (ent.unlimitedHost || ent.quotas.customDomain));
+export const customDomainEntitled = (ent: { unlimitedHost: boolean; quotas: { customDomain: boolean; customDomains?: number | null } } | null): boolean =>
+  Boolean(ent && (ent.unlimitedHost || ent.quotas.customDomain || ent.quotas.customDomains === null || (ent.quotas.customDomains ?? 0) > 0));
 
 /** Look up an active custom domain for an incoming Worker request on a non-service, non-pages hostname. */
 export async function resolveCustomDomainRequest(
@@ -263,6 +263,7 @@ function parseFormOrJson(req: Request, raw: string): { isJson: boolean; params: 
 
 export interface CustomDomainsView {
   allowed: boolean;
+  customDomainLimit?: number | null;
   fallbackTarget: string;
   pageBaseDomain: string;
   domains: CustomDomainRow[];
@@ -376,9 +377,13 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
     </li>`;
   }).join("");
 
+  const customDomainLimit = view.customDomainLimit === undefined ? null : view.customDomainLimit;
+  const customDomainQuotaLabel = customDomainLimit === null
+    ? `${view.domains.length} used · Unlimited`
+    : `${view.domains.length} / ${customDomainLimit}`;
   const addSection = view.allowed
     ? `<section class="card stack-sm">
-        <div class="card-head"><div><span class="eyebrow"${c("domains.add.eyebrow", dCopy.add.eyebrow)}>${txt(dCopy.add.eyebrow)}</span><h2${c("domains.add.title", dCopy.add.title)}>${txt(dCopy.add.title)}</h2><p${c("domains.add.lead", dCopy.add.lead)}>${txt(dCopy.add.lead)}</p></div></div>
+        <div class="card-head"><div><span class="eyebrow"${c("domains.add.eyebrow", dCopy.add.eyebrow)}>${txt(dCopy.add.eyebrow)}</span><h2${c("domains.add.title", dCopy.add.title)}>${txt(dCopy.add.title)}</h2><p${c("domains.add.lead", dCopy.add.lead)}>${txt(dCopy.add.lead)}</p></div><span class="badge ok">${escape(customDomainQuotaLabel)}</span></div>
         ${view.availablePages.length > 0
           ? `<form method="post" action="/dashboard/domains" class="stack-sm">
               <div class="field-row">
@@ -391,8 +396,8 @@ export function renderCustomDomainsBody(view: CustomDomainsView): string {
           : `<p class="empty"${c("domains.add.emptyPages", dCopy.add.emptyPages)}>${txt(dCopy.add.emptyPages)}</p>`}
       </section>`
     : `<section class="card stack-sm">
-        <div class="card-head"><div><span class="eyebrow"${c("domains.upsell.eyebrow", dCopy.upsell.eyebrow)}>${txt(dCopy.upsell.eyebrow)}</span><h2${c("domains.upsell.title", dCopy.upsell.title)}>${txt(dCopy.upsell.title)}</h2><p${c("domains.upsell.lead", dCopy.upsell.lead)}>${txt(dCopy.upsell.lead)}</p></div><span class="badge">Team &amp; Self-Hosted</span></div>
-        <div class="actions tight"><a class="button sm" href="/dashboard/billing">${icon("sparkles")} Upgrade to Team — $39/mo</a><a class="button secondary sm" href="/pricing">Compare plans</a><a class="button ghost sm" href="/self-host">Self-host free</a></div>
+        <div class="card-head"><div><span class="eyebrow"${c("domains.upsell.eyebrow", dCopy.upsell.eyebrow)}>${txt(dCopy.upsell.eyebrow)}</span><h2${c("domains.upsell.title", dCopy.upsell.title)}>${txt(dCopy.upsell.title)}</h2><p${c("domains.upsell.lead", dCopy.upsell.lead)}>${txt(dCopy.upsell.lead)}</p></div><span class="badge">Pro, Team &amp; Self-Hosted</span></div>
+        <div class="actions tight"><a class="button sm" href="/dashboard/billing">${icon("sparkles")} Upgrade to Pro — $12/mo</a><a class="button secondary sm" href="/pricing">Compare plans</a><a class="button ghost sm" href="/self-host">Self-host free</a></div>
       </section>`;
 
   return `${accountNav("domains")}<div class="stack">
@@ -430,7 +435,8 @@ async function renderDomainsPage(env: Env, url: URL, accountId: string): Promise
   const boundPageIds = new Set(domainsRes.results.map((d) => d.tendril_id));
   const subByPage = new Map(subdomains.map((s) => [s.tendril_id, s.subdomain]));
   const body = renderCustomDomainsBody({
-    allowed: ent.unlimitedHost || ent.quotas.customDomain,
+    allowed: customDomainEntitled(ent),
+    customDomainLimit: ent.unlimitedHost ? null : ent.quotas.customDomains,
     fallbackTarget: fallbackOriginHost(env),
     pageBaseDomain: env.PAGE_BASE_DOMAIN || "tendriller.dev",
     domains: domainsRes.results,
@@ -459,7 +465,12 @@ export async function listAccountDomainsData(env: Env, accountId: string) {
   ]);
   return {
     domains: rows.results,
-    custom_domain_allowed: ent.unlimitedHost || ent.quotas.customDomain,
+    custom_domain_allowed: customDomainEntitled(ent),
+    custom_domain_quota: {
+      allowed: customDomainEntitled(ent),
+      used: rows.results.length,
+      limit: ent.unlimitedHost ? null : ent.quotas.customDomains,
+    },
     subdomains: subdomains.map((s) => ({
       subdomain: s.subdomain,
       tendril_id: s.tendril_id,
@@ -478,8 +489,25 @@ export async function listAccountDomainsData(env: Env, accountId: string) {
 
 export async function connectAccountCustomDomain(env: Env, accountId: string, tendrilId: string, rawHost: string) {
   const ent = await getAccountEntitlements(env, accountId);
-  if (!ent.unlimitedHost && !ent.quotas.customDomain) {
-    throw new HttpError(402, "plan_required", "Custom page domains require the Team plan or a self-hosted deployment.");
+  if (!customDomainEntitled(ent)) {
+    throw new HttpError(402, "plan_required", "Custom page domains require Pro, Team, or a self-hosted deployment.");
+  }
+  if (!ent.unlimitedHost && ent.quotas.customDomains !== null) {
+    const countRow = await env.ACCOUNTS.prepare("SELECT COUNT(*) AS n FROM custom_domains WHERE account_id = ?")
+      .bind(accountId).first<{ n: number }>();
+    const used = countRow?.n ?? 0;
+    if (used >= ent.quotas.customDomains) {
+      throw quotaError({
+        env,
+        quota: "custom_domains",
+        plan: ent.plan,
+        used,
+        limit: ent.quotas.customDomains,
+        resetsAt: null,
+        message: `Your ${ent.plan} plan includes up to ${ent.quotas.customDomains} custom page ${ent.quotas.customDomains === 1 ? "domain" : "domains"}. Remove an unused domain, upgrade, or self-host.`,
+        localAlternative: "Your page stays accessible at its default Tendriller URL; remove an unused custom domain to free a slot.",
+      });
+    }
   }
   if (!TENDRIL_ID_RE.test(tendrilId)) {
     throw new HttpError(400, "invalid_page", "Select a valid page.");

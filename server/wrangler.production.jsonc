@@ -28,12 +28,17 @@
       {
         "name": "AGENT_HUB",
         "class_name": "AgentRoom"
+      },
+      {
+        "name": "CLOUD_AGENT",
+        "class_name": "CloudAgent"
       }
     ]
   },
   "exports": {
     "Page": { "type": "durable-object", "storage": "sqlite" },
-    "AgentRoom": { "type": "durable-object", "storage": "sqlite" }
+    "AgentRoom": { "type": "durable-object", "storage": "sqlite" },
+    "CloudAgent": { "type": "durable-object", "storage": "sqlite" }
   },
   "ai": { "binding": "AI" },
   "d1_databases": [

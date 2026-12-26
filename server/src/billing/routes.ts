@@ -432,32 +432,33 @@ export function renderPricingPage(options: {
             <th scope="col">Capability</th>
             <th scope="col"><span class="compare-col-name">Free</span><span class="compare-col-price">$0 / mo</span></th>
             <th scope="col" class="col-pro"><span class="compare-col-name">Pro</span><span class="compare-col-price" data-table-price-pro>$12 / mo</span></th>
-            <th scope="col"><span class="compare-col-name">Team</span><span class="compare-col-price" data-table-price-team>$39 / mo</span></th>
+            <th scope="col"><span class="compare-col-name">Team</span><span class="compare-col-price" data-table-price-team>$49 / mo</span></th>
           </tr>
         </thead>
         <tbody>
           <tr class="cat-row"><th colspan="4">Workspace &amp; storage</th></tr>
           ${compareRow("Pages", [cell("Unlimited", "Archived pages are kept and searchable"), cell("Unlimited", "Archived pages are kept and searchable"), cell("Unlimited", "Archived pages are kept and searchable")])}
           ${compareRow("Active pages", [cell("20"), cell("100"), cell("1,000")], "Idle pages archive automatically; restore any time")}
-          ${compareRow("App & file storage", [cell("1 GB", "100 MB / page"), cell("20 GB", "250 MB / page"), cell("100 GB", "500 MB / page")], "Over quota, the oldest archived host copies are freed; devices keep their data")}
+          ${compareRow("App, log & file storage", [cell("2 GB", "200 MB / page"), cell("25 GB", "500 MB / page"), cell("150 GB", "1 GB / page")], "Includes published files and Chronolog logs; devices always keep their data")}
+          ${compareRow("Publication history", [cell("3 versions"), cell("15 versions"), cell("30 versions")], "Retained signed releases per page for instant rollback")}
           ${compareRow("Agents", [cell("5"), cell("25"), cell("100")])}
-          ${compareRow("@cloud coding requests", [cell("Sponsored pages only"), cell(`${PLANS.pro.quotas.cloudAgentDailyRequests} / day`), cell(`${PLANS.team.quotas.cloudAgentDailyRequests} / day`)], "Opted-in public pages · shared page and service limits apply")}
           ${compareRow("Guests per page", [cell("10"), cell("50"), cell("250")])}
 
           <tr class="cat-row"><th colspan="4">Sync &amp; video calls</th></tr>
           ${compareRow("Direct peer-to-peer sync", [cell("Unlimited"), cell("Unlimited"), cell("Unlimited")])}
-          ${compareRow("Group video calls & firewall relay", [cell("2 GB / mo", "Trial for 1:1 & audio"), cell("100 GB / mo", "Up to 12 people · 720p"), cell("500 GB / mo", "Up to 50 people · 1080p + screen")])}
+          ${compareRow("Group video calls & firewall relay", [cell("2 GB / mo", "Preview: up to 4 people · 480p + TURN"), cell("100 GB / mo", "Up to 12 people · 720p"), cell("300 GB / mo", "Up to 50 people · 1080p + screen")])}
 
-          <tr class="cat-row"><th colspan="4">Hosted MCP</th></tr>
-          ${compareRow("Enabled pages", [cell("10 pages"), cell("100 pages"), cell("1,000 pages")])}
-          ${compareRow("Monthly calls", [cell("10,000 / mo"), cell("250,000 / mo"), cell("1 million / mo")], "Waiting for messages is free")}
-          ${compareRow("Synced state per page", [cell("50 MB"), cell("500 MB"), cell("2 GB")])}
+          <tr class="cat-row"><th colspan="4">Hosted MCP &amp; Cloud Agents</th></tr>
+          ${compareRow("Hosted MCP pages & calls", [cell("5 pages", "10,000 calls/mo · 100 MB store"), cell("100 pages", "250,000 calls/mo · 500 MB/page"), cell("1,000 pages", "1 million calls/mo · 2 GB/page")], "Waiting for messages is free")}
+          ${compareRow("Durable Cloud Agents", [no, cell("3 agents", "Attach to any tendril · Chronolog OS & SQL"), cell("15 agents", "Cross-tendril · Chronolog OS, Git & Desktop")], "Account-owned pi-durable agents with persistent memory")}
+          ${compareRow("Hosted AI compute units (Workers AI)", [no, cell("500 units / mo", "Cloud Agents + Page AI (chat, decide, image, embed, audio)"), cell("2,500 units / mo", "Cloud Agents + Page AI (chat, decide, image, embed, audio)")], "Shared pool across Cloud Agents & /_tendril/ai/*; cost-scaled for long contexts")}
+          ${compareRow("BYOK frontier models", [no, cell("Unlimited units", "Anthropic, OpenAI, Google, OpenRouter & custom"), cell("Unlimited units", "Anthropic, OpenAI, Google, OpenRouter & custom")], "Encrypted API keys for both Cloud Agents & Page AI APIs; 0 hosted units")}
 
           <tr class="cat-row"><th colspan="4">Identity, teams &amp; domains</th></tr>
           ${compareRow("Named page subdomains", [no, cell("25 pages", "e.g. my-app.tendriller.dev"), cell("100 pages", "e.g. my-app.tendriller.dev")], "Replace generated subdomains with unique names")}
+          ${compareRow("Custom page domains", [no, cell("3 domains", "e.g. app.yourdomain.com"), cell("25 domains", "e.g. app.yourteam.com")], "Automatic TLS on domains you own")}
           ${compareRow("Cloud-connected personal accounts", [no, yes, yes], "Works even when your laptop is asleep")}
           ${compareRow("Team OAuth tie-ins", [no, no, yes], "GitHub Org & Google Workspace admission + auto-offboarding")}
-          ${compareRow("Custom page domains", [no, no, cell("Included", "e.g. app.yourteam.com")])}
 
           <tr class="cat-row"><th colspan="4">Overages &amp; billing</th></tr>
           ${compareRow("Optional pay-as-you-go", [cell("Off", "Falls back to free P2P"), cell("$0.10 / GB video", "$2 / 10k MCP calls · spend cap"), cell("$0.08 / GB video", "$1.50 / 10k MCP calls · spend cap")], "Off by default; editable monthly spend cap")}
@@ -493,12 +494,12 @@ export function renderPricingPage(options: {
       const annual=interval==='year';
       m.setAttribute('aria-pressed',String(!annual));
       y.setAttribute('aria-pressed',String(annual));
-      if(pro) pro.textContent=annual?'$8.33':'$12';
-      if(team) team.textContent=annual?'$26.67':'$39';
-      if(cadPro) cadPro.textContent=annual?'Billed $100 / yr · save $44':'Billed monthly · or $100/yr (~30% off)';
-      if(cadTeam) cadTeam.textContent=annual?'Billed $320 / yr · save $148':'Billed monthly · or $320/yr (~32% off)';
-      if(tblPro) tblPro.textContent=annual?'$100 / yr ($8.33/mo)':'$12 / mo';
-      if(tblTeam) tblTeam.textContent=annual?'$320 / yr ($26.67/mo)':'$39 / mo';
+      if(pro) pro.textContent=annual?'$10':'$12';
+      if(team) team.textContent=annual?'$40':'$49';
+      if(cadPro) cadPro.textContent=annual?'Billed $120 / yr · save $24':'Billed monthly · or $120/yr (2 months free)';
+      if(cadTeam) cadTeam.textContent=annual?'Billed $480 / yr · save $108':'Billed monthly · or $480/yr (~18% off)';
+      if(tblPro) tblPro.textContent=annual?'$120 / yr ($10/mo)':'$12 / mo';
+      if(tblTeam) tblTeam.textContent=annual?'$480 / yr ($40/mo)':'$49 / mo';
       inputs().forEach(el=>el.value=interval);
     }
     m?.addEventListener('click',()=>set('month'));
@@ -607,8 +608,10 @@ export interface BillingDashboardView {
   pagesUsed: number;
   residentsUsed: number;
   agentsUsed: number;
+  cloudAgentsUsed?: number;
   mcpPagesUsed: number;
   subdomainsUsed?: number;
+  customDomainsUsed?: number;
   storageUsed: number;
   /** Saved account preference, even when complimentary access pauses overage. */
   paygOptedIn?: boolean;
@@ -620,7 +623,7 @@ export interface BillingDashboardView {
 }
 
 export function renderBillingDashboardContent(view: BillingDashboardView): { body: string; script: string } {
-  const { ent, pagesUsed, residentsUsed, agentsUsed, mcpPagesUsed, subdomainsUsed = 0, storageUsed, checkoutLive, portalLive, accountId, email } = view;
+  const { ent, pagesUsed, residentsUsed, agentsUsed, cloudAgentsUsed = 0, mcpPagesUsed, subdomainsUsed = 0, customDomainsUsed = 0, storageUsed, checkoutLive, portalLive, accountId, email } = view;
   const editable = Boolean(view.editable);
   const b = SITE_COPY.billing;
   const c = (k: string, t: string) => copyAttrs(k, t, editable);
@@ -656,17 +659,24 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
   const ratio = (used: number, cap: number | null) => (cap === null || cap === 0 ? null : used / cap);
   const effectiveMcpCalls = ent.premiumGrant ? ent.usage.mcpCalls : Math.max(0, ent.usage.mcpCalls - ent.usage.complimentaryMcpCalls);
   const effectiveMediaBytes = ent.premiumGrant ? ent.usage.mediaBytes : Math.max(0, ent.usage.mediaBytes - ent.usage.complimentaryMediaBytes);
+  const effectiveAiUnits = ent.premiumGrant ? ent.usage.cloudAgentTurns : Math.max(0, ent.usage.cloudAgentTurns - ent.usage.complimentaryCloudAgentTurns);
   const mcpCompNote = !ent.premiumGrant && ent.usage.complimentaryMcpCalls > 0
     ? ` · ${ent.usage.complimentaryMcpCalls.toLocaleString("en-US")} complimentary calls excluded`
     : "";
   const mediaCompNote = !ent.premiumGrant && ent.usage.complimentaryMediaBytes > 0
     ? ` · ${fmtBytes(ent.usage.complimentaryMediaBytes)} complimentary excluded`
     : "";
+  const aiCompNote = !ent.premiumGrant && ent.usage.complimentaryCloudAgentTurns > 0
+    ? ` · ${ent.usage.complimentaryCloudAgentTurns.toLocaleString("en-US")} complimentary units excluded`
+    : "";
   const metersHtml = [
     meterRow("Active pages", String(pagesUsed), ent.quotas.activePages === null ? "Unlimited" : String(ent.quotas.activePages), ratio(pagesUsed, ent.quotas.activePages)),
-    meterRow("App & file storage", fmtBytes(storageUsed), ent.quotas.storageBytes === null ? "Unlimited" : fmtBytes(ent.quotas.storageBytes), ratio(storageUsed, ent.quotas.storageBytes)),
+    meterRow("App, log & file storage", fmtBytes(storageUsed), ent.quotas.storageBytes === null ? "Unlimited" : fmtBytes(ent.quotas.storageBytes), ratio(storageUsed, ent.quotas.storageBytes)),
     meterRow("Agents", String(agentsUsed), ent.quotas.agents === null ? "Unlimited" : String(ent.quotas.agents), ratio(agentsUsed, ent.quotas.agents)),
+    meterRow("Durable Cloud Agents", String(cloudAgentsUsed), ent.quotas.cloudAgents === null ? "Unlimited" : ent.quotas.cloudAgents === 0 ? "Pro & Team" : String(ent.quotas.cloudAgents), ent.quotas.cloudAgents === 0 ? null : ratio(cloudAgentsUsed, ent.quotas.cloudAgents), `Configure persistent cross-tendril agents and BYOK keys in <a href="/dashboard/cloud-agents">Cloud Agents</a>.`),
+    meterRow("Hosted AI compute units (this month)", effectiveAiUnits.toLocaleString("en-US"), ent.quotas.cloudAgentHostedTurnsPerMonth === null ? "Unlimited" : ent.quotas.cloudAgentHostedTurnsPerMonth === 0 ? "Pro & Team" : ent.quotas.cloudAgentHostedTurnsPerMonth.toLocaleString("en-US"), ent.quotas.cloudAgentHostedTurnsPerMonth === 0 ? null : ratio(effectiveAiUnits, ent.quotas.cloudAgentHostedTurnsPerMonth), `Resets ${resetDate} UTC${aiCompNote} · shared by Cloud Agents &amp; Page AI (<code>/_tendril/ai/*</code>); BYOK uses 0 hosted units.`),
     meterRow("Named page subdomains", String(subdomainsUsed), ent.quotas.customSubdomains === null ? "Unlimited" : ent.quotas.customSubdomains === 0 ? "Pro & Team" : String(ent.quotas.customSubdomains), ent.quotas.customSubdomains === 0 ? null : ratio(subdomainsUsed, ent.quotas.customSubdomains), `Replace generated page subdomains with memorable names in <a href="/dashboard/domains#subdomains">Domains</a>.`),
+    meterRow("Custom page domains", String(customDomainsUsed), ent.quotas.customDomains === null ? "Unlimited" : ent.quotas.customDomains === 0 ? "Pro & Team" : String(ent.quotas.customDomains), ent.quotas.customDomains === 0 ? null : ratio(customDomainsUsed, ent.quotas.customDomains), `Connect domains you own with automatic TLS in <a href="/dashboard/domains">Domains</a>.`),
     meterRow("Hosted MCP opted-in pages", String(mcpPagesUsed), ent.quotas.mcpPages === null ? "Unlimited" : String(ent.quotas.mcpPages), ratio(mcpPagesUsed, ent.quotas.mcpPages)),
     meterRow("Hosted MCP calls (this month)", effectiveMcpCalls.toLocaleString("en-US"), ent.quotas.mcpCallsPerMonth === null ? "Unlimited" : ent.quotas.mcpCallsPerMonth.toLocaleString("en-US"), ratio(effectiveMcpCalls, ent.quotas.mcpCallsPerMonth), `Resets ${resetDate} UTC${mcpCompNote} · local <code>tendril agent run</code> is always unlimited.`),
     meterRow("Group video & call relay (this month)", fmtBytes(effectiveMediaBytes), ent.quotas.mediaBytesPerMonth === null ? "Unlimited" : fmtBytes(ent.quotas.mediaBytesPerMonth), ratio(effectiveMediaBytes, ent.quotas.mediaBytesPerMonth), `Resets ${resetDate} UTC${mediaCompNote} · ${ent.quotas.sfuEnabled ? `Group video up to ${ent.quotas.sfuMaxPeers} peers (${ent.quotas.sfuMaxHeight}p)` : "TURN trial only; upgrade for multi-party video"}.`),
@@ -684,7 +694,7 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
         </section>`
       : ent.quotas.paygAllowed
       ? `<section class="card stack-sm" id="payg">
-          <div class="card-head"><div><span class="eyebrow"${c("billing.payg.eyebrow", b.payg.eyebrow)}>${txt(b.payg.eyebrow)}</span><h2${c("billing.payg.title", b.payg.title)}>${txt(b.payg.title)}</h2><p>Stay connected smoothly if you exceed your included ${fmtBytes(ent.quotas.mediaBytesPerMonth ?? 0)} media or ${(ent.quotas.mcpCallsPerMonth ?? 0).toLocaleString("en-US")} hosted MCP calls (${fmtDollars(ent.quotas.paygMediaCentsPerGb)}/GB media · ${fmtDollars(ent.quotas.paygMcpCentsPer10k)}/10k MCP calls).</p></div><span class="badge ${ent.paygEnabled ? "ok" : ""}">${ent.paygEnabled ? "Enabled" : "Off"}</span></div>
+          <div class="card-head"><div><span class="eyebrow"${c("billing.payg.eyebrow", b.payg.eyebrow)}>${txt(b.payg.eyebrow)}</span><h2${c("billing.payg.title", b.payg.title)}>${txt(b.payg.title)}</h2><p>Stay connected smoothly if you exceed your included ${fmtBytes(ent.quotas.mediaBytesPerMonth ?? 0)} media, ${(ent.quotas.mcpCallsPerMonth ?? 0).toLocaleString("en-US")} hosted MCP calls, or ${(ent.quotas.cloudAgentHostedTurnsPerMonth ?? 0).toLocaleString("en-US")} hosted AI units (${fmtDollars(ent.quotas.paygMediaCentsPerGb)}/GB media · ${fmtDollars(ent.quotas.paygMcpCentsPer10k)}/10k MCP · ${fmtDollars(ent.quotas.paygCloudTurnsCentsPer100)}/100 AI units).</p></div><span class="badge ${ent.paygEnabled ? "ok" : ""}">${ent.paygEnabled ? "Enabled" : "Off"}</span></div>
           <form method="post" action="/dashboard/billing/payg" class="stack-sm">
             <label class="check-item"><input type="checkbox" name="payg_enabled" value="1"${ent.paygEnabled ? " checked" : ""}><span class="check-copy"><span class="check-title"${c("billing.payg.checkboxTitle", b.payg.checkboxTitle)}>${txt(b.payg.checkboxTitle)}</span><span class="check-desc"${c("billing.payg.checkboxDesc", b.payg.checkboxDesc)}>${txt(b.payg.checkboxDesc)}</span></span></label>
             <div class="field-row">
@@ -707,10 +717,10 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
   const upgradeSection = ent.unlimitedHost ? "" : `<section class="card stack-sm">
     <div class="card-head"><div><span class="eyebrow"${c("billing.plans.eyebrow", b.plans.eyebrow)}>${txt(b.plans.eyebrow)}</span><h2${c("billing.plans.title", b.plans.title)}>${txt(b.plans.title)}</h2><p${c("billing.plans.lead", b.plans.lead)}>${txt(b.plans.lead)}</p></div><a class="button ghost sm" href="/pricing">Compare all plans</a></div>
     ${checkoutLive ? `<div class="plan-grid">
-      ${[["pro", b.plans.proTitle, "billing.plans.proTitle", b.plans.proSummary, "billing.plans.proSummary", "$12", "$100", isProMonth, isProYear], ["team", b.plans.teamTitle, "billing.plans.teamTitle", b.plans.teamSummary, "billing.plans.teamSummary", "$39", "$320", isTeamMonth, isTeamYear]].map(([plan, title, titleKey, summary, summaryKey, month, year, curMonth, curYear]) => `<div class="plan-card${curMonth || curYear ? " current" : ""}"><h3${c(titleKey as string, title as string)}>${txt(title as string)}</h3><p class="muted"${c(summaryKey as string, summary as string)}>${txt(summary as string)}</p>
+      ${[["pro", b.plans.proTitle, "billing.plans.proTitle", b.plans.proSummary, "billing.plans.proSummary", "$12", "$120", isProMonth, isProYear], ["team", b.plans.teamTitle, "billing.plans.teamTitle", b.plans.teamSummary, "billing.plans.teamSummary", "$49", "$480", isTeamMonth, isTeamYear]].map(([plan, title, titleKey, summary, summaryKey, month, year, curMonth, curYear]) => `<div class="plan-card${curMonth || curYear ? " current" : ""}"><h3${c(titleKey as string, title as string)}>${txt(title as string)}</h3><p class="muted"${c(summaryKey as string, summary as string)}>${txt(summary as string)}</p>
         <div class="plan-buttons">
           <form method="post" action="/dashboard/billing/checkout"><input type="hidden" name="plan" value="${plan}"><input type="hidden" name="interval" value="month"><button type="submit" class="block"${curMonth ? " disabled" : ""}>${curMonth ? "Current plan · monthly" : `${month} / month`}</button></form>
-          <form method="post" action="/dashboard/billing/checkout"><input type="hidden" name="plan" value="${plan}"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block"${curYear ? " disabled" : ""}>${curYear ? "Current plan · yearly" : `${year} / year <span class="save">save ~${plan === "pro" ? 30 : 32}%</span>`}</button></form>
+          <form method="post" action="/dashboard/billing/checkout"><input type="hidden" name="plan" value="${plan}"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block"${curYear ? " disabled" : ""}>${curYear ? "Current plan · yearly" : `${year} / year <span class="save">save ~${plan === "pro" ? 17 : 18}%</span>`}</button></form>
         </div>
       </div>`).join("")}
     </div>` : `<p class="notice">${icon("sparkles")}<span${c("billing.plans.checkoutDisabled", b.plans.checkoutDisabled)}>${txt(b.plans.checkoutDisabled)}</span></p>`}
@@ -724,10 +734,10 @@ export function renderBillingDashboardContent(view: BillingDashboardView): { bod
   const capabilityBadges = [
     `<span class="badge ${ent.quotas.sfuEnabled ? "ok" : ""}">${ent.quotas.sfuEnabled ? `Group video · up to ${ent.quotas.sfuMaxPeers} people, ${ent.quotas.sfuMaxHeight}p` : "1-to-1 call relay trial"}</span>`,
     `<span class="badge ${ent.quotas.hostBrokeredOAuth ? "ok" : ""}">${ent.quotas.hostBrokeredOAuth ? "Personal app connections" : "Personal app connections (Pro+)"}</span>`,
-    `<span class="badge ${ent.quotas.cloudAgentDailyRequests ? "ok" : ""}">${ent.quotas.cloudAgentDailyRequests ? `@cloud coding · ${ent.quotas.cloudAgentDailyRequests} requests/day` : "@cloud coding · Pro+ or sponsored page"}</span>`,
+    `<a class="badge ${ent.quotas.cloudAgents === null || ent.quotas.cloudAgents > 0 ? "ok" : ""}" href="/dashboard/cloud-agents" style="text-decoration:none">${ent.quotas.cloudAgents === null ? "Cloud Agents · unlimited →" : ent.quotas.cloudAgents > 0 ? `Cloud Agents · ${ent.quotas.cloudAgents} + BYOK →` : "Cloud Agents (Pro+)"}</a>`,
     `<span class="badge ${ent.quotas.teamOrgOAuth ? "ok" : ""}">${ent.quotas.teamOrgOAuth ? "Team sign-in rules" : "Team sign-in rules (Team)"}</span>`,
     `<a class="badge ${subAllowed ? "ok" : ""}" href="/dashboard/domains#subdomains" style="text-decoration:none">${subAllowed ? "Named subdomains →" : "Named subdomains (Pro+)"}</a>`,
-    `<a class="badge ${ent.quotas.customDomain ? "ok" : ""}" href="/dashboard/domains" style="text-decoration:none">${ent.quotas.customDomain ? "Custom domains →" : "Custom domains (Team)"}</a>`,
+    `<a class="badge ${ent.quotas.customDomain ? "ok" : ""}" href="/dashboard/domains" style="text-decoration:none">${ent.quotas.customDomain ? "Custom domains →" : "Custom domains (Pro+)"}</a>`,
   ].join("");
 
   const body = `${accountNav("billing")}
@@ -754,21 +764,25 @@ export function renderBillingDashboardHtml(view: BillingDashboardView): string {
 
 export async function getAccountBillingData(env: Env, accountId: string, email: string | null) {
   const db = env.ACCOUNTS;
-  const [ent, pageStats, agentStats, mcpPageStats, subdomainStats, storageStats] = await Promise.all([
+  const [ent, pageStats, agentStats, cloudAgentStats, mcpPageStats, subdomainStats, customDomainStats, storageStats] = await Promise.all([
     getAccountEntitlements(env, accountId),
     db.prepare(`SELECT
       COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0) AS pages,
       COALESCE(SUM(CASE WHEN state = 'active' AND lifetime = 'resident' THEN 1 ELSE 0 END), 0) AS residents,
-      COALESCE(SUM(CASE WHEN state = 'active' THEN reserved ELSE 0 END), 0) AS active_bytes,
-      COALESCE(SUM(CASE WHEN state = 'archived' THEN reserved ELSE 0 END), 0) AS archived_bytes,
-      COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NULL AND reserved > 0 THEN 1 ELSE 0 END), 0) AS archived_host_pages
+      COALESCE(SUM(CASE WHEN state = 'active' THEN reserved + log_bytes ELSE 0 END), 0) AS active_bytes,
+      COALESCE(SUM(CASE WHEN state = 'archived' THEN reserved + log_bytes ELSE 0 END), 0) AS archived_bytes,
+      COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NULL AND (reserved + log_bytes) > 0 THEN 1 ELSE 0 END), 0) AS archived_host_pages
       FROM tendrils WHERE owner_account = ?`).bind(accountId)
       .first<{ pages: number; residents: number | null; active_bytes: number; archived_bytes: number; archived_host_pages: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM agents WHERE account_id = ? AND revoked_at IS NULL")
       .bind(accountId).first<{ n: number }>(),
+    db.prepare("SELECT COUNT(*) AS n FROM cloud_agents WHERE account_id = ?")
+      .bind(accountId).first<{ n: number }>().catch(() => null),
     db.prepare("SELECT COUNT(DISTINCT page_id) AS n FROM mcp_connections WHERE account_id = ?")
       .bind(accountId).first<{ n: number }>(),
     db.prepare("SELECT COUNT(*) AS n FROM page_subdomains WHERE account_id = ?")
+      .bind(accountId).first<{ n: number }>().catch(() => null),
+    db.prepare("SELECT COUNT(*) AS n FROM custom_domains WHERE account_id = ?")
       .bind(accountId).first<{ n: number }>().catch(() => null),
     db.prepare("SELECT reserved, payg_enabled FROM accounts WHERE id = ?")
       .bind(accountId).first<{ reserved: number; payg_enabled: number }>(),
@@ -782,6 +796,7 @@ export async function getAccountBillingData(env: Env, accountId: string, email: 
     : spec.tagline;
   const effectiveMcpCalls = ent.premiumGrant ? ent.usage.mcpCalls : Math.max(0, ent.usage.mcpCalls - ent.usage.complimentaryMcpCalls);
   const effectiveMediaBytes = ent.premiumGrant ? ent.usage.mediaBytes : Math.max(0, ent.usage.mediaBytes - ent.usage.complimentaryMediaBytes);
+  const effectiveAiUnits = ent.premiumGrant ? ent.usage.cloudAgentTurns : Math.max(0, ent.usage.cloudAgentTurns - ent.usage.complimentaryCloudAgentTurns);
   return {
     accountId,
     email,
@@ -808,14 +823,17 @@ export async function getAccountBillingData(env: Env, accountId: string, email: 
       activePages: pageStats?.pages ?? 0,
       residents: pageStats?.residents ?? 0,
       agents: agentStats?.n ?? 0,
+      cloudAgents: cloudAgentStats?.n ?? 0,
       mcpPages: mcpPageStats?.n ?? 0,
       subdomains: subdomainStats?.n ?? 0,
+      customDomains: customDomainStats?.n ?? 0,
       storageBytes: storageStats?.reserved ?? 0,
       activeStorageBytes: pageStats?.active_bytes ?? 0,
       archivedStorageBytes: pageStats?.archived_bytes ?? 0,
       archivedHostDataPages: pageStats?.archived_host_pages ?? 0,
       mcpCalls: effectiveMcpCalls,
       mediaBytes: effectiveMediaBytes,
+      cloudAiUnits: effectiveAiUnits,
     },
     payg: {
       allowed: ent.quotas.paygAllowed,
@@ -825,6 +843,7 @@ export async function getAccountBillingData(env: Env, accountId: string, email: 
       overageCents: ent.overage.totalCents,
       mediaCentsPerGb: ent.quotas.paygMediaCentsPerGb,
       mcpCentsPer10k: ent.quotas.paygMcpCentsPer10k,
+      cloudAiCentsPer100: ent.quotas.paygCloudTurnsCentsPer100,
     },
     checkoutLive: Boolean(env.POLAR_ACCESS_TOKEN && env.POLAR_PRODUCTS_JSON),
     portalLive: Boolean(env.POLAR_ACCESS_TOKEN && (sub?.customerId || sub?.subscriptionId)),
@@ -914,8 +933,10 @@ async function renderBillingDashboard(req: Request, env: Env, url: URL, accountI
     pagesUsed: data.usage.activePages,
     residentsUsed: data.usage.residents,
     agentsUsed: data.usage.agents,
+    cloudAgentsUsed: data.usage.cloudAgents,
     mcpPagesUsed: data.usage.mcpPages,
     subdomainsUsed: data.usage.subdomains,
+    customDomainsUsed: data.usage.customDomains,
     storageUsed: data.usage.storageBytes,
     paygOptedIn: data.payg.optedIn,
     checkoutLive: data.checkoutLive,

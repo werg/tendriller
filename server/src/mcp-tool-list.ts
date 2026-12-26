@@ -17,6 +17,7 @@ const TITLES: Readonly<Record<string, string>> = {
   register_agent: 'Register a workspace agent',
   list_tendrils: 'List connected pages',
   list_pages: 'List all my pages',
+  create_page: 'Create a new page',
   archive_page: 'Archive a page',
   restore_page: 'Restore an archived page',
   pin_page: 'Pin or unpin a page',
@@ -101,7 +102,7 @@ export function toolTitle(name: string): string {
 }
 
 /** Tools that do something more each time they are called with the same arguments. */
-const REPEATS: ReadonlySet<string> = new Set(['report_feedback', 'register_agent', 'agent_message', 'account_action', 'account_action_run',
+const REPEATS: ReadonlySet<string> = new Set(['report_feedback', 'register_agent', 'create_page', 'agent_message', 'account_action', 'account_action_run',
   'connect_external_provider', 'invoke_external_connection', 'page_fs', 'page_fs_write', 'page_tool_run', 'page_os_exec', 'page_notebook', 'desktop_notebook_run', 'page_fork_and_test']);
 /**
  * Whether a repeated call is harmless. One that may leave out its operationId gets a new one each

@@ -20,12 +20,14 @@
   "durable_objects": {
     "bindings": [
       { "name": "TENDRIL", "class_name": "Page" },
-      { "name": "AGENT_HUB", "class_name": "AgentRoom" }
+      { "name": "AGENT_HUB", "class_name": "AgentRoom" },
+      { "name": "CLOUD_AGENT", "class_name": "CloudAgent" }
     ]
   },
   "exports": {
     "Page": { "type": "durable-object", "storage": "sqlite" },
-    "AgentRoom": { "type": "durable-object", "storage": "sqlite" }
+    "AgentRoom": { "type": "durable-object", "storage": "sqlite" },
+    "CloudAgent": { "type": "durable-object", "storage": "sqlite" }
   },
   "d1_databases": [{
     "binding": "ACCOUNTS",

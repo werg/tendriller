@@ -48,6 +48,8 @@ export function recordDoUsage(host: Host, ownerAccount: string | null, usage: Us
 interface DailyCounts { requests: number; rows_read: number; rows_written: number }
 const METRICS = ['do_daily_requests', 'do_daily_rows_read', 'do_daily_rows_written'] as const;
 const quotaCaps = (plan: PlanQuotas) => [plan.doDailyRequests, plan.doDailyRowsRead, plan.doDailyRowsWritten];
+/** Anonymous public traffic on one page is isolated from the owner's private account quota and bounded at 50% of the owner's plan cap. */
+const publicQuotaCaps = (plan: PlanQuotas) => quotaCaps(plan).map(cap => (cap === null ? null : Math.max(1, Math.floor(cap / 2))));
 const countsOf = (row: DailyCounts | null) => [row?.requests ?? 0, row?.rows_read ?? 0, row?.rows_written ?? 0];
 
 export interface PreDoQuotaResult {
@@ -56,14 +58,14 @@ export interface PreDoQuotaResult {
 
 interface CachedDecision {
   readonly exceeded: boolean;
-  readonly scope: 'account' | 'global';
+  readonly scope: 'account' | 'page' | 'global';
   readonly metric: string | null;
   readonly used: number | null;
   readonly limit: number | null;
   readonly warning: { level: 80 | 95; metric: string; used: number; limit: number; pct: number } | null;
 }
 
-function evaluateCaps(row: DailyCounts | null, caps: (number | null)[], scope: 'account' | 'global'): CachedDecision {
+function evaluateCaps(row: DailyCounts | null, caps: (number | null)[], scope: 'account' | 'page' | 'global'): CachedDecision {
   const counts = countsOf(row);
   for (let i = 0; i < caps.length; i++) {
     const cap = caps[i];
@@ -95,11 +97,12 @@ const OK_DECISION: CachedDecision = Object.freeze({ exceeded: false, scope: 'acc
 const decisions = new TtlCache<CachedDecision>(15_000);
 const globalDecisions = new TtlCache<CachedDecision>(15_000);
 
-export async function enforcePreDoQuota(env: Env, pageId: string): Promise<PreDoQuotaResult> {
+export async function enforcePreDoQuota(env: Env, pageId: string, options: { anonymous?: boolean } = {}): Promise<PreDoQuotaResult> {
   const now = Date.now(), day = utcDay(now), global = globalCaps(env), db = env.ACCOUNTS;
   if (!db) return { warningHeader: null };
   const resetsAt = new Date(now - (now % DAY) + DAY).toISOString();
   const retryAfterSeconds = Math.max(1, Math.ceil((DAY - now % DAY) / 1000));
+  const anonymous = Boolean(options.anonymous);
 
   const globalResult = global.some(cap => cap !== null)
     ? await globalDecisions.get(`${day}:${global.join(',')}`, async () => {
@@ -111,20 +114,45 @@ export async function enforcePreDoQuota(env: Env, pageId: string): Promise<PreDo
 
   const accountResult = globalResult.exceeded
     ? OK_DECISION
-    : await decisions.get(`${day}:${pageId}`, async () => {
-      const row = await db.prepare(`SELECT t.owner_account, u.requests, u.rows_read, u.rows_written FROM tendrils t
-        LEFT JOIN account_daily_do_usage u ON u.account_id=t.owner_account AND u.day_utc=? WHERE t.id=?`)
-        .bind(day, pageId).first<DailyCounts & {owner_account:string | null}>();
+    : await decisions.get(`${day}:${anonymous ? 'anon:' : ''}${pageId}`, async () => {
+      const row = await db.prepare(`SELECT t.owner_account,
+          u.requests, u.rows_read, u.rows_written,
+          p.requests AS pub_requests, p.rows_read AS pub_rows_read, p.rows_written AS pub_rows_written
+        FROM tendrils t
+        LEFT JOIN account_daily_do_usage u ON u.account_id=t.owner_account AND u.day_utc=?
+        LEFT JOIN account_daily_do_usage p ON p.account_id=('public:' || t.id) AND p.day_utc=?
+        WHERE t.id=?`)
+        .bind(day, day, pageId).first<DailyCounts & {
+          owner_account: string | null;
+          pub_requests: number | null;
+          pub_rows_read: number | null;
+          pub_rows_written: number | null;
+        }>();
+      if (!row?.owner_account) return OK_DECISION;
+      const pubCounts: DailyCounts | null = anonymous && row.pub_requests !== null
+        ? { requests: row.pub_requests, rows_read: row.pub_rows_read ?? 0, rows_written: row.pub_rows_written ?? 0 }
+        : null;
+      const checkAccount = nearOrOver(row, quotaCaps(PLANS.free.quotas));
+      const checkPub = anonymous && nearOrOver(pubCounts, publicQuotaCaps(PLANS.free.quotas));
       // Below 80% of even the Free caps, no account-plan lookup is necessary.
-      if (!row?.owner_account || !nearOrOver(row, quotaCaps(PLANS.free.quotas))) return OK_DECISION;
+      if (!checkAccount && !checkPub) return OK_DECISION;
       const { quotas } = await cachedAccountEntitlements(env, row.owner_account);
-      return evaluateCaps(row, quotaCaps(quotas), 'account');
+      if (checkPub) {
+        const pubDecision = evaluateCaps(pubCounts, publicQuotaCaps(quotas), 'page');
+        if (pubDecision.exceeded) return pubDecision;
+      }
+      if (checkAccount) return evaluateCaps(row, quotaCaps(quotas), 'account');
+      return evaluateCaps(pubCounts, publicQuotaCaps(quotas), 'page');
     }, db);
 
   const hit = globalResult.exceeded ? globalResult : (accountResult.exceeded ? accountResult : null);
   if (hit) {
     const wait = retryAfterSeconds < 3600 ? `${Math.ceil(retryAfterSeconds / 60)} min` : `${Math.ceil(retryAfterSeconds / 3600)} h`;
-    const remedy = hit.scope === 'account' ? ' To go on now, the page\'s owner can choose a larger plan under Billing in the dashboard.' : '';
+    const remedy = hit.scope === 'account'
+      ? ' To go on now, the page\'s owner can choose a larger plan under Billing in the dashboard.'
+      : hit.scope === 'page'
+        ? ' This public page reached its anonymous daily traffic allowance; signed-in members and other pages are unaffected.'
+        : '';
     throw new HttpError(429, 'do_daily_quota_exceeded', `Daily page service quota reached. It goes on at 00:00 UTC, in about ${wait}.${remedy}`, {
       scope: hit.scope,
       metric: hit.metric,
@@ -138,7 +166,7 @@ export async function enforcePreDoQuota(env: Env, pageId: string): Promise<PreDo
   const warn = accountResult.warning ?? globalResult.warning;
   return {
     warningHeader: warn
-      ? formatQuotaWarning({ ...warn, scope: accountResult.warning ? 'account' : 'global', resetsAt, actionUrl: '/_tendril/manage' })
+      ? formatQuotaWarning({ ...warn, scope: accountResult.warning ? accountResult.scope : 'global', resetsAt, actionUrl: '/_tendril/manage' })
       : null,
   };
 }
