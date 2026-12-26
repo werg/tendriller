@@ -353,6 +353,9 @@ export async function buildPublicArtifacts() {
             external: true,
             sideEffects: false,
           }));
+          b.onResolve({ filter: /^\.\/.*\.m?js$/ }, a =>
+            a.importer.includes('wasm-os') ? { path: resolve(a.resolveDir, a.path), sideEffects: false } : undefined,
+          );
         },
       },
     ],
