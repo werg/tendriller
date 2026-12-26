@@ -388,7 +388,8 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, _viewName: strin
   t.db.set(BEHIND_KEY, behind);
   t.scheduleAlarm();
   if (cutTimeMs !== null) t.db.set(PUSHED_KEY(sourceLogId), cutTimeMs);
-  await moveFollowers(t, followers.map(f => `${f.pageId} ${sourceLogId}`), undefined, onRevoking);
+  const changes = cutTimeMs !== null ? logWire.encode({ cutTimeMs }) : undefined;
+  await moveFollowers(t, followers.map(f => `${f.pageId} ${sourceLogId}`), changes, onRevoking);
 }
 
 /**
@@ -412,9 +413,10 @@ async function moveFollowers(t: Tendril, keys: readonly string[], changes?: stri
       const [pageId, sourceLogId] = key.split(' ') as [string, string];
       const target = behind[key]!.cutTimeMs;
       const revocations = pending?.get(pageId) ?? [];
+      const pushedChanges = changes ?? (target !== null ? logWire.encode({ cutTimeMs: target }) : undefined);
       // A page that is gone (404) follows no more
       const res: { following?: boolean; cutTimeMs?: number; revoked?: unknown } | null = await internal<{ following?: boolean; cutTimeMs?: number; revoked?: unknown }>(t, pageId, 'advance', {
-        sourceLogId, from: t.tid, ...(changes ? { changes } : {}), ...(revocations.length ? { revocations } : {}),
+        sourceLogId, from: t.tid, ...(pushedChanges ? { changes: pushedChanges } : {}), ...(revocations.length ? { revocations } : {}),
       }).catch(error => (error instanceof HttpError && error.status === 404 ? { following: false } : null));
       if (res === null) failed.add(key);
       else {
