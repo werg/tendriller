@@ -33,7 +33,9 @@
   },
   "exports": {
     "Page": { "type": "durable-object", "storage": "sqlite" },
-    "AgentRoom": { "type": "durable-object", "storage": "sqlite" }
+    "AgentRoom": { "type": "durable-object", "storage": "sqlite" },
+    "TendrilS23": { "type": "durable-object", "storage": "sqlite" },
+    "AgentHubS23": { "type": "durable-object", "storage": "sqlite" }
   },
   "ai": { "binding": "AI" },
   "d1_databases": [

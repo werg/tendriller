@@ -2,6 +2,7 @@
 // First: install ML-DSA-65 before any module can sign.
 import "./mldsa65";
 import { refreshChannelNotices } from "./channel-notices";
+import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
 import { route } from "./router";
 import { reconcileSubdomainMirrors } from "./subdomains";
@@ -22,6 +23,15 @@ import { sweepSharedFiles } from './shared-files';
 // Stored pages belong to the name: another name starts every page empty.
 export { Tendril as Page } from "./tendril";
 export { AgentHub as AgentRoom } from "./agent-hub";
+
+// Temporary Deploy-1 retiring exports: Cloudflare requires provisioned DO classes to remain exported while
+// TENDRIL/AGENT_HUB rebind to Page/AgentRoom (code 10086 / orphaned_provisioned_namespace); Deploy 2 deletes them.
+export class TendrilS23 extends DurableObject<Env> {
+  fetch(): Response { return new Response("retired", { status: 410 }); }
+}
+export class AgentHubS23 extends DurableObject<Env> {
+  fetch(): Response { return new Response("retired", { status: 410 }); }
+}
 
 function daily(env: Env, ctx: ExecutionContext): void {
   const run = (what: string, work: Promise<unknown>) => ctx.waitUntil(work.catch(error => console.error(`${what} failed; tomorrow's run resumes it`, error)));
