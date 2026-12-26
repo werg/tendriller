@@ -46,8 +46,9 @@ const contractCodecImports = new Map([
   // A run's output that is a blob (large, or not text) is read as Chronolog OS records it
   ['contract/sandbox-tools.mjs', new Set(['@chronolog/wasm-os/run-output'])],
   ['contract/proc-debugger.mjs', new Set(['@chronolog/wasm-os/run-output'])],
-  // A source directory is stored as a content list; the session is named for its type only
-  ['contract/content-batch.mjs', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
+  // A source directory is stored as a content list; the session is named for its type only.
+  // Every page loads this, so it takes the light entry and not the kernel
+  ['contract/content-batch.mjs', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   ['contract/sandbox-tools-types.d.mts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   // Public v2 CBOR entries are decoded with Chronolog's entry codec
   ['contract/source-commits.mjs', new Set(['@chronolog/peer-session'])],

@@ -111,7 +111,7 @@ test('Home says that its list does not go out, what helps, and which pages lag; 
   await settled();
   assert.deepEqual([root.hidden, calls], [true, ['homeDelegation.failure']]);
   emit({ topic: 'homeList', failure: { code: 'VIEW_SIGNER_REQUIRED', message: 'x' } });
-  assert.match(root.textContent, /Open Home once on the device you made it on.*has to be made anew/su);
+  assert.match(root.textContent, /choose “That was me” for this one.*has to be made anew/su);
   const press = async (/** @type {string} */ action) => { root.querySelector(`[data-action="${action}"]`).dispatchEvent(new Event('click')); await settled(); };
   await press('home-list-behind');
   assert.match(root.textContent, /The shop/u);
