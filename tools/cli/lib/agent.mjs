@@ -26,7 +26,7 @@ import { ATTACH_POLICY, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, 
  * @typedef {{ slug: string, state: 'opening' | 'running' | 'retrying' | 'awaiting_owner_init', failures: number, handle?: string | null, bio?: string | null,
  *   lifetime?: AbortController, owner?: PageOwner, retryTimer?: NodeJS.Timeout, procTimers?: ReturnType<typeof createProcessTimers>,
  *   stopChanges?: () => void, stopStatus?: () => unknown, stopPeerLinks?: () => unknown,
- *   contentPinner?: { close(): unknown }, pageErrorCollector?: { close(): void } }} ServedPage
+ *   contentPinner?: { close(): unknown }, pageErrorCollector?: { close(): void }, awaitingTries?: number }} ServedPage
  */
 /** Another of the page's agents, as the host lists it. @typedef {{ id?: string, handle?: string, bio?: string }} PeerAgent */
 /** @typedef {{ primary_agent_id: string | null, is_primary: boolean, agents: readonly PeerAgent[] }} RosterSnapshot */
@@ -361,15 +361,20 @@ export async function runAgent(workspace, {
   /** @param {Parameters<Parameters<Client['hub']['broadcasts']>[0]>[0] | Awaited<ReturnType<Client['broadcasts']>>} batch */
   async function onHubBroadcasts(batch) {
     let trustedKeys = broadcastCache.trustedKeys;
-    try {
-      const fetched = await client.broadcastKeys({ signal });
-      if (fetched.keys.length) trustedKeys = broadcastCache.trustedKeys = fetched.keys;
-    } catch {
-      if (!trustedKeys.length && Array.isArray(batch.keys)) trustedKeys = batch.keys;
+    const incoming = Array.isArray(batch.broadcasts) ? batch.broadcasts : [];
+    const knownKids = new Set(trustedKeys.map(k => k.kid));
+    const needsKeyRefresh = incoming.length > 0 && (trustedKeys.length === 0 || incoming.some(s => !knownKids.has(s?.signature?.kid)));
+    if (needsKeyRefresh) {
+      try {
+        const fetched = await client.broadcastKeys({ signal });
+        if (fetched.keys.length) trustedKeys = broadcastCache.trustedKeys = fetched.keys;
+      } catch {
+        if (!trustedKeys.length && Array.isArray(batch.keys)) trustedKeys = batch.keys;
+      }
     }
     /** @type {Broadcast[]} */
     const newlyVerified = [];
-    for (const signed of batch.broadcasts ?? []) {
+    for (const signed of incoming) {
       const check = await verifyBroadcastSignature(signed, trustedKeys, { issuer: workspace.config.service });
       if (!check.valid) {
         report({ broadcast_rejected: { id: signed?.payload?.id ?? null, reason: check.reason ?? 'invalid_signature' } });
@@ -454,7 +459,7 @@ export async function runAgent(workspace, {
   const broadcastPollTimer = setInterval(() => {
     void pollBroadcasts();
     void reportUpgradeAdvisories();
-  }, 15 * 60_000);
+  }, 60 * 60_000);
   broadcastPollTimer.unref?.();
   const stopStatus = hub.onStatus((/** @type {Parameters<Parameters<Client['hub']['onStatus']>[0]>[0]} */ status) => {
     report({ hub: status.state, ...(status.retryInMs === undefined ? {} : { retryInMs: status.retryInMs }) });
@@ -710,7 +715,10 @@ export async function runAgent(workspace, {
     if (awaitingOwner) {
       entry.state = 'awaiting_owner_init';
       entry.failures = 0;
-      const ms = Math.min(PAGE_MAX_RETRY_MS, AWAITING_OWNER_INIT_POLL_MS);
+      const attempt = entry.awaitingTries ?? 0;
+      entry.awaitingTries = attempt + 1;
+      // Exponential backoff (15 s -> 30 s -> 60 s -> 2 m -> 4 m -> 8 m -> 15 m cap) for uninitialized pages.
+      const ms = Math.min(15 * 60_000, AWAITING_OWNER_INIT_POLL_MS * (2 ** Math.min(attempt, 6)));
       entry.retryTimer = setTimeout(() => { void start(id, entry); }, ms);
       return;
     }
@@ -851,7 +859,19 @@ export async function runAgent(workspace, {
     mode: onDemand ? 'on-demand' : 'standing', ...(onDemand ? { idleGraceMs: Math.max(100, Number(idleGraceMs) || 60_000) } : {}),
     terminal: 'tendril --page <slug> self',
     processLifetime: onDemand ? 'Runs while at least one session lease is active, then stops automatically after the idle grace period.' : 'Until this process stops; pages keep their local data when it is not running.' });
+  /** @type {import('@chronolog/peer-session').ReducerHost | null} */
+  let reducerHost = null;
   try {
+    // Run page reducers on dedicated worker threads so long-running folds never stall the
+    // attach socket, heartbeats, peer WebRTC links, or sibling pages in this agent process.
+    try {
+      const [{ createNodeReducerHostAt }, { setDefaultReducerHost }] = await Promise.all([
+        import('@chronolog/peer-session/native'),
+        import('@chronolog/peer-session'),
+      ]);
+      reducerHost = createNodeReducerHostAt({ workerUrl: new URL(import.meta.resolve('@chronolog/peer-session/reducer-worker')) });
+      setDefaultReducerHost(reducerHost);
+    } catch { /* SEA or constrained environment: keep in-process reducer host */ }
     await rescan({ remote: true });
     if (onDemand) await evaluateLeases();
     if (!signal?.aborted) await new Promise(resolve => signal?.addEventListener('abort', resolve, { once: true }));
@@ -860,6 +880,13 @@ export async function runAgent(workspace, {
     clearTimeout(idleTimer); clearInterval(leaseSweepTimer); leaseWatcher?.close(); watcher?.close(); configWatcher?.close();
     stopEvents(); stopBroadcasts(); stopStatus();
     await Promise.allSettled([...pages.keys()].map(id => closePage(id, 'stopping')));
+    if (reducerHost) {
+      try {
+        const { setDefaultReducerHost } = await import('@chronolog/peer-session');
+        setDefaultReducerHost(null);
+      } catch { /* ignore */ }
+      await reducerHost.close().catch(() => {});
+    }
     hub.close(); client.close?.();
     await supervisor.close();
     if (onDemand) await clearDaemonState(workspace, process.pid).catch(() => {});

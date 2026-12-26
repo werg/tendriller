@@ -292,7 +292,7 @@ export async function prepareGolden({ root, firstAppArchive, directory, port, pa
       // The call room renders its lobby once the local session is open (the browser-first owner created the page data).
       await waitFor(() => tab.getByRole('button', { name: 'Join call' }).isVisible(), Boolean, 90_000, `owner browser call lobby on ${page.slug}`);
       page.ownerDeviceId = await waitFor(() => tab.evaluate(() => window.tendril?.application?.backend?.identity?.publicKey ?? null),
-        value => /^[a-f0-9]{3904}$/.test(value ?? ''), 30_000, `owner device key on ${page.slug}`);
+        value => /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/.test(value ?? ''), 30_000, `owner device key on ${page.slug}`);
     }
 
     const events = [];
@@ -524,6 +524,19 @@ export async function launchProfile(world, id, { trace = world.trace, account = 
         if (mode === 'relay') throw new Error('QUALIFICATION_RTC_UNAVAILABLE');
         super(...args); window.__firstAppRtcPeers.push(this);
       }
+    };
+    // Capture the page session installed on window.tendril.transport.install for chaos probes
+    // (`log.bind` for `--preset slow`, `log.perfCounters` for `--preset unified`).
+    const define = Object.defineProperty;
+    Object.defineProperty = function (target, key, descriptor) {
+      if (target === window && key === 'tendril' && descriptor?.value?.transport?.install) {
+        Object.defineProperty = define;
+        const api = descriptor.value, transport = api.transport;
+        const wrapped = Object.freeze({ ...transport, install(session) { /** @type {any} */ (window).__chaosSession = session; return transport.install(session); } });
+        const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
+        descriptor = { ...descriptor, value: Object.freeze(copy) };
+      }
+      return /** @type {typeof target} */ (define.call(Object, target, key, descriptor));
     };
   }, { mode: world.transport });
   if (signedIn) await context.addCookies([{ name: '__Host-tendriller', value: signedIn.token,

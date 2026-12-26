@@ -174,12 +174,17 @@ export async function withHostedLogSession<T>(
   const store = new MemoryBytesStore();
   const prefix = DEVICE_PREFIX(row.grant_id);
   const saved = new Map<string, string>();
-  for (const r of t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>('SELECT k, v FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix))) {
+  const rows = t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>('SELECT k, v FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix));
+  const unsealed = await Promise.all(rows.map(async r => {
     const key = r.k.slice(prefix.length);
     const plain = await unsealHostedRequests(material.signingSeedHex, context(key), asBytes(r.v));
-    if (plain === null) continue;
-    await store.put(key, plain);
-    saved.set(key, await digestHex(plain));
+    if (plain === null) return null;
+    return { key, plain, digest: await digestHex(plain) };
+  }));
+  for (const item of unsealed) {
+    if (item === null) continue;
+    await store.put(item.key, item.plain);
+    saved.set(item.key, item.digest);
   }
 
   const service = logServiceHost(t).service;
@@ -215,16 +220,24 @@ export async function withHostedLogSession<T>(
     await app.sync();
     ensureCurrent();
     // Keep the device's state for the next call, sealed
-    const writes: { key: string; sealed: Uint8Array }[] = [];
+    const entries: { key: string; value: Uint8Array }[] = [];
     const seen = new Set<string>();
-    let added = 0;
     for await (const entry of store.iteratePrefix('')) {
       seen.add(entry.key);
+      entries.push(entry);
+    }
+    const sealedEntries = await Promise.all(entries.map(async entry => {
       const digest = await digestHex(entry.value);
-      if (saved.get(entry.key) === digest) continue;
+      if (saved.get(entry.key) === digest) return null;
       const sealed = await sealHostedRequests(material.signingSeedHex, context(entry.key), entry.value);
-      writes.push({ key: entry.key, sealed });
-      added += sealed.byteLength;
+      return { key: entry.key, sealed };
+    }));
+    const writes: { key: string; sealed: Uint8Array }[] = [];
+    let added = 0;
+    for (const item of sealedEntries) {
+      if (item === null) continue;
+      writes.push(item);
+      added += item.sealed.byteLength;
     }
     await storeRoom(added);
     t.transaction(() => {

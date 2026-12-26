@@ -2,7 +2,7 @@
 // asks the host (`context.host`) which images its release admits and holds, sends the nodes of the
 // image this device ships only when the host lacks them (once for every page of the host), and
 // names the root; a device without the image package names the host's copy.
-import { encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
+import { ContentAddressedStore, encodeCasBody, encodeCasNode, MemoryBytesStore } from '@chronolog/peer-session/kernel';
 
 const toBase64 = (/** @type {Uint8Array} */ bytes) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
 
@@ -74,10 +74,14 @@ export async function sharedOsImage(app, os, host, { preferHost = globalThis.pro
   try { images = await list(); } catch { return null; }
   if (!Array.isArray(images)) return null;
   let local = null;
+  let stagingCas = null;
   // A managed local fixture already filled its own release's image. Ancestor
   // node_modules must not cause another image to be installed in the page.
-  if (!preferHost) {
-    try { local = await os.osImageRoot(app.cas); }
+  // When uploading is disabled (`upload: false`) and the host holds no complete image yet,
+  // skip staging the ~871 MB Nixpkgs image only to discard it.
+  if (!preferHost && (upload || images.some(image => image.state === 'complete'))) {
+    stagingCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
+    try { local = await os.osImageRoot(stagingCas); }
     catch (error) { if (!String(/** @type {Error} */ (error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error; }
   }
   if (local !== null) {
@@ -85,7 +89,11 @@ export async function sharedOsImage(app, os, host, { preferHost = globalThis.pro
     if (entry === undefined) return null;
     if (entry.state !== 'complete') {
       if (!upload) return null;
-      await uploadSharedImage(app.cas, host, entry.root);
+      const sourceCas = /** @type {Cas} */ ({
+        get: async (/** @type {string} */ hash, /** @type {'public'} */ partition) =>
+          (await stagingCas?.get(hash, partition)) ?? (await app.cas.get(hash, partition)),
+      });
+      await uploadSharedImage(sourceCas, host, entry.root);
     }
     return local.ref;
   }

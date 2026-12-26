@@ -761,10 +761,10 @@
     "note": "Written from desktop-int (integration b03d1ad7 dist, 3 devices, 5 commands each, load 5-10). Counts are medians at 1.5x and always enforced; times only with --enforce-times. A private shell echo should cost 0 host requests; its 2 (p90 12) are mesh rendezvous (sendSignal), see docs/PERFORMANCE_FINDINGS.md finding 8."
   },
   "pageSizes": {
-    "note": "Files and brotli bytes each kind of page loads from the built SDK before it runs (scripts/bench/page-sizes.mjs, scripts/test/page-sizes.test.mjs). Measured on Chronolog 0.4.1 + @chronolog/browser 0.1.0: 31 and 1,076,485; 12 and 18,586; 34 and 1,083,396. `aSpaceAdds`: what a Space adds to a page that has its log.",
+    "note": "Files and brotli bytes each kind of page loads from the built SDK before it runs (scripts/bench/page-sizes.mjs, scripts/test/page-sizes.test.mjs). Measured on Chronolog 0.6.0 + @chronolog/browser 0.1.1: 32 and 1,114,304; 12 and 18,055; 35 and 1,121,763. `aSpaceAdds`: what a Space adds to a page that has its log.",
     "log only": {
       "files": 32,
-      "bytes": 1085000
+      "bytes": 1125000
     },
     "Space only": {
       "files": 13,
@@ -772,7 +772,7 @@
     },
     "log and Space": {
       "files": 35,
-      "bytes": 1092000
+      "bytes": 1132000
     },
     "aSpaceAdds": 7500
   }

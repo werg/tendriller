@@ -10,7 +10,7 @@ import { chmod, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createAgentWorkspace } from './agent-workspace';
-import { claim, OWNER, OWNER_TOKEN, SERVICE, signInFixture } from './local-helpers';
+import { claim, OTHER_OWNER, OTHER_TOKEN, OWNER, OWNER_TOKEN, SERVICE, signInFixture } from './local-helpers';
 
 const execute = promisify(execFile);
 
@@ -19,6 +19,20 @@ test('self-hosted Git DX (git clone tendril:// + git push -o publish) updates ma
   const ws = await createAgentWorkspace('e2e-git-dx-');
   const pageIds: string[] = [];
   const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
+  await ownerCtx.addInitScript(() => {
+    const define = Object.defineProperty;
+    Object.defineProperty = function (target: any, key: any, descriptor: any) {
+      if (target === window && key === 'tendril' && descriptor?.value?.transport?.install) {
+        Object.defineProperty = define;
+        const api = descriptor.value, transport = api.transport;
+        const wrapped = Object.freeze({ ...transport, install(session: any) { (window as any).__e2eSession = session; return transport.install(session); } });
+        const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
+        descriptor = { ...descriptor, value: Object.freeze(copy) };
+      }
+      return define.call(Object, target, key, descriptor);
+    };
+  });
+  const guestCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
   try {
     const handle = `gitdx-${Date.now().toString(36).slice(-6)}`;
     await ws.tendril('workspace', 'init', '--service', SERVICE, '--owner', OWNER, '--handle', handle);
@@ -77,28 +91,66 @@ test('self-hosted Git DX (git clone tendril:// + git push -o publish) updates ma
     await git(['commit', '-m', 'Update main banner via Git DX'], cloneDir);
     await git(['push', '-o', 'publish', 'origin', 'HEAD:main'], cloneDir);
 
-    // Verify real Chromium loads the Git-pushed main UI + shared note!
-    const mainPage = await ownerCtx.newPage();
-    await mainPage.goto(pageUrl);
-    await expect(mainPage.locator('#git-banner')).toHaveText('GIT_PUSH_MAIN_V2', { timeout: 90_000 });
-    await expect(mainPage.locator('#notes')).toContainText('State shared across Git branches', { timeout: 60_000 });
-
-    // 3. Create `review` branch in Git and push via `git-remote-tendril`, then publish public branch view `P/~review/`!
+    // 3. Create `review` branch in Git, push via `git-remote-tendril`, and publish public branch view `P/~review/`.
     await git(['checkout', '-b', 'review'], cloneDir);
     await writeFile(clonedHtmlPath, origHtml.replace('<body>', '<body><p id="git-banner">GIT_PUSH_REVIEW_BRANCH</p>'));
     await git(['add', 'index.html'], cloneDir);
     await git(['commit', '-m', 'Add review branch UI via Git DX'], cloneDir);
     await git(['push', '-o', 'publish', 'origin', 'HEAD:review'], cloneDir);
-
-    // Explicitly publish the Git-pushed `review` ref as a public branch view at `P/~review/`
     await ws.tendril('source', 'publish', 'gitapp', '--branch', 'review', '--publication', 'public', '--timeout', '105');
+
+    // 4. Verify real Chromium loads the Git-pushed main UI + P/~review/ for the owner.
+    const mainPage = await ownerCtx.newPage();
+    await mainPage.goto(pageUrl);
+    await expect(mainPage.locator('#git-banner')).toHaveText('GIT_PUSH_MAIN_V2', { timeout: 90_000 });
+    await expect(mainPage.locator('#notes')).toContainText('State shared across Git branches', { timeout: 60_000 });
 
     const reviewUrl = pageUrl.replace(/\/+$/, '') + '/~review/';
     const reviewPage = await ownerCtx.newPage();
     await reviewPage.goto(reviewUrl);
     await expect(reviewPage.locator('#git-banner')).toHaveText('GIT_PUSH_REVIEW_BRANCH', { timeout: 90_000 });
     await expect(reviewPage.locator('#notes')).toContainText('State shared across Git branches', { timeout: 60_000 });
+
+    // 5. Post-claim security check: the agent is an admin (not owner) and must be refused public
+    //    branch routing (`branch_admin_required`), while the human owner's browser creates the
+    //    restricted hidden branch invite atomically.
+    await expect(
+      ws.tendril('page', 'invite', 'gitapp', '--email', OTHER_OWNER, '--role', 'writer', '--branch', 'review', '--restricted', '--hidden'),
+    ).rejects.toThrow(/branch_admin_required/u);
+
+    const invite = await mainPage.evaluate(async ({ email, service, id }) => {
+      const ext = (window as any).__e2eSession.extensions;
+      const created = await ext.call('admission.invite', [{ role: 'writer', binding: { kind: 'email', email } }]);
+      const routed = await ext.call('branches.inviteRoute', [{ branch: 'review', inviteId: created.inviteId, restricted: true, hidden: true }]);
+      return {
+        inviteId: created.inviteId,
+        routed,
+        link: created.link ?? `${new URL(`/invite/${id}/${created.inviteId}`, service).href}#${created.fragment}`,
+      };
+    }, { email: OTHER_OWNER, service: SERVICE, id: pageId });
+    expect(invite.routed.branch).toBe('review');
+    expect(invite.routed.restricted).toBe(true);
+    expect(invite.routed.hidden).toBe(true);
+    expect(invite.link).toContain('/invite/');
+
+    // 6. Invited collaborator (OTHER_OWNER) redeems the restricted hidden invite at phone width (390px),
+    //    lands automatically on `GIT_PUSH_REVIEW_BRANCH` with shared state, zero horizontal overflow,
+    //    and persists across reload.
+    await signInFixture(guestCtx, OTHER_TOKEN);
+    const guestPage = await guestCtx.newPage();
+    await guestPage.goto(invite.link);
+    await expect(guestPage.locator('#git-banner')).toHaveText('GIT_PUSH_REVIEW_BRANCH', { timeout: 60_000 });
+    const joinBtn = guestPage.getByRole('button', { name: 'Join this page' });
+    await expect(joinBtn).toBeVisible({ timeout: 30_000 });
+    await joinBtn.click();
+    await expect(guestPage.locator('#notes')).toContainText('State shared across Git branches', { timeout: 60_000 });
+    const phoneOverflow = await guestPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(phoneOverflow).toBeLessThanOrEqual(4);
+    await guestPage.reload();
+    await expect(guestPage.locator('#git-banner')).toHaveText('GIT_PUSH_REVIEW_BRANCH', { timeout: 60_000 });
+    await expect(guestPage.locator('#notes')).toContainText('State shared across Git branches', { timeout: 60_000 });
   } finally {
+    await guestCtx.close();
     await ownerCtx.close();
     await ws.cleanup(pageIds);
   }

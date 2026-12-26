@@ -90,6 +90,27 @@ function checkFile(file) {
 }
 
 /**
+ * Run `fn` over `items` with at most `concurrency` in flight, preserving order.
+ * @template T, R
+ * @param {readonly T[]} items
+ * @param {number} concurrency
+ * @param {(item: T, index: number) => Promise<R>} fn
+ * @returns {Promise<R[]>}
+ */
+async function mapBounded(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const idx = next++;
+      results[idx] = await fn(items[idx], idx);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return results;
+}
+
+/**
  * Retain verified publication asset blobs as the page log's content (`session.content.put` +
  * `pin`), so historical versions stay recoverable if the host later prunes them.
  * @param {BlobCapableSession | null | undefined} session
@@ -98,11 +119,15 @@ function checkFile(file) {
  * @returns {Promise<RetainPublicationBlobsResult>}
  */
 export async function retainPublicationBlobs(session, assets, { pin = true, signal } = {}) {
-  if (typeof session?.content?.put !== 'function') {
+  const content = session?.content;
+  if (typeof content?.put !== 'function') {
     return { supported: false, retained: 0, skipped: Array.isArray(assets) ? assets.length : 0 };
   }
+  const put = content.put.bind(content);
+  const pinContent = typeof content.pin === 'function' ? content.pin.bind(content) : null;
   const seen = new Set();
-  let retained = 0, skipped = 0;
+  const valid = [];
+  let skipped = 0;
   for (const asset of assets ?? []) {
     signal?.throwIfAborted();
     if (!asset || typeof asset.hash !== 'string' || !HEX_SHA256.test(asset.hash) || seen.has(asset.hash)) {
@@ -110,21 +135,24 @@ export async function retainPublicationBlobs(session, assets, { pin = true, sign
       continue;
     }
     seen.add(asset.hash);
+    valid.push(asset);
+  }
+  await mapBounded(valid, 6, async asset => {
+    signal?.throwIfAborted();
     const bytes = toBytes(asset.bytes);
     if (!(await matchesHash(bytes, asset.hash))) {
       throw Object.assign(new Error(`Publication asset hash mismatch for ${asset.hash}`), { code: 'PUBLICATION_HASH_MISMATCH' });
     }
-    const info = await session.content.put(bytes, {
+    const info = await put(bytes, {
       visibility: 'public',
       ...(typeof asset.type === 'string' && asset.type.length > 0 ? { mediaType: asset.type } : {}),
       ...(signal === undefined ? {} : { signal }),
     });
-    if (pin && typeof session.content.pin === 'function') {
-      await session.content.pin(info).catch(() => {});
+    if (pin && pinContent) {
+      await pinContent(info).catch(() => {});
     }
-    retained++;
-  }
-  return { supported: true, retained, skipped };
+  });
+  return { supported: true, retained: valid.length, skipped };
 }
 
 /**
@@ -221,9 +249,12 @@ export async function recoverPublication(session, release, options = {}) {
   const missing = [];
   let fromHost = 0, fromPeers = 0;
 
-  for (const [hash, file] of uniqueByHash) {
+  const uniqueEntries = [...uniqueByHash.entries()];
+  const fetched = await mapBounded(uniqueEntries, 6, async ([hash, file]) => {
     options.signal?.throwIfAborted();
-    const found = await recoverPublicationAsset(session, file, { ...options, blob: blobs.get(file.path) });
+    return { hash, file, found: await recoverPublicationAsset(session, file, { ...options, blob: blobs.get(file.path) }) };
+  });
+  for (const { hash, file, found } of fetched) {
     if (found === null) {
       missing.push(file);
       continue;

@@ -22,6 +22,7 @@ const part1Suites = [
 ];
 const part2Suites = [
   ["test/e2e/playwright.config.ts"],
+  ["test/e2e/browser-sql-opening.playwright.config.ts"],
 ];
 const suites = part === "1" ? part1Suites : part === "2" ? part2Suites : [...part1Suites.slice(0, 5), ...part2Suites, part1Suites[5]];
 

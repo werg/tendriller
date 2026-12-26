@@ -84,11 +84,15 @@ async function mountInServiceWorker(releaseId, filesMap, controller, patch) {
   // that arrived meanwhile instead of needlessly choosing the Blob fallback.
   const sw = (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) || await controller;
   if (!sw) return false;
-  const files = [...filesMap.entries()].map(([path, entry]) => ({
-    path,
-    bytes: patch && /\.m?js$/u.test(path) ? new TextEncoder().encode(patch(path, new TextDecoder().decode(entry.bytes))) : entry.bytes,
-    type: entry.type,
-  }));
+  const files = [...filesMap.entries()].map(([path, entry]) => {
+    let bytes = entry.bytes;
+    if (patch && /\.m?js$/u.test(path)) {
+      const source = new TextDecoder().decode(entry.bytes);
+      const patched = patch(path, source);
+      if (patched !== source) bytes = new TextEncoder().encode(patched);
+    }
+    return { path, bytes, type: entry.type };
+  });
   return /** @type {Promise<boolean>} */ (new Promise(resolve => {
     const channel = new MessageChannel();
     const timer = setTimeout(() => resolve(false), 1000);

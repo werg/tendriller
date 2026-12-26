@@ -81,7 +81,7 @@ async function makeLog(t, { piAgent = false, nano = false, others = {} } = {}) {
     });
     const binding = await app.session.bindTopic({
       domain: 'os', topic: 'procs', module: await putProcTreeProgram(app.cas), imports,
-      config: { derive: { descriptors: [descriptorRef] } },
+      config: { derive: { descriptors: [descriptorRef] }, clockBehindMs: 86_400_000 },
     });
     assert.equal(binding.ok, true, 'code' in binding ? String(binding.code) : undefined);
     await app.sync();
@@ -162,7 +162,10 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
     },
   });
   assert.equal(simulations.length, 1);
-  assert.deepEqual(simulations.at(-1), task.intent.submission);
+  const { from, ...withoutFrom } = task.intent.submission;
+  assert.deepEqual(simulations.at(-1), withoutFrom);
+  assert.equal(from?.operationId, task.intent.submission.operationId);
+  assert.equal(Number.isSafeInteger(from?.authorTimeMs), true);
   assert.deepEqual(task.intent.submission.updates.map(({ topic, command }) => [topic, command]),
     [['procs', 'deliver']]);
   // Typed input is an append and assumes no topic's last write (Chronolog bc14fd9c, TerminalInput.tla)

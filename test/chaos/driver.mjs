@@ -30,33 +30,33 @@ const SLOW_SOURCE = `export default {
 const SLOW_TAB_MS = 5_000, SLOW_AGENT_MS = 10_000;
 
 /**
- * Install the slow topic on a page once. Application reducers on private logs live in encrypted
- * `chronolog.reducers.default` with inline module source (`updatePrivateReducers`), so every peer
- * — even without a direct P2P link to the agent — materializes the module immediately.
+ * Install the slow topic on a page once through the owner's `log.bind` extension (storing the
+ * module as public log content and binding the `slow` topic in the page's default domain).
  */
 async function installSlowReducer(world, runtime, model, params) {
   const slug = params.slug;
   world.slowReducers ??= new Set();
   if (world.slowReducers.has(slug)) return;
-  const { computeCasHash } = await import('@chronolog/peer-session/kernel');
-  const casUri = `cas:sha256-${computeCasHash(new TextEncoder().encode(SLOW_SOURCE), [])}`;
-  const input = {
-    imports: { '@chaos/slow': casUri },
-    topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } },
-    modules: { [casUri]: SLOW_SOURCE },
-  };
-  const bind = page => page.evaluate(async ({ input, operationId }) => {
-    const backend = window.tendril.application.backend;
-    const operation = await backend.submit({ operationId, updates: [{ topic: 'chronolog.reducers.default', input }] });
-    const outcome = await operation.materialized();
-    return { outcome: outcome?.outcome ?? null, rejectionCode: outcome?.rejectionCode ?? null };
-  }, { input, operationId: `chaos-${slug}-slow-topic-${Date.now()}` });
+  const bind = page => page.evaluate(async ({ source }) => {
+    const ext = /** @type {{ extensions?: { call?: (name: string, args: unknown[]) => Promise<any> } } | undefined} */ (/** @type {any} */ (window).__chaosSession ?? window.tendril?.application?.backend)?.extensions;
+    if (typeof ext?.call !== 'function') return { ok: false, error: 'NO_EXTENSIONS' };
+    try {
+      const bound = await ext.call('log.bind', [{
+        sources: { '@chaos/slow': source },
+        topics: { slow: { module: '@chaos/slow' } },
+      }]);
+      return { ok: true, topics: Object.keys(bound?.topics ?? {}) };
+    } catch (error) {
+      const err = /** @type {{ code?: unknown, message?: unknown } | null} */ (error);
+      return { ok: false, error: String(err?.code || err?.message || error) };
+    }
+  }, { source: SLOW_SOURCE });
   // The submitting tab when it is an owner device (administrators by default), else the harness owner.
   const profile = model.profiles.find(item => item.id === params.profile);
   const admin = (profile?.account ?? 'owner') === 'owner' ? { profile: params.profile, tab: params.tab } : null;
   let bound = await withAdminTab(world, runtime, admin, slug, bind);
-  if (bound.outcome !== 'accepted' && admin) bound = await withAdminTab(world, runtime, null, slug, bind);
-  if (bound.outcome !== 'accepted') throw Error(`Binding the slow topic on ${slug} was not accepted: ${JSON.stringify(bound)}`);
+  if (!bound.ok && admin) bound = await withAdminTab(world, runtime, null, slug, bind);
+  if (!bound.ok) throw Error(`Binding the slow topic on ${slug} was not accepted: ${JSON.stringify(bound)}`);
   world.slowReducers.add(slug);
 }
 
@@ -214,9 +214,11 @@ export async function waitReady(page, timeoutMs = 60_000) {
   if (!result.ok) throw Error(`Tab not ready: ${JSON.stringify(result.value)}`);
 }
 
+const DEVICE_ID = /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/;
+
 export async function recordDevice(runtime, page, profileId, slug) {
   const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
-  if (/^[a-f0-9]{3904}$/.test(key)) {
+  if (DEVICE_ID.test(key)) {
     runtime.knownDevices.add(key);
     runtime.deviceOf.set(`${profileId}/${slug}`, key);
   }
@@ -258,7 +260,7 @@ async function openSlug(world, runtime, page, profileId, slug, { enrollMs = 90_0
   await gotoLikeAPerson(runtime, page, entryUrl(world, runtime, profileId, slug));
   const known = runtime.deviceOf.has(`${profileId}/${slug}`);
   if (!known) {
-    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{3904}$/.test(value ?? ''), { timeoutMs: 30_000 });
+    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => DEVICE_ID.test(value ?? ''), { timeoutMs: 30_000 });
     if (!key.ok) throw Error('Browser device key did not appear');
     // A brand-new device on this page origin cannot author until an online member admits it.
     const authorized = await poll(() => readyState(page), value => AUTHOR_READY.test(value.connection ?? ''), { timeoutMs: 5_000 });
@@ -306,7 +308,7 @@ const entryUrl = (world, runtime, profileId, slug) => runtime.entryUrl.get(`${pr
  */
 async function openPending(world, runtime, page, profileId, slug, url = entryUrl(world, runtime, profileId, slug)) {
   await gotoLikeAPerson(runtime, page, url);
-  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => /^[a-f0-9]{3904}$/.test(value ?? ''), { timeoutMs: 30_000 });
+  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => DEVICE_ID.test(value ?? ''), { timeoutMs: 30_000 });
   if (!key.ok) return '';
   const id = `${profileId}/${slug}`;
   if (!runtime.pendingOf.get(id) && !runtime.deviceOf.get(id)) runtime.pendingOf.set(id, key.value);
@@ -320,7 +322,7 @@ async function openRefused(_world, runtime, page, url) {
   const loaded = await page.evaluate(() => Boolean(window.tendril?.application)).catch(() => false);
   const text = (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
   const key = await page.locator('#public-key').inputValue({ timeout: 1_000 }).catch(() => '');
-  if (/^[a-f0-9]{3904}$/.test(key)) runtime.strangerDevices.add(key);
+  if (DEVICE_ID.test(key)) runtime.strangerDevices.add(key);
   return { loaded, status: response?.status?.() ?? null, text };
 }
 

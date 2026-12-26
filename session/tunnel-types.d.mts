@@ -177,6 +177,8 @@ export interface TunnelFrameHeader {
   readonly tid?: string;
   readonly i?: number;
   readonly n?: number;
+  /** Base64 ephemeral 32-byte AES-256-GCM transfer key carried on chunk 0 when `n > 1`. */
+  readonly k?: string;
   readonly method?: string;
   readonly path?: string;
   readonly headers?: Exclude<TunnelHeaders, Headers>;
@@ -203,4 +205,14 @@ export interface TunnelPacket {
   readonly fromKey: string;
   readonly toKey: string;
   readonly envelope: KeyEnvelope;
+}
+/** A continuation chunk (`i >= 1`) encrypted with the transfer's AES-256-GCM key sealed in chunk 0. */
+export interface TunnelStreamPacket {
+  readonly v: 2;
+  readonly tid: string;
+  readonly to: string;
+  readonly id: string;
+  readonly i: number;
+  readonly n: number;
+  readonly ct: string;
 }

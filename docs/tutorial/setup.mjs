@@ -6,6 +6,7 @@
 // volume production (one page per agent session, many pages from one template) use
 // `tendril page new [slug] --template NAME`: a thin instance (pages/<slug>/instance.json)
 // that builds from templates/NAME and follows it with `tendril page sync-template`.
+import {realpathSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 import {parseArgs} from 'node:util';
@@ -85,4 +86,4 @@ export async function run(action,args) {
  }
  throw Error('Use new, init, build, deploy or demo with a page slug');
 }
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){try{const result=await run(process.argv[2],process.argv.slice(3));if(result!==undefined)console.log(JSON.stringify(result,null,2));}catch(error){console.error(`${error.code??error.name}: ${error.message}`);process.exitCode=1;}}
+if(process.argv[1]&&import.meta.url===pathToFileURL(realpathSync(process.argv[1])).href){try{const result=await run(process.argv[2],process.argv.slice(3));if(result!==undefined)console.log(JSON.stringify(result,null,2));}catch(error){console.error(`${error.code??error.name}: ${error.message}`);process.exitCode=1;}}

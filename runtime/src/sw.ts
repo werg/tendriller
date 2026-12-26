@@ -93,16 +93,30 @@ async function cachedRuntime(cache: Cache, bases: string[], path: string): Promi
   return undefined;
 }
 
+const openCaches = new Map<string, Promise<Cache>>();
+function openCache(name: string): Promise<Cache> {
+  let handle = openCaches.get(name);
+  if (!handle) {
+    handle = caches.open(name).catch(err => { openCaches.delete(name); throw err; });
+    openCaches.set(name, handle);
+  }
+  return handle;
+}
+function deleteCache(name: string): Promise<boolean> {
+  openCaches.delete(name);
+  return caches.delete(name);
+}
+
 async function readRegistry(): Promise<Registry> {
   if (registry) return registry;
-  const response = await (await caches.open(META_CACHE)).match(META_KEY);
+  const response = await (await openCache(META_CACHE)).match(META_KEY);
   registry = response ? await response.json() : { publications: {}, clients: {}, complete: [] };
   return registry!;
 }
 async function writeRegistry(value: Registry) {
   if (forgotten) return;
   registry = value;
-  await (await caches.open(META_CACHE)).put(META_KEY, new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } }));
+  await (await openCache(META_CACHE)).put(META_KEY, new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } }));
 }
 function noStore(response: Response): boolean {
   return (response.headers.get("Cache-Control") || "").split(",").some(value => value.trim().toLowerCase() === "no-store");
@@ -207,7 +221,7 @@ async function savePublication(publication: PublicationManifest, selection?: num
   const meta = await readRegistry();
   meta.publications[publication.id] = publication;
   await writeRegistry(meta);
-  const cache = await caches.open(cacheName(publication.id));
+  const cache = await openCache(cacheName(publication.id));
   const runtimeURL = absolute("manifest.json", absolute(publication.runtime.base));
   const cachedManifest = await cache.match(runtimeURL);
   const runtimeResponse = cachedManifest || await fetch(runtimeURL, { cache: "no-store", signal: saving.signal });
@@ -292,7 +306,7 @@ async function cleanup(): Promise<void> {
     // a complete but orphaned publication cache absent from meta.publications.
     // An unannounced live client pauses this sweep above, so offline drafts remain safe.
     for (const key of await caches.keys()) {
-      if (key.startsWith(PREFIX) && !retain.has(key.slice(PREFIX.length))) await caches.delete(key);
+      if (key.startsWith(PREFIX) && !retain.has(key.slice(PREFIX.length))) await deleteCache(key);
     }
     for (const id of Object.keys(meta.publications)) if (!retain.has(id)) {
       delete meta.publications[id];
@@ -368,10 +382,19 @@ async function navigate(event: FetchEvent): Promise<Response> {
   const declared = safePath(filename) ? publication?.assets.find(asset => asset.path === filename && asset.type.split(";", 1)[0] === "text/html") : undefined;
   // Ordinary file routing: an offline nested URL must never show another entry page.
   const savedURL = publication && declared ? absolute(encodePublicationPath(declared.path), absolute(publication.base)) : undefined;
-  const saved = publication && savedURL ? await (await caches.open(cacheName(publication.id))).match(savedURL) : undefined;
+  const saved = publication && savedURL ? await (await openCache(cacheName(publication.id))).match(savedURL) : undefined;
   let networkPublicationId: string | undefined;
   const selection = pin || branchName ? undefined : ++selectionRequest;
-  const network = fetchRetrying(event.request).then(async response => {
+  const savedEtag = saved?.headers.get("ETag");
+  const conditionalRequest = savedEtag && event.request.cache !== "reload" && !requested.searchParams.has(SIGN_IN_PARAM)
+    ? (() => {
+      const headers = new Headers(event.request.headers);
+      if (!headers.has("If-None-Match")) headers.set("If-None-Match", savedEtag);
+      return new Request(event.request, { headers });
+    })()
+    : event.request;
+  const network = fetchRetrying(conditionalRequest).then(async response => {
+    if (response.status === 304 && saved) return saved.clone();
     if (response.ok && !noStore(response)) {
       const text = await response.clone().text();
       const config = /window\.__TENDRIL__\s*=\s*(\{[\s\S]*?\})\s*;/.exec(text);
@@ -392,7 +415,7 @@ async function navigate(event: FetchEvent): Promise<Response> {
               const next = await readRegistry();
               next.publications[current.id] = current;
               await writeRegistry(next);
-              if (refreshed) await (await caches.open(cacheName(current.id))).put(refreshed.url, refreshed.response);
+              if (refreshed) await (await openCache(cacheName(current.id))).put(refreshed.url, refreshed.response);
               await savePublication(current, selection, resolvedBranch, !branchName);
             }).catch(() => {}));
           }
@@ -467,7 +490,7 @@ async function navigate(event: FetchEvent): Promise<Response> {
     }
     if (access !== "gone" || !savedURL) return;
     await queued(async () => {
-      await (await caches.open(cacheName(savedId))).delete(savedURL);
+      await (await openCache(cacheName(savedId))).delete(savedURL);
       const next = await readRegistry();
       next.complete = next.complete.filter(id => id !== savedId);
       await writeRegistry(next);
@@ -505,8 +528,8 @@ function forgetLocalData(): Promise<void> {
 }
 
 async function forgetScope(): Promise<void> {
-  for (const key of await caches.keys()) if (key.startsWith(PREFIX) || key === SHARE_INBOX_CACHE) await caches.delete(key);
-  await (await caches.open(META_CACHE)).delete(META_KEY);
+  for (const key of await caches.keys()) if (key.startsWith(PREFIX) || key === SHARE_INBOX_CACHE) await deleteCache(key);
+  await (await openCache(META_CACHE)).delete(META_KEY);
   registry = null;
   staleClients.clear(); expiredClients.clear(); pendingRefreshClients.clear(); pendingRefreshUntil = 0;
 }
@@ -584,7 +607,7 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
     const publication = meta.publications[id];
     if (!publication) continue;
     const pageBase = absolute(publication.base), bases = runtimeBases(publication.runtime.base);
-    const cache = await caches.open(cacheName(id));
+    const cache = await openCache(cacheName(id));
     if (url.startsWith(pageBase)) {
       const hit = await cache.match(url);
       if (hit && !noStore(hit)) return hit;
@@ -653,7 +676,7 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
     const pinnedPath = pubMatch ? safeDecode(pubMatch[2]!) : undefined;
     const asset = pinnedPublication && pinnedPath !== undefined ? pinnedPublication.assets.find(a => a.path === pinnedPath) : undefined;
     if (pinnedPublication && asset) {
-      matchedPubAsset = { cache: await caches.open(cacheName(pinnedPublication.id)), publicationId: pinnedPublication.id, asset };
+      matchedPubAsset = { cache: await openCache(cacheName(pinnedPublication.id)), publicationId: pinnedPublication.id, asset };
     }
   }
   if (matchedPubAsset && typeof matchedPubAsset.asset.sha256 === "string" && matchedPubAsset.asset.sha256) {
@@ -691,7 +714,7 @@ async function staticAsset(event: FetchEvent): Promise<Response> {
 
 async function sweepShareInbox(): Promise<void> {
   try {
-    const cache = await caches.open(SHARE_INBOX_CACHE);
+    const cache = await openCache(SHARE_INBOX_CACHE);
     const keys = await cache.keys();
     const now = Date.now();
     for (const req of keys) {
@@ -722,7 +745,7 @@ async function handleShareTarget(request: Request): Promise<Response> {
     const idBytes = crypto.getRandomValues(new Uint8Array(12));
     const shareId = [...idBytes].map(b => b.toString(16).padStart(2, "0")).join("");
     const base = `${SCOPE}_tendril/share-inbox/${shareId}`;
-    const cache = await caches.open(SHARE_INBOX_CACHE);
+    const cache = await openCache(SHARE_INBOX_CACHE);
     const savedFiles: Array<{ name: string; type: string; index: number }> = [];
     let totalBytes = 0;
     for (const file of rawFiles) {

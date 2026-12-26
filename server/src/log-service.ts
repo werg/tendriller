@@ -437,9 +437,15 @@ export async function pushSignal(tendril: Tendril, logId: string, signal: Relaye
     const relay = await signalHost(tendril, logId).catch(() => null);
     if (relay === null) { views = listeners.map(() => null); break; } // The log is gone
     const checked = await signalViews(relay.host.service, logId, listeners.map(listener => listener.key), item);
-    // An account whose membership ended still reads by the log: the host stops telling it anything
-    const regs = await relay.host.service.authorityRegisters(logId);
-    if (signalHosts.get(tendril) === relay) views = checked.map((view, i) => outOfRelay(tendril, relay, accountOfDevice(regs, listeners[i]!.key)) ? null : view);
+    // An account whose membership ended still reads by the log: the host stops telling it anything.
+    // Skip loading authorityRegisters when no account on this page is ended or removed.
+    const checkRevoked = (endedAccounts.get(tendril)?.size ?? 0) > 0 || (relay.removed?.size ?? 0) > 0;
+    const regs = checkRevoked ? await relay.host.service.authorityRegisters(logId) : null;
+    if (signalHosts.get(tendril) === relay) {
+      views = regs === null
+        ? checked
+        : checked.map((view, i) => outOfRelay(tendril, relay, accountOfDevice(regs, listeners[i]!.key)) ? null : view);
+    }
   }
   if (views === null) return; // the authority kept changing: listeners catch up from the ring on their next read
   // Share an encoding only for identical views returned by the authority check.
@@ -627,6 +633,19 @@ export async function handleLogSignalMessage(tendril: Tendril, ws: WebSocket, me
   }
 }
 
+const inFlightAuthorityMarks = new WeakMap<Tendril, Promise<string>>();
+
+/** Coalesce concurrent in-flight D1 authority-mark reads for the same page Durable Object. */
+function readAuthorityMarkCoalesced(tendril: Tendril): Promise<string> {
+  const existing = inFlightAuthorityMarks.get(tendril);
+  if (existing !== undefined) return existing;
+  const pending = relayAuthorityMark(tendril.env, tendril.tid).finally(() => {
+    if (inFlightAuthorityMarks.get(tendril) === pending) inFlightAuthorityMarks.delete(tendril);
+  });
+  inFlightAuthorityMarks.set(tendril, pending);
+  return pending;
+}
+
 /**
  * A relayed frame from a listening signal socket, authorized as a `relaySignalFrame` request: the
  * page's traffic budget and the service's write switch, then the authority mark the Worker last
@@ -640,9 +659,12 @@ async function relayOverSocket(tendril: Tendril, ws: WebSocket, message: string 
     relay = decoded.relay;
     if (typeof relay !== 'number' || !Number.isSafeInteger(relay) || !Array.isArray(decoded.args)) throw Error('not a relay');
     const args = decoded.args as unknown[];
-    await admitPageTraffic(tendril.env, tendril.tid, null);
-    await requireWritesOpen(tendril.env);
-    noteAuthorityMark(tendril, await relayAuthorityMark(tendril.env, tendril.tid));
+    const [, , mark] = await Promise.all([
+      admitPageTraffic(tendril.env, tendril.tid, null),
+      requireWritesOpen(tendril.env),
+      readAuthorityMarkCoalesced(tendril),
+    ]);
+    noteAuthorityMark(tendril, mark);
     if (!signalHostWarm(tendril)) await refreshNotaryProjection(tendril);
     const result = await relayFrame(tendril, args);
     ws.send(encodeLogWire({ relayed: relay, result }));

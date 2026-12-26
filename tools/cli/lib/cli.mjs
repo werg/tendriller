@@ -2381,21 +2381,28 @@ export async function pageAdmission(workspace, action, slug, value, flags, signa
     const owned = await attachPage(workspace, slug, { signal });
     try {
       const privMeta = /** @type {PrivateMeta} */ (await owned.session.extensions.call('privatePub.meta', []).catch(() => null));
+      let routeGroup = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : null;
+      let useEncryptedRoute = false;
       if (privMeta?.privateLog === true) {
-        // Private page: keep the prepared branch route encrypted inside `tendriller.releases`
+        const [listed, pubList] = await Promise.all([
+          /** @type {Promise<PrivateList>} */ (owned.session.extensions.call('privatePub.list', []).catch(() => null)),
+          /** @type {Promise<{ branches?: readonly { name?: string }[] } | null>} */ (owned.session.extensions.call('branches.list', []).catch(() => null)),
+        ]);
+        const entries = Object.entries(listed?.publicationsByGroup ?? {});
+        const foundPrivate = entries.find(([g, st]) => g !== 'default' && st?.branches?.[branch]?.current)
+          ?? entries.find(([, st]) => st?.branches?.[branch]?.current);
+        const hasPublicBranch = Boolean(Array.isArray(pubList?.branches) && pubList.branches.some(b => b?.name === branch));
+        useEncryptedRoute = !hasPublicBranch && Boolean(routeGroup || foundPrivate || !restrictBranch);
+        if (useEncryptedRoute && !routeGroup) routeGroup = foundPrivate?.[0] ?? 'default';
+      }
+      if (useEncryptedRoute && routeGroup) {
+        // Private encrypted branch: keep the prepared branch route encrypted inside `tendriller.releases`
         // so the branch name never leaks to the host.
-        let routeGroup = typeof flags.group === 'string' && flags.group.trim() ? flags.group.trim() : null;
-        if (!routeGroup) {
-          const listed = /** @type {PrivateList} */ (await owned.session.extensions.call('privatePub.list', []).catch(() => null));
-          const entries = Object.entries(listed?.publicationsByGroup ?? {});
-          const found = entries.find(([g, st]) => g !== 'default' && st?.branches?.[branch]?.current)
-            ?? entries.find(([, st]) => st?.branches?.[branch]?.current);
-          routeGroup = found?.[0] ?? 'default';
-        }
         await owned.session.extensions.call('privatePub.route', [{ target: readLinkToken, branch, group: routeGroup }]);
         encryptedRouteGroup = routeGroup;
       } else {
-        // Public page: route the invite to the branch (and restrict the branch's reads to it) in one page log fact.
+        // Public branch (or host-enforced --restricted/--hidden branch policy): route the invite to the
+        // branch (and restrict reads) atomically in one page log authority fact.
         await owned.session.extensions.call('branches.inviteRoute', [{ branch, inviteId: created.inviteId, restricted: restrictBranch, hidden: Boolean(flags.hidden) }]);
       }
     } finally {
