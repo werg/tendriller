@@ -5,7 +5,6 @@
   "verified": {
     "module": "Stars",
     "topic": "stars",
-    "releases": "app",
-    "components": "material"
+    "releases": "app"
   }
 }

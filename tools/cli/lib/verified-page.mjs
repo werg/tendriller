@@ -5,12 +5,10 @@ import { existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 
-/** @typedef {'mui' | 'radix-tailwind' | 'safe-mode'} Pack */
-/** @typedef {{ module: string, releases: string, topic?: string, ledger?: boolean, pack?: Pack, components?: 'aria' | 'material' }} Verified */
+/** @typedef {{ module: string, releases: string, topic: string, theme?: import('@tendriller/kit/helpers/verified-owner').Theme }} Verified */
 /** @typedef {import('./page-publish.mjs').PublishSession} PublishSession */
 const failure = (/** @type {string} */ code, /** @type {string} */ message) => Object.assign(new Error(message), { code });
 const TOPIC = /^[a-z][a-z0-9/_-]{0,63}$/u;
-const PACKS = ['mui', 'radix-tailwind', 'safe-mode'];
 /** What a page's own code could be called. The host refuses such a publication too. */
 const CODE = ['page.mjs', 'worker.mjs', 'worker-extensions.mjs', 'domain.mjs', 'index.html', 'build.mjs', 'setup.mjs', 'publish.mjs'];
 
@@ -22,16 +20,14 @@ const CODE = ['page.mjs', 'worker.mjs', 'worker-extensions.mjs', 'domain.mjs', '
  */
 export function verifiedOf(manifest, directory) {
   if (manifest?.verified === undefined) return null;
-  const { module, topic, releases, ledger, pack, components } = /** @type {Partial<Verified>} */ (manifest.verified ?? {});
-  const isLedger = ledger === true;
-  if (typeof module !== 'string' || !module || typeof releases !== 'string' || !TOPIC.test(releases) || (!isLedger && (typeof topic !== 'string' || !TOPIC.test(topic) || topic === releases)) || (isLedger && topic !== undefined && (typeof topic !== 'string' || !TOPIC.test(topic) || topic === releases))) {
-    throw failure('verified_invalid', 'tendril.json "verified" needs "module", the app\'s module in Lean, "releases" (topic for releases), and either "topic" (its own state topic) or "ledger": true.');
+  const { module, topic, releases, theme, ...more } = /** @type {Partial<Verified>} */ (manifest.verified ?? {});
+  if (typeof module !== 'string' || !module || typeof releases !== 'string' || !TOPIC.test(releases) || typeof topic !== 'string' || !TOPIC.test(topic) || topic === releases) {
+    throw failure('verified_invalid', 'tendril.json "verified" needs "module", the app\'s module in Lean, "topic", where its state is, and "releases", another topic for its releases.');
   }
-  if (pack !== undefined && !PACKS.includes(pack)) throw failure('verified_invalid', 'tendril.json "verified" "pack" must be one of: "mui", "radix-tailwind", or "safe-mode".');
-  if (components !== undefined && !['aria', 'material'].includes(components)) throw failure('verified_invalid', 'tendril.json "verified" "components" must be "aria" or "material" (prefer "pack").');
+  if (Object.keys(more).length) throw failure('verified_invalid', `tendril.json "verified" can have "module", "topic", "releases" and "theme", but not ${Object.keys(more).map(name => `"${name}"`).join(', ')}.`);
   const code = [...CODE.filter(name => existsSync(join(directory, name))), ...['worker', 'modules', 'copy', 'publication'].filter(name => /** @type {Record<string, unknown>} */ (manifest)[name] !== undefined).map(name => `"${name}" in tendril.json`)];
   if (code.length) throw failure('verified_code', `A verified page has no code of its own, but this one has ${code.join(', ')}. What it does belongs into the app.`);
-  return { module, releases, ...(topic ? { topic } : {}), ...(isLedger ? { ledger: true } : {}), ...(pack ? { pack } : {}), ...(components ? { components } : {}) };
+  return { module, topic, releases, ...(theme ? { theme } : {}) };
 }
 
 /** The files that it publishes: which app it is, and nothing that runs. @param {string} output @param {Record<string, unknown>} configuration @param {Verified} verified */
@@ -52,8 +48,7 @@ export async function writeVerifiedPage(output, configuration, verified) {
  */
 export async function releaseVerifiedApp(session, directory, verified, kit) {
   const file = async (/** @type {string} */ name) => await readFile(join(directory, 'verified', name)).catch(() => { throw failure('verified_missing', `${join(directory, 'verified', name)} isn't there. Make it with \`pnpm ui page ${verified.module} <this folder>\`.`); });
-  const rules = verified.ledger ? undefined : (await file('rules.mjs')).toString('utf8');
-  const told = await kit.tellVerified(verified, { ...(rules !== undefined ? { rules } : {}), spec: await file('spec.json'), release: await file('app.release') });
+  const told = await kit.tellVerified(verified, { rules: (await file('rules.mjs')).toString('utf8'), spec: await file('spec.json'), release: await file('app.release') });
   const call = /** @type {(name: string, args: unknown[]) => Promise<unknown>} */ (session.extensions?.call?.bind(session.extensions));
   if (!call) throw Object.assign(Error('Releasing an app needs the page owner (tendril agent run).'), { code: 'OWNER_UNREACHABLE' });
   await call('log.bind', [told.bind]);

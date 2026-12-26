@@ -1,11 +1,9 @@
 # Verified pages
 
-On a verified page, whatever is written to the log is what a proved app sends, and the device's Guard enforces that
-every command carries the exact owner-authored `means` sentence that stood unobstructed in the sending place when the
-gesture landed. The app is written in Lean with
-[chronolog-ledger](https://github.com/werg/chronolog-ledger) (Spec 19), and its author proves what each command's
-`means` sentence promises in terms of the log's or ledger's actual effect. The page's log checks that proof and
-refuses a release without one.
+On a verified page nothing writes to the log but the page's app, and the device sends a command only if the words that the
+log's owner has for it stood, readable, where somebody acted. The app is written in Lean with
+[chronolog-ledger](https://github.com/werg/chronolog-ledger) (Spec 19 there). What a command means in words is the owner's to
+say; what the app does over time is proved by its author. The page's log checks that proof and refuses a release without one.
 
 ## Make one
 
@@ -23,10 +21,10 @@ tendril page new board --name "Tasks"
 tendril page publish board --init     # the first time; then without --init
 ```
 
-The folder has `tendril.json` with `"verified": { "module", "topic", "releases" }` (or `"ledger": true` in place of
-`"topic"` for a verified ledger app), and `verified/` with the app's rules (`rules.mjs`, omitted for ledger apps), what
-each release is held to (`spec.json`), and the app with its proof (`app.release`). To release a new version, make the
-folder again and publish. If the proof doesn't hold for this log, publishing ends with `release_refused`.
+The folder has `tendril.json` with `"verified": { "module", "topic", "releases" }` (plus optional `"theme"`), and
+`verified/` with the app's rules (`rules.mjs`), what each release is held to (`spec.json`), and the app with its proof
+(`app.release`). To release a new version, make the folder again and publish. If the proof doesn't hold for this log,
+publishing ends with `release_refused`.
 
 ## What the page can't have
 
@@ -35,33 +33,32 @@ A verified page has no code of its own. `page.mjs`, `worker.mjs`, `domain.mjs`, 
 images and fonts.
 
 The document, its script and the Worker are Tendriller's, and the page's Content-Security-Policy lets no other script run. The
-Worker hosts the Guard (and ships the Rattle-proved `guard.wasm`) and gives the tab only the app's own calls (`open`,
-`did`, `close`, `confirm`, `cancel`, `propose`), so code in the tab can't write to a topic, bind one or change who is a
-member. Every sending place (`action`, `form`, `input`, `sheet`) is populated directly from the owner's `means` sentence
-and verified against visual occlusion, CSS text injection, synthetic events, and dwell manipulation before the Guard
-will emit a command.
+Worker has the page's key and log, and the Guard beside them. The app runs in a Worker of its own, which has no origin and
+reaches nothing but the Guard. Code in the tab gets only the app's own calls (`open`, `did`, `confirm`, `cancel`, `propose`,
+`picture`, `close`), so it can't write to a topic, bind one or change who is a member. `propose` asks for a command from any
+code; the Guard's own sheet over the page says what it is, and only a hand on that sends it.
 
-## Components, styling and Library Packs
+A verified page has no ledger yet, so an app that signs payments (`Pay` or `Account`) can't be one. `pnpm ui page` says so.
 
-An app is drawn through a hash-pinned Library Pack named in `tendril.json`:
+## Components and themes
+
+An app is drawn with Material UI, charts and trees included. Its colours, font and sizes can be the page's own:
 
 ```json
-"verified": { "module": "Board", "topic": "tasks", "releases": "app", "pack": "mui" }
+"verified": { "module": "Board", "topic": "tasks", "releases": "app", "theme": {
+  "light": { "background": "#f6f6f5", "surface": "#ffffff", "text": "#191919", "textSecondary": "#575757", "primary": "#7b1fa2", "primaryContrast": "#ffffff", "error": "#c62828", "border": "#deddd9" },
+  "dark": { "background": "#121212", "surface": "#1b1b1e", "text": "#f2f2f2", "textSecondary": "#b3b3b8", "primary": "#ce93d8", "primaryContrast": "#1a0b1e", "error": "#ef9a9a", "border": "#323238" },
+  "fontStack": "system", "baseFontPx": 16, "radiusPx": 8 } }
 ```
 
-Supported packs are `"mui"` (Material UI + React Aria, the default), `"radix-tailwind"` (WAI-ARIA + CSS design tokens),
-and `"safe-mode"` (minimal deterministic HTML fallback). The app, its Guard, and its proof are identical across every
-pack, and a user can run a device-locally verified alternative UI over any of them without publisher rights on the log.
-
-Apps may apply open visual styling outside sending places and validated WCAG AA themes; sending places forbid custom
-fonts, background images, and CSS pseudo-element text (`::before`/`::after`) so the words the Guard checks are the exact
-words the person sees.
+`fontStack` is `system`, `editorial`, `mono` or `rounded`: fonts that a device has, since one that is loaded could draw other
+letters than are written. Publishing ends with what is wrong if some text couldn't be read.
 
 ## Verifying the code the host serves
 
 Every Tendriller release builds a canonical `platform-manifest.json` (`tendriller-platform-files/v1`) listing the
 SHA-256 and byte length of every served platform file — `/_tendril/sdk/*` (the verified-page renderer, Worker, React,
-React Aria, Material UI, Radix+Tailwind pack, `guard.wasm`, and shared chunks), `/_tendril/runtime/<id>/*`, `/_tendril/sw.js`,
+React Aria, Material UI, `guard.wasm`, and shared chunks), `/_tendril/runtime/<id>/*`, `/_tendril/sw.js`,
 `/_tendril/receipt-verifier.wasm`, `/verify/*`, optional runtime resources, and the exact hashes of the fixed inline
 scripts injected by the host — along with the `sourceCommit`. That manifest's hash (`platformId`) and its public CAS
 blob are signed into the Chronolog release log under `shell/tendriller-platform/files`, and the host serves the same
@@ -86,5 +83,5 @@ expected strict Content-Security-Policy.
   different bytes to a single visitor's browser. Enforcing the same `shell/tendriller-platform/files` record inside the
   browser requires a browser extension (like Meta's Code Verify) or a browser standard such as WAICT; the signed
   manifest and `@tendriller/core/platform-manifest` validator are designed to feed those directly.
-- Other people hold their own keys and can write to the log without the page. The rules (and freshness preconditions)
-  hold for what they write; the promise about what was pressed doesn't.
+- Other people hold their own keys and can write to the log without the page. The rules hold for what they write; what is said
+  here about what was pressed doesn't.
