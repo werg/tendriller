@@ -16,6 +16,7 @@ import { keyName } from './trust-ui.ts';
 import { procWindowKind, unlistedNote, unlistedRunning, windowlessRow, windowlessRunning } from './window-close.ts';
 import type { RunningEntry } from './window-close.ts';
 import type { DesktopContext, DesktopOs, DesktopWindow, WindowController } from './page.ts';
+import { programs } from '@tendriller/kit/helpers/terminal-who';
 
 export type { DesktopContext, DesktopWindow, ProcRecord, DesktopOs };
 /** Who is asking: this device's keys, and how a key is named. */
@@ -853,6 +854,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       const jobSpec = { topic: OS_TOPIC, procTopic: processTreeTopic(pid), pid, argv, cwd, tty };
       focusJobPid = pid;
       startedLocally.add(pid);
+      programs.launched(pid);
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       const starting = performance.now();
       if (win.isLocal) {
@@ -936,7 +938,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           signal,
         });
         if (result.status === 'started') {
-          if (result.pid) startedLocally.add(result.pid);
+          if (result.pid) { startedLocally.add(result.pid); programs.launched(result.pid); }
           jobPidHere = result.pid ?? null;
           procTopic = result.procTopic;
         }

@@ -92,6 +92,7 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['kit-provisional-proc', '@tendriller/kit/helpers/provisional-proc', 'kit', 'helpers/provisional-proc'],
   ['kit-process-scheduler', '@tendriller/kit/helpers/process-scheduler', 'kit', 'helpers/process-scheduler'],
   ['kit-silent-steps', '@tendriller/kit/helpers/silent-steps', 'kit', 'helpers/silent-steps'],
+  ['kit-terminal-who', '@tendriller/kit/helpers/terminal-who', 'kit', 'helpers/terminal-who'],
   ['kit-canvas-view', '@tendriller/kit/helpers/canvas-view', 'kit', 'helpers/canvas-view'],
   ['kit-vfs-bridge', '@tendriller/kit/helpers/vfs-bridge', 'kit', 'helpers/vfs-bridge'],
   ['kit-room-agents', '@tendriller/kit/helpers/room-agents', 'kit', 'helpers/room-agents'],

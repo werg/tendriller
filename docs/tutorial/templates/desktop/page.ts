@@ -33,6 +33,7 @@ import { closeDesktopDock, mountDesktopDock } from './dock.ts';
 import { mountProcessScrubber } from './scrubber.ts';
 import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.ts';
 import { renderTasks } from './task-stacks.ts';
+import { programs } from '@tendriller/kit/helpers/terminal-who';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.ts';
 import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
 import { arrivalPlan, desktopLink, desktopLinkPath } from './desktop-links.ts';
@@ -2381,6 +2382,7 @@ const boot = async () => {
     closeDesktopDock();
     const prefix = appName.split('-')[0];
     const pid = `${prefix}-${crypto.randomUUID().slice(0, 5)}`;
+    programs.launched(pid);
     const isLocal = forceLocal || (!forceShared && !sharedScope());
     report(isLocal ? 'Starting private process…' : 'Starting shared process…');
     if (isLocal) {
@@ -3182,6 +3184,7 @@ const boot = async () => {
       allowOrdered: rebasing.enabled, previewUntilDone, draftCache, getDraftReads: () => snapshot.processReads as DriveReads | null | undefined,
       session, pageId: configuration.pageId as string, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
       procOf, treeOf, jobFor, refreshFor, scrubberFor,
+      revealWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); },
       previewProvisional: previewProvisional as ProcessViewOptions['previewProvisional'],
       resolveConflict: resolveConflict as ProcessViewOptions['resolveConflict'],
       simulateSubmission: simulateSubmission as unknown as ProcessViewOptions['simulateSubmission'], processStorage, activity, onStepping, silence,

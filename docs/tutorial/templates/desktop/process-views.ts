@@ -28,6 +28,8 @@ import { isNanoEditor, editorGrid, terminalInputPolicy, terminalPreviewBarrier, 
 import { processManifestOf } from './app-manifest.ts';
 import { readDesktopProcess, readDesktopProcessBasis } from './startup.ts';
 import { silenceNotice } from './silent-program.ts';
+import { programNotice, programTitle, wantAttention } from './program-chrome.ts';
+import { programs, speaksFor, utf8Bytes } from '@tendriller/kit/helpers/terminal-who';
 import { registerTerminal } from './key-bar.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 import type { DesktopContext, DesktopSession } from './page.ts';
@@ -76,6 +78,8 @@ export interface DesktopProcessViewsOptions {
   /** Counts the steps this device runs of which nothing shows. */
   silence?: SilenceWatch;
   refreshFor: (win: ProcWindow) => Promise<unknown>;
+  /** Bring the window forward: a program's notification was asked to be shown. */
+  revealWindow?: (id: string) => unknown;
   scrubberFor: (win: ProcWindow, body: HTMLElement, render: (proc: ProcRecord) => unknown) => Scrubber;
   previewProvisional: ControllerOptions['previewProvisional'];
   resolveConflict: ControllerOptions['resolveConflict'];
@@ -133,6 +137,7 @@ export function desktopProcessViews({
   activity = null,
   onStepping = () => {},
   silence = createSilenceWatch(),
+  revealWindow = () => {},
 }: DesktopProcessViewsOptions) {
   // Process previews and canvas coordinates follow their process across views.
   // Local windows and drafts held until submission have no outbound previews.
@@ -160,7 +165,17 @@ export function desktopProcessViews({
     const mode = win.isLocal ? 'private' : 'shared';
     const topic = win.procTopic;
     if (staged && !getDraftReads) throw Error('Staged input requires a file snapshot.');
-    const submit = ({ updates, ...options }: ProcessSubmission) => jobFor(win).submitBatch(updates, { ...options, attest: true });
+    // The record names the write that last typed into a program: which of them were typed here
+    // decides who answers its queries (terminal-who.ts)
+    const submit = async ({ updates, ...options }: ProcessSubmission) => {
+      const result = await jobFor(win).submitBatch(updates, { ...options, attest: true });
+      const { operationId } = options as { operationId?: string };
+      if (!win.isLocal && operationId) {
+        const operation = await Promise.resolve(session.operations.get(operationId)).catch(() => null);
+        for (const id of (operation as { commandIds?: readonly string[] } | null)?.commandIds ?? []) programs.of(win.pid).mine.add(id);
+      }
+      return result;
+    };
     const read = async () => {
       if (win.isLocal) return { proc: procOf(win) };
       return { proc: await readDesktopProcess(session, win.pid, topic, { history: 'refs' }) };
@@ -542,7 +557,7 @@ export function desktopProcessViews({
       const { text, dropped } = read;
       if (text !== lastText || force) {
         lastText = text;
-        term.setAnsiText(text, { force, historical: scrubber?.historical, dropped });
+        term.setAnsiText(text, { force, historical: scrubber?.historical, dropped, position: proc.stdoutBytes ?? utf8Bytes(proc.stdout ?? '') });
         exitChoice?.rendered();
       }
     };
@@ -736,7 +751,38 @@ export function desktopProcessViews({
       term.feedbackRawInput?.(data);
       deliverInput(data);
     };
+    // What the program does outside its terminal. Its name is its command, which it does not choose.
+    const programName = () => (procOf(win)?.argv?.[0] ?? win.appName ?? 'program').split('/').pop() || 'program';
+    const showTitle = programTitle(termMount);
+    let shownTitle: string | null = null;
+    let shownPercent: number | null = null;
+    const retitle = () => {
+      const status = procOf(win)?.status;
+      const ended = destroyed || status === 'exited' || status === 'killed';
+      showTitle(programName(), ended ? null : shownTitle, ended ? null : shownPercent);
+    };
+    const typing = () => {
+      const { localDraft, committingBatch } = provisional.getState();
+      return Boolean([localDraft, committingBatch].some(batch => batch?.ops.some((op: Op) => op.opKind === 'stdin')));
+    };
+    const program = isRawTui ? {
+      memory: programs.of(win.pid),
+      speaks: () => !destroyed && speaksFor({
+        historical: Boolean(scrubber?.historical), canWrite: Boolean(canWrite()), local: Boolean(win.isLocal),
+        lastInput: procOf(win)?.lastInput, sending: typing(), memory: programs.of(win.pid),
+      }),
+      // Not typing: nothing is predicted, and no prompt of this window reads it
+      send: (data: string) => {
+        if (destroyed || scrubber?.historical || provisional.getState().staleDraft || (!win.isLocal && !canWrite())) return;
+        provisional.enqueue({ opKind: 'stdin', data, barrier: true });
+      },
+      title: (title: string | null) => { shownTitle = title; retitle(); },
+      progress: (percent: number | null) => { shownPercent = percent; retitle(); },
+      notify: (note: { title: string; body: string }, others: number) => programNotice(programName(), note, others, () => revealWindow(win.id)),
+      bell: () => wantAttention(termMount),
+    } : null;
     const term = createTerminalWidget(termMount, {
+      program,
       mode: isRawTui ? 'tui' : 'shell',
       rawKeys: isRawTui,
       getSharedGrid: sharedNano ? () => displayedTty : null,
@@ -928,12 +974,14 @@ export function desktopProcessViews({
           return;
         }
         lastProcSig = sig;
+        retitle();
         scrubbed().update(proc);
         provisional.onCommittedProc(proc);
         ensureCoprocessor(proc);
       },
       destroy() {
         destroyed = true;
+        retitle();
         if (cancelRevealTimer !== null) {
           clearTimeout(cancelRevealTimer);
           cancelRevealTimer = null;
