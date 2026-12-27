@@ -94,7 +94,8 @@ const openedFork = f => {
 };
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'procs']);
+const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'procs', 'shared-browser']);
+const SAFE_BROWSER_URL_RE = /^https?:\\/\\/[^\\s\\u0000-\\u001f]{1,2048}$/i;
 // A moderation subject, as the log's bans name it: a device key (hex) or account:<id>
 const KEY_RE = /^[0-9a-f]{64,3904}$/;
 const ACCOUNT_SUBJECT_RE = /^account:[^\\s\\0]{1,256}$/;
@@ -413,7 +414,8 @@ const implementation = {
 
     if (input.action === 'openWindow') {
       const id = typeof input.id === 'string' && ID_RE.test(input.id) ? input.id : ('win-' + String(tx.opId).slice(0, 12));
-      const kind = typeof input.kind === 'string' && KINDS.has(input.kind) ? input.kind : 'terminal';
+      const rawKind = input.kind === 'browser' ? 'shared-browser' : input.kind;
+      const kind = typeof rawKind === 'string' && KINDS.has(rawKind) ? rawKind : 'terminal';
       const existing = cur.windows[id];
       if (existing?.kind === 'gui' || (kind === 'gui' && existing)) return {ok:false,code:'wm:gui_exists'};
       let gui = {};
@@ -532,12 +534,16 @@ const implementation = {
       const appName = typeof input.appName === 'string' ? input.appName.slice(0, 64) : (existing?.appName ?? null);
       // The fact that starts a process (or gives a window one from its tree) adds it to the index
       if (liveProc(spawned)) indexRunning(cur, ctx, { pid, procTopic, program: appName ?? title, appName, kind, title, startedAt: at, owner: who });
+      const url = typeof input.url === 'string' && SAFE_BROWSER_URL_RE.test(input.url.trim())
+        ? input.url.trim()
+        : (existing?.url ?? null);
       cur.windows[id] = {
         ...gui, id, pid, ...(procTopic && {procTopic}),
         title,
         kind,
         appName,
         path: typeof input.path === 'string' ? input.path.slice(0, 256) : (existing?.path ?? null),
+        ...(url ? { url } : {}),
         order: existing ? existing.order : cur.nextOrder++,
         owner: existing ? existing.owner : who,
         pinned: admin ? (input.pinned !== undefined ? Boolean(input.pinned) : Boolean(existing?.pinned)) : Boolean(existing?.pinned),
@@ -1000,8 +1006,9 @@ export const definition = defineApplication({
         type: 'object',
         properties: {
           id: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$', description: 'Unique window ID (e.g. win-excalidraw-1, win-term-1).' },
-          kind: { type: 'string', enum: ['gui', 'terminal', 'tui', 'canvas', 'view', 'procs'], description: 'Window surface kind ("gui" for Excalidraw/Notebook/Life/Chess/Doom Clone/Puzzles; "terminal" for POSIX shell/Python).' },
+          kind: { type: 'string', enum: ['gui', 'terminal', 'tui', 'canvas', 'view', 'procs', 'shared-browser', 'browser'], description: 'Window surface kind ("gui" for Excalidraw/Notebook/Life/Chess/Doom Clone/Puzzles; "terminal" for POSIX shell/Python; "browser"/"shared-browser" for the Desktop Browser).' },
           title: { type: 'string', description: 'Window title shown in titlebar and taskbar.' },
+          url: { type: 'string', description: 'Optional http(s) URL to open when kind is "browser" or "shared-browser".' },
           appName: { type: 'string', description: 'Built-in app id (excalidraw, notebook, life, chess, freedoom, fifteen, net, mines, ...) or installed pkg-* name.' },
           pid: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional process ID for terminal/tui/canvas/view windows.' },
           procTopic: { type: 'string', description: 'Optional proc-tree/<name> topic hosting the process.' },

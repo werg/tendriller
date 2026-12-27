@@ -16,6 +16,8 @@ import { keyName } from './trust-ui.ts';
 import { procWindowKind, unlistedNote, unlistedRunning, windowlessRow, windowlessRunning } from './window-close.ts';
 import type { RunningEntry } from './window-close.ts';
 import type { DesktopContext, DesktopOs, DesktopWindow, WindowController } from './page.ts';
+import { OS_BROWSER_ENV, parseBrowserLaunchCommand } from './browser-launch.ts';
+import { extractOpenUrls } from '@tendriller/kit/helpers/xterm-terminal';
 import { programs } from '@tendriller/kit/helpers/terminal-who';
 
 export type { DesktopContext, DesktopWindow, ProcRecord, DesktopOs };
@@ -115,7 +117,7 @@ export type ShellWindowContext = Pick<
   | 'createTerminalWidget' | 'desktopTrust' | 'ensureLocalSandboxBranch' | 'focusAnyWindow'
   | 'foregroundArgv' | 'getLive' | 'getMember' | 'getOs' | 'getPrefetchProcess' | 'getSession'
   | 'getShellWarmer' | 'getSnapshot' | 'loadPkgRegistry' | 'localJob' | 'localWindows'
-  | 'mountTuiBody' | 'normalizeMountPath' | 'nudgeEgress' | 'openFileInWorkspace' | 'procOf'
+  | 'mountTuiBody' | 'normalizeMountPath' | 'nudgeEgress' | 'openBrowserUrl' | 'openFileInWorkspace' | 'procOf'
   | 'processTreeTopic' | 'progress' | 'reportError' | 'roomProcessPermissions'
   | 'scheduleShellWarm' | 'scheduleWarmTemplatePrefetch' | 'startProcApp'
   | 'submitLocalProcBatch' | 'submitShared' | 'syncWindows' | 'templateForkUpdates'
@@ -159,6 +161,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       mountTuiBody,
       normalizeMountPath,
       nudgeEgress,
+      openBrowserUrl,
       openFileInWorkspace,
       procOf,
       processTreeTopic,
@@ -262,9 +265,8 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
       prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
       onOpenPath: (path: string) => void openFileInWorkspace(path),
-      onOpenUrl: () => {
-        const previewBtn = document.getElementById('open-preview');
-        previewBtn?.click();
+      onOpenUrl: (url: string) => {
+        void openBrowserUrl(url);
       },
       onDropFiles: (files: File[]) => activity.track('Upload', async report => {
         const os = getOs();
@@ -291,7 +293,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         const isFirstWord = lastSpace < 0;
         const candidates = new Set<string>();
         if (isFirstWord && !token.includes('/')) {
-          for (const c of ['ls', 'll', 'la', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'npx', 'pip', 'pytest', 'node', 'js', 'py', 'python', 'python3', 'curl', 'wget', 'make', 'zip', 'unzip', 'chmod', 'ln', 'file', 'dd', 'timeout', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'wcc', 'oxc', 'ast', 'pkg', 'clear', 'help']) candidates.add(c);
+          for (const c of ['ls', 'll', 'la', 'cat', 'echo', 'mkdir', 'pwd', 'cd', 'git', 'chronolog', 'npm', 'npx', 'pip', 'pytest', 'node', 'js', 'py', 'python', 'python3', 'curl', 'wget', 'make', 'zip', 'unzip', 'chmod', 'ln', 'file', 'dd', 'timeout', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'wcc', 'oxc', 'ast', 'pkg', 'browser', 'open', 'xdg-open', 'clear', 'help']) candidates.add(c);
           for (const name of Object.keys(snapshot.os?.packages ?? {})) candidates.add(name);
           for (const name of snapshot.jobs ?? []) candidates.add(name);
         }
@@ -338,6 +340,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
               '\x1b[1mChronolog OS terminal\x1b[0m (Wasm POSIX sandbox)',
               '  Files:     ls, ll, la, cd, pwd, cat, head, tail, mkdir, touch, cp, mv, rm, find, stat, file, chmod, ln',
               '  Text:      echo, printf, grep, rg, awk, sed, jq, sort, uniq, wc, cut, tr, diff, patch, tee, xargs',
+              '  Browser:   browser [url], open <url|path>, xdg-open <url|path> ($BROWSER launches Desktop Browser)',
               '  Packages:  npm install <pkg>, pip install <pkg>, cargo add <crate>',
               ...(pkgs.length ? [`  Installed: ${pkgs.join(', ')}`] : []),
               ...(jobs.length ? [`  Terminal:  ${jobs.join(', ')} (foreground jobs · fg to reattach)`] : []),
@@ -353,6 +356,28 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
             detached.delete(pid);
             focusJobPid = pid;
             return followJob();
+          }
+          const launch = parseBrowserLaunchCommand(cmd);
+          if (launch) {
+            if (launch.kind === 'browser') {
+              void openBrowserUrl(launch.url);
+              term.appendBlock({
+                command: raw,
+                text: launch.url ? `Opened ${launch.url} in Browser.` : 'Opened Browser.',
+                meta: 'browser',
+                promptLabel: beforePrompt,
+              });
+            } else {
+              const targetPath = normalizeMountPath(cwd, launch.path);
+              void openFileInWorkspace(targetPath);
+              term.appendBlock({
+                command: raw,
+                text: `Opened ${targetPath} in Files.`,
+                meta: 'open',
+                promptLabel: beforePrompt,
+              });
+            }
+            return;
           }
           // Fast, SRI-verified browser-to-CAS `npm install` (uses chunked `writeTree` so large packages
           // like `lodash` with 1,000+ files install in ~1s without hitting WASI `applyFrom` reducer fuel limits).
@@ -538,7 +563,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           if (/^ll(?:\s|$)/u.test(execCmd)) execCmd = `ls -la${execCmd.slice(2)}`;
           else if (/^la(?:\s|$)/u.test(execCmd)) execCmd = `ls -a${execCmd.slice(2)}`;
           else if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
-          const extraEnv: Record<string, string> = { ...buildEnv(cmd) };
+          const extraEnv: Record<string, string> = { BROWSER: OS_BROWSER_ENV, ...buildEnv(cmd) };
           if (/\b(?:js|node)\b/u.test(cmd)) {
             const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
             if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();
@@ -561,11 +586,26 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           const terminal = effect.terminal && effect.argv ? effect.argv : null;
           const res = await runShell(execCmd, { cwd, env: envOpt, signal: stop.signal, terminal });
           if (terminal && !res.accepted && res.reason === 'os:needs_terminal') return await startJob(terminal, raw, beforePrompt, { signal: stop.signal });
+          const extracted = res.accepted && typeof res.stdout === 'string' ? extractOpenUrls(res.stdout) : null;
+          const displayRes = extracted && extracted.urls.length > 0
+            ? {
+              ...res,
+              stdout: extracted.text.trim()
+                ? extracted.text
+                : `Opened ${extracted.urls.join(', ')} in Browser.`,
+            }
+            : res;
+          if (extracted && extracted.urls.length > 0) {
+            for (let i = 0; i < Math.min(extracted.urls.length, 3); i++) {
+              const targetUrl = extracted.urls[i];
+              if (targetUrl) void openBrowserUrl(targetUrl, { newTab: i > 0 });
+            }
+          }
           if (win.isLocal) {
             if (res.cwd) cwd = res.cwd;
             term.appendBlock({
               command: cmd,
-              ...answerBlock(res),
+              ...answerBlock(displayRes),
               meta: 'private',
               promptLabel: beforePrompt,
             });
@@ -576,7 +616,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
 
           term.appendBlock({
             command: cmd,
-            ...answerBlock(res),
+            ...answerBlock(displayRes),
             meta: res.accepted ? 'shared' : 'refused',
             promptLabel: beforePrompt,
           });
@@ -818,7 +858,17 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       reportedExited.add(pid);
       // A foreground job that exited in its initial step (e.g. `python -c ...`) never mounted an xterm view:
       // surface its stdout and non-zero exit status directly in the shell transcript on every peer.
-      const out = printedText(proc);
+      const rawOut = printedText(proc);
+      const extractedOut = rawOut ? extractOpenUrls(rawOut) : null;
+      if (extractedOut && extractedOut.urls.length > 0 && startedLocally.has(pid)) {
+        for (let i = 0; i < Math.min(extractedOut.urls.length, 3); i++) {
+          const targetUrl = extractedOut.urls[i];
+          if (targetUrl) void openBrowserUrl(targetUrl, { newTab: i > 0 });
+        }
+      }
+      const out = extractedOut && extractedOut.urls.length > 0
+        ? (extractedOut.text.trim() ? extractedOut.text : `Opened ${extractedOut.urls.join(', ')} in Browser.`)
+        : rawOut;
       const cmdLabel = !startedLocally.has(pid) && Array.isArray(proc.argv) ? proc.argv.join(' ') : undefined;
       if (out) {
         term.appendBlock({ ...(cmdLabel ? { command: cmdLabel } : {}), text: out, meta: 'job' });

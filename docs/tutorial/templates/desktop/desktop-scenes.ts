@@ -22,7 +22,7 @@ export const PRIMARY_SCENE = 'fork';
 export const FIFTEEN_SEED = Object.freeze([['slide', 9], ['slide', 13], ['slide', 11]].map(Object.freeze));
 
 /** Windows the desktop itself provides, by launcher id. */
-export const BUILTIN_APPS = Object.freeze(['terminal']);
+export const BUILTIN_APPS = Object.freeze(['terminal', 'browser']);
 
 export const REPORT_PATH = '/shared/demo/session.py';
 /** Shown in the fork scene's terminal before the program starts. */
@@ -82,6 +82,7 @@ export const SCENES: Readonly<Record<string, Readonly<Scene>>> = Object.freeze(O
   { id: 'fork', app: 'terminal', run: 'fork' },
   { id: 'life', app: 'life', run: 'app' },
   { id: 'terminal', app: 'terminal', run: 'terminal' },
+  { id: 'browser', app: 'browser', run: 'browser' },
   { id: 'rewind', app: 'fifteen', run: 'rewind' },
 ].map(scene => [scene.id, Object.freeze(scene)])));
 

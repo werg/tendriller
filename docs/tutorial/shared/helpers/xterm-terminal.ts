@@ -23,7 +23,8 @@ import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announc
 import { createPredictiveEcho, predictTerminalInput, type EchoTty } from './predictive-echo.ts';
 import { followsLink, refocusAfterCommand } from './terminal-focus.ts';
 import { kittyKey } from './terminal-kitty.ts';
-import { createNoteLimiter, isIdleMotion, linkVerdict, plainText, sanitizePaste, synchronizedFrame, unscaled, type ProgramNote } from './terminal-osc.ts';
+import { createNoteLimiter, extractOpenUrls, isIdleMotion, linkVerdict, plainText, sanitizePaste, synchronizedFrame, unscaled, type ProgramNote } from './terminal-osc.ts';
+export { extractOpenUrls };
 import { attachProgramProtocols, type ProgramHooks } from './terminal-program.ts';
 import { freshChars, leaveProgram, type ProgramMemory } from './terminal-who.ts';
 
@@ -393,6 +394,7 @@ export function createXtermTerminal(
     notify: note => notes(note),
     bell: () => program.bell?.(),
     clipboard,
+    openUrl: onOpenUrl ? (url: string) => { void onOpenUrl(url); } : undefined,
   });
 
   // While the program takes the mouse, the hint says how to select
@@ -592,7 +594,7 @@ export function createXtermTerminal(
       const verdict = linkVerdict(uri, linkShown(uri, range));
       if (verdict.kind === 'refuse') return;
       const open = (): void => {
-        if (verdict.local && onOpenUrl) void onOpenUrl(verdict.url);
+        if (onOpenUrl) void onOpenUrl(verdict.url);
         else window.open(verdict.url, '_blank', 'noopener,noreferrer');
       };
       if (verdict.kind === 'open') open();
@@ -624,7 +626,7 @@ export function createXtermTerminal(
           activate(event: MouseEvent, linkText: string) {
             if (!clicked(event)) return;
             if (/^https?:\/\//u.test(linkText)) {
-              if (onOpenUrl && /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/iu.test(linkText)) {
+              if (onOpenUrl) {
                 void onOpenUrl(linkText);
               } else {
                 window.open(linkText, '_blank', 'noopener,noreferrer');

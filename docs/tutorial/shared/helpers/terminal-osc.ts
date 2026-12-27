@@ -99,6 +99,46 @@ export function noteOf(code: 9 | 777, data: string): ProgramNote | null {
   return parts[0] === 'notify' ? note(parts[1] ?? '', parts.slice(2).join(';')) : null;
 }
 
+const MAX_OPEN_URL_CHARS = 2048;
+
+/**
+ * OSC 777 (`open-url;<url>`): validates an `http:` or `https:` URL a program asks to open in the
+ * Desktop's default browser, or returns null for any other scheme or malformed input.
+ */
+export function openUrlOf(code: 777, data: string): string | null {
+  if (code !== 777) return null;
+  const at = data.indexOf(';');
+  if (at < 0 || data.slice(0, at) !== 'open-url') return null;
+  const raw = data.slice(at + 1).trim();
+  if (!raw || raw.length > MAX_OPEN_URL_CHARS) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+const OPEN_URL_OSC_RE = /\x1b\]777;open-url;([^\x07\x1b]{1,2048})(?:\x07|\x1b\\)/gu;
+
+/**
+ * Extracts valid `http(s):` URLs emitted via `OSC 777;open-url;<url>` from one-shot command output
+ * and returns the cleaned display text with those control sequences stripped.
+ */
+export function extractOpenUrls(raw: string): { text: string; urls: string[] } {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  const text = String(raw ?? '').replace(OPEN_URL_OSC_RE, (_match, candidate: string) => {
+    const valid = openUrlOf(777, `open-url;${candidate}`);
+    if (valid && !seen.has(valid)) {
+      seen.add(valid);
+      urls.push(valid);
+    }
+    return '';
+  });
+  return { text, urls };
+}
+
 /** OSC 99 (kitty): a title and a body, in one piece or several of one id. */
 export function createNote99(): (data: string) => ProgramNote | null {
   const open = new Map<string, ProgramNote>();

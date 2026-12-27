@@ -38,6 +38,8 @@ export interface DesktopWindow {
   appName?: string | null;
   build?: string;
   path?: string | null;
+  url?: string | null;
+  initialUrl?: string | null;
   pid?: string;
   procTopic?: string;
   /** the opener's account, or its key without one */

@@ -237,6 +237,7 @@ export interface WindowController {
   reveal?: (cell: number | string) => unknown;
   dismissRefusal?: () => unknown;
   openPath?: (path: string) => unknown;
+  openUrl?: (url: string, options?: { newTab?: boolean }) => unknown;
   setDir?: (dir: string) => unknown;
   selectTab?: (tab: string) => unknown;
   /** Terminals. */
@@ -299,6 +300,7 @@ export interface DesktopContext {
   localJob: LocalJob;
   localWindows: Map<string, DesktopWindow>;
   normalizeMountPath: (base: string, path: string) => string;
+  openBrowserUrl: (url?: string, options?: { newTab?: boolean }) => unknown;
   openFileInWorkspace: (path: string) => unknown;
   procOf: (win: Pick<DesktopWindow, 'isLocal' | 'pid' | 'procTopic'>) => ProcRecord | null | undefined;
   progress: <T>(title: string, task: (...args: Parameters<Parameters<ReturnType<typeof createActivityTracker>['track']>[1]>) => T | Promise<T>) => Promise<T>;
@@ -335,6 +337,7 @@ function mountLazyController(
   let inner: WindowController | null | undefined = null;
   let pendingTab: string | null = null;
   let pendingPath: string | null = null;
+  let pendingUrl: { url: string; options?: { newTab?: boolean } } | null = null;
   let pendingDir: string | null = null;
   let pendingUpdateArgs: UpdateArgs | null = null;
   const placeholder = document.createElement('div');
@@ -355,6 +358,7 @@ function mountLazyController(
     inner = ctrl;
     if (pendingTab !== null) inner?.selectTab?.(pendingTab);
     if (pendingPath !== null) void inner?.openPath?.(pendingPath);
+    if (pendingUrl !== null) void inner?.openUrl?.(pendingUrl.url, pendingUrl.options);
     if (pendingDir !== null) inner?.setDir?.(pendingDir);
     if (pendingUpdateArgs !== null) inner?.update?.(...pendingUpdateArgs);
   }).catch(err => {
@@ -377,6 +381,10 @@ function mountLazyController(
     async openPath(path) {
       if (inner) await inner.openPath?.(path);
       else pendingPath = path;
+    },
+    async openUrl(url, options) {
+      if (inner) await inner.openUrl?.(url, options);
+      else pendingUrl = { url, options };
     },
     setDir(dir) {
       if (inner) inner.setDir?.(dir);
@@ -1334,6 +1342,7 @@ const boot = async () => {
       if (curOwner) egress?.setOwner?.(curOwner);
       return egress?.nudge?.() ?? { ready: false, activeCount: 0 };
     },
+    openBrowserUrl: (url, options) => openBrowserUrl(url, options),
     openFileInWorkspace: path => openFileInWorkspace(path),
     procOf: (...args) => procOf(...args),
     get processTreeTopic() { return processTreeTopic; },
@@ -2023,14 +2032,26 @@ const boot = async () => {
           });
         }, 'Loading Live Preview…', activity);
         else if (win.kind === 'shared-browser') controller = mountLazyController(body, async () => {
-          // A window restored from last time, or opened early, is there before the session is
-          const [{ createSharedBrowser }] = await Promise.all([loadSharedBrowser(), workspaceOpen]);
+          // Wait briefly for the workspace session when booting so collaborative sharing attaches
+          // cleanly, but never block direct browsing if the workspace is slow or offline.
+          const [{ createSharedBrowser }] = await Promise.all([
+            loadSharedBrowser(),
+            Promise.race([workspaceOpen, new Promise(resolve => setTimeout(resolve, 1500))]),
+          ]);
+          const initialUrl = typeof win.initialUrl === 'string' && win.initialUrl
+            ? win.initialUrl
+            : (typeof win.url === 'string' && win.url ? win.url : undefined);
           return createSharedBrowser(body, {
-            session, links: directLinks, canWrite,
-            label: people.find(p => p.device === session.id)?.label ?? '',
-            nameOf: device => people.find(p => p.device === device)?.label ?? keyName(device, { me: session.id }),
+            session: workspaceReady ? session : null,
+            links: workspaceReady ? directLinks : null,
+            canWrite,
+            label: workspaceReady ? (people.find(p => p.device === session.id)?.label ?? '') : '',
+            nameOf: device => (workspaceReady
+              ? (people.find(p => p.device === device)?.label ?? keyName(device, { me: session.id }))
+              : keyName(device)),
+            ...(initialUrl ? { initialUrl } : {}),
           });
-        }, 'Loading Shared Browser…', activity);
+        }, 'Loading Browser…', activity);
         // Its opener passes these.
         else if (win.kind === 'puzzles') controller = mountPuzzlePicker(body, win as unknown as Parameters<typeof mountPuzzlePicker>[1]);
         else controller = mountProcsBody(body);
@@ -2420,7 +2441,7 @@ const boot = async () => {
     if (!target) throw Error('This app is not on this desktop.');
     forceTour = false;
     closeDesktopDock();
-    if (target.type === 'builtin') return openTerminal();
+    if (target.type === 'builtin') return id === 'browser' ? openBrowserUrl() : openTerminal();
     if (target.type === 'gui') return localApps.open(id, options);
     return launchProcApp(id, { kind: target.kind, ...(target.kind === 'tui' ? { tty: { cols: 72, rows: 16, raw: true }, args: [id] } : {}) });
   }
@@ -2498,6 +2519,7 @@ const boot = async () => {
     if (scene.run === 'fork') return startForkScene();
     yieldSceneWarm();
     if (scene.run === 'terminal') return openTerminal();
+    if (scene.run === 'browser') return openBrowserUrl();
     if (scene.run === 'rewind') return localApps.open('fifteen', { seed: FIFTEEN_SEED });
     return openAppById(scene.app);
   }
@@ -2579,6 +2601,24 @@ const boot = async () => {
     syncWindows();
     renderStatus();
     revealWindow(id, { focusInput: kind === 'terminal' });
+  }
+
+  function openBrowserUrl(url?: string, options?: { newTab?: boolean }) {
+    forceTour = false;
+    closeDesktopDock();
+    minimizeWelcome();
+    const id = 'local-browser';
+    minimized.delete(id);
+    const cleanUrl = typeof url === 'string' ? url.trim() : '';
+    if (localWindows.has(id)) {
+      localFocusedId = id;
+      syncWindows();
+      revealWindow(id);
+      if (cleanUrl) void mounted.get(id)?.controller?.openUrl?.(cleanUrl, options);
+      return id;
+    }
+    openLocalWorkspaceApp(id, 'Browser', 'shared-browser', cleanUrl ? { initialUrl: cleanUrl } : {});
+    return id;
   }
 
   async function openFileInWorkspace(filePath: string) {
@@ -2972,6 +3012,7 @@ const boot = async () => {
   };
 
   const dock = mountDesktopDock({ getOs: () => os, launchProcApp, launchDemoWorkspace: startPrimaryScene, openTerminal,
+    openBrowser: openBrowserUrl,
     openLocalWorkspaceApp, openFileInWorkspace, focusAnyWindow, reportError,
     openConnectAgent,
     // The palette lists "· private" rows for launchers that can also open privately here
@@ -3185,6 +3226,7 @@ const boot = async () => {
       session, pageId: configuration.pageId as string, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
       procOf, treeOf, jobFor, refreshFor, scrubberFor,
       revealWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); },
+      openBrowserUrl: (url, options) => openBrowserUrl(url, options),
       previewProvisional: previewProvisional as ProcessViewOptions['previewProvisional'],
       resolveConflict: resolveConflict as ProcessViewOptions['resolveConflict'],
       simulateSubmission: simulateSubmission as unknown as ProcessViewOptions['simulateSubmission'], processStorage, activity, onStepping, silence,

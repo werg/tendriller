@@ -34,7 +34,7 @@ const ICONS = {
 const NAMES: Record<string, string> = { pi: 'Pi Agent' };
 
 const BY_APP: Record<string, string> = {
-  pi: 'pi', fifteen: 'fifteen', nethack: 'dungeon', freedoom: 'target', life: 'life',
+  pi: 'pi', browser: 'browser', fifteen: 'fifteen', nethack: 'dungeon', freedoom: 'target', life: 'life',
   excalidraw: 'whiteboard', notebook: 'chart', chess: 'chess', puzzles: 'puzzle',
 };
 const BY_KIND: Record<string, string> = {

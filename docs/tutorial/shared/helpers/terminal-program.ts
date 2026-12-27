@@ -3,7 +3,7 @@
 // xterm answers queries by itself and acts while it parses, which a replay of a shared program's
 // output must not repeat. Every write here says which part of it is new.
 
-import { createNote99, clipboardWrite, noteOf, plainText, progressOf, type ProgramNote } from './terminal-osc.ts';
+import { createNote99, clipboardWrite, noteOf, openUrlOf, plainText, progressOf, type ProgramNote } from './terminal-osc.ts';
 import { createKittyFlags, type Screen } from './terminal-kitty.ts';
 
 /** What a program's view does for it. */
@@ -20,6 +20,8 @@ export interface ProgramHooks {
   bell?(): void;
   /** It writes `text` to the clipboard. Only where `speaks`. */
   clipboard?(text: string): void;
+  /** It asks to open `url` (`http:`/`https:`) in the Desktop's default browser. Only where `speaks`. */
+  openUrl?(url: string): void;
 }
 
 type Params = readonly (number | number[])[];
@@ -95,7 +97,15 @@ export function attachProgramProtocols(term: ProgramTerminal, hooks: ProgramHook
       return true;
     }),
     osc(99, data => { notify(note99(data)); return true; }),
-    osc(777, data => { notify(noteOf(777, data)); return true; }),
+    osc(777, data => {
+      const url = openUrlOf(777, data);
+      if (url !== null) {
+        if (answers()) hooks?.openUrl?.(url);
+        return true;
+      }
+      notify(noteOf(777, data));
+      return true;
+    }),
     osc(52, data => {
       const text = answers() ? clipboardWrite(data) : null;
       if (text !== null) hooks?.clipboard?.(text);

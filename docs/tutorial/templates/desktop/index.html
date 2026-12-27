@@ -2284,6 +2284,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <nav class="desk-icons" aria-label="Desktop shortcuts">
               <button type="button" class="desk-icon" data-open-welcome><span class="app-icon" data-icon="home"></span><span>Welcome</span></button>
               <button type="button" class="desk-icon" data-launch="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span>Terminal</span></button>
+              <button type="button" class="desk-icon" data-launch="open-shared-browser"><span class="app-icon" data-icon="browser"></span><span>Browser</span></button>
               <button type="button" class="desk-icon" data-launch="open-files"><span class="app-icon" data-icon="folder"></span><span>Files</span></button>
               <button type="button" class="desk-icon" data-launch="open-preview"><span class="app-icon" data-icon="globe"></span><span>Live Preview</span></button>
               <button type="button" class="desk-icon" data-launch="open-notebook"><span class="app-icon" data-icon="chart"></span><span>Notebook</span></button>
@@ -2323,6 +2324,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <h3 id="cat-start">Start here</h3>
               <div class="dock-grid">
                 <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">New Terminal</span></button>
+                <button type="button" id="open-shared-browser" title="Browser · localhost, web pages, and shared browsing"><span class="app-icon" data-icon="browser"></span><span class="app-name">Browser</span></button>
                 <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
                 <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Doom Clone</span></button>
                 <button type="button" id="open-life" data-app="life" hidden><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
@@ -2354,7 +2356,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <button type="button" id="open-preview"><span class="app-icon" data-icon="globe"></span><span class="app-name">Live Preview</span></button>
                 <button type="button" id="open-edit-desktop"><span class="app-icon" data-icon="remix"></span><span class="app-name">Edit Desktop Live</span></button>
                 <button type="button" id="open-nix-packages"><span class="app-icon" data-icon="app"></span><span class="app-name">Nix Packages</span></button>
-                <button type="button" id="open-shared-browser"><span class="app-icon" data-icon="browser"></span><span class="app-name">Shared Browser</span></button>
                 <button type="button" id="open-room-chat" data-shared-only disabled><span class="app-icon" data-icon="chat"></span><span class="app-name">Chat</span><span class="app-badge" id="room-chat-tag"></span></button>
                 <button type="button" id="open-shared-rooms-drawer"><span class="app-icon" data-icon="rooms"></span><span class="app-name">Shared VMs</span></button>
                 <button type="button" id="open-connect-agent"><span class="app-icon" data-icon="link"></span><span class="app-name">Connect an Agent</span></button>
@@ -2481,6 +2482,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <div class="scene-grid">
                   <button type="button" data-quick-exp="pi" disabled title="Open Pi, the coding agent running inside this Wasm sandbox"><span class="app-icon" data-icon="pi"></span><strong data-copy="welcome.hero.cta.pi">Ask Pi</strong><small>Chat with Pi, the coding agent running inside this Wasm sandbox.</small></button>
                   <button type="button" id="scene-terminal" data-scene="terminal" hidden><span class="app-icon" data-icon="terminal"></span><strong data-copy="welcome.apps.terminal.title">UNIX Terminal</strong><small data-copy="welcome.apps.terminal.body">Run python, sqlite3, git, nano and rg on the shared filesystem. Rewind or fork any process.</small></button>
+                  <button type="button" id="scene-browser" data-scene="browser" hidden><span class="app-icon" data-icon="browser"></span><strong>Browser</strong><small>Browse localhost servers and web pages directly, or share a live browser with your room.</small></button>
                   <button type="button" id="scene-notebook" data-scene="notebook" hidden><span class="app-icon" data-icon="chart"></span><strong data-copy="welcome.apps.notebook.title">Python Notebook</strong><small data-copy="welcome.apps.notebook.body">Run Python cells in a live Wasm kernel. Share outputs, rewind cells or fork a run.</small></button>
                   <button type="button" id="scene-excalidraw" data-scene="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><strong data-copy="welcome.apps.excalidraw.title">Excalidraw</strong><small data-copy="welcome.apps.excalidraw.body">Sketch a diagram while a friend draws on the same board.</small></button>
                   <button type="button" id="scene-chess" data-scene="chess" hidden><span class="app-icon" data-icon="chess"></span><strong data-copy="welcome.apps.chess.title">Chess</strong><small data-copy="welcome.apps.chess.body">Play Stockfish. Rewind a bad move and try another line.</small></button>

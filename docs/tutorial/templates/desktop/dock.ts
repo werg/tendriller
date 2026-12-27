@@ -34,6 +34,7 @@ export function mountDesktopDock({
   reportError = () => {},
   openConnectAgent = () => {},
   openTerminal,
+  openBrowser = null,
   openPrivately = () => null,
   openCustomize = null,
   openEditDesktop = null,
@@ -57,6 +58,7 @@ export function mountDesktopDock({
   reportError?(error: unknown): void;
   openConnectAgent?(): unknown;
   openTerminal(options: { forceNew: boolean }): Promise<unknown>;
+  openBrowser?: ((url?: string, options?: { newTab?: boolean }) => unknown) | null;
   openPrivately?(button: HTMLElement): (() => unknown) | null;
   openCustomize?: (() => unknown) | null;
   openEditDesktop?: (() => unknown) | null;
@@ -81,7 +83,11 @@ export function mountDesktopDock({
   if ($('open-preview')) $('open-preview').onclick = () => { setTour(false); openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview'); };
   if ($('open-edit-desktop') && openEditDesktop) $('open-edit-desktop').onclick = () => { setTour(false); openEditDesktop(); };
   if ($('open-nix-packages') && openNixPackages) $('open-nix-packages').onclick = () => { setTour(false); closeDesktopDock(); openNixPackages(); };
-  if ($('open-shared-browser')) $('open-shared-browser').onclick = () => { setTour(false); openLocalWorkspaceApp('local-browser', 'Shared Browser', 'shared-browser'); };
+  if ($('open-shared-browser')) $('open-shared-browser').onclick = () => {
+    setTour(false);
+    if (openBrowser) openBrowser();
+    else openLocalWorkspaceApp('local-browser', 'Browser', 'shared-browser');
+  };
   const openForksGallery = () => {
     setTour(false);
     closeDesktopDock();
@@ -213,10 +219,21 @@ export function mountDesktopDock({
   }
 
   function renderPalette(): void {
-    const q = paletteInput.value.trim().toLowerCase();
+    const rawQuery = paletteInput.value.trim();
+    const q = rawQuery.toLowerCase();
     const filtered = q
       ? paletteItems.filter(i => `${i.cat} ${i.label} ${i.hint}`.toLowerCase().includes(q))
-      : paletteItems;
+      : [...paletteItems];
+    if (openBrowser && /^(?:https?:\/\/\S+|(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/\S*)?)$/iu.test(rawQuery)) {
+      const targetUrl = /^https?:\/\//iu.test(rawQuery) ? rawQuery : `http://${rawQuery}`;
+      filtered.unshift({
+        cat: 'Browser',
+        icon: 'browser',
+        label: `Open ${rawQuery} in Browser`,
+        hint: 'URL',
+        run: () => openBrowser(targetUrl),
+      });
+    }
     paletteIdx = Math.max(0, Math.min(paletteIdx, filtered.length - 1));
     if (filtered.length === 0) {
       const empty = document.createElement('p');

@@ -8,7 +8,7 @@ import { attachProgramProtocols } from '../../docs/tutorial/shared/helpers/termi
 
 function setup({ speaks = true } = {}) {
   const term = new headless.Terminal({ cols: 80, rows: 10, scrollback: 100, allowProposedApi: true });
-  const seen = { sent: [] as string[], typed: [] as string[], notes: [] as string[], titles: [] as (string | null)[], bells: 0, clips: [] as string[], progress: [] as (number | null)[] };
+  const seen = { sent: [] as string[], typed: [] as string[], notes: [] as string[], titles: [] as (string | null)[], bells: 0, clips: [] as string[], progress: [] as (number | null)[], urls: [] as string[] };
   const state = { speaks };
   const protocols = attachProgramProtocols(term, {
     speaks: () => state.speaks,
@@ -18,6 +18,7 @@ function setup({ speaks = true } = {}) {
     notify: note => seen.notes.push(note.body),
     bell: () => { seen.bells += 1; },
     clipboard: text => seen.clips.push(text),
+    openUrl: url => seen.urls.push(url),
   });
   term.onData(data => { if (protocols.typed(data)) seen.typed.push(data); });
   const write = (data: string, how: { fresh?: number; past?: boolean } = { fresh: data.length }) =>
@@ -105,4 +106,20 @@ test('a synchronized block cut across two writes stays one block; widths are Uni
   term.unicode.activeVersion = '11';
   await write('\r\x1b[K🚀|');
   assert.equal(term.buffer.active.cursorX, 3);
+});
+
+test('OSC 777 open-url fires only for live output when this browser speaks, and rejects unsafe schemes', async () => {
+  const live = setup({ speaks: true });
+  await live.write('\x1b]777;open-url;http://localhost:3000/\x07\x1b]777;open-url;javascript:alert(1)\x07');
+  assert.deepEqual(live.seen.urls, ['http://localhost:3000/']);
+  assert.deepEqual(live.seen.notes, []);
+
+  // Replayed output never re-launches the browser.
+  await live.write('\x1b]777;open-url;https://example.com/\x07', { fresh: 0 });
+  assert.deepEqual(live.seen.urls, ['http://localhost:3000/']);
+
+  // Non-speaking viewers do not auto-launch URLs.
+  const viewer = setup({ speaks: false });
+  await viewer.write('\x1b]777;open-url;https://example.com/\x07');
+  assert.deepEqual(viewer.seen.urls, []);
 });

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  clipboardWrite, createNote99, createNoteLimiter, isIdleMotion, linkVerdict, noteOf, plainText, progressOf,
+  clipboardWrite, createNote99, createNoteLimiter, extractOpenUrls, isIdleMotion, linkVerdict, noteOf, openUrlOf, plainText, progressOf,
   sanitizePaste, synchronizedFrame, unscaled,
 } from '../../docs/tutorial/shared/helpers/terminal-osc.ts';
 
@@ -85,4 +85,16 @@ test('mouse movement without a button, the pointer under a scale, a frame inside
   assert.equal(unscaled(150, 100, 0.5), 200);
   assert.equal(synchronizedFrame('F', 'F'), '\x1b[?2026h\x1b[?1049hF\x1b[?2026l');
   assert.equal(synchronizedFrame('F', '\x1b[?2026hF'), '\x1b[?2026h\x1b[?1049hF');
+});
+
+test('OSC 777 open-url validates http(s) URLs and strips control sequences from stdout', () => {
+  assert.equal(openUrlOf(777, 'open-url;http://localhost:3000/app'), 'http://localhost:3000/app');
+  assert.equal(openUrlOf(777, 'open-url;https://example.com/?a=1&b=2'), 'https://example.com/?a=1&b=2');
+  assert.equal(openUrlOf(777, 'open-url;javascript:alert(1)'), null);
+  assert.equal(openUrlOf(777, 'open-url;file:///etc/passwd'), null);
+  assert.equal(openUrlOf(777, 'notify;Title;Body'), null);
+
+  const out = extractOpenUrls('Starting\n\x1b]777;open-url;http://localhost:5173/\x07Done\n\x1b]777;open-url;javascript:alert(1)\x1b\\');
+  assert.equal(out.text, 'Starting\nDone\n');
+  assert.deepEqual(out.urls, ['http://localhost:5173/']);
 });

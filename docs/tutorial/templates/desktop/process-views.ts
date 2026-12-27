@@ -80,6 +80,8 @@ export interface DesktopProcessViewsOptions {
   refreshFor: (win: ProcWindow) => Promise<unknown>;
   /** Bring the window forward: a program's notification was asked to be shown. */
   revealWindow?: (id: string) => unknown;
+  /** Launch a URL in the Desktop's default Browser app (OSC 777 open-url or clicked links). */
+  openBrowserUrl?: (url: string, options?: { newTab?: boolean }) => unknown;
   scrubberFor: (win: ProcWindow, body: HTMLElement, render: (proc: ProcRecord) => unknown) => Scrubber;
   previewProvisional: ControllerOptions['previewProvisional'];
   resolveConflict: ControllerOptions['resolveConflict'];
@@ -138,6 +140,7 @@ export function desktopProcessViews({
   onStepping = () => {},
   silence = createSilenceWatch(),
   revealWindow = () => {},
+  openBrowserUrl = undefined,
 }: DesktopProcessViewsOptions) {
   // Process previews and canvas coordinates follow their process across views.
   // Local windows and drafts held until submission have no outbound previews.
@@ -785,6 +788,7 @@ export function desktopProcessViews({
       program,
       mode: isRawTui ? 'tui' : 'shell',
       rawKeys: isRawTui,
+      onOpenUrl: openBrowserUrl ? (url: string) => void openBrowserUrl(url) : null,
       getSharedGrid: sharedNano ? () => displayedTty : null,
       frameLayout: manifest.frameLayout ?? undefined,
       predictMinCol: manifest.predictMinCol,
