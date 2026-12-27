@@ -21,15 +21,16 @@ test('self-hosted Git DX (git clone tendril:// + git push -o publish) updates ma
   const ownerCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1280, height: 900 } });
   await ownerCtx.addInitScript(() => {
     const define = Object.defineProperty;
-    Object.defineProperty = function (target: any, key: any, descriptor: any) {
-      if (target === window && key === 'tendril' && descriptor?.value?.transport?.install) {
+    Object.defineProperty = function <T>(target: T, key: PropertyKey, descriptor: PropertyDescriptor & ThisType<unknown>): T {
+      if (target === (window as unknown) && key === 'tendril' && descriptor?.value?.transport?.install) {
         Object.defineProperty = define;
-        const api = descriptor.value, transport = api.transport;
-        const wrapped = Object.freeze({ ...transport, install(session: any) { (window as any).__e2eSession = session; return transport.install(session); } });
+        const api = descriptor.value as { transport: { install(session: unknown): unknown } };
+        const transport = api.transport;
+        const wrapped = Object.freeze({ ...transport, install(session: unknown) { (window as unknown as { __e2eSession?: unknown }).__e2eSession = session; return transport.install(session); } });
         const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
         descriptor = { ...descriptor, value: Object.freeze(copy) };
       }
-      return define.call(Object, target, key, descriptor);
+      return define.call(Object, target, key, descriptor) as T;
     };
   });
   const guestCtx = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 } });
@@ -119,13 +120,13 @@ test('self-hosted Git DX (git clone tendril:// + git push -o publish) updates ma
     ).rejects.toThrow(/branch_admin_required/u);
 
     const invite = await mainPage.evaluate(async ({ email, service, id }) => {
-      const ext = (window as any).__e2eSession.extensions;
-      const created = await ext.call('admission.invite', [{ role: 'writer', binding: { kind: 'email', email } }]);
-      const routed = await ext.call('branches.inviteRoute', [{ branch: 'review', inviteId: created.inviteId, restricted: true, hidden: true }]);
+      const ext = (window as unknown as { __e2eSession: { extensions: { call(name: string, args: unknown[]): Promise<Record<string, unknown>> } } }).__e2eSession.extensions;
+      const created = await ext.call('admission.invite', [{ role: 'writer', binding: { kind: 'email', email } }]) as { inviteId: string; fragment?: string; link?: string };
+      const routed = await ext.call('branches.inviteRoute', [{ branch: 'review', inviteId: created.inviteId, restricted: true, hidden: true }]) as { branch: string; restricted: boolean; hidden: boolean };
       return {
         inviteId: created.inviteId,
         routed,
-        link: created.link ?? `${new URL(`/invite/${id}/${created.inviteId}`, service).href}#${created.fragment}`,
+        link: created.link ?? `${new URL(`/invite/${id}/${created.inviteId}`, service).href}#${created.fragment ?? ''}`,
       };
     }, { email: OTHER_OWNER, service: SERVICE, id: pageId });
     expect(invite.routed.branch).toBe('review');

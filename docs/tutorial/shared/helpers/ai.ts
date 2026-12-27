@@ -70,7 +70,7 @@ export function createPageAi(options: PageAiOptions = {}) {
   const base = normalizeBase(options.base ?? './');
   const fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
 
-  async function post(path: string, body: Record<string, unknown>, callOpts: PageAiCallOptions = {}): Promise<any> {
+  async function post(path: string, body: Record<string, unknown>, callOpts: PageAiCallOptions = {}): Promise<Record<string, unknown>> {
     const res = await fetcher(`${base}_tendril/ai/${path}`, {
       method: 'POST',
       credentials: 'same-origin',
@@ -87,7 +87,7 @@ export function createPageAi(options: PageAiOptions = {}) {
       err.detail = data?.error;
       throw err;
     }
-    return data;
+    return data as Record<string, unknown>;
   }
 
   return {
@@ -95,7 +95,7 @@ export function createPageAi(options: PageAiOptions = {}) {
      * Check whether Page AI Compute is enabled and permitted for the current visitor.
      * Never throws on network/offline failure — returns `{ available: false, reason: 'offline' }`.
      */
-    async status(callOpts: PageAiCallOptions = {}): Promise<any> {
+    async status(callOpts: PageAiCallOptions = {}): Promise<Record<string, unknown>> {
       try {
         const res = await fetcher(`${base}_tendril/ai`, {
           method: 'GET',
@@ -106,7 +106,7 @@ export function createPageAi(options: PageAiOptions = {}) {
         if (!res.ok || !data || typeof data !== 'object') {
           return { available: false, reason: data?.error?.code || `http_${res.status}` };
         }
-        return data;
+        return data as Record<string, unknown>;
       } catch {
         return { available: false, reason: 'offline' };
       }

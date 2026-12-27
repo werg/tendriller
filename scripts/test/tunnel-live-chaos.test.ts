@@ -590,7 +590,7 @@ test('Tunnel direct DataChannel: async connecting->open reuses one stream across
     profileId: 'tunnel-ipc-profile',
     bindings: [{ id: 'cli-tunnel', token, policy: { capabilities: ['signals', 'queries', 'commands'] } }],
     openOwner: () => ({
-      session: { ...ownerSession, applicationId: appId } as unknown as Parameters<typeof createNativeSessionSupervisor>[0]['openOwner'] extends (...args: any[]) => infer R ? Awaited<R>['session'] : never,
+      session: { ...ownerSession, applicationId: appId } as unknown as Parameters<typeof createNativeSessionSupervisor>[0]['openOwner'] extends (...args: never[]) => infer R ? Awaited<R>['session'] : never,
       rtc: replayingPeersA,
       attach: () => () => {},
       close: async () => {},

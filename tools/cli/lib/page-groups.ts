@@ -17,7 +17,8 @@ import type { PageTopicBinding } from '../../../session/log-page.ts';
 import type { TypedPageExtensions } from '../../../session/page-extensions-types.d.mts';
 import { ensureKitPackageResolution } from './kit-resolve.ts';
 import { assertPageDomain } from './page-domain.ts';
-import { PAGE_MANIFEST_FILE, pageSource, resolveEntryPath } from './template-registry.ts';
+import { resolveEntryPath } from './page-config.ts';
+import { PAGE_MANIFEST_FILE, pageSource } from './template-registry.ts';
 import type { Workspace } from './workspace.ts';
 
 const failure = (code: string, message: string, exit = 64) => Object.assign(Error(message), { code, exit });
