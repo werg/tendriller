@@ -64,7 +64,7 @@ test('every Worker config binds and keeps exactly the exported Durable Object cl
   // (the local dev host and branch previews bind the same names)
   assert.deepEqual([...current].sort(), Object.values(DURABLE_OBJECT_CLASSES).sort());
   // Stored pages belong to these names: another name would start every page empty
-  assert.deepEqual(DURABLE_OBJECT_CLASSES, { TENDRIL: 'Page', AGENT_HUB: 'AgentRoom' });
+  assert.deepEqual(DURABLE_OBJECT_CLASSES, { TENDRIL: 'Page', AGENT_HUB: 'AgentRoom', CLOUD_AGENT: 'CloudAgent' });
   const configs: [string, WranglerConfigShape][] = ['wrangler.jsonc', 'wrangler.public-test.jsonc', 'wrangler.staging.jsonc', 'wrangler.production.jsonc']
     .map(file => [file, JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')) as WranglerConfigShape]);
   configs.push([

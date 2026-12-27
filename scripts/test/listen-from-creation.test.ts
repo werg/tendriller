@@ -135,7 +135,7 @@ test('an agent hears its page from creation, through the service when its networ
   }
   await cp(join(root, 'docs/tutorial/shared'), join(app, 'shared'), { recursive: true });
   await cp(join(root, 'docs/tutorial/templates'), join(app, 'templates'), { recursive: true });
-  await cp(join(root, 'docs/tutorial/setup.ts'), join(app, 'setup.mjs'));
+  await cp(join(root, 'docs/tutorial/setup.ts'), join(app, 'setup.ts'));
   await ok(['workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'note-keeper']);
   const servedVersion = async (slug: string): Promise<number | undefined> =>
     (await ok<{ version: { current?: number } }>(['--page', slug, 'info'])).version.current;
@@ -230,7 +230,7 @@ test('an agent hears its page from creation, through the service when its networ
   assert.deepEqual([board.listening.state, board.listening.reason], ['opted-out', 'passive']);
 
   // The starter's `npm run` steps create a page the same way, and each may be repeated
-  const starter = <T = CreatedPageResult>(args: string[]) => ok<T>(args, {}, join(app, 'setup.mjs'));
+  const starter = <T = CreatedPageResult>(args: string[]) => ok<T>(args, {}, join(app, 'setup.ts'));
   await starter(['new', 'steps', '--template', 'notes', '--name', 'Steps', '--agent-handle', 'step-keeper']);
   const first = await starter<CreatedPageResult>(['init', 'steps']);
   const again = await starter<CreatedPageResult>(['init', 'steps']);

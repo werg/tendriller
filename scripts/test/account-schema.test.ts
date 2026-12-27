@@ -31,7 +31,7 @@ test('the fresh account baseline enforces reservations and account limits atomic
   db.exec("UPDATE tendrils SET reserved=1024 WHERE id='page'");
   assert.equal(queryOne(db, "SELECT reserved FROM accounts WHERE id='owner'")?.reserved, 1024);
   assert.equal(queryOne(db, 'SELECT reserved FROM service_state')?.reserved, 1024);
-  assert.throws(() => db.exec("UPDATE tendrils SET reserved=1073741825 WHERE id='page'"), /account_full/);
+  assert.throws(() => db.exec("UPDATE tendrils SET reserved=2147483649 WHERE id='page'"), /account_full/);
   assert.equal(queryOne(db, "SELECT reserved FROM tendrils WHERE id='page'")?.reserved, 1024);
   assert.equal(queryOne(db, 'SELECT reserved FROM service_state')?.reserved, 1024);
   db.exec("UPDATE accounts SET suspended_at=100 WHERE id='owner'");

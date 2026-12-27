@@ -17,7 +17,7 @@ function emitTypes(root: string, project: string, out: string): void {
 
 /** Rewrite relative `.ts` import specifiers inside transpiled modules & emitted declarations to `.mjs` for shipped `.mjs` modules. */
 export function rewriteRelativeToMjs(text: string): string {
-  return text.replaceAll(/(from\s+|import\s*\(\s*)(['"])(\.\.?\/[^'"]+?)\.ts\2/gu, '$1$2$3.mjs$2');
+  return text.replaceAll(/(from\s+|import\s*\(\s*|import\s+)(['"])(\.\.?\/[^'"]+?)\.ts\2/gu, '$1$2$3.mjs$2');
 }
 
 function copyDeclarationsAsDmts(fromDir: string, toDir: string, transform: (text: string, rel: string) => string = text => text): void {

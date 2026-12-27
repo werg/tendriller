@@ -522,12 +522,12 @@ test('Freedoom accepts short movement taps only when playing and releases contro
     format: 'esm',
     stdin: {
       resolveDir: fileURLToPath(desktop),
-      contents: "import {keyControls} from './simulation-view.mjs'; import {simulations} from './simulation-catalog.mjs'; window.Game={keyControls,simulations};",
+      contents: "import {keyControls} from './simulation-view.ts'; import {simulations} from './simulation-catalog.ts'; window.Game={keyControls,simulations};",
     },
     plugins: [{
       name: 'kit',
       setup(b) {
-        b.onResolve({ filter: /^@tendriller\/kit\/helpers\// }, args => ({ path: fileURLToPath(new URL(args.path.split('/').pop() + '.mjs', helpers)) }));
+        b.onResolve({ filter: /^@tendriller\/kit\/helpers\// }, args => ({ path: fileURLToPath(new URL(args.path.split('/').pop() + '.ts', helpers)) }));
       },
     }],
   });

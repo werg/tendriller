@@ -34,7 +34,7 @@ Core `0.3.0-rc.17` · Slug `2026-12-26-verified-pages-money` · Changelog only
 
 `"currency"` in `"verified"` gives an app a ledger beside its topic. Payments are signed with a passkey in the service's approval window, and small ones by the device itself, up to a daily limit that the passkey set.
 
-`tendril page new <slug> --template verified-money` makes one; `--param currency=…` names its money. Whoever runs such a page sees who is on it, says what each may do, invites by a link, removes people, and lets in new versions of the app that somebody hands in with `tendril page publish <slug> --hand-in`. Each of these is a sheet whose words the page is held to. The daily limit is kept by the ledger, whatever the device signs.
+`tendril page new <slug> --template verified-money` makes one; `--param currency=…` names its money. Whoever runs such a page sees who is on it, says what each may do, invites by a link, removes people, and lets in new versions of the app that somebody hands in with `tendril page publish <slug> --hand-in`. Each of these is a sheet whose words the page is held to. A page without money has all that too: `verified-board` does, and an own app with `Owner.beside` says `"owner": true` in `"verified"`. The daily limit is kept by the ledger, whatever the device signs.
 
 Reference: [/docs/VERIFIED_PAGES.md](https://tendriller.dev/docs/VERIFIED_PAGES.md)
 

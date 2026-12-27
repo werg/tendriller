@@ -252,6 +252,7 @@ test('a failed database initialization pins partial state to its source and mani
   const worker = Buffer.from(`import { DurableObject } from 'cloudflare:workers';
     export class Page extends DurableObject { fetch() { return new Response('fixture'); } }
     export class AgentRoom extends DurableObject { fetch() { return new Response('fixture'); } }
+    export class CloudAgent extends DurableObject { fetch() { return new Response('fixture'); } }
     export default { fetch() { return new Response('fixture'); } };`);
   f.files.set('dist/engine/worker.mjs', worker);
   f.proof.files['worker.mjs'] = hash(worker);
@@ -286,6 +287,7 @@ test('the listening host forwards to the packed Worker, serves assets and resume
     export class AgentRoom extends DurableObject {
       fetch() { return Response.json({ hub: 'ok' }); }
     }
+    export class CloudAgent extends DurableObject {}
     export default { async fetch(request, env) {
       const path = new URL(request.url).pathname;
       if (path === '/api/readiness') {

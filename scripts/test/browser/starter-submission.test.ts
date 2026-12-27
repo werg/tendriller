@@ -65,7 +65,7 @@ async function bundles() {
     plugins: [{
       name: 'public-transport',
       setup(builder) {
-        builder.onResolve({ filter: /session\/transport-diagnostics\.mjs$/ }, () => ({ path: root + 'dist/sdk/session/transport-diagnostics.mjs' }));
+        builder.onResolve({ filter: /session\/transport-diagnostics\.(?:mjs|ts)$/ }, () => ({ path: root + 'dist/sdk/session/transport-diagnostics.mjs' }));
       },
     }],
   });
@@ -81,7 +81,7 @@ async function bundles() {
         builder.onResolve({ filter: /^@tendriller\/core\/(log-forks|browser-forks|home-link|home-signin)$/ }, args => ({ path: root + 'dist/sdk/session/' + args.path.split('/').at(-1) + '.mjs' }));
         builder.onResolve({ filter: /^@tendriller\/kit(\/.*)?$/ }, args => {
           const sub = args.path.slice('@tendriller/kit'.length);
-          const mapped = !sub ? 'index.mjs' : sub === '/starter-bar' ? 'ui/public-starter-bar.mjs' : `${sub.slice(1)}.mjs`;
+          const mapped = !sub ? 'index.ts' : sub === '/starter-bar' ? 'ui/public-starter-bar.ts' : `${sub.slice(1)}.ts`;
           return { path: root + 'docs/tutorial/shared/' + mapped };
         });
         builder.onResolve({ filter: /^@tendriller\/core\/browser-owner$/ }, args => ({ path: args.path, namespace: 'fixture' }));

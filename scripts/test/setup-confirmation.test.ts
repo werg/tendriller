@@ -227,7 +227,7 @@ async function connectArrivalModule() {
     plugins: [{
       name: 'stub-imports',
       setup(b) {
-        b.onResolve({ filter: /^(@tendriller\/|\.\/(account-api|home-session)\.mjs$)/ }, args => ({ path: args.path, namespace: 'stub' }));
+        b.onResolve({ filter: /^(@tendriller\/|\.\/(account-api|home-session)\.(?:mjs|ts)$)/ }, args => ({ path: args.path, namespace: 'stub' }));
         b.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
           contents: 'export const answerHomeLink = () => {}, branded = text => text, adoptDesign = () => {}, el = () => ({}), observeAdmission = () => {}, waitingApprovalWords = () => ({}), accountGet = () => {}, openHome = () => {};',
           loader: 'js',
