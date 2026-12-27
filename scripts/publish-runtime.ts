@@ -287,7 +287,16 @@ export async function ensureLocalDesktopAssets({
   const missing = files.filter(file => installed[file.key] !== file.sha256);
   if (!missing.length) return { installed: 0, total: files.length };
   await runBounded(missing, concurrency, async file => {
-    await upload({ bucket, key: file.key, path: file.path, type: file.type, remote: false, configPath, ...(persistTo ? { persistTo } : {}) });
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await upload({ bucket, key: file.key, path: file.path, type: file.type, remote: false, configPath, ...(persistTo ? { persistTo } : {}) });
+        return;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (attempt >= 6 || !/SQLITE_BUSY|database is locked/iu.test(message)) throw error;
+        await new Promise(resolveDelay => setTimeout(resolveDelay, 150 * (attempt + 1) + Math.floor(Math.random() * 150)));
+      }
+    }
   });
   mkdirSync(stateDir, { recursive: true });
   const wanted = Object.fromEntries(files.map(file => [file.key, file.sha256]));

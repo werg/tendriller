@@ -50,7 +50,7 @@ export default defineConfig({
     url: `${LOCAL_WORKER_SERVICE}/health`,
     ignoreHTTPSErrors: true,
     reuseExistingServer: false,
-    timeout: 120_000,
+    timeout: 240_000,
     stdout: "ignore",
     stderr: "pipe",
   },
