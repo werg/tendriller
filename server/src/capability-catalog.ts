@@ -248,7 +248,7 @@ const capabilities = [
     owner: 'Tendriller host (Pro/Team/Self-Hosted, owner-opted-in per tendril)', availability: 'deployment-and-consent-required',
     imports: ['@tendriller/kit/helpers/ai'],
     api: ['createPageAi', 'GET /_tendril/ai', 'POST /_tendril/ai/chat', 'POST /_tendril/ai/decide', 'POST /_tendril/ai/image', 'POST /_tendril/ai/embed', 'POST /_tendril/ai/transcribe'],
-    guide: '/docs/design/CLOUD_AGENTS.md', example: 'shared/helpers/ai.ts',
+    guide: '/docs/AI_COMPUTE.md', example: 'shared/helpers/ai.ts',
     boundary: 'Off by default on every page and always disabled in Paranoid mode. Supports both hosted Cloudflare Workers AI (metered cost-proportionally against the account monthly AI units pool) and encrypted account BYOK keys (0 hosted units), with caller policies (owner_only/members/visitors) and a per-page daily unit circuit breaker.' },
   { id: 'agent-runtime', title: 'A connected agent participant and honest process lifetime',
     keywords: ['agent', 'Codex', 'ChatGPT', 'handoff', 'wake', 'connected process', 'resume conversation'],
