@@ -305,19 +305,3 @@ export function wheelhouseReader(
 
 /** A byte count in plain words: 512 B, 340 KB, 2.1 MB. */
 export const formatBytes = (n: number): string => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / (1024 * 1024)).toFixed(1)} MB`);
-
-/**
- * Real progress for cold content: what this device received since the start (content from peers
- * and the log service, and checkpoints), read from the page Worker's `lazy.counters`. Each call of
- * the returned function resolves to the bytes received so far, or null when none (or unknown).
- */
-export function receivedSince(read: () => unknown): () => Promise<number | null> {
-  let base: number | null = null;
-  return async () => {
-    const counts = (await Promise.resolve().then(read).catch(() => null)) as { nodeBytes?: unknown; checkpointBytes?: unknown } | null | undefined;
-    if (!counts) return null;
-    const total = (Number(counts.nodeBytes) || 0) + (Number(counts.checkpointBytes) || 0);
-    base ??= total;
-    return total > base ? total - base : null;
-  };
-}
