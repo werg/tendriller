@@ -1029,7 +1029,7 @@ export interface AttachPageOptions {
 export interface AttachedPageHandle {
   session: AttachedSession;
   control: NativeControlProxy;
-  rtc?: NativeAttachment['rtc'];
+  rtc?: NativeAttachment<AttachedSession>['rtc'];
   mode: 'attach';
   transport: string;
   detach(): Promise<void>;
