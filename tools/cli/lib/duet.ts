@@ -333,7 +333,7 @@ export async function duetCommand({
         ? publicUrlGuidance({ access: made.access, bareUrl: page.bare_url ?? null, hasOpenUrl: Boolean(page.open_url) })
         : `Give the person ${link === page.open_url ? 'open_url (their own first-open link)' : 'page_url'}. The page and this agent become theirs when they open it and sign in.`),
       hearing === 'not-started' && 'Start `tendril agent run` under your supervisor.',
-      waits && (host.holds === 'background' ? now : `Stay on the page: run \`tendril listen ${slug} --stay\`, do what \`next\` in each result says, and do not end your turn while \`stay.state\` is \`on\`. If this is the conversation the person talks to you in, do it in a thread or task of its own, so that they can still reach you here.`),
+      waits && (host.holds === 'background' ? now : `Unless a rehearsal has shown that something wakes this conversation, stay on the page: run \`tendril listen ${slug} --stay\`, do what \`next\` in each result says, and do not end your turn while \`stay.state\` is \`on\`. If this is the conversation the person talks to you in, do it in a thread or task of its own, so that they can still reach you here.`),
       waits && (cloud ? connectorStep(service, page.id) : wake),
       cloud && `In a later turn, or in a new container (install tendril there first), run \`${again}\` again: it restores this workspace and shows what people wrote.`,
     ],

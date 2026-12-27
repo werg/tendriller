@@ -19,8 +19,8 @@ const write = (author: string, text: string): HeardCommand => fake<HeardCommand>
 function kitchen(t: TestContext, { chat = true } = {}) {
   const root = tempDir(t, 'stay-listening-'), secret = join(root, '.tendriller'), log: HeardCommand[] = [], waiting = new Set<() => void>();
   const posts = new Map<string, string>();
-  let broken: Error | null = null, clock = 1_800_000_000_000;
-  const ws = fake<Workspace>({ root, paths: { secret, agent: join(secret, 'agent'), owner: join(secret, 'agent', 'owner') }, config: { service: 'https://service.test', agent: { handle: 'cook' } },
+  let broken: Error | null = null, hang = false, clock = 1_800_000_000_000;
+  const ws = fake<Workspace>({ root, paths: { root, secret, agent: join(secret, 'agent'), owner: join(secret, 'agent', 'owner') }, config: { service: 'https://service.test', agent: { handle: 'cook' } },
     client: async () => ({ page: () => ({ request: async () => ({ agents: [] }) }) }) });
   const session = fake<AttachedSession>({ identity: { publicKey: hex('a') },
     history: async ({ final, limit = 100, cursor }: { final?: boolean; limit?: number; cursor?: string } = {}) => {
@@ -30,10 +30,12 @@ function kitchen(t: TestContext, { chat = true } = {}) {
     submit: async intent => {
       const { operationId, updates } = intent as unknown as { operationId: string; updates: { input: { arguments: { text: string } } }[] };
       if (chat) posts.set(operationId, updates[0].input.arguments.text);
-      return { materialized: async () => ({ outcome: chat ? 'accepted' : 'rejected' }) } as never;
+      return { materialized: ({ signal }: { signal?: AbortSignal } = {}) => hang
+        ? new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(signal.reason), { once: true }); })
+        : Promise.resolve({ outcome: chat ? 'accepted' : 'rejected' }) } as never;
     },
     async *changes({ signal }: { signal?: AbortSignal } = {}) { await new Promise<void>((resolve, reject) => { waiting.add(resolve); signal?.addEventListener('abort', () => reject(signal.reason), { once: true }); }); yield {} as never; } });
-  return { ws, posts, broke: (error: Error | null) => { broken = error; }, later: (ms: number) => { clock += ms; },
+  return { ws, posts, broke: (error: Error | null) => { broken = error; }, slow: (value: boolean) => { hang = value; }, later: (ms: number) => { clock += ms; },
     person: (text: string) => { log.push(write('b', text)); for (const wake of waiting) wake(); },
     stay: (flags: Flags = {}, { me = 'conversation-1' as string | null, say, env = {} }: { me?: string | null; say?: string; env?: Record<string, string> } = {}) =>
       stayOnPage(ws, page, { timeout: '1', stay: true, ...flags }, { sessionId: me, handle: 'cook', now: () => clock, env: { TENDRIL_NO_AUTO_AGENT: '1', ...env }, ...(say === undefined ? {} : { say }),
@@ -69,6 +71,28 @@ test('a round whose result was lost is returned again, and what it posted is pos
   assert.deepEqual([texts(again), again.repeated, again.stay.round, posts.size], [['salt?'], true, 3, 1]);
   assert.match(again.next, /look first whether you already did/u);
   assert.deepEqual(texts(await stay({ round: '3' })), []);
+  // An older round, or an empty one, is not returned: the stay goes on from where it is
+  person('pepper?');
+  const older = await stay({ round: '2' });
+  assert.deepEqual([texts(older), older.repeated, older.stay.round], [['pepper?'], undefined, 5]);
+});
+
+test('words the page did not confirm in time are asked for again, not reported as quiet', async t => {
+  const { stay, posts, slow, ws } = kitchen(t);
+  await stay();
+  slow(true);
+  await assert.rejects(stay({ round: '2' }, { say: 'Hello' }), { code: 'PAGE_MESSAGE_UNCONFIRMED', hint: /Run the same command again/u });
+  assert.equal((await readStay(ws, page.id))?.round, 2);
+  slow(false);
+  assert.equal((await stay({ round: '2' }, { say: 'Hello' })).stay.round, 3);
+  assert.equal(posts.size, 1);
+});
+
+test('a conversation that names itself is named in every next command', async t => {
+  const { stay, ws } = kitchen(t);
+  const named = { 'agent-session': 'night-shift' };
+  assert.match((await stay(named, { me: 'night-shift' })).next, /--stay --agent-session night-shift --round 2.*--leave --agent-session night-shift/u);
+  assert.match(await holdTurn(ws, 'night-shift', { host: 'codex' }) ?? '', /--stay --agent-session night-shift --round 2.*--leave --agent-session night-shift/u);
 });
 
 test('a stay ends when nobody wrote for its quiet limit, not before', async t => {
@@ -122,12 +146,12 @@ test('a failed round is tried again; a page that is gone or stays out of reach e
   const { stay, broke, ws } = kitchen(t);
   await stay();
   broke(Object.assign(Error('no answer'), { code: 'ECONNRESET' }));
-  for (const _ of [1, 2]) await assert.rejects(stay({ round: '2' }), (error: Error & { nextActions?: string[] }) => /You are still on the page.*--round 2/u.test(error.nextActions?.[0] ?? ''));
-  await assert.rejects(stay({ round: '2' }), (error: Error & { nextActions?: string[] }) => /not listening any more/u.test(error.nextActions?.[0] ?? ''));
+  for (const _ of [1, 2]) await assert.rejects(stay({ round: '2' }), { code: 'ECONNRESET', hint: /You are still on the page/u });
+  await assert.rejects(stay({ round: '2' }), { hint: /not listening any more/u });
   assert.equal(await readStay(ws, page.id), null);
   broke(null); await stay();
   broke(Object.assign(Error('gone'), { status: 404 }));
-  await assert.rejects(stay({ round: '2' }), (error: Error & { nextActions?: string[] }) => /page is gone/u.test(error.nextActions?.[0] ?? ''));
+  await assert.rejects(stay({ round: '2' }), { hint: /page is gone/u });
   assert.equal(await readStay(ws, page.id), null);
 });
 

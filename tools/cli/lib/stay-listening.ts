@@ -23,7 +23,7 @@ import type { Flags } from './args.ts';
 import { listenToPage, listeningHost, quoted, stayWait } from './page-listening.ts';
 import type { Heard, HeardEvent, ListenPage } from './page-listening.ts';
 import { defaultIsPidAlive } from './session-leases.ts';
-import type { Workspace } from './workspace.ts';
+import { withWorkspaceConfigLock, type Workspace } from './workspace.ts';
 
 /** How long nobody may write before a stay ends by itself. Every round of an open turn uses the person's plan. */
 export const DEFAULT_QUIET_MS = 2 * 3_600_000;
@@ -41,6 +41,8 @@ export interface StayRecord {
   slug: string;
   /** The conversation that stays; null where its host does not name it. */
   holder: string | null;
+  /** It named itself with `--agent-session`, so the next commands must as well. */
+  named: boolean;
   /** Conversations that stayed before it and have not been told yet. */
   replaced: string[];
   sinceMs: number;
@@ -98,10 +100,18 @@ async function writeStay(workspace: Workspace, record: StayRecord): Promise<void
   } finally { await rm(tmp, { force: true }).catch(() => {}); }
 }
 
-/** Ends the stay `id`, never one that has replaced it. */
-async function endStay(workspace: Workspace, pageId: string, id: string): Promise<void> {
-  if ((await readStay(workspace, pageId))?.id === id) await rm(pathOf(workspace, pageId), { force: true });
-}
+/** Several processes read and change these records: another conversation, its rounds, the Stop hook. */
+const locked = <T>(workspace: Workspace, run: () => Promise<T>): Promise<T> => withWorkspaceConfigLock(workspace.paths, run, 'stay.lock.sqlite');
+
+/** Changes the stay `id` as it is now, or removes it (null). False when it has ended or been replaced. */
+const change = (workspace: Workspace, pageId: string, id: string, next: (record: StayRecord) => StayRecord | null | Promise<StayRecord | null>): Promise<boolean> =>
+  locked(workspace, async () => {
+    const record = await readStay(workspace, pageId);
+    if (record?.id !== id) return false;
+    const changed = await next(record);
+    if (changed) await writeStay(workspace, changed); else await rm(pathOf(workspace, pageId), { force: true });
+    return true;
+  });
 
 /** `--for`: how long nobody may write, as `90m`, `8h` or `2d`; `always` for no limit. */
 export function quietLimit(value: string): number | null {
@@ -172,12 +182,15 @@ export async function stayOnPage(
   const base = { slug: page.slug, id: page.id, timedOut: false };
   const ended = (reason: StayEnd, extra: Partial<StayResult> = {}): StayResult => ({ ...base, ...extra, stay: { state: 'ended', reason }, next: ENDED[reason] });
 
-  let record = await readStay(workspace, page.id);
-  // Told once. Asked for again after that, this conversation takes the page back
-  if (record && me && record.holder !== me && record.replaced.includes(me)) {
+  const session = flags['agent-session'] === undefined ? '' : ` --agent-session ${quoted(flags['agent-session'])}`;
+  /** Told once. Asked for again after that, this conversation takes the page back. */
+  const replaced = () => locked(workspace, async () => {
+    const record = await readStay(workspace, page.id);
+    if (!record || !me || record.holder === me || !record.replaced.includes(me)) return false;
     await writeStay(workspace, { ...record, replaced: record.replaced.filter(id => id !== me) });
-    return ended('taken-over');
-  }
+    return true;
+  });
+  if (await replaced()) return ended('taken-over');
   if (flags.leave) {
     let posted: { operationId: string } | undefined;
     if (say !== undefined) {
@@ -185,75 +198,78 @@ export async function stayOnPage(
       try { posted = await post(owned.session, page, { text: say, handle, operationId: `stay-${randomUUID()}`, ...(options.signal ? { signal: options.signal } : {}) }); }
       finally { await owned.detach().catch(() => {}); }
     }
-    if (record) await endStay(workspace, page.id, record.id);
+    const record = await readStay(workspace, page.id);
+    if (record) await change(workspace, page.id, record.id, () => null);
     return ended('left', posted ? { posted } : {});
   }
 
-  const first = !record || record.holder !== me;
-  if (!record || first) {
-    const before = record;
-    record = { id: randomUUID(), pageId: page.id, slug: page.slug, holder: me, sinceMs: now(), activeAtMs: now(), quietMs: DEFAULT_QUIET_MS, round: asked ?? 1, heard: false, nudges: 0, failures: 0, pid: null,
-      replaced: before?.holder && me ? [...before.replaced.filter(id => id !== before.holder && id !== me), before.holder].slice(-8) : [] };
-  }
-  const round = asked ?? record.round, repeated = round < record.round;
-  record = { ...record, round, nudges: 0, pid: process.pid, ...(limit === undefined ? {} : { quietMs: limit }) };
-  await writeStay(workspace, record);
-  const { id } = record;
+  const { record, first, replay } = await locked(workspace, async () => {
+    const before = await readStay(workspace, page.id), first = before?.holder !== me || !before;
+    const record: StayRecord = first
+      ? { id: randomUUID(), pageId: page.id, slug: page.slug, holder: me, named: Boolean(session), sinceMs: now(), activeAtMs: now(), quietMs: DEFAULT_QUIET_MS, round: asked ?? 1, heard: false, nudges: 0, failures: 0, pid: null,
+        replaced: before?.holder && me ? [...before.replaced.filter(id => id !== before.holder && id !== me), before.holder].slice(-8) : [] }
+      : before;
+    // Only the last round can be asked for again, and only what it heard: after an older or an empty one this goes on
+    const replay = asked === record.round - 1 && record.heard;
+    const current = { ...record, round: replay ? record.round : Math.max(asked ?? 1, record.round), nudges: 0, pid: process.pid, ...(limit === undefined ? {} : { quietMs: limit }) };
+    await writeStay(workspace, current);
+    return { record: current, first, replay };
+  });
+  const { id } = record, following = replay ? record.round : record.round + 1;
 
   const wait = stayWait(listeningHost(env));
-  const command = (extra = '') => `tendril listen ${quoted(page.slug)} --stay --round ${round + 1}${wait.timeout ? ` --timeout ${wait.timeout}` : ''}${extra}`;
+  const stayCommand = `tendril listen ${quoted(page.slug)} --stay${session} --round`;
+  const command = (extra = '') => `${stayCommand} ${following}${wait.timeout ? ` --timeout ${wait.timeout}` : ''}${extra}`;
   const until = quietUntil(record);
   const seconds = flags.timeout === undefined ? wait.safe : Number(flags.timeout);
-  // The last round before the quiet limit is as long as what is left of it
-  const timeout = until === null || !Number.isFinite(seconds) ? seconds : Math.min(seconds, Math.max(1, Math.ceil((until - now()) / 1000)));
+  // The last round before the quiet limit is as long as what is left of it. Something said starts the limit again
+  const timeout = until === null || say !== undefined || !Number.isFinite(seconds) ? seconds : Math.min(seconds, Math.max(1, Math.ceil((until - now()) / 1000)));
   let posted: { operationId: string } | undefined;
   let result: Heard;
   try {
-    result = await listenToPage(workspace, page, { ...flags, timeout: String(timeout), ...(repeated && record.heard ? { 'replay-pending': true } : {}) }, {
+    result = await listenToPage(workspace, page, { ...flags, timeout: String(timeout), ...(replay ? { 'replay-pending': true } : {}) }, {
       ...options,
-      ready: say === undefined ? undefined : async (session, { signal }) => {
+      ready: say === undefined ? undefined : async (opened, { signal }) => {
         // The same round with the same words is the same message, even when its first result was lost
-        const operationId = `stay-${createHash('sha256').update(JSON.stringify([id, round, say])).digest('hex').slice(0, 40)}`;
-        posted = await post(session, page, { text: say, handle, operationId, signal });
+        const operationId = `stay-${createHash('sha256').update(JSON.stringify([id, asked ?? record.round, say])).digest('hex').slice(0, 40)}`;
+        posted = await post(opened, page, { text: say, handle, operationId, signal });
       },
       ended: async () => (await readStay(workspace, page.id))?.id !== id,
+      keep: write => change(workspace, page.id, id, async current => { await write(); return current; }),
     });
   } catch (error) {
     options.signal?.throwIfAborted();
-    const current = await readStay(workspace, page.id);
-    if (current?.id !== id) throw error;
+    const { code } = error as { code?: unknown };
+    let over: StayEnd | null = null;
     // A command that was wrong, or a refused message, says nothing about the page
-    if (['invalid_arguments', 'PAGE_MESSAGE_REFUSED'].includes(String((error as { code?: unknown }).code))) {
-      await writeStay(workspace, { ...current, pid: null });
-      throw error;
-    }
-    const failures = current.failures + 1, over = gone(error) ? 'page-gone' as const : failures >= MAX_FAILURES ? 'unreachable' as const : null;
-    if (over) await endStay(workspace, page.id, id); else await writeStay(workspace, { ...current, failures, pid: null });
-    throw Object.assign(error as Error, { nextActions: [over ? ENDED[over] : `You are still on the page. Run \`tendril listen ${quoted(page.slug)} --stay --round ${round}\` again in a moment; do not end your turn.`] });
+    const own = ['invalid_arguments', 'PAGE_MESSAGE_REFUSED'].includes(String(code));
+    const held = await change(workspace, page.id, id, current => {
+      if (own) return { ...current, pid: null };
+      const failures = current.failures + 1;
+      over = gone(error) ? 'page-gone' : failures >= MAX_FAILURES ? 'unreachable' : null;
+      return over ? null : { ...current, failures, pid: null };
+    });
+    if (!held || own) throw error;
+    // The same round, and the same words: they are posted once
+    throw Object.assign(error as Error, { hint: over ? ENDED[over] : `You are still on the page. Run the same command again in a moment${asked === null ? `, with --round ${record.round}` : ''}; do not end your turn.` });
   }
 
-  const current = await readStay(workspace, page.id);
-  if (current?.id !== id) {
-    if (current && me) await writeStay(workspace, { ...current, replaced: current.replaced.filter(other => other !== me) });
-    const over = ended(current ? 'taken-over' : 'left');
+  const heard = result.heard.length > 0, active = (heard && !replay) || posted !== undefined;
+  const next: StayRecord = { ...record, round: following, heard, failures: 0, pid: null, ...(active ? { activeAtMs: now() } : {}) };
+  const over = quietUntil(next), quiet = !heard && over !== null && now() >= over;
+  if (!await change(workspace, page.id, id, current => quiet ? null : { ...next, quietMs: current.quietMs })) {
+    const end = ended(await readStay(workspace, page.id) ? 'taken-over' : 'left');
+    await replaced();
     // Heard just before the end, so nobody else is told it
-    return { ...result, ...over, ...(posted ? { posted } : {}), heard: result.heard,
-      ...(result.heard.length ? { next: `Handle \`heard\` first: it reached only you. ${over.next}` } : {}) };
+    return { ...result, ...end, ...(posted ? { posted } : {}), heard: result.heard, ...(heard ? { next: `Handle \`heard\` first: it reached only you. ${end.next}` } : {}) };
   }
-  const heard = result.heard.length > 0, active = heard || posted !== undefined;
-  record = { ...current, round: round + 1, heard, failures: 0, pid: null, ...(active ? { activeAtMs: now() } : {}) };
-  const over = quietUntil(record);
-  if (!heard && over !== null && now() >= over) {
-    await endStay(workspace, page.id, id);
-    return { ...result, ...(posted ? { posted } : {}), stay: { state: 'ended', reason: 'quiet' }, next: ENDED.quiet };
-  }
-  await writeStay(workspace, record);
-  const stop = `Do not end your turn: nothing else hears this page. Only these end it: someone asks you to stop (\`tendril listen ${quoted(page.slug)} --leave\`), or a result says \`ended\`.`;
-  const intro = first && round === 1 ? ` Tell the person once that you stay on the page${record.quietMs === null ? '' : ` until nobody wrote for ${spoken(record.quietMs)}`}, that this uses their plan while it lasts, and that they can tell you to stop.` : '';
-  return { ...result, ...(posted ? { posted } : {}), ...(repeated && heard ? { repeated: true as const } : {}),
-    stay: { state: 'on', round: record.round, since: new Date(record.sinceMs).toISOString(), quietUntil: over === null ? null : new Date(over).toISOString() },
+  if (quiet) return { ...result, ...(posted ? { posted } : {}), stay: { state: 'ended', reason: 'quiet' }, next: ENDED.quiet };
+  const stop = `Do not end your turn: nothing else hears this page. Only these end it: someone asks you to stop (\`tendril listen ${quoted(page.slug)} --leave${session}\`), or a result says \`ended\`.`;
+  const intro = first && record.round === 1 ? ` Tell the person once that you stay on the page${next.quietMs === null ? '' : ` until nobody wrote for ${spoken(next.quietMs)}`}, that this uses their plan while it lasts, and that they can tell you to stop.` : '';
+  return { ...result, ...(posted ? { posted } : {}), ...(replay ? { repeated: true as const } : {}),
+    stay: { state: 'on', round: following, since: new Date(record.sinceMs).toISOString(), quietUntil: over === null ? null : new Date(over).toISOString() },
     next: heard
-      ? `Handle \`heard\` now${repeated ? ' (you asked for this round again, so look first whether you already did)' : ''}. In a page chat, answer with \`${command(' --say "…"')}\`, which posts and goes on listening (\`--say -\` reads the text from standard input). Before longer work, say so on the page first. Otherwise answer with the page's own commands, then run \`${command()}\`.${wait.note} ${stop}${intro}`
+      ? `Handle \`heard\` now${replay ? ' (you asked for this round again, so look first whether you already did)' : ''}. In a page chat, answer with \`${command(' --say "…"')}\`, which posts and goes on listening (\`--say -\` reads the text from standard input). Before longer work, say so on the page first. Otherwise answer with the page's own commands, then run \`${command()}\`.${wait.note} ${stop}${intro}`
       : `Nobody wrote, which is normal: people read and think. Run \`${command()}\` now, and say nothing about it.${wait.note} ${stop}${intro}` };
 }
 
@@ -268,26 +284,29 @@ export async function holdTurn(
 ): Promise<string | null> {
   const held: StayRecord[] = [];
   for (const record of await staysOf(workspace, sessionId)) {
-    const until = quietUntil(record);
-    if (until !== null && now >= until) { await endStay(workspace, record.pageId, record.id); continue; }
-    // A round that runs in the background is enough where its exit starts the conversation again
-    if (['claude-code', 'antigravity'].includes(host) && record.pid !== null && isPidAlive(record.pid)) continue;
-    if (record.nudges >= MAX_NUDGES) continue;
-    await writeStay(workspace, { ...record, nudges: record.nudges + 1 });
-    held.push(record);
+    await change(workspace, record.pageId, record.id, current => {
+      const until = quietUntil(current);
+      if (until !== null && now >= until) return null;
+      // A round that runs in the background is enough where its exit starts the conversation again
+      const wakes = ['claude-code', 'antigravity'].includes(host) && current.pid !== null && isPidAlive(current.pid);
+      if (wakes || current.nudges >= MAX_NUDGES) return current;
+      held.push(current);
+      return { ...current, nudges: current.nudges + 1 };
+    });
   }
   if (!held.length) return null;
+  const named = (record: StayRecord): string => record.named && record.holder ? ` --agent-session ${quoted(record.holder)}` : '';
   return [
     `You are still staying on ${held.map(record => `the page ${record.slug}`).join(' and ')}, and once your turn ends nobody hears it.`,
-    ...held.map(record => `Go on now: \`tendril listen ${quoted(record.slug)} --stay --round ${record.round}\`.`),
+    ...held.map(record => `Go on now: \`tendril listen ${quoted(record.slug)} --stay${named(record)} --round ${record.round}\`.`),
     'People on the page do not see what you write here: tell them there, with --say.',
-    `If you were asked to stop, or you need an answer here first, leave on purpose: ${held.map(record => `\`tendril listen ${quoted(record.slug)} --leave\``).join(', ')}.`,
+    `If you were asked to stop, or you need an answer here first, leave on purpose: ${held.map(record => `\`tendril listen ${quoted(record.slug)} --leave${named(record)}\``).join(', ')}.`,
   ].join(' ');
 }
 
 /** A conversation that ended stays on no page. */
 export async function endStaysOf(workspace: Workspace, sessionId: string): Promise<void> {
-  for (const record of await staysOf(workspace, sessionId)) await endStay(workspace, record.pageId, record.id);
+  for (const record of await staysOf(workspace, sessionId)) await change(workspace, record.pageId, record.id, () => null);
 }
 
 async function staysOf(workspace: Workspace, sessionId: string): Promise<StayRecord[]> {

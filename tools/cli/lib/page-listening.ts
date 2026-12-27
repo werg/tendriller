@@ -156,10 +156,10 @@ export function listeningSteps(
   const wakes: Record<string, string> = {
     'claude-cloud': `This cloud session pauses when it is idle, which ends any command here. To be woken, use the Tendriller connector (${service}/mcp, added once in claude.ai connector settings): call wait_for_messages({"page":"${id}"}). Where it answers with a task, the task ending can start the session again; once a rehearsal showed that on this host, leave the page and end your turn instead of staying.`,
     'claude-code': `Its exit starts this conversation again with what the person wrote.`,
-    codex: 'To be woken after the turn ends, supervise consumers/codex-queue.mjs (docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge).',
-    antigravity: 'To be woken after the turn ends, supervise consumers/antigravity-bridge.mjs (docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge).',
+    codex: 'To be woken instead of staying, supervise consumers/codex-queue.mjs (docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge).',
+    antigravity: 'To be woken instead of staying, supervise consumers/antigravity-bridge.mjs (docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge).',
   };
-  const wake = wakes[host] ?? `To be woken after the turn ends, use the Tendriller connector (${service}/mcp) and wait_for_messages({"page":"${id}"}), or the route for your host in docs/CONVERSATION_DELIVERY.md.`;
+  const wake = wakes[host] ?? `To be woken instead of staying, use the Tendriller connector (${service}/mcp) and wait_for_messages({"page":"${id}"}), or the route for your host in docs/CONVERSATION_DELIVERY.md.`;
   const now = holds === 'background'
     ? `Run \`${command ?? `tendril listen ${slug}`}\` now as a background command, before you give anyone the page.`
     : command
@@ -471,7 +471,7 @@ export async function listenToPage(
   workspace: Workspace,
   page: ListenPage,
   flags: Flags,
-  { signal, env = process.env, attach, ensure = ensureAgentRunning, sessionId = null, announce, ready, ended }: {
+  { signal, env = process.env, attach, ensure = ensureAgentRunning, sessionId = null, announce, ready, ended, keep: keepPlace = async write => { await write(); return true; } }: {
     signal?: AbortSignal;
     env?: Record<string, string | undefined>;
     attach: ListenAttach;
@@ -480,8 +480,10 @@ export async function listenToPage(
     announce?: Announce;
     /** Runs once the page is open, before the first read. */
     ready?: ((session: AttachedSession, options: { signal: AbortSignal }) => Promise<void>) | undefined;
-    /** Asked after every read: whether nobody waits for this result any more. Then nothing counts as heard. */
+    /** Asked after every read: whether nobody waits for this result any more. */
     ended?: (() => Promise<boolean>) | undefined;
+    /** Keeps the place read up to, or answers false when somebody else listens now: then nothing counts as heard. */
+    keep?: ((write: () => Promise<void>) => Promise<boolean>) | undefined;
   },
 ): Promise<Heard> {
   const requested = flags.timeout === undefined ? 1800 : Number(flags.timeout);
@@ -499,7 +501,8 @@ export async function listenToPage(
   const steps = listeningSteps(listeningHost(env), { slug: page.slug, id: page.id, service: String(workspace.config.service ?? '').replace(/\/+$/u, '') });
   let owned: { session: AttachedSession; detach(): Promise<unknown> } | undefined;
   let card: { close?(): unknown } | null | void | undefined;
-  let before: { earlier?: HeardEvent[] } = {};
+  let before: { earlier?: HeardEvent[] } = {}, prepared = false;
+  const gone = (): Heard => ({ slug: page.slug, id: page.id, heard: [], timedOut: false, ...before, next: 'You are not listening any more.' });
   try {
     if (!noAutoAgent(flags, env)) await ensure(workspace, { ...(flags.cli ? { cli: flags.cli } : {}), idleGraceSec: 120, waitMs: AGENT_START_MS, signal: lifetime });
     owned = await attach(page.slug, { signal: lifetime, autoStart: !noAutoAgent(flags, env), waitMs: PAGE_OPEN_MS });
@@ -508,6 +511,7 @@ export async function listenToPage(
     // one check says what is there now, so it asks first
     const synced = !once || await catchUp(session, lifetime);
     await ready?.(session, { signal: lifetime });
+    prepared = true;
     const ignored = await agentKeys(workspace, page, lifetime);
     if (session.identity?.id) ignored.add(String(session.identity.id).toLowerCase());
     if (session.identity?.publicKey) {
@@ -538,16 +542,16 @@ export async function listenToPage(
       lifetime.throwIfAborted();
       const { events, next } = await readHeard(session, cursor, ignored, rejected, lifetime);
       cursor = next;
-      // Whoever listens in place of this reads on from the kept place, so what was read here stays unread
-      if (await ended?.()) return { slug: page.slug, id: page.id, heard: [], timedOut: false, ...before, next: 'You are not listening any more.' };
       if (events.length) {
-        await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: [...rejected], ...before });
+        // Whoever listens in place of this reads on from the kept place, so what was read here stays unread
+        if (!await keepPlace(() => writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: [...rejected], ...before }))) return gone();
         return { slug: page.slug, id: page.id, heard: events, timedOut: false, ...before, ...(synced ? {} : { synced }),
           next: `Act on this, answer on the page, then listen again: \`tendril listen ${quoted(page.slug)}\`. If this output is lost, \`tendril listen ${quoted(page.slug)} --replay-pending\` returns it again.` };
       }
       if (once || (replay && 'earlier' in before)) return { slug: page.slug, id: page.id, heard: [], timedOut: once, ...before,
         ...(synced ? {} : { synced }),
         next: `${!synced ? 'The page\'s log did not answer just now, so this is only what had arrived here before. Check again.' : 'earlier' in before ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
+      if (await ended?.()) return gone();
       // Close the read/subscribe gap: read again after each change, and at least every five seconds
       const rescan = AbortSignal.timeout(5_000);
       try { for await (const _ of session.changes({ signal: AbortSignal.any([lifetime, rescan]) })) break; }
@@ -555,6 +559,7 @@ export async function listenToPage(
     }
   } catch (error) {
     signal?.throwIfAborted();
+    if (timeout.aborted && owned && !prepared) throw fail('PAGE_MESSAGE_UNCONFIRMED', 'The page did not confirm the message in time, so people may not see it yet.');
     if (timeout.aborted && owned) return { slug: page.slug, id: page.id, heard: [], timedOut: true, ...before, next: `Nobody wrote in ${requested} s. You are not listening any more. ${steps.now}` };
     if (timeout.aborted) throw fail('OWNER_UNREACHABLE', 'The agent program did not open this page before the deadline; see .tendriller/agent/on-demand.log.');
     throw error;

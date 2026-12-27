@@ -82,10 +82,10 @@ The rules for the agent, which each result repeats in `next`:
 | Nobody wrote for two hours (`--for 30m`, `--for 8h` or `--for always` changes it). An answer of the agent counts as activity | The result says `ended`, `quiet`. It tells the person that it no longer hears the page |
 | Another conversation of the same workspace stays on the page | `ended`, `taken-over`. It does not listen again, so that two do not answer |
 | The page is gone, or the agent's grant is | The command fails and says so. It does not listen again |
-| Three rounds in a row fail | The same. Before that, it runs the same round again |
+| Three rounds in a row fail | The same. Before that, it runs the same command again, as `hint` in the error says |
 | The host ends the turn, or its machine | Nothing here can prevent that. What people wrote is kept, and the next `tendril listen` shows it |
 
-**Rounds are numbered.** Each result names the next number. Asked for again under its old number, a round returns what it heard once more, marked `repeated`, and posts its `--say` only once. So a result that was cut off is not lost. The number also makes each command differ, because some hosts stop an agent that repeats one command.
+**Rounds are numbered.** Each result names the next number. The last round, asked for again under its number, returns what it heard once more, marked `repeated`, and posts its `--say` only once. So a result that was cut off is not lost. The number also makes each command differ, because some hosts stop an agent that repeats one command.
 
 **The Stop hook holds the turn.** With the [session hooks](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) installed (Claude Code, Codex, Antigravity), an agent that ends its turn while it stays on a page is sent back to listen, at most twice without a round in between. Without them the rules above are all that holds it, and a model can still forget them.
 
