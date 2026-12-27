@@ -18,12 +18,6 @@ export const EXPIRES = 'lifetime_expires_at';
 export const EPHEMERAL_TTL = DAY;
 const recovery = new WeakMap<Tendril, Promise<void>>();
 
-/** A pending downgrade reserves the local commit boundary before account I/O. */
-export function hasResidentStorage(t: Pick<Tendril, 'db'>): boolean {
-  return !!t.db.get('owner_account', null) && t.db.get<Lifetime>('lifetime', 'ad_hoc') === 'resident'
-    && t.db.get<Settled | null>(PENDING, null) !== 'ad_hoc';
-}
-
 export function lifetimeChangePending(t: Pick<Tendril, 'db'>): boolean {
   return t.db.get<Settled | null>(PENDING, null) !== null;
 }

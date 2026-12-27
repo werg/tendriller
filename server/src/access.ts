@@ -83,9 +83,6 @@ export function agentScopes(value: unknown, fallback: readonly AgentScope[] = AG
       value.some(scope => !AGENT_SCOPES.includes(scope))) throw new HttpError(400, 'invalid_agent_scopes');
   return AGENT_SCOPES.filter(scope => value.includes(scope));
 }
-export function requireAccess(principal: Principal, action: AccessAction): void {
-  if (!allows(principal, action)) throw new HttpError(403, 'forbidden');
-}
 
 /** The page's synchronous mirror of one agent grant. D1 remains the routing index. */
 export interface LocalAgentGrant { agent_id: string; handle: string; bio: string; public_key: string; wrap_key: string; scopes: AgentScope[]; revision: number; granted_by: string; granted_at: number }

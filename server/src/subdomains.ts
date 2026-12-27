@@ -153,8 +153,6 @@ export function normalizePageSubdomain(raw: string, env: Env): string | null {
  */
 const subdomainRows = new TtlCache<PageSubdomainRow | null>(20_000, 10_000, 2048);
 
-export function invalidateSubdomainCache(): void { subdomainRows.clear(); }
-
 /** Cached routing row for a named page label (absent labels are cached too). */
 export async function lookupSubdomainLabel(env: Env, label: string): Promise<PageSubdomainRow | null> {
   if (!env.ACCOUNTS) return null;

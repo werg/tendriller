@@ -216,13 +216,3 @@ export async function handleBootstrapRelease(t: Tendril, req: Request, by: strin
   notifyPublicationWatchers(t);
   return json({ branch, treeRoot: release.treeRoot, version, served: true });
 }
-
-/** The release each branch serves now, from the log (or the bootstrap release before it has one). */
-export function servedLogReleases(t: Tendril): Record<string, { treeRoot: string; version: number }> {
-  const out: Record<string, { treeRoot: string; version: number }> = {};
-  for (const row of t.db.all<{ k: string }>("SELECT k FROM meta WHERE k LIKE 'log_release:%'")) {
-    const value = t.db.get<{ treeRoot: string; version: number } | null>(row.k, null);
-    if (value) out[row.k.slice('log_release:'.length)] = value;
-  }
-  return out;
-}
