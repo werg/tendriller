@@ -19,7 +19,6 @@ import { createSourceRepo, readSourceTreeText } from '../../contract/source.ts';
 import type { SourceQueryAnswers } from '../../contract/source-types.d.mts';
 import { localVfsAdapter } from '../../docs/tutorial/shared/helpers/local-sandbox.ts';
 import { currentSourceHeadSha } from '../../docs/tutorial/shared/helpers/source-preview.ts';
-import { selectWriteTopicsForCommand } from '../../session/os-bridge.ts';
 import { WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.ts';
 import './helpers/core-from-source.ts';
 import { fake } from './helpers/fake.ts';
@@ -32,11 +31,6 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const identity = createLogIdentity();
   const genesis = await createLog(host, {
     creator: identity, creatorAccountId: 'unified-tester',
-    domains: [{
-      domain: 'os',
-      isDefaultDomain: true,
-      topics: ['vfs', 'os/desktop', 'db', 'source', 'wm'],
-    }],
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -53,18 +47,18 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const wmHash = await app.cas.put(new TextEncoder().encode(WM_REDUCER_SOURCE), [], 'public');
   const allImports = { ...std, 'app/wm': `cas:sha256-${wmHash}` };
   const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: allImports, config: runConfig })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'db', module: std['chronolog/sql'], imports: allImports, config: runConfig })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: allImports, config: runConfig })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'wm', module: allImports['app/wm'], imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'db', module: std['chronolog/sql'], imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'wm', module: allImports['app/wm'], imports: allImports, config: runConfig })).ok, true);
   await app.sync();
 
   const shellWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')));
   const builderWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-tools/artifacts/tendril-build.wasm')));
   const sqliteWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-tools/artifacts/sqlite3.wasm')));
-  await createOs(app, { name: 'desktop', domain: 'os', drive: 'vfs', shellWasmBytes });
-  await installSandboxBuilder(app, { topic: 'os/desktop', domain: 'os', wasmBytes: builderWasmBytes });
-  await installTendrillerSdkPackage(app, { topic: 'os/desktop', domain: 'os' });
+  await createOs(app, { name: 'desktop', drive: 'vfs', shellWasmBytes });
+  await installSandboxBuilder(app, { topic: 'os/desktop', wasmBytes: builderWasmBytes });
+  await installTendrillerSdkPackage(app, { topic: 'os/desktop' });
   // Install sqlite3 as /pkg/sqlite3 WITH pre-instrumented `tool.builds` pinned!
   const sqlitePkg = await putWasiToolPackage(app.cas, {
     name: 'sqlite3',
@@ -85,16 +79,13 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     path: '/db/exec',
     content: "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT);\nINSERT INTO tasks VALUES (1, 'Unified FS'), (2, 'Plan 9 DB');\n",
     topic: 'os/desktop',
-    domain: 'os',
   });
   assert.equal(dbWrite.ok, true);
 
   // Query live `/db/main.sqlite` directly using REAL `sqlite3.wasm` over zero-copy MerklePageFile!
   const sqlQuery = await invokeLogTool(app, {
     topic: 'os/desktop',
-    domain: 'os',
     preview: false,
-    ephemeral: 'always',
     cmd: 'sqlite3 /db/main.sqlite "SELECT id, title FROM tasks ORDER BY id"',
   });
   assert.equal(sqlQuery.accepted, true);
@@ -104,7 +95,6 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   // Direct writable `sqlite3 /db/main.sqlite "INSERT ..."` (auto-forwards mutations to `/db/exec` + auto-infers `db` write topic!)
   const directWrite = await invokeLogTool(app, {
     topic: 'os/desktop',
-    domain: 'os',
     preview: false,
     cmd: `sqlite3 /db/main.sqlite "INSERT INTO tasks VALUES (3, 'Direct SQLite Write'); SELECT COUNT(*) FROM tasks;"`,
   });
@@ -115,9 +105,9 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.deepEqual(verifyDirect.rows, [['Direct SQLite Write']], 'direct sqlite3 /db/main.sqlite INSERT persisted to db topic');
 
   // Read live table views & DDL via `page_fs`
-  const jsonl = await pageFsOp(app, { op: 'read', path: '/db/db/tables/tasks.jsonl', topic: 'os/desktop', domain: 'os' });
+  const jsonl = await pageFsOp(app, { op: 'read', path: '/db/db/tables/tasks.jsonl', topic: 'os/desktop' });
   assert.equal(jsonl.content, '{"id":1,"title":"Unified FS"}\n{"id":2,"title":"Plan 9 DB"}\n{"id":3,"title":"Direct SQLite Write"}\n');
-  const ddl = await pageFsOp(app, { op: 'read', path: '/db/db/schema.sql', topic: 'os/desktop', domain: 'os' });
+  const ddl = await pageFsOp(app, { op: 'read', path: '/db/db/schema.sql', topic: 'os/desktop' });
   assert.match(ddl.content ?? '', /CREATE TABLE tasks/u);
 
   // 2. /src: Write page source directly to `/src` -> auto-commits deterministic Git commits to `chronolog/source`!
@@ -126,21 +116,18 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     path: '/src/tendril.json',
     content: JSON.stringify({ format: 'tendriller-page/v1', entry: 'page.mjs', html: 'index.html' }, null, 2) + '\n',
     topic: 'os/desktop',
-    domain: 'os',
   });
   await pageFsOp(app, {
     op: 'write',
     path: '/src/index.html',
     content: '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>\n',
     topic: 'os/desktop',
-    domain: 'os',
   });
   await pageFsOp(app, {
     op: 'write',
     path: '/src/page.mjs',
     content: 'export const greeting = "hello from /src";\nconsole.log(greeting);\n',
     topic: 'os/desktop',
-    domain: 'os',
   });
 
   const srcSummary = await app.query('source', { kind: 'summary' }) as SourceQueryAnswers['summary'];
@@ -152,15 +139,16 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.equal(await currentSourceHeadSha(noDrive, app, '/src'), srcSummary.head);
 
   // A private sandbox prints what its commands print, saved or not
-  const branch = await app.branch({ domain: 'os' });
+  const branch = await app.branch();
   try {
     const sandbox = localVfsAdapter(branch as unknown as Parameters<typeof localVfsAdapter>[0], 'vfs', { osTopic: 'os/desktop' });
-    for (const mode of ['commit', 'ephemeral'] as const) {
-      const ran = await sandbox.run('echo private; ls /nowhere', { mode, cwd: '/mnt' });
-      assert.equal(ran.stdout, 'private\n', `${mode}: ${ran.stderr}`);
-      assert.equal(ran.ok, false, mode);
-      assert.notEqual(ran.exitCode, 0, mode);
-      assert.notEqual(ran.stderr, '', mode);
+    for (const preview of [false, true]) {
+      const ran = await sandbox.run('echo private; ls /nowhere', { preview, cwd: '/mnt' });
+      const how = preview ? 'preview' : 'run';
+      assert.equal(ran.stdout, 'private\n', `${how}: ${ran.stderr}`);
+      assert.equal(ran.ok, false, how);
+      assert.notEqual(ran.exitCode, 0, how);
+      assert.notEqual(ran.stderr, '', how);
     }
     assert.equal((await sandbox.run('echo fine', { cwd: '/mnt' })).ok, true);
   } finally { await branch.close(); }
@@ -172,9 +160,8 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     oldText: 'hello from /src',
     newText: 'unified /src v2',
     topic: 'os/desktop',
-    domain: 'os',
   });
-  const readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/desktop', domain: 'os' });
+  const readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/desktop' });
   assert.match(readBack.content ?? '', /unified \/src v2/u);
   const editedHead = await currentSourceHeadSha(noDrive, app, '/src');
   assert.match(editedHead ?? '', /^[0-9a-f]{40}$/u);
@@ -184,7 +171,6 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   // Build directly from `/src` via `page_build` (`pageDir: 'auto'`) with zero copying into `/mnt`!
   const built = await buildPageOnSandbox(app, {
     topic: 'os/desktop',
-    domain: 'os',
     pageDir: 'auto',
     outDir: '/mnt/dist',
     preview: true,
@@ -206,13 +192,12 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     path: '/sys/topics/wm/ctl',
     content: JSON.stringify({ command: 'setDesktopMeta', arguments: { name: 'Plan 9 Unified VM', description: 'Live via /sys/topics/wm/ctl' } }) + '\n',
     topic: 'os/desktop',
-    domain: 'os',
   });
-  const wmJson = await pageFsOp(app, { op: 'read', path: '/sys/topics/wm.json', topic: 'os/desktop', domain: 'os' });
+  const wmJson = await pageFsOp(app, { op: 'read', path: '/sys/topics/wm.json', topic: 'os/desktop' });
   const parsedWm = JSON.parse(wmJson.content ?? '{}') as { desktopMeta?: { name?: string } };
   assert.equal(parsedWm.desktopMeta?.name, 'Plan 9 Unified VM');
 
-  const procInfo = await pageFsOp(app, { op: 'read', path: '/proc/self/info.json', topic: 'os/desktop', domain: 'os' });
+  const procInfo = await pageFsOp(app, { op: 'read', path: '/proc/self/info.json', topic: 'os/desktop' });
   const parsedProc = JSON.parse(procInfo.content ?? '{}') as { sourceTopic?: string; dbTopics?: string[] };
   assert.equal(parsedProc.sourceTopic, 'source');
   assert.deepEqual(parsedProc.dbTopics, ['db']);
@@ -300,37 +285,24 @@ test('a many-file source commit uploads in batches, and shell commands infer the
   assert.match(committed2.commitSha, /^[0-9a-f]{40}$/u);
   const newPuts = putCount - putsBeforeSecond;
   assert.ok(newPuts <= 6, `expected <= 6 CAS puts (2 changed blobs + 3 changed trees) on incremental files commit, got ${newPuts}`);
-
-  // 4. Unified browser os-bridge write-topic inference via contract/sandbox-tools.ts
-  const allTopics = ['db', 'source', 'wm', 'mail', 'sudo'];
-  assert.deepEqual(selectWriteTopicsForCommand('ls /mnt/shared', allTopics), []);
-  assert.deepEqual(selectWriteTopicsForCommand('sqlite3 /db/main.sqlite "INSERT INTO t VALUES (1)"', allTopics), ['db']);
-  assert.deepEqual(selectWriteTopicsForCommand('sed -i s/a/b/ /src/page.mjs', allTopics), ['source']);
-  assert.deepEqual(selectWriteTopicsForCommand('echo "{}" > /sys/topics/wm/ctl', allTopics), ['wm']);
 });
 
-test('write-topic inference, /src edits and searches, and preview stylesheets', async () => {
-  const { inferChronologWriteTopics, pageFsOp: fsOp } = await import('../../contract/sandbox-tools.ts');
+test('/src edits and searches, and preview stylesheets', async () => {
+  const { pageFsOp: fsOp } = await import('../../contract/sandbox-tools.ts');
   const { buildPreviewDocument } = await import('../../docs/tutorial/templates/desktop/live-preview.ts');
 
-  // Read-only inspection of control files must not trigger write inference
-  assert.deepEqual(inferChronologWriteTopics('ls -l /db/exec /sys/topics/wm/ctl', null, '/mnt', ['vfs', 'db', 'wm']), []);
-  assert.deepEqual(inferChronologWriteTopics('sqlite3 /db/main.sqlite < seed.sql', null, '/mnt', ['vfs', 'db']), ['db']);
-  assert.deepEqual(inferChronologWriteTopics('sqlite3 main.sqlite "INSERT INTO t VALUES (1)"', null, '/db', ['vfs', 'db']), ['db']);
-  assert.deepEqual(inferChronologWriteTopics('touch foo.txt', null, '/src2', ['vfs', 'source']), []);
-
-  // pageFsOp on /src: rejects empty oldText, preserves $& in newText, forwards operationId & resolved domain, adds -- to rg
-  const calls: { domain?: string; operationId?: string; updates: { input: { command: { stdin?: string; argv?: string[] } } }[] }[] = [];
+  // pageFsOp on /src: rejects empty oldText, preserves $& in newText, forwards operationId, adds -- to rg
+  const calls: { operationId?: string; updates: { input: { command: { stdin?: string; argv?: string[] } } }[] }[] = [];
   const simCalls: { input: { command: { argv: string[] } } }[][] = [];
   const fakeSession = {
-    genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'source'] }] },
-    authority: { latest: () => ({ registers: { bindings: new Map([['os/desktop', { domain: 'app' }]]) } }) },
+    genesis: { settings: {} },
+    readView: async () => ({ topics: ['os/desktop', 'vfs', 'source'], query: async () => null, release() {} }),
     query: async (_topic: string, q: { query?: string; operationId?: string } | null) => {
       if (q?.query === 'result') return { operationId: q.operationId, result: { exitCode: 0, stdout: '', stderr: '' } };
       return { format: 'chronolog-tool/v1' };
     },
-    submit: async ({ domain, operationId, updates }: { domain?: string; operationId?: string; updates: { input: { command: { stdin?: string; argv?: string[] } } }[] }) => {
-      calls.push({ domain, operationId, updates });
+    submit: async ({ operationId, updates }: { operationId?: string; updates: { input: { command: { stdin?: string; argv?: string[] } } }[] }) => {
+      calls.push({ operationId, updates });
       return {
         materialized: async () => ({ outcome: 'accepted' }),
       };
@@ -353,7 +325,6 @@ test('write-topic inference, /src edits and searches, and preview stylesheets', 
     op: 'edit', path: '/src/a.mjs', oldText: 'PRICE', newText: "'$&'", topic: 'os/desktop', operationId: 'stable-edit-1',
   });
   assert.equal(edited.operationId, 'stable-edit-1');
-  assert.equal(calls.at(-1)?.domain, 'app');
   assert.equal(calls.at(-1)?.operationId, 'stable-edit-1');
   assert.equal(calls.at(-1)?.updates[0].input.command.stdin, "const x = '$&';\n");
 
@@ -382,12 +353,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: 'private-src-owner',
-    domains: [{
-      domain: 'app',
-      privacy: { content: { group: groupId } },
-      isDefaultDomain: true,
-      topics: ['vfs', 'os/dev', 'source', 'tendriller.releases'],
-    }],
+    settings: { '/': { readers: { group: groupId } } },
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
   const app = await LogApplicationSession.open({
@@ -404,15 +370,15 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
 
   const std = await seedStandardModules(app.cas);
   const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: runConfig })).ok, true);
   await app.sync();
 
   const shellWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')));
   const builderWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-tools/artifacts/tendril-build.wasm')));
-  await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', shellWasmBytes });
-  await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
-  await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app' });
+  await createOs(app, { name: 'dev', drive: 'vfs', shellWasmBytes });
+  await installSandboxBuilder(app, { topic: 'os/dev', wasmBytes: builderWasmBytes });
+  await installTendrillerSdkPackage(app, { topic: 'os/dev' });
 
   // 1. Write source files directly into `/src` on the PRIVATE page (auto-sealed via convergent private ContentReferences!)
   await pageFsOp(app, {
@@ -420,21 +386,18 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
     path: '/src/tendril.json',
     content: JSON.stringify({ format: 'tendriller-page/v1', entry: 'page.mjs', html: 'index.html' }, null, 2) + '\n',
     topic: 'os/dev',
-    domain: 'app',
   });
   await pageFsOp(app, {
     op: 'write',
     path: '/src/index.html',
     content: '<!doctype html><html><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>\n',
     topic: 'os/dev',
-    domain: 'app',
   });
   await pageFsOp(app, {
     op: 'write',
     path: '/src/page.mjs',
     content: 'export const secretBanner = "encrypted-src-v1";\n',
     topic: 'os/dev',
-    domain: 'app',
   });
 
   // Verify the commit in `source` stores sealed `authored-content-v1` ContentReferences (NEVER plaintext public refs!)
@@ -454,9 +417,8 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
     oldText: 'encrypted-src-v1',
     newText: 'encrypted-src-v2',
     topic: 'os/dev',
-    domain: 'app',
   });
-  const readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/dev', domain: 'app' });
+  const readBack = await pageFsOp(app, { op: 'read', path: '/src/page.mjs', topic: 'os/dev' });
   assert.match(readBack.content ?? '', /encrypted-src-v2/u);
 
   // Verify `createSourceRepo` can ALSO read the exact same private commits written from `/src`!
@@ -474,7 +436,6 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   const { next: beforeBuild } = await app.history({ tail: true, limit: 1 });
   const built = await buildPageOnSandbox(app, {
     topic: 'os/dev',
-    domain: 'app',
     pageDir: 'auto',
     preview: true,
     minify: true,

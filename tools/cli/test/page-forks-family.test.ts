@@ -15,7 +15,6 @@ const BOARD = `export default {
   reduce(state, tx) { return { ok: true, state: [...(Array.isArray(state) ? state : []), String(tx.payload.text)] }; },
   query(state) { return Array.isArray(state) ? state : []; },
 };`;
-const DOMAINS = [{ domain: 'app', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['board'] }];
 
 type LogOrigin = Parameters<typeof createLog>[1]['origin'];
 
@@ -23,11 +22,11 @@ async function page(host: LogService, owner: LogPrincipalIdentity, origin?: LogO
   // Following carries the final history (`familyFacts`): the host anchors these logs, as a page's host
   // does, with windows short enough for a test (a log naming no finality takes Chronolog's ten minutes)
   const finality = notaryPolicy(host.identity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 });
-  const genesis = await createLog(host, { creator: owner, domains: DOMAINS, finality, ...(origin ? { origin } : {}) });
+  const genesis = await createLog(host, { creator: owner, finality, ...(origin ? { origin } : {}) });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, writeTarget: 'family' });
   await app.sync();
   const module = `cas:sha256-${await app.cas.put(new TextEncoder().encode(BOARD), [], 'public')}`;
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'board', module, initialState: [] })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'board', module, initialState: [] })).ok, true);
   await app.sync();
   return app;
 }

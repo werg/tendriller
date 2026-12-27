@@ -1,8 +1,8 @@
 // First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
 import { engineSupport } from './engine-support.ts';
-import { resolveDesktopDomain } from './domain-id.ts';
 import { agentActivityWord, renderAgentPresenceBar, renderPresenceListEl } from './desktop-agent-presence.ts';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess } from './startup.ts';
+import { createAheadTrials } from './start-ahead.ts';
 import { shouldUpdateMountedWindow } from './window-update.ts';
 import type { createProcessPrefetcher as CreateProcessPrefetcher, createShellWarmer as CreateShellWarmer } from './terminal-launcher.ts';
 import { createProcsWindowMounter, createShellWindowMounter } from './shell-window.ts';
@@ -17,7 +17,6 @@ import { stepUpdate, submitPrivate } from './process-submit.ts';
 import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from './appearance.ts';
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated, sessionChipLabel, sessionChipName } from './desktop-a11y.ts';
 import { reopenWindowArgs, windowClosePlan } from './window-close.ts';
-import { deliveryProblem, slowConfirmation } from './saving-status.ts';
 import { announce, reducedMotion, sound, toast } from './desktop-design.ts';
 import { builtin, warmLinkedApp } from './app-assets.ts';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.ts';
@@ -26,7 +25,7 @@ import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
-import { describeOsProgram, isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
+import { isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { stepOutputReader } from '@chronolog/wasm-os/run-output';
 import { closeDesktopDock, mountDesktopDock } from './dock.ts';
 import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.ts';
@@ -70,7 +69,6 @@ import { lazyModule } from './lazy-loader.ts';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session';
 import type { classifyEffectCommand as ClassifyEffectCommand } from '@chronolog/wasm-os/effect-jobs';
 import type { foregroundArgv as ForegroundArgv, processTreeTopic as ProcessTreeTopic } from '@chronolog/wasm-os/jobs';
-import type { DriveReads } from '@chronolog/wasm-os/proc-interactions';
 import type { OsSubmission, ProcMap, ProcRecord, ProcStep, Tty } from '@chronolog/wasm-os/shapes';
 import type { BrowserForkConfiguration } from '@tendriller/core/browser-forks';
 import type { BrowserOwnerAttachment, BrowserPageSession } from '@tendriller/core/browser-owner';
@@ -78,7 +76,7 @@ import type { createOsBridge } from '@tendriller/core/os-bridge';
 import type { PageConfiguration as BootPageConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import type { DeepLinkResult } from '@tendriller/kit/helpers/deep-link';
 import type { DemandSession } from '@tendriller/kit/helpers/demand';
-import type { roomProcessPermissions as RoomProcessPermissions, templateForkUpdates as TemplateForkUpdates, terminalJobUpdates as TerminalJobUpdates } from '@tendriller/kit/helpers/provisional-proc';
+import type { roomProcessPermissions as RoomProcessPermissions, terminalJobUpdates as TerminalJobUpdates } from '@tendriller/kit/helpers/proc-operation';
 import type { createTerminalWidget as CreateTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
 import type { createAdmissionCache, DesktopSnapshot, DesktopWindow } from './desktop-store.ts';
 import type { PageSimulate } from './egress-approval.ts';
@@ -88,13 +86,13 @@ import type { NameState } from './name-prompt.ts';
 import type { Pane } from './observed-window.ts';
 import type { InstalledPackage } from './portable-apps.ts';
 import type { ProcWindow } from './process-views.ts';
+import type { WindowStatus } from './process-draft.ts';
 import { gameStartsHere, liveGame, startCommands, type LiveGame } from './live-games.ts';
 import type { GameStart } from './live-view.ts';
 import type { GameMoment } from './live-replay.ts';
 import type { GamePlace } from './live-runs.ts';
 import type { LiveTree } from '@chronolog/wasm-os/live-session';
 import type { GameSeat } from './moderation.ts';
-import type { FileVersionCache } from './startup.ts';
 import type { runOutput } from './trust-ui.ts';
 import type { RoomMeta } from './vm-hub-controller.ts';
 import type { RunningEntry } from './window-close.ts';
@@ -181,7 +179,6 @@ export interface MountedWindow {
   group: WindowGroup | null;
   processGroup: ProcessGroup | null;
   viewersEl: HTMLElement;
-  slowSave: ReturnType<typeof slowConfirmation>;
   forkRun?: ForkSource['run'];
   presenceUi?: { destroy(): unknown } | null;
   shown?: boolean;
@@ -229,7 +226,7 @@ export type PageSnapshot = Partial<DesktopSnapshot> & Pick<DesktopSnapshot, 'wm'
 export interface WindowController {
   update?: (win?: DesktopWindow, extra?: { vfsLastOpId?: string | null }) => unknown;
   destroy?: () => unknown;
-  flush?: (options?: { requireSaved?: boolean; background?: boolean }) => Promise<unknown>;
+  flush?: (options?: { done?: boolean; requireSaved?: boolean; background?: boolean }) => Promise<unknown>;
   focus?: () => unknown;
   fit?: () => unknown;
   visibility?: (visible: boolean) => unknown;
@@ -273,7 +270,6 @@ export interface DesktopContext {
   foregroundArgv: typeof ForegroundArgv;
   processTreeTopic: typeof ProcessTreeTopic;
   roomProcessPermissions: typeof RoomProcessPermissions;
-  templateForkUpdates: typeof TemplateForkUpdates;
   terminalJobUpdates: typeof TerminalJobUpdates;
   mountTuiBody: ReturnType<Runtime['desktopProcessViews']>['mountTuiBody'];
   nudgeEgress: () => { ready: boolean; activeCount: number };
@@ -294,7 +290,6 @@ export interface DesktopContext {
   ensureLocalSandboxBranch: (place?: string | null) => DesktopBranch;
   focusAnyWindow: (win: DesktopWindow) => void;
   getLive: () => { refresh(): Promise<unknown> };
-  getMember: () => boolean;
   getOs: () => DesktopOs;
   getPrefetchProcess: () => ReturnType<typeof CreateProcessPrefetcher> | null;
   getSession: () => DesktopSession;
@@ -310,7 +305,10 @@ export interface DesktopContext {
   progress: <T>(title: string, task: (...args: Parameters<Parameters<ReturnType<typeof createActivityTracker>['track']>[1]>) => T | Promise<T>) => Promise<T>;
   reportError: (error: unknown) => void;
   scheduleShellWarm: (branch?: DesktopBranch | Promise<DesktopBranch> | null, options?: { prefetchOnly?: boolean }) => void;
-  scheduleWarmTemplatePrefetch: (priority?: 'idle' | 'high') => void;
+  /** Programs started ahead of their launch, across the terminals. */
+  aheadTrials: ReturnType<typeof createAheadTrials>;
+  /** Simulate `updates` where a window of this kind writes; nothing is written. */
+  previewLaunch: (win: { isLocal?: boolean; forkId?: string }, updates: unknown[], selectProcess: { topic: string; pid: string }) => Promise<unknown>;
   startProcApp: (appName: string, options: { kind?: string; tty?: Tty | null; args?: string[]; forceLocal?: boolean; forceShared?: boolean }, report?: unknown) => Promise<unknown>;
   submitLocalProcBatch: (updates: (DesktopUpdate | ReturnType<DesktopContext['terminalJobUpdates']>[number])[], options?: { authorTimeMs?: number; signal?: AbortSignal; operationId?: string }, place?: string | null) => Promise<unknown>;
   syncWindows: () => unknown;
@@ -327,7 +325,7 @@ export interface DesktopContext {
   procRunning: (proc: { status?: string } | null | undefined) => boolean;
 }
 
-type Simulation = { signal?: AbortSignal; selectProcess?: unknown };
+type Simulation = { signal?: AbortSignal; selectProcess?: unknown; updates?: unknown[] };
 type Kernel = ReturnType<ReturnType<Runtime['notebookKernels']>>;
 
 /** A controller for a body whose module is still loading; what it is told meanwhile reaches it after. */
@@ -447,7 +445,6 @@ const boot = async () => {
   // Other members' direct links, for the Shared Browser.
   let directLinks: BrowserOwnerAttachment['rtc'] | null = null;
   let terminalJobUpdates!: Runtime['terminalJobUpdates'];
-  let templateForkUpdates!: Runtime['templateForkUpdates'];
   let roomProcessPermissions!: Runtime['roomProcessPermissions'];
   let submitProcessWindow!: Runtime['submitProcessWindow'];
   let writeRefusal!: Runtime['writeRefusal'];
@@ -526,7 +523,6 @@ const boot = async () => {
   let roomMeta: RoomMeta | null = null;
   let vmHub: ReturnType<typeof CreateVmHubController> | null = null;
   let slimProcessRecord!: Runtime['slimProcessRecord'];
-  let findWarmProcessTemplate!: Runtime['findWarmProcessTemplate'];
   let localProcessBranch!: Runtime['localProcessBranch'];
   let localVfsAdapter!: Runtime['localVfsAdapter'];
   let createProcessPrefetcher!: Runtime['createProcessPrefetcher'];
@@ -595,7 +591,7 @@ const boot = async () => {
 
   /** The private branch of `place`; a window passes its own, so what it does stays where it is. */
   function ensureLocalSandboxBranch(place: string | null = herePlace()): DesktopBranch {
-    if (place !== null) return privateFork?.id === place ? privateFork.branch : localProcessBranch(session, null, { fork: place });
+    if (place !== null) return privateFork?.id === place ? privateFork.branch : localProcessBranch(session, { fork: place });
     return localSandboxBranch ??= localProcessBranch(session);
   }
   // Anything the person opens or starts: the fork scene's warm (below) yields to it
@@ -736,17 +732,10 @@ const boot = async () => {
 
   const editMode = $('shared-edit-mode');
   const previewUntilDone = () => editMode.value === 'preview';
-  const draftCache: FileVersionCache = {};
   try { if (sessionStorage.getItem('desktop.shared-edits') === 'preview') editMode.value = 'preview'; } catch (error) { backgroundError(error, 'Reading editor preferences'); }
-  // Mounted views retain their mode until they close. Keep serving their file versions.
-  let needFileVersions = previewUntilDone();
   editMode.onchange = () => {
     // A select.
     try { sessionStorage.setItem('desktop.shared-edits', editMode.value as string); } catch (error) { backgroundError(error, 'Saving editor preferences'); }
-    if (previewUntilDone()) {
-      needFileVersions = true;
-      void live?.refresh().catch(reportError);
-    }
   };
   let snapshotReader: ReturnType<Runtime['createDesktopSnapshotReader']> | null = null;
   // Process Manager's Show all: read every process tree while it lasts (desktop-store.ts allTrees)
@@ -760,8 +749,8 @@ const boot = async () => {
   let prefetchProcess: ReturnType<typeof CreateProcessPrefetcher> | null = null;
   let lastWelcomeVfsKey: string | null = null;
   const derive = (view: Parameters<ReturnType<Runtime['createDesktopSnapshotReader']>['read']>[0]) => {
-    snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session, onError: backgroundError });
-    return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needFileVersions, needVotes: member, allTrees: showAllProcesses });
+    snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, onError: backgroundError });
+    return snapshotReader.read(view, { inspect: $('workspace-inspector').open, needVotes: member, allTrees: showAllProcesses });
   };
 
   // A refused shared write is told once, by the Desktop's toast and tray (refused-writes.ts)
@@ -771,7 +760,7 @@ const boot = async () => {
   async function submitShared(updates: DesktopUpdate[], { expected = null }: { expected?: ((code: string) => unknown) | null } = {}) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
-      const op = await session.submit({ domain: resolveDesktopDomain(session), operationId: crypto.randomUUID(), updates }, { expected });
+      const op = await session.submit({ operationId: crypto.randomUUID(), updates }, { expected });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op, fallback: 'Shared update refused.' });
       await live.refresh();
@@ -1066,8 +1055,6 @@ const boot = async () => {
   };
 
   const forkOf = (win?: { forkId?: string }) => (win?.forkId ? { fork: win.forkId } : {});
-  const previewProvisional = (params: Record<string, unknown>, win?: { forkId?: string }) => session.extensions.call('sandbox.previewProvisional', [{ domain: resolveDesktopDomain(session), ...params, ...forkOf(win) }]);
-  const resolveConflict = (params: Record<string, unknown>, win?: { forkId?: string }) => session.extensions.call('sandbox.resolveConflict', [{ domain: resolveDesktopDomain(session), ...params, ...forkOf(win) }]);
 
   // A port cannot carry an AbortSignal through an extension call: abortable member shared runs go
   // to session.simulate directly, while guest/extension runs use an explicit abortToken + sandbox.abort.
@@ -1085,11 +1072,11 @@ const boot = async () => {
   };
   const simulateSubmission = (mode: 'private' | 'shared', { signal, ...submission }: Simulation, win?: { forkId?: string }) => mode === 'shared' && signal && member
     // Named for the domain, as a write is.
-    ? session.simulate({ domain: resolveDesktopDomain(session), ...submission, signal } as unknown as Parameters<PageSession['simulate']>[0])
+    ? session.simulate({ ...submission, signal } as unknown as Parameters<PageSession['simulate']>[0])
     : mode === 'private' && submission.selectProcess
       // The caller's updates.
       ? ensureLocalSandboxBranch(win?.forkId ?? null).simulate({ ...submission, ...(signal ? { signal } : {}) } as unknown as Parameters<DesktopBranch['simulate']>[0])
-      : abortableSandboxSimulate({ domain: resolveDesktopDomain(session), mode, ...submission, ...(mode === 'private' ? forkOf(win) : {}) }, signal);
+      : abortableSandboxSimulate({ mode, ...submission, ...(mode === 'private' ? forkOf(win) : {}) }, signal);
   // Notebook windows run cells in a kernel process (notebook-host.ts), once the workspace is open.
   let notebookKernel: ReturnType<Runtime['notebookKernels']> | null = null;
   // A private fork's notebooks run on the fork
@@ -1349,7 +1336,7 @@ const boot = async () => {
   // the compile alone and its run kept its read set; the toast names who claimed the same build.
   let buildsHeld: { session: PageSession; builds: ReturnType<typeof sessionBuilds> } | null = null;
   const buildsNow = () => (buildsHeld?.session === session ? buildsHeld
-    : (buildsHeld = { session, builds: sessionBuilds(session, { domain: resolveDesktopDomain(session), topic: OS_TOPIC }) })).builds;
+    : (buildsHeld = { session, builds: sessionBuilds(session, { topic: OS_TOPIC }) })).builds;
   const buildClaims = desktopBuildClaims({
     builds: { key: spec => buildsNow().key(spec), find: key => buildsNow().find(key), built: (...args) => buildsNow().built(...args),
       claims: key => buildsNow().claims(key) },
@@ -1392,51 +1379,7 @@ const boot = async () => {
     else setTimeout(run, 800);
   }
 
-  const prefetchedWarmTemplates = new Map<string, number>();
-  function scheduleWarmTemplatePrefetch(priority: 'idle' | 'high' = 'idle') {
-    if (document.hidden || savesData() || !prefetchProcess) return;
-    // Collect all installed interpreted/interactive runtimes that declare a warm CoW template
-    // (python3, js, sqlite3, or any future language registered in the OS image).
-    const candidates = new Map<string, { program: string; desc: string }>();
-    const record = (name: unknown, desc: unknown) => {
-      if (typeof name !== 'string' || typeof desc !== 'string' || !desc.startsWith('cas:sha256-')) return;
-      const profile = describeOsProgram(name);
-      if (!profile.warmTemplate) return;
-      const key = `${profile.warmTemplate}:${desc}`;
-      if (!candidates.has(key)) candidates.set(key, { program: profile.warmTemplate, desc });
-    };
-    for (const entry of snapshot.jobs ?? []) {
-      const job = entry as string | { name: string; descriptor?: unknown };
-      const name = typeof job === 'string' ? job : job?.name;
-      const desc = snapshot.jobDescriptors?.[name] ?? (typeof job === 'string' ? undefined : job?.descriptor) ?? snapshot.os?.packages?.[name]?.job ?? null;
-      record(name, desc as string | null);
-    }
-    for (const [name, desc] of Object.entries(snapshot.jobDescriptors ?? {})) record(name, desc);
-    for (const [name, pkg] of Object.entries(snapshot.os?.packages ?? {})) record(name, pkg?.job);
-    const rank = priority === 'high' ? 2 : 1;
-    const pending = [...candidates.entries()].filter(([key]) => (prefetchedWarmTemplates.get(key) ?? 0) < rank);
-    if (pending.length === 0) return;
-    for (const [key] of pending) prefetchedWarmTemplates.set(key, rank);
-    const warm = () => {
-      if (document.hidden || savesData()) {
-        for (const [key] of pending) if (prefetchedWarmTemplates.get(key) === rank) prefetchedWarmTemplates.delete(key);
-        return;
-      }
-      for (const [, { program, desc }] of pending) {
-        void findWarmProcessTemplate({
-          program,
-          descriptorRef: desc,
-          trees: snapshot.trees,
-          session,
-        })
-          .then(found => { if (found?.proc) prefetchProcess?.(found.proc, { priority }); })
-          .catch(() => {});
-      }
-    };
-    if (priority === 'high') warm();
-    else if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 600 });
-    else setTimeout(warm, 150);
-  }
+  const aheadTrials = createAheadTrials();
 
   const mountShellBody = createShellWindowMounter({
     OS_TOPIC,
@@ -1456,7 +1399,6 @@ const boot = async () => {
     focusAnyWindow,
     get foregroundArgv() { return foregroundArgv; },
     getLive: () => live,
-    getMember: () => member,
     getOs: () => os,
     getPrefetchProcess: () => prefetchProcess,
     getSession: () => session,
@@ -1481,12 +1423,13 @@ const boot = async () => {
     reportError,
     get roomProcessPermissions() { return roomProcessPermissions; },
     scheduleShellWarm,
-    scheduleWarmTemplatePrefetch,
+    aheadTrials,
+    previewLaunch: (win, updates, selectProcess) =>
+      simulateSubmission(win.isLocal ? 'private' : 'shared', { updates, selectProcess } as Simulation, win),
     startProcApp: (name, options, report) => startProcApp(name, options, report as Report),
     submitLocalProcBatch,
     submitShared,
     syncWindows: () => syncWindows(),
-    get templateForkUpdates() { return templateForkUpdates; },
     get terminalJobUpdates() { return terminalJobUpdates; },
     wheelNames,
   });
@@ -1793,7 +1736,6 @@ const boot = async () => {
         entry.presenceUi?.destroy();
         entry.processGroup?.close();
         entry.group?.close();
-        entry.slowSave?.dispose();
         removeWindowAnimated(entry.el);
         processHistories.delete(id);
         mounted.delete(id);
@@ -1885,43 +1827,19 @@ const boot = async () => {
         // A refused input stays on the pill until clicked; otherwise a click sends what waits
         syncPill.onclick = () => {
           const controller = mounted.get(win.id)?.controller;
-          if (syncPill.dataset.refused === 'true' && controller?.dismissRefusal?.()) return;
-          void controller?.flush?.();
+          if (controller?.dismissRefusal?.()) return;
+          void controller?.flush?.({ done: true });
         };
-        // Input is saved once this device holds it: the title bar says nothing while the shared log
-        // confirms it, and a quiet "Saving…" only if that takes noticeably long (saving-status.ts)
-        const savingEl = document.createElement('span');
-        savingEl.className = 'wm-saving';
-        savingEl.setAttribute('role', 'status');
-        savingEl.title = 'Saved on this device. The Shared VM is still confirming it; you can keep working.';
-        savingEl.textContent = 'Saving…';
-        savingEl.hidden = true;
-        const slowSave = slowConfirmation(shown => { savingEl.hidden = !shown; });
-        const onSyncStatus: (status: unknown) => unknown = (stRaw) => {
-          const st = stRaw as (Parameters<typeof deliveryProblem>[0] & { phase?: string; text?: string; awaitingConfirmation?: boolean; heldLine?: unknown; canFlushNow?: boolean; refused?: boolean }) | null | undefined;
-          if (!win.isLocal && !tool) slowSave.update(Boolean(st?.phase === 'idle' && st.awaitingConfirmation));
-          if (!st || st.phase === 'idle' || !st.text) {
-            syncPill.hidden = true;
-            syncPill.textContent = '';
-            delete syncPill.dataset.phase;
-            delete syncPill.dataset.refused;
-            return;
-          }
-          syncPill.hidden = false;
+        const onSyncStatus = (st: WindowStatus) => {
+          syncPill.hidden = !st?.text;
+          if (!st) return;
+          syncPill.textContent = st.text;
           syncPill.dataset.phase = st.phase;
-          const line = st.phase === 'provisional' && st.heldLine;
-          // A failure in plain words: what happened and what a click does
-          const problem = deliveryProblem(st);
-          const text = problem?.text ?? st.text;
-          const hint = problem ? problem.title :
-            st.refused ? 'Dismiss this notice' : line ? 'This line is on your device. Press Enter to run it.' :
+          const hint = st.refused ? 'Dismiss this notice' : st.heldLine ? 'This line is on your device. Press Enter to run it.' :
             st.canFlushNow ? 'Submit the current draft' : '';
-          syncPill.title = problem ? hint : hint ? st.text + ' · ' + hint : st.text;
-          if (syncPill.textContent !== text) syncPill.textContent = text;
+          syncPill.title = hint ? `${st.text} · ${hint}` : st.text;
           // Sending only part of a line is different from pressing Enter.
-          syncPill.disabled = Boolean(line || (!st.canFlushNow && !st.refused));
-          if (st.refused) syncPill.dataset.refused = 'true';
-          else delete syncPill.dataset.refused;
+          syncPill.disabled = !st.canFlushNow && !st.refused;
         };
 
         let forkBtn: HTMLButtonElement | null = null;
@@ -2024,7 +1942,7 @@ const boot = async () => {
         const agentBadge = document.createElement('span');
         agentBadge.className = 'wm-agent-badge';
         agentBadge.hidden = true;
-        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, agentBadge, badge, savingEl, viewersEl, syncPill, ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), minBtn, maxBtn, closeBtn);
+        titlebar.append(createIcon(iconKey(win), displayTitle(win)), titleSpan, agentBadge, badge, viewersEl, syncPill, ...(inviteBtn ? [inviteBtn] : []), ...(forkBtn ? [forkBtn] : []), windowMenuButton(win), minBtn, maxBtn, closeBtn);
         const body = document.createElement('div');
         body.className = 'wm-body';
         el.append(titlebar, body);
@@ -2199,7 +2117,7 @@ const boot = async () => {
           banner.append(pill, msg, dismiss);
           body.prepend(banner);
         }
-        entry = { el, titleSpan, agentBadge, controller, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl, slowSave };
+        entry = { el, titleSpan, agentBadge, controller, forkBtn, maxBtn, closeBtn, group, processGroup, viewersEl };
         mounted.set(win.id, entry);
       }
 
@@ -2792,11 +2710,10 @@ const boot = async () => {
   async function forkPrivately({ at = null, label }: { at?: { factId: string } | null; label: string }): Promise<boolean> {
     if (privateFork && !confirm(`You have a private fork already: this computer ${privateFork.label}. Replace it? What you did there is deleted.`)) return false;
     const id = `fork-${crypto.randomUUID().slice(0, 8)}`;
-    const domain = resolveDesktopDomain(session);
     await activity.track('Private fork', async () => {
-      await session.extensions.call('sandbox.fork', [{ domain, fork: id, at }]);
+      await session.extensions.call('sandbox.fork', [{ fork: id, at }]);
       try {
-        const branch = localProcessBranch(session, null, { fork: id });
+        const branch = localProcessBranch(session, { fork: id });
         const [wm, journals] = await Promise.all([
           branch.query('wm', { query: 'wm', arguments: {} }) as Promise<Partial<PageSnapshot['wm']> | null>,
           (branch.query('os/journals', null) as Promise<ForkJournal[] | null>).catch(error => { warnOn('What the terminals had printed')(error); return null; }),
@@ -2858,39 +2775,14 @@ const boot = async () => {
 
   // The host injects the page ID in the HTML, before the configuration or owner is needed.
   const pageId = host.__TENDRIL__?.id || configurationReady.then(value => value.pageId || value.applicationId);
-  // Intent-driven prefetch of an app's warm WASI runtime + pre-booted template checkpoint when the
-  // user opens the app (never on page boot, preserving lazy-replica conformance). Works identically
-  // in both Private Persisted and Shared VM workspaces, bundling descriptor + checkpointRoot into
-  // one parallel `active`-priority prefetch job.
-  function prefetchAppWarmTemplate(appName: string, { mode = 'shared' } = {}) {
-    const openedManifest = appManifestOf(appName);
-    if (openedManifest?.warmTemplate !== 'python-kernel' || savesData()) return;
-    const kernelDesc = (snapshot.wm?.apps?.['python-kernel'] as AppSpec | undefined)?.descriptorRef;
-    if (!kernelDesc) return;
-    if (kernelDesc.startsWith('cas:sha256-')) {
-      const tplPid = `tpl-python-kernel-${kernelDesc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
-      const tplTopic = processTreeTopic(tplPid);
-      const cachedTpl = snapshot.trees?.[tplTopic]?.[tplPid];
-      if (cachedTpl?.checkpointRoot) {
-        prefetchProcess?.({ descriptorRef: kernelDesc, checkpointRoot: cachedTpl.checkpointRoot }, { priority: 'high' });
-      } else {
-        prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
-        void (session.query(tplTopic, { query: 'get', arguments: { pid: tplPid, history: 'refs' } }) as Promise<{ checkpointRoot?: string } | null>)
-          .then(tpl => {
-            if (tpl?.checkpointRoot) prefetchProcess?.({ descriptorRef: kernelDesc, checkpointRoot: tpl.checkpointRoot }, { priority: 'high' });
-          })
-          .catch(() => {});
-      }
-    } else {
-      prefetchProcess?.({ descriptorRef: kernelDesc }, { priority: 'high' });
-    }
-    // Only an administrator boots a shared template; anyone else's notebook starts cold.
-    // In Private mode, warming the local CoW template makes Cell 1 start near-instant.
-    if (mode === 'private' && kernelDesc) {
-      void notebookKernel?.warmTemplate?.('private')?.catch(warnOn('Notebook warm-up'));
-    } else if (mode === 'shared' && administrator && canWrite() && kernelDesc) {
-      void notebookKernel?.warmTemplate?.('shared')?.catch(warnOn('Notebook warm-up'));
-    }
+  // The Notebook's Python is started ahead when someone opens it or is about to (never at page boot),
+  // so the first cell finds the kernel computed.
+  function startKernelAhead(appName: string, mode: 'private' | 'shared') {
+    if (!appManifestOf(appName)?.kernel || savesData() || document.hidden || (mode === 'shared' && !canWrite())) return;
+    const descriptorRef = (snapshot.wm?.apps?.['python-kernel'] as AppSpec | undefined)?.descriptorRef;
+    if (!descriptorRef) return;
+    prefetchProcess?.({ descriptorRef }, { priority: 'high' });
+    void notebookKernel?.startAhead(mode);
   }
 
   const localApps = connectLocalApps({progress,
@@ -2905,7 +2797,7 @@ const boot = async () => {
       else if (props.source) localLayout = 'grid';
       openLocalWorkspaceApp(id, title, kind, props);
       const appName = props?.appName ?? props?.app?.id ?? props?.branch?.app ?? null;
-      if (appName) prefetchAppWarmTemplate(appName, { mode: 'private' });
+      if (appName) startKernelAhead(appName, 'private');
     },
     close(id) {
       if (!localWindows.delete(id)) return;
@@ -3390,7 +3282,7 @@ const boot = async () => {
     const [openedConfiguration, runtime] = await Promise.all([configurationReady, import('./desktop-session.ts')]);
     ({
       createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup,
-      slimProcessRecord, findWarmProcessTemplate, localProcessBranch, localVfsAdapter,
+      slimProcessRecord, localProcessBranch, localVfsAdapter,
       createProcessPrefetcher, createShellWarmer, createVmHubController,
       mountStoppedNotice, mountNameHome, mountProcessScrubber,
     } = runtime);
@@ -3423,14 +3315,13 @@ const boot = async () => {
     activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
     window.tendril?.transport?.install?.(attachment.session);
-    ({terminalJobUpdates, templateForkUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
+    ({terminalJobUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
     const rebasing = rebasePreference($('rebase-mode') as HTMLSelectElement, $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);
     member = Boolean(session.status?.canAuthor);
     os = createOsBridge(session, {
       topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic as (pid?: string) => string, vfsTopic: 'vfs',
-      writeTopics: ['db', 'source', 'wm', 'mail', 'sudo'], domain: resolveDesktopDomain(session),
     });
     admissionCache = createAdmissionCache(session);
     shellWarmer = createShellWarmer({ session, savesData, onError: backgroundError });
@@ -3449,14 +3340,11 @@ const boot = async () => {
       }).catch(warnOn('Loading welcome text'));
     }
     ({mountTuiBody, mountCanvasBody, mountViewBody} = desktopProcessViews({
-      allowOrdered: rebasing.enabled, previewUntilDone, draftCache, getDraftReads: () => snapshot.processReads as DriveReads | null | undefined,
-      session, pageId: configuration.pageId as string, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
+      previewUntilDone, session, pageId: configuration.pageId as string, tabId, shortWho, canWrite, isFocused: id => localFocusedId === id,
       procOf, treeOf, jobFor, refreshFor, scrubberFor,
       revealWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); },
       openBrowserUrl: (url, options) => openBrowserUrl(url, options),
-      previewProvisional: previewProvisional as ProcessViewOptions['previewProvisional'],
-      resolveConflict: resolveConflict as ProcessViewOptions['resolveConflict'],
-      simulateSubmission: simulateSubmission as unknown as ProcessViewOptions['simulateSubmission'], processStorage, activity, onStepping, silence,
+      activity, onStepping, silence,
     }));
     const kernelTopics = new Map();
     makeKernels = place => {
@@ -3469,8 +3357,9 @@ const boot = async () => {
       rootPidFor: pid => processGroupRoot(pid, snapshot.trees?.[kernelTopic('shared', pid)], kernelTopic('shared', pid)),
       topic: PROCS_TOPIC,
       programs: () => snapshot.wm?.apps ?? {},
-      simulate: ((mode: 'private' | 'shared', submission: Simulation) => activity.track('Notebook', () => simulateSubmission(mode, submission, place ? { forkId: place } : undefined), { detail: 'Running cell…' })) as unknown as NotebookOptions['simulate'],
-      submit: ((mode: 'private' | 'shared', updates: DesktopUpdate[], options: Parameters<typeof submitLocalProcBatch>[1]) => activity.track('Notebook', () => (mode === 'private' ? submitLocalProcBatch(updates, options, place) : os.job.submitBatch(updates, options)) as Promise<unknown>, { detail: 'Saving output…' })) as unknown as NotebookOptions['submit'],
+      simulate: ((mode: 'private' | 'shared', submission: Simulation) =>
+        simulateSubmission(mode, submission, place ? { forkId: place } : undefined)) as unknown as NotebookOptions['simulate'],
+      submit: ((mode: 'private' | 'shared', updates: DesktopUpdate[], options: Parameters<typeof submitLocalProcBatch>[1]) => activity.track('Notebook', () => (mode === 'private' ? submitLocalProcBatch(updates, options, place) : os.job.submitBatch(updates, options)) as Promise<unknown>, { detail: 'Running cell…' })) as unknown as NotebookOptions['submit'],
       permissions: async () => roomProcessPermissions(await (admissionCache as NonNullable<typeof admissionCache>).guests()),
       // Plots: files on the shared or private persisted drive, read when a cell shows them.
       writeFiles: (mode, files) => mode === 'private'
@@ -3480,7 +3369,7 @@ const boot = async () => {
       readFile: async (mode, path) => mode === 'private'
         ? localVfsAdapter(ensureLocalSandboxBranch(place), 'vfs').file(path).readBytes().catch(() => null)
         : os.file(path).readBytes(),
-      printed: mode => stepOutputReader((mode === 'private' ? ensureLocalSandboxBranch(place) : session) as unknown as Parameters<typeof stepOutputReader>[0], { domain: resolveDesktopDomain(session) }),
+      printed: mode => stepOutputReader((mode === 'private' ? ensureLocalSandboxBranch(place) : session) as unknown as Parameters<typeof stepOutputReader>[0], PROCS_TOPIC),
       who: () => shortWho(),
       // Comparison forks left running are found among this device's forks (notebook-host.ts).
       list: async mode => Object.fromEntries((mode === 'private' ? localProcesses(place) : sharedProcesses()).map(p => [p.pid, p])),
@@ -3511,39 +3400,15 @@ const boot = async () => {
         if (mode === 'private') {
           const cached = treesAt(place).get(localTopicFor(pid, place))?.[pid];
           if (cached) return { proc: cached };
-          // Query the private persisted branch (which clones the hydrated shared templates
-          // read-only, plus retains persisted private kernels across page reloads).
+          // Query the private persisted branch, which keeps private kernels across page reloads.
           const branch = ensureLocalSandboxBranch(place);
           const queryLocal = (topic: string) => branch.query(topic, { query: 'get', arguments: { pid, history: 'refs' } });
           const topic = localTopicFor(pid, place);
-          const found = await readOne(topic, queryLocal);
-          if (found) return { proc: found };
-          const kernelDesc = (snapshot.wm?.apps?.['python-kernel'] as AppSpec | undefined)?.descriptorRef;
-          const tplPid = typeof kernelDesc === 'string' && notebookKernel?.templatePidFor?.(kernelDesc);
-          const tplTopic = tplPid ? processTreeTopic(tplPid) : null;
-          if (tplTopic && tplTopic !== topic) {
-            const fromTpl = await readOne(tplTopic, queryLocal);
-            if (fromTpl) return { proc: fromTpl };
-          }
-          return { proc: null };
+          return { proc: await readOne(topic, queryLocal) };
         }
         const queryShared = (topic: string) => readDesktopProcess(session, pid, topic, { history: 'refs' });
         const topic = kernelTopic(mode, pid);
-        const found = await readOne(topic, queryShared);
-        if (found) return { proc: found };
-        // A shared notebook kernel forked from the warm CPython template lives in the
-        // template's `proc-tree/tpl-python-kernel-*` topic rather than `proc-tree/<childPid>`.
-        const kernelDesc = (snapshot.wm?.apps?.['python-kernel'] as AppSpec | undefined)?.descriptorRef;
-        const tplPid = typeof kernelDesc === 'string' && notebookKernel?.templatePidFor?.(kernelDesc);
-        const tplTopic = tplPid ? processTreeTopic(tplPid) : null;
-        if (tplTopic && tplTopic !== topic) {
-          const fromTpl = await readOne(tplTopic, queryShared);
-          if (fromTpl) {
-            kernelTopics.set(pid, tplTopic);
-            return { proc: fromTpl };
-          }
-        }
-        return { proc: null };
+        return { proc: await readOne(topic, queryShared) };
       },
     });
     };
@@ -3575,9 +3440,8 @@ const boot = async () => {
         closeDesktopDock();
         $('computer-section').scrollIntoView({block:'start'});
         await wmCommand('openWindow',args);
-        // A shared kernel spawn writes to the room. Only the device that
-        // opened this app should request its warm template, never a joining reader.
-        prefetchAppWarmTemplate(args.appName, { mode: 'shared' });
+        // Only the device that opened this app starts its kernel ahead, never a joining reader.
+        startKernelAhead(args.appName, 'shared');
       },
     });
     launchRoomPackage = async pkg => {
@@ -3706,7 +3570,7 @@ const boot = async () => {
       const descriptorRef = (snapshot.wm?.apps?.pi as AppSpec | undefined)?.descriptorRef;
       if (warmedPiDescriptor === descriptorRef || !workspaceReady || !descriptorRef || savesData()) return;
       warmedPiDescriptor = descriptorRef;
-      void session.extensions.call('sandbox.warm', [{ domain: resolveDesktopDomain(session), casRefs: [descriptorRef] }]).catch(error => {
+      void session.extensions.call('sandbox.warm', [{ casRefs: [descriptorRef] }]).catch(error => {
         if (warmedPiDescriptor === descriptorRef) warmedPiDescriptor = null;
         backgroundError(error, 'Pi warm-up');
       });
@@ -3715,14 +3579,15 @@ const boot = async () => {
       launcher?.addEventListener('pointerenter', warmPi);
       launcher?.addEventListener('focus', warmPi);
     }
-    // Notebook's CPython kernel descriptor and CoW template warm on hover/focus so Cell 1 starts fast.
+    // Notebook's Python is fetched and started ahead on hover or focus, so Cell 1 starts fast.
     let warmedNotebookDescriptor: string | null = null;
     const warmNotebook = () => {
       const descriptorRef = (snapshot.wm?.apps?.['python-kernel'] as AppSpec | undefined)?.descriptorRef;
-      if (warmedNotebookDescriptor === descriptorRef || !workspaceReady || !descriptorRef || savesData()) return;
+      if (!workspaceReady || !descriptorRef || savesData()) return;
+      startKernelAhead('notebook', sharedScope() ? 'shared' : 'private');
+      if (warmedNotebookDescriptor === descriptorRef) return;
       warmedNotebookDescriptor = descriptorRef;
-      prefetchAppWarmTemplate('notebook', { mode: sharedScope() ? 'shared' : 'private' });
-      void session.extensions.call('sandbox.warm', [{ domain: resolveDesktopDomain(session), casRefs: [descriptorRef] }]).catch(error => {
+      void session.extensions.call('sandbox.warm', [{ casRefs: [descriptorRef] }]).catch(error => {
         if (warmedNotebookDescriptor === descriptorRef) warmedNotebookDescriptor = null;
         backgroundError(error, 'Notebook warm-up');
       });
@@ -3735,7 +3600,7 @@ const boot = async () => {
     // `sudo` in a terminal asks this page's members, and so does `pkg add` for a name that is taken (root-runs.ts)
     const watchRootRequests = async () => {
       const { desktopRootRuns } = await loadRootRuns();
-      rootRuns ??= desktopRootRuns({ session, os, domain: resolveDesktopDomain(session), osTopic: OS_TOPIC,
+      rootRuns ??= desktopRootRuns({ session, os, osTopic: OS_TOPIC,
         me: () => ({ principals: [names?.account, myDeviceId()], administrator }) });
       await rootRuns.update(snapshot.sudo ?? [], snapshot.os?.packages ?? {});
     };
@@ -3802,7 +3667,7 @@ const boot = async () => {
           if (!savesData()) {
             const scheduleIdle = globalThis.requestIdleCallback ?? (fn => setTimeout(fn, 150));
             scheduleIdle(() => {
-              void session.extensions.call('sandbox.warm', [{ domain: resolveDesktopDomain(session) }]).catch(warnOn('Sandbox warm-up'));
+              void session.extensions.call('sandbox.warm', []).catch(warnOn('Sandbox warm-up'));
               shellWarmer?.(null, { prefetchOnly: false });
             });
           }

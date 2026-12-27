@@ -30,7 +30,7 @@ for (const holds of [true, false]) {
       content: [contentInStore({ store: shared, whole: async hashes => hashes.map(h => holds && h === hash) })],
     });
     const creator = createLogIdentity();
-    const genesis = await createLog(host, { creator, domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs'] }] });
+    const genesis = await createLog(host, { creator,  });
     const app = await LogApplicationSession.open({ genesis, host, identity: creator, store: new MemoryBytesStore(), syncIntervalMs: 0 });
     t.after(() => app.close());
 

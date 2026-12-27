@@ -10,7 +10,7 @@ import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.ts
 import { liveGame, startCommands } from '../../docs/tutorial/templates/desktop/live-games.ts';
 import { kickUpdates } from '../../docs/tutorial/templates/desktop/moderation.ts';
 import { setGrant } from '../../session/log-grants.ts';
-import { bindPageTopics, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.ts';
 import './helpers/core-from-source.ts';
 import { fake } from './helpers/fake.ts';
@@ -20,7 +20,7 @@ const { ensureProcTreeTopic } = await import('../../docs/tutorial/shared/helpers
 test('a kick frees the seat in a live game with the windows, in one write; a guest frees nobody else’s', { timeout: 90_000 }, async t => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const creator = createLogIdentity();
-  const genesis = await createLog(host, { creator, domains: pageLogDomains(fake({ topics: { ...topics, 'proc-tree/*': {} }, privateLog: false })) });
+  const genesis = await createLog(host, { creator, settings: pageLogSettings(fake({ topics: { ...topics, 'proc-tree/*': {} }, privateLog: false })) });
   const open = async (identity = createLogIdentity()) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' } } });
     t.after(() => app.close());
@@ -29,10 +29,10 @@ test('a kick frees the seat in a live game with the windows, in one write; a gue
   };
   const owner = await open(creator);
   await bindPageTopics(owner, { cas: owner.cas, topics, imports });
-  await setGrant(owner, '@anyone', 'writer', 'domain:app');
+  await setGrant(owner, '@anyone', 'writer', 'topic:/');
   const game = liveGame('life');
   assert.ok(game);
-  const [life] = await ensureProcTreeTopic(owner, { topic: 'proc-tree/*', domain: 'app', apps: [{ name: 'life', kind: 'game', maxFuel: 1_000_000_000_000 }], artifactsDir: join(resolveWasmArtifact('life.continuation.wasm'), '..') });
+  const [life] = await ensureProcTreeTopic(owner, { topic: 'proc-tree/*', apps: [{ name: 'life', kind: 'game', maxFuel: 1_000_000_000_000 }], artifactsDir: join(resolveWasmArtifact('life.continuation.wasm'), '..') });
   assert.ok(life);
   await owner.sync();
 

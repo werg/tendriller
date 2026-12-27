@@ -3,7 +3,6 @@ import { derivedCommandSource, submitDerivedCommand } from '@tendriller/kit/help
 import type { LogApplicationSession } from '@chronolog/peer-session';
 import type { TopicReader } from '@chronolog/wasm-os/shapes';
 import { intervening } from './rebase.ts';
-import { resolveDesktopDomain } from './domain-id.ts';
 import type { SharedPoint } from './shared-points.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 
@@ -69,7 +68,6 @@ export type StepPoint = SharedPoint & { action: { display: StepDisplay; command?
 export type StepWindow = DesktopWindow & { build: string; points: SharedPoint[] };
 export type StepSession = LogApplicationSession & {
   readView(): Promise<TopicReader & { release(): unknown }>;
-  domains?: unknown;
   extensions: { call(name: string, args: unknown[]): Promise<unknown> };
 };
 /** A rebased step's claim: the old base and the digest both orders reached. */
@@ -83,7 +81,6 @@ function commitStep(session: StepSession, win: StepWindow, client: string, args:
   const base = win.points.at(-1)?.id ?? null;
   const argsIn = { id, build, client, base, args, ...(probe && { probe }) };
   return submitDerivedCommand(session, {
-    domain: resolveDesktopDomain(session),
     operationId: 'step.' + crypto.randomUUID() + '.' + id,
     compute: { topic: 'runs', command: 'run', args: argsIn },
     consume: { topic: 'wm', command: 'commitStep', args: { id } },

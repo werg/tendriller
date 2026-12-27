@@ -246,7 +246,7 @@ test('trusted contacts: set up from accepted invitations, a live device cancels,
   const anaStatus = await ana.methods['homeGuardians.status']();
   assert.deepEqual(anaStatus.incoming.map(i => i.from), ['owner@example.test']);
   await ana.methods['homeGuardian.accept']({ id: anaStatus.incoming[0].id });
-  assert.equal((ana.app.topic('homeAccess') as { links: Record<string, { pageId: string }> }).links[HOME_GUARDIAN_ENTRY].pageId, 'home-guardian');
+  assert.equal((ana.app.topic('access') as { links: Record<string, { pageId: string }> }).links[HOME_GUARDIAN_ENTRY].pageId, 'home-guardian');
   const anaKey = (await ana.methods['homeGuardian.ensure']()).publicKeyHex;
   assert.equal(anaKey, directory.keys.get('acct:ana')!.publicKeyHex, 'one key per account, published once');
   await ben.methods['homeGuardian.accept']({ id: (await ben.methods['homeGuardians.status']()).incoming[0].id });

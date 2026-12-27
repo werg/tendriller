@@ -370,8 +370,8 @@ export async function compileAppInSandbox(
   if (!reused) {
     onProgress('Compiling and validating with the pinned OS tools…');
     const run = await os.run(plan.cmd, {
-      mode: 'commit', operationId,
-      consume: { ...consumer, args: { recipe: canonicalJson(drv) } },
+      operationId,
+      also: [{ topic: consumer.topic, command: consumer.command, input: { command: consumer.command, arguments: { recipe: canonicalJson(drv) } } }],
     });
     if (!run.ok) throw Error(run.reason || run.stderr || 'Compiler failed');
     raw = await os.file(plan.out.slice(4)).readBytes();
@@ -751,8 +751,8 @@ export async function publishCompiledRoomApp({
     onProgress('Publishing '+drv.title+' to Room Apps…');
     if (drv.format === DERIVATION_FORMAT) {
       const result = await os.run(layout.cmd!, { // a system or shared prefix has one
-        mode:'commit', operationId:task.id,
-        consume:{topic:'wm',command:'installPackage',args},
+        operationId: task.id,
+        also: [{ topic: 'wm', command: 'installPackage', input: { command: 'installPackage', arguments: args } }],
       });
       if (!result.ok) throw Error(result.reason || 'Publish failed');
     } else {

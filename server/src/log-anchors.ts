@@ -67,8 +67,8 @@ export function pageFinality(t: Tendril): PageFinality {
 }
 
 type Policy = Exclude<SettlementPolicy, 'none'>;
-/** What a genesis may name as a domain's finality: signers of statements, or an agreed order (which the host does not sign). */
-type Finality = NonNullable<NonNullable<DomainLogGenesis['domains']>[number]['finality']>['policy'];
+/** What a genesis may name as the order of a topic and all below it: signers of statements, or an agreed order (which the host does not sign). */
+type Finality = NonNullable<DomainLogGenesis['settings'][string]['order']>['policy'];
 /** The keys a policy names as signers, each as its hex: a key that weighs more than one is written `{ key, weight }`. */
 function policyKeys(p: Finality | undefined): readonly string[] {
   if (p === undefined || p === 'none' || typeof p !== 'object') return [];
@@ -76,9 +76,9 @@ function policyKeys(p: Finality | undefined): readonly string[] {
   return keys.map(k => typeof k === 'string' ? k : k.key);
 }
 
-/** A genesis's finality policies: the authority domain's, and each application domain's. */
-const genesisPolicies = (genesis: Partial<Pick<DomainLogGenesis, 'authorityFinality' | 'domains'>>): (Finality | undefined)[] =>
-  [genesis.authorityFinality?.policy, ...(genesis.domains ?? []).map(d => d.finality?.policy)];
+/** The policies that a genesis names: for its rules, its root, and each topic with an order of its own. */
+const genesisPolicies = (genesis: Partial<Pick<DomainLogGenesis, 'settings'>>): (Finality | undefined)[] =>
+  Object.values(genesis.settings ?? {}).map(topic => topic.order?.policy);
 
 const matchesKey = (keys: readonly string[], keyHex: string): boolean => {
   if (keys.includes(keyHex)) return true;
@@ -86,7 +86,7 @@ const matchesKey = (keys: readonly string[], keyHex: string): boolean => {
   return false;
 };
 
-/** The policies of a genesis that name `keyHex` as a signer (the authority domain's, and each domain's). */
+/** The policies of a genesis that name `keyHex` as a signer (for its rules, its root, or a topic). */
 function hostPolicies(genesis: DomainLogGenesis, keyHex: string): Policy[] {
   return genesisPolicies(genesis).filter((p): p is Policy => matchesKey(policyKeys(p), keyHex));
 }

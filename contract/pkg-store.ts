@@ -48,7 +48,6 @@ export interface PkgStoreOs {
 export interface PkgStoreOptions {
   session?: Partial<SandboxSession> | null;
   os?: PkgStoreOs | null;
-  domain?: string | null;
   vfsTopic?: string;
   storage?: PkgStoreStorage | null;
   hasCasHash?: ((hash: string) => boolean | Promise<boolean>) | null;
@@ -149,7 +148,6 @@ function writeBrowserStorage(entriesObj: Record<string, PkgStoreEntry>, storage:
 export function createSharedPkgStore({
   session = null,
   os = null,
-  domain = null,
   vfsTopic = 'vfs',
   storage = null,
   hasCasHash = null,
@@ -243,8 +241,7 @@ export function createSharedPkgStore({
       { persistVfs = false, signal = null }: { persistVfs?: boolean; signal?: AbortSignal | null } = {},
     ): Promise<PkgStoreEntry | null> {
       if (!session || !Array.isArray(fileEntries) || fileEntries.length === 0) return null;
-      const targetDomain = domain ?? session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
-      const uploader = await resolveVfsBlobUploader(session, { domain: targetDomain });
+      const uploader = await resolveVfsBlobUploader(session, { topic: vfsTopic });
       if (!uploader) return null;
       const { facts } = await buildVfsCasWriteFacts(fileEntries, {
         ...uploader,
@@ -280,14 +277,11 @@ export function createSharedPkgStore({
       if (!norm || typeof session?.submit !== 'function') return { linked: false };
       const cleanDest = String(destPath || '').replace(/\/+$/u, '');
       if (!cleanDest || cleanDest === '/') return { linked: false };
-      const targetDomain = domain ?? session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
-      if (!targetDomain) return { linked: false };
 
       const treeHash = norm.treeRef.slice('cas:sha256-'.length);
       if (!(await checkCasHeld(treeHash))) return { linked: false };
 
       const op = await session.submit({
-        domain: targetDomain,
         operationId: `pkg.link.${globalThis.crypto.randomUUID()}`,
         content: [treeHash],
         updates: [{

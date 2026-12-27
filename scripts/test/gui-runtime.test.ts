@@ -281,7 +281,7 @@ test('a shared save holds on the session\'s fold and never waits for settlement;
   const puts: Array<[number, { publish?: string } | undefined]> = [];
   let final: ((outcome: unknown) => void) | undefined;
   const session = {
-    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+    genesis: { settings: {} },
     content: {
       unpublished: 0,
       async put(data: Uint8Array, opts?: { publish?: string }) {

@@ -59,7 +59,7 @@ async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnT
   const key = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: accountId,
-    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    settings: { '/': { readers: { group } } },
     ...(home ? { signers: { devices: [owner.id] } } : {}),
     trustedIssuers: [sequencer], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],

@@ -44,17 +44,15 @@ export interface OsSession {
   readonly revision?: { readonly stateRoot?: string };
   /** The application's named queries: one named as a topic hides it from `query`. */
   readonly definition?: { readonly queries?: Readonly<Record<string, unknown>> } | null;
-  /** The log session under an application session. */
-  readonly session?: { domainOfTopic?(topic: string): string | undefined };
   readonly extensions?: { call(name: string, args?: readonly unknown[]): Promise<unknown> };
   readView(): Promise<OsReadView>;
   query(topic: string, input?: unknown): Promise<unknown>;
-  submit(submission: LogSubmission & { readonly domain?: string }): Promise<OsOperation>;
+  submit(submission: LogSubmission): Promise<OsOperation>;
   write(topic: string, command: string, input: unknown, options?: { readonly operationId?: string }): Promise<OsOperation>;
-  simulate(submission: LogSubmission & { readonly domain?: string }): Promise<OsPreview>;
+  simulate(submission: LogSubmission): Promise<OsPreview>;
   /** The writes this device sent, by id. */
   readonly operations?: { get(operationId: string): Promise<OsOperation | null | undefined> };
-  branch(options?: { readonly domain?: string; readonly follow?: boolean }): Promise<OsBranch>;
+  branch(options?: { readonly follow?: boolean }): Promise<OsBranch>;
   sync?(): Promise<unknown>;
   onChange?(listener: () => void): () => void;
   /** A native owner scopes write ids by attachment: the id its receipts carry. */
@@ -67,9 +65,6 @@ export interface OsBridgeOptions {
   /** The process topic of a pid (default: `procTopic` for all). */
   readonly procTopicFor?: (pid?: string) => string;
   readonly vfsTopic?: string;
-  /** Topics a command may write beside the drive. */
-  readonly writeTopics?: readonly string[];
-  readonly domain?: string;
 }
 
 /** A path of the drive: its `stat`. */
@@ -101,22 +96,18 @@ export type VfsGuard = VfsRevision & { readonly expectedVersion: number; readonl
 export type VfsWriteOptions = VfsRevision & { readonly mediaType?: string; readonly operationId?: string };
 export type OsFileEntry = VfsWriteEntry & { readonly mediaType?: string };
 
-/** `auto` records a run only when it changes something; `ephemeral` never records; `commit` always does. */
-export type OsRunMode = 'auto' | 'ephemeral' | 'commit';
 export interface OsRunOptions {
   readonly cwd?: string;
   readonly env?: Readonly<Record<string, string>> | null;
-  readonly mode?: OsRunMode;
-  /** The branch to preview on, kept open. */
+  /** Only say what it would do: nothing is written or installed. */
+  readonly preview?: boolean;
+  /** Run it on this branch, and not on the page. */
   readonly branch?: Pick<OsBranch, 'query' | 'submit'> | null;
   /** Parse the output as JSON (`json` of the result). */
   readonly json?: boolean;
-  readonly authorTimeMs?: number;
   readonly operationId?: string;
-  /** A command in the same write that takes the run's output; `mode: 'commit'` only. */
-  readonly consume?: { readonly topic: string; readonly command: string; readonly args?: unknown } | null;
-  /** A journal stream the run is recorded in; `mode: 'commit'` only. */
-  readonly journal?: { readonly topic: string; readonly stream: string } | null;
+  /** Commands of other topics in the same write, after the run: a record of it, or what takes its output. Refused with it, or it with them. */
+  readonly also?: LogSubmission['updates'];
   /**
    * Aborts the run while this device prepares it: a one-shot run on the session's run lane stops at
    * once, and nothing is recorded (an abort after the write is stored has no effect).
@@ -132,12 +123,6 @@ export interface OsCommandResult extends SandboxCommandResult {
   readonly readsOver?: number | true;
   readonly usage?: unknown;
 }
-/** An `os/<name>` topic's state after a run. */
-export type OsRunState = OsTopicState & {
-  readonly accounts?: Readonly<Record<string, unknown>>;
-};
-/** What one accepted command answers in its outcome (`outcomes[i].result`). */
-export interface OsRunOutcome { readonly result?: OsCommandResult | null }
 export interface OsRunResult {
   /** Accepted, with exit code 0. */
   readonly ok: boolean;
@@ -155,8 +140,8 @@ export interface OsRunResult {
   /** Output that is not text: `stdout` / `stderr` say so in a line, and this has its size and content. */
   readonly binary?: OsCommandResult['binary'];
   readonly reason: string | null;
-  /** Whether nothing was recorded. */
-  readonly ephemeral: boolean;
+  /** False for a run that changed nothing, or was only a preview: nobody was sent anything. */
+  readonly stored: boolean;
   /** The parsed output (`json: true`), or null when it is not JSON. */
   readonly json: unknown;
   readonly view: ChronologView | null;
@@ -167,7 +152,6 @@ export interface OsRunResult {
 
 export interface ProcSubmitOptions {
   readonly expects?: readonly { readonly topic: string; readonly entry: string | null }[];
-  readonly from?: unknown;
   readonly operationId?: string | null;
   /** Aborts the write while this device prepares it. */
   readonly signal?: AbortSignal;

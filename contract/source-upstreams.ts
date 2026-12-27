@@ -466,8 +466,7 @@ export async function openUpstream(
   try {
     const genesis = await host.genesisOf(log);
     if (genesis?.logId !== log) throw failure('upstream_log_changed', `${from} served another log than the one asked for.`);
-    const topicDomain = genesis.domains.find(d => d.topics.includes(SOURCE_TOPIC)) ?? genesis.domains.find(d => d.isDefaultDomain);
-    if (topicDomain?.privacy?.content !== 'public') throw failure('upstream_private', `${from} is a private page.`);
+    if (genesis.settings['/']?.readers !== 'public') throw failure('upstream_private', `${from} is a private page.`);
     app = await LogApplicationSession.open({ genesis, host, store: new MemoryBytesStore(), identity: createLogIdentity({}), syncIntervalMs: 0,
       // One of its own: a session disposes its sandbox when it closes
       ...(makeSandbox ? { sandbox: makeSandbox() } : {}), ...(builtins ? { builtins } : {}) });

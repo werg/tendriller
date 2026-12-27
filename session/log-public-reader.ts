@@ -19,7 +19,7 @@ import {
   createLogIdentity,
 } from '@chronolog/peer-session/log-service';
 import {
-  domainLabel,
+  somePublic,
   type AuthorityRegisters,
   type DomainLogGenesis,
   type LogApplicationSession as PageSession,
@@ -92,7 +92,7 @@ export async function openPublicLog(
   if (!genesis || genesis.logId !== logId) {
     throw refused('PUBLIC_LOG_GENESIS_MISMATCH', 'The page served a log that is not the one asked for.');
   }
-  if (!genesis.domains.some((d) => domainLabel(d) === 'public')) {
+  if (!somePublic(genesis)) {
     throw refused('PUBLIC_LOG_PRIVATE', "This page's log has no public domains to read.");
   }
   const app = await LogApplicationSession.open({

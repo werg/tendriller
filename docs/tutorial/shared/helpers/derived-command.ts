@@ -52,7 +52,6 @@ export interface DerivedUpdate {
 }
 
 export interface DerivedCommandIntent {
-  domain: string;
   operationId: string;
   compute: DerivedUpdate;
   consume: DerivedUpdate;
@@ -63,16 +62,14 @@ export interface DerivedCommandIntent {
  */
 export async function submitDerivedCommand(
   session: LogApplicationSession,
-  { domain, operationId, compute, consume }: DerivedCommandIntent,
+  { operationId, compute, consume }: DerivedCommandIntent,
 ): Promise<SettledWrite> {
   const updates = [compute, consume].map(({ topic, command, args }) => ({
     topic,
     command,
     input: { command, arguments: args },
   }));
-  // `domain` is not part of `LogSubmission`'s type; a variable passes it as before
-  const submission = { domain, operationId, updates };
-  const op = await session.submit(submission);
+  const op = await session.submit({ operationId, updates });
   const result = await op.materialized() as SettledWrite;
   if (result.outcome !== 'accepted' || result.conflictRecorded) {
     throw Object.assign(Error(result.rejectionCode || 'Derivation refused.'), {

@@ -3,7 +3,7 @@
 // checkout required!):
 // - Signed-out visitor: read-only UI gating (#claim, #shared-form, #machine-form hidden; #post-button disabled)
 // - Signed-in owner: claim /home/ada, save .plan, publish public & /shared files, wall post + 5s rate-limit
-//   draft preservation, `try locally` ephemeral branch (`session.branch({ domain: 'os' })`) isolation,
+//   draft preservation, `try locally` ephemeral branch (`session.branch()`) isolation,
 //   publish to shared log, and reset
 // - Signed-in guest writer with non-plain account ID (`acct:bob@example.test`): finger ada, claim /home/bob,
 //   converge Wasm-OS shell writes across browsers, enforce /home/ada write isolation, and recognize existing
@@ -280,7 +280,7 @@ test('Commons multi-user E2E: signed-out gating, owner home/wall/local-branch, g
     });
 
     await step('try locally: isolated until Publish, and Reset discards', 300_000, async () => {
-      // `try locally` ephemeral branch (`session.branch({ domain: 'os' })`): isolated until Publish, and Reset discards!
+      // `try locally` ephemeral branch (`session.branch()`): isolated until Publish, and Reset discards!
       await ownerTab.locator('#machine-mode button', { hasText: 'try locally' }).click();
       await ownerTab.locator('#machine-cmd').fill('echo local-branch-ok && printf "from-local" > /mnt/home/ada/public/local.txt');
       await ownerTab.locator('#machine-run').click();

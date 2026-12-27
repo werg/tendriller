@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Shell terminal & live process table window mounters extracted from Chronolog Desktop's page.mjs.
-import { describeOsProgram } from '@chronolog/wasm-os/jobs';
+import type { WindowStatus } from './process-draft.ts';
+import { launchUpdates } from '@chronolog/wasm-os/jobs';
 import { processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
-import { findWarmProcessTemplate, templateForkUpdates as buildProcTemplateForkUpdates } from '@chronolog/wasm-os/proc-templates';
 import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
 import type { ProcRecord } from '@chronolog/wasm-os/shapes';
 import { shouldFocusJob } from './startup.ts';
+import { savesData } from '@tendriller/kit/helpers/demand';
 import { launchSharedTerminalJob } from './terminal-launcher.ts';
 import { toast } from './desktop-design.ts';
 import { displayTitle } from './desktop-icons.ts';
@@ -125,12 +126,12 @@ export type ShellWindowContext = Pick<
   | 'OS_TOPIC' | 'activity' | 'admissionCache' | 'allWindows' | 'backgroundError' | 'buildClaims'
   | 'bytesToBase64' | 'canWrite' | 'classifyEffectCommand' | 'command' | 'configuration'
   | 'createTerminalWidget' | 'desktopTrust' | 'ensureLocalSandboxBranch' | 'focusAnyWindow'
-  | 'foregroundArgv' | 'getLive' | 'getMember' | 'getOs' | 'getPrefetchProcess' | 'getSession'
+  | 'foregroundArgv' | 'getLive' | 'getOs' | 'getPrefetchProcess' | 'getSession'
   | 'getShellWarmer' | 'getSnapshot' | 'loadPkgRegistry' | 'localJob' | 'localWindows'
   | 'mountTuiBody' | 'normalizeMountPath' | 'nudgeEgress' | 'openBrowserUrl' | 'openFileInWorkspace' | 'procOf'
-  | 'processTreeTopic' | 'progress' | 'reportError' | 'roomProcessPermissions'
-  | 'scheduleShellWarm' | 'scheduleWarmTemplatePrefetch' | 'startProcApp'
-  | 'submitLocalProcBatch' | 'submitShared' | 'syncWindows' | 'templateForkUpdates'
+  | 'previewLaunch' | 'processTreeTopic' | 'progress' | 'reportError' | 'roomProcessPermissions'
+  | 'aheadTrials' | 'scheduleShellWarm' | 'startProcApp'
+  | 'submitLocalProcBatch' | 'submitShared' | 'syncWindows'
   | 'terminalJobUpdates' | 'wheelNames'
 >;
 
@@ -140,11 +141,12 @@ export type ShellWindowContext = Pick<
  * npm/cargo registry helpers, touch keybar integration, and compile provenance notes.
  */
 export function createShellWindowMounter(ctx: ShellWindowContext) {
-  return function mountShellBody(win: DesktopWindow, body: HTMLElement, onSyncStatus: (status: unknown) => unknown) {
+  return function mountShellBody(win: DesktopWindow, body: HTMLElement, onSyncStatus: (status: WindowStatus) => unknown) {
     const {
       OS_TOPIC,
       activity,
       admissionCache,
+      aheadTrials,
       allWindows,
       backgroundError,
       buildClaims,
@@ -159,7 +161,6 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       focusAnyWindow,
       foregroundArgv,
       getLive,
-      getMember,
       getOs,
       getPrefetchProcess,
       getSession,
@@ -174,28 +175,27 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       openBrowserUrl,
       openFileInWorkspace,
       procOf,
+      previewLaunch,
       processTreeTopic,
       progress,
       reportError,
       roomProcessPermissions,
       scheduleShellWarm,
-      scheduleWarmTemplatePrefetch,
       startProcApp,
       submitLocalProcBatch,
       submitShared,
       syncWindows,
-      templateForkUpdates,
       terminalJobUpdates,
       wheelNames,
     } = ctx;
 
     let cwd = '/mnt/shared';
+    let draftTimer: ReturnType<typeof setTimeout> | undefined;
     const branch = win.isLocal ? ensureLocalSandboxBranch(win.forkId ?? null) : null;
     // The bridge types its branch by the log's submit; the private one takes less
     const osBranch = (branch as unknown) as NonNullable<Parameters<DesktopOs['run']>[1]>['branch'];
     // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
     scheduleShellWarm(branch);
-    scheduleWarmTemplatePrefetch('high');
     // Each run already has a signed operation ID and a bounded result in the
     // OS fold. Scope that stream to this window incarnation. Never execute
     // incoming commands, copy drafts into the log or echo our own result twice.
@@ -229,12 +229,12 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     async function runShell(cmd: string, options: NonNullable<Parameters<DesktopOs['run']>[1]>) {
       getShellWarmer()?.abort?.();
       const os = getOs();
-      if (win.isLocal) return os.run(cmd, { ...options, mode: 'ephemeral', branch: osBranch });
+      if (win.isLocal) return os.run(cmd, { ...options, branch: osBranch });
       const operationId = stream + crypto.randomUUID();
       pending = operationId;
       desktopTrust.submitted(operationId);
       try {
-        const res = await os.run(cmd, { ...options, operationId, mode: 'commit', journal: { topic: 'os/journals', stream } });
+        const res = await os.run(cmd, { ...options, operationId, also: [{ topic: 'os/journals', command: 'record', input: { command: 'record', arguments: { stream } } }] });
         if (res.accepted) {
           displayed.add(res.operationId ?? operationId);
           cwd = res.cwd;
@@ -325,7 +325,13 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         } catch (error) { backgroundError(error, 'Reading terminal completions'); }
         return [...candidates].filter(c => c.startsWith(token)).sort().slice(0, 16);
       },
+      // A line that names a program's prompt and rests starts it ahead
+      onDraft: line => {
+        clearTimeout(draftTimer);
+        draftTimer = setTimeout(() => void startJobAhead(line).catch(error => console.warn('Starting ahead', error)), 300);
+      },
       onSubmit: (raw: string) => progress('Terminal', async report => {
+        clearTimeout(draftTimer);
         const snapshot = getSnapshot();
         const os = getOs();
         const live = getLive();
@@ -791,8 +797,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       stop.textContent = 'Stop';
       stop.onclick = async () => {
         try {
-          job?.view.cancelCommit?.();
-          job?.view.discardDraft?.();
+          job?.view.discard();
           if (job?.pid !== pid) return;
           if (win.isLocal) await localJob.kill(pid, procTopic, win.forkId ?? null);
           else {
@@ -905,6 +910,41 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       if (built) term.appendBlock({ text: built, meta: 'build' });
     }
 
+    /** The terminal size of a job started here. */
+    function jobTty() {
+      const size = term.getSize();
+      // Reserve ~2 rows for the foreground job's quickbar so xterm's initial fit matches tty.rows
+      // and avoids an immediate resize commit racing the user's first keystrokes.
+      const quickbarRows = size.rows && size.rows >= 10 ? 2 : 0;
+      return { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, (size.rows || 24) - quickbarRows)) };
+    }
+
+    /** All that a start ahead of `argv` here depends on. */
+    function aheadKey(argv: readonly string[], tty: { cols: number; rows: number }) {
+      const program = argv[0] ?? '';
+      const snapshot = getSnapshot();
+      return JSON.stringify([win.isLocal ? ['private', win.forkId ?? null] : ['shared'], argv, tty, cwd,
+        snapshot.jobDescriptors?.[program] ?? snapshot.os?.packages?.[program]?.job ?? null]);
+    }
+
+    /** Start the program that `line` opens a prompt of, with what `startJob` would launch it with. */
+    async function startJobAhead(line: string) {
+      if (!classifyEffectCommand || document.hidden || savesData() || (!win.isLocal && !canWrite())) return;
+      const effect = sqliteOnce(classifyEffectCommand(line.trim(), getSnapshot().jobs ?? []));
+      if (effect.mode !== 'job' || effect.argv?.length !== 1 || !effect.effects.includes('tty')) return;
+      const argv = [...effect.argv], tty = jobTty(), dir = cwd;
+      await aheadTrials(aheadKey(argv, tty), async () => {
+        const pid = `ahead-${crypto.randomUUID()}`;
+        const procTopic = processTreeTopic(pid);
+        const permissions = win.isLocal ? undefined
+          // Set with the session, before any shared window mounts
+          : roomProcessPermissions(await (admissionCache as NonNullable<typeof admissionCache>).guests());
+        // The launch, tried and never sent: it finds what this computed
+        await previewLaunch(win, launchUpdates({ name: OS_TOPIC.slice('os/'.length), argv, pid, tty, cwd: dir, procs: procTopic,
+          ...(permissions && { permissions }) }), { topic: procTopic, pid });
+      });
+    }
+
     // `os/<name> exec` picks the program's job build and the account's environment and spawns it
     // in the same operation; a shared window also records the job so peers attach to it.
     async function startJob(argv: string[], raw: string, promptLabel: string, { signal }: { signal?: AbortSignal } = {}) {
@@ -915,11 +955,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         return;
       }
       const pid = `${(argv[0]?.split('/').pop() ?? '').replace(/[^A-Za-z0-9_-]/gu, '').slice(0, 16) || 'job'}-${crypto.randomUUID()}`;
-      const size = term.getSize();
-      // Reserve ~2 rows for the foreground job's quickbar so xterm's initial fit matches tty.rows
-      // and avoids an immediate resize commit racing the user's first keystrokes.
-      const quickbarRows = size.rows && size.rows >= 10 ? 2 : 0;
-      const tty = { cols: Math.min(512, Math.max(20, size.cols || 80)), rows: Math.min(512, Math.max(5, (size.rows || 24) - quickbarRows)) };
+      const tty = jobTty();
       // `pip` is a job too: it waits for the owner's approval of each origin it fetches from.
       const jobSpec = { topic: OS_TOPIC, procTopic: processTreeTopic(pid), pid, argv, cwd, tty };
       focusJobPid = pid;
@@ -928,68 +964,20 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       const starting = performance.now();
       if (win.isLocal) {
-        // Private terminals can also O(1) CoW-fork clean inherited warm templates (e.g. `python3`)
-        // into the isolated local branch overlay, falling back cleanly to a cold spawn if none exists.
-        let forkedTopic = null;
-        const program = argv[0];
-        const profile = describeOsProgram(program);
-        if (argv.length === 1 && profile.warmTemplate && cwd === '/mnt/shared') {
-          const snapshot = getSnapshot();
-          // names now; entries before
-          const listed = snapshot?.jobs as readonly (string | { name?: string; descriptor?: unknown })[] | undefined;
-          const named = (name: string | null | undefined) => listed?.find(j => typeof j === 'string' ? j === name : j.name === name);
-          const jobEntry = named(program) ?? named(profile.warmTemplate);
-          const descriptorRef = (program ? snapshot?.jobDescriptors?.[program] : undefined)
-            ?? (profile.warmTemplate ? snapshot?.jobDescriptors?.[String(profile.warmTemplate)] : undefined)
-            ?? (typeof jobEntry === 'object' ? jobEntry.descriptor : undefined)
-            ?? (program ? snapshot?.os?.packages?.[program]?.job : undefined)
-            ?? null;
-          if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
-            try {
-              const found = await findWarmProcessTemplate({
-                program,
-                descriptorRef,
-                argv,
-                cwd,
-                trees: snapshot?.trees,
-                session: branch,
-              });
-              signal?.throwIfAborted();
-              if (found?.proc && Number.isSafeInteger(found.proc.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(String(found.proc.checkpointRoot))) {
-                const forkUpdates = buildProcTemplateForkUpdates({
-                  topic: found.topic,
-                  templatePid: found.pid,
-                  fromStep: found.proc.step,
-                  fromCheckpointRoot: found.proc.checkpointRoot as string, // tested above
-                  childPid: pid,
-                  permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
-                  tty: tty && (tty.cols !== found.proc.tty?.cols || tty.rows !== found.proc.tty?.rows) ? tty : null,
-                });
-                await submitLocalProcBatch(forkUpdates, { signal }, win.forkId ?? null);
-                forkedTopic = found.topic;
-              }
-            } catch {
-              // Fall back cleanly to normal cold launch in the local branch.
-            }
-          }
-        }
-        if (!forkedTopic) {
-          try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }, win.forkId ?? null); }
-          catch (error) {
-            const failed = error as Error & { outcome?: string };
-            if (failed?.outcome === 'rejected') throw jobFailure(failed.message);
-            throw error;
-          }
+        try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }, win.forkId ?? null); }
+        catch (error) {
+          const failed = error as Error & { outcome?: string };
+          if (failed?.outcome === 'rejected') throw jobFailure(failed.message);
+          throw error;
         }
         jobPidHere = pid;
-        procTopic = forkedTopic ?? jobSpec.procTopic;
+        procTopic = jobSpec.procTopic;
         const local = localWindows.get(win.id);
         if (local) localWindows.set(win.id, { ...local, pid, procTopic, appName: (argv[0] ?? '').slice(0, 64) });
         syncWindows();
       } else {
         const result = await launchSharedTerminalJob({
           session: getSession(),
-          snapshot: getSnapshot(),
           win,
           osTopic: OS_TOPIC,
           processTreeTopic,
@@ -998,12 +986,10 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           cwd,
           tty,
           expectedPid: jobPidHere ?? null,
-          member: getMember(),
           // Set with the session, before any shared window mounts
           getGuests: () => (admissionCache as NonNullable<typeof admissionCache>).guests(),
           roomProcessPermissions,
           terminalJobUpdates,
-          templateForkUpdates,
           jobFailure,
           signal,
         });
@@ -1016,7 +1002,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       }
       performance.measure('desktop.job.start', {
         start: starting,
-        detail: { program: String(argv[0]).slice(0, 64), local: win.isLocal, forked: procTopic !== jobSpec.procTopic },
+        detail: { program: String(argv[0]).slice(0, 64), local: win.isLocal },
       });
       followJob();
     }
@@ -1042,6 +1028,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       fit: () => job?.view.fit?.(),
       flush: (options: Parameters<NonNullable<WindowController['flush']>>[0]) => job?.view.flush(options) ?? Promise.resolve(),
       destroy() {
+        clearTimeout(draftTimer);
         job?.view.destroy();
         term.destroy();
       },

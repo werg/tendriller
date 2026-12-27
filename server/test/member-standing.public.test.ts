@@ -37,8 +37,8 @@ it('a member\'s device starts again from what the page\'s service keeps for it',
   const p = await page(undefined, 'writer', { intervalMs: 200, quietMs: 3000 });
   const a = await p.join(await member(72001, ACME));
   await p.app.write('notes', 'add', 'one'); await p.app.sync();
-  await vi.waitFor(async () => { await p.app.sync(); expect((await p.app.publishCheckpoint('page')).length).toBeGreaterThan(0); }, { timeout: 60_000, interval: 500 });
-  await expect(p.service.getLatestCheckpoint(p.genesis.logId, 'page')).rejects.toThrow(/LOG_READ_UNAUTHORIZED/u);
+  await vi.waitFor(async () => { await p.app.sync(); expect((await p.app.publishCheckpoint('/')).length).toBeGreaterThan(0); }, { timeout: 60_000, interval: 500 });
+  await expect(p.service.getLatestCheckpoint(p.genesis.logId, '/')).rejects.toThrow(/LOG_READ_UNAUTHORIZED/u);
   const body = { group: p.group, epoch: null, recipientHex: a.identity.id };
   await expect(p.service.fetchLockbox(p.genesis.logId, signHostRequest({ logId: p.genesis.logId, to: p.service.address, signer: createLogIdentity(), issuedAtMs: Date.now(), action: 'fetch_lockbox', body }))).rejects.toThrow(/LOCKBOX_FETCH_UNAUTHORIZED/u);
   // The device itself gets both as before: its keys by a signed request, the checkpoint with its boot
@@ -131,7 +131,7 @@ it('Home\'s list names whom Home itself lets in, and a page that follows it take
   const host = connectLogService(base, { fetch: asOwner });
   const info = await (await asOwner(`${base}/page`)).json() as { issuerPublicKeyHex: string };
   const owner = createLogIdentity(), group = hex(crypto.getRandomValues(new Uint8Array(32))), key = generateEpochKey();
-  const genesis = await createLog(host, { creator: owner, creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex], grants: [], domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }], initialGroups: [groupEpoch(group, key)] });
+  const genesis = await createLog(host, { creator: owner, creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex], grants: [], settings: { '/': { readers: { group } } }, initialGroups: [groupEpoch(group, key)] });
   const open = (identity: ReturnType<typeof createLogIdentity>) => LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
   const app = await open(owner);
   app.session.setGroupKey(group, key);

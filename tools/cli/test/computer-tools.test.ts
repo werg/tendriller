@@ -18,6 +18,8 @@ function fixture() {
   const pending: { factId: string; submission: unknown }[] = [];
   const branch = {
     pending,
+    async query() { return null; },
+    async readView() { return { topics: ['os/dev', 'vfs'], query: async () => null, release() {} }; },
     simulate: async (submission: { updates: unknown[] }) => ({
       outcomes: submission.updates.map(() => ({ outcome: 'accepted' })),
       states: {},
@@ -49,7 +51,7 @@ function fixture() {
 test('fork handles are attachment scoped and publication requires exact ordered review', async () => {
   const { calls, call } = fixture();
   const { branchId } = await call('branch_fork');
-  assert.deepEqual(calls[0], ['open', { domain: 'os', shared: false, follow: false }]);
+  assert.deepEqual(calls[0], ['open', { shared: false, follow: false }]);
   await assert.rejects(fixture().call('branch_diff', { branchId }), { code: 'branch_missing' });
   await call('branch_run', { branchId, cmd: 'echo hi > hello' });
   const first = await call('branch_diff', { branchId });
@@ -103,5 +105,4 @@ test('only explicit governance actions reach the page builder topic', async () =
   await assert.rejects(call('builder_decide', { ...args, action: 'prove' }), { code: 'invalid_arguments' });
   await assert.rejects(call('builder_decide', { ...args, preview: false }), { code: 'invalid_arguments' });
   await call('builder_decide', { ...args, operationId: 'vote', preview: false });
-  assert.equal((calls[1][1] as { target?: string }).target, 'log');
 });

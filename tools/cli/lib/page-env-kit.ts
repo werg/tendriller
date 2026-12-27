@@ -88,7 +88,7 @@ async function isLocalProgram(spec: string): Promise<boolean> {
  * does. `convert`: a nixpkgs package outside the catalogue may be converted with this machine's Nix (minutes).
  */
 export async function localPageEnvKit(
-  session: Pick<LogApplicationSession, 'query' | 'submit' | 'sync'> & { extensions?: { call(name: string, args: unknown[]): Promise<unknown> } | null },
+  session: Pick<LogApplicationSession, 'onChange' | 'query' | 'readView' | 'simulate' | 'submit' | 'sync'> & { extensions?: { call(name: string, args: unknown[]): Promise<unknown> } | null },
   { app = null, cargo = false, convert = false, signal }: {
     app?: { cas: ContentAddressedStore } | null;
     cargo?: boolean;
@@ -153,11 +153,11 @@ export async function localPageEnvKit(
       return { ...await lockEnv({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: added, requiredBy }, lockOptions).catch(restated), requiredBy };
     },
     lockManifest: async manifest => (await osEnv()).lockEnv(await withVersions(manifest).catch(restated), lockOptions).catch(restated),
-    async runApproved({ id, name, domain }) {
+    async runApproved({ id, name }) {
       const { runApproved } = await osRootRun();
-      const first = await runApproved(session, { id, name, domain, sudo: 'sudo' });
+      const first = await runApproved(session, { id, name, sudo: 'sudo' });
       // The host lacks the packages: send them along
-      return first.code === 'CONTENT_UNAVAILABLE' ? runApproved(session, { id, name, domain, sudo: 'sudo', provide }) : first;
+      return first.code === 'CONTENT_UNAVAILABLE' ? runApproved(session, { id, name, sudo: 'sudo', provide }) : first;
     },
   };
 }

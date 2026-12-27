@@ -13,8 +13,9 @@ interface Update {
 }
 
 /** Deliberately partial: the members the tool under test reaches. */
-const sessionOf = (value: object): SandboxSession => value as SandboxSession;
-const genesis = { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['vfs', 'os/dev'] }] };
+const view = async () => ({ topics: ['vfs', 'os/dev'], query: async () => null, release() {} });
+const sessionOf = (value: object): SandboxSession => ({ readView: view, ...value }) as unknown as SandboxSession;
+const genesis = { settings: {} };
 
 /** A drive's reads over a map of path to text. */
 const drive = (files: Record<string, string>) => (query: string, path: string) => {
@@ -74,12 +75,12 @@ test('a fork shows the files its command moved', async () => {
   const out = await forkAndTestSandbox(sessionOf({
     genesis,
     query,
-    branch: async () => ({
+    branch: async () => ({ readView: view,
       query,
       close: async () => {},
       submit: async () => ({
         accepted: true,
-        outcomes: [{ outcome: 'accepted', applies: [{ topic: 'vfs', commands }], result: { result: { exitCode: 0 } } }],
+        outcomes: [{ outcome: 'accepted', result: { result: { exitCode: 0 }, unsaved: commands } }],
         states: { 'os/dev': {} },
       }),
     }),
@@ -115,7 +116,7 @@ async function suite(options: NonNullable<Parameters<typeof runSandboxTestSuite>
   };
   const query = async () => null;
   const receipt = await runSandboxTestSuite(
-    sessionOf({ genesis, query, simulate: submit, branch: async () => ({ query, submit, close: async () => {} }) }),
+    sessionOf({ genesis, query, simulate: submit, branch: async () => ({ readView: view, query, submit, close: async () => {} }) }),
     { topic: 'os/dev', ...options },
   );
   return { receipt, ran, staged };
@@ -141,7 +142,7 @@ test('auto runs every file in the lane of its extension and refuses one that has
 test('a replay whose input is refused says so instead of answering with the frame it started from', async () => {
   const replay = (takes: boolean) => replayProcFromFrame(sessionOf({
     genesis,
-    branch: async () => ({
+    branch: async () => ({ readView: view,
       query: async () => ({ pid: 'dbg', status: 'waiting', stdout: '> ' }),
       close: async () => {},
       simulate: async () => ({ accepted: true, outcomes: [], states: {} }),

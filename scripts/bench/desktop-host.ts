@@ -118,7 +118,7 @@ async function updateSources(): Promise<void> {
     await localBridge(root, join(world!.app, 'templates', 'desktop'));
   }
   if (values['local-terminal']) {
-    for (const helper of ['proc-operation.mjs', 'provisional-proc.mjs', 'local-sandbox.mjs', 'local-llm-server.mjs']) {
+    for (const helper of ['proc-operation.mjs', 'local-sandbox.mjs', 'local-llm-server.mjs']) {
       await cp(join(helpers, helper), join(world!.app, 'node_modules/@tendriller/kit/helpers', helper));
     }
     const { build } = await import('../lib/esbuild.ts');

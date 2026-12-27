@@ -7,29 +7,27 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, seedStandardModules, type DomainLogGenesis } from '@chronolog/peer-session/log-service';
 import { assertionOf, deviceSubjectOf, openGroupLockbox, principalOfSubject, type EntryStatement } from '@chronolog/peer-session';
-import { domainLabel } from '../../session/log-primitives.ts';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.ts';
-import { bindPageTopics, standardUpgrades, pageLogDomains, watchAccountRoles, type PageLogInfo } from '../../session/log-page.ts';
+import { bindPageTopics, standardUpgrades, pageLogSettings, watchAccountRoles, type PageLogInfo } from '../../session/log-page.ts';
 import { accessOf, admissionExtensions, admissionState, groupExtensions, guestsOf, setAccess, type AdmissionState, type KeyringEntry, type LogMember } from '../../session/log-admission.ts';
 import { branchExtensions } from '../../session/publication.ts';
 import { keyFingerprint, normalizeSelector } from '../../session/log-groups.ts';
 import { retireInviteKeyrings } from '../../session/log-invite-keyring.ts';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys, type TestPage } from './helpers/log-page-host.ts';
 import { pageLogHost } from './page-log-fixture.ts';
-import { fake } from './helpers/fake.ts';
 import { present } from './helpers/present.ts';
 
 type NoteItem = { text: string };
 type OpenLogParam = Parameters<NonNullable<Parameters<typeof openLogPage>[0]['openLog']>>[0];
 type AuthorityEntry = { by: string; says: EntryStatement[] };
 
-/** The label Chronolog gives a domain a page log declares. */
-const labelOf = (domain: Parameters<typeof domainLabel>[0]): string | undefined => domainLabel(domain);
+/** Limits of its own, which a topic keeps where it is ordered apart. */
+const ownOrder = { limits: { fuel: 1_000_000 } };
 
 test('fresh public access is set in one authority request and survives a cold reopen', async t => {
   const host = pageHost();
   const fetch = host.fetchAs('acct:owner');
-  const options = { base: BASE, imports, topics: { ...topics, board: { ...topics.notes, domain: 'side' } }, privateLog: false, builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
+  const options = { base: BASE, imports, topics: { ...topics, board: { ...topics.notes, settings: ownOrder } }, privateLog: false, builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
   const { app, background } = await openLogPage({ ...options, store: new MemoryBytesStore(), fetch });
   t.after(() => app.close());
   await background;
@@ -41,7 +39,7 @@ test('fresh public access is set in one authority request and survives a cold re
   t.after(() => cold.app.close());
   assert.equal(accessOf(cold.app), 'write-anonymous');
   assert.deepEqual(grantsTo(registersOf(cold.app), '@signed-in'), ['reader']);
-  assert.deepEqual(grantsTo(registersOf(cold.app), '@anyone', 'domain:side'), ['writer']);
+  assert.deepEqual(grantsTo(registersOf(cold.app), '@anyone', 'topic:board'), ['writer']);
   await assert.rejects(() => setAccess(cold.app, 'read', { newlyCreated: true }));
   assert.equal(accessOf(cold.app), 'write-anonymous');
 });
@@ -136,24 +134,25 @@ test('the owner creates the page log, a second device of the account joins, a vi
   for (const s of [again, second, guest]) await s.app.close();
 });
 
-test('a topic that names a domain folds in a domain of its own, with the page\'s key', { timeout: 120_000 }, async () => {
-  const split = { notes: topics.notes, board: { ...topics.notes, domain: 'side' } };
-  assert.deepEqual(pageLogDomains(fake({ topics: split, privateLog: false })).map(d => [d.domain, labelOf(d), d.isDefaultDomain, d.topics]),
-    [['app', 'public', true, ['notes', 'source']], ['side', 'public', false, ['board']]]);
-  assert.deepEqual(pageLogDomains({ topics: split, privateLog: true, group: 'k'.repeat(32) }).map(d => labelOf(d)), ['k'.repeat(32), 'k'.repeat(32)]);
-  // A ledger's entries may take more than a note's: the domain gets the most that one of its topics asks for
-  const paid = { ...split, 'account/*': { domain: 'ledger', factFuel: 7 }, 'row/*': { domain: 'ledger', factFuel: 9 } };
-  assert.deepEqual(pageLogDomains(fake({ topics: paid, privateLog: false })).map(d => [d.domain, d.factFuel]), [['app', undefined], ['ledger', 9], ['side', undefined]]);
-  // A public page's key group keeps its topics out of the public domain
-  assert.deepEqual(pageLogDomains(fake({ topics: { notes: topics.notes, ballots: topics.notes }, privateLog: false, groups: { ballots: { label: 'ballots', topics: ['ballots'] } }, groupIds: { ballots: 'b'.repeat(64) } }))
-    .map(d => [d.domain, labelOf(d), d.topics]), [['app', 'public', ['notes', 'source']], ['g-ballots', 'b'.repeat(64), ['ballots']]]);
+test('a new log\'s settings keep what a topic sets for itself, and give each key group its topic\'s readers', () => {
+  const split = { notes: topics.notes, board: { ...topics.notes, settings: ownOrder } };
+  assert.deepEqual(pageLogSettings({ topics: split, privateLog: false }), { '/': { readers: 'public' }, board: ownOrder });
+  assert.deepEqual(pageLogSettings({ topics: split, privateLog: true, group: 'k'.repeat(32) }), { '/': { readers: { group: 'k'.repeat(32) } }, board: ownOrder });
+  // A public page's key group keeps its topic out of what everybody reads
+  const groups = { ballots: { label: 'ballots', members: ['owner'] } };
+  assert.deepEqual(pageLogSettings({ topics: { notes: topics.notes, ballots: topics.notes }, privateLog: false, groups, groupIds: { ballots: 'b'.repeat(64) } }),
+    { '/': { readers: 'public' }, ballots: { readers: { group: 'b'.repeat(64) } } });
+  assert.throws(() => pageLogSettings({ topics: split, privateLog: false, groups }), { code: 'PAGE_LOG_GROUP_ID_MISSING' });
+});
 
+test('a topic with limits of its own is ordered apart, with the page\'s key', { timeout: 120_000 }, async () => {
+  const split = { notes: topics.notes, board: { ...topics.notes, settings: ownOrder } };
   for (const privateLog of [false, true]) {
     const host = pageHost();
     const builtins = createBuiltinRuntime();
     const owner = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics: split, privateLog, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
-    assert.equal(owner.app.session.domainOfTopic('board'), 'side');
-    assert.equal(owner.app.session.domainOfTopic('notes'), 'app');
+    assert.equal(owner.app.session.domainOf('board'), 'board');
+    assert.equal(owner.app.session.domainOf('notes'), '/');
     await (await owner.app.write('board', 'add', { command: 'add', arguments: { text: 'pinned' } })).finalized();
     await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'hello' } })).finalized();
     const other = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics: split, privateLog, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
@@ -195,14 +194,14 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   const builtins = createBuiltinRuntime();
   const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
-  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const groups = { journal: { members: ['owner'], agents: false } };
   const open = (fetchAs: { fetch: typeof fetch }, extra: Partial<Parameters<typeof openLogPage>[0]> = {}): Promise<TestPage> =>
     openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, ...fetchAs, ...extra });
   // The agent creates the log: it may not key the owner-only group
   host.agents.add('agent:maker');
   const agent = await open({ fetch: host.fetchAs(null) }, { identity: createLogIdentity(), ...host.agentRoutes('maker') });
   assert.equal(agent.created, true);
-  assert.deepEqual(agent.app.genesis.domains.map((d: { domain: string }) => d.domain), ['app', 'g-journal']);
+  assert.deepEqual(Object.keys(agent.app.genesis.settings).sort(), ['/', 'authority', 'journal']);
   const journalGroup = agent.app.groupOfTopic('journal');
   // Until the owner claims the page the agent owns its log (and so its groups)
   assert.equal(agent.app.holdsGroup(journalGroup), true);
@@ -248,7 +247,7 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   // granting a signed-in device grants its person (both of friend's devices), while other accounts stay out
   const [phone, laptop] = [await open({ fetch: host.fetchAs('acct:friend') }), await open({ fetch: host.fetchAs('acct:friend') })];
   await owner.app.sync();
-  const byKey = { label: 'journal', members: ['owner', `pk:${await keyFingerprint(phone.app.publicKeyHex)}`], agents: false, topics: ['journal'] };
+  const byKey = { label: 'journal', members: ['owner', `pk:${await keyFingerprint(phone.app.publicKeyHex)}`], agents: false };
   assert.throws(() => normalizeSelector(`pk:${phone.app.publicKeyHex}`), { code: 'group_member_whole_key' });
   // The fingerprint names the device's principal: its grant subject is `pid:<fingerprint>`
   assert.equal(`pid:${await keyFingerprint(phone.app.publicKeyHex)}`, deviceSubjectOf(phone.app.publicKeyHex));
@@ -259,7 +258,7 @@ test('declared groups: an owner-only journal an agent-created log leaves to the 
   assert.deepEqual((laptop.app.topic('journal') as NoteItem[]).map(n => n.text), ['dear diary']);
   assert.equal(owner.app.holdsGroup(journalGroup, guest.app.publicKeyHex), false);
   for (const s of [phone, laptop]) await s.app.close();
-  const wider = { label: 'journal', members: ['owner', 'account:acct:guest'], agents: false, topics: ['journal'] };
+  const wider = { label: 'journal', members: ['owner', 'account:acct:guest'], agents: false };
   assert.equal((await ext.methods['groups.declare'](wider)).status, 'planned');
   assert.equal((await ext.methods['groups.declare'](wider, { apply: true })).status, 'updated');
   await handKeys(owner);
@@ -278,8 +277,8 @@ test('declared groups: zero-key genesis hands over ownership at creation so an a
     ops: { module: 'app/ops', initialState: [] },
   };
   const groups = {
-    journal: { members: ['owner'], agents: false, topics: ['journal'] },
-    ops: { members: ['owner', 'agents'], topics: ['ops'] },
+    journal: { members: ['owner'], agents: false },
+    ops: { members: ['owner', 'agents'] },
   };
   const open = (fetchAs: { fetch: typeof fetch }, extra: Partial<Parameters<typeof openLogPage>[0]> = {}): Promise<TestPage> =>
     openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, ...fetchAs, ...extra });
@@ -290,7 +289,7 @@ test('declared groups: zero-key genesis hands over ownership at creation so an a
   const agent = await open({ fetch: host.fetchAs(null) }, { identity: createLogIdentity(), ...host.agentRoutes('maker') });
   assert.equal(agent.created, true);
   assert.deepEqual(await agent.background, { failures: [] });
-  assert.deepEqual(agent.app.genesis.domains.map((d: { domain: string }) => d.domain).sort(), ['app', 'g-journal', 'g-ops']);
+  assert.deepEqual(Object.keys(agent.app.genesis.settings).sort(), ['/', 'authority', 'journal', 'ops']);
   const journalGroup = agent.app.groupOfTopic('journal');
   const opsGroup = agent.app.groupOfTopic('ops');
   // Immediate handover in genesis: agent is admin (never owner after genesis), never keys or holds `journal`, keeps `ops`
@@ -661,12 +660,11 @@ test('an owner\'s open moves topics the app does not declare off standard progra
   // This build's history of its standard programs (Chronolog's supersededStandardModule)
   const replaced = new Set([oldTree, oldText]);
   const superseded = (_specifier: string, ref: string): boolean => replaced.has(ref);
-  const domain = first.app.genesis.domains.find((d: { isDefaultDomain: boolean }) => d.isDefaultDomain).domain as string;
   const bound = await first.app.session.bindTopics([
-    { domain, topic: 'procs', module: oldTree, imports: { ...std, 'chronolog/proc-tree': oldTree }, config: { derive: { descriptors: [] } } },
-    { domain, topic: 'repo', module: program, imports: { ...std, 'chronolog/text': oldText } },
-    { domain, topic: 'mystery', module: program, imports: { ...std, 'chronolog/text': unknownText } },
-    { domain, topic: 'mixed', module: program, imports: { ...std, 'chronolog/proc-tree': oldTree, 'chronolog/text': unknownText } },
+    { topic: 'procs', module: oldTree, imports: { ...std, 'chronolog/proc-tree': oldTree }, config: { derive: { descriptors: [] } } },
+    { topic: 'repo', module: program, imports: { ...std, 'chronolog/text': oldText } },
+    { topic: 'mystery', module: program, imports: { ...std, 'chronolog/text': unknownText } },
+    { topic: 'mixed', module: program, imports: { ...std, 'chronolog/proc-tree': oldTree, 'chronolog/text': unknownText } },
   ]);
   assert.ok((bound as { ok: boolean }[]).every(r => r.ok), JSON.stringify(bound));
   for (const device of [second, member]) await device.app.sync();
@@ -697,7 +695,7 @@ test('an owner\'s open moves topics the app does not declare off standard progra
     assert.equal(bindings.get('mystery').imports['chronolog/text'], unknownText, 'a ref the history does not list is never moved');
     assert.equal(bindings.get('mixed').imports['chronolog/proc-tree'], oldTree, 'a binding with any unknown ref is left whole');
   }
-  assert.deepEqual(standardUpgrades(bindingsOf(first), std, () => false, () => domain, superseded), [], 'nothing is left to upgrade');
+  assert.deepEqual(standardUpgrades(bindingsOf(first), std, () => false, superseded), [], 'nothing is left to upgrade');
   // Opening again, on either device, writes nothing: no ping-pong
   const before = [byFirst().length, bySecond().length];
   await Promise.all([first.bindTopics({ superseded }), second.bindTopics({ superseded })]);
@@ -720,7 +718,7 @@ test('an owner\'s open moves topics the app does not declare off standard progra
 // them, and the closing statement comes a window after the last write with nothing else written:
 // the host announces it as it announces facts (a `$log` notice), so another device's write settles
 // on this device without a sync it asks for, and an idle page then makes no request.
-test('another device\'s write settles on a pushed device with nothing else written, then both devices make no request', { timeout: 60_000 }, async () => {
+test('another device\'s write settles on a pushed device with nothing else written, then both devices make no request', { timeout: 90_000 }, async () => {
   const host = pageLogHost();
   const requests: string[] = [];
   try {
@@ -729,7 +727,7 @@ test('another device\'s write settles on a pushed device with nothing else writt
     const writer = await host.open({ imports, topics, requests, syncIntervalMs: 1_000 });
     const reader = await host.open({ account: 'acct:guest', imports, topics, requests, syncIntervalMs: 1_000 });
     await host.syncAll();
-    const domain = reader.app.genesis.domains.find((d: { isDefaultDomain: boolean }) => d.isDefaultDomain).domain as string;
+    const domain = '/';
     const finalBefore = reader.app.finality(domain).finalCount;
     await (await writer.app.write('notes', 'add', { command: 'add', arguments: { text: 'later' } })).materialized();
     // The write reaches the reader by its notice, unsettled: the window behind it is still open
@@ -741,11 +739,15 @@ test('another device\'s write settles on a pushed device with nothing else writt
     const settled = (): boolean => reader.app.finality(domain).finalCount === finalBefore + 1;
     for (const until = Date.now() + 15_000; Date.now() < until && !settled();) await new Promise(r => setTimeout(r, 50));
     assert.ok(settled(), `the reader's ${domain} is final through the write`);
-    // Settled, both devices go idle: no request to the host, from the writer or the reader
-    await new Promise(r => setTimeout(r, 3_000));
-    const quiet = requests.length;
-    await new Promise(r => setTimeout(r, 4_000));
-    assert.deepEqual(requests.slice(quiet), []);
+    // Settled, what the write left to say (its claims, a checkpoint) goes out within some 15 s, and then neither device asks the host anything
+    const settledAt = requests.length;
+    let seen = -1;
+    for (const until = Date.now() + 40_000; Date.now() < until && seen !== requests.length;) {
+      seen = requests.length;
+      await new Promise(r => setTimeout(r, 10_000));
+    }
+    assert.equal(requests.length, seen, 'the devices go on asking');
+    assert.ok(seen - settledAt <= 14, requests.slice(settledAt).join(', '));
   } finally {
     await host.close();
   }

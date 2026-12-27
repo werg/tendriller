@@ -1,13 +1,13 @@
 // The session side of the page's demand: leases, Verify, attestation state and cost counters, as
 // Chronolog's session states them (docs/LAZY_REPLICAS.md in Chronolog):
 //
-//   session.demand.observe(target) -> lease   a view shows the target ({ topic }, { domain }, { factId })
+//   session.demand.observe(target) -> lease   a view shows the target ({ topic }, { factId })
 //   lease.act() / lease.observe()             its user acts on it / stops acting
 //   lease.release()                           it is hidden or closed
 //   session.demand.verify(target)             the user pressed Verify: { verified, overturned, fuel }
 //   session.demand.checkProof(target)         the user's "check the proof": { checked, failed }
 //   session.attestation(target)               { executed, claimed, proven, pending, verified, overturned, claimers }
-//   session.attestation({ factId })           one result's badge: { factId, domain, basis, claimers, proofRef?, steps }
+//   session.attestation({ factId })           one result's badge: { factId, basis, claimers, proofRef?, steps }
 //   session.costs()                           counters since open; `.since(mark)` the difference
 //   session.derivationEvidence                overturns and disputes this session saw
 //
@@ -35,7 +35,6 @@ export interface FactCounts {
   pending: number;
   claimers: readonly string[];
   factId: string;
-  domain: string;
   basis: FactAttestation['basis'];
   proofRef?: string;
 }
@@ -122,13 +121,12 @@ export function factCounts(attestation: unknown): Readonly<FactCounts> | null {
   for (const step of fact.steps) {
     if (step?.basis && Object.hasOwn(counts, step.basis)) counts[step.basis as keyof typeof counts]++;
   }
-  // A fact behind the step its domain's fold stops at is pending with no pending step of its own
+  // A fact behind the step that the fold stops at is pending with no pending step of its own
   if (basis && Object.hasOwn(counts, basis) && basis !== 'executed' && counts[basis] === 0) counts[basis] = 1;
   return Object.freeze({
     ...counts,
     claimers: Object.freeze([...(Array.isArray(fact.claimers) ? fact.claimers : [])]),
     factId: fact.factId as string,
-    domain: fact.domain as string,
     basis: fact.basis as FactAttestation['basis'],
     ...(fact.proofRef ? { proofRef: fact.proofRef } : {}),
   });

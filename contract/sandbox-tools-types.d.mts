@@ -1,5 +1,6 @@
 import type { LogApplicationSession, LogSimulation, LogSubmission } from '@chronolog/peer-session/log-service';
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
+import type { TopicReaders } from './topic-readers.ts';
 
 type PeerBranch = Awaited<ReturnType<LogApplicationSession['branch']>>;
 /** What a branch answers to a write: which topics accepted it, and their states after it. */
@@ -8,18 +9,11 @@ export type SandboxBranchResult = Awaited<ReturnType<PeerBranch['submit']>>;
 export type SandboxUpdate = LogSubmission['updates'][number];
 export type SandboxOutcome = LogSimulation['outcomes'][number];
 
-/** A domain of the page's log, as the tools pick one. */
-export interface SandboxDomain {
-  readonly domain: string;
-  readonly topics?: readonly string[];
-  readonly isDefaultDomain?: boolean;
-  readonly privacy?: { readonly content?: unknown };
-}
 /** Content of the page, by reference. */
 export interface SandboxContent {
   get(target: string | object, options?: { readonly cache?: boolean }): Promise<Uint8Array | null>;
   put(bytes: Uint8Array, options?: {
-    readonly domain?: string;
+    readonly topic?: string;
     readonly visibility?: 'public' | 'private';
     readonly deduplicate?: boolean;
     readonly mediaType?: string;
@@ -28,14 +22,14 @@ export interface SandboxContent {
 }
 /** The authority's topic bindings, by topic. */
 interface SandboxAuthority {
-  latest(): { readonly registers?: { readonly bindings?: ReadonlyMap<string, { readonly domain?: string }> } | null } | null;
+  latest(): { readonly registers?: { readonly bindings?: ReadonlyMap<string, unknown> } | null } | null;
 }
 /** What reads a page: its session, or an isolated branch of it. */
 export interface SandboxReader {
   query(topic: string, input?: unknown): Promise<unknown>;
   readonly content?: SandboxContent;
   readonly cas?: ContentAddressedStore;
-  readonly genesis?: { readonly domains?: readonly SandboxDomain[] };
+  readonly genesis?: TopicReaders;
 }
 /** An isolated branch of the page's log: writes stay on it. */
 export interface SandboxBranch extends SandboxReader {
@@ -46,29 +40,28 @@ export interface SandboxBranch extends SandboxReader {
 }
 /** A page session, as the tools that only read and write its log use it. */
 export interface SandboxWriter extends SandboxReader {
-  submit(submission: LogSubmission & { readonly domain?: string }): Promise<{
+  submit(submission: LogSubmission): Promise<{
     materialized(): Promise<{ readonly outcome: string; readonly rejectionCode?: string | null }>;
   }>;
-  simulate?(submission: Pick<LogSubmission, 'updates' | 'content'>): Promise<LogSimulation>;
+  simulate?(submission: Pick<LogSubmission, 'updates' | 'content'> & { readonly states?: readonly string[] }): Promise<LogSimulation>;
   scopeOperationId?(operationId: string): string;
   sync?(): Promise<void>;
   readView?(): Promise<{
     queryMany?(requests: readonly { readonly topic: string; readonly input?: unknown }[]): Promise<readonly ({ readonly ok: true; readonly value: unknown } | { readonly ok: false })[]>;
     release?(): void;
   }>;
-  domainOfTopic?(topic: string): string | undefined;
   readonly authority?: SandboxAuthority | null;
   readonly publicKeyHex?: string;
   /** The log session under an application session. */
-  readonly session?: { readonly authority?: SandboxAuthority | null; domainOfTopic?(topic: string): string | undefined; readonly genesis?: SandboxReader['genesis'] };
+  readonly session?: { readonly authority?: SandboxAuthority | null; readonly genesis?: SandboxReader['genesis'] };
 }
 /** The page session the tools run on: `LogApplicationSession`, or the browser's client of its owner. */
 export interface SandboxSession extends SandboxWriter {
-  branch(options?: { readonly domain?: string }): Promise<SandboxBranch>;
+  branch(): Promise<SandboxBranch>;
 }
 
-/** What names a page's topics and domains. */
-export type SandboxTopics = Partial<Pick<SandboxSession, 'genesis' | 'domainOfTopic' | 'authority' | 'session'>>;
+/** What names a page's topics. */
+export type SandboxTopics = Partial<Pick<SandboxSession, 'authority' | 'session'>>;
 
 /** A path of a `chronolog/vfs` drive (its `stat`). */
 export interface DriveStat {
@@ -208,7 +201,7 @@ export interface PageEnvKit {
   /** Bring these packages into the page's content, as far as this kit resolved them. Absent where it only names what the host holds. */
   provide?(refs: readonly string[]): Promise<void>;
   /** Run a request the page's members approved, as root (`@chronolog/wasm-os/root-run`). */
-  runApproved?(request: { readonly id: string; readonly name: string; readonly domain: string }): Promise<{ readonly outcome: string; readonly code: string | null }>;
+  runApproved?(request: { readonly id: string; readonly name: string }): Promise<{ readonly outcome: string; readonly code: string | null }>;
 }
 export interface PageEnvRequest {
   /** What to install: `nixpkgs:figlet`, `pypi:rich`, `page:/shared/tool.wasm` (a program on the page's drive), each optionally `name=…`. */
@@ -223,7 +216,6 @@ export interface PageEnvRequest {
   readonly search?: string | null;
   readonly preview?: boolean;
   readonly topic?: string | null;
-  readonly domain?: string | null;
   readonly operationId?: string | null;
 }
 export interface InstalledPackage { readonly name: string; readonly ref: string; readonly spec?: string; readonly version?: string; readonly description?: string;
@@ -250,13 +242,11 @@ export type PageEnvResult =
 /** A topic that describes itself as a tool (`chronolog-tool/v1`), with the rest of its description. */
 export interface LogTool {
   readonly topic: string;
-  readonly domain: string;
   readonly format: 'chronolog-tool/v1';
   readonly [field: string]: unknown;
 }
 export interface InvokeLogToolOptions {
   topic: string;
-  domain?: string | null;
   command?: string;
   cmd?: string;
   argv?: readonly unknown[];
@@ -264,17 +254,17 @@ export interface InvokeLogToolOptions {
   stdin?: string;
   /** The topic's own input, in place of `cmd` or `argv`. */
   input?: Readonly<Record<string, unknown>>;
-  writes?: readonly string[];
+  /** The topics a run may write besides the drive; by default all that the OS allows. */
+  writes?: readonly string[] | null;
+  /** Only say what it would do (the default). */
   preview?: boolean;
-  /** `auto` and `smart` run a command that looks read-only without writing it to the log. */
-  ephemeral?: string;
   operationId?: string;
 }
 /** What `invokeLogTool` did. `result` is the program's for an OS or VM topic's `run`. */
 export interface LogToolRun {
   preview: boolean;
-  ephemeral: boolean;
-  modified?: boolean;
+  /** False for a preview, and for a command that changed nothing: nobody was sent anything. */
+  stored: boolean;
   accepted: boolean;
   rejectionCode?: string | null;
   topic: string;
@@ -308,7 +298,6 @@ export interface PreparedPublication {
 export type PrepareEntries = (entries: SandboxFile[]) => PreparedPublication | Promise<PreparedPublication>;
 export interface SandboxPageBuildOptions {
   topic?: string | null;
-  domain?: string | null;
   drive?: string;
   /** The page's folder; `auto` finds it. */
   pageDir?: string;
@@ -405,7 +394,6 @@ export type PageFsOptions = {
   ignoreCase?: boolean;
   drive?: string;
   topic?: string | null;
-  domain?: string | null;
   operationId?: string;
   /** Write only if the file is still the version a read returned. */
   expectedVersion?: string | number | null;

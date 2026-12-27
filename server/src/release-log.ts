@@ -50,6 +50,7 @@ export const readMethods: readonly LogServiceMethod[] = [
   'genesisOf',
   'boot',
   'pullAfter',
+  'newsSince',
   'entriesNamed',
   'getLatestCheckpoint',
   'getContent',
@@ -103,7 +104,6 @@ export class TeamLogs {
           intervalMs: 0,
           quietMs: 5000,
         },
-        domains: [{ domain: 'release', isDefaultDomain: true, topics: ['releases'] }],
         grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
       });
       const app = await LogApplicationSession.open({
@@ -118,7 +118,6 @@ export class TeamLogs {
       try {
         const modHash = await app.cas.put(new TextEncoder().encode(TEAM_RELEASE_REDUCER), [], 'public');
         const bound = await app.session.bindTopic({
-          domain: 'release',
           topic: 'releases',
           module: `cas:sha256-${modHash}`,
         });

@@ -11,7 +11,7 @@ import { present } from './helpers/present.ts';
 // (integration c59e9039): the real ones arrive with the pin.
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 const buildKey = (s: DemandBuildSpec): string => sha(JSON.stringify([s.format, s.source, s.profile, s.limits]));
-const AT = { domain: 'os', topic: 'os/desktop' };
+const AT = { topic: 'os/desktop' };
 
 // A compile's spec, with only what the build key reads.
 const spec = (source = sha('hello.c')): BuildSpec =>
@@ -32,8 +32,8 @@ function fakeApp({ claimed = new Map<string, string>() } = {}) {
     log,
     own,
     session: {
-      programBuilds: async (at: { domain: string; topic: string }) => {
-        log.push(['open', at.domain, at.topic]);
+      programBuilds: async (topic: string) => {
+        log.push(['open', topic]);
         return {
           find: (key: string) => (own.get(key) ?? claimed.get(key))?.slice('cas:sha256-'.length),
           built: (key: string, ref: string, format: string) => {
@@ -83,7 +83,7 @@ test('a compile takes the agreeing claim, records its own build once, and says w
   assert.equal(builds.native, 'worker');
   const same = await claimCompile({ builds, spec: spec(), sha256: theirs });
   assert.deepEqual(same, { key: buildKey(spec()), sha256: theirs, claimed: theirs, matches: true });
-  assert.deepEqual(app.log, [['open', 'os', 'os/desktop'], ['built', buildKey(spec()), `cas:sha256-${theirs}`, 'chronolog-build/cc/v1']], 'one programBuilds per target');
+  assert.deepEqual(app.log, [['open', 'os/desktop'], ['built', buildKey(spec()), `cas:sha256-${theirs}`, 'chronolog-build/cc/v1']], 'one programBuilds per target');
   const other = spec(sha('other.c'));
   const mine = sha('my bytes');
   assert.deepEqual(await claimCompile({ builds, spec: other, sha256: mine }), { key: buildKey(other), sha256: mine, claimed: null, matches: null }, 'nobody claimed it: no comparison');
@@ -99,7 +99,7 @@ test('the Worker claims only keys it computed, in their format, with a program r
   await assert.rejects(() => methods['builds.built'](AT, sha('unknown'), ref, 'chronolog-build/cc/v1'), /BUILD_KEY_UNKNOWN/, 'a key this Worker never computed');
   await assert.rejects(() => methods['builds.built'](AT, key, ref, 'chronolog-build/other/v1'), /BUILD_FORMAT_MISMATCH/);
   await assert.rejects(() => methods['builds.built'](AT, key, sha('x'), 'chronolog-build/cc/v1'), /BUILD_REF_INVALID/);
-  await assert.rejects(() => methods['builds.built']({ domain: 'os' }, key, ref, 'chronolog-build/cc/v1'), /DEMAND_TARGET/, 'a build names its domain and topic');
+  await assert.rejects(() => methods['builds.built']({}, key, ref, 'chronolog-build/cc/v1'), /DEMAND_TARGET/, 'a build names its topic');
   await assert.rejects(() => methods['builds.key']({ ...spec(), format: 'cc' }), /BUILD_SPEC_INVALID/);
   await assert.rejects(() => methods['builds.find'](AT, 'not-a-key'), /BUILD_KEY_INVALID/);
   assert.deepEqual(app.log.filter(([kind]) => kind === 'built'), [], 'nothing was claimed');

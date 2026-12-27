@@ -69,7 +69,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const key1 = L.generateEpochKey();
         const genesis = await L.createLog(api, {
           creator: alice,
-          domains: [{ domain: 'app', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+          settings: { '/': { readers: { group } } },
           initialGroups: [L.groupEpoch(group, key1)],
         });
         const box = (who: ReturnType<LogModule['createLogIdentity']>, epochKey: Uint8Array) => L.sealGroupLockbox({
@@ -89,8 +89,8 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const { genesis, bob } = L.decodeLogWire(setup) as { genesis: Awaited<ReturnType<LogModule['createLog']>>; bob: ReturnType<LogModule['createLogIdentity']> };
         const notes = (0, eval)(program);
         const session = new L.LogSession({
-          logId: genesis.logId, identity: bob, host: L.connectLogService(`${location.origin}/_tendril/log`), domains: genesis.domains,
-          programs: [notes], initialBindings: [{ domain: 'app', topic: 'notes', programHash: notes.hash, initialState: [] }],
+          logId: genesis.logId, identity: bob, host: L.connectLogService(`${location.origin}/_tendril/log`), genesis,
+          programs: [notes], initialBindings: [{ topic: 'notes', programHash: notes.hash, initialState: [] }],
         });
         await session.bootFromHost();
         (window as unknown as ChaosWindow).__bob = session;
@@ -99,7 +99,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
       const offline = await bobPage.evaluate(async () => {
         const session = (window as unknown as ChaosWindow).__bob;
         session.setOnline(false);
-        for (let i = 0; i < 3; i++) await session.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: `bob-offline-${i}` }, authorTimeMs: Date.now() });
+        for (let i = 0; i < 3; i++) await session.authorCommand({ topic: 'notes', command: 'add', input: { text: `bob-offline-${i}` }, authorTimeMs: Date.now() });
         return (await session.syncWithHost()).pushedCount;
       });
       expect(offline).toBe(0);
@@ -116,11 +116,11 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         });
         const notes = (0, eval)(program);
         const session = new L.LogSession({
-          logId: genesis.logId, identity: alice, host: api, domains: genesis.domains,
-          programs: [notes], initialBindings: [{ domain: 'app', topic: 'notes', programHash: notes.hash, initialState: [] }],
+          logId: genesis.logId, identity: alice, host: api, genesis,
+          programs: [notes], initialBindings: [{ topic: 'notes', programHash: notes.hash, initialState: [] }],
         });
         await session.bootFromHost();
-        for (let i = 0; i < 3; i++) await session.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: `alice-online-${i}` }, authorTimeMs: Date.now() });
+        for (let i = 0; i < 3; i++) await session.authorCommand({ topic: 'notes', command: 'add', input: { text: `alice-online-${i}` }, authorTimeMs: Date.now() });
         const pushed = (await session.syncWithHost()).pushedCount;
         (window as unknown as ChaosWindow).__alice = session;
         return { rotated: typeof rotated.authorityTimeMs === 'number', pushed };
@@ -137,7 +137,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         return {
           pushed: sync.pushedCount,
           rewrapped: session.rewrappedTotal,
-          notes: (session.getEngine('app').getTopicState('notes') as { text: string }[]).map(n => n.text).sort(),
+          notes: (session.getEngine('/').getTopicState('notes') as { text: string }[]).map(n => n.text).sort(),
         };
       });
       expect(bob.pushed).toBe(3);
@@ -147,7 +147,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
       const aliceNotes = await alicePage.evaluate(async () => {
         const session = (window as unknown as ChaosWindow).__alice;
         await session.syncWithHost();
-        return (session.getEngine('app').getTopicState('notes') as { text: string }[]).map(n => n.text).sort();
+        return (session.getEngine('/').getTopicState('notes') as { text: string }[]).map(n => n.text).sort();
       });
       expect(aliceNotes).toEqual(bob.notes);
 
@@ -157,8 +157,8 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const { genesis, carol } = L.decodeLogWire(setup) as { genesis: Awaited<ReturnType<LogModule['createLog']>>; carol: ReturnType<LogModule['createLogIdentity']> };
         const notes = (0, eval)(program);
         const carolSession = new L.LogSession({
-          logId: genesis.logId, identity: carol, host: L.connectLogService(`${location.origin}/_tendril/log`), domains: genesis.domains,
-          programs: [notes], initialBindings: [{ domain: 'app', topic: 'notes', programHash: notes.hash, initialState: [] }],
+          logId: genesis.logId, identity: carol, host: L.connectLogService(`${location.origin}/_tendril/log`), genesis,
+          programs: [notes], initialBindings: [{ topic: 'notes', programHash: notes.hash, initialState: [] }],
         });
         let bootError: string | null = null;
         try { await carolSession.bootFromHost(); } catch (err: unknown) { bootError = String(err instanceof Error ? err.message : err); }
@@ -166,14 +166,14 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         let pushed = 0;
         let rejectedCodes: string[] = [];
         try {
-          await carolSession.authorCommand({ domain: 'app', topic: 'notes', command: 'add', input: { text: 'carol-intrusion' }, authorTimeMs: Date.now() });
+          await carolSession.authorCommand({ topic: 'notes', command: 'add', input: { text: 'carol-intrusion' }, authorTimeMs: Date.now() });
           const synced = await carolSession.syncWithHost();
           pushed = synced.pushedCount;
           rejectedCodes = synced.rejected.map((r: { code: string }) => r.code);
         } catch (err: unknown) {
           pushError = String(err instanceof Error ? err.message : err);
         }
-        const visibleNotes = (carolSession.getEngine('app')?.getTopicState('notes') as { text: string }[] | undefined)?.map(n => n.text) ?? [];
+        const visibleNotes = (carolSession.getEngine('/')?.getTopicState('notes') as { text: string }[] | undefined)?.map(n => n.text) ?? [];
         return { bootError, pushError, pushed, rejectedCodes, visibleNotes };
       }, { setup, program });
       expect(carolCheck.bootError).toMatch(/LOG_PRIVATE/);

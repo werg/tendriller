@@ -113,7 +113,7 @@ after(async () => { for (const cleanup of cleanups.reverse()) await cleanup().ca
 async function sourcePage() {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['source'] }] });
+  const genesis = await createLog(host, { creator: owner,  });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel() as unknown as { port1: OwnerPort; port2: OwnerPort };
@@ -240,7 +240,7 @@ test('a page URL outside every workspace is read anonymously: an unreachable ser
 test('a pinned public source reads its log by ID and refuses a substituted genesis', async () => {
   const host = openLogServiceHost({ identity: createLogIdentity(), origins: ['https://release.example'], store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }], grants: [{ subject: '@anyone', role: 'reader', target: 'page' }] });
+  const genesis = await createLog(host, { creator: identity, grants: [{ subject: '@anyone', role: 'reader', target: 'page' }] });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   let reader: Awaited<ReturnType<typeof openPublicSource>> | undefined;
   try {

@@ -1,5 +1,5 @@
 // The types of session/log-forks.ts, which exports each of them under the same name.
-import type { DomainLogGenesis, LogApplicationSession } from '@chronolog/peer-session/log-service';
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import type { KeyEnvelope } from '../contract/key-envelope.ts';
 import type { CapturedRelease } from '../contract/private-publication.ts';
 import type { WireContracts } from './browser-forks.ts';
@@ -7,7 +7,6 @@ import type { KeyGroupPolicy } from './log-groups.ts';
 
 /** A topic's program and configuration as a copy binds it again. */
 export interface ForkBinding {
-  readonly domain: string;
   readonly module: string;
   readonly exportName: string;
   readonly imports: Readonly<Record<string, string>>;
@@ -29,18 +28,9 @@ export type ForkTopicSeed =
   | { readonly command: 'seed'; readonly kind: 'json'; readonly state: unknown }
   | ({ readonly command: 'seed'; readonly kind: 'sql'; readonly rest: Readonly<Record<string, unknown>> } & DatabaseDump);
 
-/** A domain of a private page's layout: the page's own (`page`), or a declared group's with its policy. */
-export interface ForkLayoutDomain {
-  readonly domain: string;
-  readonly isDefaultDomain: boolean;
-  readonly topics: readonly string[];
-  readonly page?: true;
-  readonly policy?: KeyGroupPolicy;
-}
-
-/** A private page's domains, bindings and program sources (by hash), for a copy that knows no topics. */
+/** A private page's declared groups by label, its bindings and its program sources (by hash), for a copy that knows no topics. */
 export interface ForkLayout {
-  readonly domains: readonly ForkLayoutDomain[];
+  readonly groups: Readonly<Record<string, KeyGroupPolicy>>;
   readonly bindings: Readonly<Record<string, ForkBinding>>;
   readonly modules: Readonly<Record<string, Uint8Array | { readonly bytes: Uint8Array; readonly links: readonly string[] }>>;
 }
@@ -118,7 +108,8 @@ export interface SeedForkOptions {
 export interface PublicAccessOptions {
   readonly openRead?: boolean;
   readonly anyoneWrites?: boolean;
-  readonly domains?: readonly { readonly domain: string; readonly privacy?: Partial<DomainLogGenesis['domains'][number]['privacy']> }[];
+  /** Where the log has parts that everybody can read (`publicParts`): guests write there. */
+  readonly open?: readonly string[];
   readonly existingRoles?: readonly { readonly name: string }[] | null;
   readonly existingGrants?: readonly { readonly subject: string; readonly role: string; readonly target: string }[] | null;
   readonly includeDeciderGrant?: boolean;

@@ -14,7 +14,7 @@ type OwnerPort = MessagePort & LogOwnerPort;
 
 test('a ref moves to a stored commit without loaders; a commit the repository lacks needs them', async t => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() }), identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['source'] }] });
+  const genesis = await createLog(host, { creator: identity,  });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), builtins: createBuiltinRuntime(), syncIntervalMs: 0 });
   const { port1, port2 } = new MessageChannel() as unknown as { port1: OwnerPort; port2: OwnerPort };
   const stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app) });

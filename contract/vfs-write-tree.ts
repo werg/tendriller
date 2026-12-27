@@ -21,6 +21,7 @@
 
 import type { ContentAddressedStore, contentListNodes as ContentListNodesFn, putBlobDag as PutBlobDagFn, readBlobDag as ReadBlobDagFn } from '@chronolog/peer-session/kernel';
 import type { SandboxReader } from './sandbox-tools-types.d.mts';
+import { readersOf } from './topic-readers.ts';
 
 /** A file to write. */
 export interface VfsWriteEntry {
@@ -390,7 +391,7 @@ function buildCasRefWriteFileUpdate(vfsTopic: string, item: VfsUploadedFile, ent
  * Plan CAS-backed Chronolog VFS facts for any set of file writes.
  *
  * Returns `{ facts, inlineEntries }`, where each fact in `facts` has:
- * `{ updates, hashes, fileCount }` ready to pass to `session.submit({ domain, content: hashes, updates })`.
+ * `{ updates, hashes, fileCount }` ready to pass to `session.submit({ content: hashes, updates })`.
  * A `writeTree`'s `hashes` is its list's root: the list links the files.
  *
  * - Automatically handles bulk installs (including 1,000+ flat files like `lodash` and deep trees
@@ -622,7 +623,7 @@ export async function buildVfsWriteTreeBatches(
  * Build the `{ putBlob, putList }` adapter of a Chronolog session or ephemeral branch.
  *
  * - Prefers `putBlobDag(session.cas, bytes, visibility)` when `session.cas` is available (~275x
- *   faster than per-blob `session.content.put` and supports BOTH public and private domains cleanly).
+ *   faster than per-blob `session.content.put` and takes public and private topics alike).
  * - Falls back to `session.content.put(bytes, { visibility: 'public' })` on public browser Worker
  *   proxies where `session.cas` is not directly exposed; the page's owner makes the lists
  *   (`list.put`).
@@ -631,12 +632,9 @@ export async function buildVfsWriteTreeBatches(
  */
 export async function resolveVfsBlobUploader(
   session: Partial<SandboxReader> | null | undefined,
-  { domain = null, putBlobDag = null }: { domain?: string | null; putBlobDag?: VfsCasAdapter['putBlobDag'] | null } = {},
+  { topic = 'vfs', putBlobDag = null }: { topic?: string; putBlobDag?: VfsCasAdapter['putBlobDag'] | null } = {},
 ): Promise<VfsUploader | null> {
-  const domainMeta = Array.isArray(session?.genesis?.domains)
-    ? session.genesis.domains.find(d => d?.domain === domain)
-    : null;
-  const isPublic = domainMeta ? domainMeta?.privacy?.content === 'public' : false;
+  const isPublic = session?.genesis?.settings !== undefined && readersOf(session.genesis, topic) === 'public';
   const visibility = isPublic ? 'public' : 'private';
 
   const putDag = typeof putBlobDag === 'function' ? putBlobDag : registeredCasAdapter?.putBlobDag;

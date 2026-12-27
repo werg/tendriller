@@ -1,6 +1,5 @@
 import type { LogSubmission } from '@chronolog/peer-session';
 import { encode, decodePoint, type SaveAction, type SaveBranch, type SaveEntry } from './app-saves.ts';
-import { resolveDesktopDomain } from './domain-id.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 
 /** A submitted write, as much of it as a checkpoint save follows. */
@@ -49,7 +48,7 @@ export function record(w: DesktopWindow) {
 
 /**
  * Store immutable checkpoint/tape bytes in Chronolog CAS (`session.content`).
- * Uses upstream domain visibility inference (`domain: 'os'`) and `publish: 'background'`
+ * Uses upstream domain visibility inference of `wm` and `publish: 'background'`
  * so local UI & `submit` proceed in ~3 ms while the CAS upload overlaps with signing/pushing.
  */
 export async function putContentBlob(session: PointSession, blobOrBytes: Blob | Uint8Array, visibility: string | null = null) {
@@ -61,7 +60,7 @@ export async function putContentBlob(session: PointSession, blobOrBytes: Blob | 
     : new Uint8Array(await blobOrBytes.arrayBuffer());
   const explicit = visibility === 'public' || visibility === 'private' ? visibility : null;
   const ref = await session.content.put(bytes, {
-    ...(explicit ? { visibility: explicit } : { domain: resolveDesktopDomain(session) }),
+    ...(explicit ? { visibility: explicit } : { topic: 'wm' }),
     deduplicate: true,
     mediaType: 'application/octet-stream',
     publish: 'background',

@@ -37,7 +37,6 @@ async function openPage(t: TestContext) {
   const genesis = await createLog(host, {
     finality: notaryPolicy(host.info().issuerPublicKeyHex, { quietMs: 60_000, intervalMs: 0 }),
     creator,
-    domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/desktop', 'sudo'] }],
   });
   await admitPrincipal(host, genesis.logId, { admitter: creator, principalHex: other.publicKeyHex, role: 'writer' });
   const open = async (identity: typeof creator) => {

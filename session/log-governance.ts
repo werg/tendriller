@@ -67,7 +67,7 @@ export function describeAssertion(a: AuthorityAssertion, { name = key => short(k
   const subject = (x: string): string => (x === '@anyone' ? 'anyone' : x === '@signed-in' ? 'signed-in accounts the page names no other way'
     : x?.startsWith('acct:') ? x.slice(5) : x?.startsWith('keyring:') ? `the ${x.slice(8)} keyrings` : x?.startsWith('org:') ? `members of ${x.slice(4)}`
       : x?.startsWith('grp:') ? `group ${x.slice(4)}` : x?.startsWith('pid:') ? `device ${x.slice(4, 12)}…` : x);
-  const where = (t: string): string => (t === 'page' ? '' : t?.startsWith('keys:') ? ' on a key group' : t?.startsWith('topic:') ? ` on ${t.slice(6)}` : t?.startsWith('domain:') ? ` in ${t.slice(7)}` : ` on ${t}`);
+  const where = (t: string): string => (t === 'page' ? '' : t?.startsWith('keys:') ? ' on a key group' : t === 'topic:/' ? '' : t?.startsWith('topic:') ? ` on ${t.slice(6)}` : ` on ${t}`);
   switch (a?.relation) {
     case 'admit': return `Let ${a.accountId ?? (a.keyringScope ? `a ${a.keyringScope} keyring` : name(a.principalHex))} in`;
     case 'revoke_device': return `Remove ${name(a.principalHex)}`;
@@ -76,7 +76,7 @@ export function describeAssertion(a: AuthorityAssertion, { name = key => short(k
     case 'revoke_grant': return a.target?.startsWith('keys:') ? 'Change who holds a key group' : `Take ${role(a.role)}${where(a.target)} from ${subject(a.subject)}`;
     case 'target_policy': return a.target?.startsWith('keys:') ? 'Change who holds a key group' : `Change what ${a.target} inherits`;
     case 'default_role': return a.role === null ? 'Approve waiting devices with no role of their own' : `Approve waiting devices as ${role(a.role)}`;
-    case 'domain_guest_limits': return 'Change how much guests may write';
+    case 'settings': return a.limits?.guests !== undefined ? 'Change how much guests may write' : a.readers !== undefined ? `Change who reads ${a.topic === '/' ? 'the page' : a.topic}` : `Change the settings of ${a.topic === '/' ? 'the page' : a.topic}`;
     case 'role': return a.caps === null ? `Delete the role ${a.name}` : `Define the role ${a.name}`;
     case 'group_member': if (a.group === REMOVED_GROUP) return a.remove ? `Let ${subject(a.member)} back in` : `Keep ${subject(a.member)} out until an administrator lets them back in`;
       return a.remove ? `Take ${subject(a.member)} out of group ${a.group}` : `Add ${subject(a.member)} to group ${a.group}`;

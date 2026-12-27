@@ -7,7 +7,8 @@ import type { LogReadView } from '@chronolog/peer-session';
 // Build, preview and publish load their code on first use, not for every reader
 const loadBuildTools = () => Promise.all([import('@tendriller/core/os-bridge'), import('@tendriller/core/sandbox-build')])
   .then(([bridge, build]) => ({ ...bridge, ...build }));
-const loadRuns = () => import('@tendriller/core/os-bridge');
+const loadOs = () => import('@chronolog/wasm-os/browser');
+type OsApp = Parameters<Awaited<ReturnType<typeof loadOs>>['runOnOs']>[0];
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -206,7 +207,7 @@ async function boot() {
   const keepRuns = () => { runs = runs.slice(-60); localStorage.setItem(runsKey, JSON.stringify(runs)); };
   // The shared Wasm OS (`os/commons`):
   // - `fresh`: shared machine (read-only commands auto-run ephemerally; writes commit atomically)
-  // - `local`: a local ephemeral branch (`session.branch({ domain: 'os' })`) kept only in this tab
+  // - `local`: a local ephemeral branch (`session.branch()`) kept only in this tab
   //   until you choose to publish or reset it
   const modeKey = `commons-mode:${configuration.pageId}`;
   const machine = COMMONS;
@@ -216,7 +217,7 @@ async function boot() {
   let localEntries: Entry[] = [];
   let localBusy = false;
   const ensureLocalBranch = async () => {
-    if (!localBranch) localBranch = await session.branch({ domain: 'os' });
+    if (!localBranch) localBranch = await session.branch();
     return localBranch;
   };
   const resetLocalBranch = async () => {
@@ -551,26 +552,19 @@ async function boot() {
   }
 
   async function runOnMachine(name: string, cmd: string) {
-    const topic = topicOf(name), cwd = cwdOf(name);
-    const useSource = await hasSource();
+    const cwd = cwdOf(name);
     const operationId = `os.${crypto.randomUUID()}`;
-    const runInput = {
-      command: { cmd, cwd },
-      ...(useSource ? { writes: [SOURCE_TOPIC] } : {}),
-    };
-    const updates = [{ topic, command: 'run', input: runInput }];
+    const asked = { name, cmd, cwd, operationId, ...(await hasSource() ? { writes: [SOURCE_TOPIC] } : {}) };
     if (mode === 'local') {
       const entry: Entry = { id: operationId, pending: true, error: null, result: null, command: { text: cmd, cwd }, user: myName, at: Date.now(), mine: true };
       localEntries.push(entry); render();
       try {
-        const [branch, { bringPackages }] = await Promise.all([ensureLocalBranch(), loadRuns()]);
-        const { answer: submitted } = await bringPackages(branch, { updates }, write => branch.submit(write), answer => answer.outcomes[0]?.result, { prepare: false });
+        const [branch, { runOnOs }] = await Promise.all([ensureLocalBranch(), loadOs()]);
+        const { result, code } = await runOnOs(branch as unknown as OsApp, asked);
         entry.pending = false;
-        if (!submitted.accepted) {
-          const reason = submitted.outcomes.find(o => o.outcome !== 'accepted')?.reason ?? 'refused';
-          entry.error = explain({ code: String(reason).split(': ')[0], message: reason });
-        } else {
-          entry.result = ((submitted.outcomes[0]?.result as { result?: CommandResult } | undefined)?.result) ?? null;
+        if (result === undefined) entry.error = explain({ code: String(code).split(': ')[0], message: code });
+        else {
+          entry.result = result as CommandResult;
           const moved = splitCwd(entry.result).cwd;
           if (moved) localStorage.setItem(cwdKey(name), moved);
         }
@@ -584,42 +578,18 @@ async function boot() {
     const run: Run = { machine: name, cmd, cwd, operationId, at: Date.now() };
     runs.push(run); keepRuns(); render();
     try {
-      // 1. Execution-proven auto-ephemeral reads for svelte Wasm OS (`os/commons`):
-      //    simulate locally (~12 ms) and inspect the actual deterministic outputs. Commands that
-      //    make zero drive or staged writes finish instantaneously without touching the shared log;
-      //    refused writes fail fast locally without spamming the sequencer.
-      const { bringPackages, runChanges, writeRun } = await loadRuns();
-      let trial = null, write: Parameters<typeof session.simulate>[0] = { updates };
-      if (typeof session.simulate === 'function') {
-        const tried = await bringPackages(session, write, next => session.simulate(next), answer => answer.outcomes[0]?.result);
-        const sim = tried.answer;
-        write = tried.write;
-        const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
-        const modified = allAccepted && runChanges(sim.outcomes[0]);
-        if (!modified) {
-          if (!allAccepted) {
-            const reason = sim.outcomes?.find(o => o.outcome !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK' && o.reason !== 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE')?.reason
-              ?? sim.outcomes?.find(o => o.outcome !== 'accepted')?.reason
-              ?? 'refused';
-            run.error = explain({ code: String(reason).split(': ')[0], message: reason });
-          } else {
-            run.ephemeralResult = sim.outcomes[0]?.result?.result ?? { exitCode: 0, stdout: '', stderr: '' };
-            const moved = splitCwd(run.ephemeralResult).cwd;
-            if (moved) localStorage.setItem(cwdKey(name), moved);
-          }
-          keepRuns(); render();
-          return;
-        }
-        trial = sim;
-      }
-      // 2. Modifying commands go out before they run here, and a signed claim of what they came to follows
-      const done = await writeRun(session, {
-        ...write,
-        operationId: trial?.operationId ?? operationId,
-        ...(trial ? { from: trial } : {}),
-      });
+      // One that changed nothing is answered here and leaves nothing on the page
+      const { runOnOs } = await loadOs();
+      const done = await runOnOs(session as unknown as OsApp, asked);
       run.operationId = done.operationId;
-      if (done.outcome !== 'accepted') run.error = explain({ code: String(done.rejectionCode ?? 'refused').split(': ')[0], message: done.rejectionCode });
+      if (done.result === undefined) run.error = explain({ code: String(done.code ?? 'refused').split(': ')[0], message: done.code });
+      else if (!done.stored) {
+        run.ephemeralResult = done.result as CommandResult;
+        const moved = splitCwd(run.ephemeralResult).cwd;
+        if (moved) localStorage.setItem(cwdKey(name), moved);
+        keepRuns(); render();
+        return;
+      }
     } catch (error) {
       run.error = explain(error);
     }
@@ -720,8 +690,8 @@ async function boot() {
       }
       $('post-text').value = '';
       say('');
-      // The wall is its own domain (a machine run never holds it up), so the `wall-post` hook is the
-      // poster's next write, once per post however often it is retried
+      // A `wall-post` hook that is refused takes no post with it, so it is the poster's next write,
+      // once per post however often it is retried
       const hook = await hookParts('wall-post', [myName ?? '', text]).catch(() => []);
       if (hook.length > 0) void session.submit({ operationId: `background.hook-${operationId}`, updates: hook }).then(op => op.materialized()).then(() => live.refresh()).catch(() => {});
     } catch (error) { say(`Not posted: ${explain(error)}.`); }
@@ -831,7 +801,6 @@ async function boot() {
       const { buildPageOnSandbox, buildSelfContainedPreviewHtml } = await loadBuildTools();
       const built = await buildPageOnSandbox(session, {
         topic: topicOf(COMMONS),
-        domain: 'os',
         pageDir,
         outDir: `${pageDir}/dist`,
         preview: true,

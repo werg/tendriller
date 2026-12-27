@@ -934,7 +934,7 @@ async function keyringSession(tendril: Tendril, logId: string, of: HostKeyring):
   // A keyring acts for no account (it is admitted under its scope)
   const keyring = await keyringOf(of.secretHex, of.saltHex);
   if (kept) wipeIdentity(kept.identity);
-  const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
+  const session = new LogSession({ logId, identity: keyring, host, genesis: await cachedGenesis(host.service, logId), now: () => tendril.now() });
   keyringSessions.set(tendril, { key, secretHex: of.secretHex, host, session, identity: keyring });
   return session;
 }
@@ -1085,8 +1085,8 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyri
   }
   const keyring = await keyringOf(of.secretHex, of.saltHex);
   try {
-    const pageSession = new LogSession({ logId, identity: keyring, host: host.service, domains: [], now: () => tendril.now() });
-    const sourceSession = new LogSession({ logId: sourceLogId, identity: keyring, host: source as unknown as LogServiceApi, domains: [], now: () => tendril.now() });
+    const pageSession = new LogSession({ logId, identity: keyring, host: host.service, genesis: await cachedGenesis(host.service, logId), now: () => tendril.now() });
+    const sourceSession = new LogSession({ logId: sourceLogId, identity: keyring, host: source as unknown as LogServiceApi, genesis: await (source as unknown as LogServiceApi).genesisOf(sourceLogId), now: () => tendril.now() });
     await Promise.all([pageSession.bootFromHost(), sourceSession.bootFromHost()]);
     const entries = await pageSession.hearFrom(sourceSession);
     const updated = pageSession.authority?.latest().registers.sources.get(alias);
@@ -1101,15 +1101,14 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyri
 
 /**
  * A log on this object's service whose only member is a keyring the host keeps (`secretHex` derives
- * it over `saltHex`, contract/keyring.mjs): its creator, an owner. One public domain, `domain`; no
+ * it over `saltHex`, contract/keyring.mjs): its creator, an owner. All of it is public; no
  * one joins (the host issues sign-in attestations only for the page's own log). Returns its id.
  */
-export async function createKeyringLog(tendril: Tendril, secretHex: string, saltHex: string, accountId: string, domain: string): Promise<string> {
+export async function createKeyringLog(tendril: Tendril, secretHex: string, saltHex: string, accountId: string): Promise<string> {
   const identity = await keyringOf(secretHex, saltHex);
   try {
     const genesis = await createLog(logServiceHost(tendril).service, {
       creator: identity, creatorAccountId: accountId,
-      domains: [{ domain, isDefaultDomain: true, topics: [domain] }],
       finality: 'none',
       signers: { devices: [identity.id] },
       grants: [{ subject: SIGNED_IN, role: 'reader', target: PAGE }],
@@ -1125,7 +1124,7 @@ export async function createKeyringLog(tendril: Tendril, secretHex: string, salt
  */
 export async function publishDelegationAsKeyring(
   tendril: Tendril,
-  log: { logId: string; secretHex: string; saltHex: string; domain: string; viewName: string },
+  log: { logId: string; secretHex: string; saltHex: string; viewName: string },
   grants: readonly { accountId: string; role: 'admin' | 'writer' | 'reader'; expiresAtMs?: number }[],
 ): Promise<{ cutTimeMs: number; published: boolean; since: number | null }> {
   const host = logServiceHost(tendril);
@@ -1644,6 +1643,7 @@ export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'getLatestCheckpoint',
   'askClosing',
   'pullAfter',
+  'newsSince',
   'certificatesAfter',
   'compareCopies',
   'entriesNamed',
@@ -1691,10 +1691,10 @@ async function handleSourceCommit(tendril: Tendril, sha: string): Promise<Respon
   const logId = pageLogId(tendril);
   if (logId === null || !tendril.db.get<boolean>('open_readers', false)) throw new HttpError(404, 'not_found');
   const { service } = logServiceHost(tendril);
-  const genesis = await service.heldGenesis(logId);
+  const { began } = await service.authorityRegisters(logId);
   const found = await findSourceCommit({
     sha,
-    domains: genesis.domains.filter(domain => domain.privacy?.content === 'public').map(domain => domain.domain),
+    domains: began.records.filter(domain => domain.privacy.content === 'public').map(domain => domain.domain),
     pull: (domain, cursor, limit) => service.pullAfter(logId, domain, cursor, { limit }),
     entry: async (domain, factId) => (await service.entriesNamed(logId, domain, [factId])).entries[0],
     state: { get: key => tendril.db.get(key, null), set: (key, value) => tendril.db.set(key, value) },

@@ -20,7 +20,6 @@ import {
 
 export interface GrantWasiProgramOptions {
   topic: string;
-  domain: string;
   source: string;
   /** The build's sha256. */
   key: string;
@@ -36,11 +35,11 @@ export interface GrantWasiProgramOptions {
  */
 export async function grantWasiProgram(
   app: LogApplicationSession,
-  { topic, domain, source, key, program, metadata, maxFuel, maxMemoryBytes }: GrantWasiProgramOptions
+  { topic, source, key, program, metadata, maxFuel, maxMemoryBytes }: GrantWasiProgramOptions
 ): Promise<string> {
   if (!app.can('bind')) throw Error('A page administrator must enable this program.');
-  if (app.genesis.domains.find((d) => d.domain === domain)?.privacy.content !== 'public')
-    throw Error('Attested commands need a public log domain.');
+  if (app.session.domains.find((d) => d.domain === app.session.domainOf(topic))?.privacy.content !== 'public')
+    throw Error('Attested commands need a public topic.');
   if (!/^[a-f0-9]{64}$/.test(key)) throw Error('Invalid build.');
   const current = authorityOf(app).latest().registers.bindings.get(topic);
   const grants: Grants = (current?.config as { grants?: Grants } | undefined)?.grants ?? {};
@@ -60,7 +59,6 @@ export async function grantWasiProgram(
   const next: Grants = { ...grants, [key]: { descriptor, metadata } };
   const descriptors = [...new Set(Object.values(next).map((x) => x!.descriptor))].sort();
   const result = await app.session.bindTopic({
-    domain,
     topic,
     module,
     imports: {},

@@ -59,14 +59,14 @@ Key groups: declare them in the page's `tendril.json` `"groups"` by label, with 
 
 ### Key groups: who reads what
 
-For each subset-private part of the page (question 3), declare a group and say it plainly to the person:
+For each subset-private part of the page (question 3), declare a group and say it plainly to the person. A group `label` holds the topic called `label` and all below it:
 
 | Need | Declaration | Say |
 | --- | --- | --- |
-| A journal only the person reads, not even their agent | `{"members":["owner"],"agents":false,"topics":["journal"]}` | "Only you can read your journal, on any of your devices. Your assistant cannot; the journal is set up the next time you open the page." |
-| Stats shared with one other person | `{"members":["owner","account:<id>"],"topics":["stats"]}` | "You, your assistant and Bob can read the stats." |
-| Admin-only notes | `{"members":["role:admin"],"topics":["admin-notes"]}` | "Only administrators can read these notes." |
-| One sub-team's board | `{"members":["account:<a>","account:<b>"],"topics":["team-a"]}` | "Only Ana and Ben (and their assistants) can read team A's board." |
+| A journal only the person reads, not even their agent | `"journal": {"members":["owner"],"agents":false}` | "Only you can read your journal, on any of your devices. Your assistant cannot; the journal is set up the next time you open the page." |
+| Stats shared with one other person | `"stats": {"members":["owner","account:<id>"]}` | "You, your assistant and Bob can read the stats." |
+| Admin-only notes | `"admin-notes": {"members":["role:admin"]}` | "Only administrators can read these notes." |
+| One sub-team's board | `"team-a": {"members":["account:<a>","account:<b>"]}` | "Only Ana and Ben (and their assistants) can read team A's board." |
 
 Things to know and tell: every device of a selected account gets the key when it joins, with no extra step; removing a person (or narrowing the group) rotates the key, so they cannot read anything written afterwards, but they keep what they already had. With `"agents": false` the agent never holds the key: it cannot read, back up or repair that data, and changes to the group take effect on the owner's next visit. Any holder can pass the key on, so a group protects against people outside it, not against a member who shares. A topic that already exists for everyone cannot become private; use a new topic for the private data.
 

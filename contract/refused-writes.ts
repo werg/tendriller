@@ -139,7 +139,7 @@ export function writtenText({ updates }: Pick<RefusedWrite, 'updates'>): string 
  */
 export const backgroundWrite = ({ operationId = '', updates = [] }: { readonly operationId?: string; readonly updates?: readonly RefusedUpdate[] }): boolean =>
   /^(?:wake|background|sim(?!\.[\da-f]{32}$))\./u.test(operationId)
-  || (updates.length > 0 && updates.every(u => u.topic === 'homeAccess' || u.topic?.startsWith('$') === true));
+  || (updates.length > 0 && updates.every(u => u.topic === 'access' || u.topic?.startsWith('$') === true));
 
 /** A refusal as tools list it. */
 export function refusalReport(write: RefusedWrite): RefusalReport {

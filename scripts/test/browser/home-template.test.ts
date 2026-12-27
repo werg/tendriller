@@ -98,7 +98,7 @@ async function buildMockedHomeBundle(): Promise<Map<string, string>> {
             const folders = [...new Set(arr.map(l => l.folder || 'General'))];
             return { value: { links: arr, folders } };
           }
-          if (topic === 'homeAccess') {
+          if (topic === 'access') {
             if (args?.query === 'list') return { value: [] };
             return { value: null };
           }

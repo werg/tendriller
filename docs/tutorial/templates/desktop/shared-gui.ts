@@ -1,3 +1,4 @@
+import type { WindowStatus } from './process-draft.ts';
 import { guiCheckpointFormat, guiRecoveryBasis, reconcileGuiCheckpoint, type Reconciled, type RecoveredWindow } from '@tendriller/kit/helpers/gui-reconcile';
 import { operation } from '@tendriller/kit/helpers/operation';
 import { rebasePlan } from '@tendriller/kit/helpers/interaction';
@@ -27,7 +28,7 @@ export type DeviceCopy = SaveBranch;
 export type GuiWindow = DesktopWindow & { appName: string; build: string; points: SharedPoint[] };
 export type Packed = Awaited<ReturnType<typeof encode>>;
 /** What the window's status line shows (null: nothing). */
-export type SetStatus = (state: { phase: string; text: string } | null) => unknown;
+export type SetStatus = (state: WindowStatus) => unknown;
 /** What a new window opens with: a tour, or a saved state to start from. */
 export interface Opening {
   tour?: unknown;

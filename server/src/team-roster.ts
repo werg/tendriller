@@ -35,7 +35,6 @@ export const TEAM_ROSTER_VIEW = 'roster';
 /** The account the roster log's creator (the host) acts as. */
 const TEAM_ROSTER_ACCOUNT = 'host:team-roster';
 const RECORD_KEY = 'team_roster_log';
-const ROSTER_DOMAIN = 'roster';
 /** Entries one delegation view holds at most (Chronolog's `MAX_DELEGATION_GRANTS`). */
 const MAX_ROSTER_GRANTS = 100_000;
 const HEX = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
@@ -120,7 +119,7 @@ export function ensureTeamRosterLog(t: Tendril): Promise<string | null> {
     const current = record(t);
     if (!team || current?.teamId === team.id) return current?.logId ?? null;
     const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
-    const logId = await createKeyringLog(t, secret, await rosterSalt(), TEAM_ROSTER_ACCOUNT, ROSTER_DOMAIN);
+    const logId = await createKeyringLog(t, secret, await rosterSalt(), TEAM_ROSTER_ACCOUNT);
     t.db.set(RECORD_KEY, { teamId: team.id, logId, secret } satisfies RosterRecord);
     await publishLocked(t);
     return logId;
@@ -140,7 +139,7 @@ async function publishLocked(t: Tendril): Promise<{ logId: string; cutTimeMs: nu
   // A team that is gone (or a Home that serves another team now) lists nobody
   const grants = rosterGrants(roster && roster.team.id === current.teamId ? roster.members : []);
   const out = await publishDelegationAsKeyring(t, {
-    logId: current.logId, secretHex: current.secret, saltHex: await rosterSalt(), domain: ROSTER_DOMAIN, viewName: TEAM_ROSTER_VIEW,
+    logId: current.logId, secretHex: current.secret, saltHex: await rosterSalt(), viewName: TEAM_ROSTER_VIEW,
   }, grants);
   if (revision !== null) {
     await t.env.ACCOUNTS.prepare(`UPDATE teams SET roster_published_revision = MAX(roster_published_revision, ?1),

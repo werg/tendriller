@@ -54,15 +54,15 @@ export async function page(rules: Record<string, string> = { 'github-org:acme': 
   const group = hex(crypto.getRandomValues(new Uint8Array(32))), key = generateEpochKey(), owner = createLogIdentity();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: h.account!, trustedIssuers: [info.issuerPublicKeyHex],
-    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    settings: { '/': { readers: { group } } },
     grants: signedIn ? [{ subject: '@signed-in', role: signedIn, target: 'page' }] : [], initialGroups: [groupEpoch(group, key)],
     ...(windows ? { finality: notaryPolicy(info.anchorKeyHex, windows) } : {}),
   });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: sandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: sandbox() } });
   await setup.bootFromHost();
   const module = `cas:sha256-${await cas.put(new TextEncoder().encode(NOTES), [], 'public')}`;
-  expect((await setup.bindTopic({ domain: 'page', topic: 'notes', module, initialState: [] })).ok).toBe(true);
+  expect((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok).toBe(true);
   const session = async (identity: LogPrincipalIdentity, at: typeof host) => {
     const app = await LogApplicationSession.open({ genesis, identity, host: at, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
     open.push(app);

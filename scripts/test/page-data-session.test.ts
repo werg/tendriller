@@ -17,7 +17,7 @@ const STUB = `export async function openNativePage(context, options) {
   events.push(['open', options]);
   return {
     created: true,
-    app: { genesis: { domains: [] }, session: { authority: null } },
+    app: { genesis: { settings: {} }, session: { authority: null } },
     finishHandover: async () => { events.push(['finishHandover']); },
     close: async () => { events.push(['close']); },
   };

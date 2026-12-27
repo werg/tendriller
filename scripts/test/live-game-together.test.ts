@@ -15,7 +15,7 @@ import { LIFE_OPS } from '../../docs/tutorial/templates/desktop/life-board.ts';
 import { gameFailure, liveGame, startCommands } from '../../docs/tutorial/templates/desktop/live-games.ts';
 import { liveRuns, type RunStep } from '../../docs/tutorial/templates/desktop/live-runs.ts';
 import { setGrant } from '../../session/log-grants.ts';
-import { bindPageTopics, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.ts';
 import './helpers/core-from-source.ts';
 import { fake } from './helpers/fake.ts';
@@ -79,7 +79,7 @@ async function desktop(t: TestContext) {
   t.after(() => { Object.assign(globalThis, { Worker: before }); });
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const creator = createLogIdentity(), between = links();
-  const genesis = await createLog(host, { creator, domains: pageLogDomains(fake({ topics: { ...topics, 'proc-tree/*': {} }, privateLog: false })) });
+  const genesis = await createLog(host, { creator, settings: pageLogSettings(fake({ topics: { ...topics, 'proc-tree/*': {} }, privateLog: false })) });
   const session = async (identity = createLogIdentity()) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' } } });
     t.after(() => app.close());
@@ -88,8 +88,8 @@ async function desktop(t: TestContext) {
   };
   const owner = await session(creator);
   await bindPageTopics(owner, { cas: owner.cas, topics, imports });
-  await setGrant(owner, '@anyone', 'writer', 'domain:app');
-  const [life] = await ensureProcTreeTopic(owner, { topic: 'proc-tree/*', domain: 'app', apps: [{ name: 'life', kind: 'game', maxFuel: 1_000_000_000_000 }], artifactsDir: join(resolveWasmArtifact('life.continuation.wasm'), '..') });
+  await setGrant(owner, '@anyone', 'writer', 'topic:/');
+  const [life] = await ensureProcTreeTopic(owner, { topic: 'proc-tree/*', apps: [{ name: 'life', kind: 'game', maxFuel: 1_000_000_000_000 }], artifactsDir: join(resolveWasmArtifact('life.continuation.wasm'), '..') });
   const { descriptorRef } = present(life);
   await owner.sync();
   await owner.submit({ updates: [update('wm', 'openWindow', { id: 'game', kind: 'canvas', appName: 'life' })] }).then(done => done.materialized());
@@ -208,7 +208,7 @@ test("the player's tab is gone right after the pause: whoever watched has it, an
   assert.deepEqual([isPaused(cy), cy.shown.alive], [true, 0]);
 });
 
-test('two start the board at the same moment: the log takes one start, and whoever asked for the board plays on a seat beside the other', { timeout: 90_000, todo: 'Chronolog after 0.9.0: a run misses what the log takes while it opens' }, async t => {
+test('two start the board at the same moment: the log takes one start, and whoever asked for the board plays on a seat beside the other', { timeout: 90_000 }, async t => {
   const { page } = await desktop(t), ada = await page(), bob = await page(), cy = await page();
   await bob.start();
   await bob.app.sync();

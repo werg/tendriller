@@ -79,16 +79,15 @@ export async function preparePage(
   try {
     const created = await log.createLog(host.service, {
       creator: identity,
-      domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['events'] }],
     });
     const cas = new log.ContentAddressedStore({ store });
     const setup = new log.LogSession({
-      logId: created.logId, identity, host: host.service, domains: created.domains,
+      logId: created.logId, identity, host: host.service, genesis: created,
       modules: { cas, sandbox: new QuickJsSandbox() },
     });
     await setup.bootFromHost();
     const module = 'cas:sha256-' + await cas.put(new TextEncoder().encode(EVENTS_REDUCER), [], 'public');
-    if (!(await setup.bindTopic({ domain: 'app', topic: 'events', module, initialState: { notes: [] } })).ok) {
+    if (!(await setup.bindTopic({ topic: 'events', module, initialState: { notes: [] } })).ok) {
       throw Error('FIXTURE_BIND_FAILED');
     }
     writeFileSync(genesisFile, log.encodeLogWire(created), { mode: 0o600 });

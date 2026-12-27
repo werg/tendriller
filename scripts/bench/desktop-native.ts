@@ -283,7 +283,7 @@ try {
       await measure({
         name,
         wait: (group, opId) => (group as ReplicasHandle).wait(opId!, stream, expected),
-        submit: (operationId: string) => s.submit({ domain: 'os', operationId, authorTimeMs: Date.now(), updates }),
+        submit: (operationId: string) => s.submit({ operationId, authorTimeMs: Date.now(), updates }),
         verify: async (operationId: string) =>
           checkShell((await s.query(topic, { query: 'result', operationId })) as Parameters<typeof checkShell>[0], operationId, expected),
       });

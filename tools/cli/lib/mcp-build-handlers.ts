@@ -19,7 +19,6 @@ export const unifiedBuildTools = [...buildTools.map(tool => {
           ...tool.inputSchema.properties,
           engine: { type: 'string', enum: ['wasm', 'sdk', 'isolated'] },
           topic: { type: 'string', minLength: 1, maxLength: 128 },
-          domain: { type: 'string', minLength: 1, maxLength: 64 },
           pageDir: { type: 'string', minLength: 1, maxLength: 256 },
           outDir: { type: 'string', minLength: 1, maxLength: 256 },
           importmapPath: { type: 'string', maxLength: 256 },
@@ -46,7 +45,6 @@ export const unifiedBuildTools = [...buildTools.map(tool => {
           ...tool.inputSchema.properties,
           group: { type: 'string', minLength: 1, maxLength: 128 },
           topic: { type: 'string', minLength: 1, maxLength: 128 },
-          domain: { type: 'string', minLength: 1, maxLength: 64 },
         },
       },
     };
@@ -63,7 +61,6 @@ export const unifiedBuildTools = [...buildTools.map(tool => {
         group: { type: 'string', minLength: 1, maxLength: 128 },
         ref: { type: 'string', minLength: 1, maxLength: 256 },
         topic: { type: 'string', minLength: 1, maxLength: 128 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
       },
       additionalProperties: false,
     },
@@ -96,7 +93,6 @@ export const unifiedBuildTools = [...buildTools.map(tool => {
         publish: { type: 'boolean' },
         group: { type: 'string', minLength: 1, maxLength: 128 },
         topic: { type: 'string', minLength: 1, maxLength: 128 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
       },
       additionalProperties: false,
     },
@@ -141,7 +137,6 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal }:
         ...(args.group !== undefined ? { group: args.group } : {}),
         ...(args.ref !== undefined ? { ref: args.ref } : {}),
         ...(args.topic !== undefined ? { topic: args.topic } : {}),
-        ...(args.domain !== undefined ? { domain: args.domain } : {}),
       }),
     };
   }
@@ -160,7 +155,6 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal }:
         publish: args.publish !== false,
         ...(args.group !== undefined ? { group: args.group } : {}),
         ...(args.topic !== undefined ? { topic: args.topic } : {}),
-        ...(args.domain !== undefined ? { domain: args.domain } : {}),
         request: context?.host ? (path, init) => context.host.request(path, { ...init, signal }) : undefined,
         configuration: context?.page ? { applicationId: context.page.applicationId, ...(context.page.pageUrl ? { page_url: context.page.pageUrl } : {}) } : {},
         pageUrl: context?.page?.pageUrl ?? null,
@@ -202,7 +196,7 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal }:
   }
 
   if (name === 'page_preview') {
-    const { page, group, topic, domain, ...input } = args;
+    const { page, group, topic, ...input } = args;
     const [context, source, publication] = await Promise.all([
       requireBuildContext(pages)(page as string, signal), import('@tendriller/core/source'), import('@tendriller/core/publication'),
     ]);
@@ -220,7 +214,6 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal }:
       const sourceFiles = Object.fromEntries([...commitFiles.entries()].map(([p, v]) => [p, dec.decode(toBytes(v))]));
       const built = await buildPageOnSandbox(buildSession(session), {
         ...(topic !== undefined ? { topic } : {}),
-        ...(domain !== undefined ? { domain } : {}),
         sourceFiles,
         preview: true,
       });
@@ -267,7 +260,6 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal }:
   if (typeof args.astPath === 'string' && args.astPath.trim()) {
     const astOut = await inspectPageAst(buildSession(session), {
       ...(args.topic !== undefined ? { topic: args.topic } : {}),
-      ...(args.domain !== undefined ? { domain: args.domain } : {}),
       path: args.astPath,
     });
     return { page: args.page, ...astOut };
@@ -284,7 +276,6 @@ export async function handleMcpBuildTool({ name, args, session, pages, signal }:
   }
   const built = await buildPageOnSandbox(buildSession(session), {
     ...(args.topic !== undefined ? { topic: args.topic } : {}),
-    ...(args.domain !== undefined ? { domain: args.domain } : {}),
     ...(args.pageDir !== undefined ? { pageDir: args.pageDir } : {}),
     ...(args.outDir !== undefined ? { outDir: args.outDir } : {}),
     ...(args.importmapPath !== undefined ? { importmapPath: args.importmapPath } : {}),

@@ -98,7 +98,6 @@ test('chronolog/source applyFrom staged commits verify via readPublicSourceTree 
   const app = owner.app;
   const stdImports = await seedStandardModules(app.cas);
   const bound = await app.session.bindTopic({
-    domain: 'app',
     topic: SOURCE_TOPIC,
     module: stdImports['chronolog/source'],
     exportName: 'sourceRepo',

@@ -25,7 +25,7 @@ export function normalizeReleaseChannelSource(source: unknown): Readonly<Require
   let url: URL | undefined;
   try { url = new URL(logUrl); } catch { /* handled below */ }
   const viewName = (value.viewName ?? 'channel/production') as string;
-  const domain = (value.domain ?? 'release') as string;
+  const domain = (value.domain ?? '/') as string;
   const authPolicy = (value.authPolicy ?? 'quorum') as ReleaseChannelSource['authPolicy'];
   const expectedCadenceMs = value.expectedCadenceMs ?? DEFAULT_CADENCE_MS;
   if (!HEX64.test(logId) || !url || url.username || url.password || url.search || url.hash ||

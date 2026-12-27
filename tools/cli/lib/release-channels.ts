@@ -96,7 +96,7 @@ export function sameAdvisorySource(
 ): boolean {
   return cache?.source?.logId === source?.logId &&
     cache?.source?.viewName === (source?.viewName ?? 'channel/production') &&
-    (cache?.source?.domain ?? 'release') === (source?.domain ?? 'release') &&
+    (cache?.source?.domain ?? '/') === (source?.domain ?? '/') &&
     cache?.source?.authPolicy === (source?.authPolicy ?? 'quorum');
 }
 

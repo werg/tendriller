@@ -2,8 +2,8 @@
 //
 // Delegates topic-revision caching, staged `followUp` batching, `changedTopics` tracking,
 // and bounded `view.queryMany(...)` RPCs to upstream `createTopicReader` from
-// `@chronolog/peer-session/browser`, and delegates `stepHistory` slimming + warm template
-// validation to upstream `@chronolog/wasm-os`.
+// `@chronolog/peer-session/browser`, and delegates `stepHistory` slimming
+// to upstream `@chronolog/wasm-os`.
 import { createTopicReader } from '@chronolog/peer-session/browser';
 import type { TopicQuerySpec, TopicReaderView } from '@chronolog/peer-session/browser';
 import type { LogReadViewQuery } from '@chronolog/peer-session';
@@ -13,10 +13,8 @@ import {
   slimStepHistory,
   stepHasContent,
 } from '@chronolog/wasm-os/proc-interactions';
-import type { ProcMap, TopicReader } from '@chronolog/wasm-os/shapes';
+import type { ProcMap } from '@chronolog/wasm-os/shapes';
 import type { AdmissionState } from '@tendriller/core/log-admission';
-import { fileVersions } from './startup.ts';
-import type { FileVersionCache, FileVersions } from './startup.ts';
 import type { Seat } from './turn-seats.ts';
 import type { SharedPoint } from './shared-points.ts';
 import type { RootRequest } from './root-runs.ts';
@@ -117,7 +115,6 @@ export interface DesktopSnapshot {
   trees: Record<string, ProcMap>;
   /** shared terminals' results */
   journals: Journal[] | null;
-  processReads: FileVersions | null;
   /** the OS topic's `environment` answer */
   os: { packages?: Record<string, { ref?: string; job?: unknown } | undefined> } | null;
   /** the newest root requests, when asked for (`needVotes`) */
@@ -168,9 +165,9 @@ function treeSpec(topic: string): TopicQuerySpec {
   };
 }
 
-// Show all (Process Manager, at the person's request): every process tree but warm templates and
+// Show all (Process Manager, at the person's request): every process tree but those of
 // notebook kernels, which are machinery, never people's programs
-const SHOW_ALL_TOPIC_RE = /^proc-tree\/(?!tpl-|nb-)/u;
+const SHOW_ALL_TOPIC_RE = /^proc-tree\/(?!nb-)/u;
 
 function wantedTreesFor(view: DesktopView, wm: WmState, allTrees = false): Set<string> {
   const wanted = new Set<string>((wm?.list ?? []).map(win => win.procTopic).filter((t): t is string => Boolean(t)));
@@ -189,14 +186,11 @@ function wantedTreesFor(view: DesktopView, wm: WmState, allTrees = false): Set<s
 
 export interface ReaderOptions {
   osTopic?: string;
-  draftCache?: FileVersionCache | null;
-  session?: TopicReader | null;
   onError?: (error: unknown, label: string) => unknown;
 }
 
 export interface ReadOptions {
   inspect?: boolean;
-  needFileVersions?: boolean;
   needVotes?: boolean;
   allTrees?: boolean;
 }
@@ -208,16 +202,14 @@ export interface ReadOptions {
  */
 export function createDesktopSnapshotReader({
   osTopic = 'os/desktop',
-  draftCache = null,
-  session = null,
   onError = (error, label) => console.warn(label, error),
 }: ReaderOptions = {}) {
-  let state = snapshotState(osTopic, draftCache, session, onError);
+  let state = snapshotState(osTopic, onError);
   let pending: Promise<DesktopSnapshot> | null = null;
   return {
     reset(): void {
       // Old reads can finish for their callers without repopulating the new cache.
-      state = snapshotState(osTopic, draftCache, session, onError);
+      state = snapshotState(osTopic, onError);
       pending = null;
     },
     get stats() { return state.stats; },
@@ -236,19 +228,14 @@ export function createDesktopSnapshotReader({
 
 function snapshotState(
   osTopic: string,
-  draftCache: FileVersionCache | null,
-  session: TopicReader | null,
   onError: (error: unknown, label: string) => unknown,
 ) {
   let ephemeral = 0;
   let activeInspect = false;
-  let activeNeedFileVersions = false;
   let activeAllTrees = false;
   let activeNeedVotes = false;
   let activeTreeTopics = new Set<string>();
   let prevVfsKey: string | null = null;
-  let processReadsVal: FileVersions | null = null;
-  let prevNeedFileVersions = false;
 
   const baseSpecs: TopicQuerySpec[] = [
     { topic: 'wm', key: 'wm', input: { query: 'wm', arguments: {} }, project: (raw: unknown) => raw ?? { windows: {}, list: [], apps: {} } },
@@ -258,7 +245,7 @@ function snapshotState(
   ];
 
   const reader = createTopicReader<DesktopSnapshot>({
-    localKey: () => `${activeInspect ? 1 : 0}:${activeNeedFileVersions ? 1 : 0}:${activeAllTrees ? 1 : 0}:${activeNeedVotes ? 1 : 0}`,
+    localKey: () => `${activeInspect ? 1 : 0}:${activeAllTrees ? 1 : 0}:${activeNeedVotes ? 1 : 0}`,
     queries: view => {
       const specs = baseSpecs.slice();
       if (activeInspect) {
@@ -317,25 +304,15 @@ function snapshotState(
 
       const nextVfsKey = safeTopicKey(view, 'vfs');
       if (nextVfsKey !== prevVfsKey) changedTopics.add('vfs');
-      if (activeNeedFileVersions && draftCache) {
-        if (!prevNeedFileVersions || nextVfsKey === null || nextVfsKey !== prevVfsKey || !processReadsVal) {
-          // a draft cache comes with its session
-          processReadsVal = await fileVersions(view, draftCache, session as TopicReader);
-        }
-      } else {
-        processReadsVal = null;
-      }
 
       activeTreeTopics = wantedTreeTopics;
       prevVfsKey = nextVfsKey;
-      prevNeedFileVersions = activeNeedFileVersions;
 
       return {
         authorityRoot: view.authorityRoot ?? null,
         wm,
         trees,
         journals,
-        processReads: processReadsVal,
         os: osState,
         sudo: (values.get('sudo') ?? []) as DesktopSnapshot['sudo'],
         jobs: jobs.names,
@@ -351,9 +328,8 @@ function snapshotState(
     get stats() {
       return reader.stats;
     },
-    async read(view: DesktopView, { inspect = false, needFileVersions = false, needVotes = false, allTrees = false }: ReadOptions = {}): Promise<DesktopSnapshot> {
+    async read(view: DesktopView, { inspect = false, needVotes = false, allTrees = false }: ReadOptions = {}): Promise<DesktopSnapshot> {
       activeInspect = Boolean(inspect);
-      activeNeedFileVersions = Boolean(needFileVersions);
       activeAllTrees = Boolean(allTrees);
       activeNeedVotes = Boolean(needVotes);
       // Views without a real stateRoot (synthetic mocks in unit tests) bypass root-level memoization.

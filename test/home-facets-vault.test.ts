@@ -1,5 +1,5 @@
-// Real Chronolog Personal Home integration test for `homeVault` + `homeFacets`:
-//   1. `homeVault` is sealed to the Vault Provers: a daily `'delegated'` device reads the key groups
+// Real Chronolog Personal Home integration test for `vault` + `access/facets`:
+//   1. `vault` is sealed to the Vault Provers: a daily `'delegated'` device reads the key groups
 //      but has no box, cannot decrypt `s_lasting`, and cannot make itself a Vault Prover.
 //   2. Guardian recovery keyring automatically receives `keys:<vaultGroup>` via `keyringReadsGroups`.
 //   3. Zero-leak `PublicSeatsBundle` local witness derivation + ML-KEM-768 HPKE seasonal delegation:
@@ -139,17 +139,17 @@ async function homeDevices() {
   return { clock, host, openHomeDevice };
 }
 
-test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK delegation, and two-path rotation', { timeout: 120_000 }, async t => {
+test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK delegation, and two-path rotation', { timeout: 120_000 }, async t => {
   const { clock, host, openHomeDevice } = await homeDevices();
 
   // 1. Device A: Creator / Vault Prover opens Personal Home
   const vaultProver = await openHomeDevice(ACCOUNT_ID);
   t.after(() => vaultProver.app.close().catch(() => {}));
 
-  const vaultGroup = vaultProver.app.groupOfTopic('homeVault');
-  const accessGroup = vaultProver.app.groupOfTopic('homeFacets');
-  assert.ok(vaultGroup, 'homeVault belongs to a dedicated key group');
-  assert.ok(accessGroup, 'homeFacets belongs to the access key group');
+  const vaultGroup = vaultProver.app.groupOfTopic('vault');
+  const accessGroup = vaultProver.app.groupOfTopic('access/facets');
+  assert.ok(vaultGroup, 'vault belongs to a dedicated key group');
+  assert.ok(accessGroup, 'access/facets belongs to the access key group');
   assert.notEqual(vaultGroup, accessGroup, 'vault and access must be distinct encrypted key groups');
   assert.equal(vaultProver.app.holdsGroup(vaultGroup), true, 'creator/vault prover holds keys:vault');
 
@@ -181,7 +181,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
     atMs: clock.now,
   });
 
-  // Sync zero-leak PublicSeatsBundle into homeFacets
+  // Sync zero-leak PublicSeatsBundle into access/facets
   const synced = await vaultProver.methods['homeFacets.syncRoll']({
     rollOrigin: 'https://namlu.test',
     rollInfo: { rollLogId: roll.rollLogId, signerPublicKeyHex: roll.signerPublicKeyHex },
@@ -226,11 +226,11 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   assert.equal('changingSecretHex' in enrollBundle, false);
   assert.equal('lastingSecretHex' in enrollBundle, false);
 
-  // Verify raw homeVault topic NEVER contains plaintext s_changing or s_lasting!
-  const rawVaultTopic = vaultProver.app.topic('homeVault') as VaultTopicState;
-  assert.equal('changingSecretHex' in rawVaultTopic, false, 'homeVault on-log MUST NOT contain plaintext s_changing');
-  assert.equal('lastingSecretHex' in rawVaultTopic, false, 'homeVault on-log MUST NOT contain plaintext s_lasting');
-  assert.ok(rawVaultTopic.boxes?.[`recovery:${guardSetup.guardians.keyringHex}`], 'guardian recovery box exists in homeVault');
+  // Verify raw vault topic NEVER contains plaintext s_changing or s_lasting!
+  const rawVaultTopic = vaultProver.app.topic('vault') as VaultTopicState;
+  assert.equal('changingSecretHex' in rawVaultTopic, false, 'vault on-log MUST NOT contain plaintext s_changing');
+  assert.equal('lastingSecretHex' in rawVaultTopic, false, 'vault on-log MUST NOT contain plaintext s_lasting');
+  assert.ok(rawVaultTopic.boxes?.[`recovery:${guardSetup.guardians.keyringHex}`], 'guardian recovery box exists in vault');
 
   // 3. Device B: Daily Delegated owner device joins Home via host attestation
   const dailyDevice = await openHomeDevice(ACCOUNT_ID);
@@ -239,20 +239,20 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   await until(async () => {
     await vaultProver.app.sync();
     await dailyDevice.app.sync();
-    return dailyDevice.app.isMember() && dailyDevice.app.holdsGroup(accessGroup) && Boolean(dailyDevice.app.topic('homeFacets'));
-  }, 'daily device joins Home and receives access group (homeFacets)');
+    return dailyDevice.app.isMember() && dailyDevice.app.holdsGroup(accessGroup) && Boolean(dailyDevice.app.topic('access/facets'));
+  }, 'daily device joins Home and receives access group');
 
   // Verify strict cryptographic vault isolation: even as a Home owner device, dailyDevice has NO HPKE box
-  // in homeVault, CANNOT decrypt s_lasting/s_changing, and holdsVault === false!
+  // in vault, CANNOT decrypt s_lasting/s_changing, and holdsVault === false!
   assert.equal(dailyDevice.app.holdsGroup(accessGroup), true, 'daily device holds keys:access');
   const dailyPreStatus = await dailyDevice.methods['homeFacets.status']();
   assert.equal(dailyPreStatus.holdsVault, false, 'daily device MUST NOT hold a vault box');
   assert.equal(dailyPreStatus.tier, 'daily_delegated');
-  assert.equal(dailyPreStatus.vault, null, 'daily device MUST NOT decrypt homeVault / s_lasting');
-  const dailyRawVault = dailyDevice.app.topic('homeVault') as VaultTopicState | null | undefined;
+  assert.equal(dailyPreStatus.vault, null, 'daily device MUST NOT decrypt vault / s_lasting');
+  const dailyRawVault = dailyDevice.app.topic('vault') as VaultTopicState | null | undefined;
   assert.equal(dailyRawVault?.boxes?.[dailyPreStatus.deviceId], undefined, 'no vault box sealed for daily device');
 
-  // Register daily device in homeFacets as daily_delegated
+  // Register daily device in access/facets as daily_delegated
   await vaultProver.methods['homeFacets.registerDevice']({
     deviceId: dailyPreStatus.deviceId,
     label: 'Daily Phone',
@@ -290,7 +290,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
 
   await until(async () => {
     await dailyDevice.app.sync();
-    return Boolean((dailyDevice.app.topic('homeFacets') as FacetsTopicState | undefined)?.devices?.[dailyPreStatus.deviceId]);
+    return Boolean((dailyDevice.app.topic('access/facets') as FacetsTopicState | undefined)?.devices?.[dailyPreStatus.deviceId]);
   }, 'daily device sees its registration');
 
   const publishedKey = await dailyDevice.methods['homeFacets.prepareDelegationKey']({
@@ -303,7 +303,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
 
   await until(async () => {
     await vaultProver.app.sync();
-    return Boolean((vaultProver.app.topic('homeFacets') as FacetsTopicState | undefined)?.deviceKeys?.[`${dailyPreStatus.deviceId}:private-0:${place}:${season}`]);
+    return Boolean((vaultProver.app.topic('access/facets') as FacetsTopicState | undefined)?.deviceKeys?.[`${dailyPreStatus.deviceId}:private-0:${place}:${season}`]);
   }, 'vault prover sees daily device published facet public key');
 
   // Vault Prover mints HPKE-sealed seasonal ZK credential 100% locally from PublicSeatsBundle
@@ -322,14 +322,14 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   // Daily device syncs and unwraps its HPKE-sealed seasonal pass to answer Sign in with Home
   await until(async () => {
     await dailyDevice.app.sync();
-    return Boolean((dailyDevice.app.topic('homeFacets') as FacetsTopicState | undefined)?.delegations?.[`${dailyPreStatus.deviceId}:private-0:${place}:${season}`]);
+    return Boolean((dailyDevice.app.topic('access/facets') as FacetsTopicState | undefined)?.delegations?.[`${dailyPreStatus.deviceId}:private-0:${place}:${season}`]);
   }, 'daily device receives HPKE-sealed seasonal delegation');
 
-  // Re-verify daily device still NEVER holds a sealed homeVault box or s_lasting
+  // Re-verify daily device still NEVER holds a sealed vault box or s_lasting
   const dailyMidStatus = await dailyDevice.methods['homeFacets.status']();
   assert.equal(dailyMidStatus.holdsVault, false);
   assert.equal(dailyMidStatus.vault, null);
-  assert.equal((dailyDevice.app.topic('homeVault') as VaultTopicState | undefined)?.boxes?.[dailyPreStatus.deviceId], undefined);
+  assert.equal((dailyDevice.app.topic('vault') as VaultTopicState | undefined)?.boxes?.[dailyPreStatus.deviceId], undefined);
 
   const challengeDaily = createSignInChallenge({
     place,
@@ -359,7 +359,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   })).minted.length, 1);
   assert.deepEqual((await seen()).passRequests, []);
 
-  // Vault Prover answers a fresh challenge for the SAME place & facet directly from homeVault
+  // Vault Prover answers a fresh challenge for the SAME place & facet directly from vault
   const challengeProver = createSignInChallenge({
     place,
     audience: AUDIENCE_CURRENT_MEMBER,
@@ -514,7 +514,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
     await entrance.approveRecovery(lostDevice.app.id, { code: reqInfo.code });
   }
   const completed = await lostDevice.methods['recovery.complete']();
-  assert.equal(completed.vaultRecovered, true, 'guardian recovery automatically decrypts and adopts homeVault');
+  assert.equal(completed.vaultRecovered, true, 'guardian recovery automatically decrypts and adopts vault');
   clock.now += 5_000;
   await until(async () => {
     await lostDevice.app.sync();
@@ -522,7 +522,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   }, 'guardian-recovered device settles into full owner/admin role');
   assert.equal(lostDevice.app.can('admin'), true, 'guardian-recovered device settles into full owner/admin role');
   const recoveredStatus = await lostDevice.methods['homeFacets.status']();
-  assert.equal(recoveredStatus.holdsVault, true, 'recovered device holds its own sealed homeVault box');
+  assert.equal(recoveredStatus.holdsVault, true, 'recovered device holds its own sealed vault box');
   assert.equal(recoveredStatus.tier, 'vault_prover', 'recovered device is promoted to vault_prover');
 
   const challengeRecovered = createSignInChallenge({
@@ -561,7 +561,7 @@ test('Personal Home homeVault isolation, guardian vault backup, HPKE seasonal ZK
   }, 'code recovery device admitted via host attestation');
   const codeOpen = await codeDevice.methods['homeRecovery.open'](recoveryCode);
   assert.equal(codeOpen.recovered, true);
-  assert.equal(codeOpen.vaultRecovered, true, 'homeRecovery.open decrypts homeVault recovery box');
+  assert.equal(codeOpen.vaultRecovered, true, 'homeRecovery.open decrypts vault recovery box');
   const codeStatus = await codeDevice.methods['homeFacets.status']();
   assert.equal(codeStatus.holdsVault, true);
   assert.equal(codeStatus.tier, 'vault_prover');
@@ -588,7 +588,7 @@ test("only a vault holder changes who holds the vault, and a Home's first admini
   await until(async () => {
     await holder.app.sync();
     await daily.app.sync();
-    return Boolean((daily.app.topic('homeFacets') as FacetsTopicState | undefined)?.devices?.[held.deviceId]);
+    return Boolean((daily.app.topic('access/facets') as FacetsTopicState | undefined)?.devices?.[held.deviceId]);
   }, 'the daily device reads who holds the vault');
   const own = await daily.methods['homeFacets.status']();
   assert.equal(own.canInitVault, false, 'a second device is not offered to start another vault');
@@ -598,7 +598,7 @@ test("only a vault holder changes who holds the vault, and a Home's first admini
   );
 
   // Straight to the log, as a program that took over the daily device would write
-  const write = async (command: string, args: Record<string, unknown>, topic = 'homeFacets') => {
+  const write = async (command: string, args: Record<string, unknown>, topic = 'access/facets') => {
     const outcome = await (await daily.app.write(topic, command, { command, arguments: args })).materialized();
     return outcome.outcome === 'accepted' ? 'accepted' : outcome.rejectionCode;
   };
@@ -616,23 +616,23 @@ test("only a vault holder changes who holds the vault, and a Home's first admini
   assert.equal(await write('put_device_key', keyFor(own.deviceId)), 'accepted');
   assert.equal(await write('clear_delegations', {}), 'vault_prover_required');
   // It reads the vault's key group, as every device that governs Home does, and still puts nothing in the vault
-  const dailyVaultGroup = daily.app.groupOfTopic('homeVault');
+  const dailyVaultGroup = daily.app.groupOfTopic('vault');
   assert.ok(dailyVaultGroup);
   assert.equal(daily.app.holdsGroup(dailyVaultGroup), true);
-  const sealed = holder.app.topic('homeVault') as VaultTopicState;
-  assert.equal(await write('set', { ...sealed, holders: [daily.app.id] }, 'homeVault'), 'vault_prover_required');
-  assert.equal(await write('clear', {}, 'homeVault'), 'vault_prover_required');
+  const sealed = holder.app.topic('vault') as VaultTopicState;
+  assert.equal(await write('set', { ...sealed, holders: [daily.app.id] }, 'vault'), 'vault_prover_required');
+  assert.equal(await write('clear', {}, 'vault'), 'vault_prover_required');
 
   // What the holder seals next goes to the holder alone, and a revoked device does not come back by itself
   await until(async () => {
     await holder.app.sync();
-    return Boolean((holder.app.topic('homeFacets') as FacetsTopicState | undefined)?.devices?.[own.deviceId]);
+    return Boolean((holder.app.topic('access/facets') as FacetsTopicState | undefined)?.devices?.[own.deviceId]);
   }, 'the holder reads the daily device');
   await holder.methods['homeFacets.rotateChangingSecret']({ removeDeviceId: own.deviceId, validAtMs: clock.now });
-  assert.deepEqual(Object.keys((holder.app.topic('homeVault') as VaultTopicState).boxes ?? {}), [held.deviceId]);
+  assert.deepEqual(Object.keys((holder.app.topic('vault') as VaultTopicState).boxes ?? {}), [held.deviceId]);
   await until(async () => {
     await daily.app.sync();
-    return Boolean((daily.app.topic('homeFacets') as FacetsTopicState | undefined)?.devices?.[own.deviceId]?.revokedAtMs);
+    return Boolean((daily.app.topic('access/facets') as FacetsTopicState | undefined)?.devices?.[own.deviceId]?.revokedAtMs);
   }, 'the daily device reads that it is revoked');
   assert.equal(await write('register_device', { ...me, tier: 'daily_delegated' }), 'vault_prover_required');
   assert.equal(await write('register_device', { ...me, deviceId: 'another-name', tier: 'daily_delegated' }), 'vault_prover_required');
@@ -653,7 +653,7 @@ test('a holder lets a daily device hold the vault, and takes it away again', { t
   }, label);
   type OpenedHome = Awaited<ReturnType<typeof openHomeDevice>>;
   const phoneEntry = async (on: OpenedHome) => (await on.methods['homeFacets.status']()).devices.find(d => d.deviceId === phoneId);
-  await both(() => Boolean((phone.app.topic('homeFacets') as FacetsTopicState | undefined)?.devices?.[laptopId]), 'the phone reads the list');
+  await both(() => Boolean((phone.app.topic('access/facets') as FacetsTopicState | undefined)?.devices?.[laptopId]), 'the phone reads the list');
   await phone.methods['homeFacets.registerDevice']({ tier: 'daily_delegated', label: 'Phone' });
   const own = await phone.methods['homeFacets.status']();
   const phoneId = own.deviceId;
@@ -680,6 +680,6 @@ test('a holder lets a daily device hold the vault, and takes it away again', { t
   // Now the phone is a holder like the first, and may go on alone
   await hold(phone, laptopId, false, laptopCode);
   await both(async () => !(await laptop.methods['homeFacets.status']()).holdsVault, 'the laptop holds it no more');
-  assert.deepEqual(Object.keys((phone.app.topic('homeVault') as VaultTopicState).boxes ?? {}), [phoneId]);
+  assert.deepEqual(Object.keys((phone.app.topic('vault') as VaultTopicState).boxes ?? {}), [phoneId]);
   await assert.rejects(hold(laptop, laptopId, true, laptopCode), { code: 'VAULT_ACCESS_REQUIRED' });
 });

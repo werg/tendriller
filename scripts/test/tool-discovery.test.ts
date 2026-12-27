@@ -21,12 +21,6 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
   const alice = createLogIdentity();
   const genesis = await createLog(host, {
     creator: alice, creatorAccountId: 'alice',
-    domains: [{
-      domain: 'os',
-      privacy: { content: 'public' },
-      isDefaultDomain: true,
-      topics: ['vfs', 'procs', 'os/commons', 'source/commons'],
-    }],
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -41,13 +35,12 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     await app.sync();
     const std = await seedStandardModules(app.cas);
     const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
-    assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
+    assert.equal((await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
     await app.sync();
 
     // Create standalone bundled Wasm OS (zero sibling chronolog-os checkout required!)
-    const os = await createOs(app, { name: 'commons', domain: 'os', drive: 'vfs' });
+    const os = await createOs(app, { name: 'commons', drive: 'vfs' });
     assert.equal((await app.session.bindTopic({
-      domain: 'os',
       topic: 'source/commons',
       module: std['chronolog/source'],
       exportName: 'sourceRepo',
@@ -55,7 +48,6 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
       config: { allowPublicPush: true, ...runConfig },
     })).ok, true);
     assert.equal((await app.session.bindTopic({
-      domain: 'os',
       topic: 'procs',
       module: std['chronolog/proc-tree'],
       imports: std,
@@ -87,30 +79,28 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     const previewStat = await app.query('vfs', { query: 'stat', arguments: { path: '/preview.txt' } });
     assert.equal(previewStat, null, 'preview-by-default must not mutate the shared log');
 
-    // 3. Explicit preview: false commits modifying commands with attestation and atomically updates vfs!
+    // 3. Explicit preview: false commits modifying commands and atomically updates vfs!
     const committed = await invokeLogTool(app, {
       topic: 'os/commons',
       cmd: 'echo committed-ok > /mnt/committed.txt && cat /mnt/committed.txt',
       preview: false,
     });
     assert.equal(committed.preview, false);
-    assert.equal(committed.ephemeral, false);
-    assert.equal(committed.modified, true);
+    assert.equal(committed.stored, true);
     assert.equal(committed.accepted, true);
     assert.equal(committed.result?.exitCode, 0);
     assert.equal(committed.result?.stdout?.trim(), 'committed-ok');
     const committedFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/committed.txt', encoding: 'utf8' } }) as VfsContent | null;
     assert.equal(committedFile?.text?.trim(), 'committed-ok');
 
-    // 3b. Execution-proven auto-ephemeral read even with preview: false (0 log facts written!)
+    // 3b. Execution-proven read is not stored, even with preview: false (0 log facts written!)
     const cmdsBeforeRead = (await app.query('os/commons', null) as { commands: unknown }).commands;
     const readOnly = await invokeLogTool(app, {
       topic: 'os/commons',
       cmd: 'cat /mnt/committed.txt | wc -c',
       preview: false,
     });
-    assert.equal(readOnly.ephemeral, true);
-    assert.equal(readOnly.modified, false);
+    assert.equal(readOnly.stored, false);
     assert.equal(readOnly.accepted, true);
     assert.equal(readOnly.result?.exitCode, 0);
     assert.equal((await app.query('os/commons', null) as { commands: unknown }).commands, cmdsBeforeRead);
@@ -118,9 +108,9 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     // The topic still holds the files of the run before: a command that writes none answers none, on the
     // log, in a preview and in a fork
     const read = { topic: 'os/commons', cmd: 'cat /mnt/committed.txt' };
-    assert.deepEqual((await execOsCmd(app, { ...read, domain: 'os' })).driveCommands, []);
-    const branch = await app.branch({ domain: 'os' });
-    try { assert.deepEqual((await execOsCmd(branch, { ...read, isBranch: true })).driveCommands, []); } finally { await branch.close(); }
+    assert.deepEqual((await execOsCmd(app, read)).driveCommands, []);
+    const branch = await app.branch();
+    try { assert.deepEqual((await execOsCmd(branch, read)).driveCommands, []); } finally { await branch.close(); }
     const computerSession = app as unknown as Parameters<typeof runComputerTool>[0];
     const { branchId } = await runComputerTool(computerSession, 'page_branch_fork', {}) as { branchId: string };
     for (const [cmd, writeCount] of [['cat /mnt/committed.txt', 0], ['echo two > /mnt/two.txt', 1], ['cat /mnt/two.txt', 0]] as const) {
@@ -136,7 +126,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
       preview: false,
     });
     assert.equal(unclaimed.accepted, true);
-    assert.equal(unclaimed.ephemeral, false);
+    assert.equal(unclaimed.stored, true);
     assert.equal(unclaimed.result?.stdout?.trim(), 'unclaimed-ok');
     const unclaimedFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/unclaimed.txt', encoding: 'utf8' } }) as VfsContent | null;
     assert.equal(unclaimedFile?.text?.trim(), 'unclaimed-ok');

@@ -73,13 +73,11 @@ export interface WaitOptions {
 
 export interface StoppableOperation {
   readonly id?: string;
-  inspect?(): Promise<unknown>;
   materialized(options?: WaitOptions): Promise<unknown>;
 }
 
 export interface StoppableSubmission {
   readonly operationId?: string;
-  readonly domain?: string;
   readonly updates?: readonly { readonly topic: string }[];
 }
 
@@ -88,7 +86,6 @@ export interface StoppableSession {
   readonly status?: { readonly interruptedFolds?: readonly Interruption[] };
   readonly session?: {
     readonly interruptedFolds?: ReadonlyMap<string, Omit<Interruption, 'domain'>>;
-    domainOfTopic?(topic: string): string | undefined;
   };
   readonly extensions?: { call(name: string, args?: readonly unknown[]): Promise<unknown> };
   readonly operations?: {
@@ -114,9 +111,6 @@ type OsAppParam = Parameters<StoppedModule['stoppedCommands']>[0];
 const STOP_CODE = /^(?:FOLD_STOPPED|OS_RUN_FAULT|OS_TAKE_BACK_[A-Z_]+)$/u;
 export const isStopError = (error: unknown): error is Error & { code: string } =>
   error instanceof Error && STOP_CODE.test(String((error as { code?: unknown }).code));
-
-// A write that folds within this is answered by itself; only a slower one looks for a stop
-const QUICK_MS = 250;
 
 let words: Promise<StoppedModule> | null = null;
 const loadWords = (): Promise<StoppedModule> =>
@@ -156,11 +150,7 @@ export function stopExtensions(session: object) {
   const app = session as StoppableSession;
   return {
     methods: {
-      /** The stops, and the domain `topic` is in, which an attachment cannot tell. */
-      'page.stopped': async (topic: unknown) => ({
-        stopped: (faults(app).length ? (await loadWords()).stoppedCommands(osApp(app)) : []) as readonly StoppedCommand[],
-        domain: typeof topic === 'string' ? app.session?.domainOfTopic?.(topic) ?? null : null,
-      }),
+      'page.stopped': async (): Promise<readonly StoppedCommand[]> => faults(app).length ? (await loadWords()).stoppedCommands(osApp(app)) : [],
       'page.takeBack': (factId: string, options?: { readonly confirmed?: boolean }) => takeBackHere(app, factId, options),
     },
     access: { 'page.stopped': 'read' as const, 'page.takeBack': 'write' as const },
@@ -175,21 +165,19 @@ export async function summarizeStops(stops: readonly StoppedCommand[]): Promise<
 }
 
 /**
- * `session` with `stopped`, whose writes end instead of waiting behind a stop: one that could only
- * wait is refused before it is sent, one already stored says it goes on once the page does, and a run
+ * `session` with `stopped`, whose writes say a stop in words: one that could only wait behind it is
+ * refused before it is sent, one already stored says it goes on once the page does, and a run
  * this device could not finish says nothing was recorded. A session that has it is returned as it is.
  */
 export function withStops<S extends object>(raw: S): S & { readonly stopped: PageStops } {
   const session = raw as StoppableSession;
   if (session.stopped) return raw as S & { readonly stopped: PageStops };
 
-  const ask = async (topic: string | null) =>
-    (await session.extensions?.call('page.stopped', [topic])) as { stopped: readonly StoppedCommand[]; domain: string | null };
   let clock: ((ms: number) => string) | null = null;
   const stoppedImpl: PageStops = {
     list: async () => {
       if (!faults(session).length) return [];
-      const stops = isNative(session) || !session.extensions ? (await loadWords()).stoppedCommands(osApp(session)) : (await ask(null)).stopped;
+      const stops = isNative(session) || !session.extensions ? (await loadWords()).stoppedCommands(osApp(session)) : (await session.extensions.call('page.stopped')) as readonly StoppedCommand[];
       if (clock === null) return stops;
       const { withTime } = await loadWords();
       const when = clock;
@@ -214,54 +202,25 @@ export function withStops<S extends object>(raw: S): S & { readonly stopped: Pag
   };
   const stopped: PageStops = Object.freeze(stoppedImpl);
 
-  /** The session as Chronolog OS reads it, for a write of `topic`. */
-  const view = async (topic: string | undefined, domain: string | undefined): Promise<OsAppParam> => {
-    if (isNative(session)) return osApp(session);
-    const at = domain ?? (topic === undefined || !session.extensions ? null : (await ask(topic).catch(() => null))?.domain) ?? undefined;
-    return osApp({
-      get status() { return session.status; },
-      logId: session.logId,
-      publicKeyHex: session.publicKeyHex,
-      operations: session.operations,
-      sync: () => session.sync?.(),
-      onChange: (listener: () => void) => session.onChange?.(listener),
-      session: { domainOfTopic: () => at },
-      stoppedCommands: stopped.list,
-    });
-  };
+  /** The session as Chronolog OS reads it: a client of the owner asks that for the stops. */
+  const app = isNative(session) ? osApp(session) : osApp({
+    get status() { return session.status; },
+    logId: session.logId,
+    publicKeyHex: session.publicKeyHex,
+    operations: session.operations,
+    sync: () => session.sync?.(),
+    onChange: (listener: () => void) => session.onChange?.(listener),
+    stoppedCommands: stopped.list,
+  });
 
-  const folding = <O extends StoppableOperation | null>(op: O, topic?: string, domain?: string): O => {
+  /** `op`, whose wait says in words where the page stopped before it (Chronolog ends the wait there). */
+  const worded = <O extends StoppableOperation | null>(op: O): O => {
     if (typeof op?.materialized !== 'function') return op;
-    const materialized = async (options: WaitOptions = {}): Promise<unknown> => {
-      const waiting = new AbortController();
-      const signal = options.signal ? AbortSignal.any([options.signal, waiting.signal]) : waiting.signal;
-      // An aborted wait ends, whether or not the operation listens: nothing goes on looking for it
-      const own = Promise.race([
-        op.materialized({ ...options, signal }),
-        new Promise<never>((_, reject) => {
-          if (signal.aborted) reject(signal.reason);
-          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-        }),
-      ]);
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const quick = await Promise.race([
-          own.then(done => ({ done })),
-          new Promise<null>(resolve => { timer = setTimeout(resolve, QUICK_MS, null); }),
-        ]);
-        if (quick) return quick.done;
-      } finally { clearTimeout(timer); }
-      const [stops, app] = await Promise.all([wordsIfHere(), view(topic, domain)]);
-      return !stops
-        ? own
-        : stops.whenFolded(app, {
-            id: op.id,
-            inspect: () => op.inspect?.(),
-            materialized: ({ signal: waitSignal }: WaitOptions = {}) => {
-              waitSignal?.addEventListener('abort', () => waiting.abort(), { once: true });
-              return own;
-            },
-          } as Parameters<StoppedModule['whenFolded']>[1], topic);
+    const materialized = async (options?: WaitOptions): Promise<unknown> => {
+      try { return await op.materialized(options); } catch (error) {
+        const stops = (error as { code?: string } | null)?.code === 'FOLD_INTERRUPTED' ? await wordsIfHere() : null;
+        throw stops ? await stops.stopIn(app, error, op.id ?? null) : error;
+      }
     };
     return new Proxy(op, {
       get(target, key) {
@@ -273,23 +232,21 @@ export function withStops<S extends object>(raw: S): S & { readonly stopped: Pag
   };
 
   const send = async (
-    { operationId, domain, updates = [] }: StoppableSubmission,
+    { operationId, updates = [] }: StoppableSubmission,
     submitFn: () => Promise<StoppableOperation>,
   ): Promise<StoppableOperation> => {
-    const topic = updates[0]?.topic;
-    if (operationId !== undefined && faults(session).length) {
-      await (await wordsIfHere())?.assertGoesOn(await view(topic, domain), { operationId, updates });
+    if (faults(session).length) {
+      const refused = await (await wordsIfHere())?.behindStop(app, { operationId: operationId ?? '', updates });
+      if (refused) throw refused;
     }
-    let op: StoppableOperation;
-    try { op = await submitFn(); } catch (error) { throw await recorded(error, operationId); }
-    return folding(op, topic, domain);
+    try { return worded(await submitFn()); } catch (error) { throw await recorded(error, operationId); }
   };
 
   /** A fault of this device while it tried the write: nothing was sent. */
   const recorded = async (error: unknown, operationId?: string): Promise<unknown> => {
     if (((error ?? {}) as { code?: string }).code !== 'FOLD_INTERRUPTED') return error;
     const stops = await wordsIfHere();
-    return stops ? stops.notRecorded(osApp(operationId === undefined ? {} : { operations: session.operations }), error, operationId ?? '') : error;
+    return stops ? stops.notRecorded(app, error, operationId ?? '') : error;
   };
 
   const own: StoppableSession = {
@@ -309,7 +266,7 @@ export function withStops<S extends object>(raw: S): S & { readonly stopped: Pag
     ...(session.operations ? {
       operations: new Proxy(session.operations, {
         get(target, key) {
-          if (key === 'get' || key === 'retry') return async (id: string) => folding(await target[key](id));
+          if (key === 'get' || key === 'retry') return async (id: string) => worded(await target[key](id));
           const value: unknown = Reflect.get(target, key, target);
           return typeof value === 'function' ? value.bind(target) : value;
         },

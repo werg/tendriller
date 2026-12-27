@@ -88,10 +88,7 @@ async function benchNodeLogService() {
     const genesis = await createLog(api, {
       creator: owner,
       creatorAccountId: 'acct:bench-owner',
-      domains: [
-        { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
-        { domain: 'team', privacy: { content: { group } }, topics: ['notes'] },
-      ],
+      settings: { team: { readers: { group } } },
       initialGroups: [groupEpoch(group, key1, [memberPseudo.publicKey])],
     });
     const createLogMs = Math.round((performance.now() - tCreate0) * 100) / 100;
@@ -125,11 +122,11 @@ async function benchNodeLogService() {
         logId: genesis.logId,
         identity: member,
         host: api,
-        domains: genesis.domains,
+        genesis,
         programs: [notesProg],
         initialBindings: [
-          { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
-          { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
+          { topic: 'feed', programHash: notesProg.hash, initialState: [] },
+          { topic: 'team/notes', programHash: notesProg.hash, initialState: [] },
         ],
       });
       const t0 = performance.now();
@@ -143,11 +140,11 @@ async function benchNodeLogService() {
       logId: genesis.logId,
       identity: member,
       host: api,
-      domains: genesis.domains,
+      genesis,
       programs: [notesProg],
       initialBindings: [
-        { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
-        { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
+        { topic: 'feed', programHash: notesProg.hash, initialState: [] },
+        { topic: 'team/notes', programHash: notesProg.hash, initialState: [] },
       ],
     });
     await writer.bootFromHost();
@@ -156,8 +153,8 @@ async function benchNodeLogService() {
     // Writes are dated after the log's creation (the log refuses earlier author times).
     const firstAuthorTimeMs = Math.max(Date.now(), genesis.createdAtMs) + 1;
     for (let i = 0; i < iters; i++) {
-      await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
-      await writer.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
+      await writer.authorCommand({ topic: 'feed', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
+      await writer.authorCommand({ topic: 'team/notes', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
       const t0 = performance.now();
       const synced = await writer.syncWithHost();
       submitTimes.push(performance.now() - t0);
@@ -168,7 +165,7 @@ async function benchNodeLogService() {
     const pullTimes: number[] = [];
     for (let i = 0; i < iters; i++) {
       const t0 = performance.now();
-      const pulled = await api.pullAfter(genesis.logId, 'feed', '');
+      const pulled = await api.pullAfter(genesis.logId, '/', '');
       pullTimes.push(performance.now() - t0);
       if (pulled.entries.length !== iters) throw new Error(`expected ${iters} entries, got ${pulled.entries.length}`);
     }
@@ -279,7 +276,7 @@ async function benchGroupsAndEncryptedReleases() {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
   host.claim('acct:owner');
-  const groups = { team: { members: ['owner', 'account:acct:collab'], topics: ['team'] } };
+  const groups = { team: { members: ['owner', 'account:acct:collab'] } };
   const imports = { ...notesImports, 'app/team': notesImports['app/notes'] };
   const topics = { ...notesTopics, team: { module: 'app/team', initialState: [] } };
   const open = async (acct: string) => {

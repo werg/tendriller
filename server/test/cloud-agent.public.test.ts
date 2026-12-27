@@ -200,7 +200,6 @@ describe("Cloud Agents (pi-durable)", () => {
     const genesis1 = await createLog(host1, {
       creator: owner,
       creatorAccountId: h1.account!,
-      domains: [{ domain: "site", privacy: { content: "public" }, isDefaultDomain: true, topics: ["notes"] }],
     });
     const app1 = await LogApplicationSession.open({
       genesis: genesis1,
@@ -423,7 +422,6 @@ describe("Cloud Agents (pi-durable)", () => {
     const genesis = await createLog(host, {
       creator: owner,
       creatorAccountId: h.account!,
-      domains: [{ domain: "site", privacy: { content: "public" }, isDefaultDomain: true, topics: ["notes"] }],
     });
     const app = await LogApplicationSession.open({
       genesis,

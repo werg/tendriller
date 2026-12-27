@@ -1,5 +1,5 @@
 // Builds a page takes instead of compiling, and claims when it compiled them itself, as Chronolog's
-// session states them (`session.programBuilds({ domain, topic })`, keyed by `buildKey(spec)`):
+// session states them (`session.programBuilds(topic)`, keyed by `buildKey(spec)`):
 //
 //   builds.key(spec)                   the build's key: `{ format, source, profile, limits }`
 //   builds.find(key)                   the program it names (hex sha256): this device's own build,
@@ -11,7 +11,7 @@
 //                                      outputRoot, atMs }]`; null where the session cannot say
 //
 // `built` writes: the session keeps the build, reports a claim it contradicts, and claims it with
-// this device's next attestations when the device attests on a public domain. A page's Worker
+// this device's next attestations when the device attests in public. A page's Worker
 // grants it to the page's own documents only, and only for a key it computed (demand-worker.mjs).
 //
 // A session in this thread is used as is. A page's session lives in its Worker (`builds.*`). Where
@@ -27,7 +27,7 @@ export type ProgramBuilds = Awaited<ReturnType<LogSession['programBuilds']>>;
 export type BuildClaim = ReturnType<ProgramBuilds['claims']>[number];
 
 /**
- * The builds of one `{ domain, topic }`: `native` says whose they are (`false`: there are none).
+ * The builds of one `{ topic }`: `native` says whose they are (`false`: there are none).
  */
 export interface Builds {
   readonly native: boolean | 'worker';
@@ -38,7 +38,7 @@ export interface Builds {
 }
 
 export interface BuildsOwner {
-  programBuilds(at: { domain: string; topic: string }): ProgramBuilds | Promise<ProgramBuilds>;
+  programBuilds(topic: string): ProgramBuilds | Promise<ProgramBuilds>;
 }
 
 /**
@@ -59,21 +59,21 @@ const standIn: Builds = Object.freeze({
 });
 
 /**
- * The builds of `at` (`{ domain, topic }`) in `session`: its own (`programBuilds`), else its page
+ * The builds of `at` (`{ topic }`) in `session`: its own (`programBuilds`), else its page
  * Worker's, else the stand-in. `buildKey` stands for Chronolog's (tests); a session in this thread
  * otherwise loads it with the kernel on first use.
  */
 export function sessionBuilds(
   session: BuildsSession | null | undefined,
-  at: { domain?: string; topic?: string } | null | undefined,
+  at: { topic?: string } | null | undefined,
   { buildKey = null }: { buildKey?: BuildKey | null } = {},
 ): Builds {
-  const where = { domain: String(at?.domain ?? ''), topic: String(at?.topic ?? '') };
+  const where = { topic: String(at?.topic ?? '') };
   const own = (typeof session?.programBuilds === 'function' ? session
     : typeof session?.session?.programBuilds === 'function' ? session.session : null) as BuildsOwner | null;
   if (own) {
     let held: Promise<ProgramBuilds> | null = null;
-    const builds = (): Promise<ProgramBuilds> => (held ??= Promise.resolve(own.programBuilds(where)).catch((error: unknown) => { held = null; throw error; }));
+    const builds = (): Promise<ProgramBuilds> => (held ??= Promise.resolve(own.programBuilds(where.topic)).catch((error: unknown) => { held = null; throw error; }));
     let keyOf: Promise<BuildKey | null> | null = buildKey ? Promise.resolve(buildKey) : null;
     return Object.freeze({
       native: true,

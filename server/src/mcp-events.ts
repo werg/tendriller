@@ -198,8 +198,9 @@ export function endEventSubscriptions(t: Tendril, grantId: string): void {
 // ── The check ──
 
 const SCAN_KEY = 'mcp_event_scan', SCAN_DUE = 'mcp_event_scan_due';
-/** How far the page log was read, one storage cursor per domain. */
-interface Scan { readonly logId: string; readonly cursors: readonly string[] }
+/** How far the page log was read: a storage cursor for each domain, by its name (more of them begin while a page lives). */
+interface Scan { readonly logId: string; readonly cursors: Readonly<Record<string, string>> }
+const scanAt = (logId: string, domains: readonly string[], cursors: readonly string[]): Scan => ({ logId, cursors: Object.fromEntries(domains.map((domain, i) => [domain, cursors[i]!])) });
 
 const hasLive = (t: Tendril) => t.db.one('SELECT 1 FROM mcp_event_subscriptions WHERE expires_at>? LIMIT 1', t.now()) !== null;
 
@@ -207,8 +208,8 @@ const hasLive = (t: Tendril) => t.db.one('SELECT 1 FROM mcp_event_subscriptions 
 async function startScan(t: Tendril): Promise<void> {
   const logId = pageLogId(t);
   if (logId === null || hasLive(t) && t.db.get<Scan | null>(SCAN_KEY, null)?.logId === logId) return;
-  const cursors = await lastEntryCursors(t, logId, await logDomains(t, logId));
-  t.db.set(SCAN_KEY, { logId, cursors } satisfies Scan);
+  const domains = await logDomains(t, logId);
+  t.db.set(SCAN_KEY, scanAt(logId, domains, await lastEntryCursors(t, logId, domains)));
 }
 
 /** The page log changed: look at it soon if an assistant is waiting to hear. */
@@ -269,7 +270,7 @@ async function scanWrites(t: Tendril): Promise<void> {
   const waiting = new Map(rows.map(row => [row, { publicKey: row.public_key.toLowerCase(), handle: row.handle.toLowerCase(), primary: primary === `mcp:${row.grant_id}` } satisfies Listener]));
   const domains = await logDomains(t, logId);
   const kept = t.db.get<Scan | null>(SCAN_KEY, null);
-  const cursors = domains.map((_, i) => (kept?.logId === logId ? kept.cursors[i] : undefined) ?? '');
+  const cursors = domains.map(domain => (kept?.logId === logId ? kept.cursors[domain] : undefined) ?? '');
   // The keyring's session is opened only once a sealed entry by a person needs it
   let keys: Promise<Awaited<ReturnType<typeof keyringGroupKeys>> | null> | undefined;
   /** The entry in a stored record; `sealed` when the host has no key for it; null when it is nobody's message. */
@@ -319,7 +320,7 @@ async function scanWrites(t: Tendril): Promise<void> {
     more = false;
     cursors.splice(0, cursors.length, ...await lastEntryCursors(t, logId, domains));
   }
-  t.db.set(SCAN_KEY, { logId, cursors } satisfies Scan);
+  t.db.set(SCAN_KEY, scanAt(logId, domains, cursors));
   if (more) t.db.set(SCAN_DUE, t.now());
 }
 

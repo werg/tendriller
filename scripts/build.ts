@@ -296,19 +296,19 @@ export async function buildPublicArtifacts() {
       );
     },
   };
-  // What brings the packages a run installs (contract/os-run.ts) loads by itself, with Chronolog's kernel, when a run needs it
+  // Commands of a page's OS (contract/os-run.ts) load by themselves, with Chronolog's kernel, when one is run
   await build({
-    entryPoints: [join(root, 'contract/os-packages.ts')],
+    entryPoints: [join(root, 'contract/os-run.ts')],
     outdir: sdk,
     outExtension: { '.js': '.mjs' },
-    chunkNames: 'os-packages-[hash]',
+    chunkNames: 'os-run-[hash]',
     splitting: true,
     bundle: true,
     format: 'esm',
     target: 'es2022',
     plugins: [pureChronologExternals],
   });
-  const skippedContract = new Set(['tsconfig.json', 'engine.d.mts', 'testing.d.mts', 'signatures.ts', 'os-packages.ts']);
+  const skippedContract = new Set(['tsconfig.json', 'engine.d.mts', 'testing.d.mts', 'signatures.ts', 'os-run.ts']);
   for (const file of readdirSync(join(root, 'contract'))) {
     if (skippedContract.has(file)) continue;
     const full = join(root, 'contract', file);
@@ -348,7 +348,6 @@ export async function buildPublicArtifacts() {
           code
             .replaceAll("'../contract/", "'../")
             .replaceAll('"../contract/', '"../')
-            .replaceAll(/(['"])@chronolog\/wasm-os\/browser\1/gu, '$1./os-run-modifying.mjs$1')
             .replaceAll(/(['"])@chronolog\/wasm-os\/preview\1/gu, '$1./wasm-os-preview.mjs$1'),
           '../',
         ),
@@ -361,20 +360,7 @@ export async function buildPublicArtifacts() {
       writeFileSync(join(sdk, 'session', file), content);
     }
   }
-  // Ship the shared OS effect classifier without making SDK consumers install the OS runtime.
-  const osRunModifying = await build({
-    stdin: { contents: "export { isOsRunModifying } from '@chronolog/wasm-os/browser';", resolveDir: root },
-    outfile: join(sdk, 'session/os-run-modifying.mjs'),
-    bundle: true,
-    format: 'esm',
-    target: 'es2022',
-    metafile: true,
-    plugins: [pureChronologExternals],
-  });
-  if (Object.values(osRunModifying.metafile.outputs).some(module => module.imports.length)) {
-    throw new Error('SDK os-run-modifying must be a zero-import standalone module');
-  }
-  // The OS preview reader comes from the same package, bundled the same way.
+  // The OS preview reader comes from the same package, bundled for SDK consumers, who do not install the OS.
   await build({
     stdin: { contents: "export { readPreviewTree } from '@chronolog/wasm-os/preview';", resolveDir: root },
     outfile: join(sdk, 'session/wasm-os-preview.mjs'),
@@ -1335,10 +1321,18 @@ async function buildEngine(): Promise<void> {
       wasmSources.set(name, source);
     },
   });
+  // The interpreter's module is named by an export, and the plugin above takes paths ending in .wasm
+  const quickjsWasm: Plugin = {
+    name: 'quickjs-wasm',
+    setup(builder) {
+      builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () =>
+        builder.resolve(join(root, 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync/dist/emscripten-module.wasm'), { kind: 'import-statement', resolveDir: root }));
+    },
+  };
   const result = await build({
     entryPoints: [join(root, 'server/src/index.ts')],
     outfile: join(dist, 'engine/worker.mjs'),
-    plugins: [releaseIdentity, wasmBundlePlugin, noNodeDynamicImports, noContinuationCompiler],
+    plugins: [releaseIdentity, quickjsWasm, wasmBundlePlugin, noNodeDynamicImports, noContinuationCompiler],
     bundle: true,
     platform: 'browser',
     conditions: ['workerd', 'worker', 'browser', 'import', 'default'],

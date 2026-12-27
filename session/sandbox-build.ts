@@ -46,6 +46,7 @@ import {
   SANDBOX_BUILD_PROTOCOL,
 } from '../contract/sandbox-tools.ts';
 import { kitImportProblem } from '../contract/sdk-importmap.ts';
+import { allPublic } from '../contract/topic-readers.ts';
 import type { SourceQueryAnswers, SourceReleases, SourceSession, SourceState } from '../contract/source-types.d.mts';
 import { readDriveFileList, registerVfsCasAdapter } from '../contract/vfs-write-tree.ts';
 import type { LogApplicationSession } from './log-primitives.ts';
@@ -106,17 +107,8 @@ export type {
 /** One file of a build or a preview: its path, size and content hash. */
 export type SandboxBuildFile = Omit<PublicationFile, 'type'>;
 
-/** A log's domains, as a session or its genesis lists them. */
-export type LabelledDomains = readonly { readonly privacy?: { readonly content?: unknown }; readonly label?: unknown }[];
-
-export interface DomainHolder {
-  readonly domains?: LabelledDomains;
-  readonly genesis?: { readonly domains?: LabelledDomains };
-  readonly session?: { readonly domains?: LabelledDomains };
-}
-
 /** The page session a build publishes through: its log session, or an owner's client of it. */
-export type PageBuildSession = SandboxSession & DomainHolder & PublishingSession & {
+export type PageBuildSession = SandboxSession & PublishingSession & {
   readonly identity?: { readonly publicKeyHex?: string; readonly publicKey?: string | Uint8Array };
   readonly extensions?: { call(name: string, args?: readonly unknown[]): Promise<unknown> };
   releases?(): unknown;
@@ -241,7 +233,6 @@ export interface ProposeUiBranchOptions {
   sourceFiles?: SandboxSourceFiles | null;
   edits?: readonly SandboxEdit[] | null;
   topic?: string;
-  domain?: string | null;
   group?: string;
   publish?: boolean;
   request?: PageHostRequest;
@@ -328,14 +319,13 @@ export async function installSandboxBuilder(
   session: SandboxSession & { readonly cas: ContentAddressedStore },
   {
     topic = 'os/commons',
-    domain = 'os',
     pkgName = 'tendril-build',
     version = '0.1.0',
     wasmBytes = null,
     wasmHash = null,
     ref = null,
     force = false,
-  }: SandboxBuilderOptions & { domain?: string; force?: boolean } = {},
+  }: SandboxBuilderOptions & { force?: boolean } = {},
 ) {
   const state = (await session.query(topic, null).catch(() => null)) as { readonly packages?: Readonly<Record<string, string>> } | null;
   if (!force && state?.packages?.[pkgName]) {
@@ -343,7 +333,6 @@ export async function installSandboxBuilder(
   }
   const pkgRef = await prepareSandboxBuilder(session.cas, { topic, pkgName, version, wasmBytes, wasmHash, ref });
   const op = await session.submit({
-    domain,
     content: [pkgRef.slice('cas:sha256-'.length)],
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
     updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkgRef } }],
@@ -579,11 +568,10 @@ async function prepareTrackedSdkPackage(
  */
 export async function installTendrillerSdkPackage(
   session: SandboxSession & { readonly cas: ContentAddressedStore },
-  { topic = 'os/commons', domain = 'os', pkgName = 'tendriller-sdk', ...options }: SdkPackageOptions & { topic?: string; domain?: string } = {},
+  { topic = 'os/commons', pkgName = 'tendriller-sdk', ...options }: SdkPackageOptions & { topic?: string } = {},
 ) {
   const pkg = await prepareTendrillerSdkPackage(session.cas, { pkgName, ...options });
   const op = await session.submit({
-    domain,
     content: [pkg.ref.slice('cas:sha256-'.length)],
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
     updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkg.ref } }],
@@ -607,7 +595,7 @@ export const inspectPageAst = (
  * and return a canonical Tendriller publication `{ files, assets, treeRoot, lint, report }`.
  */
 export async function buildPageOnSandbox(
-  session: SandboxSession & DomainHolder,
+  session: SandboxSession,
   options: SandboxPageBuildOptions & { persistCas?: boolean } = {},
 ): Promise<SandboxBuildResult> {
   if (session?.cas) {
@@ -691,14 +679,8 @@ async function readReleases(session: PageBuildSession): Promise<PublicReleasesMa
   }
 }
 
-function isPrivateSession(session: DomainHolder | null | undefined): boolean {
-  const domains = session?.session?.domains ?? session?.domains ?? session?.genesis?.domains ?? null;
-  if (!Array.isArray(domains)) return false;
-  return domains.some((d) => {
-    const label = (d?.privacy?.content as { readonly group?: unknown } | undefined)?.group ?? d?.label ?? null;
-    return typeof label === 'string' && /^[0-9a-f]{64}$/u.test(label);
-  });
-}
+/** Whether some of the page is not for everybody. */
+const isPrivateSession = (session: Pick<SandboxSession, 'genesis'> | null | undefined): boolean => !allPublic(session?.genesis);
 
 /** One query of the page's source topic, answered as that kind is. */
 const querySource = async <K extends keyof SourceQueryAnswers>(
@@ -897,13 +879,11 @@ export async function verifyReleaseBuild(
     branch = 'main',
     group = 'default',
     topic = undefined,
-    domain = null,
     ref = null,
   }: {
     readonly branch?: string;
     readonly group?: string;
     readonly topic?: string;
-    readonly domain?: string | null;
     readonly ref?: string | null;
   } = {},
 ) {
@@ -953,7 +933,6 @@ export async function verifyReleaseBuild(
   const sourceFiles = await readSourceFilesForBuild(session, targetRef);
   const rebuilt = await buildPageOnSandbox(session, {
     ...(topic !== undefined ? { topic } : {}),
-    ...(domain !== null ? { domain } : {}),
     ...(sourceFiles ? { sourceFiles } : { pageDir: '/src' }),
     preview: true,
     minify: true,
@@ -1052,7 +1031,6 @@ export async function proposeUiBranch(
     sourceFiles = null,
     edits = null,
     topic = undefined,
-    domain = null,
     group = 'default',
     publish = true,
     request = undefined,
@@ -1107,7 +1085,6 @@ export async function proposeUiBranch(
 
   const built = await buildPageOnSandbox(session, {
     ...(topic !== undefined ? { topic } : {}),
-    ...(domain !== null ? { domain } : {}),
     ...(hasFiles ? { sourceFiles: mergedFiles, pageDir: '/mnt/src' } : { pageDir: 'auto' }),
     outDir: '/mnt/dist',
     preview: true,

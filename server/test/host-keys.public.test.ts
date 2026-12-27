@@ -17,7 +17,7 @@ import { alone, centralOff, close, enter, enterByInvite, first, homeAndPage, hom
 const PASSKEY = 'c3'.repeat(32);
 const code = () => Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('');
 const epochs = (device: Device) => new Map([...device.app.session.authority!.latest().registers.groups].map(([group, g]) => [group, g.currentEpoch]));
-const linksOf = (home: HomeDevice) => (home.app.topic('homeAccess') as { links?: Record<string, { secret: string }> } | undefined)?.links ?? {};
+const linksOf = (home: HomeDevice) => (home.app.topic('access') as { links?: Record<string, { secret: string }> } | undefined)?.links ?? {};
 
 /** What the service derives its own keyrings under beside a secret (central-access.ts), of every page looked at. */
 const salts = new Set<string>();

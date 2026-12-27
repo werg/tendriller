@@ -83,7 +83,6 @@ async function openDesktop(t: TestContext, program = 'awk') {
   const identity = createLogIdentity();
   const genesis = await createLog(host, {
     creator: identity,
-    domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/desktop', 'procs'] }],
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -124,11 +123,10 @@ test('files a real program writes are there: at its start, after running for a w
   const { terminalJobUpdates } = await import('../../docs/tutorial/shared/helpers/proc-operation.ts');
   const { createOsBridge } = await import('../../session/os-bridge.ts');
   const app = await openDesktop(t);
-  const job = createOsBridge(app as unknown as Parameters<typeof createOsBridge>[0], { topic: 'os/desktop', domain: 'os', procTopic: 'procs' }).job;
+  const job = createOsBridge(app as unknown as Parameters<typeof createOsBridge>[0], { topic: 'os/desktop', procTopic: 'procs' }).job;
   const shared = reader(app);
   const start = (pid: string, argv: string[]) => launchSharedTerminalJob(fake({
     session: app,
-    snapshot: null,
     osTopic: 'os/desktop',
     processTreeTopic: () => 'procs',
     win: { id: pid, title: pid },
@@ -136,7 +134,6 @@ test('files a real program writes are there: at its start, after running for a w
     argv,
     cwd: '/mnt',
     tty: TTY,
-    member: true,
     getGuests: () => null,
     roomProcessPermissions: () => ({}),
     terminalJobUpdates: (options: Parameters<typeof terminalJobUpdates>[0]) => terminalJobUpdates({ ...options, win: null }),
@@ -163,7 +160,7 @@ test('files a real program writes are there: at its start, after running for a w
   assert.equal((await shared.file('/long.txt'))?.text, 'hi\n');
   assert.equal((await shared.file('/long.txt'))?.version, 1, 'written once');
 
-  const branch = await app.branch({ domain: 'os', shared: false, follow: false });
+  const branch = await app.branch({ shared: false, follow: false });
   t.after(() => branch.close());
   const own = reader(branch as unknown as { query(topic: string, input: object): Promise<unknown> });
   const device = branch as unknown as Parameters<typeof submitPrivate>[0];

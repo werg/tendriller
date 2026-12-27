@@ -83,7 +83,6 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
     const genesis = await createLog(host, {
       creator: owner,
       creatorAccountId: h.account!,
-      domains: [{ domain: "site", privacy: { content: "public" }, isDefaultDomain: true, topics: ["notes"] }],
     });
     const app = await LogApplicationSession.open({
       genesis,

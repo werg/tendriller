@@ -11,7 +11,7 @@
 // A compile is also a Chronolog build (`@chronolog/wasm-os/build-claims`, format
 // chronolog-build/cc/v1): with `claims`, the note looks up what others claimed for the same
 // inputs, records this device's own build (the session claims it when this device attests on a
-// public domain, and reports a claim it contradicts), and says whether the bytes match, naming who
+// public, and reports a claim it contradicts), and says whether the bytes match, naming who
 // claimed it (`onBuild`'s `claimers`). A build needs the run's whole drive read set
 // (`result.reads`), and the line must be the compile alone, since the read set covers the whole
 // line; otherwise nothing is claimed. A run that read more than 64 paths keeps no read set.

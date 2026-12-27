@@ -3,7 +3,7 @@ import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { importWasmOs, provisionDeclarativeSandbox, STANDARD_SANDBOX_TOOLS } from '@tendriller/kit/helpers/wasm-os-setup';
 import { STARTER_BUILD_APPS } from '@tendriller/kit/helpers/wasm-builder';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
-import { definition, imports, desktopInitialTopics, resolveDesktopDomain } from './domain.ts';
+import { definition, imports, desktopInitialTopics } from './domain.ts';
 import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
 import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.ts';
 import { LIVE_FUEL, LIVE_GAMES } from './live-games.ts';
@@ -172,11 +172,11 @@ async function setUpDesktop(app: LogApplicationSession, context: PageContext, in
     },
     alsoBindOnCreate: () => {
       const { mail, sudo } = missingServices();
-      return mail || sudo ? prepareOsServiceBindings(app, { name: 'desktop', domain: resolveDesktopDomain(app.session), mail, sudo, pendingAccounts: true, ...DESKTOP_SUDO }) : [];
+      return mail || sudo ? prepareOsServiceBindings(app, { name: 'desktop', mail, sudo, pendingAccounts: true, ...DESKTOP_SUDO }) : [];
     },
   }));
   const { mail, sudo } = missingServices();
-  if (mail || sudo) await traceSpan('desktop:os-services', () => bindOsServices(app, { name: 'desktop', domain: resolveDesktopDomain(app.session), mail, sudo, ...DESKTOP_SUDO }));
+  if (mail || sudo) await traceSpan('desktop:os-services', () => bindOsServices(app, { name: 'desktop', mail, sudo, ...DESKTOP_SUDO }));
   // Guests of a page that takes guest writes decide derivations too (their runs count for
   // trusting readers): the owner opts them in
   const guestWho = guestsOf(app)?.who ?? null;

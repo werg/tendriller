@@ -18,7 +18,6 @@ import type { PastView } from '@chronolog/wasm-os/timeline';
 import type { OsApp, ProcRecord, Session, TopicReader } from '@chronolog/wasm-os/shapes';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session';
 import type { BrowserPageSession } from '@tendriller/core/browser-owner';
-import { resolveDesktopDomain } from './domain-id.ts';
 import { createMachineTimeline, guardSession, momentText, retainedAt, viewingPastError } from './machine-timeline.ts';
 import type { Moment, TimelineState as MachineTimelineState } from './machine-timeline.ts';
 import { announce, badge, button, openDialog, panel, toast } from './desktop-design.ts';
@@ -231,7 +230,7 @@ export function createTimeTravel({
   async function submitWm(command: string, args: Record<string, unknown>, operationId: string) {
     // A fork's record changes the present on purpose, also while the past is shown: the session itself
     const op = await ((deps.session as unknown) as DesktopSession) // a page log with domains submits OS updates
-      .submit({ domain: resolveDesktopDomain(deps.session), operationId, updates: [wmUpdate(command, args)] });
+      .submit({ operationId, updates: [wmUpdate(command, args)] });
     const done = await op.materialized();
     if (done.outcome !== 'accepted') throw Object.assign(Error(FORK_REFUSED[done.rejectionCode ?? ''] ?? `Refused: ${done.rejectionCode ?? 'unknown reason'}`), { code: done.rejectionCode });
   }
@@ -480,8 +479,7 @@ export function createTimeTravel({
     function renderPast(state: PastState) {
       const moment = state.selected;
       // A step at or before the moment that this device never answered: a fork would have to run it
-      const desktopDomain = resolveDesktopDomain(deps.session);
-      const unanswered = state.past?.at?.pending?.some(p => p.domain === desktopDomain) === true;
+      const unanswered = state.past?.at?.pending?.some(p => p.domain === '/') === true;
       const canFork = typeof deps.session.readViewAt === 'function' && Boolean(state.past) && !unanswered;
       const banner = el(doc, 'div', { className: 'tt-banner' },
         badge('Earlier moment', 'warn', { title: 'Nothing you do here changes the present' }),
@@ -769,7 +767,7 @@ export function createTimeTravel({
   // Restore `path` from a source (a moment, a fork) into the present, in one operation
   async function restore(source: RestoreSource, path: string, onConflict: 'refuse' | 'replace' | 'keep-both' = 'refuse') {
     // A moment with a change this device never ran shows how things were just before it: say so first
-    if (onConflict === 'refuse' && source.machine?.at?.pending?.some(p => p.domain === resolveDesktopDomain(deps.session))) {
+    if (onConflict === 'refuse' && source.machine?.at?.pending?.some(p => p.domain === '/')) {
       const { closed } = openDialog({
         title: 'Restore from before a change?',
         body: [el(doc, 'p', {}, 'A change at this moment was never run on this device, so what you restore is how it was just before that change.')],

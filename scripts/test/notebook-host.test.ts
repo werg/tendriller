@@ -6,7 +6,7 @@ import { KERNEL_PROGRAM, kernelRequest, notebookKernels } from '../../docs/tutor
 import type { DesktopWindow, KernelName, KernelReply, NotebookKernelsOptions, OnProgress, PageSignals } from '../../docs/tutorial/templates/desktop/notebook-host.ts';
 import { fake } from './helpers/fake.ts';
 
-type Kernel = KernelName & { count: number; forkedFromTemplate?: boolean };
+type Kernel = KernelName & { count: number };
 
 /**
  * What a notebook is answered. Each request op fills its own fields (notebook-host.ts
@@ -45,7 +45,6 @@ interface FakeProc {
   argv?: string[];
   env?: Record<string, string>;
   cwd?: string;
-  sharedTemplate?: boolean;
   status: string;
   waitReason?: string | null;
   exitCode?: number;
@@ -76,7 +75,6 @@ interface FakeSubmission {
   updates: FakeUpdate[];
   selectProcess?: { topic: string; pid: string };
   operationId?: string;
-  authorTimeMs?: number;
   signal?: AbortSignal;
 }
 
@@ -85,7 +83,6 @@ interface FakeSubmitLogEntry {
   updates: FakeUpdate[];
   options: {
     operationId?: string;
-    authorTimeMs?: number;
     assumes?: { topic: string; lastOpId: string }[];
     selectProcess?: unknown;
     signal?: AbortSignal;
@@ -98,7 +95,7 @@ const PLOT = Buffer.alloc(12 * 1024, 7).toString('base64');
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
 const root = (pid: string, step: number) => 'cas:sha256-' + createHash('sha256').update(pid + '/' + step).digest('hex');
 
-function fakeDesktop({ drive = false } = {}) {
+function fakeDesktop() {
   const procs: Record<string, FakeProc> = {};
   const blobs = new Map<string, string>();
   const clock = { now: 1_000_000 };
@@ -111,14 +108,13 @@ function fakeDesktop({ drive = false } = {}) {
     for (const { command, input: { arguments: args } } of updates) {
       if (command === 'spawn') {
         const pid = String(args.pid);
-        // The process tree keeps the boot profile, and marks a root tpl-* spawn (an administrator's) as a shared template.
+        // The process tree keeps the boot profile
         next[pid] = {
           pid,
           descriptorRef: args.descriptorRef as string,
           argv: args.argv as string[],
           env: args.env as Record<string, string>,
           cwd: args.cwd as string,
-          ...(pid.startsWith('tpl-') && { sharedTemplate: true }),
           status: 'waiting',
           waitReason: 'stdin',
           step: 1,
@@ -135,7 +131,6 @@ function fakeDesktop({ drive = false } = {}) {
         const childPid = String(args.childPid);
         next[childPid] = {
           ...structuredClone(from),
-          sharedTemplate: undefined,
           pid: childPid,
           step: at.step,
           checkpointRoot: at.checkpointRoot,
@@ -200,7 +195,7 @@ function fakeDesktop({ drive = false } = {}) {
     procs,
     blobs,
     clock,
-    refuse: null as ((submission: FakeSubmission) => boolean) | null,
+    refuse: null as ((submission: Pick<FakeSubmission, 'updates'>) => boolean) | null,
     before: null as (() => Promise<void>) | null,
     author: 'device-a',
     procsLast: null as string | null,
@@ -214,14 +209,14 @@ function fakeDesktop({ drive = false } = {}) {
       async simulate(_mode: string, submission: FakeSubmission) {
         log.simulated.push(submission);
         if (desk.refuse?.(submission)) return { outcomes: submission.updates.map(() => ({ outcome: 'rejected', reason: 'proc:signal_denied' })) };
-        return {
-          outcomes: submission.updates.map(() => ({ outcome: 'accepted' })),
-          states: { procs: { procs: apply(procs, submission.updates), ...(drive && { driveOutput: { commands: [{}] } }) } },
-        };
+        // It only says whether the write would be taken
+        apply(procs, submission.updates);
+        return { outcomes: submission.updates.map(() => ({ outcome: 'accepted' })) };
       },
       async submit(mode: string, updates: FakeUpdate[], options: FakeSubmitLogEntry['options']) {
         // Another tab's write the log orders first, unseen here
         await desk.before?.();
+        if (desk.refuse?.({ updates })) throw Object.assign(Error('proc:signal_denied'), { reason: 'proc:signal_denied', outcome: 'rejected' });
         // A refused write (the process tree threw, or a topic moved under an assumption) is not in the log
         for (const { topic, lastOpId } of options.assumes ?? []) {
           if (topic === 'procs' && lastOpId !== desk.procsLast) throw Object.assign(Error('ASSUMPTION_FAILED:procs'), { code: 'ASSUMPTION_FAILED' });
@@ -245,7 +240,7 @@ test('kernel requests from the sandbox are checked field by field', () => {
   }
 });
 
-test('a run previews and signs one operation with the same id and time, placed right after its kernel\'s last input', async () => {
+test('a run writes at once, with no trial, placed right after its kernel\'s last input', async () => {
   const desk = fakeDesktop();
   const kernelFor = kernels(desk.deps);
   const run = kernelFor({ id: 'w1', kind: 'notebook' }, 'shared');
@@ -257,15 +252,30 @@ test('a run previews and signs one operation with the same id and time, placed r
   assert.equal(second.decision, 'run');
   assert.equal(second.kernel.count, 2);
   const last = desk.log.submitted.at(-1)!;
-  const preview = desk.log.simulated.at(-1)!;
-  assert.equal(desk.log.simulated.length, 3);
-  assert.deepEqual(preview.selectProcess, { topic: 'procs', pid: second.kernel.pid });
+  assert.equal(desk.log.simulated.length, 0);
   assert.equal(last.options.selectProcess, undefined);
-  assert.equal(last.options.operationId, preview.operationId, 'the signed run is the previewed run');
-  assert.equal(last.options.authorTimeMs, preview.authorTimeMs);
   assert.equal(last.options.assumes, undefined, 'no topic-wide assumption');
   assert.equal(last.updates[0].command, 'deliver');
   assert.equal(last.updates[0].input.arguments.inputAfter, 'op-' + (desk.log.submitted.length - 1), 'right after the first run');
+});
+
+test('a cell is on the log while it still runs', async () => {
+  const desk = fakeDesktop();
+  const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
+  const first = await run({ op: 'execute', cell: 'a', source: 'x = 1' });
+  const submit = desk.deps.submit;
+  let release: () => void = () => {}, sent: FakeUpdate[] = [];
+  desk.deps.submit = async (mode, updates, options) => {
+    sent = updates;
+    await new Promise<void>(resolve => { release = resolve; });
+    return submit(mode, updates, options);
+  };
+  let over = false;
+  const cell = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'b', source: 'x', named: first.kernel }).finally(() => { over = true; });
+  for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual([sent.map(update => update.command), over], [['deliver'], false]);
+  release();
+  assert.equal((await cell).reply.status, 'ok');
 });
 
 test('a run on a state another run replaced is refused; Run anyway takes the current kernel', async () => {
@@ -308,7 +318,7 @@ test('a run lands though another process got input or the drive changed meanwhil
 });
 
 test('an interrupted run is not signed, and files a cell writes publish with it', async () => {
-  const desk = fakeDesktop({ drive: true });
+  const desk = fakeDesktop();
   const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'open("/mnt/shared/x", "w")' });
   assert.deepEqual(desk.log.submitted.at(-1)!.updates.map(update => update.command), ['deliver']);
@@ -320,24 +330,20 @@ test('an interrupted run is not signed, and files a cell writes publish with it'
   assert.equal(desk.log.submitted.length, signed);
 });
 
-test('Interrupt aborts the run this device prepares: its signal reaches the preview and the write, and an aborted write is an interrupt', async () => {
+test('Interrupt aborts the run this device prepares: its signal reaches the write, and an aborted write is an interrupt', async () => {
   const desk = fakeDesktop();
   const run = kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const stop = new AbortController();
   const first = await run({ op: 'execute', cell: 'a', source: 'x' }, { signal: stop.signal });
-  const cellPreviews = desk.log.simulated.filter(submission => submission.updates[0].command === 'deliver');
   const cellWrites = desk.log.submitted.filter(({ updates }) => updates[0].command === 'deliver');
-  assert.ok(cellPreviews.length > 0 && cellPreviews.every(submission => submission.signal === stop.signal), 'the cell\'s preview gets the signal');
   assert.ok(cellWrites.length === 1 && cellWrites[0].options.signal === stop.signal, 'the cell\'s write gets the signal');
-  // The user interrupts while the device prepares the write (a one-shot run on the run lane).
+  // The user interrupts while the device runs the write (a one-shot run on the run lane).
   const signed = desk.log.submitted.length;
-  const submit = desk.deps.submit;
   desk.deps.submit = async (_mode, _updates, options) => { stop.abort(); throw options.signal?.reason; };
   const interrupted = await kernels(desk.deps)({ id: 'w1', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'b', source: 'y', named: first.kernel }, { signal: stop.signal })
     .then(() => null, (error: Refusal) => error);
   assert.equal(interrupted?.code, 'kernel:interrupted', 'an aborted write is an interrupt, not a failure');
   assert.equal(desk.log.submitted.length, signed);
-  desk.deps.submit = submit;
 });
 
 test('a cold kernel start shows the bytes it downloads, with no total for a package, and stops listening when the reads are done', async () => {
@@ -354,16 +360,16 @@ test('a cold kernel start shows the bytes it downloads, with no total for a pack
     },
   };
   const emit = (event: unknown) => { for (const listener of [...listeners]) listener(event); };
-  const simulate = desk.deps.simulate;
-  deps.simulate = async (mode, submission) => {
-    if (submission.updates[0].command === 'spawn') {
+  const submit = desk.deps.submit;
+  deps.submit = async (mode, updates, options) => {
+    if (updates[0].command === 'spawn') {
       // The kernel's first step reads the Python image, a package tree: bytes, never a total.
       emit({ ref: 'cas:sha256-' + '1'.repeat(64), received: 4_000_000, done: false });
       emit({ ref: 'cas:sha256-' + '1'.repeat(64), received: 12_000_000, done: false });
       emit({ ref: 'cas:sha256-' + '1'.repeat(64), received: 12_400_000, done: true });
       afterDone = listeners.size;
     }
-    return simulate(mode, submission);
+    return submit(mode, updates, options);
   };
   const run = kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'x' }, { progress: value => reports.push(value as { download?: { received: number; total: number | null; fraction: number | null; text: string } }) });
@@ -393,9 +399,8 @@ test('a run names who ran it and its signed operation, and a large plot is store
   };
   const run = kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'plot' });
-  const signed = desk.log.submitted.at(-1)!.options;
   const request = (JSON.parse(String(desk.log.submitted.at(-1)!.updates.at(-1)!.input.arguments.data)) as { id: string }).id;
-  assert.deepEqual(first.run, { pid: first.kernel.pid, request, at: signed.authorTimeMs },
+  assert.deepEqual(first.run, { pid: first.kernel.pid, request, at: desk.clock.now },
     'the cell names its run in the process tree, and nothing about who ran it');
   const sha = createHash('sha256').update(Buffer.from(PLOT, 'base64')).digest('hex');
   const ref = { path: `/shared/.notebook-outputs/${sha}.png`, sha256: sha, bytes: 12 * 1024 };
@@ -741,143 +746,61 @@ test('a shared kernel whose next step always fails is stepped once, however ofte
   leave();
 });
 
-test('concurrent notebook opens share a single warm-up and only the fork receives interactive permissions', async () => {
+/** A spawn's arguments but its process id: what a start ahead and the launch after it must share. */
+const launched = (updates: FakeUpdate[]) => updates.map(({ command, input }) => ({ command, args: { ...input.arguments, pid: 'any' } }));
+
+test('a kernel started ahead writes nothing, and the run after it launches with the same arguments', async () => {
   const desk = fakeDesktop();
   const permissions = { compute: 'writers', deliver: 'anyone', signal: 'owner', fork: 'anyone' };
   const host = kernels({ ...desk.deps, permissions: async () => permissions });
-  const [a, b] = await Promise.all([host.warmTemplate(), host.warmTemplate()]);
-  assert.ok(a && b);
-  assert.equal(a.pid, b.pid);
-  assert.equal(desk.log.submitted.length, 1);
-  assert.equal((desk.log.submitted[0].updates[0].input.arguments.permissions as { deliver: string }).deliver, 'admins');
+  await Promise.all([host.startAhead('shared'), host.startAhead('shared')]);
+  await host.startAhead('shared');
+  assert.equal(desk.log.simulated.length, 1, 'one trial while nothing changed');
+  assert.equal(desk.log.submitted.length, 0, 'nothing is on the log');
+  assert.deepEqual(Object.keys(desk.procs), [], 'and no process');
   const result = await host({ id: 'nb-launch', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' });
-  const fork = desk.log.submitted.find(s => s.updates[0].command === 'fork')!;
-  assert.deepEqual(fork.updates.map(u => u.command), ['fork', 'setPermissions', 'deliver']);
-  assert.deepEqual(fork.updates[1].input.arguments, { pid: result.kernel.pid, permissions });
-  desk.procs[a.pid!].inbox = [{ kind: 'stdin', data: 'pending' }];
-  assert.equal((await host.warmTemplate())?.skipped, 'dirty');
+  assert.equal(result.decision, 'spawn');
+  assert.deepEqual(launched(desk.log.submitted[0].updates), launched(desk.log.simulated[0].updates));
 });
 
-test('a member the process tree refuses a template seed to warms nothing and runs the notebook on a cold kernel', async () => {
+test('a run during a start ahead goes out at once', async () => {
   const desk = fakeDesktop();
-  // The process tree boots a shared tpl-* template only for an administrator.
-  desk.deps.simulate = (simulate => async (mode, submission) => {
-    if (submission.updates.some(u => u.command === 'spawn' && String(u.input.arguments.pid).startsWith('tpl-'))) {
-      desk.log.simulated.push(submission);
-      return { outcomes: submission.updates.map(() => ({ outcome: 'rejected', reason: 'proc:template_admin_required' })) };
-    }
+  let release: () => void = () => {};
+  const simulate = desk.deps.simulate;
+  let first = true;
+  desk.deps.simulate = async (mode, submission) => {
+    if (first) { first = false; await new Promise<void>(resolve => { release = resolve; }); }
     return simulate(mode, submission);
-  })(desk.deps.simulate);
-  const host = kernels({ ...desk.deps });
-  const warmed = await host.warmTemplate('private');
-  assert.ok(warmed);
-  assert.equal(warmed.skipped, 'admin_required', 'a refused seed is a skipped warm-up, not an error');
-  assert.equal(warmed.reused, false);
-  assert.equal(desk.log.submitted.length, 0, 'a refused seed commits nothing');
-  const viaRequest = await host({ id: 'nb-member', kind: 'notebook' }, 'private')({ op: 'warm-template' });
-  assert.equal(viaRequest.skipped, 'admin_required', 'the notebook\'s own warm-up request does not throw either');
-  const result = await host({ id: 'nb-member', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'c1', source: '1+1' });
-  assert.equal(result.decision, 'spawn', 'the run launches its kernel cold');
-  assert.equal(result.reply.status, 'ok');
-  assert.equal(desk.log.submitted[0].updates[0].command, 'spawn');
-  assert.ok(!String(desk.log.submitted[0].updates[0].input.arguments.pid).startsWith('tpl-'), 'the cold kernel is the window\'s own, not a template');
-  assert.ok(!desk.log.submitted.some(s => s.updates.some(u => u.command === 'fork')), 'nothing forks a template that does not exist');
-});
-
-test('clicking Run while warmTemplate is still booting awaits the warm-up instead of double-spawning CPython', async () => {
-  const desk = fakeDesktop();
-  let releaseWarm: () => void = () => {};
-  const origSimulate = desk.deps.simulate;
-  let heldFirstSpawn = false;
-  desk.deps.simulate = async (mode, req) => {
-    if (!heldFirstSpawn && req.updates.some(u => u.command === 'spawn')) {
-      heldFirstSpawn = true;
-      await new Promise<void>(resolve => { releaseWarm = resolve; });
-    }
-    return origSimulate(mode, req);
   };
   const host = kernels({ ...desk.deps });
-  const warmPromise = host.warmTemplate('shared');
-  // Wait a microtask so warmTemplate enters simulate(spawn)
-  await new Promise(r => setTimeout(r, 10));
-  const seenProgress: { stage?: string }[] = [];
-  const runPromise = host({ id: 'nb-race', kind: 'notebook' }, 'shared')(
-    { op: 'execute', cell: 'c1', source: '6*7' },
-    { progress: p => seenProgress.push(p as { stage?: string }) },
-  );
-  await new Promise(r => setTimeout(r, 10));
-  assert.ok(seenProgress.some(p => p?.stage === 'warming'), 'reports warming progress immediately');
-  releaseWarm();
-  await warmPromise;
-  const result = await runPromise;
-  assert.equal(result.decision, 'fork', 'execute O(1) forks the awaited template instead of double-spawning');
-  const totalSpawns = desk.log.submitted.filter(s => s.updates.some(u => u.command === 'spawn')).length;
-  assert.equal(totalSpawns, 1, 'exactly one CPython spawn occurred');
+  const ahead = host.startAhead('shared');
+  const run = await host({ id: 'nb-race', kind: 'notebook' }, 'shared')({ op: 'execute', cell: 'c1', source: '6*7' });
+  assert.equal(run.decision, 'spawn');
+  assert.equal(desk.log.submitted.filter(s => s.updates.some(u => u.command === 'spawn')).length, 1);
+  release();
+  await ahead;
 });
 
-test('a refused delivery inside an atomic template fork commits nothing and never retries cold spawn', async () => {
+test('a refused start ahead is quiet, and a failed one is tried again', async () => {
   const desk = fakeDesktop();
-  const simulate = desk.deps.simulate;
+  const errors: unknown[] = [];
+  let answer: 'fail' | 'refuse' = 'fail', previews = 0;
   const host = kernels({
     ...desk.deps,
-    simulate: async (mode: string, submission: FakeSubmission) => {
-      if (submission.updates.some(u => u.command === 'deliver')) {
-        return {
-          outcomes: submission.updates.map(u => u.command === 'deliver'
-            ? { outcome: 'rejected', reason: 'proc:compute_denied' }
-            : { outcome: 'rejected', reason: 'ATOMIC_FACT_ROLLED_BACK' }),
-        };
-      }
-      return simulate(mode, submission);
+    onError: (error: unknown) => errors.push(error),
+    simulate: async (_mode: string, submission: FakeSubmission) => {
+      previews++;
+      if (answer === 'fail') throw Error('CAS read failed');
+      return { outcomes: submission.updates.map(() => ({ outcome: 'rejected', reason: 'proc:compute_denied' })) };
     },
   });
-  await host.warmTemplate('shared');
-  const win = host({ id: 'nb-retry', kind: 'notebook' }, 'shared');
-  await assert.rejects(win({ op: 'execute', cell: 'c1', source: '1' }), { code: 'kernel:refused' });
-  assert.deepEqual(desk.log.submitted.map(s => s.updates[0].command), ['spawn']);
-});
-
-test('notebook startup reports a failed warm read and clears the outstanding warm-up', async () => {
-  const desk = fakeDesktop();
-  const failure = new Error('CAS read failed');
-  const read = desk.deps.read;
-  let rejectRead: (reason: unknown) => void = () => {};
-  const blocked = new Promise<never>((_, reject) => { rejectRead = reject; });
-  let first = true;
-  const host = kernels({
-    ...desk.deps,
-    read: (...args: Parameters<typeof read>) => {
-      if (!first) return read(...args);
-      first = false;
-      return blocked;
-    },
-  });
-  const warm = host.warmTemplate('shared');
-  assert.ok(warm);
-  const win = host({ id: 'nb-failed', kind: 'notebook' }, 'shared');
-  const pending = win({ op: 'execute', cell: 'c1', source: '1' });
-  await Promise.resolve();
-  rejectRead(failure);
-  await Promise.all([assert.rejects(warm, (err: unknown) => err === failure), assert.rejects(pending, (err: unknown) => err === failure)]);
-  assert.equal(desk.log.submitted.length, 0);
-  assert.equal((await host.warmTemplate('shared'))?.reused, false);
-});
-
-test('warm-up surfaces a failed boot and never presents it as a ready checkpoint', async () => {
-  const desk = fakeDesktop();
-  const simulate = desk.deps.simulate;
-  const host = kernels({
-    ...desk.deps,
-    async simulate(mode: string, request: FakeSubmission) {
-      const preview = await simulate(mode, request);
-      const pid = request.updates[0].input.arguments.pid as string;
-      Object.assign(preview.states!.procs.procs[pid], { status: 'exited', stdout: '', stderr: 'boot failed' });
-      return preview;
-    },
-  });
-  const warmed = host.warmTemplate();
-  assert.ok(warmed);
-  await assert.rejects(warmed, (error: unknown) => (error as Refusal).code === 'kernel:start' && (error as Refusal).message.includes('boot failed'));
+  await host.startAhead('shared');
+  assert.equal(errors.length, 1);
+  answer = 'refuse';
+  await host.startAhead('shared');
+  await host.startAhead('shared');
+  assert.equal(previews, 2);
+  assert.equal(errors.length, 1);
   assert.equal(desk.log.submitted.length, 0);
 });
 
@@ -959,7 +882,7 @@ test('a reply longer than a process record keeps shows, and its badge compares w
           return text === undefined ? null : new TextEncoder().encode(text);
         },
       },
-    })),
+    }), 'procs'),
   };
   const run = kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'big' });

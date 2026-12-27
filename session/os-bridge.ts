@@ -5,8 +5,8 @@
  *
  * - Direct VFS reads/writes (`os.file`, `os.tree`, `os.importFile`, `os.blobUrl`) talk straight
  *   to the `vfs` topic with zero shell overhead and CAS-hash memoization.
- * - `os.run` and `os.execBin` simulate in auto mode: no log fact for reads, one atomic fact for
- *   changes, reusing the simulation's execution when the intent is unchanged.
+ * - `os.run` and `os.execBin` run a command as Chronolog OS does (`runOnOs`): one that changed nothing
+ *   is answered here, any other is one write of the log.
  * - `os.job` wraps resumable Asyncify WASI `proc-tree` processes (`spawn`, `deliver`, `resize`,
  *   `signal`, `fork`, `kill`).
  * - `os.buildPreview` / `os.mountPreviewIframe` run in-browser `/pkg/tendril-build` (Oxc Wasm)
@@ -16,12 +16,9 @@
  */
 
 import type { LogSubmission } from '@chronolog/peer-session/log-service';
-import { isOsRunModifying } from '@chronolog/wasm-os/browser';
-import { readRunOutput } from '@chronolog/wasm-os/run-output';
-import { isStopError, withStops } from '../contract/page-stops.ts';
+import { withStops } from '../contract/page-stops.ts';
 import { asksForRoot, ROOT_VOTE_ENV } from '../contract/root-vote.ts';
-import { bringPackages } from '../contract/os-run.ts';
-import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.ts';
+import { shellQuote } from '../contract/sandbox-tools.ts';
 import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.ts';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.ts';
 import type { Caught as BaseCaught } from './log-primitives.ts';
@@ -33,11 +30,8 @@ import type {
   OsOperation,
   OsQueryResult,
   OsReadView,
-  OsRunMode,
   OsRunOptions,
-  OsRunOutcome,
   OsRunResult,
-  OsRunState,
   OsSession,
   OsWriteOutcome,
   ProcMessage,
@@ -54,7 +48,6 @@ import type {
 import type { PageBuildSession } from './sandbox-build.ts';
 
 export { shellQuote };
-export { bringPackages, runChanges, writeRun } from '../contract/os-run.ts';
 export type {
   OsBranch,
   OsBridgeOptions,
@@ -63,11 +56,8 @@ export type {
   OsOperation,
   OsQueryResult,
   OsReadView,
-  OsRunMode,
   OsRunOptions,
-  OsRunOutcome,
   OsRunResult,
-  OsRunState,
   OsSession,
   OsWriteOutcome,
   ProcMessage,
@@ -197,32 +187,6 @@ export function withPreviewBaseHref(
 }
 
 /**
- * Select only the topics besides the drive that a shell command may actually write (the run's `writes`).
- * Avoids waking unused QuickJS reducers (e.g. `mail`, `sudo`) on routine commands like `ls` or `cat`.
- */
-export function selectWriteTopicsForCommand(
-  cmd: string | null | undefined,
-  writeTopics: readonly string[] | null | undefined,
-  cwd: string | null = null,
-): string[] {
-  if (!Array.isArray(writeTopics) || writeTopics.length === 0) return [];
-  const text = String(cmd ?? '');
-  if (!text) return [];
-  // Any explicit `chronolog` CLI call or shell script invocation may stage cross-topic writes.
-  if (/\bchronolog\b|(?:^|[;&|]\s*)(?:sh|bash|dash|source|\.)\s|\.\//u.test(text)) {
-    return [...writeTopics];
-  }
-  const selected = new Set(inferChronologWriteTopics(text, null, cwd, writeTopics));
-  for (const t of writeTopics) {
-    const base = String(t).split('/').pop();
-    if (!base) continue;
-    const escaped = base.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-    if (new RegExp(`\\b${escaped}\\b`, 'u').test(text)) selected.add(t);
-  }
-  return writeTopics.filter((t) => selected.has(t));
-}
-
-/**
  * Create a bidirectional `chronolog-os` bridge bound to a Tendriller page `session`.
  */
 export function createOsBridge(
@@ -232,8 +196,6 @@ export function createOsBridge(
     procTopic = 'procs',
     procTopicFor = () => procTopic,
     vfsTopic = 'vfs',
-    writeTopics = [],
-    domain = 'os',
   }: OsBridgeOptions = {},
 ) {
   // A write ends where the page stopped instead of waiting behind it; a method the page lacks fails the use that needs it
@@ -242,10 +204,6 @@ export function createOsBridge(
   const activeUrls = new Set<string>();
   const knownDirs = new Set<string>();
   let directoryHead: string | undefined;
-  const activeWriteTopics = typeof session.session?.domainOfTopic === 'function'
-    ? writeTopics.filter((t) => session.session?.domainOfTopic?.(t) === domain)
-    : [...writeTopics];
-
   const queryWithView = async (targetTopic: string, input: unknown): Promise<unknown> => {
     const view = await session.readView();
     try {
@@ -400,7 +358,6 @@ export function createOsBridge(
       await track(
         operationId ?? `vfs.mkdir.${crypto.randomUUID()}`,
         (id) => session.submit({
-          domain,
           operationId: id,
           updates: missing.map((path) => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
         }),
@@ -439,7 +396,7 @@ export function createOsBridge(
     // CAS-ref `writeFile` updates for oversized flat dirs / existing dirs / large single files.
     if (typeof session.submit === 'function') {
       await ensureKernelCasAdapter(session);
-      const uploader = await resolveVfsBlobUploader(session, { domain });
+      const uploader = await resolveVfsBlobUploader(session, { topic: vfsTopic });
       if (uploader) {
         try {
           const checkDirExists = async (dirPath: string): Promise<boolean> => {
@@ -458,7 +415,6 @@ export function createOsBridge(
             last = await track(
               batchId(),
               (id) => session.submit({
-                domain,
                 operationId: id,
                 content: fact.hashes,
                 updates: fact.updates,
@@ -574,7 +530,6 @@ export function createOsBridge(
           last = await track(
             batchId(),
             (id) => session.submit({
-              domain,
               operationId: id,
               updates: batch,
               ...(signal && { signal }),
@@ -761,281 +716,42 @@ export function createOsBridge(
     };
   };
 
-  /**
-   * Auto mode submits only writes; a matching submit reuses the simulation's execution.
-   */
+  /** Run a command: one that changed nothing is answered here (`stored: false`), any other is one write of the log. */
   const run = async (
     cmd: string,
-    {
-      cwd = '/mnt/shared',
-      env = null,
-      mode = 'auto',
-      branch = null,
-      json = false,
-      authorTimeMs = undefined,
-      operationId = 'os.run.' + crypto.randomUUID(),
-      consume = null,
-      journal = null,
-      // Aborts the run while this device prepares it: a one-shot run on the session's run lane stops at
-      // once, and nothing is recorded (an abort after the write is stored has no effect).
-      signal = null,
-      // `cmd` as the words of a program started in a terminal: refused as `os:needs_terminal`, with
-      // nothing applied, once it wants to hear from the person there. Start it as a job then.
-      terminal = null,
-    }: OsRunOptions = {},
+    { cwd = '/mnt/shared', env = null, preview = false, branch = null, json = false, operationId, also, signal = null, terminal = null }: OsRunOptions = {},
   ): Promise<OsRunResult> => {
-    if (journal && (consume || mode !== 'commit')) throw Error('A journal requires a standalone commit.');
-    if (consume && (mode !== 'commit')) throw Error('A derived consumer requires a commit.');
-    if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
-
-    const fullEnv = { ...(asksForRoot(String(cmd)) ? ROOT_VOTE_ENV : {}), ...(env && typeof env === 'object' ? env : {}) };
-    const envOpt = Object.keys(fullEnv).length > 0 ? { env: fullEnv } : {};
-    const buildUpdates = (topics: string[]): { topic: string; command: string; input: unknown }[] => [
-      {
-        topic,
-        command: 'run',
-        input: {
-          command: { ...(terminal ? { argv: terminal.map(String) } : { cmd: String(cmd) }), cwd, ...envOpt },
-          ...(topics.length ? { writes: topics } : {}),
-          ...(terminal ? { terminal: true } : {}),
-        },
-      },
-    ];
-    const messageOf = (err: unknown): string => String((err as Caught)?.message ?? err);
-    const isCrossDomainOrUnknown = (err: unknown): boolean => /^(?:CROSS_DOMAIN_WRITE|UNKNOWN_TOPIC)(?::|$)/u.test(messageOf(err));
-
-    const execute = async ({ forceAllWriteTopics = false } = {}): Promise<OsRunResult | { _retryWithAllWriteTopics: true }> => {
-      const selectedTopics = consume
-        ? []
-        : (forceAllWriteTopics ? activeWriteTopics : selectWriteTopicsForCommand(cmd, activeWriteTopics, cwd));
-      const updates = buildUpdates(selectedTopics);
-      if (consume) {
-        updates.push({
-          topic: consume.topic,
-          command: consume.command,
-          input: { command: consume.command, arguments: consume.args },
-        });
-      }
-      if (journal) {
-        updates.push({
-          topic: journal.topic,
-          command: 'record',
-          input: { command: 'record', arguments: { stream: journal.stream } },
-        });
-      }
-      const attemptOpId = forceAllWriteTopics ? `${operationId}.w` : operationId;
-      const submission = {
-        domain,
-        operationId: attemptOpId,
-        ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
-        updates,
-      };
-      // Output that is large, or not text, is recorded as a blob
-      const readable = async (out: OsCommandResult | null | undefined) =>
-        out && readRunOutput(session as unknown as Parameters<typeof readRunOutput>[0], out);
-      const formatResult = (
-        ok: boolean,
-        out: OsCommandResult | null | undefined,
-        reason: string | null | undefined,
-        ephemeral: boolean,
-      ): OsRunResult => {
-        if (ok && !Number.isInteger(out?.exitCode)) throw Error('OS result missing exit code');
-        const stdout = out?.stdout ?? '';
-        const stderr = out?.stderr ?? '';
-        let parsed: unknown = null;
-        if (json && ok && stdout.trim()) {
-          try {
-            parsed = JSON.parse(stdout);
-          } catch {}
-        }
-        return {
-          ok: Boolean(ok) && (out?.exitCode ?? 0) === 0,
-          accepted: Boolean(ok),
-          exitCode: out?.exitCode ?? (ok ? 0 : 1),
-          stdout,
-          stderr,
-          cwd: out?.cwd ?? cwd,
-          // What the run read: each drive path it looked up (`/mnt/…`) by content, null where
-          // nothing was (wasm-os `result.reads`); `readsOver` instead when it read more than the OS keeps
-          ...(out?.reads && typeof out.reads === 'object' ? { reads: out.reads } : {}),
-          ...(out?.readsOver === true || Number.isSafeInteger(out?.readsOver) ? { readsOver: out?.readsOver } : {}),
-          ...(out?.binary ? { binary: out.binary } : {}),
-          reason: reason ?? null,
-          ephemeral,
-          json: parsed,
-          view: parseChronologViewFromOutput(stdout),
-        };
-      };
-
-      const isModifying = (
-        state: OsRunState | undefined,
-        outcome: { readonly result?: OsRunOutcome; readonly applies?: readonly unknown[] } | undefined,
-        before: { readonly count?: number } | null,
-      ): boolean => {
-        if (
-          isOsRunModifying(
-            state as unknown as Parameters<typeof isOsRunModifying>[0],
-            outcome as unknown as Parameters<typeof isOsRunModifying>[1],
-            before,
-          )
-        ) {
-          return true;
-        }
-        if (typeof before?.count === 'number' && state?.accounts && typeof state.accounts === 'object') {
-          return Object.keys(state.accounts).length > before.count;
-        }
-        return false;
-      };
-
-      const abortError = (): unknown => signal?.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
-      const raceAbort = <T>(promise: Promise<T>): Promise<T> => {
-        if (!signal) return promise;
-        if (signal.aborted) {
-          Promise.resolve(promise).catch(() => {});
-          return Promise.reject(abortError());
-        }
-        return new Promise<T>((resolve, reject) => {
-          const onAbort = (): void => {
-            Promise.resolve(promise).catch(() => {});
-            reject(abortError());
-          };
-          signal.addEventListener('abort', onAbort, { once: true });
-          Promise.resolve(promise).then(
-            (value) => {
-              signal.removeEventListener('abort', onAbort);
-              resolve(value);
-            },
-            (err) => {
-              signal.removeEventListener('abort', onAbort);
-              reject(err);
-            },
-          );
-        });
-      };
-
-      const recordOf = (res: { readonly outcomes?: readonly { readonly result?: unknown }[] }): unknown => res.outcomes?.[0]?.result;
-      let write: Pick<LogSubmission, 'updates' | 'content'> & { readonly operationId: string } = submission;
-      let trial: unknown = null;
-      if (signal?.aborted) throw abortError();
-      if (mode !== 'commit') {
-        const simulate = !branch && typeof session.simulate === 'function';
-        const openedBranch = simulate || branch ? null : await session.branch({ domain, follow: false });
-        const previewBranch = branch ?? openedBranch;
-        try {
-          const before = mode === 'auto'
-            ? ((await raceAbort(
-                previewBranch ? previewBranch.query(topic, { query: 'accountCount' }) : singleQuery(topic, { query: 'accountCount' }),
-              )) as { readonly count?: number } | null)
-            : null;
-          const tried = await bringPackages(session, write, ({ operationId: id, ...next }) => raceAbort(previewBranch
-            ? previewBranch.submit({ ...next, operationId: id, ...(signal ? { signal } : {}) })
-            : session.simulate({ ...submission, ...next, ...(mode === 'ephemeral' ? { content: [] } : {}), ...(signal ? { signal } : {}) })),
-          recordOf, { prepare: mode !== 'ephemeral' && !previewBranch });
-          const res = tried.answer;
-          write = { ...tried.write, operationId: attemptOpId };
-          const outcomes = res.outcomes ?? [];
-          const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every((o) => o.outcome === 'accepted'));
-          const state = res.states?.[topic] as OsRunState | undefined;
-          const outcome = outcomes[0];
-          const runOutcome = outcome?.result as OsRunOutcome | undefined;
-          const reason = outcomes.find((o) => o.outcome !== 'accepted' && !String(o.reason).startsWith('ATOMIC_FACT_'))?.reason
-            ?? outcomes.find((o) => o.outcome !== 'accepted')?.reason;
-          if (!accepted && reason === 'os:undeclared_write' && !forceAllWriteTopics && selectedTopics.length < activeWriteTopics.length) {
-            return { _retryWithAllWriteTopics: true };
-          }
-          if (
-            mode === 'ephemeral' ||
-            !accepted ||
-            !isModifying(state, outcome as { readonly result?: OsRunOutcome; readonly applies?: readonly unknown[] }, before)
-          ) {
-            return formatResult(accepted, accepted ? await raceAbort(readable(runOutcome?.result)) : null, reason, true);
-          }
-          if (!previewBranch) trial = res;
-        } finally {
-          if (openedBranch) {
-            try {
-              await openedBranch.close();
-            } catch (error) {
-              console.warn('Closing OS preview branch failed', error);
-            }
-          }
-        }
-      }
-
-      type Receipt = { readonly operationId?: string; readonly result?: OsCommandResult | null; readonly brings?: readonly string[] } | null | undefined;
-      const trialMeta = trial as { readonly operationId?: string; readonly authorTimeMs?: number } | null;
-      const from = trialMeta?.operationId !== undefined && trialMeta.authorTimeMs !== undefined
-        ? { operationId: trialMeta.operationId, from: { authorTimeMs: trialMeta.authorTimeMs, operationId: trialMeta.operationId } }
-        : {};
-      const commit = async (next: typeof write): Promise<{ done: OsWriteOutcome; matched: Receipt }> => {
-        const id = next.operationId;
-        let done: OsWriteOutcome | undefined;
-        let op: OsOperation | undefined;
-        try {
-          op = await raceAbort(session.submit({
-            ...next,
-            ...(signal ? { signal } : {}),
-          }));
-          const settled = (sent: OsOperation) => raceAbort(sent.materialized(signal ? { signal } : {}));
-          done = await settled(op);
-          if (done.outcome === 'accepted' && next.content?.length && session.sync) {
-            // Only this device took it so far. Whether the packages are there the log's host says
-            await raceAbort(session.sync().catch(() => {}));
-            done = await settled(op);
-          }
-          if (done.outcome !== 'accepted') return { done, matched: null };
-          // A single lookup by operation ID needs no pinned multi-topic snapshot.
-          // Remote readView.open copies every topic's state from the worker into the tab.
-          // Native owners scope writes by attachment. Only the receipt uses
-          // this ID. Keep the caller's ID for submission and retries.
-          const receiptId = session.scopeOperationId?.(id) ?? id;
-          const matched = (await raceAbort(singleQuery(topic, { query: 'result', operationId: receiptId }))) as Receipt;
-          if ((!matched?.brings?.length && !Number.isInteger(matched?.result?.exitCode)) || matched?.operationId !== receiptId) {
-            throw Error('Committed OS result no longer retained.');
-          }
-          return { done, matched: { ...matched, result: await raceAbort(readable(matched.result)) } };
-        } catch (caught) {
-          const cause = caught as Caught;
-          if (signal?.aborted || (!op && isCrossDomainOrUnknown(cause))) throw cause;
-          // Nothing is unknown about these: the page stopped, or this device could not finish the run. They say what to do
-          if (isStopError(caught)) throw Object.assign(caught, { operationId: id });
-          const accepted = done?.outcome === 'accepted';
-          throw Object.assign(
-            Error(
-              (accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
-                ' (' + id + '). Check history before retrying. ' +
-                (cause?.message ?? String(cause)),
-              { cause },
-            ),
-            {
-              operationId: id,
-              accepted,
-              code: cause?.code,
-              reason: cause?.reason,
-              phase: accepted ? 'readback' : op ? 'materialized' : 'submit',
-            },
-          );
-        }
-      };
-      const { answer: { done, matched }, write: written } = await bringPackages(session, { ...submission, ...write, ...from }, commit, answer => answer.matched);
-      if (
-        done.outcome !== 'accepted' &&
-        done.rejectionCode === 'os:undeclared_write' &&
-        !forceAllWriteTopics &&
-        selectedTopics.length < activeWriteTopics.length
-      ) {
-        return { _retryWithAllWriteTopics: true };
-      }
-      return {
-        ...formatResult(done.outcome === 'accepted', matched?.result, done.rejectionCode, false),
-        operationId: written.operationId,
-        usage: matched?.result?.usage,
-      };
+    const { runOnOs } = await import('../contract/os-run.ts');
+    const done = await runOnOs((branch ?? session) as unknown as Parameters<typeof runOnOs>[0], {
+      name: topic.slice('os/'.length),
+      ...(terminal ? { argv: terminal, terminal: true } : { cmd: String(cmd) }),
+      cwd,
+      env: { ...(asksForRoot(String(cmd)) ? ROOT_VOTE_ENV : {}), ...env },
+      preview,
+      ...(operationId === undefined ? {} : { operationId }),
+      ...(also ? { also } : {}),
+      ...(signal ? { signal } : {}),
+    });
+    const result = (done.result ?? null) as OsCommandResult | null;
+    const stdout = result?.stdout ?? '';
+    let parsed: unknown = null;
+    if (json && stdout.trim()) {
+      try { parsed = JSON.parse(stdout); } catch {}
+    }
+    return {
+      ...result,
+      ok: result?.exitCode === 0,
+      accepted: result !== null,
+      exitCode: result?.exitCode ?? 1,
+      stdout,
+      stderr: result?.stderr ?? '',
+      cwd: result?.cwd ?? cwd,
+      reason: done.code ?? null,
+      stored: done.stored,
+      operationId: done.operationId,
+      json: parsed,
+      view: parseChronologViewFromOutput(stdout),
     };
-
-    const first = await execute({ forceAllWriteTopics: false });
-    if (!('_retryWithAllWriteTopics' in first)) return first;
-    return execute({ forceAllWriteTopics: true }) as Promise<OsRunResult>; // With every topic it never asks to retry
   };
 
   /** Direct structured `/pkg/<bin>` invocation without manual shell quoting. */
@@ -1051,31 +767,18 @@ export function createOsBridge(
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   const procSubmit = async (
     updates: readonly ProcUpdate[],
-    { operationId = null, expects = undefined, from = undefined, signal = undefined }: ProcSubmitOptions = {},
-  ): Promise<OsWriteOutcome> => {
+    { operationId = null, expects = undefined, signal = undefined }: ProcSubmitOptions = {},
+  ) => {
+    const { write } = await import('@chronolog/wasm-os/operation');
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
-    const done = await track(id, async () => {
-      const submission = {
-        ...(signal ? { signal } : {}),
-        domain,
-        operationId: id,
-        ...(from !== undefined ? { from: from as LogSubmission['from'] } : {}),
-        ...(expects !== undefined && expects.length > 0 ? { expects } : {}),
-        updates: updates as LogSubmission['updates'],
-      };
-      // Tried again under its id, a write that was sent answers as it did
-      const sent = operationId === null ? null : await session.operations?.get(operationId);
-      if (sent) return sent;
-      return session.submit(submission);
+    const done = await write(session as unknown as Parameters<typeof write>[0], {
+      operationId: id,
+      ...(signal ? { signal } : {}),
+      ...(expects !== undefined && expects.length > 0 ? { expects } : {}),
+      updates: updates as LogSubmission['updates'],
     });
-    if (done.outcome !== 'accepted') {
-      const placeholder = (code: string): boolean =>
-        code === 'ATOMIC_FACT_ROLLED_BACK' || code === 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE';
-      let code = done.rejectionCode;
-      if (!code || placeholder(code)) {
-        const failed = done.outcomes?.find((item) => item?.outcome !== 'accepted' && item?.reason && !placeholder(item.reason));
-        code = failed?.reason ?? code ?? 'proc_refused';
-      }
+    if (!done.accepted) {
+      const code = done.reason ?? 'proc_refused';
       throw Object.assign(new Error(code), { code, reason: code, outcome: done.outcome, operationId: id });
     }
     return done;
@@ -1269,7 +972,6 @@ export function createOsBridge(
     const clean = String(pageDir || '/mnt/shared/app');
     const built = await buildPageOnSandbox(session as unknown as PageBuildSession, {
       topic,
-      domain,
       pageDir: clean,
       outDir: outDir ?? `${clean}/dist`,
       preview: true,
@@ -1408,7 +1110,6 @@ export function createOsBridge(
     if (ref && typeof ref === 'string' && ref.startsWith('cas:sha256-')) {
       const settled = await track(operationId, (id) =>
         session.submit({
-          domain,
           operationId: id,
           updates: [{
             topic,

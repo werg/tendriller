@@ -25,7 +25,7 @@ test('a signed-out reader of a public page starts from the owner device\'s check
   }
   await owner.app.sync();
   // A checkpoint covers final state only (checkpoints are where finality belongs)
-  await owner.app.whenFinal('app', { signal: AbortSignal.timeout(60_000) });
+  await owner.app.whenFinal('/', { signal: AbortSignal.timeout(60_000) });
   await owner.app.sync();
   await owner.app.sync();
   assert.deepEqual([...owner.app.checkpointNotes], [], 'The owner device published its checkpoint');
@@ -38,7 +38,7 @@ test('a signed-out reader of a public page starts from the owner device\'s check
 
   const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
   assert.deepEqual([...reader.app.checkpointNotes], []);
-  const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
+  const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf('/');
   assert.ok(base, 'The reader started from a checkpoint');
   assert.equal((reader.app.topic('notes') as unknown[]).length, N, 'With the whole state');
   assert.equal(base.entryCount, status.checkpointed, `From the newest checkpoint the owner published (${JSON.stringify(status)})`);
@@ -50,7 +50,7 @@ test('a signed-out reader of a public page starts from the owner device\'s check
 
   // A reader that opts out replays, and agrees
   const replay = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins, checkpoints: { trust: 'none' } });
-  assert.equal(replay.app.session.checkpointBaseOf(replay.app.genesis.domains[0].domain), undefined);
+  assert.equal(replay.app.session.checkpointBaseOf('/'), undefined);
   assert.deepEqual(replay.app.topic('notes'), owner.app.topic('notes'));
   await replay.close();
   await owner.app.close();
@@ -68,7 +68,7 @@ test('a page of 40 writes has a checkpoint at the page cadence (PAGE_CHECKPOINTS
     if ((i + 1) % 10 === 0) await owner.app.sync();
   }
   await owner.app.sync();
-  await owner.app.whenFinal('app', { signal: AbortSignal.timeout(60_000) });
+  await owner.app.whenFinal('/', { signal: AbortSignal.timeout(60_000) });
   await owner.app.sync();
   await owner.app.sync();
   assert.deepEqual([...owner.app.checkpointNotes], []);
@@ -80,7 +80,7 @@ test('a page of 40 writes has a checkpoint at the page cadence (PAGE_CHECKPOINTS
   extensions.close();
 
   const reader = await openPublicLog(BASE, owner.app.logId, { fetch: host.fetchAs(null), builtins });
-  const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf(reader.app.genesis.domains[0].domain);
+  const base = reader.app.session.checkpointBaseOf('notes') ?? reader.app.session.checkpointBaseOf('/');
   assert.ok(base, 'The reader started from the owner device\'s checkpoint');
   assert.ok(base.entryCount >= PAGE_CHECKPOINTS.publishEvery, `The checkpoint covers at least ${PAGE_CHECKPOINTS.publishEvery} writes (${base.entryCount})`);
   assert.equal((reader.app.topic('notes') as unknown[]).length, N);

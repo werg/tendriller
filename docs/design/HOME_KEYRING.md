@@ -12,7 +12,7 @@ mode keeps none of what follows.
    synced passkey or a recovery code). Each option states its trade-off in one line, with details
    behind a disclosure; setup returns to where the visitor was going (`resume`).
 2. **Home publishes an inbox key.** At first setup (and whenever its dashboard opens on a device
-   that holds its access group) Home makes once an inbox seed in its owner-only `homeAccess`
+   that holds its access group) Home makes once an inbox seed in its owner-only `access`
    directory (a reserved entry, `HOME_INBOX_ENTRY`), derives an ML-KEM-768 key pair and publishes
    the public half to the account (`PUT _tendril/account/home-inbox`, `home_tendrils.inbox_key`).
 3. **Every private page links itself.** The host names the inbox key to a page's owner and agents
@@ -267,7 +267,7 @@ it through `tendril admission recovery-*`).
 
 - **A contact's key.** Each account that agrees to help has one guardian key, derived (Chronolog
   `deriveLogPrincipal`, info `tendriller/guardian/v1`) from a 32-byte secret its own Home keeps as a
-  reserved entry of its owner-only `homeAccess` directory (`HOME_GUARDIAN_ENTRY`, beside the inbox
+  reserved entry of its owner-only `access` directory (`HOME_GUARDIAN_ENTRY`, beside the inbox
   key's), so it survives the helper's own device changes. Its Home publishes the public halves
   (`PUT _tendril/account/guardian-key`, table `guardian_keys`).
 - **Choosing contacts.** The owner invites by email or by link (`homeGuardians.invite`,

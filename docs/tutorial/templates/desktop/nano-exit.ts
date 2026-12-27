@@ -1,3 +1,4 @@
+import type { InteractionStep } from '@chronolog/wasm-os/proc-interactions';
 import { editorGrid } from './interaction-policy.ts';
 
 // Keep choices local until the user acts. Check every answer against the
@@ -171,11 +172,6 @@ export function nanoExitController(terminal: NanoTerminal, send: SendInput, { sh
   return { input, rendered, reset, get active(): boolean { return Boolean(phase); } };
 }
 
-export interface EditorExitStep {
-  data: string;
-  expect: { status: string; lines?: string[]; tail?: string; write?: string };
-}
-
 // Describe the interaction, not the resulting file. Only the guest can
 // choose the bytes, and the reducer checks the destination again at commit.
 export function editorExit(
@@ -184,9 +180,9 @@ export function editorExit(
   name: string | null | undefined,
 ) {
   if (!proc?.fileGuard || !name || proc.argv?.[1] !== name || !['save', 'discard'].includes(action)) return null;
-  const steps: EditorExitStep[] = [{ data: '\x18', expect: { status: 'stdin', lines: ['Save modified buffer?', 'Y Yes', 'N No'] } }];
+  const steps: InteractionStep[] = [{ data: '\x18', expect: { status: 'stdin', lines: ['Save modified buffer?', 'Y Yes', 'N No'] } }];
   if (action === 'discard') steps.push({ data: 'n', expect: { status: 'exited' } });
   else steps.push({ data: 'y', expect: { status: 'stdin', tail: 'Write to File: ' + name } },
     { data: '\r', expect: { status: 'exited', write: proc.fileGuard.path } });
-  return { opKind: 'interaction', steps, barrier: true, flushVfs: action === 'save' };
+  return { kind: 'steps' as const, steps };
 }

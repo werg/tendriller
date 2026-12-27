@@ -134,7 +134,6 @@ function host({ owner = 'acct:owner', home = null, team = false }: { owner?: str
       const genesis = await createLog(service, {
         creator: keyring,
         finality: notaryPolicy(identity.publicKeyHex),
-        domains: [{ domain: 'roster', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['roster'] }],
         grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }],
       });
       rosterLogId = genesis.logId;

@@ -16,7 +16,6 @@ interface ProcRow {
 
 interface Submission {
   operationId: string;
-  target: string;
   expects?: { topic: string; entry: string }[];
   updates: { topic: string; command: string; input: { command: string; arguments: Record<string, unknown> } }[];
 }
@@ -38,7 +37,8 @@ function setup({ config = 'page:procs:bot', due = 100 as number | null, now = 50
     async sync() { syncs++; },
     session: {
       nextAuthorTime: () => now,
-      domainOfTopic: (topic: string) => ['procs', 'vfs'].includes(topic) ? 'os' : undefined,
+      domainOf: () => '/',
+      hasTopic: (topic: string) => ['procs', 'vfs'].includes(topic),
     },
     async readView() { return { topics: ['procs', 'vfs'], topicLastOpId: () => 'last-vfs-write', async release() {} }; },
     async query(topic: string, input: { query: string }) {
@@ -75,7 +75,6 @@ test('agent registers only a timestamp and wakes a single authorised continuatio
   assert.deepEqual(writes[0].updates, [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: {
     pid: 'bot', deadlineMs: 100, fence: { incarnation: 1, expectedCheckpointRoot: 'root', consumedStepId: 'step-1' },
   } } }]);
-  assert.equal(writes[0].target, 'log');
   assert.match(writes[0].operationId, /^timer\.[0-9a-f]{64}$/u);
   assert.deepEqual(calls.slice(1), [['/proc-deadline', 'POST', { nextDeadlineMs: null }]]);
   watcher.close();
@@ -181,9 +180,7 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   const service = createLogIdentity();
   const host = new LogService({ identity: service, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, creatorAccountId: 'worker', finality: { signers: { keys: [service.id] }, quorum: 1, quietMs: 180_000, intervalMs: 5_000 }, domains: [
-    { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs'] },
-  ] });
+  const genesis = await createLog(host, { creator: identity, creatorAccountId: 'worker', finality: { signers: { keys: [service.id] }, quorum: 1, quietMs: 180_000, intervalMs: 5_000 },  });
   const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,
     store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' } } });
   t.after(() => app.close());
@@ -206,7 +203,7 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
     program: await putWasmContinuationProgram(app.cas, program), maxMemoryBytes: 262144, maxFuel: 100000,
   });
   const topic = 'procs';
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic, module: imports['chronolog/proc-tree'],
+  assert.equal((await app.session.bindTopic({ topic, module: imports['chronolog/proc-tree'],
     imports, config: { derive: { descriptors: [ref] } } })).ok, true);
   await app.sync();
   const started = await app.submit({ updates: [{ topic, input: { command: 'spawn', arguments: { pid: 'bot' } } }] });

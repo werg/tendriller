@@ -1,7 +1,7 @@
 // Removing one of the person's own devices from Home and from every page of theirs.
 //
 // Order (each step is safe to do again, so an interruption goes on where it stopped):
-// 1. Home keeps what is under way in its private directory (`homeAccess`, `removals`).
+// 1. Home keeps what is under way in its private directory (`access`, `removals`).
 // 2. The host ends that browser's sign-ins and refuses its keys, on Home and on every page: a bridge
 //    until the logs have followed. The logs decide.
 // 3. Home hands its list's signature on to the devices that stay, removes the device, and renews its
@@ -171,7 +171,7 @@ export function homeRemovalExtensions(
   const work = new Map<string, RemovalWork>();
   const own = () => registersOf(app)?.accounts.get(app.id) ?? null;
   const save = async (command: string, input: object) => {
-    const { outcome, rejectionCode } = await (await app.write('homeAccess', command, { command, arguments: input })).materialized();
+    const { outcome, rejectionCode } = await (await app.write('access', command, { command, arguments: input })).materialized();
     if (outcome !== 'accepted') throw refused('HOME_REMOVAL_REFUSED', `Home did not take this step (${rejectionCode ?? outcome}). Try again.`);
   };
   const codes = () => ownRecoveryCodes(app).map(k => k.principalHex);

@@ -5,7 +5,6 @@ import {
   desktopOpenApp,
   desktopSnapshot,
   desktopInstallApp,
-  likelyMutatingShellCommand,
 } from '../../contract/sandbox-tools.ts';
 
 import type { SandboxWriter } from '../../contract/sandbox-tools-types.d.mts';
@@ -104,26 +103,4 @@ test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw and desktopInstallA
   assert.deepEqual(submitted.at(-1)?.updates.map(u => u.command), ['writeFile', 'installPackage']);
   assert.equal((submitted.at(-1)?.updates[1].input as { arguments?: { build?: string } } | undefined)?.arguments?.build, planned.build);
   await assert.rejects(desktopInstallApp(mockSession, { ...app, name: 'INVALID NAME!' }), { code: 'invalid_package' });
-});
-
-test('likelyMutatingShellCommand detects build/compiler commands and keeps read-only queries ephemeral', () => {
-  for (const cmd of [
-    'wcc -o /mnt/shared/a.wasm /mnt/shared/a.c',
-    'clang -O2 -o out.wasm main.c',
-    'make -C /mnt/shared/proj',
-    'tendril-build page /mnt/shared/ui /mnt/shared/out --lint /mnt/shared/ui/domain.mjs --incremental',
-    'echo hi > /mnt/shared/out.txt',
-    'ls && make',
-  ]) {
-    assert.equal(likelyMutatingShellCommand(cmd), true, `expected mutating: ${cmd}`);
-  }
-  for (const cmd of [
-    'rg -n openWindow /mnt/shared',
-    'ls -la /mnt/shared',
-    'cat /mnt/shared/main.c',
-    'wasm-tools validate /mnt/shared/a.wasm',
-    'python --version',
-  ]) {
-    assert.equal(likelyMutatingShellCommand(cmd), false, `expected read-only: ${cmd}`);
-  }
 });

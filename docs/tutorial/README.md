@@ -84,12 +84,12 @@ A page that holds something private to a subset declares a key group beside its 
 
 ```json
 "groups": {
-  "journal": { "members": ["owner"], "agents": false, "topics": ["journal"] },
-  "stats":   { "members": ["owner", "role:reader"], "topics": ["stats"] }
+  "journal": { "members": ["owner"], "agents": false },
+  "stats":   { "members": ["owner", "role:reader"] }
 }
 ```
 
-`page init` binds those topics inside their groups instead of the shared partition; the page code keeps calling them `journal` and `stats`. `mountVisibilityLabel(el, session, 'journal')` from `@tendriller/kit/helpers/visibility` shows who can read one ("Only you", "You and Bob"). With `"agents": false` the agent never holds that key, so the group's keys start on the owner's first visit. Groups are fixed when the page's log is created (`page_groups_fixed`); see [Key groups & declared groups](../MEMBERSHIP.md#key-groups--declared-groups).
+A group `label` holds the topic called `label` and all below it (`journal`, `journal/drafts`), sealed for its own key group; `page init` binds them like any other topic. `mountVisibilityLabel(el, session, 'journal')` from `@tendriller/kit/helpers/visibility` shows who can read one ("Only you", "You and Bob"). With `"agents": false` the agent never holds that key, so the group's keys start on the owner's first visit. Groups are fixed when the page's log is created (`page_groups_fixed`); see [Key groups & declared groups](../MEMBERSHIP.md#key-groups--declared-groups).
 
 ## Adapt the starter
 

@@ -248,7 +248,6 @@ export function createProcDebugger<R = unknown>({
 export async function replayProcFromFrame(
   session: SandboxSession,
   {
-    domain = null,
     procsTopic = 'procs',
     vfsTopic = 'vfs',
     pid,
@@ -257,7 +256,6 @@ export async function replayProcFromFrame(
     stdin = null,
     maxSteps = 16,
   }: {
-    domain?: string | null;
     procsTopic?: string;
     vfsTopic?: string;
     pid?: string | null;
@@ -267,14 +265,11 @@ export async function replayProcFromFrame(
     maxSteps?: number;
   } = {},
 ) {
-  const targetDomain = domain
-    ?? session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain
-    ?? session?.genesis?.domains?.[0]?.domain;
   if (typeof session?.branch !== 'function') {
     throw Object.assign(new Error('Branch replay requires a session supporting session.branch().'), { code: 'proc_debug_branch_unsupported' });
   }
   const started = Date.now();
-  const branch = (await session.branch({ domain: targetDomain })) as Awaited<ReturnType<typeof session.branch>> &
+  const branch = (await session.branch()) as Awaited<ReturnType<typeof session.branch>> &
     Required<Pick<SandboxBranch, 'simulate'>>;
   // A replayed program reads back what it wrote, as the first one did
   const run = async (operationId: string, update: SandboxUpdate) =>

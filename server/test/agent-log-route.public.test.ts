@@ -40,21 +40,21 @@ it.each([APEX, SERVICE])('a granted agent opens, writes and follows the page log
   const base = page.agentLogUrls.find(url => url.startsWith(origin + '/'))!;
   const owner = createLogIdentity(), host = connectLogService(base, { fetch: net.fetch, signals: false });
   // `openLog` goes through the page's object, which gives the creating agent the log
-  const { logId, domains } = await createLog(host, {
+  const genesis = await createLog(host, {
     creator: owner, creatorAccountId: `agent:${h.agent.id}`,
-    domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
   });
+  const { logId } = genesis;
   const topic = { hash: 'a'.repeat(64), reduce: () => ({ state: [] }) };
-  const session = new LogSession({ logId, host, identity: owner, domains, programs: [topic],
-    initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
+  const session = new LogSession({ logId, genesis, host, identity: owner, programs: [topic],
+    initialBindings: [{ topic: 'feed', programHash: topic.hash, initialState: [] }] });
+  await session.authorCommand({ topic: 'feed', command: 'add', input: { n: 1 } });
   expect((await session.syncWithHost()).pushedCount).toBe(1);
   // What was written there is on the page's own log, and the other way round
   const elsewhere = connectLogService(`${h.page_url}_tendril/log`, { fetch: ((url: string, init: RequestInit) => {
     const { cache: _cache, credentials: _credentials, ...rest } = init as RequestInit & { credentials?: string }; return raw(url, rest);
   }) as typeof fetch, signals: false });
-  expect((await elsewhere.pullAfter(logId, 'feed', '')).entries).toHaveLength(1);
-  expect((await host.pullAfter(logId, 'feed', '')).entries).toHaveLength(1);
+  expect((await elsewhere.pullAfter(logId, '/', '')).entries).toHaveLength(1);
+  expect((await host.pullAfter(logId, '/', '')).entries).toHaveLength(1);
   expect(new Set(net.asked)).toEqual(new Set([new URL(origin).hostname]));
 });
 
@@ -200,7 +200,7 @@ it('an agent makes a page for its owner with an area agents do not read', { time
   const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const program = {
     imports: { 'app/notes': 'export default { reduce: (state, tx) => ({ ok: true, state: [...(state ?? []), tx.payload.arguments.text] }) };' },
-    topics: { notes: { module: 'app/notes', initialState: [] }, journal: { module: 'app/notes', initialState: [] } }, groups: { own: { members: ['owner'], agents: false, topics: ['journal'] } },
+    topics: { notes: { module: 'app/notes', initialState: [] }, journal: { module: 'app/notes', initialState: [] } }, groups: { journal: { members: ['owner'], agents: false } },
     privateLog: true, syncIntervalMs: 0, peers: false, signals: false };
   const agent = await openLogPage({ ...program, base, identity, store: new MemoryBytesStore(), sandbox: sandbox(), fetch: page.logTransport({ pageUrl: base }).fetch,
     pageInfo: () => page.request('/log/page'),

@@ -65,7 +65,7 @@ describe('nodes at rest as Chronolog stores them', () => {
     expect(await readSharedNode(env, leaves[0]!.hash, T0)).toEqual(leaves[0]!.bytes);
     // A page's log service answers with the frames, which inflate to the nodes they are named by
     const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore(), content: [sharedContentSource(env, () => T0)] });
-    const { logId } = await createLog(host, { creator: createLogIdentity(), creatorAccountId: 'alice', domains: [{ domain: 'os', isDefaultDomain: true, topics: ['os'] }] });
+    const { logId } = await createLog(host, { creator: createLogIdentity(), creatorAccountId: 'alice' });
     const answer = await host.getContent(logId, publicNames([root.hash]), { encodings: ['deflate-raw'], closure: true });
     expect(answer.nodes.length).toBe(41);
     for (const n of answer.nodes.slice(1)) {

@@ -28,8 +28,8 @@ test('Home recovery: a code kept with the account opens Home and its owner-only 
   const host = pageHost();
   const builtins = createBuiltinRuntime();
   const homeImports = { ...imports, 'app/vault': imports['app/notes'] };
-  const homeTopics = { ...topics, vault: { module: 'app/vault', initialState: [] } };
-  const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['vault'] } };
+  const homeTopics = { ...topics, 'access/vault': { module: 'app/vault', initialState: [] } };
+  const groups = { access: { members: ['owner', 'home-recovery'], agents: false } };
   const open = (account = 'acct:owner', store = new MemoryBytesStore()): Promise<TestPage> =>
     openLogPage({ base: BASE, store, imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   // The account's copies, as the host keeps them: sealed to a device of the account on Home's log
@@ -53,7 +53,7 @@ test('Home recovery: a code kept with the account opens Home and its owner-only 
   const firstStore = new MemoryBytesStore();
   const first = await open('acct:owner', firstStore);
   const home = homeExtensions(first.app, { identity: first.identity, backup: fake(backup) });
-  await (await first.app.write('vault', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
+  await (await first.app.write('access/vault', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
   const code = 'ef'.repeat(32);
   const { enrollment } = await home.methods['homeRecovery.enable'](code, { hosted: true });
   assert.match(enrollment, /^[0-9a-f]{64}$/u);
@@ -69,8 +69,8 @@ test('Home recovery: a code kept with the account opens Home and its owner-only 
   await assert.rejects(mine.methods['homeRecovery.open']('01'.repeat(32)), { code: 'HOME_RECOVERY_CODE_STALE' });
   const recovered = await mine.methods['homeRecovery.openHosted']();
   assert.equal(recovered.recovered, true);
-  assert.deepEqual((phone.app.topic('vault') as NoteItem[]).map(n => n.text), ['bank login'], 'the owner-only group opens too');
-  await (await phone.app.write('vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
+  assert.deepEqual((phone.app.topic('access/vault') as NoteItem[]).map(n => n.text), ['bank login'], 'the owner-only group opens too');
+  await (await phone.app.write('access/vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
   // A hosted recovery code cannot confirm an attested device (Line 15), so confirm phone before disabling recovery
   const firstBack = await open('acct:owner', firstStore);
   await firstBack.app.sync();
@@ -88,8 +88,8 @@ test('Home recovery on an approval-required Home: the private code approves its 
   const host = pageHost();
   const builtins = createBuiltinRuntime();
   const homeImports = { ...imports, 'app/vault': imports['app/notes'] };
-  const homeTopics = { ...topics, vault: { module: 'app/vault', initialState: [] } };
-  const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['vault'] } };
+  const homeTopics = { ...topics, 'access/vault': { module: 'app/vault', initialState: [] } };
+  const groups = { access: { members: ['owner', 'home-recovery'], agents: false } };
   const open = (account = 'acct:owner', store = new MemoryBytesStore()): Promise<TestPage> =>
     openLogPage({ base: BASE, store, imports: homeImports, topics: homeTopics, groups, fetch: host.fetchAs(account), builtins, syncIntervalMs: 0 });
   const backup = async (input?: { action?: string }) => {
@@ -100,7 +100,7 @@ test('Home recovery on an approval-required Home: the private code approves its 
   const admission = admissionExtensions(first.app);
   await admission.methods['admission.paranoid'](true);
   const home = homeExtensions(first.app, { identity: first.identity, backup: fake(backup) });
-  await (await first.app.write('vault', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
+  await (await first.app.write('access/vault', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
   const code = '7a'.repeat(32);
   await assert.rejects(home.methods['homeRecovery.enable'](code, { hosted: true }), { code: 'HOME_RECOVERY_PRIVATE_ONLY' });
   await home.methods['homeRecovery.enable']('7b'.repeat(32), {});
@@ -122,8 +122,8 @@ test('Home recovery on an approval-required Home: the private code approves its 
   assert.equal(recovered.recovered, true);
   assert.equal(phone.app.isMember(), true);
   assert.ok(phone.app.can('admin'), 'The owner account device joins with its role');
-  assert.deepEqual((phone.app.topic('vault') as NoteItem[]).map(n => n.text), ['bank login']);
-  await (await phone.app.write('vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
+  assert.deepEqual((phone.app.topic('access/vault') as NoteItem[]).map(n => n.text), ['bank login']);
+  await (await phone.app.write('access/vault', 'add', { command: 'add', arguments: { text: 'from the phone' } })).finalized();
   // Another account's device on the same Home is not the code's to approve
   const stranger = await open('acct:guest');
   const asked = await admissionExtensions(stranger.app).methods['admission.state']();
@@ -239,7 +239,7 @@ test('where an administrator confirms last, a device that used its code opens Ho
   const { open, devices: [laptop, partner] } = await approvingHome([OWNER, PARTNER], 2, 'admin');
   await laptop.home['homeDelegation.publish']();
   await laptop.app.close();
-  const list = partner.app.groupOfTopic('homeAccess');
+  const list = partner.app.groupOfTopic('access');
   assert.ok(list);
   assert.equal(partner.app.holdsGroup(list), false, 'an administrator does not read the access list');
   const phone = await open(OWNER);
@@ -389,7 +389,7 @@ test('the Home template on the log: the owner links a page and prepares its acce
     openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
       definition: home.definition, builtins, syncIntervalMs: 0, ...fetchAs, ...extra });
   const owner = await open({ fetch: host.fetchAs('acct:owner') });
-  assert.deepEqual(owner.app.genesis.domains.map((d: { domain: string }) => d.domain), ['app', 'g-access', 'g-vault']);
+  assert.deepEqual(Object.keys(owner.app.genesis.settings).sort(), ['/', 'access', 'authority', 'vault']);
   const target = { id: 'notes', title: 'Notes', url: 'https://notes.example.test/', origin: 'https://notes.example.test', logId: 'ab'.repeat(32) };
   await (await owner.app.write('home', 'connect_link', { command: 'connect_link', arguments: target })).finalized();
   const directory = await owner.app.query('home', { query: 'directory', arguments: {} }) as { links: { id: string; logId?: string; log_id?: string }[] };
@@ -398,7 +398,7 @@ test('the Home template on the log: the owner links a page and prepares its acce
   const { secret } = await homeOwner['homeLink.prepare']({ logId: target.logId, origin: target.origin, pageId: 'notes' });
   assert.match(secret, /^[0-9a-f]{64}$/u);
   assert.equal((await homeOwner['homeLink.prepare']({ logId: target.logId, origin: target.origin, pageId: 'notes' })).secret, secret, 'linking again keeps the secret');
-  assert.deepEqual(await owner.app.query('homeAccess', { query: 'entry', arguments: { logId: target.logId } }), { logId: target.logId, pageId: 'notes', origin: target.origin, linkedAtMs: owner.app.topic('homeAccess').links[target.logId].linkedAtMs });
+  assert.deepEqual(await owner.app.query('access', { query: 'entry', arguments: { logId: target.logId } }), { logId: target.logId, pageId: 'notes', origin: target.origin, linkedAtMs: owner.app.topic('access').links[target.logId].linkedAtMs });
   assert.equal((await homeOwner['homeLink.secret']({ logId: target.logId, origin: target.origin })).secret, secret);
   await assert.rejects(homeOwner['homeLink.secret']({ logId: target.logId, origin: 'https://evil.example.test' }), { code: 'HOME_LINK_UNKNOWN' });
   // A granted agent (an admin) reads Home's directory but never holds its access group
@@ -409,19 +409,19 @@ test('the Home template on the log: the owner links a page and prepares its acce
   await roles.app.sync();
   await handKeys(owner);
   await agent.app.caughtUp();
-  assert.equal(agent.app.holdsGroup(agent.app.groupOfTopic('homeAccess')), false);
-  const vaultGroup = agent.app.groupOfTopic('homeVault');
+  assert.equal(agent.app.holdsGroup(agent.app.groupOfTopic('access')), false);
+  const vaultGroup = agent.app.groupOfTopic('vault');
   assert.ok(vaultGroup);
   assert.equal(agent.app.holdsGroup(vaultGroup), false, 'nor the group of the owner\'s vault');
   assert.deepEqual(((await agent.app.query('home', { query: 'directory', arguments: {} })) as { links: { id: string }[] }).links.map(l => l.id), ['notes']);
-  await assert.rejects(agent.app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId: target.logId } }), { code: 'GROUP_NOT_HELD' });
+  await assert.rejects(agent.app.write('access', 'unlink', { command: 'unlink', arguments: { logId: target.logId } }), { code: 'GROUP_NOT_HELD' });
   for (const s of [agent, roles, owner]) await s.app.close();
 });
 
 test('a page linked to Home: Home\'s secret enrolls keyring:home, and opens the page on a new device of the account with nobody online', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const groups = { journal: { members: ['owner'], agents: false } };
   const open = (): Promise<TestPage> => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: { ...imports, 'app/journal': imports['app/notes'] },
     topics: { ...topics, journal: { module: 'app/journal', initialState: [] } }, groups, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   const first = await open();
@@ -462,7 +462,7 @@ test('Home stands in for a keyring: an agent-created private page links itself t
   const { inbox } = await homeMethods['homeInbox.ensure']();
   assert.equal(published, inbox);
   assert.equal((await homeMethods['homeInbox.ensure']()).inbox, inbox, 'Home keeps one inbox key');
-  assert.equal(homeDevice.app.topic('homeAccess').links[HOME_INBOX_ENTRY].pageId, 'home-inbox');
+  assert.equal(homeDevice.app.topic('access').links[HOME_INBOX_ENTRY].pageId, 'home-inbox');
 
   // An agent creates a private page for the claimed owner; Home is closed
   const host = pageHost();

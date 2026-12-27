@@ -74,13 +74,12 @@ const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'page_tool_run',
-    description: 'Invoke a discovered chronolog-tool/v1 topic (os/<name>, procs, proc/<id>, vm/<name>) on a page. Defaults to preview: true on an isolated ephemeral branch; when preview: false, auto-detects non-modifying os/<name> commands to run ephemerally.',
+    description: 'Invoke a discovered chronolog-tool/v1 topic (os/<name>, procs, proc/<id>, vm/<name>) on a page. Defaults to preview: true, which writes nothing. With preview: false an os/<name> command is one write to the page; one that changed nothing is answered without a write.',
     inputSchema: {
       type: 'object',
       properties: {
         page: PAGE,
         topic: { type: 'string', minLength: 1, maxLength: 128 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
         command: { type: 'string', minLength: 1, maxLength: 64 },
         cmd: { type: 'string' },
         argv: { type: 'array', items: { type: 'string' } },
@@ -89,7 +88,6 @@ const TOOL_SPECS: ToolSpec[] = [
         input: { type: 'object' },
         writes: { type: 'array', items: { type: 'string' } },
         preview: { type: 'boolean' },
-        ephemeral: { type: 'string', enum: ['auto', 'always', 'never'] },
       },
       required: ['page', 'topic'],
       additionalProperties: false,
@@ -97,7 +95,7 @@ const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'page_os_exec',
-    description: 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. Read-only commands stay ephemeral by default (ephemeral: "auto"); writes commit atomically to the shared drive. Pass preview: true for an isolated O(1) dry-run.',
+    description: 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. What it changes is one atomic write; a command that changed nothing is answered without a write. Pass preview: true to only see what it would do.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -105,11 +103,9 @@ const TOOL_SPECS: ToolSpec[] = [
         cmd: { type: 'string', minLength: 1 },
         argv: { type: 'array', items: { type: 'string' } },
         topic: { type: 'string', minLength: 1, maxLength: 128 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
         cwd: { type: 'string' },
         stdin: { type: 'string' },
         preview: { type: 'boolean' },
-        ephemeral: { type: 'string', enum: ['auto', 'always', 'never'] },
         operationId: { type: 'string', minLength: 1, maxLength: 128 },
       },
       required: ['page'],
@@ -131,7 +127,6 @@ const TOOL_SPECS: ToolSpec[] = [
         ignoreCase: { type: 'boolean' },
         drive: { type: 'string', minLength: 1, maxLength: 64 },
         topic: { type: 'string', minLength: 1, maxLength: 128 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
       },
       required: ['page'],
       additionalProperties: false,
@@ -153,7 +148,6 @@ const TOOL_SPECS: ToolSpec[] = [
         recursive: { type: 'boolean' },
         drive: { type: 'string', minLength: 1, maxLength: 64 },
         topic: { type: 'string', minLength: 1, maxLength: 128 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
         operationId: { type: 'string', minLength: 1, maxLength: 128 },
         expectedVersion: { type: ['string', 'integer', 'null'], minLength: 1, maxLength: 128, description: 'For write: the version page_fs_read returned, to write only if nobody changed the file since; null to write only if there is no file yet.' },
       },
@@ -190,7 +184,6 @@ const TOOL_SPECS: ToolSpec[] = [
           },
         },
         topic: { type: 'string', minLength: 1, maxLength: 128 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
         drive: { type: 'string', minLength: 1, maxLength: 64 },
         publishOnPass: { type: 'boolean' },
         proposeTitle: { type: 'string', maxLength: 160 },
@@ -209,7 +202,6 @@ const TOOL_SPECS: ToolSpec[] = [
         page: PAGE,
         ref: { type: 'string', minLength: 1, maxLength: 256 },
         topic: { type: 'string', minLength: 1, maxLength: 128 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
         drive: { type: 'string', minLength: 1, maxLength: 64 },
         cmd: { type: 'string' },
         lint: { type: 'boolean' },
@@ -242,7 +234,6 @@ const TOOL_SPECS: ToolSpec[] = [
         pid: { type: 'string', minLength: 1, maxLength: 64 },
         cell: { type: 'string', minLength: 1, maxLength: 64 },
         topic: { type: 'string', minLength: 1, maxLength: 64 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
       },
       required: ['page'],
       additionalProperties: false,
@@ -262,7 +253,6 @@ const TOOL_SPECS: ToolSpec[] = [
         childPid: { type: 'string', minLength: 1, maxLength: 64 },
         maxQuanta: { type: 'integer', minimum: 1, maximum: 16 },
         topic: { type: 'string', minLength: 1, maxLength: 64 },
-        domain: { type: 'string', minLength: 1, maxLength: 64 },
       },
       required: ['page'],
       additionalProperties: false,
@@ -741,7 +731,6 @@ export type ToolArguments = Partial<{
   commitSource: boolean;
   data: unknown;
   disconnect: boolean;
-  domain: string;
   edits: unknown;
   engine: string;
   expectReply: boolean;

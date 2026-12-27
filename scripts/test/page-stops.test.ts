@@ -37,7 +37,6 @@ async function openPage(t: TestContext) {
   const genesis = await createLog(host, {
     finality: notaryPolicy(host.info().voterId, { quietMs: 60_000, intervalMs: 0 }),
     creator: ann,
-    domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/dev'] }],
   });
   await admitPrincipal(host, genesis.logId, { admitter: ann, principalHex: bob.id, role: 'writer' });
   const open = async (identity: typeof ann) => {
@@ -58,16 +57,16 @@ async function openPage(t: TestContext) {
   return { app: pageSession(app), tab: pageSession(tab) };
 }
 
-const bridge = (session: unknown) => createOsBridge(session as BridgeSession, { topic: 'os/dev', domain: 'os' });
+const bridge = (session: unknown) => createOsBridge(session as BridgeSession, { topic: 'os/dev' });
 const failureOf = (promise: Promise<unknown>): Promise<CodedError> => promise.then(() => assert.fail('it did not fail'), (error: CodedError) => error);
 
 test('a stopped page answers every write, and only a moderator frees it', { timeout: 120_000 }, async t => {
   const { app, tab } = await openPage(t);
   assert.deepEqual(await app.stopped.list(), []);
-  assert.equal((await bridge(app).run('echo ready > /mnt/ready', { cwd: '/mnt', mode: 'commit' })).exitCode, 0);
+  assert.equal((await bridge(app).run('echo ready > /mnt/ready', { cwd: '/mnt' })).exitCode, 0);
 
   // A command tried here first is not recorded: the page goes on, and the words say so
-  const faulted = await failureOf(bridge(app).run(STOPS, { cwd: '/mnt', mode: 'commit' }));
+  const faulted = await failureOf(bridge(app).run(STOPS, { cwd: '/mnt' }));
   assert.equal(faulted.code, 'OS_RUN_FAULT');
   assert.doesNotMatch(faulted.message, /Command status unknown/u, 'its outcome is known');
   assert.deepEqual(await app.stopped.list(), []);
@@ -92,9 +91,9 @@ test('a stopped page answers every write, and only a moderator frees it', { time
   // …a person reads it by their own clock, in the errors of this session too
   tab.stopped.tellTime(sentTime);
   assert.match((await tab.stopped.list())[0].title, /which Ann sent today at \d/u);
-  const late = await failureOf(bridge(tab).run('echo later > /mnt/later', { cwd: '/mnt', mode: 'commit' }));
+  const late = await failureOf(bridge(tab).run('echo later > /mnt/later', { cwd: '/mnt' }));
   assert.match(late.message, /Ann sent today at \d/u);
-  assert.equal((await failureOf(bridge(tab).run('echo late > /mnt/late', { cwd: '/mnt', mode: 'commit' }))).code, 'FOLD_STOPPED');
+  assert.equal((await failureOf(bridge(tab).run('echo late > /mnt/late', { cwd: '/mnt' }))).code, 'FOLD_STOPPED');
   const kept = await tab.write('vfs', 'mkdir', { command: 'mkdir', arguments: { path: '/kept' } }, { operationId: 'kept' }).then(pending => failureOf(pending.materialized()));
   assert.equal(kept.code, 'FOLD_STOPPED', 'a write to the drive is answered too');
   assert.match(kept.message, /saved and goes on once the page does/u);
@@ -119,7 +118,7 @@ test('a stopped page answers every write, and only a moderator frees it', { time
   );
   await tab.sync();
   assert.deepEqual(await tab.stopped.list(), []);
-  assert.equal((await bridge(tab).run('echo on > /mnt/on; cat /mnt/on', { cwd: '/mnt', mode: 'commit' })).stdout, 'on\n');
+  assert.equal((await bridge(tab).run('echo on > /mnt/on; cat /mnt/on', { cwd: '/mnt' })).stdout, 'on\n');
   assert.equal((await tab.query('vfs', { query: 'stat', arguments: { path: '/kept' } }) as { kind?: string } | null)?.kind, 'dir', 'the change that waited is there');
   assert.ok(!PUBLIC_SANDBOX_TOOLS.some(tool => tool.name === 'sandbox_take_back_command'), 'an anonymous guest is not offered it');
 });
@@ -127,15 +126,20 @@ test('a stopped page answers every write, and only a moderator frees it', { time
 test('output kept as a blob is read for people and agents; what is not text is a line that says so', async () => {
   const blobs = new Map([['a'.repeat(64), new Uint8Array([0xff, 0xfe, 0, 1])], ['b'.repeat(64), new TextEncoder().encode('a long line\n')]]);
   const recorded = { exitCode: 0, stdout: '', stderr: '', stdoutRef: `cas:sha256-${'a'.repeat(64)}`, stderrRef: `cas:sha256-${'b'.repeat(64)}` };
-  const session = {
-    genesis: { domains: [{ domain: 'os', topics: ['os/dev', 'vfs'] }] },
+  const outcomes = [{ outcome: 'accepted', result: { result: recorded } }];
+  // A run that changed nothing is answered by the device; any other is a write, whose record is read back
+  const page = (submit: () => Promise<object>) => ({
+    genesis: { settings: {} },
     content: { get: async (hash: string) => blobs.get(hash) ?? null },
-    simulate: async () => ({ outcomes: [{ outcome: 'accepted', result: { result: recorded } }], states: {} }),
-    submit: async () => ({ id: 'f', materialized: async () => ({ outcome: 'accepted' }) }),
+    readView: async () => ({ topics: ['os/dev', 'vfs'], query: async () => null, release() {} }),
+    simulate: async () => ({ outcomes, states: {} }),
+    submit,
     query: async (_topic: string, input: { operationId?: string } | null) => ({ operationId: input?.operationId, result: recorded }),
-  };
-  const agent = (ephemeral: string) => dispatchSandboxMcpTool(session as unknown as McpSession, 'page_os_exec', { topic: 'os/dev', cmd: 'show', ephemeral });
-  for (const answer of [await bridge(session).run('show', { mode: 'ephemeral' }), await bridge(session).run('show', { mode: 'commit' }), await agent('always'), await agent('never')]) {
+  });
+  const unchanged = page(async () => ({ stored: false, outcomes }));
+  const written = page(async () => ({ id: 'f', materialized: async () => ({ outcome: 'accepted' }) }));
+  const agent = (session: object, preview: boolean) => dispatchSandboxMcpTool(session as unknown as McpSession, 'page_os_exec', { topic: 'os/dev', cmd: 'show', preview });
+  for (const answer of [await bridge(unchanged).run('show'), await bridge(written).run('show'), await bridge(written).run('show', { preview: true }), await agent(unchanged, false), await agent(written, false), await agent(written, true)]) {
     const { stdout, stderr, binary } = answer as { stdout: string; stderr: string; binary?: { stdout?: { size: number } } };
     assert.match(stdout, /^4 bytes of binary output/u);
     assert.equal(stderr, 'a long line\n');
@@ -151,7 +155,7 @@ test('the Desktop’s notice asks before it takes a command back, and gives no b
     details: null,
     title: 'This page stopped at “x”, which Ann sent.',
     next: 'Ann can take it back.',
-    domain: 'os',
+    domain: '/',
     factId: 'f',
     what: 'x',
     topics: [],

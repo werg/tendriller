@@ -22,7 +22,7 @@ import type { AttachedSession } from '../../tools/cli/lib/agent.ts';
 import { fake } from './helpers/fake.ts';
 
 const { createOs } = await importWasmOsModule('os.mjs') as {
-  createOs(app: LogApplicationSession, options: { name: string; domain: string; drive: string }): Promise<unknown>;
+  createOs(app: LogApplicationSession, options: { name: string; drive: string }): Promise<unknown>;
 };
 
 const BUILDER_WASM_PATH = resolveWasmArtifact('tendril-build.wasm');
@@ -40,12 +40,6 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
   const genesis = await createLog(host, {
     creator: alice,
     creatorAccountId: 'alice',
-    domains: [{
-      domain: 'os',
-      privacy: { content: 'public' },
-      isDefaultDomain: true,
-      topics: ['vfs', 'os/commons'],
-    }],
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -61,14 +55,13 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     await app.sync();
     const std = await seedStandardModules(app.cas);
     assert.equal((await app.session.bindTopic({
-      domain: 'os',
       topic: 'vfs',
       module: std['chronolog/vfs'],
       imports: std,
       config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 },
     })).ok, true);
     await app.sync();
-    await createOs(app, { name: 'commons', domain: 'os', drive: 'vfs' });
+    await createOs(app, { name: 'commons', drive: 'vfs' });
 
     // 1. Install `/pkg/tendril-build` + `/pkg/tendriller-sdk` (`importmap.json`) as unified chronolog-pkg/v1
     const builderBytes = new Uint8Array(readFileSync(BUILDER_WASM_PATH));

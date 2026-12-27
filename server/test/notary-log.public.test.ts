@@ -33,11 +33,11 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
     owner = createLogIdentity();
   const group = 'a'.repeat(64),
     key = generateEpochKey();
-  const { logId, domains } = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
+  const genesis = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
     creator: owner, creatorAccountId: h.account!,
     initialGroups: [groupEpoch(group, key)],
-    domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
   });
+  const { logId } = genesis;
   const get = vi.fn(() => {
     throw Error('A log RPC woke the page DO');
   });
@@ -61,12 +61,12 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
     logId,
     host,
     identity: owner,
-    domains,
+    genesis,
     programs: [topic],
-    initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }],
+    initialBindings: [{ topic: 'feed', programHash: topic.hash, initialState: [] }],
   });
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 2 } });
+  await session.authorCommand({ topic: 'feed', command: 'add', input: { n: 1 } });
+  await session.authorCommand({ topic: 'feed', command: 'add', input: { n: 2 } });
   expect((await session.syncWithHost()).pushedCount).toBe(2);
   expect(
     (
@@ -81,12 +81,12 @@ it('serves complete signed log RPCs without obtaining a page DO stub', async () 
       })
     )[0]?.ok,
   ).toBe(true);
-  const pulled = await host.pullAfter(logId, 'feed', '', { votesAfter: '' });
+  const pulled = await host.pullAfter(logId, '/', '', { votesAfter: '' });
   expect(pulled.entries).toHaveLength(2);
   // The service's cursor only pages: a pull after it holds nothing new
-  expect((await host.pullAfter(logId, 'feed', pulled.next)).entries).toHaveLength(0);
+  expect((await host.pullAfter(logId, '/', pulled.next)).entries).toHaveLength(0);
   // Creating the log woke the page's object, whose alarm may have signed what was there by now
-  expect((pulled.votes ?? []).every((v) => v.domain === 'votes/feed')).toBe(true);
+  expect((pulled.votes ?? []).every((v) => v.domain === 'votes//')).toBe(true);
   const data = new Uint8Array([5, 6, 7]),
     hash = computeCasHash(data, []),
     encoded = encodeCasNode(data, []);
@@ -242,15 +242,15 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
     owner = createLogIdentity(),
     guest = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
-  const { logId, domains } = await createLog(host, {
+  const genesis = await createLog(host, {
     creator: owner, creatorAccountId: h.account!,
-    domains: [{ domain: 'feed', topics: ['feed'], privacy: { content: 'public' }, isDefaultDomain: true }],
     initialAuthority: [
       // Anyone writes in the feed as a guest, within these limits
-      { relation: 'grant', subject: '@anyone', role: 'writer', target: 'domain:feed' },
-      { relation: 'domain_guest_limits', domain: 'feed', limits: { windowMs: 3600_000, perKey: 2, perDomain: 10, perAccount: 2 } },
+      { relation: 'grant', subject: '@anyone', role: 'writer', target: 'topic:/' },
+      { relation: 'settings', topic: '/', limits: { guests: { windowMs: 3600_000, perKey: 2, perDomain: 10, perAccount: 2 } } },
     ],
   });
+  const { logId } = genesis;
   const lockboxesReq = signHostRequest({
     logId,
     to: host.address,
@@ -266,11 +266,11 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
     logId,
     identity: guest,
     host,
-    domains,
+    genesis,
     programs: [prog],
-    initialBindings: [{ domain: 'feed', topic: 'feed', programHash: prog.hash, initialState: [] }],
+    initialBindings: [{ topic: 'feed', programHash: prog.hash, initialState: [] }],
   });
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
+  await session.authorCommand({ topic: 'feed', command: 'add', input: { n: 1 } });
   expect((await session.syncWithHost()).pushedCount).toBe(1);
   const data = Uint8Array.of(9),
     hash = computeCasHash(data, []);
@@ -289,7 +289,7 @@ it('preserves authenticated read nonces and shares durable guest budgets across 
   expect(await upload()).toMatchObject({ stored: 1 });
   // A guest's entries count against its budget (2 * perKey = 4 taken by the service per batch, 2 counted by replicas);
   // uploads count durably on the page object against perKey (2 here)
-  for (const n of [2, 3, 4, 5, 6]) await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n } });
+  for (const n of [2, 3, 4, 5, 6]) await session.authorCommand({ topic: 'feed', command: 'add', input: { n } });
   expect((await session.syncWithHost()).pushedCount).toBe(4);
   await expect(upload()).rejects.toThrow(/CONTENT_RATE_LIMITED/u);
 });
@@ -300,10 +300,9 @@ it('counts a guest upload on the page object, once per signed upload; a joined d
     guest = createLogIdentity();
   const { logId } = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
     creator: owner, creatorAccountId: h.account!,
-    domains: [{ domain: 'feed', topics: ['feed'], privacy: { content: 'public' }, isDefaultDomain: true }],
     initialAuthority: [
-      { relation: 'grant', subject: '@anyone', role: 'writer', target: 'domain:feed' },
-      { relation: 'domain_guest_limits', domain: 'feed', limits: { windowMs: 3600_000, perKey: 5, perDomain: 10, perAccount: 5 } },
+      { relation: 'grant', subject: '@anyone', role: 'writer', target: 'topic:/' },
+      { relation: 'settings', topic: '/', limits: { guests: { windowMs: 3600_000, perKey: 5, perDomain: 10, perAccount: 5 } } },
     ],
   });
   const meterCalls: string[] = [];
@@ -439,7 +438,6 @@ it('refuses a member removed through the Worker at once, with no notice to the p
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { logId } = await createLog(host, {
     creator: owner, creatorAccountId: h.account!,
-    domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     initialAuthority: [{ relation: 'admit', principalHex: member.id }, { relation: 'grant', subject: deviceSubjectOf(member.id), role: 'writer', target: 'page' }],
   });
   const frame = (seq: number) => {
@@ -527,9 +525,8 @@ it('anchors a page log by default as its only signer, debounced on the page obje
   const { issuerPublicKeyHex } = await host.info();
   const finality = (body?: unknown) =>
     req(`${h.page_url}_tendril/log/finality`, body === undefined ? {} : { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   expect(await (await finality()).json()).toEqual({ finality: 'host', fixed: false });
-  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex) });
+  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, finality: notaryPolicy(issuerPublicKeyHex) });
   // The genesis fixes it from now on
   expect((await finality({ finality: 'owners' })).status).toBe(409);
   expect(await (await finality()).json()).toEqual({ finality: 'host', fixed: true });
@@ -554,9 +551,8 @@ it('signs the closing statement once the window behind the last write passes, th
     owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { issuerPublicKeyHex } = await host.info();
-  const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   const quietMs = 1_500;
-  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
+  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
   const writtenAt = Date.now();
   const fact = createAuthorityEntry({ logId, author: owner, authorTimeMs: writtenAt, assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
   expect((await host.submitEntries(logId, { domain: 'authority', items: [fact] }))[0]?.ok).toBe(true);
@@ -577,21 +573,21 @@ it('settles application writes on the page object\'s own alarm: a statement list
     owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req, signals: false });
   const { issuerPublicKeyHex } = await host.info();
-  const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['feed'] }];
   const quietMs = 1_500;
-  const { logId, domains: made } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
+  const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
   const topic = { hash: 'a'.repeat(64), reduce: () => ({ state: [] }) };
-  const session = new LogSession({ logId, host, identity: owner, domains: made, programs: [topic], initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
+  const { logId } = genesis;
+  const session = new LogSession({ logId, genesis, host, identity: owner, programs: [topic], initialBindings: [{ topic: 'feed', programHash: topic.hash, initialState: [] }] });
   // Writes as a page's devices send them: one at a time, then a batch, a moment apart
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
+  await session.authorCommand({ topic: 'feed', command: 'add', input: { n: 1 } });
   expect((await session.syncWithHost()).pushedCount).toBe(1);
   await new Promise((resolve) => setTimeout(resolve, 300));
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 2 } });
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 3 } });
+  await session.authorCommand({ topic: 'feed', command: 'add', input: { n: 2 } });
+  await session.authorCommand({ topic: 'feed', command: 'add', input: { n: 3 } });
   expect((await session.syncWithHost()).pushedCount).toBe(2);
-  const entries = (await host.pullAfter(logId, 'feed', '')).entries, written = entries.map((e) => e.id);
+  const entries = (await host.pullAfter(logId, '/', '')).entries, written = entries.map((e) => e.id);
   expect(written).toHaveLength(3);
-  const votes = async () => (await host.pullAfter(logId, 'feed', '', { votesAfter: '' })).votes ?? [];
+  const votes = async () => (await host.pullAfter(logId, '/', '', { votesAfter: '' })).votes ?? [];
   await vi.waitFor(async () => {
     expect((await votes()).length).toBeGreaterThan(0);
   }, { timeout: 15_000, interval: 250 });
@@ -604,14 +600,14 @@ it('a device\'s writes on a private page the host anchors become final on the de
   const { issuerPublicKeyHex } = await host.info();
   const group = 'a'.repeat(64);
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, initialGroups: [groupEpoch(group, generateEpochKey())],
-    domains: [{ domain: 'app', isDefaultDomain: true, topics: ['notes'] }], finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs: 1_500 }) });
+    finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs: 1_500 }) });
   const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: sandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: sandbox() } });
   await setup.bootFromHost();
   const program = 'export default { reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload] } }, query(state) { return state ?? [] } }';
   const module = `cas:sha256-${await cas.put(new TextEncoder().encode(program), [], 'public')}`;
-  expect((await setup.bindTopic({ domain: 'app', topic: 'notes', module, initialState: [] })).ok).toBe(true);
+  expect((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok).toBe(true);
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
   try {
     await app.sync();
@@ -619,7 +615,7 @@ it('a device\'s writes on a private page the host anchors become final on the de
     expect((await op.materialized()).outcome).toBe('accepted');
     await vi.waitFor(async () => {
       await app.sync();
-      expect((await op.inspect()).finalized, JSON.stringify(app.session.finality('app'))).toBe(true);
+      expect((await op.inspect()).finalized, JSON.stringify(app.session.finality('/'))).toBe(true);
     }, { timeout: 30_000, interval: 500 });
   } finally { await app.close(); }
 });
@@ -630,19 +626,18 @@ it('a page written to without a pause as long as the window settles on its own a
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: req });
   const { issuerPublicKeyHex } = await host.info();
   const quietMs = 3_000;
-  const domains = [{ domain: 'feed', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['notes'] }];
-  const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
+  const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
   const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: sandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: sandbox() } });
   await setup.bootFromHost();
   const program = 'export default { reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload] } }, query(state) { return state ?? [] } }';
   const module = `cas:sha256-${await cas.put(new TextEncoder().encode(program), [], 'public')}`;
-  expect((await setup.bindTopic({ domain: 'feed', topic: 'notes', module, initialState: [] })).ok).toBe(true);
+  expect((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok).toBe(true);
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
   try {
     await app.sync();
-    const final = () => app.session.finalCommands('feed', { limit: 1000 }).length;
+    const final = () => app.session.finalCommands('/', { limit: 1000 }).length;
     // Nothing here runs the duty: only the page object's alarm does, as on a deployed page
     let written = 0;
     for (const until = Date.now() + 5 * quietMs; Date.now() < until;) {
@@ -652,9 +647,9 @@ it('a page written to without a pause as long as the window settles on its own a
       await new Promise(resolve => setTimeout(resolve, quietMs / 5));
     }
     // Still being written to, and all but the last few windows are final and in a checkpoint
-    expect(final(), JSON.stringify(app.session.finality('feed'))).toBeGreaterThan(written / 3);
-    expect((await app.publishCheckpoint('feed')).length).toBeGreaterThan(0);
-    expect((await host.getLatestCheckpoint(genesis.logId, 'feed'))!.throughMs).toBeGreaterThan(Date.now() - 4 * quietMs);
+    expect(final(), JSON.stringify(app.session.finality('/'))).toBeGreaterThan(written / 3);
+    expect((await app.publishCheckpoint('/')).length).toBeGreaterThan(0);
+    expect((await host.getLatestCheckpoint(genesis.logId, '/'))!.throughMs).toBeGreaterThan(Date.now() - 4 * quietMs);
     // After the last write the alarm goes on by itself until all is final, and then stops
     await vi.waitFor(async () => { await app.sync(); expect(final()).toBe(written); }, { timeout: 30_000, interval: 500 });
     await vi.waitFor(async () => expect(await inDO(h.id, t => anchorDutyDue(t))).toBeNull(), { timeout: 10_000, interval: 250 });
@@ -918,7 +913,7 @@ it('a deleted page tells its devices that it is gone without waking its object; 
   const pageWithLog = async () => {
     const h = await create(), owner = createLogIdentity();
     const { logId } = await createLog(connectLogService(`${h.page_url}_tendril/log`, { fetch: req }), {
-      creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
+      creator: owner, creatorAccountId: h.account!,
     });
     return { h, logId };
   };
@@ -940,7 +935,7 @@ it('a deleted page tells its devices that it is gone without waking its object; 
   woken.length = 0;
   for (const base of bases) {
     const host = connectLogService(base.href, { signals: false, fetch: (url, init) => ask(new URL(url), init) });
-    await expect(host.pullAfter(logId, 'feed', '')).rejects.toThrow(/^LOG_GONE: this page was deleted$/u);
+    await expect(host.pullAfter(logId, '/', '')).rejects.toThrow(/^LOG_GONE: this page was deleted$/u);
     await expect(host.boot({ logId })).rejects.toThrow(/^LOG_GONE/u);
     expect((await ask(new URL('signals', base), upgrade)).status).toBe(410);
   }
@@ -950,7 +945,7 @@ it('a deleted page tells its devices that it is gone without waking its object; 
   expect([page.status, await page.json()]).toEqual([410, { error: 'LOG_GONE: this page was deleted' }]);
 
   const kept = connectLogService(new URL('_tendril/log', archived.h.page_url).href, { signals: false, fetch: (url, init) => ask(new URL(url), init) });
-  await expect(kept.pullAfter(archived.logId, 'feed', '')).rejects.toThrow(/^disabled/u);
+  await expect(kept.pullAfter(archived.logId, '/', '')).rejects.toThrow(/^disabled/u);
   // A database that does not answer says nothing about the page
   const broken = { ...e, ACCOUNTS: { prepare: () => { throw Error('D1 unavailable'); } } } as unknown as Env;
   await expect(route(new Request(new URL('pullAfter?a=[]', bases[0])), broken).then(r => r.status, () => 500)).resolves.not.toBe(410);
@@ -959,11 +954,11 @@ it('a deleted page tells its devices that it is gone without waking its object; 
 it('a log its administrators deleted is gone; one the host lost can still be restored', async () => {
   const h = await create(), owner = createLogIdentity();
   const host = connectLogService(`${h.page_url}_tendril/log`, { signals: false, fetch: req });
-  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }] });
+  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account! });
   await setNotaryPageState(env, h.id, { logId: null, lost: logId });
   await env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=NULL WHERE id=?').bind(h.id).run();
   invalidateNotaryPage(h.id);
-  await expect(host.pullAfter(logId, 'feed', '')).rejects.toThrow(/^LOG_NOT_FOUND/u);
+  await expect(host.pullAfter(logId, '/', '')).rejects.toThrow(/^LOG_NOT_FOUND/u);
   await setNotaryPageState(env, h.id, { logId: null, deleted: logId });
-  await expect(host.pullAfter(logId, 'feed', '')).rejects.toThrow(/^LOG_GONE: this log was deleted$/u);
+  await expect(host.pullAfter(logId, '/', '')).rejects.toThrow(/^LOG_GONE: this log was deleted$/u);
 });

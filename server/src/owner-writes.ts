@@ -13,7 +13,7 @@ import { createPureR2LogStore, lastNotaryKeys } from './log-r2-store';
 
 import { decodeAnyEntry, deviceSubjectOf, principalOfSubject } from './log-authority';
 import { logServiceHost, logWire, pageLogRegisters } from './log-service';
-import { cachedGenesis, accountOfDevice, keyringScopeOf, openAnonymousWrites } from './log-authority';
+import { accountOfDevice, keyringScopeOf, openAnonymousWrites } from './log-authority';
 import type { Tendril } from './tendril';
 import type { StoredEntry } from './mcp-events';
 
@@ -22,14 +22,16 @@ import type { StoredEntry } from './mcp-events';
  * store layout): an unsigned paging order, which is all a wake-up scan needs.
  */
 const entryPrefix = (logId: string, domain: string) => `log/${logId}/d/${encodeURIComponent(domain)}/e/`;
-const domainsOf = new WeakMap<Tendril, { logId: string; domains: string[] }>();
-/** The page log's application domains (not `authority`), in genesis order. A genesis never changes: it is read once. */
+const domainsOf = new WeakMap<Tendril, { logId: string; rules: string; domains: string[] }>();
+/**
+ * The page log's domains but that of its rules, the root's first: each has entries of its own, and more begin as
+ * the log's rules change. So they are read again once there is a new entry of the rules (one read of the manifest).
+ */
 export async function logDomains(t: Tendril, logId: string): Promise<string[]> {
-  const held = domainsOf.get(t);
-  if (held?.logId === logId) return held.domains;
-  const genesis = await cachedGenesis(logServiceHost(t).service, logId);
-  const domains = genesis.domains.map((d) => d.domain).filter((d) => d !== 'authority');
-  domainsOf.set(t, { logId, domains });
+  const held = domainsOf.get(t), [rules = ''] = await lastEntryCursors(t, logId, ['authority']);
+  if (held?.logId === logId && held.rules === rules) return held.domains;
+  const domains = (await logServiceHost(t).service.authorityRegisters(logId)).began.records.map(d => d.domain);
+  domainsOf.set(t, { logId, rules, domains });
   return domains;
 }
 

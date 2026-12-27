@@ -182,7 +182,7 @@ export async function comesBy(p: Handle, who: Person, device: Device, sees: read
 }
 /** Home, opened on this new device, opens the page here: it gives the page's secret, sealed for Home by the page's owner. */
 export const throughHome = (home: HomeDevice, p: Handle) => async (device: Device) => {
-  await until(home, 'Home has its links', () => Boolean((home.app.topic('homeAccess') as { links?: Record<string, unknown> } | undefined)?.links?.[HOME_INBOX_ENTRY]));
+  await until(home, 'Home has its links', () => Boolean((home.app.topic('access') as { links?: Record<string, unknown> } | undefined)?.links?.[HOME_INBOX_ENTRY]));
   const { seal } = await (await device.fetch(new URL('_tendril/log/home-seal', device.at.base).href)).json() as { seal: unknown };
   const { secret } = await home.home['homeLink.secret']!({ logId: device.app.logId, origin: new URL(device.at.base).origin, pageId: p.id, seal });
   await close(home);

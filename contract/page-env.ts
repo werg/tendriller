@@ -4,7 +4,7 @@
 //
 // A change is one fact (`applyEnv`, checked against the revision it was planned on), which only an
 // administrator may write. Any member adds packages of the catalogue with `pkg add` in the terminal.
-import { findOsTopic, readVfsBinary, resolveSandboxDomain } from './sandbox-tools.ts';
+import { findOsTopic, readVfsBinary } from './sandbox-tools.ts';
 import type {
   EnvLock,
   EnvManifest,
@@ -143,7 +143,7 @@ async function ownProgram(
   session: SandboxWriter,
   kit: PageEnvKit,
   { name, spec }: { name: string | null; spec: string },
-  { domain, preview }: { domain: string; preview: boolean },
+  { topic, preview }: { topic: string; preview: boolean },
 ): Promise<[string, EnvPackage] | null> {
   const nameless = () => fail('env_name_required', `Say what to call it: add mytool=${spec}`);
   if (REF.test(spec)) {
@@ -156,14 +156,14 @@ async function ownProgram(
   if (!own) return null;
   if (!NAME.test(own.name)) throw nameless();
   const program = await wasiProgram(own.bytes, spec);
-  if (!preview) return [own.name, { ref: await putProgram(session, program, domain), source: spec }];
+  if (!preview) return [own.name, { ref: await putProgram(session, program, topic), source: spec }];
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(program)));
   return [own.name, { ref: `cas:sha256-${Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')}`, source: spec }];
 }
 
 /** Store a program with the page. */
-async function putProgram(session: SandboxWriter, program: Uint8Array, domain: string): Promise<string> {
-  const stored = await session.content?.put(program, { domain, deduplicate: true, mediaType: 'application/wasm' });
+async function putProgram(session: SandboxWriter, program: Uint8Array, topic: string): Promise<string> {
+  const stored = await session.content?.put(program, { topic, deduplicate: true, mediaType: 'application/wasm' });
   const ref = typeof stored === 'string' ? stored : stored?.ref ?? (stored?.hash ? `cas:sha256-${stored.hash}` : '');
   // An encrypted page keeps content by a key's reference, not by hash: a package cannot name it
   if (!REF.test(ref)) throw fail('content_unsupported', 'This page encrypts its content, so an own program cannot be installed here. Packages of the catalogue can: add nixpkgs:<name>.');
@@ -218,7 +218,7 @@ async function askedFor(
 export async function pageEnv(
   session: SandboxWriter,
   kit: PageEnvKit,
-  { add = [], remove = [], manifest = null, prune = false, search = null, preview = false, topic = null, domain = null, operationId = null }: PageEnvRequest = {},
+  { add = [], remove = [], manifest = null, prune = false, search = null, preview = false, topic = null, operationId = null }: PageEnvRequest = {},
 ): Promise<PageEnvResult> {
   if (search !== null) {
     const found = await kit.search(search);
@@ -236,7 +236,6 @@ export async function pageEnv(
   }
   if (manifest !== null && (add.length || remove.length)) throw fail('invalid_arguments', 'Pass either a manifest, or packages to add and remove.');
   if (prune && manifest === null) throw fail('invalid_arguments', 'prune goes with a manifest; name what to remove instead.');
-  const resolvedDomain = resolveSandboxDomain(session, domain, osTopic);
 
   let current = await readEnvironment(session, osTopic);
   let lock: EnvLock & Pick<EnvManifest, 'requiredBy'>;
@@ -248,7 +247,7 @@ export async function pageEnv(
     const specs: string[] = [];
     const own: { spec: string; program: [string, EnvPackage] }[] = [];
     for (const item of add.map(namedSpec)) {
-      const program = await ownProgram(session, kit, item, { domain: resolvedDomain, preview });
+      const program = await ownProgram(session, kit, item, { topic: osTopic, preview });
       if (program) own.push({ spec: item.spec, program });
       else if (item.name) throw fail('invalid_arguments', `A package keeps the names of its own commands: add ${item.spec}`);
       else specs.push(item.spec);
@@ -332,7 +331,6 @@ export async function pageEnv(
     if (sent.length) await kit.provide?.(sent);
     const attemptId = attempt === 1 ? id : `${id}.${attempt}`;
     const op = await session.submit({
-      domain: resolvedDomain,
       operationId: attemptId,
       updates: diff.updates,
       content: sent.map(ref => ref.slice('cas:sha256-'.length)),
@@ -355,7 +353,6 @@ export async function pageEnv(
       return await runAsked(session, kit, {
         change,
         diff: { packages: askedPackages, remove: diff.remove },
-        domain: resolvedDomain,
         onlyPackages: diff.updates.length === 1 && same(policy, current.policy),
       });
     }
@@ -390,12 +387,10 @@ async function runAsked(
   {
     change,
     diff,
-    domain,
     onlyPackages,
   }: {
     change: { topic: string; changed: boolean; preview: boolean; installed: readonly InstalledPackage[]; removed: readonly string[]; writes: readonly string[] };
     diff: { packages: Readonly<Record<string, { ref: string }>>; remove: readonly string[] };
-    domain: string;
     onlyPackages: boolean;
   },
 ): Promise<PageEnvResult> {
@@ -407,7 +402,7 @@ async function runAsked(
   const command = diff.remove.length ? `pkg remove ${diff.remove.join(' ')}` : `pkg add ${specs.map(spec => spec?.slice('nixpkgs:'.length)).join(' ')}`;
   const asked = await askedFor(session, diff);
   if (asked?.status === 'approved' && kit.runApproved) {
-    const { outcome, code } = await kit.runApproved({ id: asked.id, name: change.topic.slice('os/'.length), domain });
+    const { outcome, code } = await kit.runApproved({ id: asked.id, name: change.topic.slice('os/'.length) });
     if (outcome === 'accepted') return { ...change, approvedBy: asked.id };
     throw fail(code ?? 'refused', `The members approved it, but the page refused the run (${code ?? outcome}): only the one who asked may run it. Ask yourself with \`${command}\` in the page's terminal.`);
   }

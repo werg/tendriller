@@ -44,14 +44,12 @@ async function world(t: TestContext, quietMs = 1_500) {
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(host.info().voterId, { quietMs, intervalMs: 0 }),
-    domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }],
   });
   await admitPrincipal(host, genesis.logId, { admitter: identity, principalHex: somebody.publicKeyHex, role: 'writer' });
   const cas = new ContentAddressedStore({ store });
-  const setup = new LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, identity, host, genesis, modules: { cas, sandbox: new QuickJsSandbox() } });
   await setup.bootFromHost();
   assert.equal((await setup.bindTopic({
-    domain: 'app',
     topic: 'notes',
     module: `cas:sha256-${await cas.put(new TextEncoder().encode(NOTES), [], 'public')}`,
     initialState: [],
@@ -217,7 +215,7 @@ test('work no person made stays out of the notice and is counted in diagnostics 
   // A write made right after its simulation is the person's, whatever Chronolog names it
   const hex = 'ab'.repeat(16);
   assert.deepEqual(['wake.1', 'sim.life.0.4', `sim.${hex}`, 'note.1'].map(operationId => backgroundWrite({ operationId, updates: [{ topic: 'notes' }] })), [true, true, false, false]);
-  assert.equal(backgroundWrite({ operationId: 'x', updates: [{ topic: 'homeAccess' }] }), true);
+  assert.equal(backgroundWrite({ operationId: 'x', updates: [{ topic: 'access' }] }), true);
 });
 
 test('waiting for a write on a page that was deleted meanwhile says that the page no longer exists', async () => {

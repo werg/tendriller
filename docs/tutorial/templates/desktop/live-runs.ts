@@ -107,24 +107,42 @@ export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
     return app.cas.getRaw(hash, partition);
   }
 
+  /** Many of them at once, those that are here as they are stored. */
+  async function nodes(branch: LogBranch | null, asked: readonly { hash: string; partition: 'public' | 'private' }[]): Promise<(Uint8Array | null)[]> {
+    const here = await app.cas.getStoredMany(asked);
+    return Promise.all(asked.map(({ hash, partition }, i) => here[i] ?? node(branch, hash, partition)));
+  }
+
   /** The session as a live run uses it, over a private workspace: nobody else is there. */
-  function alone(branch: LogBranch): App {
+  function alone(branch: LogBranch, name: string): App {
     const { domain } = branch;
     return {
       id: app.id,
-      cas: { getRaw: (hash: string, partition: 'public' | 'private') => node(branch, hash, partition) },
+      cas: {
+        getStoredMany: (asked: readonly { hash: string; partition: 'public' | 'private' }[]) => nodes(branch, asked),
+      },
       session: {
-        domains: app.session.domains,
-        domainOfTopic: () => domain,
+        logId: app.session.logId,
+        get authority() { return app.session.authority; },
+        bindings: () => app.session.bindings(),
+        programOf: (topic: string) => app.session.programOf(topic),
+        domainOf: () => domain,
+        factFuel: () => app.session.factFuel(domain),
+        hasTopic: () => true,
+        arrived: async () => {},
         flushDeferredFolds: async () => {},
+        keptLive: (topic: string) => app.session.keptLive(`${name}/${topic}`),
+        keepLive: (topic: string, kept: Parameters<App['session']['keepLive']>[1]) => { app.session.keepLive(`${name}/${topic}`, kept); },
+        // Its content was brought whole before
+        fetchForTopic: async () => {},
         getEngine: () => ({
           label: app.session.getEngine(domain).label,
-          ahead: { hydrateTopics: async () => {}, getTopicState: (topic: string) => branch.topicState(topic) },
+          ahead: { hydrateTopics: async () => {}, getTopicState: (topic: string) => branch.topic(topic) },
         }),
       },
       signals: { subscribe: async function* () {}, send: async () => 0 },
       presence: { list: () => [] },
-      onChange: (listener: () => void) => branch.subscribe(listener),
+      onChange: (listener: () => void) => branch.onChange(listener),
       write: async (topic: string, command: string, input: unknown) => {
         const { outcomes } = await branch.write(topic, command, input);
         const bad = outcomes.find(o => o.outcome !== 'accepted');
@@ -135,9 +153,9 @@ export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
 
   async function at(place: GamePlace) {
     const branch = place.isPrivate ? await privateBranch(place.fork ?? null) : null;
-    const session = branch === null ? app : alone(branch);
-    const domain = session.session.domainOfTopic(place.topic);
-    if (domain === undefined) throw new Error('This page has no processes.');
+    const session = branch === null ? app : alone(branch, place.fork ?? 'private');
+    const domain = session.session.domainOf(place.topic);
+    if (!session.session.hasTopic(place.topic)) throw new Error('This page has no processes.');
     /** A fault of this device, such as no memory left for a program, that several tries didn't get past. */
     const stuck = (): string | null => {
       const stop = branch === null ? app.session.interruptedFolds.get(domain) : undefined;
@@ -349,9 +367,9 @@ export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
       } finally { view.release(); }
     },
 
-    /** A node that a replay reads. */
-    content: async ({ place, hash, partition }: { place: GamePlace; hash: string; partition: 'public' | 'private' }) =>
-      node((await at(place)).branch, hash, partition),
+    /** What a replay reads. */
+    content: async ({ place, asked }: { place: GamePlace; asked: readonly { hash: string; partition: 'public' | 'private' }[] }) =>
+      nodes((await at(place)).branch, asked),
 
     /** A file of the game's package. */
     file: ({ package: ref, path }: { package: string; path: string }) => readFile(ref, path),

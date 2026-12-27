@@ -347,9 +347,8 @@ export const WALL_REDUCER_SOURCE = pinApplicationInterface(wallProgramSource, { 
 export const imports = Object.freeze({ 'app/wall': WALL_REDUCER_SOURCE, 'app/drive': driveSource });
 export const topics = Object.freeze({
   wall: Object.freeze({ module: 'app/wall' }),
-  // The drive and shared machines (`os/<name>` Wasm-native OS, bound at setup) fold in their own
-  // domain: a machine command one device waits on never holds up the wall
-  vfs: Object.freeze({ module: 'app/drive', domain: 'os', config: {
+  // The drive; shared machines (`os/<name>`) are bound at setup
+  vfs: Object.freeze({ module: 'app/drive', config: {
     allowPublicWrite: true,
     takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'],
     clockBehindMs: 86_400_000,

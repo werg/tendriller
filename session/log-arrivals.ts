@@ -124,7 +124,7 @@ export function seenDevices(
   };
   /** Home's log, by the device that signed each confirmation. */
   const confirmedOnHome = (): Readonly<Record<string, readonly string[]>> =>
-    home ? ((app.topic('homeAccess') as { confirmed?: Readonly<Record<string, readonly string[]>> } | undefined)?.confirmed ?? {}) : {};
+    home ? ((app.topic('access') as { confirmed?: Readonly<Record<string, readonly string[]>> } | undefined)?.confirmed ?? {}) : {};
   return {
     /** What the person's devices confirmed on Home: with it, `unseen` may answer differently. */
     confirmed: confirmedOnHome,
@@ -159,9 +159,9 @@ export function seenDevices(
         known: [...new Set([...(before?.known ?? []), ...now])],
         first: (before?.first ?? []).filter((k) => !now.has(k)),
       }));
-      const group = home ? app.groupOfTopic('homeAccess') : null;
+      const group = home ? app.groupOfTopic('access') : null;
       if (group === null || !app.holdsGroup(group) || !app.can('write')) return;
-      await (await app.write('homeAccess', 'confirm', { command: 'confirm', arguments: { devices: [...now] } })).materialized();
+      await (await app.write('access', 'confirm', { command: 'confirm', arguments: { devices: [...now] } })).materialized();
     },
   };
 }

@@ -2,7 +2,7 @@
 // own bans. Each control has a successful case and the nearest refused one.
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { bindPageTopics, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import * as admission from '../../session/log-admission.ts';
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { setGrant } from '../../session/log-grants.ts';
@@ -241,13 +241,13 @@ for (const [name, check] of Object.entries(checks)) test(`wm moderation: ${name}
 const update = (topic: string, command: string, args: Record<string, unknown>) => ({ topic, command, input: { command, arguments: args } });
 // The writer's own fold of the write (nothing waits for finality), then the others' facts
 const settle = async (app: OpenSession, ...updates: ReturnType<typeof update>[]) => {
-  const op = await app.submit({ domain: 'app', updates });
+  const op = await app.submit({ updates });
   const done = await op.materialized();
   await app.sync();
   return done;
 };
-/** Visitors write in the unified Desktop domain without joining: a `writer` grant to `@anyone` on `domain:app`. */
-const openOsToGuests = (app: LogApplicationSession) => setGrant(app, '@anyone', 'writer', 'domain:app');
+/** Visitors write in the unified Desktop domain without joining: a `writer` grant to `@anyone` on `topic:/`. */
+const openOsToGuests = (app: LogApplicationSession) => setGrant(app, '@anyone', 'writer', 'topic:/');
 const TRUST = { mode: 'trust' as const, threshold: 1, trustedSigners: '*' as const };
 
 async function fixture(t: TestContext, bindings: typeof topics = topics) {
@@ -258,7 +258,7 @@ async function fixture(t: TestContext, bindings: typeof topics = topics) {
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false })),
+    settings: pageLogSettings(fake({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false })),
   });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: DerivePolicy = { mode: 'execute' }): Promise<OpenSession> {
     const app = await LogApplicationSession.open({
@@ -432,7 +432,7 @@ test('the panel says who each visitor is and what they may do, from the page rul
   assert.deepEqual(m.kickUpdates(guestKey, [{ pid: 'p1', procTopic: 'proc-tree/root' }]).procs[0][0].input, { command: 'signal', arguments: { pid: 'p1', signal: 'SIGKILL' } });
   // A program window: watch-only is typing and Ctrl-C for members (the process tree's setPermissions)
   assert.deepEqual(m.processAccessUpdate({ pid: 'p1', procTopic: 'proc-tree/root' }, true).input, { command: 'setPermissions', arguments: { pid: 'p1', permissions: { deliver: 'members', signal: 'members' } } });
-  const { roomProcessPermissions } = await import('@tendriller/kit/helpers/provisional-proc');
+  const { roomProcessPermissions } = await import('@tendriller/kit/helpers/proc-operation');
   assert.deepEqual(m.processAccessUpdate({ pid: 'p1', procTopic: 'proc-tree/root' }, false, roomProcessPermissions(anyone)).input.arguments.permissions, { deliver: 'anyone', signal: 'owner' },
     "opening it again gives back the page's rules for guests");
   assert.deepEqual(m.processAccessUpdate({ pid: 'p1', procTopic: 'proc-tree/root' }, false, roomProcessPermissions(null)).input.arguments.permissions, { deliver: 'writers', signal: 'writers' });
@@ -473,7 +473,7 @@ test('withdrawSince pages to the end even when commands carry no author time', a
   };
   let withdrawn: string[] | null = null;
   const app = {
-    genesis: { domains: [{ domain: 'app' }] },
+    genesis: { settings: {} },
     session: { finalCommands, provisionalCommands: () => [] },
     withdraw: async (ids: string[]) => { withdrawn = ids; },
     sync: async () => {},
@@ -482,4 +482,17 @@ test('withdrawSince pages to the end even when commands carry no author time', a
   assert.equal(result.withdrawn, 300, 'every command once, the undated ones included');
   assert.equal(new Set(withdrawn).size, 300);
   assert.equal(calls, 4, 'two pages for the walk before the undo, two for the one after');
+});
+
+test('room controls follow process input admission: guests type and fork, and end only their own processes', async () => {
+  const { roomProcessPermissions } = await import('@tendriller/kit/helpers/proc-operation');
+  const writers = { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' };
+  for (const guests of [null, { who: 'signed-in', topics: ['wm'] }, { who: 'anyone', topics: [] }]) {
+    assert.deepEqual(roomProcessPermissions(guests), writers);
+  }
+  for (const guests of [{ who: 'signed-in', topics: ['procs'] }, { who: 'anyone', topics: null }]) {
+    assert.deepEqual(roomProcessPermissions(guests), { compute: 'anyone', deliver: 'anyone', signal: 'owner', fork: 'anyone' });
+    const restricted: import('@chronolog/wasm-os/shapes').ProcPermissions = { compute: 'admins', deliver: { principals: ['one'] }, signal: 'admins', fork: 'owner' };
+    assert.deepEqual(roomProcessPermissions(guests, restricted), restricted);
+  }
 });

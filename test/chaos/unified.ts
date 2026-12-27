@@ -131,7 +131,7 @@ export const UNIFIED_EXECUTORS: Record<string, ChaosExecutor> = {
       const pEve = createPseudonym();
       const genesis = await createLog(api, {
         creator: owner, creatorAccountId: `chaos-owner-${params.epoch}`,
-        domains: [{ domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, isDefaultDomain: true, topics: ['notes'] }],
+        settings: { '/': { readers: { group }, authorTime: 'sealed' } },
         initialGroups: [groupEpoch(group, k1, [p1.publicKey, pEve.publicKey])],
       });
       const lb1 = await sealGroupLockbox({
@@ -146,16 +146,16 @@ export const UNIFIED_EXECUTORS: Record<string, ChaosExecutor> = {
       await admitPrincipal(api, genesis.logId, { admitter: owner, principalHex: eve.publicKeyHex, role: 'writer', lockboxes: [lbEve1] });
 
       const bobS = new LogSession({
-        logId: genesis.logId, identity: bob, host: api, domains: genesis.domains, programs: [notesProg],
-        initialBindings: [{ domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] }],
+        logId: genesis.logId, identity: bob, host: api, genesis, programs: [notesProg],
+        initialBindings: [{ topic: 'notes', programHash: notesProg.hash, initialState: [] }],
       });
       const eveS = new LogSession({
-        logId: genesis.logId, identity: eve, host: api, domains: genesis.domains, programs: [notesProg],
-        initialBindings: [{ domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] }],
+        logId: genesis.logId, identity: eve, host: api, genesis, programs: [notesProg],
+        initialBindings: [{ topic: 'notes', programHash: notesProg.hash, initialState: [] }],
       });
       await Promise.all([bobS.bootFromHost(), eveS.bootFromHost()]);
       // Bob queues an offline edit under k1 before epoch rotation.
-      bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { epoch: params.epoch, secret: 'post-rotate' }, authorTimeMs: Math.max(Date.now(), genesis.createdAtMs) + 1 });
+      bobS.authorCommand({ topic: 'notes', command: 'add', input: { epoch: params.epoch, secret: 'post-rotate' }, authorTimeMs: Math.max(Date.now(), genesis.createdAtMs) + 1 });
 
       // Owner rotates the group epoch to k2, sealing ONLY to Bob (excluding Eve).
       const k2 = generateEpochKey();
@@ -171,10 +171,10 @@ export const UNIFIED_EXECUTORS: Record<string, ChaosExecutor> = {
       });
 
       const synced = await bobS.syncWithHost();
-      const converged = synced.pushedCount === 1 && ((bobS.getEngine('team').getTopicState('notes') as unknown[] | undefined) ?? []).length === 1;
+      const converged = synced.pushedCount === 1 && ((bobS.getEngine('/').getTopicState('notes') as unknown[] | undefined) ?? []).length === 1;
       // Eve syncs after rotation: must NOT be able to decrypt Bob's rewrapped k2 command.
       await eveS.syncWithHost().catch(() => {});
-      const eveNotes = (eveS.getEngine('team').getTopicState('notes') as unknown[] | undefined) ?? [];
+      const eveNotes = (eveS.getEngine('/').getTopicState('notes') as unknown[] | undefined) ?? [];
       const isolated = eveNotes.length === 0;
       sample(runtime, 'log.epochRewrap', Date.now() - started);
       return {

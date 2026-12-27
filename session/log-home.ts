@@ -72,7 +72,7 @@ export type {
 
 export type LogMember = ReturnType<LogApplicationSession['members']>[number];
 
-/** A page Home links (the `homeAccess` topic of the Home template); `earlier`: the inbox seeds before the present one, newest first. */
+/** A page Home links (the `access` topic of the Home template); `earlier`: the inbox seeds before the present one, newest first. */
 export interface HomeAccessEntry {
   readonly origin: string;
   readonly pageId: string;
@@ -340,7 +340,7 @@ export function homeRoster(app: LogApplicationSession, links: HomeLinks = {}) {
 }
 
 /**
- * Home's inbox key is kept as a reserved entry of its access directory (`homeAccess`): its "secret"
+ * Home's inbox key is kept as a reserved entry of its access directory (`access`): its "secret"
  * is the inbox seed. Its log id is SHA-256("tendriller/home-inbox/v1"); no page log has it. Home's
  * program keeps each seed another one replaced (`earlier`): pages may be sealed to any of them, also
  * to one of two that two devices made at the same moment.
@@ -527,7 +527,7 @@ export function homeExtensions(
       // Confirm this device with the recovery code (Chronolog 0.4 Line 15) so a returning owner device
       // signed in via attestation alone graduates from read/write to admin immediately.
       if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
-      // Decrypt homeVault's recovery:<keyring.id> box if present so this device becomes a Vault Prover.
+      // Decrypt vault's recovery:<keyring.id> box if present so this device becomes a Vault Prover.
       const vaultRes = await facets.recoverVaultWithKeyring(keyring).catch(() => ({ recovered: false }));
       // Sync Home's authority state once unlocked
       if (app.session.host) await delegation.flush().catch(() => {});
@@ -574,7 +574,7 @@ export function homeExtensions(
       // Outside a private log, this device does not hold authority registers yet; inspect them as
       // the recovery keyring itself so stale codes report HOME_RECOVERY_CODE_STALE and another
       // person's code is refused before submitting approve_join.
-      const probe = new LogSession({ logId: app.logId, identity: keyring, host: app.session.host, domains: [] });
+      const probe = new LogSession({ logId: app.logId, genesis: app.genesis, identity: keyring, host: app.session.host });
       try {
         await probe.bootFromHost();
       } catch {
@@ -600,7 +600,7 @@ export function homeExtensions(
     }
   }
 
-  const directory = () => (app.topic('homeAccess') as { links?: HomeLinks; removals?: Record<string, RemovalRecord> } | undefined) ?? {};
+  const directory = () => (app.topic('access') as { links?: HomeLinks; removals?: Record<string, RemovalRecord> } | undefined) ?? {};
   const links = () => directory().links ?? {};
   /** Devices being removed from Home and the pages, by their key. */
   const removals = () => directory().removals ?? {};
@@ -611,7 +611,7 @@ export function homeExtensions(
   // Home's delegation view follows its own list: published whenever the people Home names change
   const delegation = watchHomeDelegation(app, () => homeDelegationGrants(roster()), { ready, kept: notes?.list ?? null });
   const accessHolder = () => {
-    const group = app.groupOfTopic('homeAccess');
+    const group = app.groupOfTopic('access');
     const regs = registersOf(app);
     const account = regs?.accounts.get(app.id) ?? null;
     const acctRole = regs && account !== null ? accountRoleOf(regs, account) : null;
@@ -644,7 +644,7 @@ export function homeExtensions(
     if (!pair || read || known) {
       const origin = new URL(globalThis.location?.href ?? 'https://localhost').origin;
       const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin, pageId: HOME_INBOX_PAGE, secret } })).materialized();
+      await (await app.write('access', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin, pageId: HOME_INBOX_PAGE, secret } })).materialized();
       entry = links()[HOME_INBOX_ENTRY];
       if (!entry || entry.secret === before) throw refused('HOME_INBOX_UNAVAILABLE', 'Home could not keep its inbox key.');
       pair?.privateKey.fill(0);
@@ -989,7 +989,7 @@ export function homeExtensions(
       const now = secret ?? await openSeal(logId, seal);
       try {
         if (entry.secret !== bytesToHex(now)) {
-          await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin: entry.origin, pageId, secret: bytesToHex(now) } })).materialized();
+          await (await app.write('access', 'link', { command: 'link', arguments: { logId, origin: entry.origin, pageId, secret: bytesToHex(now) } })).materialized();
         }
       } finally { now.fill(0); }
     }
@@ -1145,7 +1145,7 @@ export function homeExtensions(
             }
             const enrollment = await recoveryEnrollmentId(keyring.id);
             await saveCopies(bytes, enrollment, { hosted, passkey });
-            // Re-seal homeVault so the new recovery keyring receives boxes['recovery:<keyring.id>'].
+            // Re-seal vault so the new recovery keyring receives boxes['recovery:<keyring.id>'].
             await facets.syncVaultRecoveryIfHeld().catch(() => {});
             // A copy of the code before this one goes with it (an approval-required Home has none)
             if (before && before.enrollment !== enrollment && !hosted && !passkey && app.admissionMode !== 'approval') {
@@ -1198,7 +1198,7 @@ export function homeExtensions(
         const existing = links()[logId];
         const secret = existing?.origin === origin ? existing.secret : bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
         if (existing?.secret !== secret || existing.pageId !== pageId) {
-          await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).materialized();
+          await (await app.write('access', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).materialized();
         }
         return { secret };
       },
@@ -1219,7 +1219,7 @@ export function homeExtensions(
         try {
           const secret = bytesToHex(bytes);
           if (entry?.secret !== secret || entry.origin !== origin || entry.pageId !== pageId) {
-            await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).materialized();
+            await (await app.write('access', 'link', { command: 'link', arguments: { logId, origin, pageId, secret } })).materialized();
           }
           return { secret, pageId };
         } finally { bytes.fill(0); }
@@ -1242,7 +1242,7 @@ export function homeExtensions(
         const pageId = links()[logId]?.pageId;
         let following: boolean | null = null;
         if (pages && pageId) following = await actOn(pageId, ({ page }) => stopFollowingHome(page)).then(() => false, () => null);
-        await (await app.write('homeAccess', 'unlink', { command: 'unlink', arguments: { logId } })).materialized();
+        await (await app.write('access', 'unlink', { command: 'unlink', arguments: { logId } })).materialized();
         return { unlinked: true, ...(following === false ? { following: false } : {}) };
       },
       /** Turn recovery off: the keyring leaves (Home's keys rotate) and the account forgets its copies. */

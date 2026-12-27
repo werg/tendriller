@@ -102,7 +102,6 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const owner = createLogIdentity();
     const genesis = await createLog(api, {
       creator: owner, creatorAccountId: h.account!,
-      domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
     });
     const booted = await api.boot({ logId: genesis.logId });
     expect(booted.genesis.logId).toBe(genesis.logId);
@@ -121,10 +120,7 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
 
     const genesis = await createLog(api, {
       creator: owner, creatorAccountId: h.account!,
-      domains: [
-        { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
-        { domain: 'team', privacy: { content: { group }, authorTime: 'sealed', author: 'pseudonym' }, topics: ['notes'] },
-      ],
+      settings: { team: { readers: { group }, authorTime: 'sealed' } },
       initialGroups: [groupEpoch(group, key1, [aliceP1.publicKey, bobP1.publicKey])],
     });
 
@@ -156,11 +152,11 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
         logId: genesis.logId,
         identity: id,
         host: client(h, true),
-        domains: genesis.domains,
+        genesis,
         programs: [notes],
         initialBindings: [
-          { domain: 'feed', topic: 'feed', programHash: notes.hash, initialState: [] },
-          { domain: 'team', topic: 'notes', programHash: notes.hash, initialState: [] },
+          { topic: 'feed', programHash: notes.hash, initialState: [] },
+          { topic: 'team/notes', programHash: notes.hash, initialState: [] },
         ],
         });
 
@@ -172,8 +168,8 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     // against the authority at that time, and a write dated before its author was admitted is refused
     const t0 = Date.now();
     // Bob authors offline edits at epoch 1 BEFORE owner rotates epoch to 2
-    await bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { by: 'bob', n: 1 }, authorTimeMs: t0 + 1 });
-    await bobS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { by: 'bob', n: 2 }, authorTimeMs: t0 + 2 });
+    await bobS.authorCommand({ topic: 'team/notes', command: 'add', input: { by: 'bob', n: 1 }, authorTimeMs: t0 + 1 });
+    await bobS.authorCommand({ topic: 'team/notes', command: 'add', input: { by: 'bob', n: 2 }, authorTimeMs: t0 + 2 });
 
     // Owner rotates epoch to 2 with fresh lockboxes for both Alice and Bob
     const key2 = generateEpochKey();
@@ -190,8 +186,8 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
 
     // Alice authors at epoch 2 while Bob syncs his offline epoch-1 edits (must auto-rewrap to epoch 2!)
     await aliceS.bootFromHost();
-    await aliceS.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { by: 'alice', n: 1 }, authorTimeMs: t0 + 3 });
-    await aliceS.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { by: 'alice', pub: true }, authorTimeMs: t0 + 4 });
+    await aliceS.authorCommand({ topic: 'team/notes', command: 'add', input: { by: 'alice', n: 1 }, authorTimeMs: t0 + 3 });
+    await aliceS.authorCommand({ topic: 'feed', command: 'add', input: { by: 'alice', pub: true }, authorTimeMs: t0 + 4 });
 
     const [aSync, bSync] = await Promise.all([aliceS.syncWithHost(), bobS.syncWithHost()]);
     expect(aSync.pushedCount).toBe(2);
@@ -204,8 +200,8 @@ describe('Log Service HTTP Wire Fuzzing, Concurrency & Persistent Cold-Wake Chao
     const received = await api.pullAfter(genesis.logId,'team','',{reader:signHostRequest({logId:genesis.logId,to:api.address,signer:bob,issuedAtMs:Date.now(),action:'read',body:null})});
     expect(received.entries).toHaveLength(3);
     await Promise.all([aliceS.syncWithHost(), bobS.syncWithHost()]);
-    expect((aliceS.getEngine('team').getTopicState('notes') as unknown[]).length).toBe(3);
-    expect((bobS.getEngine('team').getTopicState('notes') as unknown[]).length).toBe(3);
+    expect((aliceS.getEngine('team').getTopicState('team/notes') as unknown[]).length).toBe(3);
+    expect((bobS.getEngine('team').getTopicState('team/notes') as unknown[]).length).toBe(3);
 
     // A Durable Object cold wake reopens the service from its tables
     const liveBoot = await api.boot({ logId: genesis.logId });

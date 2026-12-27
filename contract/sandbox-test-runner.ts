@@ -206,7 +206,6 @@ function parseStructuredTestJson(stdout: string): { passed: number; failed: numb
 
 export interface RunSandboxTestSuiteOptions {
   topic?: string | null;
-  domain?: string | null;
   drive?: string;
   pageDir?: string;
   kind?: string;
@@ -222,7 +221,7 @@ export interface RunSandboxTestSuiteOptions {
  */
 export async function runSandboxTestSuite(
   session: SandboxSession | SandboxBranch,
-  { topic = undefined, domain = null, drive = 'vfs', pageDir = '/mnt/shared', kind = 'auto', testFiles = null, preview = true }: RunSandboxTestSuiteOptions = {},
+  { topic = undefined, drive = 'vfs', pageDir = '/mnt/shared', kind = 'auto', testFiles = null, preview = true }: RunSandboxTestSuiteOptions = {},
   { prepareEntries = null }: { prepareEntries?: PrepareEntries | null } = {},
 ) {
   const started = Date.now();
@@ -239,13 +238,10 @@ export async function runSandboxTestSuite(
   const runs = (lane: 'js' | 'python' | 'c') => kind === lane || (kind === 'auto' && filesOf(lane).length > 0);
 
   const openBranch = async () => {
-    const resolvedDomain = domain
-      ?? session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain
-      ?? session?.genesis?.domains?.[0]?.domain;
     const osTopic = topic ?? await findOsTopic(session) ?? 'os/dev';
-    if (!('branch' in session)) return { branch: session as SandboxBranch, osTopic, resolvedDomain, close: async () => {} };
-    const branch = await session.branch({ domain: resolvedDomain });
-    return { branch, osTopic, resolvedDomain, close: async () => { await branch.close?.(); } };
+    if (!('branch' in session)) return { branch: session as SandboxBranch, osTopic, close: async () => {} };
+    const branch = await session.branch();
+    return { branch, osTopic, close: async () => { await branch.close?.(); } };
   };
 
   const runCommand = async (
@@ -253,8 +249,8 @@ export async function runSandboxTestSuite(
     files: readonly (string | SandboxTestFile)[],
   ): Promise<{ accepted: boolean; rejectionCode: string | null; exitCode: number; stdout: string; stderr: string }> => {
     const inline = files.filter(file => inlineText(file) !== null);
-    if (inline.length === 0) return execOsSandbox(session, { topic, domain, cmd, ephemeral: preview ? 'always' : 'auto' });
-    const { branch, osTopic, resolvedDomain, close } = await openBranch();
+    if (inline.length === 0) return execOsSandbox(session, { topic, cmd, preview });
+    const { branch, osTopic, close } = await openBranch();
     try {
       const staged = await branch.submit({
         operationId: `test.stage.${globalThis.crypto.randomUUID()}`,
@@ -265,7 +261,7 @@ export async function runSandboxTestSuite(
         })),
       });
       const run = staged?.accepted
-        ? await execOsCmd(branch, { topic: osTopic, domain: resolvedDomain, cmd, isBranch: true, applyDrive: false })
+        ? await execOsCmd(branch, { topic: osTopic, cmd, applyDrive: false })
         : { accepted: false, rejectionCode: refusalReason(staged?.outcomes) ?? 'refused', result: null };
       return {
         accepted: Boolean(run.accepted),
@@ -294,7 +290,6 @@ export async function runSandboxTestSuite(
     if (hasTendrilJson || kind === 'typecheck') {
       const lintBuild = await runSandboxPageBuild(session, {
         topic,
-        domain,
         drive,
         pageDir: cleanDir,
         preview: true,
@@ -321,7 +316,7 @@ export async function runSandboxTestSuite(
     if (jsTargets.length === 0) {
       results.push({ lane: 'js', ok: false, ms: 0, passed: 0, failed: 0, cases: [], reason: NO_TESTS_RUN, error: 'No .mjs or .js test file was given (testFiles).' });
     } else {
-      const { branch, osTopic, resolvedDomain, close } = await openBranch();
+      const { branch, osTopic, close } = await openBranch();
       const t0 = Date.now();
       const refuseLane = (reason: string, error: string) => {
         results.push({ lane: 'js', ok: false, ms: Date.now() - t0, passed: 0, failed: 1, cases: [], reason, error });
@@ -329,7 +324,7 @@ export async function runSandboxTestSuite(
       const readTestFile = async (path: string): Promise<string | null> => {
         const osPath = path.startsWith('/') ? path : `${cleanDir}/${path}`;
         if (isChronologVirtualPath(osPath)) {
-          const read = await execOsCmd(branch, { topic: osTopic, domain: resolvedDomain, cmd: `cat ${shellQuote(osPath)}`, isBranch: true, applyDrive: false });
+          const read = await execOsCmd(branch, { topic: osTopic, cmd: `cat ${shellQuote(osPath)}`, applyDrive: false });
           const text = read.accepted && read.result?.exitCode === 0 ? read.result.stdout ?? '' : null;
           return text === null ? null : rebaseRelativeImports(text, osPath.slice(0, osPath.lastIndexOf('/')));
         }
@@ -371,9 +366,7 @@ export async function runSandboxTestSuite(
         }
         const run = await execOsCmd(branch, {
           topic: osTopic,
-          domain: resolvedDomain,
           cmd: `js ${shellQuote(`${shimOsDir}/run.mjs`)}`,
-          isBranch: true,
           applyDrive: false,
         });
         if (!run.accepted) return refuseLane(run.rejectionCode ?? 'refused', `The tests could not run (${run.rejectionCode ?? 'refused'}).`);

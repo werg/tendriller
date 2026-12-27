@@ -125,7 +125,7 @@ async function windows(session: TerminalSession): Promise<DesktopWindow[]> {
 }
 
 async function change(session: TerminalSession, command: string, args: unknown): Promise<void> {
-  const op = await session.submit({ domain: 'os', operationId: 'terminal.' + crypto.randomUUID(), updates: [update('wm', command, args)] });
+  const op = await session.submit({ operationId: 'terminal.' + crypto.randomUUID(), updates: [update('wm', command, args)] });
   const done = await op.materialized();
   if (done.outcome !== 'accepted') throw Error(done.rejectionCode ?? 'Window change refused.');
 }
@@ -140,50 +140,30 @@ export async function runLine(
   tracking?: NonNullable<Parameters<typeof deliveryTracker>[0]> & { onResult?: (result: RunResult) => void },
 ) {
   const tracker = tracking && deliveryTracker(tracking);
-  /** The session's operation handle. */
-  let operation: DeliveryOperation | undefined;
-  /** The OS result row, as the reducer answers it. */
-  let resultRow: Receipt | null | undefined;
-  let publishing: Promise<void> | undefined;
   const operationId = options.operationId ?? (stream || 'exec.') + crypto.randomUUID();
-  const scope = session.scopeOperationId?.bind(session);
-  const receipt = scope?.(operationId) ?? operationId;
-  const adapter = {
-    ...(scope ? { scopeOperationId: scope } : {}),
-    sync: () => session.sync(),
-    caughtUp: async () => {
-      // A persistent native agent owns the submitted fact after materialization.
-      // Guests must finish their sync before tearing down the in-memory replica.
-      if (scope && (tracking?.wait === 'local' || (stream && tracking?.wait !== 'observed'))) return;
-      const sync = async () => {
-        await (session.caughtUp?.() ?? session.sync());
-        tracker?.synced();
-      };
-      if (tracking?.wait !== 'observed') return sync();
-      publishing = sync();
-      publishing.catch(() => {});
-    },
-    get content() { return session.content; },
-    submit: async (spec: Parameters<Parameters<typeof runOnOs>[0]['submit']>[0]) => {
-      const submitted = await session.submit(stream ? { ...spec, updates: [...spec.updates, update('os/journals', 'record', { stream })] } : spec);
-      operation = submitted;
-      // `runOnOs` awaits only the fold of what it submitted.
-      return tracker ? ({ materialized: () => tracker.materialized(submitted) } as typeof submitted) : submitted;
-    },
-    query: async (name: string, request: Record<string, unknown>) => {
-      const row = await session.query(name, { ...request, operationId: receipt }) as typeof resultRow;
-      if (row && row.operationId !== receipt) throw Error('Unexpected OS receipt.');
-      resultRow = row;
-      return row;
-    },
-  };
   try {
-    const run = await runOnOs(adapter, { ...options, ...(asksForRoot(options.cmd, options.argv) ? { env: { ...ROOT_VOTE_ENV } } : {}), name: 'desktop', writes: ['mail', 'sudo'], operationId, ephemeral: 'never' });
-    if (!Number.isInteger(run.result?.exitCode)) throw Error(run.code ?? 'Missing OS result.');
-    const result = run.result as NonNullable<typeof run.result>;
+    const run = await runOnOs(session as unknown as Parameters<typeof runOnOs>[0], {
+      ...options, name: 'desktop', operationId, writes: ['mail', 'sudo'],
+      ...(asksForRoot(options.cmd, options.argv) ? { env: { ...ROOT_VOTE_ENV } } : {}),
+      ...(stream ? { also: [update('os/journals', 'record', { stream })] } : {}),
+    });
+    const result = run.result as RunResult | null | undefined;
+    if (!result || !Number.isInteger(result.exitCode)) throw Error(run.code ?? 'Missing OS result.');
+    tracker?.settled('accepted');
     tracking?.onResult?.(result);
-    const [delivery] = await Promise.all([tracker?.finish(operation as DeliveryOperation, resultRow), publishing]);
-    return { operationId, ...result, ...(delivery ? { delivery } : {}) };
+    if (!run.stored) return { operationId, ...result, ...(tracker ? { delivery: tracker.unstored() } : {}) };
+    // A page's agent owns what was written, and sends it. A guest sends it before its replica goes
+    const held = session.scopeOperationId !== undefined && (tracking?.wait === 'local' || (stream && tracking?.wait !== 'observed'));
+    if (!held) {
+      await (session.caughtUp?.() ?? session.sync());
+      tracker?.synced();
+    }
+    if (!tracker) return { operationId, ...result };
+    const operation = await session.operations.get(run.operationId) as DeliveryOperation | null | undefined;
+    if (!operation) throw Error('This device no longer knows the operation.');
+    const receipt = tracking?.wait === 'observed'
+      ? await session.query(topic, { query: 'result', operationId: session.scopeOperationId?.(run.operationId) ?? run.operationId }) as Receipt | null : null;
+    return { operationId, ...result, delivery: await tracker.finish(operation, receipt) };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
     throw Object.assign(Error(message + ' (operation ' + operationId + '). Check the receipt before retrying.', { cause: error }), { operation: { operationId } });

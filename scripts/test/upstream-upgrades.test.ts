@@ -371,7 +371,7 @@ test('Item 4: boot-failure watchdog lifecycle and its rollback baseline', async 
 async function logPage(t: TestContext, { content = 'public' }: { content?: 'public' | { group: string } } = {}) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics: ['notes', 'tendriller.releases'] }] });
+  const genesis = await createLog(host, { creator: owner, settings: { '/': { readers: content } } });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();

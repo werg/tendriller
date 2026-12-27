@@ -48,12 +48,7 @@ test('in-log Oxc Wasm build works on BOTH public and encrypted private pages (in
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: 'owner-private-build',
-    domains: [{
-      domain: 'app',
-      privacy: { content: { group: groupId } },
-      isDefaultDomain: true,
-      topics: ['vfs', 'os/dev', 'tendriller.releases'],
-    }],
+    settings: { '/': { readers: { group: groupId } } },
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
   const app = await LogApplicationSession.open({
@@ -70,10 +65,10 @@ test('in-log Oxc Wasm build works on BOTH public and encrypted private pages (in
     app.session.setGroupKey(groupId, epochKey);
     await app.sync();
     const std = await seedStandardModules(app.cas);
-    await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std });
-    await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', shellWasmBytes });
-    await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
-    await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
+    await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std });
+    await createOs(app, { name: 'dev', drive: 'vfs', shellWasmBytes });
+    await installSandboxBuilder(app, { topic: 'os/dev', wasmBytes: builderWasmBytes });
+    await installTendrillerSdkPackage(app, { topic: 'os/dev', baseUrl: '/_tendril/sdk' });
 
     const committed = async () => {
       const history = await app.history({ limit: 1000 });
@@ -86,7 +81,6 @@ test('in-log Oxc Wasm build works on BOTH public and encrypted private pages (in
     // 2. Ephemeral in-log build (preview: true) inside the private page's own Chronolog
     const built = await buildPageOnSandbox(app, {
       topic: 'os/dev',
-      domain: 'app',
       pageDir: '/mnt/src',
       outDir: '/mnt/dist',
       preview: true,
@@ -189,12 +183,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: 'owner-private-src',
-    domains: [{
-      domain: 'app',
-      privacy: { content: { group: groupId } },
-      isDefaultDomain: true,
-      topics: ['source', 'vfs', 'os/dev', 'tendriller.releases'],
-    }],
+    settings: { '/': { readers: { group: groupId } } },
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
   const app = await LogApplicationSession.open({
@@ -212,11 +201,11 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     await app.sync();
     const std = await seedStandardModules(app.cas);
     const osConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
-    await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: osConfig });
-    await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: osConfig });
-    await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', writes: ['source', 'db', 'procs'], shellWasmBytes });
-    await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
-    await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
+    await app.session.bindTopic({ topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: osConfig });
+    await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: osConfig });
+    await createOs(app, { name: 'dev', drive: 'vfs', writes: ['source', 'db', 'procs'], shellWasmBytes });
+    await installSandboxBuilder(app, { topic: 'os/dev', wasmBytes: builderWasmBytes });
+    await installTendrillerSdkPackage(app, { topic: 'os/dev', baseUrl: '/_tendril/sdk' });
 
     // 1. Seed initial private source commit via createSourceRepo (sealed private content).
     const { putSourceObjects } = await import('../../../session/log-source.ts');
@@ -247,7 +236,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     });
 
     // 2. Read decrypted `/src/page.tsx` seamlessly inside the private OS.
-    const readRes = await pageFsOp(app, { op: 'read', path: '/src/page.tsx', topic: 'os/dev', domain: 'app' });
+    const readRes = await pageFsOp(app, { op: 'read', path: '/src/page.tsx', topic: 'os/dev',  });
     assert.ok(readRes.content?.includes('hello-v1'), `Expected decrypted /src/page.tsx, got: ${readRes.content}`);
 
     // 3. Edit `/src/page.tsx` directly through `/src` inside the private OS -> seals & commits to private `source`.
@@ -257,7 +246,6 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
       oldText: 'hello-v1',
       newText: 'hello-v2-from-private-os',
       topic: 'os/dev',
-      domain: 'app',
       operationId: 'edit-private-src-1',
     });
     assert.equal(editRes.ok, true);
@@ -288,7 +276,6 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     assert.ok(countBeforeBuild > 0, 'the setup above committed commands');
     const built = await buildPageOnSandbox(app, {
       topic: 'os/dev',
-      domain: 'app',
       pageDir: 'auto',
       outDir: '/mnt/dist',
       preview: true,

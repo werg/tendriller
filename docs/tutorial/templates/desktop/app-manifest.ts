@@ -19,6 +19,8 @@ export type DesktopAppManifest = Readonly<
     syncPolicy: 'provisional' | 'rollback' | 'attested';
     bundleCost: string;
     assetBytes?: number | null;
+    /** The registered program that runs its cells, started ahead for it. */
+    kernel: string | null;
     openGate: boolean;
   }
 >;
@@ -33,6 +35,7 @@ const PROCESS_MANIFESTS: Readonly<Record<string, DesktopAppManifest>> = Object.f
         runtime: 'process' as const,
         syncPolicy: 'provisional' as const,
         bundleCost: 'inline',
+        kernel: null,
         openGate: false,
       }),
     ]),
@@ -55,11 +58,10 @@ function normalizeGuiEntry(entry: CatalogApp): DesktopAppManifest {
     syncPolicy: isLive ? 'rollback' : 'attested',
     bundleCost,
     assetBytes: Number.isFinite(entry.assetBytes) ? entry.assetBytes : null,
-    warmTemplate: isNotebook ? 'python-kernel' : null,
+    kernel: isNotebook ? 'python-kernel' : null,
     virtualHttp: false,
     stagedEditor: false,
     rebaseLineMode: false,
-    holdForBarrier: false,
     frameLayout: null,
     predictMinCol: 0,
     openGate: bundleCost === 'heavy-external',
@@ -117,11 +119,10 @@ export function processManifestOf(
     inputModel: isNano ? 'raw-tui' : (isJob ? 'line-repl' : 'raw-tui'),
     syncPolicy: 'provisional',
     bundleCost: 'inline',
-    warmTemplate: null,
+    kernel: null,
     virtualHttp: false,
     stagedEditor: isNano,
     rebaseLineMode: Boolean(isJob && !isNano),
-    holdForBarrier: false,
     frameLayout: isJob ? 'stream' : 'grid',
     predictMinCol: 0,
     openGate: false,

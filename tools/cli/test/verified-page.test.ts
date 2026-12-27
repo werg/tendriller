@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createBuiltinRuntime, MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { verifiedDomain } from '../../../docs/tutorial/shared/helpers/verified-owner.ts';
+import { BASE, imports, openLogPage, pageHost } from '../../../scripts/test/helpers/log-page-host.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 import { instanceSource, loadTemplate } from '../lib/template-registry.ts';
 import { handInVerifiedApp, releaseVerifiedApp, verifiedOf } from '../lib/verified-page.ts';
@@ -72,4 +75,15 @@ test('whoever may not release hands a version in, with what it is held to, and o
   refuses = 'app:not_proved: missing:Board.keeps';
   await assert.rejects(releaseVerifiedApp(session, folder, app, kit), { code: 'release_refused', message: /its proof doesn't hold .*missing:Board\.keeps/u });
   assert.equal(said[1], 'log.bind');
+});
+
+test('the money of a verified page begins in a log whose ledger is ordered as the page is, and keeps its limit', { timeout: 60_000 }, async t => {
+  const host = pageHost();
+  const { topics } = verifiedDomain({ ...app, currency: 'points' });
+  const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins: createBuiltinRuntime(), syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  t.after(() => page.app.close());
+  const { settings } = page.app.genesis;
+  assert.ok(settings.ledger.limits.fuel > 0);
+  assert.deepEqual(settings.ledger.order, settings['/'].order);
+  assert.equal(settings[app.topic], undefined, 'a topic that says nothing of its own begins as the root does');
 });

@@ -1,16 +1,16 @@
 // Declared key groups on a page log (`tendril.json` "groups"), as pure data: a declaration by
-// label and who it is for, the genesis domain each group becomes, and the grants on its key group.
+// label and who it is for, and the grants on its key group.
 //
 //   "groups": {
-//     "journal": { "members": ["owner"], "agents": false, "topics": ["journal"] },
-//     "stats":   { "members": ["owner", "account:acct_bob"], "topics": ["stats"] }
+//     "journal": { "members": ["owner"], "agents": false },
+//     "stats":   { "members": ["owner", "account:acct_bob"] }
 //   }
 //
-// Each declared group is a domain of the log's genesis (`g-<label>`) encrypted under its own key
-// group, and grants on the key group (`keys:<group>`, below a cut of the page's inheritance) say
-// who holds it. Domain and topic names and the grants are public metadata on the log (as every
-// page log's topic names are); contents are not. The log's creator governs it, so it reads and
-// keys every group.
+// A group is the topic of its label with everything below it (`journal`, `journal/drafts`): the
+// log's genesis seals that for the group's own key group (`settings.journal.readers`), and grants
+// on the key group (`keys:<group>`, below a cut of the page's inheritance) say who holds it. Names
+// of topics and the grants are public metadata on the log; contents are not. The log's creator
+// governs it, so it reads and keys every group.
 
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import type { AuthorityRegisters, LogApplicationSession } from './log-primitives.ts';
@@ -31,7 +31,6 @@ export interface GroupDeclaration {
   members: string[];
   /** Set when the group keeps agents out. */
   agents?: false;
-  topics: string[];
 }
 
 const failure = (code: string, message: string, extra: Record<string, unknown> = {}) => Object.assign(new Error(message), { code, ...extra });
@@ -65,38 +64,24 @@ export function normalizeSelector(value: unknown): string {
 }
 
 /**
- * A group declaration as written in `tendril.json` (`groups.<label>`): members, topics, whether
+ * A group declaration as written in `tendril.json` (`groups.<label>`): members, and whether
  * agents are included (default true: agents see what their person sees). A page log's key groups
  * take no envelope policy, so a `policy` is refused rather than accepted and ignored.
  */
 export function normalizeGroupDeclaration(label: string, declaration: unknown): GroupDeclaration {
   const raw = declaration as Partial<Record<'members' | 'topics' | 'agents' | 'policy', unknown>> | null | undefined;
-  if (!LABEL.test(label ?? '')) throw failure('group_label_invalid', `Group label "${label}" must be lowercase letters, digits and dashes.`);
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw failure('group_declaration_invalid', `groups.${label} must be an object with members and topics.`);
+  if (!LABEL.test(label ?? '') || label === 'authority' || label === 'votes') throw failure('group_label_invalid', `Group label "${label}" must be the name of a topic, in lowercase letters, digits and dashes.`);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw failure('group_declaration_invalid', `groups.${label} must be an object with members.`);
   if (!Array.isArray(raw.members) || raw.members.length === 0) throw failure('group_declaration_invalid', `groups.${label}.members lists who reads it (owner, account:<id>, role:reader, ...).`);
-  const topics = raw.topics ?? [];
-  if (!Array.isArray(topics) || topics.some(t => typeof t !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_/-]{0,63}$/u.test(t))) {
-    throw failure('group_declaration_invalid', `groups.${label}.topics lists topic names of this page's domain.`);
-  }
+  if (raw.topics !== undefined) throw failure('group_declaration_invalid', `groups.${label}.topics: a group holds the topic ${label} and everything below it (${label}/notes). Name its topics so.`);
   if (raw.agents !== undefined && typeof raw.agents !== 'boolean') throw failure('group_declaration_invalid', `groups.${label}.agents is true or false.`);
   if (raw.policy !== undefined) throw failure('group_declaration_invalid', `groups.${label}.policy is not supported: a page log's key groups take no envelope policy (padding, hidden authors, rotation rules).`);
   return {
     label,
     members: [...new Set(raw.members.map(normalizeSelector))].sort(),
     ...(raw.agents === false ? { agents: false } : {}),
-    topics: [...new Set(topics)].sort(),
   };
 }
-
-/**
- * The genesis domain of a declared group.
- */
-export const groupDomainName = (label: string): string => `g-${label}`;
-
-/**
- * The label of a declared group's domain (null for the page's own domain).
- */
-export const groupLabelOfDomain = (domain: unknown): string | null => (typeof domain === 'string' && domain.startsWith('g-') ? domain.slice(2) : null);
 
 // The owner's accounts (`grp:owners`, whatever the owner grant), and the passkey keyrings and
 // Home's keyring that unlock the owner's own devices: they read what the owner reads. The host's
@@ -183,21 +168,10 @@ export async function setGroupPolicy(app: LogApplicationSession, group: string, 
 }
 
 /**
- * Every declared group of a manifest (`{ [label]: declaration }`), validated, with no topic in two groups.
+ * Every declared group of a manifest (`{ [label]: declaration }`), validated.
  */
 export function declaredGroups(manifest: { readonly groups?: unknown } | null | undefined): Record<string, GroupDeclaration> {
   const raw = manifest?.groups ?? {};
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw failure('group_declaration_invalid', '"groups" maps labels to { members, topics }.');
-  const out: Record<string, GroupDeclaration> = {}, owner = new Map<string, string>();
-  for (const [label, decl] of Object.entries(raw)) {
-    out[label] = normalizeGroupDeclaration(label, decl);
-    for (const topic of out[label].topics) {
-      if (owner.has(topic)) throw failure('group_topic_conflict', `Topic ${topic} is declared in both groups.${owner.get(topic)} and groups.${label}; a topic belongs to one group.`);
-      owner.set(topic, label);
-    }
-  }
-  return out;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw failure('group_declaration_invalid', '"groups" maps labels to { members }.');
+  return Object.fromEntries(Object.entries(raw).map(([label, decl]) => [label, normalizeGroupDeclaration(label, decl)]));
 }
-
-/** Topic names any declared group owns (they stay out of the page's default partition). */
-export const groupedTopics = (groups: Readonly<Record<string, Pick<GroupDeclaration, 'topics'>>> | null | undefined): Set<string> => new Set(Object.values(groups ?? {}).flatMap(group => group.topics));

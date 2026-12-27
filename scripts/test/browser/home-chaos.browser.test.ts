@@ -109,7 +109,7 @@ async function buildChaosHomeBundle(): Promise<string> {
             const folders = [...new Set(arr.map(l => l.folder || 'General'))];
             return { value: { links: arr, folders } };
           }
-          if (topic === 'homeAccess') return { value: [] };
+          if (topic === 'access') return { value: [] };
           return { value: null };
         },
       };

@@ -197,6 +197,8 @@ export interface XtermTerminalOptions {
   historyKey?: string | null;
   prompt?: () => string | number;
   onSubmit?: (line: string) => unknown;
+  /** The line being edited, when it changed. It stays in this browser. */
+  onDraft?: ((line: string) => unknown) | null;
   onRawData?: ((data: string) => unknown) | null;
   onComplete?: ((prefix: string) => Promise<string[] | null | undefined>) | null;
   onInterrupt?: (() => unknown) | null;
@@ -227,6 +229,7 @@ export function createXtermTerminal(
     historyKey = null,
     prompt = () => '$',
     onSubmit,
+    onDraft = null,
     onRawData = null,
     onComplete = null,
     onInterrupt = null,
@@ -262,6 +265,7 @@ export function createXtermTerminal(
   const isInlineShell = mode === 'shell' && !rawKeys;
   let lineBuf = '';
   let cursor = 0;
+  let draftTold = '';
   let busy = false;
   let promptActive = false;
   let reverseSearch: { query: string; matchIdx: number; savedLine: string; savedCursor: number } | null = null;
@@ -479,6 +483,10 @@ export function createXtermTerminal(
   const redrawInlinePrompt = (): void => {
     if (!isInlineShell || busy) return;
     promptActive = true;
+    if (lineBuf !== draftTold) {
+      draftTold = lineBuf;
+      onDraft?.(lineBuf);
+    }
     const pfxText = `${prompt()} `;
     const pfx = formatAnsiPrompt();
     const cols = Math.max(term.cols || 80, 1);

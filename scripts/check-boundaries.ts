@@ -45,14 +45,12 @@ const contractCodecImports = new Map<string, Set<string>>([
   ['contract/page-env.ts', new Set(['@chronolog/peer-session/kernel'])],
   // A page stopped at a command: Chronolog OS says which one, loaded only once a page stopped
   ['contract/page-stops.ts', new Set(['@chronolog/wasm-os/stopped'])],
-  // A run that installs packages is written again with them, as Chronolog OS does it: its types, and the
-  // module itself loaded only by such a run
-  ['contract/os-run.ts', new Set(['@chronolog/wasm-os/shapes', '@chronolog/peer-session/log-service'])],
-  ['contract/os-packages.ts', new Set(['@chronolog/wasm-os/browser'])],
+  // A command on a page's OS runs as Chronolog OS runs it, loaded only once one is run
+  ['contract/os-run.ts', new Set(['@chronolog/wasm-os/browser'])],
   // Key handoffs and content requests load these parts of Chronolog only when used
   ['contract/chronolog-keys.ts', new Set(['@chronolog/peer-session'])],
   // A run's output that is a blob (large, or not text) is read as Chronolog OS records it
-  ['contract/sandbox-tools.ts', new Set(['@chronolog/wasm-os/run-output', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
+  ['contract/sandbox-tools.ts', new Set(['@chronolog/wasm-os/run-output', '@chronolog/wasm-os/operation', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   ['contract/proc-debugger.ts', new Set(['@chronolog/wasm-os/run-output'])],
   // A source directory is stored as a content list; the session is named for its type only.
   // Every page loads this, so it takes the light entry and not the kernel

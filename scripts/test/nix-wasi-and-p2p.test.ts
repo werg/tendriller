@@ -67,9 +67,8 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
   assert.equal(published[1].treeRoot, staged.treeRoot);
 });
 
-test('captureForkSeed and seedForkLog preserve interpreter: native for native-only domains', async () => {
+test('captureForkSeed and seedForkLog preserve interpreter: native for a native program', async () => {
   const nativeBinding = {
-    domain: 'os',
     module: 'native:vfs/v1',
     exportName: 'default',
     imports: {},
@@ -83,12 +82,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
   };
   const fakeParent = {
     logId: 'b'.repeat(64),
-    genesis: {
-      domains: [
-        { domain: 'app', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['wm'] },
-        { domain: 'os', privacy: { content: 'public' as const }, isDefaultDomain: false, topics: ['vfs'] },
-      ],
-    },
+    genesis: { settings: {} },
     cas: { has: async () => false, get: async () => null },
     groupOfTopic: () => null,
     holdsGroup: () => true,
@@ -96,6 +90,8 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
     session: {
       authority: { latest: () => ({ registers: { bindings: new Map([['vfs', nativeBinding]]) } }) },
       finality: () => ({ finalThroughMs: 0 }),
+      domains: [{ domain: '/', privacy: { content: 'public' as const } }],
+      domainOf: () => '/',
       getEngine: () => ({}),
     },
   };
@@ -120,7 +116,7 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
     groupOfTopic: () => null,
     holdsGroup: () => true,
     session: {
-      domainOfTopic: (t: string) => (t === 'vfs' ? 'os' : 'app'),
+      domainOf: () => '/',
       bindTopics: async (batch: readonly { topic: string | readonly string[]; interpreter?: string }[]) => {
         boundBatches.push(batch);
         return batch.map(() => ({ ok: true as const }));

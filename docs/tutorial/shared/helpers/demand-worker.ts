@@ -24,14 +24,13 @@
 // Chronolog's page client serves the same itself (`session.demand`, `session.attestation`, ...);
 // demand-session.ts asks the client first and these only when it lacks a call.
 //
-// A target is `{ topic }` and/or `{ domain }`, or `{ factId }`, short names; a build's `at` names
-// a domain and a topic. Each method
+// A target is `{ topic }` or `{ factId }`, a short name; a build's `at` is `{ topic }`. Each method
 // answers null where the Worker's session lacks the call, so the page stands in and says "unknown"
 // or "unavailable" rather than guessing. All but one are local reads or local work, granted with
 // read access: Verify re-runs steps on this device and folds again if one was wrong.
 //
 // `builds.built` is the one that writes: the session claims the build with this device's next
-// attestations (when it attests on a public domain) and reports a claim it contradicts. So it is
+// attestations (when it attests in public) and reports a claim it contradicts. So it is
 // granted to the page's own documents only (admin access: the owner's own device, never an app
 // frame or a peer), and only for a key this Worker computed from its spec, in that spec's format.
 
@@ -48,15 +47,10 @@ export interface WorkerApp {
   session?: Partial<LogSession> | null;
   previews?: LogApplicationSession['previews'];
   demand?: LogApplicationSession['demand'];
-  programBuilds?: (at: { domain: string; topic: string }) => ProgramBuilds | Promise<ProgramBuilds>;
+  programBuilds?: (topic: string) => ProgramBuilds | Promise<ProgramBuilds>;
   attestation?: (topic?: string) => unknown;
   costs?: () => unknown;
   derivationEvidence?: unknown;
-}
-
-export interface BuildAt {
-  domain: string;
-  topic: string;
 }
 
 export interface DemandExtensionsOptions {
@@ -65,12 +59,12 @@ export interface DemandExtensionsOptions {
 
 const EVIDENCE_KEPT = 64;
 
-/** A target the session accepts: `{ topic }` and/or `{ domain }` with short string names, else null. */
+/** A target the session accepts: `{ topic }` or `{ factId }`, a short name, else null. */
 function targetOf(raw: unknown): DemandTarget | null {
   if (!raw || typeof raw !== 'object') return null;
   const given = raw as Record<string, unknown>;
-  const out: { topic?: string; domain?: string; factId?: string } = {};
-  for (const key of ['topic', 'domain', 'factId'] as const) {
+  const out: { topic?: string; factId?: string } = {};
+  for (const key of ['topic', 'factId'] as const) {
     const value = given[key];
     if (value === undefined || value === null) continue;
     if (typeof value !== 'string' || !value || value.length > 200) return null;
@@ -101,11 +95,8 @@ function buildSpecOf(raw: unknown): BuildSpec | null {
   };
 }
 
-/** Where a build is taken or claimed: both a domain and a topic. */
-const buildAtOf = (raw: unknown): BuildAt | null => {
-  const at = targetOf(raw);
-  return at && at.domain && at.topic ? { domain: at.domain, topic: at.topic } : null;
-};
+/** The topic that a build is taken or claimed for. */
+const buildTopicOf = (raw: unknown): string | null => targetOf(raw)?.topic ?? null;
 
 const failure = (code: string) => Object.assign(new Error(code), { code });
 // Chronolog's own `buildKey`, loaded with the kernel the first time a page asks for a key
@@ -127,16 +118,15 @@ export function demandExtensions(app: WorkerApp | null | undefined, { buildKey =
   // Keys this Worker computed, with their spec's format: the only builds a page may claim
   const keyed = new Map<string, string>();
   const builds = new Map<string, Promise<ProgramBuilds>>();
-  const buildsAt = (at: BuildAt): Promise<ProgramBuilds> | null => {
-    const name = `${at.domain}\u0000${at.topic}`;
-    const existing = builds.get(name);
+  const buildsFor = (topic: string): Promise<ProgramBuilds> | null => {
+    const existing = builds.get(topic);
     if (existing) return existing;
     const current = session();
-    const open = typeof app?.programBuilds === 'function' ? app.programBuilds(at)
-      : typeof current?.programBuilds === 'function' ? current.programBuilds(at) : null;
+    const open = typeof app?.programBuilds === 'function' ? app.programBuilds(topic)
+      : typeof current?.programBuilds === 'function' ? current.programBuilds(topic) : null;
     if (open === null) return null;
-    const next = Promise.resolve(open).catch(error => { builds.delete(name); throw error; });
-    builds.set(name, next);
+    const next = Promise.resolve(open).catch(error => { builds.delete(topic); throw error; });
+    builds.set(topic, next);
     return next;
   };
   const demand = () => app?.demand ?? session()?.demand ?? null;
@@ -183,7 +173,7 @@ export function demandExtensions(app: WorkerApp | null | undefined, { buildKey =
       }
       // The session takes a target; an older application takes a topic name
       if (typeof current?.attestation === 'function') return current.attestation(target);
-      if (typeof app?.attestation === 'function' && target.domain === undefined) return app.attestation(target.topic);
+      if (typeof app?.attestation === 'function') return app.attestation(target.topic);
       return null;
     },
     'demand.checkProof': async (raw: unknown = null) => {
@@ -221,17 +211,17 @@ export function demandExtensions(app: WorkerApp | null | undefined, { buildKey =
       return key;
     },
     'builds.find': async (raw: unknown, key: unknown) => {
-      const at = buildAtOf(raw);
-      if (!at) throw targetError();
+      const topic = buildTopicOf(raw);
+      if (topic === null) throw targetError();
       if (typeof key !== 'string' || !HEX64.test(key)) throw failure('BUILD_KEY_INVALID');
-      const held = await buildsAt(at);
+      const held = await buildsFor(topic);
       return held ? held.find(key) ?? null : null;
     },
     'builds.claims': async (raw: unknown, key: unknown) => {
-      const at = buildAtOf(raw);
-      if (!at) throw targetError();
+      const topic = buildTopicOf(raw);
+      if (topic === null) throw targetError();
       if (typeof key !== 'string' || !HEX64.test(key)) throw failure('BUILD_KEY_INVALID');
-      const held = await buildsAt(at);
+      const held = await buildsFor(topic);
       if (typeof held?.claims !== 'function') return null;
       const list = held.claims(key);
       return (Array.isArray(list) ? list : []).slice(0, CLAIMS_KEPT).filter(c => typeof c?.signerHex === 'string' && typeof c.outputRoot === 'string')
@@ -239,12 +229,12 @@ export function demandExtensions(app: WorkerApp | null | undefined, { buildKey =
     },
     // Writes a claim: the page's own documents only (access below), for a key computed here
     'builds.built': async (raw: unknown, key: unknown, programRef: unknown, format: unknown) => {
-      const at = buildAtOf(raw);
-      if (!at) throw targetError();
+      const topic = buildTopicOf(raw);
+      if (topic === null) throw targetError();
       if (typeof key !== 'string' || !keyed.has(key)) throw failure('BUILD_KEY_UNKNOWN');
       if (format !== keyed.get(key)) throw failure('BUILD_FORMAT_MISMATCH');
       if (typeof programRef !== 'string' || !PROGRAM_REF.test(programRef)) throw failure('BUILD_REF_INVALID');
-      const held = await buildsAt(at);
+      const held = await buildsFor(topic);
       if (!held) return false;
       held.built(key, programRef, format as string);
       return true;

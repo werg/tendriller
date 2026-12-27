@@ -225,7 +225,7 @@ export function createDemand({
   const sameTarget = (a: DemandTarget | null, b: DemandTarget | null): boolean => {
     if (a === b) return true;
     if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
-    return a.topic === b.topic && a.domain === b.domain && a.factId === b.factId;
+    return a.topic === b.topic && a.factId === b.factId;
   };
 
   function view(id: string, { target = null, ...meta }: { target?: DemandTarget | null; [meta: string]: unknown } = {}): DemandView {

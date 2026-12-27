@@ -17,17 +17,17 @@ import type { PageEnvKit } from '../../contract/sandbox-tools-types.mjs';
 
 const refOf = (digit: string): string => `cas:sha256-${digit.repeat(64)}`;
 
-type CreateLogDomains = Parameters<typeof createLog>[1]['domains'];
+type CreateLogSettings = Parameters<typeof createLog>[1]['settings'];
 
 /** A page log, executing its own runs. */
-async function openLog(t: TestContext, domains: CreateLogDomains) {
+async function openLog(t: TestContext, settings?: CreateLogSettings) {
   const identity = createLogIdentity();
   const hostIdentity = createLogIdentity();
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
-    domains,
+    settings,
   });
   const app = await LogApplicationSession.open({
     host,
@@ -50,7 +50,6 @@ interface FakeSessionOptions {
   files?: Record<string, string>;
   run?: (update: FakeUpdate) => { exitCode: number; stdout: string; stderr: string };
   refuse?: ((updates: FakeUpdate[]) => string | false) | null;
-  topic?: string;
 }
 
 /** A session whose branch answers `run` and drive reads from `files`; `submit` may refuse. */
@@ -58,11 +57,10 @@ function fakeSession({
   files = {},
   run = () => ({ exitCode: 0, stdout: '', stderr: '' }),
   refuse = null,
-  topic = 'os/dev',
 }: FakeSessionOptions = {}) {
   const ran: FakeUpdate[] = [];
   const reader = {
-    genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['vfs', topic] }] },
+    genesis: { settings: {} },
     async query(_topic: string, input?: unknown) {
       const request = input as { query?: string; arguments?: { path?: string } } | undefined;
       const path = request?.arguments?.path;
@@ -109,11 +107,11 @@ function fakeSession({
 }
 
 test('on a Desktop page: tests by path run, forks compare with a page build, and refusals keep their reason', async t => {
-  const app = await openLog(t, [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/desktop'] }]);
+  const app = await openLog(t);
   const imports = await seedStandardModules(app.cas);
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: imports['chronolog/vfs'], imports })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports })).ok, true);
   await app.sync();
-  await createOs(app, { name: 'desktop', domain: 'app', drive: 'vfs' });
+  await createOs(app, { name: 'desktop', drive: 'vfs' });
   const write = (path: string, text: string) => ({ topic: 'vfs', command: 'writeFile', input: { command: 'writeFile', arguments: { path, text, parents: true } } });
   const seeded = await app.submit({
     operationId: 'seed.tests',
@@ -149,7 +147,7 @@ test('on a Desktop page: tests by path run, forks compare with a page build, and
 });
 
 test('a process replays from a step of its history on the real proc-tree reducer', async t => {
-  const app = await openLog(t, [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs'] }]);
+  const app = await openLog(t);
   const owner = app.publicKeyHex;
   const first = `cas:sha256-${await app.cas.put(new TextEncoder().encode('checkpoint 1'), [], 'public')}`;
   const second = `cas:sha256-${await app.cas.put(new TextEncoder().encode('checkpoint 2'), [], 'public')}`;
@@ -171,7 +169,6 @@ test('a process replays from a step of its history on the real proc-tree reducer
     stepHistory: [at(1, first, 'one'), at(2, second, 'one two')],
   };
   const bound = await app.session.bindTopic({
-    domain: 'app',
     topic: 'procs',
     module: await putProcTreeProgram(app.cas),
     imports: await seedStandardModules(app.cas),
@@ -195,7 +192,7 @@ test('a suite that runs no test fails as no_tests_run in every lane', async () =
     run?: (update: FakeUpdate) => { exitCode: number; stdout: string; stderr: string },
   ) => {
     const { session } = fakeSession({ run });
-    const receipt = await runSandboxTestSuite(session, { topic: 'os/dev', domain: 'app', ...options });
+    const receipt = await runSandboxTestSuite(session, { topic: 'os/dev', ...options });
     return [receipt.ok, receipt.reason, receipt.total];
   };
   const none = [false, 'no_tests_run', 0];
@@ -258,7 +255,7 @@ test('an incremental rebuild drops what a writeTree changed from its cache, and 
     },
   });
   const session = fake<Parameters<typeof createIncrementalHmrSession>[0] & { readonly extensions: object }>({
-    genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev'] }] },
+    genesis: { settings: {} },
     content: { async get(target: string | object) { const hash = typeof target === 'string' ? target : (target as { hash?: string }).hash ?? ''; reads.push(hash); return blobs.get(hash) ?? null; } },
     // The owner reads a drive write's content list (`list.read`)
     extensions: { async call(_name: string, [treeRef]: string[]) { const hash = treeRef.slice('cas:sha256-'.length); reads.push(hash); return blobs.get(hash) ?? null; } },
@@ -311,7 +308,7 @@ test('an incremental rebuild drops what a writeTree changed from its cache, and 
 });
 
 test('an own program is not installed on a page whose content is encrypted', async t => {
-  const app = await openLog(t, [{ domain: 'app', privacy: { content: { group: 'c'.repeat(64) } }, isDefaultDomain: true, topics: ['vfs', 'os/desktop'] }]);
+  const app = await openLog(t, { '/': { readers: { group: 'c'.repeat(64) } } });
   const submitted: unknown[] = [];
   const session = {
     genesis: app.genesis,
@@ -334,7 +331,7 @@ test('an own program is not installed on a page whose content is encrypted', asy
     unavailable: () => ({}),
     diffEnv: async (_app, { lock }) => ({ changed: true, packages: lock.packages, remove: [], updates: [] }),
   };
-  const request = { add: ['./tool.wasm'], topic: 'os/desktop', domain: 'app' };
+  const request = { add: ['./tool.wasm'], topic: 'os/desktop' };
   const plan = await pageEnv(session, kit, { ...request, preview: true });
   assert.ok('installed' in plan && plan.installed[0].name === 'tool');
   await assert.rejects(pageEnv(session, kit, request), { code: 'content_unsupported' });

@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
 import { defineApplication, defineQuery } from '@chronolog/peer-session/browser';
-import { ledgerTopics, tell } from '../vendor/verified-app/owner.js';
+import { moneySettings, tell } from '../vendor/verified-app/owner.js';
 
 export type { UiTheme as Theme } from '../vendor/verified-app/tab.js';
 
@@ -20,12 +20,16 @@ export interface VerifiedPageReleaseResult {
 
 export const tellVerified = async (
   verified: Parameters<typeof tell>[0],
-  files: Omit<Parameters<typeof tell>[1], 'checker' | 'ledger'>,
+  files: Omit<Parameters<typeof tell>[1], 'checker' | 'second' | 'ledger'>,
 ) => tell(verified, {
   ...files,
   checker: await ours('lean-program.wasm'),
+  second: await ours('lean-second.wasm'),
   ...(verified.currency === undefined ? {} : { ledger: { program: await ours('ledger.wasm'), accounts: await ours('account.wasm') } }),
 });
+
+// The ledger's topic, ordered as the rest of the page's log. The root allows as much work as it needs without saying so
+const ledgerTopics = () => ({ ledger: { module: null, settings: moneySettings(undefined).ledger! } });
 
 /**
  * What such a page has in place of a `domain.mjs`. Agents can read what the app stands at, and write nothing, as nobody does but by the app.
@@ -41,5 +45,5 @@ export const verifiedDomain = ({ module, topic, releases, currency }: Parameters
       release: defineQuery<typeof nullQueryInput, VerifiedPageReleaseResult | null>({ description: 'Which release of the app this page runs, and who handed it in.', input: nullQueryInput, topic: releases, query: 'release' }),
     },
   }),
-  topics: { [topic]: { module: null }, [releases]: { module: null }, ...(currency === undefined ? {} : ledgerTopics) },
+  topics: { [topic]: { module: null }, [releases]: { module: null }, ...(currency === undefined ? {} : ledgerTopics()) },
 });

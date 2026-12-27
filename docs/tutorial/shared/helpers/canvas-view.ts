@@ -33,7 +33,6 @@ export type CanvasAction =
   | { type: 'rect'; x: number; y: number; w: number; h: number; color: string };
 export interface CanvasCursor { x: number; y: number; color?: string; }
 export interface RemoteCursor { label?: string | null; cursor: CanvasCursor; at: number; }
-export interface RemoteDraft { label?: string | null; overlay: CanvasGhost; at: number; }
 /** A step of the frame history. */
 export interface CanvasHistoryEntry { frame: CanvasFrame | null; step: number; checkpointRoot?: string | null; label?: string | null; }
 
@@ -390,22 +389,17 @@ function getStaticLayer(canvas: HTMLCanvasElement, frame: CanvasFrame, w: number
   return surface;
 }
 
-function drawGhostOverlay(ctx: Draw2D, ghost: CanvasGhost, label: string | null = null): void {
+function drawGhostOverlay(ctx: Draw2D, ghost: CanvasGhost): void {
   ctx.save();
   ctx.setLineDash([5, 4]);
   ctx.strokeStyle = ghost.color || '#f59e0b';
   ctx.lineWidth = 2;
-  let tagX: number | null = null;
-  let tagY: number | null = null;
   if (ghost.type === 'line') {
     ctx.beginPath(); ctx.moveTo(ghost.x1, ghost.y1); ctx.lineTo(ghost.x2, ghost.y2); ctx.stroke();
-    tagX = ghost.x2; tagY = ghost.y2;
   } else if (ghost.type === 'rect') {
     ctx.strokeRect(ghost.x, ghost.y, ghost.w, ghost.h);
-    tagX = ghost.x + ghost.w; tagY = ghost.y;
   } else if (ghost.type === 'circle') {
     ctx.beginPath(); ctx.arc(ghost.x, ghost.y, ghost.r, 0, Math.PI * 2); ctx.stroke();
-    tagX = ghost.x + ghost.r; tagY = ghost.y;
   } else if (ghost.type === 'polyline' && ghost.points?.length >= 2) {
     ctx.beginPath();
     const first = ghost.points[0]!;
@@ -415,18 +409,6 @@ function drawGhostOverlay(ctx: Draw2D, ghost: CanvasGhost, label: string | null 
       ctx.lineTo(pt[0], pt[1]);
     }
     ctx.stroke();
-    const last = ghost.points[ghost.points.length - 1]!;
-    tagX = last[0]; tagY = last[1];
-  }
-  if (label && tagX !== null && tagY !== null) {
-    ctx.setLineDash([]);
-    ctx.font = '10.5px ui-monospace, monospace';
-    const text = `⚡ ${String(label).slice(0, 12)}`;
-    const tw = (ctx.measureText?.(text).width ?? text.length * 6.5) + 8;
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
-    ctx.fillRect(tagX + 6, tagY - 14, tw, 15);
-    ctx.fillStyle = ghost.color || '#f59e0b';
-    ctx.fillText(text, tagX + 10, tagY - 3);
   }
   ctx.restore();
 }
@@ -435,7 +417,6 @@ const cursorLifetime = 8000;
 
 /**
  * @param remoteCursors expired entries are dropped from it
- * @param remoteDrafts expired entries are dropped from it
  */
 export function drawDisplayList(
   canvas: HTMLCanvasElement,
@@ -443,7 +424,6 @@ export function drawDisplayList(
   ghost: CanvasGhost | null = null,
   remoteCursors: Map<string, RemoteCursor> | null = null,
   pendingOps: readonly CanvasOp[] | null = null,
-  remoteDrafts: Map<string, RemoteDraft> | null = null,
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
@@ -456,7 +436,7 @@ export function drawDisplayList(
   }
   ctx.save();
   ctx.scale(dpr, dpr);
-  const hasOverlay = Boolean(ghost) || (pendingOps && pendingOps.length > 0) || (remoteCursors && remoteCursors.size > 0) || (remoteDrafts && remoteDrafts.size > 0);
+  const hasOverlay = Boolean(ghost) || (pendingOps && pendingOps.length > 0) || (remoteCursors && remoteCursors.size > 0);
   const cachedLayer = hasOverlay && frame && typeof ctx.drawImage === 'function'
     ? getStaticLayer(canvas, frame, w, h, dpr)
     : null;
@@ -470,14 +450,6 @@ export function drawDisplayList(
     ctx.save();
     for (const op of pendingOps) drawSceneOp(ctx, op);
     ctx.restore();
-  }
-
-  if (remoteDrafts && remoteDrafts.size > 0) {
-    const now = Date.now();
-    for (const [id, entry] of remoteDrafts.entries()) {
-      if (!entry?.overlay || now - entry.at > 4_000) { remoteDrafts.delete(id); continue; }
-      drawGhostOverlay(ctx, entry.overlay, entry.label || 'peer');
-    }
   }
 
   if (ghost) {
@@ -514,18 +486,21 @@ function button(label: string, handler: () => unknown): HTMLButtonElement {
   return element;
 }
 
+/** A shape while it is drawn: the same `id` until it is `done`, and each action holds all of it. */
+export interface CanvasStroke { id: number; done: boolean; }
 export interface CanvasAppViewOptions {
   /** A returned promise that rejects takes the optimistic shape back. */
-  onAction?: (action: CanvasAction) => unknown;
+  onAction?: (action: CanvasAction, stroke?: CanvasStroke) => unknown;
   onCursor?: ((cursor: CanvasCursor | null) => unknown) | null;
-  onDraftOverlay?: ((overlay: CanvasGhost | null) => unknown) | null;
+  /** The shape that was being drawn isn't one after all. */
+  onStrokeDropped?: (() => unknown) | null;
   authorLabel?: string;
 }
 
 // Drawing tools: pen, line, rectangle and circle, with undo and clear.
 export function createCanvasAppView(
   container: HTMLElement,
-  { onAction, onCursor = null, onDraftOverlay = null, authorLabel = 'peer' }: CanvasAppViewOptions = {},
+  { onAction, onCursor = null, onStrokeDropped = null, authorLabel = 'peer' }: CanvasAppViewOptions = {},
 ) {
   let tool = 'pen';
   let history: CanvasHistoryEntry[] = [];
@@ -534,6 +509,7 @@ export function createCanvasAppView(
   let liveStep = 0;
   let color = PALETTE[0]!;
   let currentFrame: CanvasFrame | null | undefined = null;
+  let strokeId = 0;
   let dragStart: { x: number; y: number } | null = null;
   let freehandPts: CanvasPoint[] = [];
   let ghost: CanvasGhost | null = null;
@@ -555,7 +531,6 @@ export function createCanvasAppView(
     if (next !== Infinity) cursorTimer = setTimeout(expireCursors, next);
     scheduleRender();
   }
-  const remoteDrafts = new Map<string, RemoteDraft>();
 
   const wrap = document.createElement('div');
   wrap.className = 'canvas-app';
@@ -567,7 +542,7 @@ export function createCanvasAppView(
   metaEl.className = 'canvas-meta';
   metaEl.textContent = '0 shapes';
 
-  const send = (action: CanvasAction) => onAction?.(action);
+  const send = (action: CanvasAction, done?: CanvasStroke) => onAction?.(action, done);
   const actionButton = (label: string, type: 'undo' | 'clear') => button(label, () => void send({ type }));
 
   const tools = ['pen', 'line', 'rect', 'circle'];
@@ -628,7 +603,7 @@ export function createCanvasAppView(
     }
     const frame = preview ? preview.frame : currentFrame;
     const overlays = preview || !pendingOps.length ? null : pendingOps.map(item => item.op);
-    drawDisplayList(canvas, frame, preview ? null : ghost, preview ? null : remoteCursors, overlays, preview ? null : remoteDrafts);
+    drawDisplayList(canvas, frame, preview ? null : ghost, preview ? null : remoteCursors, overlays);
   }
 
   function scheduleRender() {
@@ -668,12 +643,17 @@ export function createCanvasAppView(
 
   function selectPreview(entry: CanvasHistoryEntry | null) {
     preview = entry;
+    dropStroke();
+    renderScrubber();
+    render();
+  }
+
+  function dropStroke() {
+    const shown = ghost !== null;
     dragStart = null;
     freehandPts = [];
     ghost = null;
-    onDraftOverlay?.(null);
-    renderScrubber();
-    render();
+    if (shown) onStrokeDropped?.();
   }
 
   range.oninput = () => selectPreview(history[Number(range.value)] ?? null);
@@ -690,9 +670,31 @@ export function createCanvasAppView(
     };
   };
 
+  /** The shape from `start` to `p`, as the app draws it. */
+  function drawn(start: { x: number; y: number }, pts: CanvasPoint[], p: { x: number; y: number }): CanvasAction {
+    const label = authorLabel.slice(0, 6);
+    if (tool === 'pen') {
+      return pts.length >= 2 ? { type: 'polyline', points: [...pts], color, width: 3 } : { type: 'circle', x: start.x, y: start.y, r: 8, color, label };
+    }
+    const far = Math.hypot(p.x - start.x, p.y - start.y);
+    if (tool === 'line') {
+      return far < 4 ? { type: 'circle', x: start.x, y: start.y, r: 16, color, label } : { type: 'line', x1: start.x, y1: start.y, x2: p.x, y2: p.y, color, width: 4 };
+    }
+    if (tool === 'circle') return { type: 'circle', x: start.x, y: start.y, r: Math.max(14, Math.round(far)), color, label };
+    return {
+      type: 'rect',
+      x: Math.min(start.x, p.x),
+      y: Math.min(start.y, p.y),
+      w: Math.max(24, Math.abs(p.x - start.x)),
+      h: Math.max(20, Math.abs(p.y - start.y)),
+      color,
+    };
+  }
+
   canvas.addEventListener('pointerdown', event => {
     if (preview || event.button > 0) return;
     canvas.setPointerCapture?.(event.pointerId);
+    strokeId += 1;
     dragStart = toCoords(event);
     freehandPts = [[dragStart.x, dragStart.y]];
     ghost = null;
@@ -724,17 +726,14 @@ export function createCanvasAppView(
       const r = Math.max(10, Math.round(Math.hypot(p.x - dragStart.x, p.y - dragStart.y)));
       ghost = { type: 'circle', x: dragStart.x, y: dragStart.y, r, color };
     }
-    onDraftOverlay?.(ghost);
+    void send(drawn(dragStart, freehandPts, p), { id: strokeId, done: false });
     scheduleRender();
   });
 
   canvas.addEventListener('pointerleave', () => onCursor?.(null));
 
   canvas.addEventListener('pointercancel', () => {
-    dragStart = null;
-    freehandPts = [];
-    ghost = null;
-    onDraftOverlay?.(null);
+    dropStroke();
     scheduleRender();
   });
 
@@ -742,34 +741,10 @@ export function createCanvasAppView(
     if (!dragStart || preview) return;
     const p = toCoords(event);
     const start = dragStart;
-    const pts = freehandPts;
+    const action = drawn(start, freehandPts, p);
     dragStart = null;
     freehandPts = [];
     ghost = null;
-    onDraftOverlay?.(null);
-    let action: CanvasAction | null = null;
-    if (tool === 'pen') {
-      action = pts.length >= 2
-        ? { type: 'polyline', points: pts, color, width: 3 }
-        : { type: 'circle', x: start.x, y: start.y, r: 8, color, label: authorLabel.slice(0, 6) };
-    } else if (tool === 'line') {
-      const moved = Math.hypot(p.x - start.x, p.y - start.y);
-      action = moved < 4
-        ? { type: 'circle', x: start.x, y: start.y, r: 16, color, label: authorLabel.slice(0, 6) }
-        : { type: 'line', x1: start.x, y1: start.y, x2: p.x, y2: p.y, color, width: 4 };
-    } else if (tool === 'circle') {
-      const r = Math.max(14, Math.round(Math.hypot(p.x - start.x, p.y - start.y)));
-      action = { type: 'circle', x: start.x, y: start.y, r, color, label: authorLabel.slice(0, 6) };
-    } else {
-      action = {
-        type: 'rect',
-        x: Math.min(start.x, p.x),
-        y: Math.min(start.y, p.y),
-        w: Math.max(24, Math.abs(p.x - start.x)),
-        h: Math.max(20, Math.abs(p.y - start.y)),
-        color,
-      };
-    }
     const optOp = optimisticOpFor(action);
     const pendingEntry = optOp ? { step: liveStep, op: optOp } : null;
     if (pendingEntry) {
@@ -777,7 +752,7 @@ export function createCanvasAppView(
       if (pendingOps.length > 16) pendingOps.shift();
     }
     render();
-    const settled = send(action) as Partial<Promise<unknown>> | null | undefined;
+    const settled = send(action, { id: strokeId, done: true }) as Partial<Promise<unknown>> | null | undefined;
     if (pendingEntry && settled && typeof settled.then === 'function') {
       void (settled as Promise<unknown>).catch(() => {
         const idx = pendingOps.indexOf(pendingEntry);
@@ -800,11 +775,6 @@ export function createCanvasAppView(
         remoteCursors.set(from, { label, cursor, at: Date.now() });
         cursorTimer ??= setTimeout(expireCursors, cursorLifetime);
       }
-      scheduleRender();
-    },
-    setRemoteDraft(from: string, label: string | null | undefined, overlay: CanvasGhost | null | undefined) {
-      if (!overlay) remoteDrafts.delete(from);
-      else remoteDrafts.set(from, { label, overlay, at: Date.now() });
       scheduleRender();
     },
     /**

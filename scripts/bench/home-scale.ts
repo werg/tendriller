@@ -132,14 +132,13 @@ const total = (calls: Record<string, CallCounter>, key: keyof CallCounter): numb
   Object.values(calls).reduce((n, c) => n + c[key], 0);
 const ids = (n: number): string[] => Array.from({ length: n }, (_, i) => `acct${String(i).padStart(6, '0')}`);
 
-/** A log on `service` with one public domain whose owner may bind (a Home, a page): its owner's application session. */
-async function ownedLog(service: LogService, { accountId = 'acct:owner', domain = 'home' } = {}) {
+/** A public log on `service` whose owner may bind (a Home, a page): its owner's application session. */
+async function ownedLog(service: LogService, { accountId = 'acct:owner' } = {}) {
   const owner = createLogIdentity();
   const genesis = await createLog(service, {
     // Signed-in accounts write by default (createLog's default grants)
     creator: owner,
     creatorAccountId: accountId,
-    domains: [{ domain, privacy: { content: 'public' }, isDefaultDomain: true, topics: [domain] }],
   });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
@@ -156,7 +155,7 @@ async function homePublish(n: number) {
   await watch.flush();
   // A page that follows Home (declares Home as an authority source and grants `from:home/*`)
   const page = countedService();
-  const { app: pageApp } = await ownedLog(page.api, { domain: 'notes' });
+  const { app: pageApp } = await ownedLog(page.api);
   await pageApp.setSource('home', { logId: homeApp.logId });
   await pageApp.grant({ subject: 'from:home/admin', role: 'admin', target: 'page' });
   await pageApp.grant({ subject: 'from:home/writer', role: 'writer', target: 'page' });
@@ -234,15 +233,13 @@ async function pageOpen() {
   const home = countedService();
   const { app: homeApp } = await ownedLog(home.api);
   const rosterKeyring = createLogIdentity();
-  const rosterLogId = (
-    await createLog(home.api, {
-      creator: rosterKeyring,
-      creatorAccountId: 'host:team-roster',
-      domains: [{ domain: 'roster', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['roster'] }],
-      grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }],
-    })
-  ).logId;
-  const roster = new LogSession({ logId: rosterLogId, identity: rosterKeyring, host: home.api, domains: [] });
+  const rosterGenesis = await createLog(home.api, {
+    creator: rosterKeyring,
+    creatorAccountId: 'host:team-roster',
+    grants: [{ subject: '@signed-in', role: 'reader', target: 'page' }],
+  });
+  const rosterLogId = rosterGenesis.logId;
+  const roster = new LogSession({ logId: rosterLogId, genesis: rosterGenesis, identity: rosterKeyring, host: home.api });
   await roster.bootFromHost();
   await roster.submitAuthority(ids(50).map((accountId) => ({ relation: 'grant', subject: `acct:${accountId}`, role: 'writer', target: 'page' })));
 
@@ -351,7 +348,7 @@ async function guardians(k: number) {
     const genesis = await createLog(service, {
       creator: owner,
       creatorAccountId: `owner-${i}`,
-      domains: [{ domain: 'home', privacy: { content: { group } }, isDefaultDomain: true, topics: ['homeAccess'] }],
+      settings: { '/': { readers: { group } } },
       initialGroups: [groupEpoch(group, generateEpochKey())],
     });
     const homeId = `home${String.fromCharCode(97 + (i % 26))}${'abcdefg'.slice(0, 7)}${String.fromCharCode(97 + (Math.floor(i / 26) % 26))}`.slice(0, 12);

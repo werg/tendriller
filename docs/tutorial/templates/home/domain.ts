@@ -256,7 +256,7 @@ const applicationProgram = {
 };
 `;
 
-// Vault-only Roll secrets (`homeVault`) in the dedicated `vault` key group.
+// Vault-only Roll secrets (`vault`) in the dedicated `vault` key group.
 // The boxes are what keeps the secrets from the person's other devices: a device that governs Home
 // reads every key group of it, this one too. So only a device the vault was sealed to (`holders`)
 // writes it, or an administrator while none of those reads Home. Agents are always rejected.
@@ -362,9 +362,9 @@ const applicationProgram = {
 };
 `;
 
-// Home's Faceted Device Delegation Matrix & Roll cache (`homeFacets`) in the `access` key group.
+// Home's Faceted Device Delegation Matrix & Roll cache (`access/facets`) in the `access` key group.
 // Readable by ALL Home owner devices (including daily `'delegated'` devices); agents excluded.
-// Daily devices unwrap ONLY their own HPKE-sealed seasonal credentials without touching `homeVault`.
+// Daily devices unwrap ONLY their own HPKE-sealed seasonal credentials without touching `vault`.
 // The vault is sealed to the devices this list calls `vault_prover`, so only one of those changes who
 // is on it, what a device may do and the passes. An administrator does while no such device reads
 // Home (none yet, or all lost and removed). Any other device lists itself and its own keys.
@@ -722,17 +722,17 @@ const applicationProgram = {
 
 export const topics = {
   home: { module: 'app/home' },
-  homeAccess: { module: 'app/home-access' },
-  homeFacets: { module: 'app/home-facets', builtins: { 'chronolog:crypto': 'crypto@6' } },
-  homeVault: { module: 'app/home-vault', builtins: { 'chronolog:crypto': 'crypto@6' } },
+  access: { module: 'app/home-access' },
+  'access/facets': { module: 'app/home-facets', builtins: { 'chronolog:crypto': 'crypto@6' } },
+  vault: { module: 'app/home-vault', builtins: { 'chronolog:crypto': 'crypto@6' } },
 };
 
 // Home's access directory & facets matrix are shared across the owner's devices (no agents).
-// Home's Roll vault (`homeVault`) is in a key group of its own, for the owner's devices (they govern
+// Home's Roll vault (`vault`) is in a key group of its own, for the owner's devices (they govern
 // Home) and its recovery; its secrets are sealed once more, to the devices that hold the vault.
 export const groups = {
-  access: { members: ['owner', 'home-recovery'], agents: false, topics: ['homeAccess', 'homeFacets'] },
-  vault: { members: ['home-recovery'], agents: false, topics: ['homeVault'] },
+  access: { members: ['owner', 'home-recovery'], agents: false },
+  vault: { members: ['home-recovery'], agents: false },
 };
 
 const homeAccessId = { type: 'string', pattern: '^[0-9a-f]{64}$', minLength: 64, maxLength: 64 } as const satisfies ApplicationInputSchema;
@@ -829,28 +829,28 @@ export const definition = defineApplication({
   commands: {
     linkHomeAccess: defineCommand({
       description:'Keep the secret of the Home keyring a page enrolled (the page log, its origin and Home page id).',
-      topic:'homeAccess',command:'link',
+      topic:'access',command:'link',
       input:{type:'object',properties:{logId:homeAccessId,secret:homeAccessId,origin:{type:'string',maxLength:256},
         pageId:{type:'string',pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$',maxLength:64}},required:['logId','secret','origin','pageId']},
     }),
     unlinkHomeAccess: defineCommand({
       description:'Forget a page\'s Home link (its keyring stays on the page until its administrator removes it).',
-      topic:'homeAccess',command:'unlink',
+      topic:'access',command:'unlink',
       input:{type:'object',properties:{logId:homeAccessId},required:['logId']},
     }),
     confirmHomeDevices: defineCommand({
       description:'Say that these devices of the account are the person\'s own, so their other devices do not ask again.',
-      topic:'homeAccess',command:'confirm',
+      topic:'access',command:'confirm',
       input:{type:'object',properties:{devices:{type:'array',items:homeAccessId,maxItems:500}},required:['devices']},
     }),
     keepDeviceRemoval: defineCommand({
       description:'Keep that a device of the owner is being removed from Home and the pages, until every page has.',
-      topic:'homeAccess',command:'removal',
+      topic:'access',command:'removal',
       input:{type:'object',properties:{device:removedDevice,label:{type:'string',maxLength:200}},required:['device','label']},
     }),
     noteDeviceRemoval: defineCommand({
       description:'Note how far the removal of a device is: what changed. Nothing once it is finished.',
-      topic:'homeAccess',command:'removal-step',
+      topic:'access',command:'removal-step',
       input:{type:'object',properties:{device:removedDevice,
         browser:{anyOf:[{type:'null'},{type:'string',pattern:'^[0-9a-f]{32}$'}]},visit:homeAccessId,
         keep:{type:'array',maxItems:512,items:{type:'string',maxLength:3904}},
@@ -859,7 +859,7 @@ export const definition = defineApplication({
     }),
     finishDeviceRemoval: defineCommand({
       description:'Every page has removed the device.',
-      topic:'homeAccess',command:'removal-done',
+      topic:'access',command:'removal-done',
       input:{type:'object',properties:{device:removedDevice},required:['device']},
     }),
     upsertLink: defineCommand({
@@ -881,7 +881,7 @@ export const definition = defineApplication({
     }),
     setHomeVault: defineCommand({
       description: 'Store ML-KEM-768 HPKE-sealed Membership Roll secrets inside the vault key group (per-prover + recovery recipients only).',
-      topic: 'homeVault', command: 'set',
+      topic: 'vault', command: 'set',
       input: {
         type: 'object',
         properties: {
@@ -919,12 +919,12 @@ export const definition = defineApplication({
     }),
     clearHomeVault: defineCommand({
       description: 'Clear encrypted Membership Roll secrets from the vault key group.',
-      topic: 'homeVault', command: 'clear',
+      topic: 'vault', command: 'clear',
       input: { type: 'object', properties: {} },
     }),
     syncHomeRoll: defineCommand({
       description: 'Store verified zero-leak Membership Roll public seats bundle and metadata.',
-      topic: 'homeFacets', command: 'sync_roll',
+      topic: 'access/facets', command: 'sync_roll',
       input: {
         type: 'object',
         properties: {
@@ -991,7 +991,7 @@ export const definition = defineApplication({
     }),
     registerFacetDevice: defineCommand({
       description: 'Register a Home device and its security tier (vault_prover or daily_delegated).',
-      topic: 'homeFacets', command: 'register_device',
+      topic: 'access/facets', command: 'register_device',
       input: {
         type: 'object',
         properties: {
@@ -1015,8 +1015,8 @@ export const definition = defineApplication({
       },
     }),
     setVaultRecoveryKeyrings: defineCommand({
-      description: 'Record the authorized guardian and recovery keyring ids that hold sealed boxes in homeVault.',
-      topic: 'homeFacets', command: 'set_recovery_keyrings',
+      description: 'Record the authorized guardian and recovery keyring ids that hold sealed boxes in the vault.',
+      topic: 'access/facets', command: 'set_recovery_keyrings',
       input: {
         type: 'object',
         properties: {
@@ -1027,7 +1027,7 @@ export const definition = defineApplication({
     }),
     revokeFacetDevice: defineCommand({
       description: 'Revoke a device and clear its facet grants and seasonal delegations.',
-      topic: 'homeFacets', command: 'revoke_device',
+      topic: 'access/facets', command: 'revoke_device',
       input: {
         type: 'object',
         properties: {
@@ -1039,7 +1039,7 @@ export const definition = defineApplication({
     }),
     createHomeFacet: defineCommand({
       description: 'Create or update a Named or Keyless ZK Pseudonym facet.',
-      topic: 'homeFacets', command: 'create_facet',
+      topic: 'access/facets', command: 'create_facet',
       input: {
         type: 'object',
         properties: {
@@ -1068,7 +1068,7 @@ export const definition = defineApplication({
     }),
     setDeviceFacetGrant: defineCommand({
       description: 'Grant or update a device capability role on a facet.',
-      topic: 'homeFacets', command: 'set_grant',
+      topic: 'access/facets', command: 'set_grant',
       input: {
         type: 'object',
         properties: {
@@ -1097,7 +1097,7 @@ export const definition = defineApplication({
     }),
     putFacetDeviceKey: defineCommand({
       description: 'Publish a device derived public key for a facet, place, and season.',
-      topic: 'homeFacets', command: 'put_device_key',
+      topic: 'access/facets', command: 'put_device_key',
       input: {
         type: 'object',
         properties: {
@@ -1113,7 +1113,7 @@ export const definition = defineApplication({
     }),
     putFacetDelegation: defineCommand({
       description: 'Store an HPKE-sealed seasonal ZK facet credential for a device.',
-      topic: 'homeFacets', command: 'put_delegation',
+      topic: 'access/facets', command: 'put_delegation',
       input: {
         type: 'object',
         properties: {
@@ -1152,7 +1152,7 @@ export const definition = defineApplication({
     }),
     clearFacetDelegations: defineCommand({
       description: 'Clear seasonal delegations (e.g. after emergency lasting secret rotation).',
-      topic: 'homeFacets', command: 'clear_delegations',
+      topic: 'access/facets', command: 'clear_delegations',
       input: {
         type: 'object',
         properties: {
@@ -1165,22 +1165,22 @@ export const definition = defineApplication({
   queries: {
     homeAccessEntry: defineQuery<typeof homeAccessEntryInput, HomeAccessEntry | null>({
       description:'Read one linked page (never its secret), optionally matching its browser origin.',
-      topic:'homeAccess',query:'entry',
+      topic:'access',query:'entry',
       input: homeAccessEntryInput,
     }),
     homeAccessEntries: defineQuery<typeof homeAccessEntriesInput, HomeAccessEntry[]>({
       description:'List linked pages without their secrets.',
-      topic:'homeAccess',query:'list',
+      topic:'access',query:'list',
       input: homeAccessEntriesInput,
     }),
     homeVaultSummary: defineQuery<typeof homeVaultSummaryInput, HomeVaultSummary | null>({
       description: 'Read vault metadata (never raw secrets).',
-      topic: 'homeVault', query: 'summary',
+      topic: 'vault', query: 'summary',
       input: homeVaultSummaryInput,
     }),
     homeFacetsState: defineQuery<typeof homeFacetsStateInput, HomeFacetsState>({
       description: 'Read Home facets, devices, grants, and seasonal delegation metadata.',
-      topic: 'homeFacets', query: 'state',
+      topic: 'access/facets', query: 'state',
       input: homeFacetsStateInput,
     }),
     directory: defineQuery<typeof homeDirectoryInput, HomeDirectoryResult>({
@@ -1192,9 +1192,9 @@ export const definition = defineApplication({
 });
 
 export const HOME_REDUCER_SOURCE = pinApplicationInterface(homeProgramSource, { topic: 'home', ...definition, diagnosticQuery: true });
-export const HOME_ACCESS_REDUCER_SOURCE = pinApplicationInterface(homeAccessProgramSource, { topic: 'homeAccess', ...definition });
-export const HOME_VAULT_REDUCER_SOURCE = pinApplicationInterface(homeVaultProgramSource, { topic: 'homeVault', ...definition });
-export const HOME_FACETS_REDUCER_SOURCE = pinApplicationInterface(homeFacetsProgramSource, { topic: 'homeFacets', ...definition });
+export const HOME_ACCESS_REDUCER_SOURCE = pinApplicationInterface(homeAccessProgramSource, { topic: 'access', ...definition });
+export const HOME_VAULT_REDUCER_SOURCE = pinApplicationInterface(homeVaultProgramSource, { topic: 'vault', ...definition });
+export const HOME_FACETS_REDUCER_SOURCE = pinApplicationInterface(homeFacetsProgramSource, { topic: 'access/facets', ...definition });
 export const imports = {
   'app/home': HOME_REDUCER_SOURCE,
   'app/home-access': HOME_ACCESS_REDUCER_SOURCE,

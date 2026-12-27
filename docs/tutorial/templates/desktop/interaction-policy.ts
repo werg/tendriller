@@ -37,34 +37,11 @@ export function terminalInputPolicy({ appName, data, tty, prompt = '' }: Termina
   return posixTerminalInputPolicy({ data, tty, prompt, stagedEditor: isNanoEditor(appName) });
 }
 
-export function canvasInputPolicy(action: { type?: string } | null | undefined) {
-  return { barrier: action?.type === 'clear' };
-}
-
 export function viewInputPolicy(action: string) {
   return {
     barrier: action === 'reset' || action === 'export_csv',
     replaceKey: action === 'filter' || action === 'sort' ? 'view:' + action : undefined,
   };
-}
-
-// An editor's original file can change while its save prompt is still open.
-// Other write targets (including Save As) are checked from the simulated writes.
-export function draftPaths(proc: { argv?: readonly string[]; cwd?: string } | null | undefined): string[] {
-  const [name, ...args] = proc?.argv ?? [];
-  if (!isNanoEditor(name)) return [];
-  const paths: string[] = [];
-  for (const arg of args) {
-    if (!arg || arg.startsWith('-') || arg.startsWith('+')) continue;
-    const path = arg.startsWith('/') ? arg : (proc?.cwd || '/mnt') + '/' + arg;
-    const parts: string[] = [];
-    for (const part of path.split('/')) {
-      if (part === '..') parts.pop();
-      else if (part && part !== '.') parts.push(part);
-    }
-    if (parts.shift() === 'mnt' && parts.length) paths.push('/' + parts.join('/'));
-  }
-  return paths;
 }
 
 // An exit choice can open without executing the program. Other Nano

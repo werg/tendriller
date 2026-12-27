@@ -1,6 +1,6 @@
 // The types of session/log-page.ts, which exports each of them under the same name.
 import type { BytesStore } from '@chronolog/peer-session';
-import type { LogApplicationSession, LogPrincipalIdentity, LogServiceApi, OpenLogApplicationOptions, SettlementPolicy, connectLogService, notaryPolicy } from '@chronolog/peer-session/log-service';
+import type { LogApplicationSession, LogPrincipalIdentity, LogServiceApi, OpenLogApplicationOptions, SettlementPolicy, connectLogService, createLog, notaryPolicy } from '@chronolog/peer-session/log-service';
 import type { FetchDepartures, InviteEmail } from './log-admission.ts';
 import type { CentralAccessOffer } from './log-central-access.ts';
 import type { ForkIdentity, ForkSeed } from './log-forks.ts';
@@ -10,6 +10,9 @@ import type { IcePolicy } from './ice-policy.ts';
 
 /** The windows of a settlement policy (`slackMs`, `intervalMs`, `maxFutureSkewMs`): never who signs. */
 export type SettlementTiming = NonNullable<Parameters<typeof notaryPolicy>[1]>;
+
+/** What a topic sets for itself and all below it as a log begins: who reads it, who orders it, its limits. */
+export type TopicSettings = NonNullable<Parameters<typeof createLog>[1]['settings']>[string];
 
 /** What the page host tells a device about the page's log (`_tendril/log/page`, server/src/log-service.ts). */
 export interface PageLogInfo {
@@ -72,10 +75,8 @@ export interface PageTopicBinding {
   readonly config?: unknown;
   /** Builtin capabilities granted to the topic's program (for example `{ 'chronolog:crypto': 'crypto@6' }`). */
   readonly builtins?: Readonly<Record<string, string>>;
-  /** The domain the topic folds in (1–16 lowercase letters and digits), apart from the app's topics. */
-  readonly domain?: string;
-  /** The most that one entry in that domain may spend being computed, where Chronolog's own limit is too little, as for a ledger. A log fixes it as it begins. */
-  readonly factFuel?: number;
+  /** What the topic sets for itself and all below it as the log begins, such as an `order` of its own or more fuel (`limits`), as a ledger needs. */
+  readonly settings?: TopicSettings;
 }
 export type PageTopics = Readonly<Record<string, PageTopicBinding>>;
 

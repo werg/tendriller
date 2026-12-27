@@ -118,7 +118,6 @@ const RAW_DEVBOX_MCP_TOOL_SPECS: readonly DevBoxMcpToolSpec[] = [
     readOnly: true,
     properties: {
       topic: { type: 'string', minLength: 1, maxLength: 128 },
-      domain: { type: 'string', minLength: 1, maxLength: 64 },
       drive: { type: 'string', minLength: 1, maxLength: 64 },
       pageDir: { type: 'string', maxLength: 256 },
       kind: { type: 'string', enum: ['auto', 'js', 'typecheck', 'python', 'c'] },
@@ -144,7 +143,6 @@ const RAW_DEVBOX_MCP_TOOL_SPECS: readonly DevBoxMcpToolSpec[] = [
     scope: 'applications:read',
     readOnly: true,
     properties: {
-      domain: { type: 'string', minLength: 1, maxLength: 64 },
       topic: { type: 'string', minLength: 1, maxLength: 128 },
       drive: { type: 'string', minLength: 1, maxLength: 64 },
       candidates: {
@@ -188,7 +186,6 @@ const RAW_DEVBOX_MCP_TOOL_SPECS: readonly DevBoxMcpToolSpec[] = [
       pid: { type: 'string', minLength: 1, maxLength: 64 },
       procsTopic: { type: 'string', minLength: 1, maxLength: 64 },
       vfsTopic: { type: 'string', minLength: 1, maxLength: 64 },
-      domain: { type: 'string', minLength: 1, maxLength: 64 },
       fromFrame: { type: 'object' },
       patchFiles: {
         type: 'array',
@@ -229,7 +226,7 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null &
 export function sandboxMcpToolAccess(name: string, params: unknown = {}): 'read' | 'write' {
   const p = isPlainObject(params) ? params : {};
   if (name === 'page_tool_run') return p.preview !== false ? 'read' : 'write';
-  if (name === 'page_os_exec') return (p.preview === true || p.ephemeral === 'always') ? 'read' : 'write';
+  if (name === 'page_os_exec') return p.preview === true ? 'read' : 'write';
   if (name === 'page_fs_read' || name === 'page_notebook_read' || name === 'page_env_read') return 'read';
   if (name === 'page_fs_write' || name === 'page_notebook_run') return 'write';
   if (name === 'page_fork_and_test') {
@@ -267,7 +264,6 @@ export async function dispatchSandboxMcpTool(
     }
     return invokeLogTool(session, {
       topic: p.topic.trim(),
-      ...str('domain'),
       ...str('command'),
       ...str('cmd'),
       ...(Array.isArray(p.argv) ? { argv: p.argv } : {}),
@@ -276,20 +272,17 @@ export async function dispatchSandboxMcpTool(
       ...(isPlainObject(p.input) ? { input: p.input } : {}),
       ...(Array.isArray(p.writes) ? { writes: p.writes } : {}),
       preview: p.preview !== false,
-      ...str('ephemeral'),
     });
   }
 
   if (name === 'page_os_exec') {
     return execOsSandbox(session, {
       ...str('topic'),
-      ...str('domain'),
       ...str('cmd'),
       ...(Array.isArray(p.argv) ? { argv: p.argv } : {}),
       ...str('cwd'),
       ...str('stdin'),
       preview: p.preview === true,
-      ...str('ephemeral'),
       ...str('operationId'),
     });
   }
@@ -313,7 +306,6 @@ export async function dispatchSandboxMcpTool(
       ignoreCase: p.ignoreCase === true,
       ...str('drive'),
       ...str('topic'),
-      ...str('domain'),
       ...str('operationId'),
       ...(p.expectedVersion === null ? { expectedVersion: null } : {}),
       ...str('expectedVersion'),
@@ -326,7 +318,6 @@ export async function dispatchSandboxMcpTool(
       ...str('cmd'),
       ...(Array.isArray(p.edits) ? { edits: p.edits } : {}),
       ...str('topic'),
-      ...str('domain'),
       ...str('drive'),
       publishOnPass: p.publishOnPass === true,
       ...str('proposeTitle'),
@@ -348,7 +339,6 @@ export async function dispatchSandboxMcpTool(
       ...str('childPid'),
       ...(typeof p.maxQuanta === 'number' ? { maxQuanta: p.maxQuanta } : {}),
       ...str('topic'),
-      ...str('domain'),
       deviceKey: deviceKey ?? session.publicKeyHex ?? null,
     });
   }
@@ -445,7 +435,6 @@ export async function dispatchSandboxMcpTool(
     return runSourceCheck(session, {
       ...str('ref'),
       ...str('topic'),
-      ...str('domain'),
       ...str('drive'),
       ...str('cmd'),
       lint: p.lint !== false,
@@ -458,7 +447,6 @@ export async function dispatchSandboxMcpTool(
   if (name === 'page_test') {
     return runSandboxTestSuite(session, {
       ...str('topic'),
-      ...str('domain'),
       ...str('drive'),
       ...str('pageDir'),
       kind: typeof p.kind === 'string' ? p.kind : 'auto',
@@ -469,7 +457,6 @@ export async function dispatchSandboxMcpTool(
 
   if (name === 'page_machine_fork') {
     return runSpeculativeMachineForks(session, {
-      ...str('domain'),
       ...str('topic'),
       ...str('drive'),
       candidates: Array.isArray(p.candidates) ? p.candidates : [],
@@ -484,7 +471,6 @@ export async function dispatchSandboxMcpTool(
     const proc = (await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null)) as ProcSnapshot | null;
     if (op === 'replay') {
       return replayProcFromFrame(session, {
-        ...str('domain'),
         procsTopic,
         ...str('vfsTopic'),
         pid,

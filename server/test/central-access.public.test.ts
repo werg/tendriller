@@ -45,7 +45,7 @@ async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string
   const key = generateEpochKey();
   const genesis = await createLog(client(h), {
     creator: owner, creatorAccountId: h.account!,
-    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    settings: { '/': { readers: { group } } },
     trustedIssuers: [page.issuerPublicKeyHex],
     grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],

@@ -120,7 +120,6 @@ export interface PublishedPrivateRelease {
 
 /** A releases topic's binding (`bindTopic`). */
 export interface ReleasesBinding {
-  readonly domain: string;
   readonly topic: string;
   readonly module: string;
   readonly exportName: 'default';
@@ -241,9 +240,10 @@ export default {
 };
 `;
 
-/** The encrypted topic holding a domain's private releases. */
+const RELEASES = 'tendriller.releases';
+/** The topic with the app's releases, or in a declared group (`domain` is its label) with the group's, which its key encrypts. */
 export const releasesTopic = (domain: string): string =>
-  domain === 'app' ? 'tendriller.releases' : `tendriller.releases.${domain}`;
+  domain === '/' ? RELEASES : `${domain}/${RELEASES}`;
 
 export async function sha256Hex(bytes: Uint8Array | ArrayBuffer): Promise<string> {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -357,7 +357,7 @@ export async function privateReleaseTreeRoot(files: readonly PrivateReleaseFile[
 function privateDomains(app: LogApplicationSession): { domain: string; group: string; key: string }[] {
   return (app.session.domains ?? []).flatMap(spec => {
     const group = domainLabel(spec);
-    return group && HEX32.test(group) ? [{ domain: spec.domain, group, key: spec.isDefaultDomain ? 'default' : group }] : [];
+    return group && HEX32.test(group) ? [{ domain: spec.domain, group, key: spec.domain === '/' ? 'default' : group }] : [];
   });
 }
 
@@ -368,7 +368,7 @@ function privateDomains(app: LogApplicationSession): { domain: string; group: st
 function releaseDomains(app: LogApplicationSession): ReleaseDomain[] {
   const domains: ReleaseDomain[] = privateDomains(app);
   if (domains.some(d => d.key === 'default')) return domains;
-  const own = (app.session.domains ?? []).find(spec => spec.isDefaultDomain && domainLabel(spec) === 'public');
+  const own = (app.session.domains ?? []).find(spec => spec.domain === '/' && domainLabel(spec) === 'public');
   return own ? [...domains, { domain: own.domain, group: null, key: 'default', public: true }] : domains;
 }
 
@@ -379,7 +379,7 @@ const readsDomain = (app: LogApplicationSession, target: ReleaseDomain): boolean
 function domainFor(app: LogApplicationSession, group = 'default'): ReleaseDomain {
   const domains = releaseDomains(app);
   const found = group === 'default' ? domains.find(d => d.key === 'default')
-    : domains.find(d => d.group === group || d.domain === `g-${group}`);
+    : domains.find(d => d.group === group || d.domain === group);
   if (!found) {
     if (!domains.length) throw fail('encrypted_publication_unsupported', 'Encrypted publication needs a private page.');
     throw fail('group_unknown', `Key group "${group}" is not one of this page's groups.`);
@@ -525,7 +525,7 @@ async function releasesBinding(app: LogApplicationSession, { domain }: { readonl
   const module = map[RELEASES_MODULE];
   if (module === undefined) throw fail('private_release_module_missing', 'Private releases module import is missing.');
   const bound = app.session.authority?.latest().registers.bindings.get(topic);
-  return bound?.module === module && bound.domain === domain ? null : { domain, topic, module, exportName: 'default', imports: map };
+  return bound?.module === module ? null : { topic, module, exportName: 'default', imports: map };
 }
 
 async function ensureReleasesBound(app: LogApplicationSession, target: { readonly domain: string }): Promise<string> {
@@ -570,7 +570,7 @@ export async function publishPrivateRelease(
 export async function copyPrivateRelease(app: LogApplicationSession, copy: CapturedRelease): Promise<PublishedPrivateRelease> {
   if (!app.can('bind')) throw fail('private_release_bind_required', 'Only the copy’s owner can seal its app.');
   const target = releaseDomains(app).find(d => d.domain === copy?.domain);
-  if (!target) throw fail('private_release_domain_missing', `This page has no domain ${copy?.domain} for the copied app.`);
+  if (!target) throw fail('private_release_group_missing', `This page has no group ${copy?.domain} for the copied app.`);
   return sealPrivateRelease(app, target, copy);
 }
 
@@ -641,7 +641,7 @@ export function readPrivateReleases(app: LogApplicationSession): Record<string, 
 
 /** Whether `topic` holds a domain's private releases. */
 export const isReleasesTopic = (topic: unknown): boolean =>
-  topic === 'tendriller.releases' || (typeof topic === 'string' && topic.startsWith('tendriller.releases.'));
+  topic === RELEASES || (typeof topic === 'string' && topic.endsWith(`/${RELEASES}`));
 
 /**
  * Every private release this device can read, opened for a copy of the page: per domain and

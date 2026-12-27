@@ -387,7 +387,7 @@ export async function dispatchPreviewRequest(
     const cmd = resolvedRuntime === 'python3'
       ? `python3 -c 'import importlib.util, json, os, sys; s = importlib.util.spec_from_file_location("_h", sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); req = json.loads(os.environ["cl_preview_req"]); print(json.dumps(m.handle(req)))' ${JSON.stringify(cleanHandler)}`
       : `js -e 'import(${JSON.stringify(cleanHandler)}).then(async m => { const fn = m.default || m.handle || m.fetch; const req = JSON.parse(process.env.cl_preview_req); const out = await fn(req); console.log(JSON.stringify(out)); })'`;
-    const res = await os.run(cmd, { mode: 'ephemeral', env: { cl_preview_req: payload } });
+    const res = await os.run(cmd, { preview: true, env: { cl_preview_req: payload } });
     const ms = Math.round(performance.now() - started);
     if (!res?.ok) {
       return {
@@ -586,11 +586,9 @@ async function dispatchResidentVirtualPort(
     headers: req?.headers && typeof req.headers === 'object' ? req.headers : {},
     body: typeof req?.body === 'string' ? req.body : '',
   }) + '\n';
-  const domain = session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
   // a resident port takes writes
   const app = session as LogApplicationSession;
   const op = await app.submit({
-    domain,
     operationId: `vport.${svc.port}.${globalThis.crypto.randomUUID()}`,
     updates: [{
       topic: procsTopic,
@@ -611,7 +609,7 @@ async function dispatchResidentVirtualPort(
   const after = (await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null)) as ProcRecord | null;
   // An answer longer than the record keeps is whole in the blob beside it
   const delta = after?.stdoutDeltaRef
-    ? await readStepOutput(session as LogApplicationSession, after)
+    ? await readStepOutput(session as LogApplicationSession, procsTopic, after)
     : followOutput(seen, after).added;
   const lastLine = delta.trim().split('\n').filter(Boolean).at(-1) || '{}';
   const ms = Math.round(performance.now() - started);
@@ -690,7 +688,7 @@ export async function buildSelfHostedSource(
   const importmapArg = await resolveSdkImportmapPath(os, { origin, fetcher });
   const res = await os.run(
     `tendril-build page ${srcDir} --out /mnt${outDir} --importmap ${importmapArg} --incremental`,
-    { mode: canWrite ? 'commit' : 'ephemeral' },
+    { preview: !canWrite },
   );
   const buildMs = Math.round(performance.now() - started);
   if (!res?.ok) {

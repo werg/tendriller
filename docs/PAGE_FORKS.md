@@ -103,7 +103,7 @@ log that the copying device can read:
     public page: its owner publishes the app as public content (`visibility: 'public'`) in
     `tendriller.releases` of the copy's own public domain, which the loader opens like a sealed
     release, so a signed-out visitor opens the copy. A public copy never takes a declared key
-    group's topics, releases, domains or programs, even from a member of the group (they are
+    group's topics, releases or programs, even from a member of the group (they are
     listed as `skipped`), and its log opens the reader role (`publicAccess.openRead`) so the host
     serves it to anyone.
 - **Private attachments and private content references** in any other topic's state remain
@@ -122,11 +122,10 @@ The target device creates the copy's log as its owner. A private page's tabs run
 boot shell, which knows no topics, programs or groups: they come with its sealed app. So the
 seed of a private page also carries the parent's **layout**:
 
-- its genesis domains and their topics;
-- each declared group's policy;
+- each declared group, by label, with its policy;
 - each topic's binding, with the program sources it names (each checked against its hash).
 
-The copy's genesis gets the same domains and policies, under fresh key groups. Then, for each
+The copy's genesis gets the same groups and policies, under fresh key groups. Then, for each
 copied topic, the target:
 
 1. binds the topic to the seed program `tendriller/fork-seed`;

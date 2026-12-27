@@ -135,12 +135,12 @@ export function pageHost({ owner = 'acct:owner' }: PageHostOptions = {}): PageHo
     }
     if (url.pathname === '/_tendril/log/source-commit') {
       // As server/src/log-service.ts: one commit object of a public page's log
-      const genesis = logId ? await service.heldGenesis(logId) : null;
-      const found = genesis && logId
+      const began = logId && await service.heldGenesis(logId) ? (await service.authorityRegisters(logId)).began : null;
+      const found = began && logId
         ? await findSourceCommit({
             sha: url.searchParams.get('sha'),
             state: commitIndex as unknown as Parameters<typeof findSourceCommit>[0]['state'],
-            domains: genesis.domains.filter(d => d.privacy?.content === 'public').map(d => d.domain),
+            domains: began.records.filter(d => d.privacy.content === 'public').map(d => d.domain),
             pull: (domain: string, cursor: string | null, limit: number) => service.pullAfter(logId!, domain, cursor ?? '', { limit }),
             entry: async (domain: string, factId: string) => (await service.entriesNamed(logId!, domain, [factId])).entries[0],
           })

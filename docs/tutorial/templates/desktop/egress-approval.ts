@@ -1,4 +1,3 @@
-import { resolveDesktopDomain } from './domain-id.ts';
 
 // Network access for programs, approved by the person who started them. A program in the OS
 // (pip, a notebook cell, `chronolog fetch`) cannot reach the network itself: it waits with an
@@ -181,6 +180,7 @@ export function egressApp(session: Session & { session?: unknown }, { simulate }
       const view = await session.readView();
       try { return await view.query(topic, input); } finally { await view.release?.(); }
     },
+    readView: () => session.readView(),
     simulate: (submission: Parameters<Simulate>[0]) => simulate('shared', submission),
     submit: (submission: Parameters<Session['submit']>[0]) => session.submit(submission),
     onChange: (listener: Parameters<Session['onChange']>[0]) => session.onChange(listener),
@@ -271,18 +271,17 @@ export function mountEgress({
   /** Another device of the same account steps the programs that it started. */
   const startedHere = (proc: OwnedProc) => isMine(proc) && (!proc.ownerKey || !deviceKey || proc.ownerKey === deviceKey);
   const make = (kind: typeof KINDS[number], topic: string, effectiveOwner: string): Server => {
-    const domain = resolveDesktopDomain(app);
     // A long answer is kept apart from its receipt, under the same key as the processes: open on a public page only
-    const contentOptions = { domain };
+    const contentOptions = { topic };
     if (kind === 'outside') {
       return createOutside(app, {
-        owner: effectiveOwner, approve, vault: device.vault, journal: device.journal, procTopic: topic, domain, contentOptions,
+        owner: effectiveOwner, approve, vault: device.vault, journal: device.journal, procTopic: topic, contentOptions,
         programOf: programLabel, ...(onError ? { onError } : {}), ...(gatewayOptions.fetchFn ? { fetchFn: gatewayOptions.fetchFn } : {}),
       });
     }
-    if (kind === 'watch') return createDriveWatch(app, { mine: proc => startedHere(proc), procTopic: topic, submitOptions: { domain }, ...(onError ? { onError } : {}) });
+    if (kind === 'watch') return createDriveWatch(app, { mine: proc => startedHere(proc), procTopic: topic, ...(onError ? { onError } : {}) });
     return createEgressGateway(app, {
-      owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', domain, journal, contentOptions,
+      owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', journal, contentOptions,
       watchFiles: procTopic !== 'proc-tree', programOf: programLabel, onError, onReceipt, ...gatewayOptions,
     });
   };

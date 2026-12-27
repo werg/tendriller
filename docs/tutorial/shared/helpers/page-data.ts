@@ -28,7 +28,7 @@ const OWNER_GRANT_ROLES: Readonly<Record<string, 'owner' | 'writer' | 'reader'>>
 // `open`: more of `openNativePage`'s options for the page's session (`definition`, `derive`), and
 // `withOwner(owner)`: work a template does in the same session once the page's data is set up,
 // before it closes (one open and close instead of two).
-// `sandbox`: optional declarative Chronolog OS sandbox spec (`{ name, domain, drive, topics, ... }`).
+// `sandbox`: optional declarative Chronolog OS sandbox spec (`{ name, drive, topics, ... }`).
 // When given, reserves its domain slot at genesis and provisions it lazily inside the same owner session.
 // `withInitializedOwner(owner)` runs after that work and the initialization record are complete.
 export type NativePageOptions = NonNullable<Parameters<typeof openNativePage>[1]>;
@@ -90,14 +90,13 @@ export async function initializePageData(
     }
     if (wasmOsSetup) {
       const setup = wasmOsSetup;
-      const osDomain = typeof sandboxSpec.domain === 'string' && sandboxSpec.domain.trim() ? sandboxSpec.domain.trim() : 'app';
       const osName = typeof sandboxSpec.name === 'string' && /^[a-z0-9][a-z0-9._-]{0,63}$/u.test(sandboxSpec.name) ? sandboxSpec.name : 'dev';
       const drive = typeof sandboxSpec.drive === 'string' && sandboxSpec.drive.trim() ? sandboxSpec.drive.trim() : 'vfs';
       const extraTopics = Array.isArray(sandboxSpec.topics) ? sandboxSpec.topics : ['vfs', 'procs'];
       const reserved: Record<string, NonNullable<NativePageOptions['topics']>[string]> = {};
       for (const t of new Set([drive, `os/${osName}`, ...extraTopics])) {
         if (!Object.hasOwn(topics ?? {}, t)) {
-          reserved[t] = osDomain === 'app' ? { module: null } : { domain: osDomain, module: null };
+          reserved[t] = { module: null };
         }
       }
       if (Object.keys(reserved).length > 0) effectiveTopics = { ...(topics ?? {}), ...reserved };
@@ -166,9 +165,8 @@ export async function initializePageData(
     });
     try {
       created = owner.created;
-      // Key groups are domains of the log's genesis: a log made without a declared group cannot gain it
-      const present = new Set(owner.app.genesis.domains.map(d => d.domain));
-      const missing = declaredLabels.filter(label => !present.has(`g-${label}`));
+      // A group is a topic of the log's genesis with readers of its own: a log made without a declared one cannot gain it
+      const missing = declaredLabels.filter(label => owner.app.genesis.settings[label]?.readers === undefined);
       if (missing.length) {
         throw Object.assign(Error(`The page log was created without groups ${missing.join(', ')}; key groups are fixed when a page log is created.`), { code: 'page_groups_fixed', groups: missing });
       }

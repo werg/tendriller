@@ -223,7 +223,7 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
     logId: pageId,
     profileId: 'test',
     publicKeyHex: ownerKey,
-    genesis: { domains: [] },
+    genesis: { settings: {} },
     session: { topicNames: () => [] },
     status: { online: true, canAuthor: true, awaitingKeys: false, lastSyncAtMs: Date.now() },
     isMember: () => true,
@@ -237,6 +237,7 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
     members: () => [{ principalHex: ownerKey, role: 'admin' }],
     onStatus: (fn: (status: unknown) => void) => { statusListeners.add(fn); return () => statusListeners.delete(fn); },
     onChange: () => () => {},
+    onRefusal: () => () => {},
     operations: { get: async () => null, retry: async () => null, subscribe: () => ({ async *[Symbol.asyncIterator]() {} }) },
     peers: { list: () => [], onChange: () => () => {} },
     presence: {

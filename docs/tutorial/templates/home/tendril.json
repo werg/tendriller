@@ -14,8 +14,8 @@
       ],
       "agents": false,
       "topics": [
-        "homeAccess",
-        "homeFacets"
+        "access",
+        "access/facets"
       ]
     },
     "vault": {
@@ -24,7 +24,7 @@
       ],
       "agents": false,
       "topics": [
-        "homeVault"
+        "vault"
       ]
     }
   }

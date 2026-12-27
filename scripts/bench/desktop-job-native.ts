@@ -22,7 +22,7 @@ export interface JobCommandUpdate {
 export interface BenchSessionLike {
   extensions: { call(method: string, args: unknown[]): Promise<{ guests: Parameters<typeof roomProcessPermissions>[0] }> };
   query(topic: string, req: { query: string; arguments: Record<string, unknown> }): Promise<unknown>;
-  submit(tx: { domain: string; operationId: string; authorTimeMs: number; updates: unknown[] }): Promise<{
+  submit(tx: { operationId: string; authorTimeMs: number; updates: unknown[] }): Promise<{
     materialized(): Promise<{ outcome: string; rejectionCode?: string }>;
   }>;
 }
@@ -68,7 +68,7 @@ export async function terminalJob({ s, id, measure }: TerminalJobOptions, appNam
     return measure({
       name: appName + '-' + name,
       wait: (observers) => observers.waitProc(pid, next, expected),
-      submit: (operationId) => s.submit({ domain: 'os', operationId, authorTimeMs: Date.now(), updates }),
+      submit: (operationId) => s.submit({ operationId, authorTimeMs: Date.now(), updates }),
       verify: async () => {
         const proc = (await s.query(procTopic, { query: 'get', arguments: { pid } })) as ProcSnapshot;
         assert.equal(proc.step, next, name + ' process step');

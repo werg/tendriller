@@ -13,7 +13,7 @@
 //   localApps.open('fifteen', { seed: FIFTEEN_SEED })
 // Pure: no DOM.
 import type { TtySize } from '@chronolog/wasm-os/shapes';
-import type { terminalJobUpdates } from '@tendriller/kit/helpers/provisional-proc';
+import type { terminalJobUpdates } from '@tendriller/kit/helpers/proc-operation';
 
 /** The scene the primary call to action and `?demo=1` start. */
 export const PRIMARY_SCENE = 'fork';

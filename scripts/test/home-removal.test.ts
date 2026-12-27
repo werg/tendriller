@@ -227,7 +227,7 @@ const add = async (app: LogApplicationSession, text: string): Promise<void> => {
 const texts = (app: LogApplicationSession): string[] => ((app.topic('notes') ?? []) as Array<{ text: string }>).map(n => n.text);
 /** The removals Home keeps, as this device has them. */
 const removalsOf = (device: { app: LogApplicationSession }): Record<string, unknown> =>
-  (device.app.topic('homeAccess') as { removals?: Record<string, unknown> } | undefined)?.removals ?? {};
+  (device.app.topic('access') as { removals?: Record<string, unknown> } | undefined)?.removals ?? {};
 /** The state each page has in a removal, by id. */
 const states = (view: { pages: PageRemovalView[] }): Record<string, string> =>
   Object.fromEntries(view.pages.map(p => [p.pageId, p.reason ? `${p.state}: ${p.reason}` : p.state]));
@@ -249,8 +249,8 @@ test('a removed device is out of Home and every page: it writes and reads nothin
     await until(async () => { await lost[id].app.sync(); return texts(lost[id].app).includes('before'); }, `the laptop to read ${id}`);
   }
   // What the laptop can keep: the secret of each page's Home keyring, opened with Home's inbox key
-  await until(async () => { await laptop.app.sync(); return Object.keys((laptop.app.topic('homeAccess') as { links?: object } | null)?.links ?? {}).length > 0; }, 'the laptop to read Home’s directory');
-  const inboxSeed = (laptop.app.topic('homeAccess') as { links: Record<string, { secret: string }> }).links[HOME_INBOX_ENTRY].secret;
+  await until(async () => { await laptop.app.sync(); return Object.keys((laptop.app.topic('access') as { links?: object } | null)?.links ?? {}).length > 0; }, 'the laptop to read Home’s directory');
+  const inboxSeed = (laptop.app.topic('access') as { links: Record<string, { secret: string }> }).links[HOME_INBOX_ENTRY].secret;
   const oldKeyrings = ids.filter(id => world.pages.get(id)!.seal.seal).map(id => world.pages.get(id)!.seal.seal!);
   assert.equal(oldKeyrings.length, 2, 'both private pages are linked to Home');
 
@@ -325,7 +325,7 @@ async function twoDevices(by: string, options: Record<string, unknown> = {}) {
 
 test('Home and the page were both made on the lost laptop: the phone removes it from both', { timeout: 120_000 }, async t => {
   const { homes, devices, onPage, id } = await twoDevices(LAPTOP);
-  await until(async () => { await homes[PHONE].app.sync(); return homes[PHONE].app.topic('homeAccess') !== undefined; }, 'the phone to read Home’s directory');
+  await until(async () => { await homes[PHONE].app.sync(); return homes[PHONE].app.topic('access') !== undefined; }, 'the phone to read Home’s directory');
   // The laptop had Home open while the phone was there already
   await until(async () => { await homes[PHONE].methods['homeDelegation.publish'](); return homes[PHONE].methods['homeDelegation.failure']() === null; }, 'the phone to sign Home’s list');
   const removed = await homes[PHONE].methods['homeRemoval.start'](homes[LAPTOP].app.publicKeyHex) as { home: { state: string }; pages: PageRemovalView[] };
@@ -465,13 +465,13 @@ test('the only device is lost: a new one alone comes back with the recovery code
   for (const id of ids) await (await openOn(world.add(id), { account: OWNER, browser: LAPTOP }, { privateLog: id.startsWith('private') })).app.close();
   await laptop.methods['homeRecovery.enable'](seed);
   await laptop.methods['homeDelegation.publish']();
-  await until(async () => { await laptop.app.sync(); return laptop.app.topic('homeAccess') !== undefined; }, 'Home’s directory');
+  await until(async () => { await laptop.app.sync(); return laptop.app.topic('access') !== undefined; }, 'Home’s directory');
   world.state.closed.add(LAPTOP);
   await laptop.app.close();
 
   const phone = await openHome(world, PHONE);
   await phone.methods['homeRecovery.open'](seed);
-  await until(async () => { await phone.app.sync(); return phone.app.topic('homeAccess') !== undefined; }, 'the phone to read Home’s directory');
+  await until(async () => { await phone.app.sync(); return phone.app.topic('access') !== undefined; }, 'the phone to read Home’s directory');
   const removed = await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex) as { home: { state: string }; pages: PageRemovalView[] };
   // The phone is confirmed on Home via the recovery code so Home removes the lost laptop; pages the
   // lost laptop created stay `made-here` under Chronolog 0.4 §2.15 until removed on the page itself.
@@ -490,7 +490,7 @@ async function twoWithCode(seed: string, creator = PHONE) {
   const phone = await openHome(world, PHONE);
   await laptop.app.sync();
   await laptop.app.confirmDevice(phone.app.id);
-  await until(async () => { await laptop.app.sync(); await phone.app.sync(); return phone.app.topic('homeAccess') !== undefined; }, 'the phone to read Home’s directory');
+  await until(async () => { await laptop.app.sync(); await phone.app.sync(); return phone.app.topic('access') !== undefined; }, 'the phone to read Home’s directory');
   const firstBrowser = creator, secondBrowser = creator === PHONE ? LAPTOP : PHONE;
   const page = await openOn(world.add('privateaaaaa'), { account: OWNER, browser: firstBrowser }, { privateLog: true });
   await add(page.app, 'before');
@@ -506,7 +506,7 @@ async function backWith(world: Account, seed: string) {
     const tablet = await openHome(world, TABLET);
     const opens = await tablet.methods['homeRecovery.open'](seed).then(() => true, () => false);
     if (!opens) return null;
-    await until(async () => { await tablet.app.sync(); return tablet.app.topic('homeAccess') !== undefined; }, 'the tablet to read Home’s directory');
+    await until(async () => { await tablet.app.sync(); return tablet.app.topic('access') !== undefined; }, 'the tablet to read Home’s directory');
     return tablet;
   } finally { world.state.closed.clear(); }
 }
@@ -632,7 +632,7 @@ test('two devices remove the lost one at the same moment: each gives Home new se
   await until(async () => {
     await phone.app.sync();
     await tablet.app.sync();
-    return tablet.app.topic('homeAccess') !== undefined && tablet.app.can('admit') && phone.app.members().some(m => m.principalHex === laptop.app.id);
+    return tablet.app.topic('access') !== undefined && tablet.app.can('admit') && phone.app.members().some(m => m.principalHex === laptop.app.id);
   }, 'the devices to know each other');
   // The first to have made Home a new inbox key waits for the other's, so that their work overlaps
   const waiting: Array<() => void> = [];
@@ -668,9 +668,9 @@ test('a page sealed to an inbox key that another device’s replaced at the same
   await openOn(world.pages.get('privateaaaaa')!, { account: OWNER, browser: LAPTOP }, { privateLog: true });
   await until(async () => { await phone.app.sync(); return phone.app.members().some(m => m.principalHex === laptop.app.id); }, 'the laptop on Home');
   // The page's keyring is known by its seal alone, and the key it is sealed to has been replaced since
-  const inbox = () => (phone.app.topic('homeAccess') as { links: Record<string, { origin: string; pageId: string; secret: string; earlier?: string[] }> }).links[HOME_INBOX_ENTRY];
+  const inbox = () => (phone.app.topic('access') as { links: Record<string, { origin: string; pageId: string; secret: string; earlier?: string[] }> }).links[HOME_INBOX_ENTRY];
   const entry = inbox();
-  const write = async (command: string, input: Record<string, unknown>) => (await phone.app.write('homeAccess', command, { command, arguments: input })).materialized();
+  const write = async (command: string, input: Record<string, unknown>) => (await phone.app.write('access', command, { command, arguments: input })).materialized();
   await write('unlink', { logId: world.pages.get('privateaaaaa')!.logId });
   await write('link', { logId: HOME_INBOX_ENTRY, origin: entry.origin, pageId: entry.pageId, secret: 'ab'.repeat(32) });
   assert.deepEqual(inbox().earlier, [entry.secret]);
@@ -688,7 +688,7 @@ test('Home opens a page whose own device replaces its Home keyring in the same m
   await until(async () => await seal() !== null, 'the page to be linked');
   // Home has a new inbox key, so the page's own devices give the page a new Home keyring
   const secret = 'ef'.repeat(32), { publicKey: homeInbox } = await inboxKeyPair(secret);
-  await (await phone.app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin: 'https://homehomehome.test', pageId: 'home-inbox', secret } })).materialized();
+  await (await phone.app.write('access', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin: 'https://homehomehome.test', pageId: 'home-inbox', secret } })).materialized();
   let replaced = 0;
   // Home knows which keyring to act as, and is about to open the page's log
   world.state.before = async (sub, id) => {
@@ -710,12 +710,12 @@ test('the device being removed has no say in its removal, and a finished one doe
   const phone = await openHome(world, PHONE);
   await phone.methods['homeInbox.ensure']();
   const laptop = await openHome(world, LAPTOP), device = laptop.app.id;
-  await until(async () => { await phone.app.sync(); await laptop.app.sync(); return laptop.app.topic('homeAccess') !== undefined && phone.app.members().some(m => m.principalHex === device); }, 'the laptop on Home');
+  await until(async () => { await phone.app.sync(); await laptop.app.sync(); return laptop.app.topic('access') !== undefined && phone.app.members().some(m => m.principalHex === device); }, 'the laptop on Home');
   await phone.app.confirmDevice(device);
   await laptop.app.sync();
   /** What Home's program answers: null, or why it refused. */
   const write = async (on: { app: LogApplicationSession }, command: string, input: Record<string, unknown>) =>
-    (await (await on.app.write('homeAccess', command, { command, arguments: { device, ...input } })).materialized()).rejectionCode;
+    (await (await on.app.write('access', command, { command, arguments: { device, ...input } })).materialized()).rejectionCode;
   const removals = () => removalsOf(phone) as Record<string, { browser?: string | null; visit?: string | null }>;
   assert.equal(await write(phone, 'removal', { label: 'Laptop' }), null);
   // While the device still reads Home, a secret made for the time after it would be none
@@ -755,7 +755,7 @@ test('after a removal, the person’s other device and a new one open Home and a
   await tablet.app.close();
   const tabletHome = await openHome(world, TABLET);
   await world.pages.get(HOME_ID)!.handOut();
-  await until(async () => { await tabletHome.app.sync(); return Object.keys((tabletHome.app.topic('homeAccess') as { links?: object } | null)?.links ?? {}).length > 0; }, 'the new device to read Home');
+  await until(async () => { await tabletHome.app.sync(); return Object.keys((tabletHome.app.topic('access') as { links?: object } | null)?.links ?? {}).length > 0; }, 'the new device to read Home');
   // Home manages the page from there, with the keyring the removal made
   assert.ok(((await tabletHome.methods['homePages.invite'](id, { role: 'reader' })) as { fragment?: string }).fragment);
   await tabletHome.app.close();

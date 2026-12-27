@@ -16,7 +16,6 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   const genesis = await createLog(host, {
     creator: identity,
     creatorAccountId: 'builder',
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/dev'] }],
   });
   const app = await LogApplicationSession.open({
     host,
@@ -30,7 +29,6 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   await app.sync();
   const imports = await seedStandardModules(app.cas);
   await app.session.bindTopic({
-    domain: 'os',
     topic: 'vfs',
     module: imports['chronolog/vfs'],
     imports,
@@ -41,7 +39,7 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   const builder = resolveWasmArtifact('tendril-build.wasm');
   await installSandboxBuilder(app, { topic: 'os/dev', wasmBytes: await readFile(builder) });
   await installTendrillerSdkPackage(app, { topic: 'os/dev' });
-  const run = (cmd: string) => runOnOs(app, { name: 'dev', cmd, ephemeral: 'never' });
+  const run = (cmd: string) => runOnOs(app, { name: 'dev', cmd });
   const staged = await run("mkdir -p /mnt/app; echo 'document.title = 42' > /mnt/app/page.mjs; chronolog preview /mnt/app --branch review");
   assert.equal(staged.result?.exitCode, 0, JSON.stringify(staged.result ?? staged.code));
   assert.match(staged.result.stdout, /~review\//u);

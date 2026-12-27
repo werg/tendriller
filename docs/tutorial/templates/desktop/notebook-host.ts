@@ -6,10 +6,10 @@ import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 // operation. Nothing here hosts a kernel: between runs the process is a
 // checkpoint in the log, and any member's browser can take the next run.
 import {
-  KERNEL_LIMITS, createKernelSession, interrupted, isCleanKernelTemplate, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelRunReply, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp,
+  KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelRunReply, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp,
   type KernelProc, type KernelProcs, type KernelName, type KernelUpdate, type KernelTransport, type KernelReply, type KernelStream, type KernelError, type OnKernelProgress,
 } from '@chronolog/wasm-os/notebook-kernel';
-import { isCleanTemplateProcess } from '@chronolog/wasm-os/proc-templates';
+import { createAheadTrials } from './start-ahead.ts';
 import { failsAlways } from '@chronolog/wasm-os/step-refusals';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 import type { stepOutputReader } from '@chronolog/wasm-os/run-output';
@@ -47,7 +47,7 @@ export type Mode = 'shared' | 'private';
 export type KernelRequest =
   | { op: 'output'; mime: string; ref: { path: string; sha256: string; bytes: number } }
   | { op: 'trust'; pid: string; request: string; outputs: string | null; source: string | null }
-  | { op: 'end-comparisons' | 'sweep-comparisons' | 'warm-template' }
+  | { op: 'end-comparisons' | 'sweep-comparisons' }
   | { op: 'end-as-of'; cell: string }
   | { op: 'status'; pid: string }
   | { op: 'continue'; pid: string; maxQuanta: number; requestId?: string; cell?: string }
@@ -63,11 +63,10 @@ export interface Outcome {
 }
 
 /** What the sandbox preview of an operation answers. */
-export type Preview = { outcomes?: Outcome[]; states?: Record<string, { procs?: KernelProcs } | undefined> } | null | undefined;
+export type Preview = { outcomes?: Outcome[] } | null | undefined;
 
 export interface SubmitOptions {
   operationId: string;
-  authorTimeMs: number;
   signal?: AbortSignal;
 }
 
@@ -82,11 +81,6 @@ export interface RunEvidence {
   factId: string | null;
   mine: boolean;
   output: string;
-}
-
-export interface Template {
-  pid: string;
-  permissions: object;
 }
 
 export interface LocalRun {
@@ -137,7 +131,7 @@ export function kernelRequest(request: unknown): KernelRequest {
       throw refusal('kernel:invalid_request', 'The notebook names no run.');
     return { op: 'trust', pid: request.pid as string, request: request.request as string, outputs: digest(request.outputs), source: digest(request.source) };
   }
-  if (request.op === 'end-comparisons' || request.op === 'sweep-comparisons' || request.op === 'warm-template') return { op: request.op };
+  if (request.op === 'end-comparisons' || request.op === 'sweep-comparisons') return { op: request.op };
   if (request.op === 'end-as-of') {
     if (typeof request.cell !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/u.test(request.cell))
       throw refusal('kernel:invalid_request', 'The notebook names an invalid cell.');
@@ -242,8 +236,8 @@ export function createTrustWatch({ costs, onChange, delayMs = 1500, setTimer = s
  * kernelFor(win, mode) returns the window's kernel callback.
  *   programs()                     the machine's registered programs (wm.apps)
  *   read(mode, pid)                { proc }: the process as this tab's view holds it
- *   simulate(mode, submission)     the sandbox preview of an operation
- *   submit(mode, updates, options) sign and submit the operation
+ *   simulate(mode, submission)     runs an operation and writes nothing, to start a kernel ahead
+ *   submit(mode, updates, options) writes the operation at once; resolves once it ran here, and throws what refused it
  *   permissions()                  process permissions for a new shared kernel
  *   writeFiles(mode, files)        write { path, bytes, mediaType } files to the shared drive
  *   readFile(mode, path)           a drive file's bytes (fetched from a peer when need be), or null
@@ -265,7 +259,7 @@ const NO_FETCHES = Object.freeze({ requests: 0, wheels: [], bytes: 0, waiting: n
 export interface NotebookKernelsOptions {
   programs: () => Record<string, unknown> | null | undefined;
   read: (mode: Mode, pid: string) => Promise<{ proc?: KernelProc | null }>;
-  simulate: (mode: Mode, submission: { updates: KernelUpdate[]; selectProcess: { topic: string; pid: unknown } } & SubmitOptions) => Promise<Preview>;
+  simulate: (mode: Mode, submission: { updates: KernelUpdate[]; selectProcess: { topic: string; pid: unknown }; signal?: AbortSignal }) => Promise<Preview>;
   submit: (mode: Mode, updates: KernelUpdate[], options: SubmitOptions) => unknown;
   permissions?: () => Promise<{ compute?: unknown; fork?: unknown } | null | undefined>;
   topic?: string;
@@ -644,7 +638,6 @@ export function notebookKernels({
   async function kernelStatus(mode: Mode, pid: string | null, winId: string | null = null) {
     const proc = pid ? ((await read(mode, pid)).proc ?? null) : null;
     if (mode === 'shared' && pid && (statusListeners.has(`shared:${pid}`) || [...winStatusListeners.values()].some(set => [...set].some(e => e.pid === pid)))) {
-      // `read()` may have discovered the warm template's `proc-tree/tpl-*` topic for a forked kernel.
       watchSignal(pid);
     }
     if (!record(proc)) {
@@ -709,15 +702,22 @@ export function notebookKernels({
     return proc;
   };
 
-  function transport(mode: Mode, runs: SignedRun[] | null = null, onProgress: OnKernelProgress | null = null, template: Template | null = null): Required<KernelTransport> {
-    const whole = async (proc: KernelProc | null, options = {}) => (await outputOf(mode)(proc, options)) ?? null;
-    const wholeOf = async (procs: KernelProcs, selected: unknown, options = {}) => {
+  function transport(mode: Mode, runs: SignedRun[] | null = null, onProgress: OnKernelProgress | null = null): Required<KernelTransport> {
+    const whole = async (proc: KernelProc | null) => (await outputOf(mode)(proc)) ?? null;
+    const wholeOf = async (procs: KernelProcs, selected: unknown) => {
       const pid = String(selected);
-      const proc = await whole(procs[pid] ?? null, options);
+      const proc = await whole(procs[pid] ?? null);
       return proc === (procs[pid] ?? null) ? procs : { ...procs, [pid]: proc as KernelProc };
     };
     return {
       async get(pid) { return whole((await read(mode, pid)).proc ?? null); },
+      async ahead(updates, { signal = null }) {
+        const pid = updates[0]?.input.arguments.pid;
+        const topic = topicFor(mode, pid);
+        const preview = await simulate(mode, { updates: updates.map(update => ({ ...update, topic })), selectProcess: { topic, pid }, ...(signal && { signal }) });
+        const outcomes = preview?.outcomes;
+        return outcomes?.length === updates.length && outcomes.every(item => item?.outcome === 'accepted');
+      },
       async apply(updates, { check, expected = null, signal = null }) {
         const firstUpdate = updates[0];
         if (!firstUpdate) throw refusal('kernel:refused', 'Empty kernel update batch.');
@@ -732,80 +732,47 @@ export function notebookKernels({
         const selectProcess = { topic, pid: args.childPid ?? args.pid };
         if (expected && !sameKernelState(kernelBasis(proc, expected.pid), expected))
           throw refusal('kernel:stale', 'Another run was accepted first.', { head: kernelBasis(proc, expected.pid) });
-        // The preview and the signed operation share their id and time, so
-        // the kernel draws the same random numbers and reads the same clock.
-        const options = { operationId: 'kernel.' + crypto.randomUUID(), authorTimeMs: Date.now() };
+        const operationId = 'kernel.' + crypto.randomUUID();
         // A run's meaning depends on the kernel it runs on: its request lands only right after the
         // input that kernel had here (inputAfter, Chronolog bc14fd9c), so another run delivered first
         // refuses it (proc:input_moved, then kernel:stale below). Nothing else does: another
         // process's input, a step of this kernel, a resize or a drive write (no topic-wide assumption).
-        let all = expected ? updates.map(update => update.command === 'deliver' && update.input.arguments.pid === expected.pid
+        const all = expected ? updates.map(update => update.command === 'deliver' && update.input.arguments.pid === expected.pid
           ? { ...update, input: { ...update.input, arguments: { ...update.input.arguments, inputAfter: proc?.lastInput ?? null } } } : update) : updates;
-        // The shipping SDK forks a named checkpoint without changing its
-        // permissions. Restore the room/private policy right after `fork` (never
-        // after `deliver`) on the fresh child, in the same atomic operation.
-        if (template && args.pid === template.pid && firstUpdate.command === 'fork' &&
-            !all.some(update => update.command === 'setPermissions')) {
-          const setPerm = { topic, command: 'setPermissions', input: { command: 'setPermissions',
-            arguments: { pid: args.childPid, permissions: template.permissions } } };
-          all = [firstUpdate, setPerm, ...all.slice(1)];
-        }
         // Interrupt aborts the run this device prepares: on a run lane a one-shot run stops at once,
-        // and an aborted preview or write leaves nothing behind.
-        const abortable = signal ? { signal } : {};
-        const run = (one: { updates: typeof all }) => simulate(mode, { selectProcess, ...options, ...abortable, ...one });
-        const preview = await run({ updates: all });
-        const refused = (result: Preview) => result?.outcomes?.length !== all.length || result.outcomes.find(item => item?.outcome !== 'accepted');
-        const throwRefused = (result: Preview) => {
-          const rejected = result?.outcomes?.find(item => item?.outcome !== 'accepted' &&
-            !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes((item?.reason ?? item?.rejectionCode) as string))
-            ?? result?.outcomes?.find(item => item?.outcome !== 'accepted');
-          const rawReason = String(rejected?.reason ?? rejected?.rejectionCode ?? 'The kernel operation was refused.');
-          const friendly = friendlyError(rawReason);
-          const message = friendly ? `${friendly.title} ${friendly.next} (${rawReason})` : rawReason;
-          const forkOutcome = result?.outcomes?.[0];
-          const forkItselfRefused = Boolean(
-            template && args.pid === template.pid && firstUpdate.command === 'fork' &&
-            forkOutcome?.outcome !== 'accepted' &&
-            !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes((forkOutcome?.reason ?? forkOutcome?.rejectionCode) as string),
-          );
-          throw refusal('kernel:refused', message, {
-            reason: rawReason,
-            templateForkRefused: forkItselfRefused,
-          });
-        };
-        if (refused(preview)) throwRefused(preview);
-        const procs = preview?.states?.[topic]?.procs ?? {};
-        // A preview may keep no blob: a long reply is then read once the run is written
-        check(await wholeOf(procs, selectProcess.pid, { localOnly: true }));
-        // Interrupt: nothing was signed, so the kernel keeps its last checkpoint.
+        // and an aborted write leaves nothing behind.
         if (signal?.aborted) throw interrupted();
         try {
-          await submit(mode, all, { ...options, ...abortable });
+          // It goes out at once: others see the run while it runs
+          await submit(mode, all, { operationId, ...(signal && { signal }) });
         } catch (cause) {
-          const error = cause as Partial<KernelError> | null | undefined;
+          const error = cause as Partial<KernelError> & { outcome?: unknown } | null | undefined;
           if (signal?.aborted && (cause === signal.reason || error?.name === 'AbortError')) throw interrupted();
           if (cause instanceof Error && Object.isExtensible(cause)) {
             const tagged = cause as Error & { operationId?: unknown; phase?: string };
-            tagged.operationId ??= options.operationId;
+            tagged.operationId ??= operationId;
             tagged.phase ??= 'submit';
           }
-          // A lost acknowledgement can also leave a newer head. Only a
-          // definitive ordering refusal establishes that this input lost.
-          if (!['proc:input_moved', 'ASSUMPTION_FAILED'].includes(error?.code as string) &&
-              !['proc:input_moved', 'ASSUMPTION_FAILED'].includes(error?.reason as string)) throw cause;
-          // The log refused the run's position: another run was accepted in between.
-          const now = expected ? kernelBasis((await read(mode, expected.pid)).proc, expected.pid) : null;
-          if (expected && !sameKernelState(now, expected)) throw refusal('kernel:stale', 'Another run was accepted first.', { head: now });
-          throw cause;
+          // The log refused the run's position: another run was accepted in between. A lost
+          // acknowledgement can also leave a newer head, so only that refusal establishes it.
+          if (expected && ['proc:input_moved', 'ASSUMPTION_FAILED'].some(code => code === error?.code || code === error?.reason)) {
+            const head = kernelBasis((await read(mode, expected.pid)).proc, expected.pid);
+            if (!sameKernelState(head, expected)) throw refusal('kernel:stale', 'Another run was accepted first.', { head });
+          }
+          if (error?.outcome !== 'rejected') throw cause;
+          const rawReason = String(error.reason ?? error.message);
+          const friendly = friendlyError(rawReason);
+          const message = friendly ? `${friendly.title} ${friendly.next} (${rawReason})` : rawReason;
+          throw refusal('kernel:refused', message, { reason: rawReason });
         }
-        runs?.push({ operationId: options.operationId, at: options.authorTimeMs });
-        signedHere.add(options.operationId);
+        runs?.push({ operationId, at: now() });
+        signedHere.add(operationId);
         try { onTree(mode, selectProcess.pid, topic); }
         catch (error) { onError(error, 'Tracking the committed kernel'); }
-        // Both shared and local branches reuse the exact previewed fold under the same authorTimeMs,
-        // so `procs` matches the committed state directly without a redundant round-trip query.
-        return wholeOf(procs, selectProcess.pid);
+        const written = (await read(mode, String(selectProcess.pid))).proc ?? null;
+        const procs = await wholeOf(written ? { [String(selectProcess.pid)]: written } : {}, selectProcess.pid);
+        check(procs);
+        return procs;
       },
       // A cell that fetches (`%pip install`) waits for the owner's HTTP receipt; the owner's
       // device delivers it, and that step finishes the cell. If another peer owns the kernel,
@@ -918,81 +885,10 @@ export function notebookKernels({
     return { report: (value: Parameters<OnProgress>[0]) => { fetches = value; emit(); }, stop };
   }
 
-  function templatePidForKernel(descriptorRef: unknown): string | null {
-    if (typeof descriptorRef !== 'string' || !descriptorRef.startsWith('cas:sha256-')) return null;
-    return `tpl-python-kernel-${descriptorRef.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`;
-  }
-
-  // A shared kernel template is forked only when an administrator booted it as a template with the
-  // kernel's own argv, env and cwd (the process tree marks it `sharedTemplate`).
-  const kernelBoot = kernelUpdates.spawn({ pid: 'tpl-python-kernel', descriptorRef: 'cas:sha256-' })[0]?.input.arguments as unknown as { argv: string[]; env: Record<string, string>; cwd: string };
-  function isCleanTemplateProc(proc: KernelProc | null | undefined, descriptorRef: string) {
-    return isCleanTemplateProcess(proc, {
-      descriptorRef,
-      readyCheck: p => isCleanKernelTemplate(p, descriptorRef),
-      profile: { argv: kernelBoot.argv, env: kernelBoot.env, cwd: kernelBoot.cwd },
-    });
-  }
-
-  async function warmSharedTemplate(mode: Mode): Promise<{ pid: string; step: number | null; checkpointRoot: string | null; reused: boolean; skipped?: string }> {
-    const descriptorRef = kernelDescriptor();
-    if (typeof descriptorRef !== 'string') {
-      throw refusal('kernel:no_program', 'This Desktop has no CPython kernel program yet.');
-    }
-    const program = { descriptorRef };
-    // A `cas:sha256-` reference names a template pid; anything else is no kernel program
-    const tplPid = templatePidForKernel(program.descriptorRef) as string;
-    const existing = (await read(mode, tplPid)).proc ?? null;
-    if (isCleanTemplateProc(existing, program.descriptorRef)) {
-      return { pid: tplPid, step: existing.step ?? null, checkpointRoot: existing.checkpointRoot ?? null, reused: true };
-    }
-    if (existing) {
-      return { pid: tplPid, step: existing.step ?? null, checkpointRoot: existing.checkpointRoot ?? null, reused: false, skipped: 'dirty' };
-    }
-    const granted = mode === 'shared' ? await permissions() : undefined;
-    const tplPerms = granted
-      ? { ...granted, deliver: 'admins', signal: 'admins' }
-      : { compute: 'writers', deliver: 'admins', signal: 'admins', fork: 'writers' };
-    const tx = transport(mode);
-    const check = (procs: KernelProcs) => {
-      const proc = procs[tplPid];
-      if (isCleanTemplateProc(proc, program.descriptorRef) || proc?.status === 'yielded') return;
-      const detail = String(proc?.stderr ?? '').trim().split('\n').at(-1);
-      throw refusal('kernel:start', detail || 'The Python kernel did not reach a ready checkpoint.');
-    };
-    let spawned;
-    try {
-      spawned = await tx.apply(kernelUpdates.spawn({
-        topic, pid: tplPid, descriptorRef: program.descriptorRef, permissions: tplPerms,
-      }), { check });
-    } catch (cause) {
-      const error = cause as Partial<KernelError> | null | undefined;
-      // Only an administrator boots a shared template: for anyone else there is none to warm, and
-      // their notebooks start the kernel cold, as the SDK's pool and kernel session do.
-      if (error?.reason === 'proc:template_admin_required') {
-        return { pid: tplPid, step: null, checkpointRoot: null, reused: false, skipped: 'admin_required' };
-      }
-      // Another peer or the room agent can warm the same deterministic template pid concurrently.
-      if (error?.reason === 'proc:pid_exists' || error?.code === 'proc:pid_exists' || String(error?.message ?? '').includes('proc:pid_exists')) {
-        const raced = (await read(mode, tplPid)).proc ?? null;
-        if (isCleanTemplateProc(raced, program.descriptorRef)) {
-          return { pid: tplPid, step: raced.step ?? null, checkpointRoot: raced.checkpointRoot ?? null, reused: true };
-        }
-        return { pid: tplPid, step: raced?.step ?? null, checkpointRoot: raced?.checkpointRoot ?? null, reused: false, skipped: 'raced' };
-      }
-      throw cause;
-    }
-    let proc = spawned?.[tplPid] ?? (await tx.get(tplPid));
-    for (let q = 1; !isCleanTemplateProc(proc, program.descriptorRef) && q < KERNEL_LIMITS.startQuanta; q++) {
-      if (!proc || proc.status === 'exited' || proc.status === 'killed' || proc.status === 'waiting') break;
-      const stepped = await tx.apply(kernelUpdates.step({ topic, pid: tplPid }), { check });
-      proc = stepped?.[tplPid] ?? (await tx.get(tplPid));
-    }
-    if (!isCleanTemplateProc(proc, program.descriptorRef)) {
-      throw refusal('kernel:start', 'The Python kernel did not reach a ready checkpoint.');
-    }
-    return { pid: tplPid, step: proc?.step ?? null, checkpointRoot: proc?.checkpointRoot ?? null, reused: false };
-  }
+  /** A cell's permissions on the kernel it runs on. */
+  const kernelPermissions = async (mode: Mode) => mode === 'private'
+    ? { compute: 'owner', deliver: 'owner', signal: 'owner', fork: 'owner' }
+    : (await permissions() ?? { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' });
 
   function kernelFor(win: DesktopWindow, mode: Mode = win.isLocal ? 'private' : 'shared') {
     const handle = runRequest(win, mode);
@@ -1099,22 +995,19 @@ export function notebookKernels({
   }
   const trustWatch = checks ? createTrustWatch({ costs: checks.costs, onChange: () => kernelFor.trustChanged(), delayMs: checks.delayMs }) : null;
   checks?.onChecked?.(() => trustWatch?.checked());
-  const warming = new Map<string, ReturnType<typeof warmSharedTemplate>>();
-  kernelFor.warmTemplate = (mode: Mode = 'shared') => {
-    const key = mode + ':' + kernelDescriptor();
-    if (!warming.has(key)) {
-      warming.set(key, warmSharedTemplate(mode).finally(() => warming.delete(key)));
-    }
-    return warming.get(key);
+  const trials = createAheadTrials(onError);
+  /** Compute the start of a kernel before a cell needs one (start-ahead.ts). Once for each program. */
+  kernelFor.startAhead = (mode: Mode = 'shared') => {
+    const descriptorRef = kernelDescriptor();
+    if (typeof descriptorRef !== 'string') return Promise.resolve();
+    return trials(mode + ':' + descriptorRef, async () => createKernelSession({
+      transport: transport(mode), window: 'ahead', descriptorRef, topic, permissions: await kernelPermissions(mode),
+    }).startAhead());
   };
-  kernelFor.templatePidFor = templatePidForKernel;
   return kernelFor;
 
   function runRequest(win: DesktopWindow, mode: Mode) {
     return async (request: KernelRequest, { signal = null, progress = null }: { signal?: AbortSignal | null; progress?: OnProgress | null } = {}): Promise<unknown> => {
-      if (request.op === 'warm-template') {
-        return kernelFor.warmTemplate(mode);
-      }
       if (request.op === 'end-as-of') return { ended: await endComparison(mode, win, request.cell) };
       if (request.op === 'sweep-comparisons') {
         const pids = await leftComparisons(mode, win);
@@ -1209,45 +1102,13 @@ export function notebookKernels({
         throw refusal('kernel:no_program', 'This Desktop has no CPython kernel program yet.');
       const program = { descriptorRef };
       const runs: SignedRun[] = [];
-      const granted = mode === 'shared' ? await permissions() : undefined;
-      const effectivePermissions = mode === 'private'
-        ? { compute: 'owner', deliver: 'owner', signal: 'owner', fork: 'owner' }
-        : (granted ?? { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' });
-      // Both shared and private persisted workspaces can O(1) CoW-fork the pre-warmed kernel
-      // template (private branches inherit the read-only template in their cloned engine and write
-      // only to the local branch overlay, never to the shared log).
-      const tplPid = templatePidForKernel(program.descriptorRef);
-      const template = named === null && tplPid && request.op === 'execute' ? {
-        pid: tplPid, permissions: effectivePermissions,
-      } : null;
-      // Never spawn a duplicate 21 MB CPython boot concurrently while background warmTemplate()
-      // is already booting the shared template in this browser Worker. Await it (abortable) so
-      // execute() immediately O(1) forks the freshly warmed kernel instead of doubling memory/stack.
-      const warmKey = mode + ':' + program.descriptorRef;
-      if (template && warming.has(warmKey)) {
-        progress?.({ stage: 'warming', message: 'Starting shared Python kernel…' });
-        // `has` answered above
-        const pendingWarm = warming.get(warmKey) as NonNullable<ReturnType<typeof warming.get>>;
-        if (signal) {
-          if (signal.aborted) throw interrupted();
-          await new Promise<void>((resolve, reject) => {
-            const onAbort = () => reject(interrupted());
-            signal.addEventListener('abort', onAbort, { once: true });
-            pendingWarm.then(
-              () => { signal.removeEventListener('abort', onAbort); resolve(); },
-              error => { signal.removeEventListener('abort', onAbort); reject(error); },
-            );
-          });
-        } else {
-          await pendingWarm;
-        }
-      } else if (request.op === 'execute') {
+      const effectivePermissions = await kernelPermissions(mode);
+      if (request.op === 'execute') {
         progress?.({ stage: named ? 'running' : 'starting', message: named ? 'Running cell…' : 'Starting Python kernel…' });
       }
       const session = (window: string, newId?: () => string) => createKernelSession({
-        transport: transport(mode, runs, progress, template), window, descriptorRef: program.descriptorRef, topic,
+        transport: transport(mode, runs, progress), window, descriptorRef: program.descriptorRef, topic,
         permissions: effectivePermissions,
-        ...(template && { templatePid: template.pid }),
         ...(newId && { newId }),
       });
       const kernelSession = session(win.id);
@@ -1322,7 +1183,7 @@ export function notebookKernels({
         run ? badge({ signerKey: null, factId: null, mine: true, output: 'matches' }).catch(() => null) : Promise.resolve(null),
       ]);
       return {
-        kernel: result.kernel, reply: replyOut, decision: result.decision === 'spawn' && result.kernel?.forkedFromTemplate ? 'fork' : result.decision, requeued: result.requeued,
+        kernel: result.kernel, reply: replyOut, decision: result.decision, requeued: result.requeued,
         ...(result.fetches && { fetches: result.fetches }),
         ...(run && { run }),
         ...(trustOut && { trust: trustOut }),

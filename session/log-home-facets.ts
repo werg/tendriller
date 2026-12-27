@@ -1,10 +1,10 @@
 // Worker-RAM Home Facets & Vault Controller (`homeFacets.*` RPC methods on Personal Home).
 //
 // Security boundaries enforced strictly inside Worker RAM:
-//   1. `homeVault` lives in Home's dedicated `vault` key group. A device that governs Home reads every key
+//   1. `vault` lives in Home's dedicated `vault` key group. A device that governs Home reads every key
 //      group, so what keeps `s_lasting` from a `'daily_delegated'` device is that it is sealed to the
 //      `vault_prover` devices alone, and that only one of those changes who they are (`app/home-facets`).
-//   2. `homeFacets` lives in Home's `access` key group (`agents: false`), readable by all owner Home devices.
+//   2. `access/facets` lives in Home's `access` key group (`agents: false`), readable by all owner Home devices.
 //      It caches the verified zero-leak `PublicSeatsBundle`, device security tiers, facets, device×facet grants,
 //      derived per-(facet, place, season) public keys, and ML-KEM-768 HPKE-sealed seasonal `DelegatedFacetBundle`s.
 //   3. All raw secrets (`s_changing`, `s_lasting`, device master seed derived via HKDF from `identity.signingSeed`,
@@ -55,7 +55,7 @@ import type { LogApplicationSession, LogPrincipalIdentity, OwnerAccess } from '.
 export type StoredHomeVault = HomeVaultState & { readonly accountId: string; readonly handle: string | null };
 
 /**
- * On-log double-encrypted `homeVault` state: outer Chronolog `vault` group + inner ML-KEM-768 HPKE
+ * On-log double-encrypted `vault` state: outer Chronolog `vault` group + inner ML-KEM-768 HPKE
  * boxes sealed EXCLUSIVELY to designated `vault_prover` devices and recovery/guardian keyrings!
  */
 export interface SealedHomeVaultRecord {
@@ -235,7 +235,7 @@ function readFacetsState(raw: unknown): StoredHomeFacetsState {
  */
 async function writeTopic(
   app: LogApplicationSession,
-  topic: 'homeVault' | 'homeFacets',
+  topic: 'vault' | 'access/facets',
   command: string,
   args: Record<string, unknown>,
 ) {
@@ -248,7 +248,7 @@ async function writeTopic(
 }
 
 /**
- * Build an in-memory `HomeIdentity` snapshot from `homeFacets` + `homeVault` strictly inside Worker RAM.
+ * Build an in-memory `HomeIdentity` snapshot from `access/facets` + `vault` strictly inside Worker RAM.
  */
 function buildHomeIdentity(homeLogId: string, vault: StoredHomeVault, state: StoredHomeFacetsState): HomeIdentity {
   const sealedDelegations: Record<string, SealedEnvelope> = {};
@@ -292,8 +292,8 @@ function buildHomeIdentity(homeLogId: string, vault: StoredHomeVault, state: Sto
 }
 
 /**
- * Worker-RAM controller for Personal Home's `homeVault` (dedicated `vault` key group)
- * and `homeFacets` (`access` key group) topics.
+ * Worker-RAM controller for Personal Home's `vault` (dedicated `vault` key group)
+ * and `access/facets` (`access` key group) topics.
  */
 export function homeFacetsExtensions(
   app: LogApplicationSession,
@@ -328,11 +328,11 @@ export function homeFacetsExtensions(
     selfDevicePromise = null;
   }, { once: true });
 
-  const vaultGroupOf = () => app.groupOfTopic('homeVault');
+  const vaultGroupOf = () => app.groupOfTopic('vault');
   const readRawVault = (): SealedHomeVaultRecord | null => {
     const group = vaultGroupOf();
     if (group === null || !app.holdsGroup(group)) return null;
-    const raw = app.topic('homeVault') as SealedHomeVaultRecord | null | undefined;
+    const raw = app.topic('vault') as SealedHomeVaultRecord | null | undefined;
     return raw && typeof raw === 'object' && raw.boxes && typeof raw.boxes === 'object' ? raw : null;
   };
   const vaultBoxAad = (recipientId: string, generation: number): string =>
@@ -377,7 +377,7 @@ export function homeFacetsExtensions(
       return null;
     }
   };
-  const readFacets = () => readFacetsState(app.topic('homeFacets'));
+  const readFacets = () => readFacetsState(app.topic('access/facets'));
   /** The devices that hold the vault and still read Home; they alone manage it (`app/home-facets`). */
   const vaultHolders = (state: StoredHomeFacetsState) =>
     Object.values(state.devices).filter(d => d.tier === 'vault_prover' && !d.revokedAtMs && app.isReader(d.principalHex));
@@ -438,7 +438,7 @@ export function homeFacetsExtensions(
     for (const [recipientId, wrapHex] of recipients.entries()) {
       boxes[recipientId] = await sealForDevice(hexToBytes(wrapHex), vaultBoxAad(recipientId, vault.lastingGeneration), payload);
     }
-    await writeTopic(app, 'homeVault', 'set', {
+    await writeTopic(app, 'vault', 'set', {
       version: 1,
       rollLogId: vault.rollLogId,
       seat: vault.seat,
@@ -453,13 +453,13 @@ export function homeFacetsExtensions(
     const sortedRecovery = [...new Set(recoveryKeyrings)].sort();
     const prevRecovery = [...(state.recoveryKeyrings ?? [])].sort();
     if (JSON.stringify(sortedRecovery) !== JSON.stringify(prevRecovery)) {
-      await writeTopic(app, 'homeFacets', 'set_recovery_keyrings', { keyrings: sortedRecovery });
+      await writeTopic(app, 'access/facets', 'set_recovery_keyrings', { keyrings: sortedRecovery });
     }
   }
 
   const requireVaultHolder = async (): Promise<void> => {
     if (!(await holdsVault())) {
-      throw refused('VAULT_ACCESS_REQUIRED', 'This action requires a Vault Prover device holding a sealed homeVault box. Daily delegated devices never hold s_lasting.');
+      throw refused('VAULT_ACCESS_REQUIRED', 'This action requires a Vault Prover device holding a sealed vault box. Daily delegated devices never hold s_lasting.');
     }
   };
   const requireVaultState = async (): Promise<StoredHomeVault> => {
@@ -539,7 +539,7 @@ export function homeFacetsExtensions(
   /**
    * Decrypt `boxes['recovery:<keyring.id>']` using a recovered guardian or recovery-code keyring
    * strictly inside Worker RAM, grant this recovered device `keys:<vaultGroup>`, register it as a
-   * `vault_prover`, grant prover access to existing facets, and re-seal `homeVault` for it.
+   * `vault_prover`, grant prover access to existing facets, and re-seal `vault` for it.
    */
   async function recoverVaultWithKeyring(keyring: LogPrincipalIdentity) {
     const vaultGroup = vaultGroupOf();
@@ -579,7 +579,7 @@ export function homeFacetsExtensions(
         keyring.publicKey,
       )),
     };
-    await writeTopic(app, 'homeFacets', 'register_device', {
+    await writeTopic(app, 'access/facets', 'register_device', {
       deviceId: self.deviceId,
       label: self.label.trim().slice(0, 128) || 'Recovered Vault Prover',
       homeKeyIdHex: self.homeSigning.keyIdHex,
@@ -591,7 +591,7 @@ export function homeFacetsExtensions(
     });
     const cur = readFacets();
     for (const facet of Object.values(cur.facets)) {
-      await writeTopic(app, 'homeFacets', 'set_grant', {
+      await writeTopic(app, 'access/facets', 'set_grant', {
         deviceId: self.deviceId,
         facetId: facet.facetId,
         role: 'prover',
@@ -740,7 +740,7 @@ export function homeFacetsExtensions(
     const rollLogId = input.rollLogId.trim();
     const accountId = input.accountId.trim();
 
-    await writeTopic(app, 'homeFacets', 'register_device', {
+    await writeTopic(app, 'access/facets', 'register_device', {
       deviceId: self.deviceId,
       label: (input.label ?? self.label).trim().slice(0, 128) || 'Vault Prover',
       homeKeyIdHex: self.homeSigning.keyIdHex,
@@ -769,7 +769,7 @@ export function homeFacetsExtensions(
 
     const cur = readFacets();
     if (!cur.facets.named) {
-      await writeTopic(app, 'homeFacets', 'create_facet', {
+      await writeTopic(app, 'access/facets', 'create_facet', {
         facetId: 'named',
         label: handle ? `@${handle}` : 'Named',
         kind: 'named',
@@ -779,7 +779,7 @@ export function homeFacetsExtensions(
       });
     }
     if (!cur.facets['private-0']) {
-      await writeTopic(app, 'homeFacets', 'create_facet', {
+      await writeTopic(app, 'access/facets', 'create_facet', {
         facetId: 'private-0',
         label: 'Private',
         kind: 'zk_pseudonym',
@@ -788,13 +788,13 @@ export function homeFacetsExtensions(
         defaultCaps: FULL_FACET_CAPS,
       });
     }
-    await writeTopic(app, 'homeFacets', 'set_grant', {
+    await writeTopic(app, 'access/facets', 'set_grant', {
       deviceId: self.deviceId,
       facetId: 'named',
       role: 'prover',
       caps: FULL_FACET_CAPS,
     });
-    await writeTopic(app, 'homeFacets', 'set_grant', {
+    await writeTopic(app, 'access/facets', 'set_grant', {
       deviceId: self.deviceId,
       facetId: 'private-0',
       role: 'prover',
@@ -805,7 +805,7 @@ export function homeFacetsExtensions(
       const origin = safeOrigin(input.rollOrigin);
       if (!origin) throw refused('ROLL_ORIGIN_INVALID', 'Roll origin must use https:// (or loopback http://).');
       if (!cur.roll) {
-        await writeTopic(app, 'homeFacets', 'sync_roll', {
+        await writeTopic(app, 'access/facets', 'sync_roll', {
           origin,
           rollLogId,
           signerPublicKeyHex: '',
@@ -872,15 +872,15 @@ export function homeFacetsExtensions(
 
     const selfDemoting = isSelf && input.tier === 'daily_delegated';
     if (selfDemoting) {
-      // Re-seal vault boxes and sync recovery keyrings BEFORE demoting self in homeFacets,
-      // while the homeFacets reducer still recognizes this device as a vault_prover.
+      // Re-seal vault boxes and sync recovery keyrings BEFORE demoting self in access/facets,
+      // while the access/facets reducer still recognizes this device as a vault_prover.
       const existingVault = await readVault();
       if (existingVault) {
         await writeSealedVault(existingVault, self, readFacets(), deviceId);
       }
     }
 
-    await writeTopic(app, 'homeFacets', 'register_device', {
+    await writeTopic(app, 'access/facets', 'register_device', {
       deviceId,
       label,
       homeKeyIdHex,
@@ -926,7 +926,7 @@ export function homeFacetsExtensions(
     }
     const saltHex = input.saltHex ?? randomHex32();
     const defaultCaps = input.defaultCaps ?? FULL_FACET_CAPS;
-    await writeTopic(app, 'homeFacets', 'create_facet', {
+    await writeTopic(app, 'access/facets', 'create_facet', {
       facetId: input.facetId.trim(),
       label: input.label.trim().slice(0, 128),
       kind: input.kind,
@@ -937,7 +937,7 @@ export function homeFacetsExtensions(
     const self = await getSelfDevice();
     const selfRec = readFacets().devices[self.deviceId];
     if (input.grantSelf !== false && selfRec && !selfRec.revokedAtMs && (await holdsVault()) && selfRec.tier === 'vault_prover') {
-      await writeTopic(app, 'homeFacets', 'set_grant', {
+      await writeTopic(app, 'access/facets', 'set_grant', {
         deviceId: self.deviceId,
         facetId: input.facetId.trim(),
         role: 'prover',
@@ -966,7 +966,7 @@ export function homeFacetsExtensions(
     if (device.tier === 'daily_delegated' && input.role === 'prover') {
       throw refused('DELEGATED_DEVICE_CANNOT_PROVE', 'A daily delegated device can only hold delegated facet grants and never holds s_lasting.');
     }
-    await writeTopic(app, 'homeFacets', 'set_grant', {
+    await writeTopic(app, 'access/facets', 'set_grant', {
       deviceId: input.deviceId,
       facetId: input.facetId,
       role: input.role,
@@ -1010,7 +1010,7 @@ export function homeFacetsExtensions(
 
   /**
    * Derive this device's unlinkable per-(facet, place, season) ML-DSA-65 public key in Worker RAM
-   * and publish ONLY the public key (`publicKeyHex`, `keyIdHex`) to `homeFacets`.
+   * and publish ONLY the public key (`publicKeyHex`, `keyIdHex`) to `access/facets`.
    * Callable on ANY Home device (including `'daily_delegated'`), with zero private keys leaving RAM.
    * For a device without the vault this is how it asks for a pass: `passRequests` of `status` lists it until a device with the vault has made one.
    */
@@ -1033,7 +1033,7 @@ export function homeFacetsExtensions(
     });
     try {
       const publicKeyHex = bytesToHex(kp.publicKey);
-      await writeTopic(app, 'homeFacets', 'put_device_key', {
+      await writeTopic(app, 'access/facets', 'put_device_key', {
         deviceId: self.deviceId,
         facetId: input.facetId,
         place: input.place,
@@ -1056,7 +1056,7 @@ export function homeFacetsExtensions(
 
   /**
    * Fetch and cryptographically verify Namlu's zero-leak `PublicSeatsBundle` + ML-DSA-65 signed `RollPoint`
-   * (or verify pre-fetched objects for offline/test mode) and cache it inside `homeFacets`.
+   * (or verify pre-fetched objects for offline/test mode) and cache it inside `access/facets`.
    */
   async function syncRoll(input: {
     rollOrigin?: string;
@@ -1113,7 +1113,7 @@ export function homeFacetsExtensions(
     }
 
     const lastSyncedAtMs = nowMs();
-    await writeTopic(app, 'homeFacets', 'sync_roll', {
+    await writeTopic(app, 'access/facets', 'sync_roll', {
       origin: origin || '',
       rollLogId: bundle.point.rollLogId,
       signerPublicKeyHex: trustedSigner,
@@ -1135,7 +1135,7 @@ export function homeFacetsExtensions(
   /**
    * Vault Prover ONLY: derive Plonky3 STARK credentials 100% locally from the cached `PublicSeatsBundle`,
    * seal each `DelegatedFacetBundle` via ML-KEM-768 HPKE to the target device's wrap public key, and write
-   * them to `homeFacets`.
+   * them to `access/facets`.
    */
   async function mintSeasonalDelegations(input: {
     facetId: string;
@@ -1245,7 +1245,7 @@ export function homeFacetsExtensions(
             secrets,
             validAtMs: now,
           });
-          await writeTopic(app, 'homeFacets', 'put_delegation', {
+          await writeTopic(app, 'access/facets', 'put_delegation', {
             deviceId: devId,
             facetId: input.facetId,
             place: input.place,
@@ -1317,8 +1317,8 @@ export function homeFacetsExtensions(
   }
 
   /**
-   * Lost/stolen daily device recovery: rotates ONLY `s_changing` in `homeVault` (preserving `s_lasting`
-   * and all deterministic ZK pseudonym marks `M`!), revokes the device in `homeFacets`, and optionally
+   * Lost/stolen daily device recovery: rotates ONLY `s_changing` in `vault` (preserving `s_lasting`
+   * and all deterministic ZK pseudonym marks `M`!), revokes the device in `access/facets`, and optionally
    * emits anonymous `ZkDeviceRevocationProof`s if a post-rotation `publicSeatsBundle` and target keys are available.
    */
   async function rotateChangingSecret(input: {
@@ -1353,7 +1353,7 @@ export function homeFacetsExtensions(
         if (removedDevice.principalHex !== app.id) {
           await revokeVaultAccess(removedDevice.principalHex).catch(() => {});
         }
-        await writeTopic(app, 'homeFacets', 'revoke_device', {
+        await writeTopic(app, 'access/facets', 'revoke_device', {
           deviceId: input.removeDeviceId,
           revokedAtMs: now,
         });
@@ -1429,7 +1429,7 @@ export function homeFacetsExtensions(
         if (removedDevice.principalHex !== app.id) {
           await revokeVaultAccess(removedDevice.principalHex).catch(() => {});
         }
-        await writeTopic(app, 'homeFacets', 'revoke_device', {
+        await writeTopic(app, 'access/facets', 'revoke_device', {
           deviceId: input.removeDeviceId,
           revokedAtMs: now,
         });
@@ -1446,7 +1446,7 @@ export function homeFacetsExtensions(
         input.removeDeviceId ?? null,
       );
 
-      await writeTopic(app, 'homeFacets', 'clear_delegations', {});
+      await writeTopic(app, 'access/facets', 'clear_delegations', {});
 
       return {
         seat: vault.seat,
@@ -1468,8 +1468,8 @@ export function homeFacetsExtensions(
    * - For Named facets: signs `NamedSignInAssertion` with this device's ML-DSA-65 `homeSigning` key.
    * - For ZK Pseudonym facets:
    *   - Vault Prover (`holdsVault && tier === 'vault_prover' && grant.role === 'prover'`): proves directly
-   *     from `homeVault` + cached zero-leak `PublicSeatsBundle`!
-   *   - Daily Delegated: unwraps its HPKE-sealed seasonal `DelegatedFacetBundle` from `homeFacets` with
+   *     from `vault` + cached zero-leak `PublicSeatsBundle`!
+   *   - Daily Delegated: unwraps its HPKE-sealed seasonal `DelegatedFacetBundle` from `access/facets` with
    *     ZERO access to `s_lasting`, re-derives its unlinkable facet keypair in RAM, and signs!
    */
   async function answerChallenge(input: {

@@ -16,7 +16,7 @@ function done(answer: unknown): string | undefined {
 const roleIn = (role: string): Role => (role === 'owner' || role === 'admin' ? 'administrator' : role === 'reader' ? 'reader' : 'writer');
 
 servePageWorker({ only: async (context, owner) => {
-  const verified = (context.configuration as { verified?: Verified }).verified;
+  const verified = (context.configuration as { verified?: Verified & { currency?: string } }).verified;
   if (!verified) throw Object.assign(Error('This page does not say which app it runs.'), { code: 'VERIFIED_APP_MISSING' });
   // The page's own lists and its own ways, as in the devices panel of other pages
   const members: Members = {

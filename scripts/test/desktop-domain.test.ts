@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { localProcessBranch, localSandboxExtensions, type SandboxUpdate } from '../../docs/tutorial/shared/helpers/local-sandbox.ts';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.ts';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.ts';
-import { bindPageTopics, contentImports, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, contentImports, pageLogSettings } from '../../session/log-page.ts';
 import { setGrant } from '../../session/log-grants.ts';
 import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
@@ -28,7 +28,7 @@ import type { PointSession } from '../../docs/tutorial/templates/desktop/shared-
  */
 async function setOsGuestWrites(app: LogApplicationSession, who: 'anyone' | 'signed-in' | null): Promise<void> {
   const want = who === 'anyone' ? '@anyone' : who === 'signed-in' ? '@signed-in' : null;
-  for (const subject of ['@anyone', '@signed-in']) await setGrant(app, subject, subject === want ? 'writer' : null, 'domain:app');
+  for (const subject of ['@anyone', '@signed-in']) await setGrant(app, subject, subject === want ? 'writer' : null, 'topic:/');
 }
 
 /** The parts of a process record these tests read. */
@@ -196,7 +196,7 @@ const newFixture = async (t: TestContext, options: Record<string, unknown> = {})
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: pageLogDomains(fake({
+    settings: pageLogSettings(fake({
       topics: { ...topics, 'os/desktop': {}, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, {}])) },
       privateLog: false,
     })),
@@ -225,7 +225,7 @@ test('desktop native VFS enforces admin paths, home ownership and byte/CAS limit
   }, ...(commands.length ? { applies: [{ topic: 'vfs', commands }] } : {}) }; }, query(state) { return state; } };`;
   const module = await owner.cas.put(new TextEncoder().encode(source), [], 'public');
   const bound = await owner.session.bindTopic({
-    domain: 'app', topic: 'os/desktop', module: `cas:sha256-${module}`,
+    topic: 'os/desktop', module: `cas:sha256-${module}`,
     initialState: { accounts: { [reader.id]: { user: 'guest-test' } } },
   });
   assert.equal(bound.ok, true, bound.ok ? undefined : bound.code);
@@ -287,7 +287,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   });
   for (const topic of ['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy']) {
     assert.equal((await owner.session.bindTopic({
-      domain: 'app', topic, module: await putProcTreeProgram(owner.cas), imports: std,
+      topic, module: await putProcTreeProgram(owner.cas), imports: std,
       config: { derive: { descriptors: [descriptorRef] } },
     })).ok, true);
   }
@@ -442,7 +442,7 @@ test('closing a shared program window ends its process for everyone and the ende
   });
   const topic = 'proc-tree/shared-copy';
   assert.equal((await owner.session.bindTopic({
-    domain: 'app', topic, module: await putProcTreeProgram(owner.cas), imports: std,
+    topic, module: await putProcTreeProgram(owner.cas), imports: std,
     config: { derive: { descriptors: [descriptorRef] } },
   })).ok, true);
   const procQuery = (pid: string) => ({ query: 'get', arguments: { pid } });
@@ -520,13 +520,13 @@ test('desktop signed mail is attributed to the signer, and sudo passes only by v
   const guest = await open();
   const accountModule = await owner.cas.put(new TextEncoder().encode(`export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };`), [], 'public');
   assert.equal((await owner.session.bindTopic({
-    domain: 'app', topic: 'os/desktop', module: `cas:sha256-${accountModule}`,
+    topic: 'os/desktop', module: `cas:sha256-${accountModule}`,
     initialState: { accounts: { [guest.id]: { user: 'guest-test', uid: 1000 }, [owner.id]: { user: 'owner-test', uid: 1001 } } },
   })).ok, true);
   assert.equal((await result(owner, update('os/desktop', 'activate', {}))).outcome, 'accepted');
   // The guest here is anonymous (no sign-in on its facts): by default only members and signed-in
   // guests ask for root or vote (an anonymous key costs nothing), so this page lets anyone
-  await bindOsServices(owner, { name: 'desktop', domain: 'app', voters: 'anyone' });
+  await bindOsServices(owner, { name: 'desktop', voters: 'anyone' });
   await owner.sync();
   await guest.sync();
   assert.equal((await result(guest, update('mail', 'send', { to: 'admin', body: 'Hello', from: 'forged' }))).rejectionCode, 'mail:invalid_message');
@@ -555,7 +555,7 @@ test('desktop signed mail is attributed to the signer, and sudo passes only by v
 
 test('desktop state remix retains the native reducer of an empty public signed inbox', async t => {
   const { owner: source, host } = await newFixture(t);
-  await bindOsServices(source, { name: 'desktop', domain: 'app' });
+  await bindOsServices(source, { name: 'desktop',  });
   const sourceMail = present(source.session.authority?.latest().registers.bindings.get('mail'));
   const seed = await captureForkSeed(source, { parentUrl: 'https://parent.example/' });
   assert.equal(Object.hasOwn(seed.seeds, 'mail'), false);
@@ -591,8 +591,10 @@ test('captureForkSeed carries public CAS OS state while refusing private attachm
   const fakeApp = ({ privateTopic = false, attachment = false } = {}) => ({
     logId: '1'.repeat(64),
     familyRootLogId: '1'.repeat(64),
-    genesis: { domains: [{ domain: 'other', privacy: { content: 'public' as const } }, { domain: 'os', privacy: { content: privateTopic ? { group: 'team' } : ('public' as const) } }] },
+    genesis: { settings: { '/': { readers: privateTopic ? { group: 'team' } : ('public' as const) } } },
     session: {
+      domains: [{ domain: '/', privacy: { content: privateTopic ? { group: 'team' } : ('public' as const) } }],
+      domainOf: () => '/',
       authority: {
         latest: () => ({
           registers: {
@@ -602,9 +604,9 @@ test('captureForkSeed carries public CAS OS state while refusing private attachm
           },
         }),
       },
-      finality: (domain: string) => ({ domain, policy: null, finalThroughMs: 1, finalCount: 1, signers: [], waitingOn: [], refused: 0, equivocations: [] }),
+      finality: (domain = '/') => ({ domain, policy: null, finalThroughMs: 1, finalCount: 1, signers: [], waitingOn: [], refused: 0, equivocations: [] }),
     },
-    groupOfTopic: () => null,
+    groupOfTopic: () => (privateTopic ? 'team' : null),
     holdsGroup: () => true,
     topic: () => (attachment ? { file: { profile: 'authored-content-v1', hash: hashB } } : { treeRoot: `cas:sha256-${hashB}` }),
   });
@@ -643,7 +645,6 @@ test("derivation deciders: writers by default; guests decide only by the page's 
   const anon = createLogIdentity();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: 'acct:owner', finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/sandbox'] }],
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -658,13 +659,13 @@ test("derivation deciders: writers by default; guests decide only by the page's 
   // As Chronolog's authorityGenesisOf
   const authGenesis = {
     logId: genesis.logId, creator: genesis.creator, creatorAccountId: genesis.creatorAccountId, authorityRules: genesis.authorityRules,
-    roles: genesis.roles, grants: genesis.grants, signers: genesis.signers, trustedIssuers: genesis.trustedIssuers, maxAttestationSkewMs: genesis.maxAttestationSkewMs, domains: genesis.domains,
+    roles: genesis.roles, grants: genesis.grants, signers: genesis.signers, trustedIssuers: genesis.trustedIssuers, maxAttestationSkewMs: genesis.maxAttestationSkewMs, settings: genesis.settings, interpreter: genesis.interpreter,
   };
   const decides = (hex: string) => canDecideDerivation(authGenesis, present(app.session.authority).latest().registers, hex);
 
-  // Guests writing (`writer` on the domain for @anyone) do not decide
+  // Guests writing (`writer` on the root for @anyone) do not decide
   assert.equal(guestDecidersOf(registersOf(app)), 'none');
-  await app.grant({ subject: '@anyone', role: 'writer', target: 'domain:os' });
+  await app.grant({ subject: '@anyone', role: 'writer', target: 'topic:/' });
   await app.sync();
   assert.equal(decides(owner.publicKeyHex), true);
   assert.equal(decides(anon.publicKeyHex), false);
@@ -1051,20 +1052,6 @@ test('a publisher cannot self-certify a compiler result', async t => {
   assert.deepEqual(((await alice.query('wm', { query: 'wm', arguments: {} })) as { builds: Record<string, unknown> }).builds, {});
 });
 
-test('process promotion refuses a split domain before exporting private bytes', async () => {
-  const scratch = localSandboxExtensions({
-    app: fake({
-      can: () => true,
-      genesis: { domains: [{ domain: 'os', privacy: { content: 'public' } }] },
-      session: { domainOfTopic: (topic: string) => (topic === 'procs' ? 'os' : 'windows') },
-      branch: async () => assert.fail('accessed private checkpoint before validating the destination'),
-    }),
-  });
-  await assert.rejects(scratch.methods['sandbox.shareDesktopProcess']({
-    sourcePid: 'private', window: { pid: 'shared', kind: 'canvas' },
-  }), /same domain/);
-});
-
 test('unrecognized Wasm package compares both orders, rebases a stale peer once, follows its profile and preserves conflicts', async t => {
   const { grantStep, stepExperiments } = await import('../../docs/tutorial/templates/desktop/step-grants.ts');
   const { submitStep, readStep } = await import('../../docs/tutorial/templates/desktop/step-program.ts');
@@ -1121,7 +1108,7 @@ test('unrecognized Wasm package compares both orders, rebases a stale peer once,
   // Deliberately bypass the client to exercise admission of forged predictions.
   const { submitDerivedCommand } = await import('../../docs/tutorial/shared/helpers/derived-command.ts');
   const forged = (w: WmWindowEntry, probe: Record<string, unknown>) => submitDerivedCommand(peer, {
-    domain: 'app', operationId: crypto.randomUUID(),
+    operationId: crypto.randomUUID(),
     compute: { topic: 'runs', command: 'run', args: { id, build, client: 'bob', base: w.points.at(-1)?.id, args: more, probe } },
     consume: { topic: 'wm', command: 'commitStep', args: { id } },
   });
@@ -1304,7 +1291,7 @@ test('command journals survive unrelated runs, reject forged output and fence st
       result:{opId:tx.opId,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}};
   },query(state){return state}};`;
   const hash = await owner.cas.put(new TextEncoder().encode(source), [], 'public');
-  assert.equal((await owner.session.bindTopic({ domain: 'app', topic: 'os/desktop', module: 'cas:sha256-' + hash })).ok, true);
+  assert.equal((await owner.session.bindTopic({ topic: 'os/desktop', module: 'cas:sha256-' + hash })).ok, true);
   await owner.sync();
   const run = (cmd: string, cwd = '/mnt/shared') => ({ topic: 'os/desktop', command: 'run', input: { command: { cmd, cwd } } });
   const record = update('os/journals', 'record', { stream: 'a', stdout: 'forged' });
@@ -1377,12 +1364,12 @@ test('CAS-backed GUI saves put immutable bytes with background publish and never
   const calls: string[] = [];
   const input = {
     session: {
-      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+      genesis: { settings: {} },
       content: {
         unpublished: 0,
         async put(bytes: Uint8Array, opts: object) {
-          const { domain, publish } = opts as { domain?: string; publish?: string };
-          assert.equal(domain, 'os');
+          const { topic, publish } = opts as { topic?: string; publish?: string };
+          assert.equal(topic, 'wm');
           assert.equal(publish, 'background');
           calls.push('content.put');
           return { visibility: 'public', hash: 'a'.repeat(64), bytes: bytes.byteLength };
@@ -1571,12 +1558,12 @@ test('writeChunked stores large snapshots in CAS with background publish and rea
     async writeFiles() { vfsWrites += 1; },
   };
   const session = {
-    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+    genesis: { settings: {} },
     content: {
       unpublished: 0,
       async put(bytes: Uint8Array, opts: object) {
-        const { domain, deduplicate, publish } = opts as { domain?: string; deduplicate?: boolean; publish?: string };
-        assert.equal(domain, 'os');
+        const { topic, deduplicate, publish } = opts as { topic?: string; deduplicate?: boolean; publish?: string };
+        assert.equal(topic, 'wm');
         assert.equal(deduplicate, true);
         assert.equal(publish, 'background');
         const hash = 'a'.repeat(64);
@@ -1900,42 +1887,8 @@ test('private reset opens the saved workspace once and surfaces deletion failure
   const first = reset();
   assert.equal(first, reset());
   await assert.rejects(first, /storage offline/);
-  assert.deepEqual(opened, [{ domain: 'os', follow: false, persist: 'private-os' }]);
+  assert.deepEqual(opened, [{ follow: false, persist: 'private-os' }]);
   assert.deepEqual(await reset(), { ok: true });
   assert.equal(attempts, 2);
 });
 
-test('private previews retain independent edits and skip dependents after a refusal', async () => {
-  const calls: (number | undefined)[] = [];
-  let released = false;
-  const opened = fake<LogBranch>({
-    async openPreview() {
-      return {
-        async close() { released = true; },
-        async submit({ updates }) {
-          const id = (updates[0]?.input as { id?: number } | undefined)?.id;
-          calls.push(id);
-          if (id === 2) return { accepted: false, outcomes: [{ outcome: 'rejected' as const, reason: 'denied' }] };
-          return { accepted: true, outcomes: [{ outcome: 'accepted' as const }], states: { procs: { procs: { p: { step: id } } } } };
-        },
-      };
-    },
-  });
-  const { methods } = localSandboxExtensions({
-    app: fake({
-      async branch() {
-        return opened;
-      },
-    }),
-  });
-  const previewResult = (await methods['sandbox.previewProvisional']({
-    mode: 'private', pid: 'p',
-    batches: [1, 2, 3, 4].map(id => ({
-      batchId: String(id), dependsOn: id === 3 ? ['2'] : [], updates: [{ topic: 'procs', command: 'step', input: { id } } as unknown as SandboxUpdate],
-    })),
-  })) as { batchResults: Array<{ reason: string | null }>; proc: unknown };
-  assert.equal(released, true);
-  assert.deepEqual(calls, [1, 2, 4]);
-  assert.deepEqual(previewResult.batchResults.map(row => row.reason), [null, 'denied', 'proc:predecessor_refused', null]);
-  assert.deepEqual(previewResult.proc, { step: 4 });
-});

@@ -2,7 +2,7 @@
 // the page nor its log. The page's Worker starts one for each live run (live-runs.ts). A page starts
 // one to run stretches of the log again (live-replay.ts): the same process, from a checkpoint, told
 // the same inputs.
-import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { ContentAddressedStore, PortBytesStore } from '@chronolog/peer-session/kernel';
 import { processProgram, serveLiveProcesses, type LivePicture } from '@chronolog/wasm-os/live-process';
 import type { ProcRecord } from '@chronolog/wasm-os/shapes';
 
@@ -36,22 +36,8 @@ serveReplay();
 
 function serveReplay(): void {
   const port = globalThis as unknown as Worker;
-  const waiting = new Map<number, (bytes: Uint8Array | null) => void>();
-  const given = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  let asked = 0;
   // Each node is checked against its hash as it comes
-  class Asking extends MemoryBytesStore {
-    override async get(key: string): Promise<Uint8Array | null> {
-      const here = await super.get(key), [, part, hash] = /(pub|priv)\/([0-9a-f]{64})$/u.exec(key) ?? [];
-      if (here !== null || hash === undefined) return here;
-      const partition: Partition = part === 'pub' ? 'public' : 'private', known = await given.getRaw(hash, partition);
-      if (known !== null) return known;
-      const id = ++asked;
-      const bytes = await new Promise<Uint8Array | null>(done => { waiting.set(id, done); port.postMessage({ content: id, hash, partition } satisfies ReplayContent); });
-      if (bytes !== null) await given.putRaw(hash, bytes, partition);
-      return bytes;
-    }
-  }
+  const content = new ContentAddressedStore({ store: new PortBytesStore(port) });
   type Program = ReturnType<typeof processProgram>;
   type Saved = ReturnType<Program['save']>;
   let program: Program | null = null, tick = 0;
@@ -66,7 +52,7 @@ function serveReplay(): void {
     if (ask.op === 'load') {
       program?.close();
       kept = new Map();
-      program = processProgram({ self: '', partition: ask.partition }, new ContentAddressedStore({ store: new Asking() }));
+      program = processProgram({ self: '', partition: ask.partition }, content);
       const { proc } = ask;
       ({ tick } = ask);
       await program.load({ procs: { [proc.pid]: proc }, live: { pid: proc.pid, tick, digest: '', seats: Array<null>(ask.seats).fill(null) } });
@@ -91,12 +77,7 @@ function serveReplay(): void {
     return answer(out);
   }
   let turn: Promise<unknown> = Promise.resolve();
-  port.addEventListener('message', ({ data }: MessageEvent<Partial<ReplayAsk> & { given?: number; bytes?: Uint8Array | null }>) => {
-    if (typeof data?.given === 'number') {
-      waiting.get(data.given)?.(data.bytes ?? null);
-      waiting.delete(data.given);
-      return;
-    }
+  port.addEventListener('message', ({ data }: MessageEvent<Partial<ReplayAsk>>) => {
     if (typeof data?.replay !== 'number') return;
     const ask = data as ReplayAsk;
     turn = turn.then(() => run(ask)).then(

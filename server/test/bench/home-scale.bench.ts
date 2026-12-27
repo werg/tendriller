@@ -178,12 +178,12 @@ async function ownPrivateLog(t: Tendril, owner: LogPrincipalIdentity, accountId:
   const { issuerPublicKeyHex } = service.info();
   const genesis = await createLog(service, {
     creator: owner, creatorAccountId: accountId,
-    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    settings: { '/': { readers: { group } } },
     trustedIssuers: [issuerPublicKeyHex], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],
   });
   t.db.set(LOG_KEY, genesis.logId);
-  const session = new LogSession({ logId: genesis.logId, identity: owner, host: service, domains: [] });
+  const session = new LogSession({ logId: genesis.logId, genesis, identity: owner, host: service });
   await session.bootFromHost();
   return { service, session, logId: genesis.logId, group, key };
 }

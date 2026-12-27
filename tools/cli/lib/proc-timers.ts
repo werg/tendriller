@@ -102,8 +102,7 @@ export function createProcessTimers({
     const live = app as TimerApp;
     const items: TimerItem[] = [];
     for (const [topic, pids] of topics) {
-      const domain = live.session.domainOfTopic(topic);
-      if (!domain) continue;
+      if (!live.session.hasTopic(topic)) continue;
       const tree = (await live.query(topic, { query: 'tree', arguments: {} })) as (ProcRow & { pid: string })[] | null | undefined;
       for (const row of tree ?? []) {
         if (!pids.has(row.pid)) continue;
@@ -151,13 +150,13 @@ export function createProcessTimers({
         const own = Boolean(selfId) && state?.procs?.[args.pid]?.ownerKey === selfId;
         const wroteDrive = preview.outcomes.some(item => (item.applies ?? []).some(a => (a.commands?.length ?? 0) > 0));
         if (wroteDrive && (!own ||
-            typeof state?.drive !== 'string' || state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic))) {
+            typeof state?.drive !== 'string' || state.drive !== 'vfs' || live.session.domainOf(state.drive) !== live.session.domainOf(topic))) {
           refused.add(operationId);
           report({ state: 'proc_timer_drive_denied' });
           continue;
         }
         active.throwIfAborted();
-        const op = await live.submit({ ...submission, from: preview, target: 'log',
+        const op = await live.submit({ ...submission,
           ...(own || lastEntry === undefined ? {} : { expects: [{ topic: 'vfs', entry: lastEntry }], operationId: `${operationId}.${String(lastEntry).slice(0, 12)}` }) });
         await live.sync();
         // Folded here at its authored place; the fence makes a step that lost a race a no-op.

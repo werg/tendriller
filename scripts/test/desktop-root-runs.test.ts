@@ -25,7 +25,6 @@ async function openDesktop(t: TestContext) {
   const creator = createLogIdentity(), other = createLogIdentity();
   const genesis = await createLog(host, {
     finality: notaryPolicy(host.info().issuerPublicKeyHex, { quietMs: 60_000, intervalMs: 0 }), creator,
-    domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/desktop', 'sudo'] }],
   });
   await admitPrincipal(host, genesis.logId, { admitter: creator, principalHex: other.publicKeyHex, role: 'writer' });
   const open = async (identity: typeof creator): Promise<LogApplicationSession> => {
@@ -59,7 +58,7 @@ function desktop(app: LogApplicationSession, administrator: boolean) {
       return { dismiss() { notice.open = false; } };
     },
     read: async id => (await app.query('sudo', { query: 'get', arguments: { id, nowMs: Date.now() } })) as RootRequest | null,
-    run: id => runApproved(app, { id, name: 'desktop', domain: 'os', sudo: 'sudo' }),
+    run: id => runApproved(app, { id, name: 'desktop', sudo: 'sudo' }),
     vote: async (id, approve) => assert.equal((await runOnOs(app, { name: 'desktop', cmd: `sudo --vote '${id}' ${approve ? 'yes' : 'no'}`, writes: ['sudo'] })).result?.exitCode, 0),
     async change(updates) {
       const op = await app.submit({ content: updates.flatMap(u => (u.input.ref ? [u.input.ref.slice('cas:sha256-'.length)] : [])), updates: updates.map(u => ({ topic: 'os/desktop', ...u })) });
@@ -90,16 +89,16 @@ async function take(app: LogApplicationSession, name: string): Promise<string> {
 
 const terminal = (app: LogApplicationSession, cmd: string) => runOnOs(app, { name: 'desktop', cmd, writes: ['sudo'] });
 
-for (const from of ['the terminal', 'a journalled line', 'a tool'] as const) {
+for (const from of ['a line', 'a tool'] as const) {
   test(`a member’s pkg add from ${from} installs at once, for everybody, and asks nobody`, { timeout: 120_000 }, async t => {
     const { admin, member } = await openDesktop(t);
-    const os = createOsBridge(member, { domain: 'os', topic: 'os/desktop' });
+    const os = createOsBridge(member, { topic: 'os/desktop' });
     if (from === 'a tool') {
-      const done = await execOsCmd(member as unknown as SandboxSession, { topic: 'os/desktop', domain: 'os', cmd: 'pkg add figlet' });
+      const done = await execOsCmd(member as unknown as SandboxSession, { topic: 'os/desktop', cmd: 'pkg add figlet' });
       assert.deepEqual([done.accepted, done.result?.exitCode], [true, 0], done.rejectionCode ?? done.result?.stderr);
     } else {
-      // A window tries a line here first and then knows what to bring. A line that goes out at once is written again
-      const done = await os.run('pkg add figlet', { cwd: '/mnt', mode: from === 'the terminal' ? 'auto' : 'commit' });
+      // A line that goes out at once is written again with what it lacked
+      const done = await os.run('pkg add figlet', { cwd: '/mnt' });
       assert.equal(done.exitCode, 0, done.reason ?? done.stderr);
     }
     const other = desktop(admin, true);
@@ -114,7 +113,7 @@ test('for a name somebody else holds members vote, and the device that asked ins
   const asker = desktop(member, false), approver = desktop(admin, true);
   const held = await take(admin, 'figlet');
   await member.sync();
-  const os = createOsBridge(member, { domain: 'os', topic: 'os/desktop', writeTopics: ['sudo'] });
+  const os = createOsBridge(member, { topic: 'os/desktop' });
   const asked = await os.run('pkg add figlet', { cwd: '/mnt' });
   assert.match(asked.stdout, /asked/u, asked.reason ?? asked.stderr);
 
@@ -149,7 +148,7 @@ test('a refused request installs nothing, and a vote cannot be gone around', { t
   assert.equal((await asker.packages()).figlet?.ref, held);
   assert.deepEqual(asker.shown, []);
   // A shell that asks for no vote is refused by the OS itself
-  const os = createOsBridge(member, { domain: 'os', topic: 'os/desktop' });
+  const os = createOsBridge(member, { topic: 'os/desktop' });
   const forced = await os.run("CHRONOLOG_NEEDS_VOTE='[]' pkg add figlet", { cwd: '/mnt' });
   assert.deepEqual([forced.ok, forced.reason], [false, 'os:admin_only']);
   assert.equal((await asker.packages()).figlet?.ref, held);

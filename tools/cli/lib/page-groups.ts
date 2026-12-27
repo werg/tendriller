@@ -12,7 +12,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { declaredGroups, groupedTopics } from '@tendriller/core/log-groups';
+import { declaredGroups } from '@tendriller/core/log-groups';
 import type { PageTopicBinding } from '../../../session/log-page.ts';
 import type { TypedPageExtensions } from '../../../session/page-extensions-types.d.mts';
 import { ensureKitPackageResolution } from './kit-resolve.ts';
@@ -49,19 +49,11 @@ export async function pageGroupDeclarations(root: string, slug: string) {
     topics?: Record<string, TopicBinding>;
     imports?: Record<string, string>;
   };
-  const bindings: Record<string, TopicBinding> = {};
-  for (const decl of Object.values(groups)) {
-    for (const topic of decl.topics) {
-      const binding = domain.topics?.[topic];
-      if (!binding) {
-        if (topic === 'source') continue;
-        throw failure('group_topic_unknown', `groups.${decl.label} names topic ${topic}, which pages/${slug}'s domain does not define.`);
-      }
-      bindings[topic] = binding;
-    }
-  }
-  const grouped = groupedTopics(groups);
-  const defaultTopics = Object.fromEntries(Object.entries(domain.topics ?? {}).filter(([topic]) => !grouped.has(topic)));
+  // A group's topics are the one of its label and all below it. (The page's source needs no binding of the app's)
+  const inGroup = (topic: string) => Object.keys(groups).some(label => topic === label || topic.startsWith(`${label}/`));
+  const topics = Object.entries(domain.topics ?? {});
+  const bindings = Object.fromEntries(topics.filter(([topic]) => inGroup(topic)));
+  const defaultTopics = Object.fromEntries(topics.filter(([topic]) => !inGroup(topic)));
   return { groups, bindings, imports: domain.imports ?? {}, defaultTopics };
 }
 

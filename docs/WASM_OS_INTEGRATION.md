@@ -77,12 +77,9 @@ approves. The request is open for two minutes. An administrator needs no vote.
 ## Check an existing Desktop
 
 1. Confirm the page ID and access. Inspect `tendril --page <slug> reducers inspect`.
-   New Desktop pages unify the OS and UI into one `app` domain (`os/desktop`,
-   `vfs`, `procs`, `wm`, `db`, `source`, `mail`, and `proc-tree/*` all share
-   that domain, while per-topic parallel folding keeps unrelated topics from
-   stalling one another). Older split-domain Desktops put `os/desktop`, `vfs`,
-   and `procs` in `os`. Use `resolveSandboxDomain` or inspect the bound topics
-   rather than assuming `domain: 'os'`.
+   A Desktop's `os/desktop`, `vfs`, `procs`, `wm`, `db`, `source`, `mail` and
+   `proc-tree/*` are ordinary topics of its page; inspect the bound topics
+   rather than assuming names.
 2. With a direct Chronolog `LogApplicationSession`, use `await app.caughtUp()`
    for the first online read that requires current data. `sync()` can leave
    checkpoints loading. Show cached UI separately. A mounted page client
@@ -144,7 +141,7 @@ Use `createOsBridge(session, { topic, procTopic, vfsTopic, domain })` from brows
 ```js
 import { createOsBridge } from '@tendriller/core/os-bridge';
 
-const os = createOsBridge(session, { topic: 'os/desktop', procTopic: 'procs', vfsTopic: 'vfs', domain: 'os' });
+const os = createOsBridge(session, { topic: 'os/desktop', procTopic: 'procs', vfsTopic: 'vfs' });
 
 // Auto mode simulates first. A modifying run can commit drive edits.
 const probe = await os.run('printf hello', { mode: 'ephemeral' });

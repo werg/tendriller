@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { captureForkSeed, publicAccessAssertions } from '../../session/log-forks.ts';
+import { publicParts } from '../../contract/topic-readers.ts';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import type { BindRegister } from '@chronolog/peer-session';
 import type { ProcRecord } from '@chronolog/wasm-os/shapes';
@@ -81,12 +82,14 @@ test('captureForkSeed inlines local-only derived public CAS nodes not yet held b
     logId: '1'.repeat(64),
     familyRootLogId: '1'.repeat(64),
     cas,
-    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' as const }, topics: ['vfs'] }] },
+    genesis: { settings: {} },
     groupOfTopic: () => null,
     holdsGroup: () => true,
     topic: (t: string) => (t === 'vfs' ? { format: 'chronolog-vfs/v2', treeRoot: `cas:sha256-${rootHash}` } : null),
     session: {
       authority: { latest: () => ({ registers: { bindings } }) },
+      domains: [{ domain: '/', privacy: { content: 'public' as const } }],
+      domainOf: () => '/',
       finality: () => ({ finalThroughMs: null }),
       host: {
         // Parent host holds the module reducer, but does NOT yet hold the locally folded VFS Prolly tree.
@@ -113,73 +116,64 @@ test('captureForkSeed inlines local-only derived public CAS nodes not yet held b
 
 // The Desktop binds its process trees as the family `proc-tree/*`. A Shared VM that lost that binding
 // could start no process: its notebook answered UNKNOWN_TOPIC:proc-tree/nb-… to every cell.
-for (const family of ['proc-tree/*', 'proc-tree']) test(`captureForkSeed with cleanWindows keeps the ${family} binding and its warm templates, and skips people's processes`, async () => {
+for (const family of ['proc-tree/*', 'proc-tree']) test(`captureForkSeed with cleanWindows keeps the ${family} binding and skips people's processes`, async () => {
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const modHash = await cas.put(new TextEncoder().encode('export default { reduce: s => ({ ok: true, state: s }) }'), [], 'public');
-  const ckptHash = await cas.put(new TextEncoder().encode('warm-python-ckpt'), [], 'public');
   const bindings = new Map<string, BindRegister>([
     ['wm', fake<BindRegister>({ domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
     [family, fake<BindRegister>({ domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
   ]);
-  const engineTopics = ['wm', 'proc-tree/tpl-python-repl-1234567890ab', 'proc-tree/user-shell-99'];
+  const engineTopics = ['wm', 'proc-tree/user-shell-99'];
   const states: Record<string, unknown> = {
     wm: { windows: { w1: { id: 'w1' } }, nextOrder: 2 },
-    'proc-tree/tpl-python-repl-1234567890ab': {
-      procs: { 'tpl-python-repl-1234567890ab': { pid: 'tpl-python-repl-1234567890ab', step: 1, checkpointRoot: `cas:sha256-${ckptHash}`, stdout: '>>> ' } },
-    },
     'proc-tree/user-shell-99': { procs: { 'user-shell-99': { pid: 'user-shell-99', step: 3 } } },
   };
-  const hydrated = new Set<string>();
 
   const fakeApp = {
     logId: '2'.repeat(64),
     familyRootLogId: '2'.repeat(64),
     cas,
-    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' as const }, topics: ['wm', family] }] },
+    genesis: { settings: { '/': { readers: 'public' as const } } },
     groupOfTopic: () => null,
     holdsGroup: () => true,
-    topic: (t: string) => {
-      if (t === 'proc-tree/tpl-python-repl-1234567890ab' && !hydrated.has(t)) throw new Error('TOPIC_NOT_RESIDENT:test');
-      return states[t];
-    },
+    topic: (t: string) => states[t],
     session: {
       authority: { latest: () => ({ registers: { bindings } }) },
+      domains: [{ domain: '/', privacy: { content: 'public' as const } }],
+      domainOf: () => '/',
       finality: () => ({ finalThroughMs: null }),
-      getEngine: (d: string) => (d === 'os' ? {
+      getEngine: (d: string) => (d === '/' ? {
         topics: new Set(engineTopics),
-        hydrateTopics: async (list: string[]) => { for (const t of list) hydrated.add(t); },
+        hydrateTopics: async () => {},
       } : undefined),
       host: { holdsContent: async (_id: string | null, hashes: readonly string[]) => ({ held: hashes }) },
     },
   };
   const seed = await captureForkSeed(fakeApp as unknown as Parameters<typeof captureForkSeed>[0], { starter: 'state', parentUrl: 'https://example.test/', cleanWindows: true, publicWrite: true });
   assert.ok(seed.publicBindings?.[family], 'the binding every new process starts under comes along');
-  assert.ok(seed.seeds['proc-tree/tpl-python-repl-1234567890ab'], 'warm template subtopic must be captured');
-  assert.ok(seed.publicBindings?.['proc-tree/tpl-python-repl-1234567890ab'], 'warm template subtopic must inherit prefix binding');
   assert.equal(seed.publicBindings?.['proc-tree/user-shell-99'], undefined, 'nor is it bound');
   assert.equal(seed.seeds['proc-tree/user-shell-99'], undefined, 'ad-hoc user proc-tree topic must be skipped under cleanWindows');
-  assert.ok(seed.publicCasRoots?.includes(ckptHash), 'warm template checkpointRoot must be included in publicCasRoots');
 
   const formatAssertion = (a: { relation: string; role?: string | null; name?: string | null; target?: string | null }) =>
     `${a.relation}:${a.role ?? a.name}:${a.target ?? ''}`;
   const genesisAssertions = publicAccessAssertions({
     openRead: true,
     anyoneWrites: true,
-    domains: fakeApp.genesis.domains,
+    open: publicParts(fakeApp.genesis),
     includeDeciderGrant: false,
   });
   assert.deepEqual(
     genesisAssertions.map(formatAssertion),
-    ['grant:reader:page', 'role:decider:', 'grant:writer:domain:os'],
+    ['grant:reader:page', 'role:decider:', 'grant:writer:topic:/'],
   );
   const followUpAssertions = publicAccessAssertions({
     openRead: true,
     anyoneWrites: true,
-    domains: fakeApp.genesis.domains,
+    open: publicParts(fakeApp.genesis),
     existingRoles: [{ name: 'decider' }],
     existingGrants: [
       { subject: '@anyone', role: 'reader', target: 'page' },
-      { subject: '@anyone', role: 'writer', target: 'domain:os' },
+      { subject: '@anyone', role: 'writer', target: 'topic:/' },
     ],
   });
   assert.deepEqual(
@@ -261,39 +255,6 @@ test('checkRtcMessage counts ASCII, multi-byte UTF-8, and surrogate pairs accura
   assert.throws(() => checkRtcMessage(deep), /RTC_MESSAGE_LIMIT/);
 });
 
-test('localSandboxExtensions hydrates all domain topics before branching so non-resident topics do not fail sandbox.warm', async () => {
-  const { localSandboxExtensions } = await import('../../docs/tutorial/shared/helpers/local-sandbox.ts');
-  let hydrated: string[] = [];
-  let branched = false;
-  const ext = localSandboxExtensions({
-    app: fake({
-      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, topics: ['wm', 'browser'] }] },
-      session: {
-        getEngine: (domain: string) => ({
-          topics: new Set(domain === 'os' ? ['wm', 'vfs', 'browser'] : []),
-          async hydrateTopics(names: Iterable<string>) {
-            if (!names || typeof names[Symbol.iterator] !== 'function') throw new TypeError('names is not iterable');
-            hydrated = [...names];
-          },
-        }),
-      },
-      async branch(options?: { domain?: string }) {
-        if (!hydrated.includes('browser')) throw new Error('TOPIC_NOT_RESIDENT:browser');
-        branched = true;
-        return { domain: options?.domain ?? 'os', async close() {} };
-      },
-    }),
-  });
-  try {
-    const res = await ext.methods['sandbox.warm']({ domain: 'os' });
-    assert.deepEqual(res, { ok: true });
-    assert.equal(branched, true);
-    assert.deepEqual(hydrated, ['wm', 'vfs', 'browser']);
-  } finally {
-    await ext.close();
-  }
-});
-
 test('pageSession exposes the 64-hex principal id on session.id, session.identity.id, and presence.self without altering publicKey', async () => {
   const { pageSession } = await import('../../session/page-session.ts');
   const fullPub = 'ab'.repeat(1952);
@@ -317,84 +278,6 @@ test('pageSession exposes the 64-hex principal id on session.id, session.identit
   assert.equal((ps.identity as { id?: string }).id, shortId);
   assert.equal(ps.identity.publicKey, fullPub);
   assert.equal(ps.presence.self, shortId);
-});
-
-test('createProvisionalProcController auto-rebases stdin after a benign resize-only move, but refuses when output changed', async () => {
-  const { createProvisionalProcController, processRefusal } = await import('../../docs/tutorial/shared/helpers/provisional-proc.ts');
-  const makeProc = (step: number, stateRoot: string, stdout: string, rows = 24): ProcRecord => fake<ProcRecord>({
-    pid: 'bc-1',
-    status: 'waiting',
-    waitReason: 'stdin',
-    incarnation: 1,
-    step,
-    stateRoot,
-    checkpointRoot: stateRoot,
-    stdout,
-    stderr: '',
-    tty: { cols: 80, rows, raw: true, echo: true },
-  });
-
-  // Case 1: process advanced ONLY due to a resize (identical stdout/stderr/status/incarnation) -> auto-rebase!
-  let current = makeProc(1, 'root-1', 'bc 1.08.2\n', 24);
-  let submitCalls = 0;
-  const rebasedRoots: number[] = [];
-  const ctrl1 = createProvisionalProcController({
-    pid: 'bc-1',
-    mode: 'shared',
-    authorId: 'alice',
-    orderedInput: true,
-    debounceMs: 5,
-    maxWaitMs: 20,
-    getCommittedProc: () => current,
-    refreshCommitted: async () => current,
-    previewProvisional: async () => ({ proc: current, batchResults: [{ batchId: 'b', accepted: true }] }),
-    resolveConflict: async () => ({ acceptedIndices: [], rejected: [] }),
-    commitUpdates: async ({ updates }) => {
-      submitCalls++;
-      // First attempt fails with proc:state_moved because a resize landed between draft open and commit.
-      if (submitCalls === 1) {
-        current = makeProc(2, 'root-2', 'bc 1.08.2\n', 22);
-        throw processRefusal('proc:state_moved');
-      }
-      rebasedRoots.push(updates.length);
-      current = makeProc(3, 'root-3', 'bc 1.08.2\n1+1\n2\n', 22);
-      return { accepted: true };
-    },
-    onDisplayProc: () => {},
-  });
-  ctrl1.enqueue({ opKind: 'stdin', data: '1+1\r', barrier: true });
-  await ctrl1.flush();
-  assert.equal(ctrl1.getState().staleDraft, false, 'benign resize-only move must auto-rebase without staleDraft');
-  assert.equal(submitCalls, 2, 'should retry once after resize-only conflict');
-  assert.deepEqual(rebasedRoots, [1]);
-  ctrl1.destroy();
-
-  // Case 2: process printed NEW output (stdout changed) -> must still refuse and set staleDraft=true!
-  let current2 = makeProc(1, 'root-1', 'prompt> ', 24);
-  let submitCalls2 = 0;
-  const ctrl2 = createProvisionalProcController({
-    pid: 'bc-2',
-    mode: 'shared',
-    authorId: 'alice',
-    orderedInput: true,
-    debounceMs: 5,
-    maxWaitMs: 20,
-    getCommittedProc: () => current2,
-    refreshCommitted: async () => current2,
-    previewProvisional: async () => ({ proc: current2, batchResults: [{ batchId: 'b', accepted: true }] }),
-    resolveConflict: async () => ({ acceptedIndices: [], rejected: [] }),
-    commitUpdates: async () => {
-      submitCalls2++;
-      current2 = makeProc(2, 'root-2', 'prompt> Delete all files? [y/N] ', 24);
-      throw processRefusal('proc:state_moved');
-    },
-    onDisplayProc: () => {},
-  });
-  ctrl2.enqueue({ opKind: 'stdin', data: 'y\r', barrier: true });
-  await ctrl2.flush();
-  assert.equal(ctrl2.getState().staleDraft, true, 'changed stdout/prompt must still refuse and require review');
-  assert.equal(submitCalls2, 1, 'must NOT blindly replay y\\r onto a new prompt');
-  ctrl2.destroy();
 });
 
 test('srcTreeSignature detects uncommitted VFS edits in /src even when Git HEAD SHA is unchanged', async () => {
@@ -531,7 +414,7 @@ test('localSandboxExtensions processRows short-circuits on scalar ProcRecord fin
   let currentProcs: Record<string, unknown> = {};
   const ext = localSandboxExtensions({
     app: fake({
-      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, topics: ['procs'] }] },
+      genesis: { settings: {} },
       async branch() {
         return {
           async submit() {
@@ -569,7 +452,6 @@ test('localSandboxExtensions processRows short-circuits on scalar ProcRecord fin
     // Baseline submit (processBase: null) establishes the baseline token.
     currentProcs = { p1: makeProc() };
     const r0 = (await ext.methods['sandbox.submit']({
-      domain: 'os',
       updates: [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: {} } }],
       processBase: null,
     })) as { processRows: Array<unknown[]>; processToken: string };
@@ -579,7 +461,6 @@ test('localSandboxExtensions processRows short-circuits on scalar ProcRecord fin
     // Unchanged ProcRecord emits compact `[pid]` delta row.
     currentProcs = { p1: makeProc() };
     const r1 = (await ext.methods['sandbox.submit']({
-      domain: 'os',
       updates: [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: {} } }],
       processBase: r0.processToken,
     })) as { processRows: Array<unknown[]>; processToken: string };
@@ -599,7 +480,6 @@ test('localSandboxExtensions processRows short-circuits on scalar ProcRecord fin
       let deepReads = 0;
       currentProcs = { p1: makeProc(patch, () => { deepReads++; }) };
       const res = (await ext.methods['sandbox.submit']({
-        domain: 'os',
         updates: [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: {} } }],
         processBase: token,
       })) as { processRows: Array<unknown[]>; processToken: string };
@@ -620,7 +500,6 @@ test('localSandboxExtensions processRows short-circuits on scalar ProcRecord fin
       }),
     };
     const rNested = (await ext.methods['sandbox.submit']({
-      domain: 'os',
       updates: [{ topic: 'procs', command: 'setPermissions', input: { command: 'setPermissions', arguments: {} } }],
       processBase: token,
     })) as unknown as { processRows: Array<[string, { permissions?: unknown }]>; processToken: string };

@@ -79,7 +79,7 @@ export function unlistedNote(count: number): string {
   return count === 1 ? '1 older process without a window isn\u2019t listed' : `${count} older processes without a window aren\u2019t listed`;
 }
 
-const MACHINERY_TOPIC_RE = /^proc-tree\/(?:tpl-|nb-)/u;
+const MACHINERY_TOPIC_RE = /^proc-tree\/nb-/u;
 /**
  * After Show all read every tree (`listed`: their records): how many shared processes run that no
  * shared window shows and the index (`running`) does not hold. The page lowers `unlisted` to it.

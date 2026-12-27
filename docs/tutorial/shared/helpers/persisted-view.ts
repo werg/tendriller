@@ -137,7 +137,7 @@ export interface ReadStatus {
 /** A session, or a page's attachment, a live view reads. */
 export interface SnapshotSource<View extends { revision: object }, Status extends ReadStatus = ReadStatus> {
   readonly status?: ReadStatus | null;
-  readView(options?: { signal?: AbortSignal; readonly provisional?: boolean }): Promise<View>;
+  readView(options?: { readonly topics?: readonly string[] }): Promise<View>;
   onChange(listener: (change: ReactiveChange) => void): () => void;
   onStatus(listener: (status: Status) => void): () => void;
 }
@@ -179,7 +179,7 @@ export function currentSnapshotReads<View extends { revision: object }, Status e
     && !(snapshot?.revision !== undefined && whileUnsent.has(snapshot.revision))
     && (snapshot?.revision === undefined ? undefined : generations.get(snapshot.revision)) === generation;
   return Object.freeze({
-    async readView(options: { signal?: AbortSignal; readonly provisional?: boolean } = {}): Promise<View> {
+    async readView(options: { readonly topics?: readonly string[] } = {}): Promise<View> {
       const started = generation, before = unsent();
       const view = await session.readView(options);
       generations.set(view.revision, started);

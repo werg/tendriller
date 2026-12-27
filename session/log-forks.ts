@@ -30,7 +30,6 @@ import type {
   ForkConfiguration,
   ForkIdentity,
   ForkLayout,
-  ForkLayoutDomain,
   ForkPrepareRequest,
   ForkSeed,
   ForkTopicSeed,
@@ -45,7 +44,7 @@ import type {
 import { ANYONE, DECIDER_ROLE, PAGE, grantsTo, registersOf, submitAssertions } from './log-grants.ts';
 import { groupPolicyOf } from './log-groups.ts';
 import type { KeyGroupPolicy } from './log-groups.ts';
-import { bytesToHex, domainLabel, hexToBytes } from './log-primitives.ts';
+import { bytesToHex, domainLabel, groupDomains, hexToBytes, publicParts, ROOT, somePublic } from './log-primitives.ts';
 import type { Caught, LogApplicationSession, OwnerAccess, SignedFact } from './log-primitives.ts';
 import { openPublicLog } from './log-public-reader.ts';
 import { capturePrivateReleases, copyPrivateRelease, isReleasesTopic } from './private-publication.ts';
@@ -61,7 +60,6 @@ export type {
   ForkConfiguration,
   ForkIdentity,
   ForkLayout,
-  ForkLayoutDomain,
   ForkPrepareRequest,
   ForkSeed,
   ForkTopicSeed,
@@ -329,33 +327,21 @@ async function dumpDatabase(app: LogApplicationSession, rootHash: string, partit
 }
 
 /**
- * A private page's layout for its copy: its domains (the page's own, declared groups with their
- * policies) and each topic's binding with the program sources it names. A private page's tabs
+ * A private page's layout for its copy: its declared groups with their policies, and each topic's binding with the program sources it names. A private page's tabs
  * run the generic shell, which knows no topics: the copy's genesis and programs come from here.
  * Program sources are public CAS content; they travel sealed in the seed all the same.
- * A public copy (`publicCopy`) takes only the page's own domains: a declared key group's domains,
- * topics and programs stay out of it.
+ * A declared key group with its topics and programs stays out of a public copy (`publicCopy`).
  */
 async function privateLayout(app: LogApplicationSession, { publicCopy = false } = {}): Promise<ForkLayout> {
-  const defaultLabel = domainLabel(app.genesis.domains.find((d) => d.isDefaultDomain));
-  const kept = app.genesis.domains.filter((d) => !publicCopy || domainLabel(d) === defaultLabel);
-  const keptDomains = new Set(kept.map((d) => d.domain));
-  const domains: ForkLayoutDomain[] = kept.map((d) => ({
-    domain: d.domain,
-    isDefaultDomain: d.isDefaultDomain === true,
-    topics: [...(d.topics ?? [])],
-    ...(domainLabel(d) === defaultLabel
-      ? { page: true as const }
-      : { policy: groupPolicyOf(app.session.authority?.latest().registers, domainLabel(d) ?? '') }),
-  }));
+  const declared = groupDomains(app.session), sealed = new Set(declared.map(({ label }) => label));
+  const groups = Object.fromEntries(publicCopy ? [] : declared.map(({ label, group }) => [label, groupPolicyOf(app.session.authority?.latest().registers, group)]));
   const bindings: Record<string, ForkBinding> = {};
   const modules: Record<string, Uint8Array | { readonly bytes: Uint8Array; readonly links: readonly string[] }> = {};
   let bytes = 0;
   for (const [topic, b] of app.session.authority?.latest().registers.bindings ?? new Map()) {
-    if (isReleasesTopic(topic) || !keptDomains.has(b.domain)) continue;
+    if (isReleasesTopic(topic) || (publicCopy && sealed.has(app.session.domainOf(topic)))) continue;
     // The initial state comes along: a topic the copy does not seed (a clean copy) starts from it
     bindings[topic] = {
-      domain: b.domain,
       module: b.module,
       exportName: b.exportName,
       imports: b.imports ?? {},
@@ -396,39 +382,24 @@ async function privateLayout(app: LogApplicationSession, { publicCopy = false } 
       }
     }
   }
-  return { domains, bindings, modules };
+  return { groups, bindings, modules };
 }
 
 /**
- * The genesis domains and group policies of a copy made from `layout` (`privateLayout`): the
- * parent's domains and topics, under `group` (the copy's page key group) and a fresh key group
- * for each declared group (`newGroup()`). A public copy (`privateLog: false`) has the page's own
- * domains, public, and no key groups.
+ * The settings and group policies of a copy made from `layout` (`privateLayout`): the app's topics
+ * under `group` (the copy's page key group), and the topic of each declared group under a fresh key
+ * group (`newGroup()`). A public copy (`privateLog: false`) has no key groups.
  */
-export function layoutDomains(
-  layout: ForkLayout | null | undefined,
+export function layoutSettings(
+  layout: ForkLayout,
   { group, newGroup, privateLog = true }: { readonly group: string; readonly newGroup: () => string; readonly privateLog?: boolean },
-): {
-  domains: { domain: string; privacy: { content: 'public' | { group: string } }; isDefaultDomain: boolean; topics: string[] }[];
-  policies: { group: string; policy: KeyGroupPolicy }[];
-} {
-  const domains: { domain: string; privacy: { content: 'public' | { group: string } }; isDefaultDomain: boolean; topics: string[] }[] = [];
-  const policies: { group: string; policy: KeyGroupPolicy }[] = [];
-  for (const d of layout?.domains ?? []) {
-    if (!privateLog && !d.page) continue;
-    const label = !privateLog ? 'public' : d.page ? group : newGroup();
-    domains.push({
-      domain: d.domain,
-      privacy: { content: label === 'public' ? 'public' : { group: label } },
-      isDefaultDomain: d.isDefaultDomain === true,
-      topics: [...d.topics],
-    });
-    if (!d.page && label !== 'public') policies.push({ group: label, policy: d.policy ?? null });
-  }
-  if (!domains.some((d) => d.isDefaultDomain)) {
-    throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
-  }
-  return { domains, policies };
+): { settings: Record<string, { readers: 'public' | { group: string } }>; policies: { group: string; policy: KeyGroupPolicy }[] } {
+  if (!layout.groups || typeof layout.groups !== 'object') throw refused('PAGE_FORK_SEED_INVALID', 'The copy’s data is damaged. Retry from the source page.');
+  const declared = privateLog ? Object.entries(layout.groups).map(([label, policy]) => ({ label, group: newGroup(), policy })) : [];
+  return {
+    settings: { [ROOT]: { readers: privateLog ? { group } : 'public' }, ...Object.fromEntries(declared.map(d => [d.label, { readers: { group: d.group } }])) },
+    policies: declared.map(d => ({ group: d.group, policy: d.policy })),
+  };
 }
 
 /**
@@ -441,12 +412,10 @@ const familyOf = (topic: string): string | null => {
 };
 
 /**
- * One process's tree, as opposed to the family binding (`proc-tree/*`) every tree starts under and
- * the warm templates (`proc-tree/tpl-*`) new processes fork from: a copy with clean windows leaves
- * out the first and always takes the other two, or nothing can start in it.
+ * One process's tree, as opposed to the family binding (`proc-tree/*`) every tree starts under: a
+ * copy with clean windows leaves out the first and always takes the second, or nothing can start in it.
  */
-const isOwnProcessTree = (topic: string): boolean =>
-  topic.startsWith('proc-tree/') && topic !== 'proc-tree/*' && !topic.startsWith('proc-tree/tpl-');
+const isOwnProcessTree = (topic: string): boolean => topic.startsWith('proc-tree/') && topic !== 'proc-tree/*';
 
 /** The binding `topic` runs under: its own, its family's (`proc-tree/*`), or that of its longest bound prefix. */
 function bindingForTopic<B>(bindings: ReadonlyMap<string, B>, topic: string): B | undefined {
@@ -462,13 +431,13 @@ function bindingForTopic<B>(bindings: ReadonlyMap<string, B>, topic: string): B 
 
 /**
  * Authority assertions granting public read and/or open anonymous writes + derivation deciding
- * on every public domain. Shared by `createLog({ initialAuthority })` and `seedForkLog` so
+ * on every part that everybody can read (`open`). Shared by `createLog({ initialAuthority })` and `seedForkLog` so
  * public/transitory rooms initialize their full access policy in 0 extra authority round trips.
  */
 export function publicAccessAssertions({
   openRead = false,
   anyoneWrites = false,
-  domains = [],
+  open = [],
   existingRoles = null,
   existingGrants = null,
   includeDeciderGrant = true,
@@ -489,9 +458,8 @@ export function publicAccessAssertions({
     if (includeDeciderGrant && hasDeciderRole && !hasGrant(ANYONE, DECIDER_ROLE, PAGE)) {
       assertions.push({ relation: 'grant', subject: ANYONE, role: DECIDER_ROLE, target: PAGE });
     }
-    for (const d of domains) {
-      if (domainLabel(d) !== 'public') continue;
-      const target = `domain:${d.domain}`;
+    for (const topic of open) {
+      const target = `topic:${topic}`;
       if (!hasGrant(ANYONE, 'writer', target)) {
         assertions.push({ relation: 'grant', subject: ANYONE, role: 'writer', target });
       }
@@ -539,10 +507,9 @@ export async function captureForkSeed(
     await app.caughtUp?.();
     await app.session?.flushDeferredFolds?.();
     const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
-    const publicDomains = new Set(app.genesis.domains.filter((d) => domainLabel(d) === 'public').map((d) => d.domain));
-    const ownGroup = domainLabel(app.genesis.domains.find((d) => d.isDefaultDomain)) ?? null;
-    // Include both explicitly bound topics and active ones their family binds (e.g. `proc-tree/tpl-*`
-    // warm runtime templates under `proc-tree/*`).
+    const ownGroup = domainLabel(app.session.domains.find((d) => d.domain === ROOT)) ?? null;
+    // Include both explicitly bound topics and active ones their family binds (the process trees
+    // under `proc-tree/*`).
     const allTopics = new Set(bindings.keys());
     const topicsByDomain = new Map<string, string[]>();
     const recordDomainTopic = (domain: string, t: string): void => {
@@ -550,7 +517,7 @@ export async function captureForkSeed(
       if (!list) topicsByDomain.set(domain, (list = []));
       list.push(t);
     };
-    for (const d of app.genesis.domains) {
+    for (const d of app.session.domains) {
       try {
         const engine = app.session.getEngine(d.domain);
         for (const t of engine?.topics ?? []) {
@@ -563,8 +530,7 @@ export async function captureForkSeed(
     for (const topic of allTopics) {
       if (isReleasesTopic(topic)) continue;
       if (cleanWindows && isOwnProcessTree(topic)) continue;
-      const b = bindingForTopic(bindings, topic);
-      if (b?.domain) recordDomainTopic(b.domain, topic);
+      if (bindingForTopic(bindings, topic)) recordDomainTopic(app.session.domainOf(topic), topic);
     }
     await Promise.all(
       [...topicsByDomain.entries()].map(async ([domain, list]) => {
@@ -593,7 +559,7 @@ export async function captureForkSeed(
       }
       const b = bindingForTopic(bindings, topic);
       if (!b) continue;
-      const canCarryCas = Boolean(parentUrl) && publicDomains.has(b.domain) && group === null;
+      const canCarryCas = Boolean(parentUrl) && group === null;
       if (canCarryCas) {
         // Provisioner-bound topics still need their live reducer when they have no seeded data.
         for (const resource of [b.module, ...Object.values(b.imports ?? {})]) {
@@ -602,7 +568,6 @@ export async function captureForkSeed(
         }
         collectPublicCasHashes(b.config, casHashes);
         const binding: ForkBinding = {
-          domain: b.domain,
           module: b.module,
           exportName: b.exportName,
           imports: b.imports,
@@ -620,8 +585,8 @@ export async function captureForkSeed(
         | undefined;
       if (rawState === undefined || rawState === null) continue;
       // Every standard Tendril auto-provisions lazy sandbox/source infrastructure (`os/*`, `procs`,
-      // `proc-tree/*`, `source`, and an empty `/shared` `vfs` drive) on its `app` domain. On a
-      // private domain (`!canCarryCas`), those infra topics hold public OS image refs or encrypted
+      // `proc-tree/*`, `source`, and an empty `/shared` `vfs` drive). On a
+      // private page (`!canCarryCas`), those infra topics hold public OS image refs or encrypted
       // Git blobs that aren't user attachments; skip them when unportable instead of blocking every
       // private page fork. Real private user files in `vfs` still reject with PAGE_FORK_RESOURCES_UNPORTED.
       const isSandboxInfraTopic = topic === 'source' || topic.startsWith('source/')
@@ -673,7 +638,7 @@ export async function captureForkSeed(
           throw refused('PAGE_FORK_RESOURCES_UNPORTED', `Topic ${topic} has attachments, which a copy cannot carry yet. Start a clean copy instead.`);
         }
         if (canCarryCas) collectPublicCasHashes(rest, casHashes);
-        seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, root, publicDomains.has(b.domain) ? 'public' : 'private')), rest };
+        seed = { command: 'seed', kind: 'sql', ...(await dumpDatabase(app, root, group === null ? 'public' : 'private')), rest };
       } else {
         if (await skipIfUnportablePrivateInfra(state)) {
           skipped.push(topic);
@@ -755,7 +720,7 @@ export async function captureForkSeed(
     skipped,
     ...(releases.length > 0 ? { releases } : {}),
     // A private page's tabs know its topics only from its sealed app: the copy's come from its log
-    ...(app.genesis.domains.some((d) => domainLabel(d) === 'public') ? {} : { layout: await privateLayout(app, { publicCopy }) }),
+    ...(somePublic(app.genesis) ? {} : { layout: await privateLayout(app, { publicCopy }) }),
     ...(parentUrl && (publicCasRoots.length > 0 || Object.keys(publicBindings).length > 0)
       ? { parentUrl, publicCasRoots, publicBindings, ...(inlineCas.length > 0 ? { inlineCas } : {}) }
       : {}),
@@ -774,7 +739,7 @@ export async function captureForkSeed(
  */
 export function familyPlace(app: LogApplicationSession): FamilyPlace {
   const place: Record<string, FamilyPlace[string]> = {};
-  for (const record of app.genesis.domains) {
+  for (const record of app.session.domains) {
     const { domain } = record;
     if (domainLabel(record) !== 'public') continue;
     const through = app.session.finality(domain).finalThroughMs;
@@ -888,8 +853,6 @@ export async function seedForkLog(
   // A copy opened by a device that knows no topics of its own (a private page's shell) binds the
   // parent's programs, from the sources the seed carries (each checked against its hash)
   const layoutBindings: NonNullable<PendingForkSeed['layout']>['bindings'] = bindLayout ? (pending.layout?.bindings ?? {}) : {};
-  const copyDomains = new Set(app.genesis.domains.map((d) => d.domain));
-  const defaultDomain = app.genesis.domains.find((d) => d.isDefaultDomain)?.domain ?? app.genesis.domains[0]?.domain;
   if (bindLayout) {
     for (const [hash, entry] of Object.entries(pending.layout?.modules ?? {})) {
       const bytes = entry instanceof Uint8Array ? entry : entry?.bytes;
@@ -913,24 +876,18 @@ export async function seedForkLog(
   const directBatches: TopicBindParams[][] = [];
   let currentBatch: TopicBindParams[] = [];
   let currentBatchBytes = 0;
-  const remaining: { topic: string; domain: string; pubBinding: ForkBinding | undefined; topicSeed: ForkTopicSeed | null }[] = [];
+  const remaining: { topic: string; pubBinding: ForkBinding | undefined; topicSeed: ForkTopicSeed | null }[] = [];
   for (const topic of topics) {
     if (pending.done?.includes(topic)) continue;
-    const layoutEntry = layoutBindings[topic];
-    const layoutDomain = layoutEntry && copyDomains.has(layoutEntry.domain) ? layoutEntry.domain : undefined;
-    const candidateDomain = app.session.domainOfTopic(topic) ?? pending.publicBindings?.[topic]?.domain ?? layoutDomain;
-    const domain = candidateDomain && copyDomains.has(candidateDomain) ? candidateDomain : defaultDomain;
     const group = app.groupOfTopic(topic);
-    if (!domain || (group !== null && !app.holdsGroup(group))) continue;
+    if (group !== null && !app.holdsGroup(group)) continue;
     const pubBinding = pending.publicBindings?.[topic] ?? layoutBindings[topic];
-    const targetBinding = targetByTopic.get(topic);
+    const target = targetByTopic.get(topic);
     const topicSeed = Object.hasOwn(pending.seeds, topic) ? (pending.seeds[topic] ?? null) : null;
     if (canBatch && group === null && pubBinding && (!topicSeed || topicSeed.kind === 'json')) {
       const initialState = topicSeed?.kind === 'json' ? topicSeed.state : pubBinding.initialState;
-      const target = targetBinding && targetBinding.domain === domain ? targetBinding : null;
       const interpreter = target?.interpreter ?? pubBinding.interpreter;
       const spec: TopicBindParams = {
-        domain,
         topic,
         module: target ? target.module : pubBinding.module,
         exportName: target ? target.exportName : pubBinding.exportName,
@@ -938,7 +895,7 @@ export async function seedForkLog(
         builtins: target ? target.builtins : pubBinding.builtins,
         ...(interpreter && interpreter !== 'quickjs' ? { interpreter } : {}),
         ...(initialState !== undefined ? { initialState } : {}),
-        ...(pubBinding.config !== undefined ? { config: pubBinding.config } : targetBinding?.config !== undefined ? { config: targetBinding.config } : {}),
+        ...(pubBinding.config !== undefined ? { config: pubBinding.config } : target?.config !== undefined ? { config: target.config } : {}),
       };
       const specBytes = textEncoder.encode(JSON.stringify(spec)).byteLength;
       if (specBytes <= INLINE_STATE_MAX_BYTES) {
@@ -952,7 +909,7 @@ export async function seedForkLog(
         continue;
       }
     }
-    remaining.push({ topic, domain, pubBinding, topicSeed });
+    remaining.push({ topic, pubBinding, topicSeed });
   }
   if (currentBatch.length > 0) directBatches.push(currentBatch);
   for (const batch of directBatches) {
@@ -969,11 +926,10 @@ export async function seedForkLog(
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
   }
 
-  for (const { topic, domain, pubBinding, topicSeed } of remaining) {
+  for (const { topic, pubBinding, topicSeed } of remaining) {
     const isNative = pubBinding?.interpreter && pubBinding.interpreter !== 'quickjs';
     if (isNative && pubBinding && (!topicSeed || topicSeed.kind === 'json')) {
       const bound = await app.session.bindTopic({
-        domain,
         topic,
         module: pubBinding.module,
         exportName: pubBinding.exportName,
@@ -987,7 +943,7 @@ export async function seedForkLog(
     } else {
       if (topicSeed) {
         if (!module) throw refused('PAGE_FORK_SEED_MISSING', `Seeding ${topic} failed: missing seed module.`);
-        const bound = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
+        const bound = await app.session.bindTopic({ topic, module, exportName: 'default', imports: map });
         if (bound.ok !== true) throw refused(bound.code, `Seeding ${topic} was refused: ${bound.code}`);
         // The seed is this copy's alone: never offered to the family (a merge back carries only later work).
         const result = await (await app.write(topic, 'seed', topicSeed, { target: 'log' })).materialized();
@@ -995,7 +951,6 @@ export async function seedForkLog(
       }
       if (pubBinding) {
         const rebound = await app.session.bindTopic({
-          domain,
           topic,
           module: pubBinding.module,
           exportName: pubBinding.exportName,
@@ -1014,12 +969,12 @@ export async function seedForkLog(
   }
   // The app of a private page: each release sealed again under this copy's key groups, by this
   // device (the host stores only the new ciphertext), or on a public copy published as public
-  // content in its own public domain. Each one done leaves the kept seed.
-  // A release of a domain the copy lacks, or of a key group this device is not in (an agent's
+  // content. Each one done leaves the kept seed.
+  // A release of a declared group the copy lacks, or of a key group this device is not in (an agent's
   // copy), stays behind, as such topics do
   while (Array.isArray(pending.releases) && pending.releases.length > 0) {
     await copyPrivateRelease(app, pending.releases[0]).catch((error) => {
-      if (!['private_release_domain_missing', 'private_release_group_not_held'].includes((error as Caught)?.code ?? '')) throw error;
+      if (!['private_release_group_missing', 'private_release_group_not_held'].includes((error as Caught)?.code ?? '')) throw error;
     });
     pending.releases = pending.releases.slice(1);
     await store.put(seedKey(app.logId), textEncoder.encode(encodeLogWire(pending)));
@@ -1029,7 +984,7 @@ export async function seedForkLog(
     const needed = publicAccessAssertions({
       openRead: pending.publicAccess.openRead === true && app.openRole === null,
       anyoneWrites: pending.publicAccess.anyoneWrites === true,
-      domains: app.genesis.domains,
+      open: publicParts(app.genesis),
       existingRoles: app.roles(),
       existingGrants: app.grants(),
     });
@@ -1043,11 +998,10 @@ export async function seedForkLog(
       if (!grantsTo(registersOf(app), ANYONE, PAGE).includes(DECIDER_ROLE)) {
         extra.push({ relation: 'grant', subject: ANYONE, role: DECIDER_ROLE, target: PAGE });
       }
-      const guestDomain = app.genesis.domains.find((d) => d.isDefaultDomain)?.domain ?? app.genesis.domains[0]?.domain ?? 'app';
       extra.push({
-        relation: 'domain_guest_limits',
-        domain: guestDomain,
-        limits: { windowMs: 60_000, perKey: 120, perAccount: 180, perDomain: 1200, maxEntryBytes: 64 * 1024, perNewKey: 60, newKeyMs: 0 },
+        relation: 'settings',
+        topic: ROOT,
+        limits: { guests: { windowMs: 60_000, perKey: 120, perAccount: 180, perDomain: 1200, maxEntryBytes: 64 * 1024, perNewKey: 60, newKeyMs: 0 } },
       });
       await submitAssertions(app, extra);
     }
@@ -1099,7 +1053,7 @@ export function forkExtensions(
           label: handoff?.label ?? null,
           starter: handoff?.starter ?? null,
           // Following and merging carry public commands; a private page's writes stay on its own log
-          canFollow: app.genesis.domains.some((d) => domainLabel(d) === 'public') && (!configuration || configuration.privateLog === false),
+          canFollow: somePublic(app.genesis) && (!configuration || configuration.privateLog === false),
           follows: follower !== null,
           forks: [],
         };
@@ -1143,7 +1097,7 @@ export function forkExtensions(
         }
         // A copy that follows starts from the current data and takes the page's later public commands
         const follows = request.mode === 'open' || request.starter === 'follow';
-        if (follows && !app.genesis.domains.some((d) => domainLabel(d) === 'public')) {
+        if (follows && !somePublic(app.genesis)) {
           throw refused('PAGE_FORK_FOLLOW_PRIVATE', 'A copy of a private page cannot follow it: its writes stay under its own keys. Make an independent copy.');
         }
         const starter = request.starter === 'follow' ? 'state' : (request.starter ?? 'state');

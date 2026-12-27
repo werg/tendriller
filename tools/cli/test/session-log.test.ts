@@ -68,13 +68,13 @@ interface Answer {
 async function page(t: TestContext) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes', 'counter'] }] });
+  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 },  });
   const store = new MemoryBytesStore();
   const cas = new ContentAddressedStore({ store });
-  const setup = new LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, identity: owner, host, genesis, modules: { cas, sandbox: new QuickJsSandbox() } });
   await setup.bootFromHost();
   const module = `cas:sha256-${await cas.put(new TextEncoder().encode(NOTES), [], 'public')}`;
-  assert.equal((await setup.bindTopic({ domain: 'notes', topic: 'notes', module, initialState: [] })).ok, true);
+  assert.equal((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok, true);
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store, syncIntervalMs: 50 });
   await app.sync();
   const { port1, port2 } = new MessageChannel() as unknown as { port1: OwnerPort; port2: OwnerPort };
@@ -194,7 +194,7 @@ test('a removed device reads its removal from the log authority, so the runtime 
   const { admissionState } = await import('@tendriller/core/log-admission');
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity(), guest = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+  const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 },  });
   const admin = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   t.after(() => admin.close());
   await admin.sync();

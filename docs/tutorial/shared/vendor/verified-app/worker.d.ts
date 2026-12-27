@@ -1,8 +1,8 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
-/** `verified` in a page's configuration: the app's module in Lean, its topic, and the topic of its releases. `currency`: what the page's own money is called, for an app that has some. `owner`: its owner says in the app who is here, who may join and which version runs, and it has no money. */
-export interface Verified { readonly module: string; readonly topic: string; readonly releases: string; readonly currency?: string; readonly owner?: true }
+/** `verified` in a page's configuration: the app's module in Lean, its topic, and the topic of its releases. `owner`: its owner says in the app who is here, who may join and which version runs. */
+export interface Verified { readonly module: string; readonly topic: string; readonly releases: string; readonly owner?: true }
 export interface WorkerContext { readonly app: LogApplicationSession }
-/** What an app is about, from `money.js`. */
+/** What an app is about, such as from `ownedWorld`. */
 export interface World { readonly of: 'world' }
 export type Role = 'administrator' | 'writer' | 'reader'
 /** Who is on the page and who may join, as the page keeps them. Each way of changing it rejects with why not, or gives a text if something of it is not as asked. */

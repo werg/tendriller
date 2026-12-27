@@ -72,8 +72,10 @@ function makeMockSession() {
   };
   const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
   const makeTarget = (map: Map<string, MockFile>, isBranch = false) => ({
-    genesis: { domains: [{ domain: 'os', topics: ['os/dev', 'vfs', 'procs'] }] },
-    async query(topic: string, q?: MockQuery) {
+    genesis: { settings: {} },
+    authority: { latest: () => ({ registers: { bindings: new Map([['os/dev', {}]]) } }) },
+    async readView() { return { topics: ['os/dev', 'vfs', 'procs'], query: async () => null, release() {} }; },
+    async query(topic: string, q?: MockQuery): Promise<unknown> {
       if (topic === 'os/dev' && q?.query === 'describe') return { format: 'chronolog-tool/v1', topic: 'os/dev' };
       if (topic === 'os/dev' && q?.query === 'result') return { result: { exitCode: 0, stdout: 'ran-ok\n', stderr: '' } };
       if (topic === 'procs' && q?.query === 'get') return procs[String(q.arguments?.pid)] ?? null;
@@ -112,9 +114,17 @@ function makeMockSession() {
       if (cmd.startsWith('echo readonly')) {
         return { outcomes: answered(updates, { exitCode: 0, stdout: 'readonly\n', stderr: '' }), states: { 'os/dev': {} } };
       }
+      if (cmd.startsWith('rg ')) {
+        return { outcomes: answered(updates, { exitCode: 0, stdout: '/mnt/work/app.js:1:export function add(a, b) {\n', stderr: '' }), states: { 'os/dev': {} } };
+      }
       return { outcomes: answered(updates, { exitCode: 0, stdout: 'wrote\n', stderr: '' }), states: { 'os/dev': { driveOutput: { commands: [{}] } } } };
     },
     async submit({ updates }: { updates: MockUpdate[] }) {
+      // What changes nothing, the log answers without writing it
+      const ran = updates[0]?.input?.command;
+      if (!isBranch && typeof ran === 'object' && ran.cmd?.startsWith('echo readonly')) {
+        return { stored: false, outcomes: answered(updates, { exitCode: 0, stdout: 'readonly\n', stderr: '' }) };
+      }
       for (const u of updates) {
         if (u.topic === 'vfs' && u.command === 'writeFile') {
           const { path, base64, expectedVersion } = u.input.arguments as { path: string; base64: string; expectedVersion?: number };
@@ -169,10 +179,10 @@ function makeMockSession() {
 test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and notebookSandboxOp work cleanly', async () => {
   const { session, files, procs } = makeMockSession();
 
-  // 1. CLI-like OS execution: read-only stays ephemeral
+  // 1. CLI-like OS execution: what only reads is not stored
   const ro = await execOsSandbox(session, { cmd: 'echo readonly' });
   assert.equal(ro.ok, true);
-  assert.equal(ro.ephemeral, true);
+  assert.equal(ro.stored, false);
   assert.equal(ro.stdout, 'readonly\n');
 
   // 2. Optimistic VFS edit succeeds on unique match and rejects ambiguous/missing
@@ -300,9 +310,10 @@ test('a page build stops when its source files are refused on the drive', async 
         : { accepted: true, outcomes: [], states: {} };
     },
     async query() { return null; },
+    async readView() { return { topics: ['vfs', 'os/dev', 'source'], query: async () => null, release() {} }; },
     async close() {},
   };
-  const session = { genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev'] }] }, async branch() { return branch; } };
+  const session = { genesis: { settings: {} }, async branch() { return branch; } };
   await assert.rejects(
     runSandboxPageBuild(
       partialSession(session),
@@ -321,7 +332,7 @@ test('an agent drawing adds to a gzipped desktop Excalidraw scene instead of rep
   const head = { id: 'p1', content: 'prev', gzip: true };
   let saved: Record<string, unknown> | null = null;
   const session = {
-    genesis: { domains: [{ domain: 'app', topics: ['wm'] }] },
+    genesis: { settings: {} },
     async query() { return { list: [{ id: 'w1', kind: 'gui', appName: 'excalidraw', build: 'b', points: [head] }] }; },
     content: {
       async get(ref: string) { return stored.get(ref) ?? null; },
@@ -374,10 +385,11 @@ test('a source check runs its tests on the checked commit, and refuses a commit 
       return { accepted: true, outcomes: run ? answered(updates, { exitCode: 0, stdout: 'ok', stderr: '' }) : [], states: run ? { 'os/dev': {} } : {} };
     },
     async query() { return null; },
+    async readView() { return { topics: ['vfs', 'os/dev', 'source'], query: async () => null, release() {} }; },
     async close() {},
   };
   const session = {
-    genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev', 'source'] }] },
+    genesis: { settings: {} },
     async query(topic: string, req: { kind?: string }) {
       if (topic !== 'source') return null;
       if (req.kind === 'summary') return { defaultBranch: 'main', head: 'a'.repeat(40) };
@@ -410,8 +422,8 @@ test('fork-and-test publishes the agent change, merges a concurrent text edit, a
     const branch = session.branch.bind(session);
     let forks = 0;
     // The page changes after the fork's base and working branches are taken
-    session.branch = async options => {
-      const b = await branch(options);
+    session.branch = async () => {
+      const b = await branch();
       if (++forks === 2 && liveChange) liveChange(files);
       return b;
     };
@@ -459,7 +471,9 @@ test('page_fs writes to /src compare and swap on the hash the read returned', as
     return { exitCode: 0, stdout: '', stderr: '' };
   };
   const session = {
-    genesis: { domains: [{ domain: 'os', topics: ['os/dev', 'vfs', 'source'] }] },
+    genesis: { settings: {} },
+    authority: { latest: () => ({ registers: { bindings: new Map([['os/dev', {}]]) } }) },
+    async readView() { return { topics: ['os/dev'], query: async () => null, release() {} }; },
     async query(topic: string, q?: { query?: string; operationId?: string }) {
       if (topic === 'os/dev' && q?.query === 'describe') return { format: 'chronolog-tool/v1', topic: 'os/dev' };
       if (topic === 'os/dev' && q?.query === 'result') return { result: results.get(q.operationId!) };

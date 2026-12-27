@@ -2,6 +2,7 @@
 // full `@chronolog/peer-session` root barrel (and its eager materializer/kernel/WASM chunks) into
 // the Worker's initial static module graph.
 
+import { ROOT } from '../contract/topic-readers.ts';
 import type { QuorumRequiredError } from '@chronolog/peer-session';
 import type {
   DomainLogGenesis,
@@ -12,6 +13,8 @@ import type {
 import { bytesToHex, hexToBytes as decodeHex } from '../contract/codec.ts';
 import type { Caught } from '../contract/index-types.d.mts';
 
+/** A domain of a log as it stands (`LogSession.domains`). */
+export type DomainRecord = LogApplicationSession['session']['domains'][number];
 export type { DomainLogGenesis, LogApplicationSession, LogPrincipalIdentity, Caught };
 
 /** Which attachments may call each owner method. */
@@ -29,12 +32,27 @@ export const accountSubject = (accountId: string): string => `acct:${accountId}`
  * The label of a domain's content: `public`, or the key group it is sealed to.
  */
 export function domainLabel(
-  record: { readonly privacy?: Partial<DomainLogGenesis['domains'][number]['privacy']> } | undefined,
+  record: { readonly privacy?: Partial<DomainRecord['privacy']> } | undefined,
 ): string | undefined {
   if (record === undefined) return undefined;
   const content = record.privacy?.content;
   return content === 'public' ? 'public' : content?.group;
 }
+
+export { allPublic, publicParts, readersOf, ROOT, somePublic } from '../contract/topic-readers.ts';
+
+/** The log's declared key groups as they stand (`tendril.json` "groups"): each is the topic of its label and all below it. */
+export function groupDomains(session: LogApplicationSession['session']): { readonly label: string; readonly group: string }[] {
+  const page = domainLabel(session.domains.find(d => d.domain === ROOT));
+  return session.domains.flatMap(d => {
+    const group = domainLabel(d);
+    return d.domain === ROOT || group === undefined || group === 'public' || group === page ? [] : [{ label: d.domain, group }];
+  });
+}
+
+/** The topics with a program that are in the domain beginning at `domain`. */
+export const topicsIn = (session: LogApplicationSession['session'], domain: string): string[] =>
+  [...session.authority?.latest().registers.bindings.keys() ?? []].filter(topic => session.domainOf(topic) === domain).sort();
 
 export function isQuorumRequired(err: unknown): err is QuorumRequiredError {
   return err instanceof Error && (err as Error & { code?: string }).code === 'AUTHORITY_QUORUM_REQUIRED';

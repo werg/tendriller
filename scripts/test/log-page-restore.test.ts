@@ -169,7 +169,7 @@ test('a page whose host copy was deleted is restored by the owner\'s device that
   // devices hold, so the restored log's writes become final. (Fails on Chronolog 2207779f: the
   // restored service signs its chain again from seq 0, an equivocation, and finality stalls.)
   await restored.app.sync();
-  assert.deepEqual(restored.app.session.finality('app').forks.map(e => e.by), [], 'the restored host continues its anchor chain');
+  assert.deepEqual(restored.app.session.finality('/').forks.map(e => e.by), [], 'the restored host continues its anchor chain');
   for (const s of [restored, back, fresh]) await s.app.close();
 });
 
@@ -250,11 +250,11 @@ const sayBuild = async (app: LogApplicationSession, owner: LogApplicationSession
 
 /** Waits for the page's final builder policy to be as `wanted`: only that one says whose builds count. The host closes a time once it has passed. */
 const finalBuilders = async (host: ReturnType<typeof pageHost>, app: LogApplicationSession, wanted: (state: { claims: object; distrusted: object }) => boolean) => {
-  const domain = present(app.session.domainOfTopic('$builders')), deadline = Date.now() + 30_000;
+  const deadline = Date.now() + 30_000;
   for (;;) {
     await host.service.vote();
     await app.sync();
-    const read = await app.session.queryFinal(domain, '$builders', {});
+    const read = await app.session.queryFinal('$builders', {});
     if (read.kind === 'final' && wanted(read.value as Parameters<typeof wanted>[0])) return;
     assert.ok(Date.now() < deadline, 'the builder policy becomes final');
     await new Promise(resolve => setTimeout(resolve, 250));

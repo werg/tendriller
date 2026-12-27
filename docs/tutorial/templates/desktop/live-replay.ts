@@ -6,7 +6,7 @@ import { button } from './desktop-design.ts';
 import { gameWorkerUrl, type LiveCall } from './live-client.ts';
 import type { LiveGame } from './live-games.ts';
 import type { GamePlace, LivePicture, Stretch } from './live-runs.ts';
-import type { ReplayAnswer, ReplayAsk, ReplayContent } from './live-game-worker.ts';
+import type { ReplayAnswer, ReplayAsk } from './live-game-worker.ts';
 
 type Rows = Stretch['runs'];
 
@@ -46,16 +46,14 @@ export function gameReplay({ call, place, game }: { call: LiveCall; place: GameP
   let worker: Promise<Worker> | null = null, closed = false, asked = 0;
   const waiting = new Map<number, { done: (value: ReplayAnswer) => void; failed: (error: Error) => void }>();
   const fail = (message: string) => { for (const { failed } of waiting.values()) failed(new Error(message)); waiting.clear(); };
-  const started = () => (worker ??= gameWorkerUrl().then(url => {
+  const started = () => (worker ??= Promise.all([gameWorkerUrl(), import('@chronolog/peer-session/kernel')]).then(([url, { giveContent }]) => {
     const made = new Worker(url, { type: 'module' });
     if (closed) made.terminate();
     made.onerror = event => fail(event.message || 'The replay stopped.');
-    made.onmessage = ({ data }: MessageEvent<Partial<ReplayContent> & { replayed?: number; value?: ReplayAnswer; error?: string }>) => {
-      if (typeof data.content === 'number') {
-        const { content: given, hash, partition } = data as ReplayContent;
-        void call('content', { place, hash, partition }).catch(() => null).then(bytes => made.postMessage({ given, bytes }));
-        return;
-      }
+    giveContent(made, { getStoredMany: asked => call('content', { place, asked }) as Promise<(Uint8Array | null)[]> });
+    made.onmessage = ({ data }: MessageEvent<{ replayed?: number; value?: ReplayAnswer; error?: string }>) => {
+      // (Its questions for content are answered above)
+      if (typeof data?.replayed !== 'number') return;
       const wait = waiting.get(data.replayed ?? -1);
       waiting.delete(data.replayed ?? -1);
       if (typeof data.error === 'string') wait?.failed(new Error(data.error));

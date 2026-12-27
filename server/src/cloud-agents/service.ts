@@ -18,7 +18,7 @@ import { PLANS } from "../billing/plans";
 import type { Env } from "../env";
 import { HttpError, isPlainObject, json, readJson } from "../http";
 import { randomB32, sha256Hex, TENDRIL_ID_RE } from "../ids";
-import { cachedGenesis, openReads, openRolesOf, openWrites } from "../log-authority";
+import { openReads, openRolesOf, openWrites } from "../log-authority";
 import { logServiceHost, pageLogId, pageLogParanoid } from "../log-service";
 import { bytesToHex } from "../mcp-crypto";
 import { computeHostedAiUnits } from "../page-ai/pricing";
@@ -740,14 +740,13 @@ async function inspectPublicDemoPage(t: Tendril): Promise<PublicDemoPage | null>
   const owner = t.db.get<string | null>("owner_account", null);
   if (!logId || !owner) return null;
   const { service } = logServiceHost(t);
-  const [authority, genesis] = await Promise.all([service.authorityRegisters(logId), cachedGenesis(service, logId)]);
+  const authority = await service.authorityRegisters(logId);
   if (
     pageLogId(t) !== logId ||
     owner !== t.db.get<string | null>("owner_account", null) ||
     authority.admissionMode === "approval" ||
     !openReads(openRolesOf(authority)) ||
-    !genesis.domains.length ||
-    genesis.domains.some(domain => domain.privacy.content !== "public")
+    !authority.began.records.every(domain => domain.privacy.content === "public")
   ) {
     return null;
   }

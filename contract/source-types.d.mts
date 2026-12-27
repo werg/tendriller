@@ -52,7 +52,6 @@ export interface SourceState {
   readonly logId: string;
   readonly domain?: string;
   readonly group?: string;
-  readonly available: boolean;
   readonly bound: boolean;
   readonly sealed: boolean;
   readonly privateLog: boolean;

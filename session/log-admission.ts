@@ -11,9 +11,9 @@ import { KEYS_LATE_MS, OWN_DEVICES_AFTER_MS } from '../contract/limits.ts';
 import { stopExtensions } from '../contract/page-stops.ts';
 import { keyringIdentity as deriveKeyring, KEYRING_LABEL, KEYRING_SUBJECT, keyringScope } from '../contract/keyring.ts';
 import { bindingExtensions } from './log-bindings.ts';
-import { domainLabel, isQuorumRequired } from './log-primitives.ts';
+import { domainLabel, groupDomains, isQuorumRequired, ROOT, topicsIn } from './log-primitives.ts';
 import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
-import { declaredGroups, groupDomainName, groupLabelOfDomain, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.ts';
+import { declaredGroups, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGroupDeclaration, normalizeSelector, setGroupPolicy } from './log-groups.ts';
 import type { KeyGroupGrant, KeyGroupPolicy } from './log-groups.ts';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.ts';
 import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, nameInvitedAccounts, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.ts';
@@ -167,10 +167,10 @@ export const ACCESS_LEVELS: Readonly<Record<AccessLevel, AccessPlan>> = Object.f
   'write-anonymous': Object.freeze({ anyone: 'reader', signedIn: 'reader', guests: ANYONE }),
 });
 
-const publicDomains = (app: LogApplicationSession): string[] => app.genesis.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain);
+const publicDomains = (app: LogApplicationSession): string[] => app.session.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain);
 
-/** The targets guests write: the topics named (`topic:<t>`), else every public domain (`domain:<d>`). */
-const guestTargets = (app: LogApplicationSession, topics: readonly string[] | null): string[] => (Array.isArray(topics) ? topics.map(t => `topic:${t}`) : publicDomains(app).map(d => `domain:${d}`)).sort();
+/** The targets guests write: the topics named (`topic:<t>`), else where each public domain begins (`topic:/` for the app's). */
+const guestTargets = (app: LogApplicationSession, topics: readonly string[] | null): string[] => (Array.isArray(topics) ? topics.map(t => `topic:${t}`) : publicDomains(app).map(d => `topic:${d}`)).sort();
 
 /**
  * Grant `writer` on `targets` to `who` (`@signed-in`, `@anyone`, or null: nobody), taking every other guest grant away.
@@ -200,7 +200,7 @@ export async function setAccess(
   // On a fresh, entirely public log none of these grants distribute or rotate encryption keys.
   const regs = registersOf(app);
   const guestSubject = plan.guests;
-  if (newlyCreated && publicDomains(app).length === app.genesis.domains.length && app.openRole === null && !guestWritesOf(regs)) {
+  if (newlyCreated && publicDomains(app).length === app.session.domains.length && app.openRole === null && !guestWritesOf(regs)) {
     await submitAssertions(app, [
       ...replaceGrantAssertions(regs, ANYONE, plan.anyone),
       ...replaceGrantAssertions(regs, SIGNED_IN, plan.signedIn),
@@ -235,9 +235,9 @@ export function declaredAudienceReaders(app: LogApplicationSession, groups: Decl
   const out: AuthorityAssertion[] = [];
   for (const decl of Object.values(declaredGroups({ groups }))) {
     if (!decl.members.some(m => m === 'role:writer' || m === 'role:admin')) continue;
-    const record = app.genesis.domains.find(d => d.domain === groupDomainName(decl.label));
-    if (!record) continue;
-    const target = keysTarget(domainLabel(record) ?? '');
+    const held = groupDomains(app.session).find(g => g.label === decl.label);
+    if (!held) continue;
+    const target = keysTarget(held.group);
     if (!regs.cuts?.has(target)) continue;
     for (const g of logGroupPolicy(decl, { pageGrants }) ?? []) {
       if (audienceSubject(g.subject) && grantsTo(regs, g.subject, target).length === 0) out.push({ relation: 'grant', subject: g.subject, role: g.role, target });
@@ -265,7 +265,7 @@ export function accessOf(app: LogApplicationSession): AccessLevel {
 export function guestsOf(app: LogApplicationSession): GuestScope | null {
   const writes = guestWritesOf(registersOf(app));
   if (!writes) return null;
-  const topics = writes.targets.every(t => t.startsWith('topic:')) ? writes.targets.map(t => t.slice('topic:'.length)) : null;
+  const topics = writes.targets.join() === guestTargets(app, null).join() ? null : writes.targets.map(t => t.slice('topic:'.length));
   return { who: writes.who, topics, limits: app.guestLimits() };
 }
 
@@ -307,7 +307,7 @@ export async function withdrawSince(app: LogApplicationSession, { by, sinceMs = 
   const start = { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) };
   const since = (): Command[] => {
     const out: Command[] = [];
-    for (const { domain } of app.genesis.domains) {
+    for (const { domain } of app.session.domains) {
       // Page by (authorTimeMs, factId), and only forward: a page whose last dated command does not
       // move the place past where it stood (or that has none) ends the walk, and a command seen
       // twice is kept once, so a fact without an author time can never restart or loop it
@@ -1313,20 +1313,20 @@ export function contentExtensions(app: LogApplicationSession) {
 
 /**
  * The page's key groups (`groups.*`): the page's own (`default`) and each declared group
- * (`tendril.json` "groups", a domain `g-<label>` of the log's genesis), whether this device holds
+ * (`tendril.json` "groups": the topic of its label and all below it), whether this device holds
  * it, who it is for, and reconciling a declaration's members with the log (`groups.declare`).
  */
 export function groupExtensions(app: LogApplicationSession) {
   const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
   const list = () => {
     const registers = registersOf(app);
-    return app.genesis.domains.filter(d => domainLabel(d) !== 'public').map(d => {
-      const group = domainLabel(d) ?? '', label = groupLabelOfDomain(d.domain);
+    const page = domainLabel(app.session.domains.find(d => d.domain === ROOT)) ?? 'public';
+    return [...(page === 'public' ? [] : [{ label: ROOT, group: page }]), ...groupDomains(app.session)].map(({ label, group }) => {
       return {
-        id: label ? group : 'default',
+        id: label === ROOT ? 'default' : group,
         group,
-        label: label ?? 'page',
-        topics: [...d.topics],
+        label: label === ROOT ? 'page' : label,
+        topics: topicsIn(app.session, label),
         held: app.holdsGroup(group),
         exists: registers?.groups.has(group) ?? false,
         stale: registers?.staleGroups.has(group) ?? false,
@@ -1380,7 +1380,7 @@ export function groupExtensions(app: LogApplicationSession) {
         const g = list().find(x => x.group === group && x.id !== 'default');
         if (!g) throw refused('GROUP_UNKNOWN', 'No declared group of this page has that id.');
         if (!app.can('admit')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');
-        const one = logGroupPolicy({ label: g.label, topics: g.topics, members: [normalizeSelector(selector)] }, { pageGrants: liveGrants(registersOf(app)) });
+        const one = logGroupPolicy({ label: g.label, members: [normalizeSelector(selector)] }, { pageGrants: liveGrants(registersOf(app)) });
         const key = (x: KeyGroupGrant): string => `${x.subject} ${x.role}`;
         let next: KeyGroupPolicy;
         if (one === null) next = remove ? (g.policy ?? []) : null;
@@ -1394,7 +1394,6 @@ export function groupExtensions(app: LogApplicationSession) {
         const decl = normalizeGroupDeclaration(raw?.label ?? '', raw);
         const g = byLabel(decl.label);
         const policy = logGroupPolicy(decl, { pageGrants: liveGrants(registersOf(app)) });
-        if (!sameJson(g.topics, decl.topics)) throw refused('GROUP_TOPICS_FIXED', `groups.${decl.label} keeps the topics its log was created with (${g.topics.join(', ')}).`);
         if (sameJson(g.policy, policy)) return { label: decl.label, status: 'current' };
         if (!apply) return { label: decl.label, status: 'planned', policy };
         if (!app.can('admit')) throw refused('GROUP_POLICY_ADMIN', 'Only an administrator changes who holds a group.');

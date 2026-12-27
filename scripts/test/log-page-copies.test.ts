@@ -30,7 +30,7 @@ type WrittenEntry = [string, Uint8Array | null];
 
 /** Every command the device holds is final or refused: its host has closed their windows. */
 const windowsClosed = (app: TestPage['app']): Promise<unknown[]> =>
-  Promise.all(['authority', ...app.genesis.domains.map((d: { domain: string }) => d.domain)].map((domain: string) => app.whenFinal(domain)));
+  Promise.all(['authority', ...app.session.domains.map((d: { domain: string }) => d.domain)].map((domain: string) => app.whenFinal(domain)));
 
 test('a copy of a page starts its own log with the parent\'s data: JSON and SQLite topics, sealed to the target device, replayed alike on another device', { timeout: 180_000 }, async () => {
   const builtins = createBuiltinRuntime();
@@ -279,7 +279,7 @@ test('a new page that bound its releases topic with its own topics publishes its
   t.after(() => app.close());
   await background;
   const bindings = await initialReleaseBindings(app);
-  assert.deepEqual(bindings.map(b => [b.domain, b.topic]), [['app', releasesTopic('app')]]);
+  assert.deepEqual(bindings.map(b => b.topic), [releasesTopic('/')]);
   assert.ok((await app.session.bindTopics(bindings)).every((res: { ok: boolean }) => res.ok));
   assert.deepEqual(await initialReleaseBindings(app), [], 'nothing to bind once it is');
   const publish = privateReleaseExtensions(app).methods['privatePub.publish'];
@@ -289,7 +289,7 @@ test('a new page that bound its releases topic with its own topics publishes its
   assert.equal(published.revision, 1);
   assert.equal(calls.filter(method => method === 'putContent').length, 1, calls.join(' '));
   assert.equal(calls.filter(method => method.startsWith('submitEntr')).length, 1, calls.join(' '));
-  const opened = await privateReleaseExtensions(app).methods['privatePub.open']({ release: app.topic(releasesTopic('app')).branches.main.current }) as OpenedPrivateRelease;
+  const opened = await privateReleaseExtensions(app).methods['privatePub.open']({ release: app.topic(releasesTopic('/')).branches.main.current }) as OpenedPrivateRelease;
   assert.deepEqual(opened.files.map(f => new TextDecoder().decode(f.bytes)).sort(), files.map(f => new TextDecoder().decode(f.bytes)));
 });
 
@@ -298,7 +298,7 @@ test('private releases: the owner seals the app as the page group\'s content; me
   const builtins = createBuiltinRuntime();
   const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
-  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const groups = { journal: { members: ['owner'], agents: false } };
   const open = (account: string | null): Promise<TestPage> =>
     openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
   const owner = await open('acct:owner');
@@ -320,13 +320,13 @@ test('private releases: the owner seals the app as the page group\'s content; me
   // Publishing the same files again changes nothing
   assert.equal((await ext.methods['privatePub.publish']({ files: app, entry: 'app.mjs', css: ['style.css'], params: { title: 'PARAM_MARKER_93' } })).unchanged, true);
   // The host holds ciphertext only: no file, path or param of the release in anything it stores
-  assert.ok(owner.app.session.authority.latest().registers.bindings.has(releasesTopic('app')));
+  assert.ok(owner.app.session.authority.latest().registers.bindings.has(releasesTopic('/')));
   assert.ok(host.serviceStore.seen.size > 0);
   for (const plain of ['SECRET_UI_MARKER', 'style.css', 'large.bin', 'main{color:red}', 'PARAM_MARKER_93']) assert.equal(await host.serviceStore.holds(plain), false, plain);
   assert.equal(await host.serviceStore.names(published.treeRoot.slice('tree:sha256-'.length)), false, 'the host holds no tree node of the release');
   // The releases program refuses a record that spells its identity as a content reference
-  const spelled = { ...owner.app.topic(releasesTopic('app')).branches.main.current, treeRoot: `cas:sha256-${published.treeRoot.slice('tree:sha256-'.length)}` };
-  const refused = await (await owner.app.write(releasesTopic('app'), 'publish', { command: 'publish', branch: 'spelled', release: spelled })).finalized();
+  const spelled = { ...owner.app.topic(releasesTopic('/')).branches.main.current, treeRoot: `cas:sha256-${published.treeRoot.slice('tree:sha256-'.length)}` };
+  const refused = await (await owner.app.write(releasesTopic('/'), 'publish', { command: 'publish', branch: 'spelled', release: spelled })).finalized();
   assert.equal(refused.outcome, 'rejected');
   assert.equal(refused.rejectionCode, 'private_release_invalid');
   // A guest account's device (a writer in the page group) lists and opens the release
@@ -374,7 +374,7 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   const builtins = createBuiltinRuntime();
   const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
-  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const groups = { journal: { members: ['owner'], agents: false } };
   const open = (host: PageHostInstance, account: string | null, store: MemoryBytesStore = new MemoryBytesStore(), extra: Partial<OpenOptions> = {}): Promise<TestPage> =>
     openLogPage({ base: BASE, store, imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account), ...extra });
   const text = (value: string): Uint8Array => new TextEncoder().encode(value);
@@ -409,14 +409,14 @@ test('a copy of a private page carries its sealed app: the forking member seals 
 
   // The member copies the page with the app it opens; the owner-only group's release stays behind
   const { sealed, skipped } = present(await guestForks['page.branch.prepare']({ ...request, requestId: 'page-fork-release-2' }));
-  assert.ok(skipped.includes(releasesTopic('g-journal')), 'the release the member cannot read is not carried');
+  assert.ok(skipped.includes(releasesTopic('journal')), 'the release the member cannot read is not carried');
   const childHost = pageHost({ owner: 'acct:guest' });
   // The copy opens in the page's generic shell, which knows no topics, programs or groups: the
   // copy's genesis and programs come from the parent's log, through the seed
   const shell: Partial<OpenOptions> = { imports: {}, topics: {}, groups: undefined };
   const child = await open(childHost, 'acct:guest', childStore, { ...shell, forkSeed: () => openForkSeed(sealed, target, `page-fork-release-2/${target.publicKeyHex}`) });
   assert.equal(child.created, true);
-  assert.deepEqual(child.app.genesis.domains.map((d: { domain: string; topics: string[] }) => [d.domain, d.topics]), owner.app.genesis.domains.map((d: { domain: string; topics: string[] }) => [d.domain, d.topics]));
+  assert.deepEqual(Object.keys(child.app.genesis.settings).sort(), Object.keys(owner.app.genesis.settings).sort());
   assert.notEqual(child.app.groupOfTopic('journal'), owner.app.groupOfTopic('journal'));
   assert.deepEqual(groupPolicyOf(registersOf(child.app), child.app.groupOfTopic('journal')), groupPolicyOf(registersOf(owner.app), owner.app.groupOfTopic('journal')));
   assert.ok(child.app.holdsGroup(child.app.groupOfTopic('journal')), 'the copy\'s owner holds its own group');
@@ -432,7 +432,7 @@ test('a copy of a private page carries its sealed app: the forking member seals 
   assert.deepEqual(Object.keys(listed.default.branches), ['main']);
   const record = listed.default.branches.main.current as PrivateRelease;
   // The same files, sealed under the copy's key as the copy's content: so a release identity of its own
-  const parentRecord = owner.app.topic(releasesTopic('app')).branches.main.current as PrivateRelease;
+  const parentRecord = owner.app.topic(releasesTopic('/')).branches.main.current as PrivateRelease;
   assert.deepEqual(record.files.map(f => [f.path, f.hash, f.size, f.type]), parentRecord.files.map(f => [f.path, f.hash, f.size, f.type]));
   assert.notDeepEqual(record.files.map(f => (f.content as { id?: string }).id), parentRecord.files.map(f => (f.content as { id?: string }).id));
   assert.notEqual(record.treeRoot, published.treeRoot);
@@ -461,7 +461,7 @@ test('a public copy of a private page publishes its app as public content a sign
   const builtins = createBuiltinRuntime();
   const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
-  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const groups = { journal: { members: ['owner'], agents: false } };
   const parentHost = pageHost();
   const parent = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: parentHost.fetchAs('acct:owner') });
   const text = (value: string): Uint8Array => new TextEncoder().encode(value);
@@ -479,13 +479,13 @@ test('a public copy of a private page publishes its app as public content a sign
   // What stays encrypted: the key group's topic and its releases never enter the copy, though
   // the forking device holds the group; neither do its domain or programs
   assert.ok(parent.app.holdsGroup(parent.app.groupOfTopic('journal')));
-  assert.deepEqual([...skipped].sort(), ['journal', releasesTopic('g-journal')].sort());
+  assert.deepEqual([...skipped].sort(), ['journal', releasesTopic('journal')].sort());
   assert.deepEqual(Object.keys(seed.seeds), ['notes']);
   const layout = present(seed.layout);
   const releases = present(seed.releases);
   assert.deepEqual(Object.keys(layout.bindings), ['notes']);
-  assert.deepEqual(layout.domains.map(d => d.domain), ['app']);
-  assert.deepEqual(releases.map(r => [r.domain, r.branch]), [['app', 'main']]);
+  assert.deepEqual(Object.keys(layout.groups), []);
+  assert.deepEqual(releases.map(r => [r.domain, r.branch]), [['/', 'main']]);
   assert.deepEqual(seed.publicAccess, { openRead: true });
   for (const secret of ['JOURNAL_SECRET', 'GROUP_APP_SECRET', groupRelease.treeRoot]) assert.equal(encodeLogWire(seed).includes(secret), false, secret);
   // A private copy of the same page still takes what its member reads, sealed for the copy's keys
@@ -497,7 +497,7 @@ test('a public copy of a private page publishes its app as public content a sign
   const shell = { imports: {}, topics: {}, groups: undefined, privateLog: false, builtins, syncIntervalMs: 0 };
   const child = await openLogPage({ base: BASE, store: childStore, ...shell, fetch: childHost.fetchAs('acct:owner'), forkSeed: async () => seed });
   assert.equal(child.created, true);
-  assert.deepEqual(child.app.genesis.domains.map((d: Parameters<typeof domainLabel>[0] & { domain: string }) => [d.domain, domainLabel(d)]), [['app', 'public']]);
+  assert.deepEqual(child.app.session.domains.map((d: Parameters<typeof domainLabel>[0] & { domain: string }) => [d.domain, domainLabel(d)]), [['/', 'public']]);
   assert.deepEqual((child.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept in the public copy']);
   assert.equal(child.app.session.authority.latest().registers.bindings.has('journal'), false);
   const release = privateReleaseExtensions(child.app).methods['privatePub.list']().publicationsByGroup.default.branches.main.current as PrivateRelease;
@@ -521,25 +521,19 @@ test('a public copy of a private page publishes its app as public content a sign
   await assert.rejects(visitorExt['privatePub.publish']({ files: [{ path: 'app.html', bytes: text('x') }], entry: 'app.html' }), { code: 'private_release_bind_required' });
   // The releases program takes a public file reference only in that shape: a file naming neither content is refused
   const bare = { ...release, files: release.files.map(({ content: _content, ...f }) => ({ ...f, content: { visibility: 'public' } })) };
-  const refused = await (await child.app.write(releasesTopic('app'), 'publish', { command: 'publish', branch: 'bare', release: bare })).finalized();
+  const refused = await (await child.app.write(releasesTopic('/'), 'publish', { command: 'publish', branch: 'bare', release: bare })).finalized();
   assert.equal(refused.rejectionCode, 'private_release_invalid');
   for (const s of [visitor, child, parent]) await s.app.close();
 });
 
-test('declared groups: placing source in a declared group keeps it out of app and private from guests', { timeout: 60_000 }, async () => {
+test('declared groups: a group named source keeps the source private from guests', { timeout: 60_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
-  const groupImports = { ...imports, 'app/settings': imports['app/notes'] };
-  const groupTopics = { ...topics, settings: { module: 'app/settings', initialState: [] } };
-  const groups = { owner: { members: ['owner'], topics: ['settings', 'source'] } };
+  const groups = { source: { members: ['owner'] } };
   const open = (account: string | null): Promise<TestPage> =>
-    openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
+    openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
   const owner = await open('acct:owner');
-  const appDomain = owner.app.genesis.domains.find((d: { domain: string }) => d.domain === 'app');
-  const ownerDomain = owner.app.genesis.domains.find((d: { domain: string }) => d.domain === 'g-owner');
-  assert.equal(appDomain.topics.includes('source'), false, 'source is not duplicated in default app domain');
-  assert.equal(ownerDomain.topics.includes('source'), true, 'source lives exclusively in g-owner');
-  assert.equal(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('settings'));
+  assert.deepEqual(Object.keys(owner.app.genesis.settings).sort(), ['/', 'authority', 'source']);
   assert.notEqual(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('notes'));
   await owner.app.close();
 });
@@ -807,7 +801,7 @@ test('a remembered private release is sealed under its group\'s key on the devic
   const builtins = createBuiltinRuntime();
   const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
-  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const groups = { journal: { members: ['owner'], agents: false } };
   const open = (account: string | null, store: MemoryBytesStore): Promise<TestPage> =>
     openLogPage({ base: BASE, store, imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
   const text = (value: string): Uint8Array => new TextEncoder().encode(value);

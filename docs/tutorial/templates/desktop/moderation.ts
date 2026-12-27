@@ -14,10 +14,9 @@ import { isProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import type { ProcPermissions } from '@chronolog/wasm-os/shapes';
 import { badge, button, openDialog, toast } from './desktop-design.ts';
 import { guestName } from './guest-name.ts';
-import { resolveDesktopDomain } from './domain-id.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 import type { DesktopSession } from './page.ts';
-import type { roomProcessPermissions } from '@tendriller/kit/helpers/provisional-proc';
+import type { roomProcessPermissions } from '@tendriller/kit/helpers/proc-operation';
 
 export type { DesktopWindow };
 
@@ -367,7 +366,7 @@ function act(label: string, run: () => Promise<string | void>, refresh: Refresh)
 }
 
 async function submit(session: ModerationContext['session'], updates: ReturnType<typeof processAccessUpdate>[] | ReturnType<typeof kickUpdates>['kick'], operationId: string) {
-  const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, updates });
+  const op = await session.submit({ operationId, updates });
   const done = await op.materialized();
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? 'refused'), { code: done.rejectionCode });
 }
@@ -455,7 +454,7 @@ function adminSections(ctx: ModerationContext, { admission, bindings, wm }: { ad
       box.addEventListener('change', act('Watch-only', async () => {
         const op = `access.${w.id}.${crypto.randomUUID().slice(0, 8)}`;
         if (w.pid) {
-          const defaults = box.checked ? {} : (await import('@tendriller/kit/helpers/provisional-proc')).roomProcessPermissions(admission.guests);
+          const defaults = box.checked ? {} : (await import('@tendriller/kit/helpers/proc-operation')).roomProcessPermissions(admission.guests);
           await submit(session, [processAccessUpdate(w, box.checked, defaults)], op);
         } else {
           await submit(session, [{ topic: 'wm', command: 'setWindowAccess', input: { command: 'setWindowAccess', arguments: { id: w.id, guests: box.checked ? 'read' : 'write' } } }], op);

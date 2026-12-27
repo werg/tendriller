@@ -880,11 +880,6 @@ test('Python holds a locally echoed line across resize and history until Enter o
         },
       }),
       refreshFor: async () => {},
-      previewProvisional: async () => { calls.push(['preview', undefined]); return { proc }; },
-      simulateSubmission: async (_mode: unknown, { updates }: { updates: { command?: string; input: { arguments: { data?: string } } }[] }) => {
-        calls.push(['plan', updates[0].input.arguments.data ?? updates[0].command]);
-        return { outcomes: updates.map(() => ({ outcome: 'accepted' })), states: { procs: { procs: { py: project(updates) } } } };
-      },
     });
     const view = views.mountTuiBody({ id: 'job', job: true, isLocal: true, pid: 'py', appName: 'python' }, body);
 
@@ -914,22 +909,23 @@ test('Python holds a locally echoed line across resize and history until Enter o
   }
   await terminal.locator('textarea').focus();
   await page.keyboard.press('Enter');
-  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 2);
+  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 1);
   await expect(rows).toContainText('6');
-  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls), [['plan', '4+4\x7f2\r'], ['submit', '4+4\x7f2\r']]);
+  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls), [['submit', '4+4\x7f2\r']]);
   await page.keyboard.type('x');
   await page.keyboard.press('Control+c');
-  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 4);
-  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls.slice(2)), [['plan', 'x\x03'], ['submit', 'x\x03']]);
+  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 2);
+  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls.slice(1)), [['submit', 'x\x03']]);
   await page.evaluate(() => (window as TerminalWidgetsWindow).resizeTwice());
-  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 6);
-  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls.slice(4)), [['plan', 'resize'], ['submit', 'resize']]);
+  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 3);
+  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls.slice(2)), [['submit', 'resize']]);
   await page.keyboard.type('pending');
   await expect(rows).toContainText('>>> pending');
   await page.evaluate(() => (window as TerminalWidgetsWindow).replacePrompt());
-  await expect(rows).not.toContainText('pending');
+  await expect(rows).toContainText('pending');
   await page.keyboard.press('Enter');
-  assert.equal(await page.evaluate(() => (window as TerminalWidgetsWindow).calls.length), 6);
+  await page.waitForFunction(() => (window as TerminalWidgetsWindow).calls.length >= 4);
+  assert.deepEqual(await page.evaluate(() => (window as TerminalWidgetsWindow).calls.slice(3)), [['submit', 'pending\r']]);
 });
 
 test('what is typed while a command runs waits for it: later commands run in order, Ctrl+C drops them, and a program gets what was typed for it', async t => {

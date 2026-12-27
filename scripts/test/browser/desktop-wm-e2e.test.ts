@@ -245,7 +245,7 @@ async function world(directory: string): Promise<WorldState> {
       assert.ok(code.includes(methods));
       await writeFile(worker,code.replace(methods,methods+`
         'fixture.progress': () => ({
-          finality:['authority',...app.genesis.domains.map(d => d.domain)].map(domain => app.session.finality(domain)),
+          finality:['authority',...app.session.domains.map(d => d.domain)].map(domain => app.session.finality(domain)),
           pending: app.status.pendingOperations,
           interrupted: [...app.session.interruptedFolds.keys()],
           online:app.session.online, error:app.status.syncError ?? null, writer:app.status.canAuthor,
@@ -287,7 +287,7 @@ async function world(directory: string): Promise<WorldState> {
         window.fixtureWrite=(path,text)=>os.file(path).writeText(text);
         window.fixtureKey = session.publicKeyHex;
         // A command recorded without this device trying it first
-        window.fixtureRecord=async cmd=>{const op=await session.submit({domain:resolveDesktopDomain(session),operationId:'fixture.'+crypto.randomUUID(),
+        window.fixtureRecord=async cmd=>{const op=await session.submit({operationId:'fixture.'+crypto.randomUUID(),
           updates:[{topic:'os/desktop',command:'run',input:{command:{cmd,cwd:'/mnt/shared'}}}]});
           return op.materialized().then(done=>done.outcome,error=>error.code)};
         window.fixtureProgress = async () => ({canWrite:canWrite(),...await session.extensions.call('fixture.progress',[])});

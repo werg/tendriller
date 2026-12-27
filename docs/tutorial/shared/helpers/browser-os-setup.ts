@@ -9,14 +9,13 @@ import { prepareTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
 
 export type BrowserOsProvision =
   | { provisioned: false; reason: string; topic?: string }
-  | { provisioned: true; topic: string; domain: string; image: string };
+  | { provisioned: true; topic: string; image: string };
 
 export interface ProvisionBrowserOsOptions {
   base?: string | URL;
   fetch?: (input: URL, init?: RequestInit) => Promise<Response>;
   name?: string;
   drive?: string;
-  domain?: string;
   sdkBaseUrl?: string;
 }
 
@@ -35,7 +34,6 @@ export async function provisionBrowserOsFromHost(
     fetch: doFetch = globalThis.fetch,
     name = 'dev',
     drive = 'vfs',
-    domain = 'app',
     sdkBaseUrl = '/_tendril/sdk',
   }: ProvisionBrowserOsOptions = {},
 ): Promise<BrowserOsProvision> {
@@ -84,7 +82,6 @@ export async function provisionBrowserOsFromHost(
     const extra: BindTopicParams[] = [];
     if (!bindings?.has('source') && std['chronolog/source']) {
       extra.push({
-        domain,
         topic: 'source',
         module: std['chronolog/source'],
         exportName: 'sourceRepo',
@@ -94,7 +91,6 @@ export async function provisionBrowserOsFromHost(
     }
     if (!bindings?.has('procs') && std['chronolog/proc-tree']) {
       extra.push({
-        domain,
         topic: 'procs',
         module: std['chronolog/proc-tree'],
         imports: std,
@@ -106,7 +102,6 @@ export async function provisionBrowserOsFromHost(
 
   await os.createOsFromImage(app, {
     name,
-    domain,
     drive,
     image: chosenRoot,
     procs: 'procs',
@@ -119,11 +114,10 @@ export async function provisionBrowserOsFromHost(
     { topic: osTopic, command: 'setPolicy', input: { writes: ['source', 'db', 'procs'] } },
   ];
   const op = await app.submit({
-    domain,
     ...(sdkPkg ? { content: [sdkPkg.ref.slice('cas:sha256-'.length)] } : {}),
     operationId: `browser.os.init.${globalThis.crypto.randomUUID()}`,
     updates,
   } as OsSubmission);
   await op.materialized().catch(() => {});
-  return { provisioned: true, topic: osTopic, domain, image: chosenRoot };
+  return { provisioned: true, topic: osTopic, image: chosenRoot };
 }

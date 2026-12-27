@@ -3,7 +3,7 @@
 // docs/PROTECTED_MERGES.md, and an effects program), and binding topics to new modules. An
 // attached terminal (`tendril reducers`) calls them through the owner port's
 // extensions; the log checks `can(bind)` on every binding, whoever asks.
-import { domainLabel, type LogApplicationSession, type OwnerAccess } from './log-primitives.ts';
+import { domainLabel, topicsIn, type LogApplicationSession, type OwnerAccess } from './log-primitives.ts';
 import { bindPageTopics, contentImports, type PageTopicBinding } from './log-page.ts';
 
 export type { LogApplicationSession, PageTopicBinding };
@@ -51,7 +51,7 @@ export function logBindings(app: LogApplicationSession) {
   const topics: Record<string, TopicBinding> = {};
   for (const [topic, b] of [...(registers?.bindings ?? new Map())].sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))) {
     topics[topic] = {
-      domain: b.domain,
+      domain: app.session.domainOf(topic),
       module: b.module,
       export: b.exportName,
       imports: b.imports,
@@ -59,12 +59,10 @@ export function logBindings(app: LogApplicationSession) {
       ...(b.config == null ? {} : { config: b.config }),
     };
   }
-  // A domain's topics: those the log was created with and those bound into it since
-  const bound = [...(registers?.bindings ?? new Map())];
-  const domains = app.genesis.domains.map((d) => ({
+  const domains = app.session.domains.map((d) => ({
     domain: d.domain,
     label: domainLabel(d) === 'public' ? 'public' : 'group',
-    topics: [...new Set([...d.topics, ...bound.filter(([, b]) => b.domain === d.domain).map(([t]) => t)])].sort(),
+    topics: topicsIn(app.session, d.domain),
   }));
   return { logId: app.logId, domains, topics, sealed: [...(registers?.seals ?? [])].sort() };
 }

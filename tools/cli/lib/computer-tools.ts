@@ -1,7 +1,11 @@
 // Local page-log tools. Branch handles belong to one authenticated attachment, never a slug
 // or global daemon. A branch is an in-memory log fork, distinct from a published UI branch.
 
-import { bringPackages, writeRun, type RunWrite } from '../../../contract/os-run.ts';
+import { submitRun } from '../../../contract/os-run.ts';
+
+type OsApp = Parameters<typeof submitRun>[0];
+/** One write, of the page or of a fork. */
+type RunWrite = Parameters<typeof submitRun>[1];
 
 /** The JSON Schema the tool arguments are declared in (the parts `matches` reads). */
 export interface Schema {
@@ -21,7 +25,6 @@ export interface Schema {
 /** A tool call's arguments once `validate` has held them to the tool's schema (which fields a tool has depends on its name). */
 export interface ToolArgs {
   branchId?: string;
-  domain?: string;
   operationId?: string;
   preview?: boolean;
   drive?: string;
@@ -53,23 +56,26 @@ export interface SentWrite {
 export interface StagedResult {
   outcomes: readonly { outcome: string; reason?: string | null; result?: unknown }[];
   accepted?: boolean;
-  factId?: string;
+  /** False for a command that changed nothing: this is its answer. */
+  stored?: boolean;
+  factId?: string | null;
   states?: Readonly<Record<string, unknown>>;
 }
 
-/** An in-memory fork of one log domain. */
+/** An in-memory fork of the page's log. */
 export interface Fork {
   pending: readonly { factId: string }[];
   publish(): Promise<readonly { operationId?: string; id?: string }[]>;
   close(): Promise<unknown>;
   query(topic: string, input: object): Promise<unknown>;
+  readView(): Promise<unknown>;
   submit(request: RunWrite): Promise<StagedResult>;
   simulate(request: { updates: Update[] }): Promise<StagedResult>;
 }
 
 /** The attached page session, as far as these tools use it. */
 export interface ComputerSession {
-  branch(options: { domain: string; shared: boolean; follow: boolean }): Promise<Fork>;
+  branch(options: { shared: boolean; follow: boolean }): Promise<Fork>;
   sync(): Promise<unknown>;
   query(topic: string, input: object): Promise<unknown>;
   simulate(request: { updates: Update[] }): Promise<StagedResult>;
@@ -78,7 +84,6 @@ export interface ComputerSession {
     operationId?: string;
     authorTimeMs?: number;
     content?: readonly string[];
-    target?: 'family' | 'log';
   }): Promise<{ materialized(): Promise<unknown> }>;
 }
 
@@ -138,7 +143,7 @@ const tool = (toolName: string, description: string, properties: Record<string, 
 const mode = ' Preview by default. Pass preview:false and operationId for a live write, or branchId to stage on a fork.';
 
 export const computerTools = [
-  tool('page_branch_fork', 'Open an isolated page-log computer fork on one domain (default os). No parent writes.', { domain: name }),
+  tool('page_branch_fork', 'Open an isolated page-log computer fork. No parent writes.', {}),
   tool('page_branch_run', 'Stage one shell command on a fork with atomic VFS writes. Returns its result and changed paths.',
     { ...branch, topic: os, cmd: str(65536), argv, cwd: str(4096), stdin: str(262144) }, ['branchId']),
   tool('page_branch_diff', 'Review pending facts in order, their affected topics and file operations.', branch, ['branchId']),
@@ -220,7 +225,7 @@ function armExpiry(forks: Forks, id: string, entry: ForkEntry): void {
   entry.timer.unref?.();
 }
 
-async function openFork(session: ComputerSession, domain: string) {
+async function openFork(session: ComputerSession) {
   if (!sessions.has(session)) sessions.set(session, new Map());
   const forks = sessions.get(session) as Forks;
   if (forks.size >= MAX_BRANCHES) throw fail('branch_limit', 'Discard an inactive computer fork first.');
@@ -228,10 +233,10 @@ async function openFork(session: ComputerSession, domain: string) {
   const entry: ForkEntry = { changes: [], busy: true };
   forks.set(branchId, entry);
   try {
-    entry.log = await session.branch({ domain, shared: false, follow: false });
+    entry.log = await session.branch({ shared: false, follow: false });
     entry.busy = false;
     armExpiry(forks, branchId, entry);
-    return { branchId, domain, idleMs: IDLE_MS };
+    return { branchId, idleMs: IDLE_MS };
   } catch (error) {
     forks.delete(branchId);
     throw error;
@@ -261,6 +266,23 @@ async function promote(session: ComputerSession, forks: Forks, id: string, entry
   }
   const synced = await session.sync().then(() => true, () => false);
   return { branchId: id, synced, operations: operations.map(op => ({ operationId: op.operationId, id: op.id })) };
+}
+
+const isAccepted = (r: StagedResult) => r.accepted ?? (r.outcomes.length > 0 && r.outcomes.every(o => o.outcome === 'accepted'));
+
+/** Note what a fork accepted as one of its changes. */
+function stage(entry: ForkEntry, topic: string, write: RunWrite, result: StagedResult): StagedResult {
+  if (!isAccepted(result) || result.stored === false) return result;
+  const outcomes = result.outcomes as readonly { applies?: readonly { commands?: readonly SentWrite[] }[] }[];
+  const writes: SentWrite[] = outcomes.flatMap(o => (o?.applies ?? []).flatMap(a => a?.commands ?? []));
+  entry.changes.push({
+    factId: result.factId ?? undefined,
+    topic,
+    command: write.updates[0]!.command as string,
+    writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),
+    writeCount: writes.length,
+  });
+  return result;
 }
 
 async function run(
@@ -295,7 +317,7 @@ async function run(
     // `page_builder_decide` requires `input.action`.
     const updates: Update[] = [{ topic: buildersTopic, command: input.action as string, input: payload }];
     if (preview !== false) return { topic: buildersTopic, preview: true, outcomes: (await session.simulate({ updates })).outcomes };
-    const op = await session.submit({ updates, operationId, target: 'log' });
+    const op = await session.submit({ updates, operationId });
     return { topic: buildersTopic, operationId, preview: false, materialized: await op.materialized() };
   }
   if (key === 'page_proc_list') return { topic, processes: await target.query(topic, { query: 'tree', arguments: {} }) };
@@ -315,39 +337,33 @@ async function run(
     const sync = () => session.sync().then(() => true, () => false);
     if (key === 'page_branch_run') {
       // A command that installs packages goes out again with them, under an ID made from this one
-      const { operationId, outcome, rejectionCode, record } = await writeRun(session, write);
+      const { operationId, outcome, rejectionCode, record } = await submitRun(session as unknown as OsApp, write);
       return { topic, operationId, preview: false, synced: await sync(), materialized: { outcome, rejectionCode }, result: record?.result ?? null };
     }
     const materialized = await (await session.submit(write)).materialized();
     return { topic, operationId, preview: false, synced: await sync(), materialized };
   }
   if (entry && entry.changes.length >= MAX_FACTS) throw fail('branch_full', 'Review and publish or discard the fork.');
-  const isAccepted = (r: StagedResult) => r.accepted ?? (r.outcomes.length > 0 && r.outcomes.every(o => o.outcome === 'accepted'));
-  // Each accepted write on a fork is one of its changes, also a run that is written again for want of packages
-  const stage = async (fork: Fork, write: RunWrite): Promise<StagedResult> => {
-    const result = await fork.submit(write);
-    if (!isAccepted(result)) return result;
-    const outcomes = result.outcomes as readonly { applies?: readonly { commands?: readonly SentWrite[] }[] }[];
-    const writes: SentWrite[] = outcomes.flatMap(o => (o?.applies ?? []).flatMap(a => a?.commands ?? []));
-    entry!.changes.push({
-      factId: result.factId,
-      topic,
-      command: write.updates[0]!.command as string,
-      writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),
-      writeCount: writes.length,
-    });
-    return result;
-  };
-  const { answer: result } = await bringPackages<RunWrite, StagedResult>(target, { updates },
-    write => entry ? stage(target as Fork, write) : session.simulate({ updates: write.updates as Update[] }),
-    answer => answer.outcomes[0]?.result, { prepare: false });
+  let result: StagedResult;
+  if (key === 'page_branch_run') {
+    // Each accepted write on a fork is one of its changes, also a run that is written again for want of packages
+    const fork = target as Fork;
+    const app = entry ? {
+      query: fork.query.bind(fork), readView: fork.readView.bind(fork), simulate: fork.simulate.bind(fork),
+      submit: async (write: RunWrite) => stage(entry, topic, write, await fork.submit(write)),
+    } : session;
+    result = await submitRun(app as unknown as OsApp, { operationId: operationId ?? `os.${crypto.randomUUID()}`, updates }, { preview: !entry });
+  } else {
+    const write = { operationId: operationId ?? crypto.randomUUID(), updates };
+    result = entry ? stage(entry, topic, write, await (target as Fork).submit(write)) : await session.simulate({ updates });
+  }
   const accepted = isAccepted(result);
   const out = { topic, preview: true, accepted, outcomes: result.outcomes };
   if (entry && accepted) {
     return {
       ...out,
       branchId,
-      ...entry.changes.at(-1),
+      ...(result.stored === false ? { writes: [], writeCount: 0 } : entry.changes.at(-1)),
       ...(key === 'page_branch_run' ? { result: (result.outcomes[0]?.result as { result?: unknown } | null | undefined)?.result ?? null } : {}),
     };
   }
@@ -362,7 +378,7 @@ export async function runComputerTool(
 ): Promise<unknown> {
   validate(key, args);
   signal?.throwIfAborted();
-  if (key === 'page_branch_fork') return openFork(session, args.domain ?? 'os');
+  if (key === 'page_branch_fork') return openFork(session);
   const id = args.branchId;
   if (!id) return run(session, key, args, null, signal);
   const forks = sessions.get(session) as Forks | undefined;

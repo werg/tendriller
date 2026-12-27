@@ -2,8 +2,8 @@ import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 import { localLineEdit } from '../../../dist/kit/helpers/predictive-echo.mjs';
 import { editorExit } from '../../../docs/tutorial/templates/desktop/nano-exit.ts';
 import { nativeGrid } from './terminal-grid.ts';
-import { buildProcUpdates, compactProvisionalOps } from '../../../dist/kit/helpers/provisional-proc.mjs';
-import type { ProvisionalOp } from '../../../dist/kit/helpers/provisional-proc.mjs';
+import { actUpdates, openProcessInput } from '@chronolog/wasm-os/process-input';
+import type { InputApp, ProcessAct } from '@chronolog/wasm-os/process-input';
 import { topicWake } from './terminal-delivery.ts';
 import { guestsOf } from '../../../dist/kit/helpers/local-sandbox.mjs';
 import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
@@ -11,8 +11,7 @@ import type { FollowedOutput } from '@chronolog/wasm-os/run-output';
 import { StringDecoder } from 'node:string_decoder';
 import { processWake } from '../../../dist/kit/helpers/process-scheduler.mjs';
 import { createSilenceWatch, silentWords } from '../../../dist/kit/helpers/silent-steps.mjs';
-import { createTypedInput, isLongInput } from '@chronolog/wasm-os/typed-input';
-import { prepareProcessSubmission, procBasis, sameProcBasis, roomProcessPermissions, terminalJobUpdates } from '../../../dist/kit/helpers/proc-operation.mjs';
+import { roomProcessPermissions, terminalJobUpdates } from '../../../dist/kit/helpers/proc-operation.mjs';
 import type { JobWindow } from '../../../dist/kit/helpers/proc-operation.mjs';
 import type { PageOwnerSession } from '@tendriller/core/native-owner';
 import type { LogSubmission } from '@chronolog/peer-session';
@@ -30,12 +29,12 @@ export interface TerminalSession {
   onChange?: (notify: (change: unknown) => void) => () => void;
   query(topic: string, input: Record<string, unknown>): Promise<unknown>;
   sync(): Promise<void>;
-  submit: (spec: Parameters<PageOwnerSession['submit']>[0] & { domain?: string }) => ReturnType<PageOwnerSession['submit']>;
+  submit: PageOwnerSession['submit'];
+  draft: InputApp['draft'];
   readView: PageOwnerSession['readView'];
   operations: PageOwnerSession['operations'];
   interests?: PageOwnerSession['interests'];
   extensions: { call(name: string, args: unknown[]): Promise<unknown> };
-  simulate(spec: Record<string, unknown>): Promise<unknown>;
 }
 
 /** A window of the Desktop's `wm` topic. */
@@ -90,7 +89,7 @@ export function displayBytes(text: string): string {
 
 function jobError(reason: string): Error {
   if (reason === 'proc:file_changed') return Error('The file changed while editing. Save refused. Reattach and compare the file before continuing.');
-  return Error(['proc:state_moved', 'proc:input_moved', 'proc:prompt_changed'].includes(reason)
+  return Error(['proc:state_moved', 'proc:stdinmoved', 'proc:prompt_changed'].includes(reason)
     ? 'The shared prompt changed. Reattach and check the new prompt before retrying. (' + reason + ')'
     : reason);
 }
@@ -109,12 +108,13 @@ export async function commandJob(
 }
 
 async function runCommandJob(
-  { session, win, argv, cwd, input, out, signal, onReady, onPending, silentSteps, pid, procTopic }: JobOptions & { pid: string; procTopic: string },
+  { session, win, argv, cwd, input: stdin, out, signal, onReady, onPending, silentSteps, pid, procTopic }: JobOptions & { pid: string; procTopic: string },
 ): Promise<{ exitCode?: number; detached?: boolean; pending?: boolean }> {
-  const get = () => session.query(procTopic, { query: 'get', arguments: { pid } }) as Promise<Process | null>;
+  /** The process as last read, by whoever read it. */
+  let latest: Process | null = null;
+  const get = async () => latest = await session.query(procTopic, { query: 'get', arguments: { pid } }) as Process | null;
   const size = () => ({ cols: bounds(out.columns, 20, 80), rows: bounds(out.rows, 5, 24) });
   let previous = '', speculative = false;
-  let projection: ReturnType<typeof procBasis> | null | undefined;
   let grid: Awaited<ReturnType<typeof nativeGrid>> | undefined;
   // The record holds all of a long output, then only its end: `follow` answers all that was read here
   let seen: FollowedOutput | null = null;
@@ -132,56 +132,17 @@ async function runCommandJob(
     out.write(displayBytes(append ? text.slice(previous.length) : text));
     previous = text;
   }
-  async function prepare(updates: readonly object[], anchor: Process | undefined, guardInput = false) {
+  /** A write that is no input of the person here: the job's start, and the steps that keep it going. */
+  async function send(updates: readonly object[]) {
     signal?.throwIfAborted();
+    const operationId = 'term.' + crypto.randomUUID();
     try {
-      return await prepareProcessSubmission({
-        // Built by the kit's helpers or `update`.
-        updates: updates as Parameters<typeof prepareProcessSubmission>[0]['updates'],
-        pid,
-        topic: procTopic,
-        proc: anchor as Process,
-        guardInput,
-        operationId: 'term.' + crypto.randomUUID(),
-        simulate: ((spec: object) => session.simulate({ ...spec, domain: 'os' })) as NonNullable<Parameters<typeof prepareProcessSubmission>[0]['simulate']>,
-      });
-    } catch (error: unknown) {
-      const { outcome, message } = error as Error & { outcome?: string };
-      if (outcome === 'rejected') throw jobError(message);
-      throw error;
-    }
-  }
-  async function send(updates: readonly object[], preview = false, anchor?: Process) {
-    signal?.throwIfAborted();
-    let spec: { operationId?: string; updates: readonly object[] };
-    let frame: string | undefined;
-    if (preview) {
-      const { submission, preview: next, displayable } = await prepare(updates, anchor ?? (proc as Process), Boolean(anchor));
-      spec = submission;
-      projection = next && procBasis(next);
-      if (displayable && (updates[0] as { command?: string }).command === 'deliver' && next?.checkpointRoot &&
-          next.incarnation === proc?.incarnation && next.status === 'waiting' &&
-          typeof next.stdout === 'string') {
-        const { text, dropped } = followOutput(seen, next);
-        if (!dropped && text.startsWith(previous)) frame = text;
-      }
-    } else {
-      spec = { operationId: 'term.' + crypto.randomUUID(), updates };
-    }
-    signal?.throwIfAborted();
-    if (frame && frame !== previous && !grid?.painted && !grid?.choosing) { paint(frame); speculative = true; }
-    try {
-      const op = await session.submit({
-        ...spec,
-        // The kit's updates.
-        updates: spec.updates as LogSubmission['updates'],
-        domain: 'os',
-      });
+      // The kit's updates.
+      const op = await session.submit({ operationId, updates: updates as LogSubmission['updates'] });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw jobError(done.rejectionCode ?? 'Job refused.');
-      return done;
     } catch (e: unknown) {
-      throw Object.assign(e as Error, { operation: { operationId: spec.operationId } });
+      throw Object.assign(e as Error, { operation: { operationId } });
     }
   }
   if (argv) {
@@ -193,18 +154,78 @@ async function runCommandJob(
   }
   let proc = await get();
   if (!proc || !argv && finished(proc)) return { exitCode: 0 };
-  if (!input.isTTY || !out.isTTY) throw Error('A running job requires an interactive terminal.');
-  let queued: ProvisionalOp[] = [];
+  if (!stdin.isTTY || !out.isTTY) throw Error('A running job requires an interactive terminal.');
   let resized = false, detached = false, line = '';
-  let basis: Process | undefined;
-  grid = await nativeGrid(proc.argv?.[0] ?? argv?.[0] ?? win.appName ?? '', out, size, key => {
-    if (!queued.length) beginDraft();
-    enqueue(key);
-  }, (action, name) => {
-    const op = editorExit(proc, action, name);
-    if (!op || queued.some(item => item.opKind !== 'stdin')) return false;
-    if (!queued.length) beginDraft();
-    queued.push(op);
+  /** A checked exit from the editor, with the edits that go before it. */
+  let exit: ProcessAct[] | null = null;
+  /** The process as it was when the line or the edit that isn't written yet began. */
+  let began: Process | undefined;
+  let inputError: unknown;
+  const changes = topicWake(session, procTopic, signal);
+  const writing = new Set<Promise<unknown>>(), mine = new Set<string>();
+  let lastWrite: string | undefined;
+  const refusedWrite = (reason: string) => Object.assign(jobError(reason), lastWrite && { operation: { operationId: lastWrite } });
+  type Write = Awaited<ReturnType<ReturnType<InputApp['draft']>['end']>>;
+  const followed = new WeakMap<Write, Write>();
+  /** The write, with the process read again before its outcome is told: what there was no room for is judged by that. */
+  function reading(write: Write): Write {
+    let same = followed.get(write);
+    if (!same) {
+      let done: ReturnType<Write['materialized']> | undefined;
+      same = {
+        operationId: write.operationId,
+        commandIds: write.commandIds,
+        materialized: () => done ??= write.materialized().then(async outcome => { await get(); return outcome; }),
+        finalized: () => write.finalized(),
+      };
+      followed.set(write, same);
+    }
+    return same;
+  }
+  const input = openProcessInput({
+    // Drafts of the session; each that is ended here is waited for before the process is read again
+    app: {
+      draft(text) {
+        const draft = session.draft(text);
+        return {
+          operationId: draft.operationId,
+          ended: draft.ended.then(write => write && reading(write)),
+          amend: next => draft.amend(next),
+          drop: () => draft.drop(),
+          end() {
+            const written = draft.end().then(reading);
+            const done = written.then(write => write.materialized());
+            writing.add(done);
+            void done.catch(() => {}).finally(() => writing.delete(done));
+            return written;
+          },
+        };
+      },
+    },
+    pid,
+    topic: procTopic,
+    proc: () => latest ?? undefined,
+    onChange() {
+      // Typing on forgets a refusal, so it is taken here at once
+      if (input.refused) inputError ??= refusedWrite(input.refused.code);
+      changes.notify();
+    },
+    onWritten(write) {
+      lastWrite = write.operationId;
+      for (const id of write.commandIds) mine.add(id);
+    },
+  });
+  async function settled(): Promise<void> {
+    while (writing.size) await Promise.allSettled([...writing]);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const openText = () => input.open.map(act => act.kind === 'text' ? act.data : '').join('');
+  grid = await nativeGrid(proc.argv?.[0] ?? argv?.[0] ?? win.appName ?? '', out, size, key => enqueue(key), (action, name) => {
+    const act = editorExit(proc, action, name);
+    if (!act || exit || writing.size || input.open.some(open => open.kind !== 'text')) return false;
+    if (input.open.length && began?.lastInput !== proc?.lastInput) return false;
+    exit = [...input.open, act];
+    input.discard();
     deadline = 0;
     changes.notify();
     return true;
@@ -222,82 +243,109 @@ async function runCommandJob(
     gridText = text;
     gridReady = !finished(proc) && proc.status === 'waiting' && proc.waitReason === 'stdin';
     if (gridReady) grid.rendered();
-    if (queued.length && deadline && !grid.predict((queued[0]?.data ?? '') as string)) deadline = 0;
+    if (deadline && openText() && !grid.predict(openText())) flush();
   }
-  function beginDraft(): void {
-    basis = proc as Process;
+  async function advance(): Promise<void> {
+    const next = await get();
+    if (grid && next && proc) {
+      // Never answer a question opened by another participant.
+      if (grid.choosing && (next.incarnation !== proc.incarnation ||
+        next.lastInput !== proc.lastInput && !mine.has(next.lastInput ?? ''))) grid.reset();
+      if (grid.painted || pendingEdit || !gridReady || next.stdout !== proc.stdout || outputLength(next) !== outputLength(proc)) {
+        proc = next;
+        await renderGrid();
+      }
+    }
+    pendingEdit = false;
+    proc = next;
   }
-  const samePrompt = () => proc && sameProcBasis(procBasis(basis as Process), procBasis(proc)) && proc.stdout === basis?.stdout && proc.tty?.echo && !proc.tty.raw &&
-    proc.status === 'waiting' && proc.waitReason === 'stdin';
-  const changes = topicWake(session, procTopic, signal);
+  function flush(): void {
+    deadline = 0;
+    pendingEdit = Boolean(grid);
+    input.finish();
+  }
+  const samePrompt = () => proc && began && proc.incarnation === began.incarnation && proc.lastInput === began.lastInput &&
+    proc.stdout === began.stdout && proc.tty?.echo && !proc.tty.raw && proc.status === 'waiting' && proc.waitReason === 'stdin';
+  const lineMoved = () => Error('The shared prompt changed. The unfinished line was not sent. Reattach to check the new prompt.');
   const decoder = new StringDecoder('utf8');
   const silence = createSilenceWatch({ limit: silentSteps });
-  // A process takes only so much input at once. A long text goes in pieces, one after the other, and
-  // so does what the process had no room for. What is typed meanwhile stays behind it.
-  let piece: {
-    update: { opKind: 'stdin'; data: string } | { opKind: 'signal'; signal: string };
-    resolve: () => void;
-    reject: (error: unknown) => void;
-  } | null = null;
-  let inputError: unknown;
-  const waitingPiece = () => piece;
-  const deliver = (update: NonNullable<typeof piece>['update']) => new Promise<void>((resolve, reject) => {
-    piece = { update, resolve, reject };
-    changes.notify();
-  });
-  const typed = createTypedInput({
-    send: (data: string) => deliver({ opKind: 'stdin', data }),
-    interrupt: () => deliver({ opKind: 'signal', signal: 'SIGINT' }),
-    getProc: () => proc,
-    onStop: (error: unknown) => { inputError = error; changes.notify(); },
-  });
   function receive(data: string | Buffer): void {
     const text = typeof data === 'string' ? data : decoder.write(data);
     if (text.includes('\x1d')) {
-      if (queued.at(-1)?.opKind === 'interaction') out.write('\r\nExit queued. Waiting for the preceding edit…\r\n');
+      if (exit) out.write('\r\nExit queued. Waiting for the preceding edit…\r\n');
       else detached = true;
     }
-    else if (text && queued.at(-1)?.opKind !== 'interaction') {
-      const offerChoice = grid?.choosing || (gridReady && (!queued.length || deadline));
+    else if (text && !exit) {
+      const offerChoice = grid?.choosing || (gridReady && (!input.open.length || deadline));
       if (!offerChoice || !grid?.input(text)) enqueue(text);
     }
     if (detached) changes.notify();
   }
   function enqueue(text: string): void {
+    if (inputError || !proc) return;
     if (silence.paused(pid) && /^[\r\n]+$/u.test(text)) { silence.goOn(pid); changes.notify(); return; }
-    if (typed.busy) { typed.type(text); return; }
+    // Only a blocking cooked line with echo enabled belongs to the local
+    // editor. Forward raw apps, hidden input and control sequences intact.
+    const edit = !input.busy && proc.status === 'waiting' && proc.waitReason === 'stdin' &&
+      localLineEdit(proc.tty, text, line.length);
+    if (edit) {
+      if (!line) began = proc;
+      if (edit.remove) {
+        line = line.slice(0, -edit.remove);
+        previous = previous.slice(0, -edit.remove);
+        out.write('\b \b'.repeat(edit.remove));
+      }
+      line += edit.append;
+      previous += edit.append;
+      if (edit.append) out.write(edit.append);
+      speculative = Boolean(line);
+      return;
+    }
+    if (line && !samePrompt()) { inputError = lineMoved(); changes.notify(); return; }
+    const data = line + text;
+    line = '';
     const now = Date.now();
-    if (grid && gridReady && !resized && (!queued.length || deadline) && grid.predict(text)) {
-      if (!queued.length) { beginDraft(); burst = now; }
+    if (grid && gridReady && !resized && (!input.open.length || deadline) && grid.predict(text)) {
+      if (!input.open.length) { began = proc; burst = now; }
       // Short pauses combine edits. Continuous typists still publish
       // periodically, and any unpredicted key immediately ends the burst.
       deadline = Math.min(now + 160, burst + 800);
-    } else deadline = 0;
-    queued = compactProvisionalOps(queued, { opKind: 'stdin', data: text });
+      input.act({ kind: 'text', data });
+    } else {
+      deadline = 0;
+      // What the terminal doesn't show stays here until Enter or a control key
+      const hidden = proc.tty != null && !proc.tty.raw && proc.tty.echo === false;
+      input.act({ kind: 'text', data }, { now: !hidden || /[\x00-\x08\x0a-\x1f]/u.test(data) });
+    }
     changes.notify();
   }
   function resize(): void { grid?.reset(); resized = true; changes.notify(); }
   function detach(): void { detached = true; changes.notify(); }
-  const raw = input.isRaw;
-  input.setRawMode(true);
-  input.on('data', receive).once('end', detach);
+  const raw = stdin.isRaw;
+  stdin.setRawMode(true);
+  stdin.on('data', receive).once('end', detach);
   out.on('resize', resize);
   signal?.addEventListener('abort', detach);
-  input.resume();
+  stdin.resume();
   try {
     if (grid) await renderGrid();
     onReady?.();
     while (proc && !detached && !signal?.aborted) {
-      if (grid && basis && queued.length && !sameProcBasis(procBasis(basis), procBasis(proc))) throw jobError('proc:state_moved');
-      if (line && !samePrompt()) throw Error('The shared prompt changed. The unfinished line was not sent. Reattach to check the new prompt.');
+      if (inputError) throw inputError;
+      // What was just written is shown from the process as it is after it, never from the one before
+      if (writing.size) {
+        await settled();
+        if (inputError) throw inputError;
+        await advance();
+        continue;
+      }
+      if (line && !samePrompt()) throw lineMoved();
       if (!line) {
         paint(follow(proc));
         speculative = false;
       }
       if (finished(proc)) return { exitCode: proc.exitCode ?? 1 };
-      typed.changed();
-      if (inputError) throw inputError;
-      projection = undefined;
+      input.changed();
       const due = processWake(proc, Date.now());
       const paused = silence.paused(pid);
       const wake = due?.args && !silence.mayStep(pid, proc) ? null : due;
@@ -310,114 +358,55 @@ async function runCommandJob(
       }
       if (wake?.args || resized) gridReady = false;
       if (wake?.args) {
-        await send([update(procTopic, 'step', wake.args)], true);
+        await send([update(procTopic, 'step', wake.args)]);
         silence.stepped(pid);
       }
-      else if (waitingPiece()) {
-        const { update: op, resolve, reject } = waitingPiece()!;
-        piece = null;
-        try {
-          await send(buildProcUpdates(pid, [op], { topic: procTopic }), true);
-          resolve();
-        } catch (error: unknown) { reject(error); }
-      }
-      else if (resized && !line && !queued.length) {
+      // Never with text that waits here: it would take it along before its Enter
+      else if (resized && !line && !input.open.length) {
         resized = false;
-        await send([update(procTopic, 'resize', { pid, ...size(), step: true })], true);
-      } else if (queued.length) {
-        const ops = queued;
-        if (ops.at(-1)?.opKind === 'interaction') {
-          const { submission: prepared } = await prepare(buildProcUpdates(pid, ops, { topic: procTopic }), basis ?? proc);
-          signal?.throwIfAborted();
-          const operationId = prepared.operationId as string;
-          const submission = { ...prepared, operationId, domain: 'os' };
-          const done = Promise.resolve().then(async () => {
-            const op = await session.submit(submission);
-            const receipt = await op.materialized();
-            if (receipt.outcome !== 'accepted') throw jobError(receipt.rejectionCode ?? 'Save refused.');
-            const exit = await get();
-            if (!exit || exit.incarnation !== proc?.incarnation || exit.status !== 'exited' || exit.exitCode !== 0)
-              throw jobError('The operation returned without a clean exit. Inspect the terminal before continuing.');
-            return exit;
-          }).catch((error: unknown) => { throw Object.assign(error as object, { operation: { operationId } }); });
-          if (onPending?.({ operationId, done, submission, pid, win }) === true) return { pending: true, exitCode: 0 };
-          await done;
-          return { exitCode: 0 };
-        }
-        const firstOp = ops[0];
-        if (!firstOp) continue;
-        const keys = firstOp.data as string;
-        queued = [];
-        // Only a blocking cooked line with echo enabled belongs to the local
-        // editor. Forward raw apps, hidden input and control sequences intact.
-        const edit = proc.status === 'waiting' && proc.waitReason === 'stdin' &&
-          localLineEdit(proc.tty, keys, line.length);
-        if (edit) {
-          if (!line) beginDraft();
-          if (edit.remove) {
-            line = line.slice(0, -edit.remove);
-            previous = previous.slice(0, -edit.remove);
-            out.write('\b \b'.repeat(edit.remove));
-          }
-          line += edit.append;
-          previous += edit.append;
-          if (edit.append) out.write(edit.append);
-          speculative = Boolean(line);
-          continue;
-        }
-        if (line) firstOp.data = line + keys;
-        pendingEdit = Boolean(grid && deadline);
-        deadline = 0;
-        gridReady = pendingEdit;
-        const anchor = line || grid && basis ? basis : proc;
-        basis = undefined;
-        const updates = buildProcUpdates(pid, ops, { topic: procTopic });
-        if (detached) break;
-        line = '';
-        const text = firstOp.data as string;
-        if (isLongInput(text)) { typed.type(text); continue; }
-        try { await send(updates, true, anchor); }
-        catch (error: unknown) {
-          if (!['proc:inbox_full', 'proc:http_pending'].includes((error as Error).message)) throw error;
-          typed.type(text);
-        }
+        input.act({ kind: 'resize', ...size() }, { now: true });
+        await settled();
+      } else if (exit) {
+        const operationId = 'term.' + crypto.randomUUID();
+        const submission = { operationId, updates: actUpdates(pid, exit, procTopic) as LogSubmission['updates'] };
+        signal?.throwIfAborted();
+        const done = Promise.resolve().then(async () => {
+          const op = await session.submit(submission);
+          const receipt = await op.materialized();
+          if (receipt.outcome !== 'accepted') throw jobError(receipt.rejectionCode ?? 'Save refused.');
+          const exited = await get();
+          if (!exited || exited.incarnation !== proc?.incarnation || exited.status !== 'exited' || exited.exitCode !== 0)
+            throw jobError('The operation returned without a clean exit. Inspect the terminal before continuing.');
+          return exited;
+        }).catch((error: unknown) => { throw Object.assign(error as object, { operation: { operationId } }); });
+        if (onPending?.({ operationId, done, submission, pid, win }) === true) return { pending: true, exitCode: 0 };
+        await done;
+        return { exitCode: 0 };
+      } else if (deadline) {
+        flush();
+        continue;
       } else {
         await changes.wait(wake?.at ? Math.max(1, Math.min(500, wake.at - Date.now())) : 500);
-        if (queued.length || (resized && !line)) continue;
+        if (writing.size || deadline || (resized && !line)) continue;
         if (detached) break;
       }
-      const next = await get();
-      if (grid && next) {
-        // Never answer a question opened by another participant.
-        if (grid.choosing && !(projection
-          ? sameProcBasis(projection, procBasis(next))
-          : sameProcBasis(procBasis(proc), procBasis(next)))) grid.reset();
-        if (pendingEdit && queued.length) {
-          if (projection && !sameProcBasis(projection, procBasis(next))) throw jobError('proc:state_moved');
-          basis = next;
-        }
-        if (grid.painted || pendingEdit || !gridReady || next.stdout !== proc.stdout || outputLength(next) !== outputLength(proc)) {
-          proc = next;
-          await renderGrid();
-        }
-      }
-      pendingEdit = false;
-      proc = next;
+      await advance();
     }
-    if (queued.at(-1)?.opKind === 'interaction') throw Error('Disconnected before the exit could be sent. Check the editor before continuing.');
-    if (typed.busy) out.write('\r\nThe rest of the text was not sent.\r\n');
+    if (inputError) throw inputError;
+    if (exit) throw Error('Disconnected before the exit could be sent. Check the editor before continuing.');
+    if (input.busy && !input.open.length) out.write('\r\nThe rest of the text was not sent.\r\n');
     return { detached: true };
   } finally {
     changes.close();
-    typed.drop();
+    input.discard();
     if (grid?.restore()) out.write('\x1b[2J\x1b[H' + displayBytes(follow(proc)));
     grid?.dispose();
     if (speculative) paint(follow(proc));
     signal?.removeEventListener('abort', detach);
-    input.off('data', receive).off('end', detach);
+    stdin.off('data', receive).off('end', detach);
     out.off('resize', resize);
-    input.pause();
-    input.setRawMode(Boolean(raw));
+    stdin.pause();
+    stdin.setRawMode(Boolean(raw));
     out.write('\x1b[0m\x1b[?25h\x1b[?1l\x1b[?2004l\x1b[?1049l');
   }
 }

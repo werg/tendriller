@@ -8,7 +8,6 @@ import type { CodeEditor } from '@tendriller/kit/helpers/code-editor';
 import type { localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
 import { followOutput } from '@chronolog/wasm-os/run-output';
 import type { ProcMap } from '@chronolog/wasm-os/shapes';
-import { resolveDesktopDomain } from './domain-id.ts';
 import { keyLabel } from './desktop-keys.ts';
 import { diffLines, parseFileLocation } from './diff-utils.ts';
 import type { DesktopContext, DesktopSession } from './page.ts';
@@ -499,7 +498,6 @@ export function createFileExplorer(container: HTMLElement, {
           ? { statements: stmts.map(s => ({ sql: s, params: [] })) }
           : { sql: stmts[0] ?? sql, params: [] };
         const op = await session.submit({
-          domain: resolveDesktopDomain(session),
           updates: [{ topic: 'db', command: 'exec', input }],
         });
         const done = await op.materialized();
@@ -1241,7 +1239,7 @@ export function createFileExplorer(container: HTMLElement, {
             status: proc.status ?? null,
             step: proc.step ?? null,
             argv: proc.argv ?? [],
-            cwd: proc.cwd ?? null,
+            cwd: proc.env?.PWD ?? null,
             exitCode: proc.exitCode ?? null,
           };
           addFile(`/${pid}/status.json`, 0, async () => JSON.stringify(summary, null, 2) + '\n');

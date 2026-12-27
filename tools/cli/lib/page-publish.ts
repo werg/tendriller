@@ -750,7 +750,7 @@ export async function ensurePublishRole(
 /** Best-effort auto-checkpoint of domains past `minDelta` settled entries since their last checkpoint (or any settled entry when `checkpointed === 0`). */
 async function checkpointSessionIfDue(
   session: PublishSession,
-  { domain = null, minDelta = 64, waitForFinalMs = 0 }: { domain?: string | null; minDelta?: number; waitForFinalMs?: number } = {},
+  { minDelta = 64, waitForFinalMs = 0 }: { minDelta?: number; waitForFinalMs?: number } = {},
 ): Promise<unknown[]> {
   if (typeof session?.extensions?.call !== 'function') return [];
   if (minDelta > 0) {
@@ -758,24 +758,23 @@ async function checkpointSessionIfDue(
     const readStatus = () => session.extensions!.call('log.checkpointStatus', []).catch(() => null) as Promise<CpStatus[] | null>;
     let status = await readStatus();
     if (!Array.isArray(status)) return [];
-    const relevant = (list: CpStatus[]) => list.filter(s => !domain || s.domain === domain);
     const isDue = (s: CpStatus) => (s.checkpointed ?? 0) === 0
       ? (s.tip ?? 0) >= 1
       : ((s.tip ?? 0) - (s.checkpointed ?? 0)) >= minDelta;
     // Right after first publish, host finality anchoring may still be settling (quietMs 500 ms,
     // intervalMs 5 s): wait briefly so a brand-new encrypted page gets its initial checkpoint
     // instead of forcing every cold open to replay from genesis.
-    if (waitForFinalMs > 0 && relevant(status).some(s => (s.checkpointed ?? 0) === 0 && !isDue(s))) {
+    if (waitForFinalMs > 0 && status.some(s => (s.checkpointed ?? 0) === 0 && !isDue(s))) {
       const deadline = Date.now() + waitForFinalMs;
       while (Date.now() < deadline) {
         await new Promise(resolveWait => setTimeout(resolveWait, 400));
         const next = await readStatus();
         if (!Array.isArray(next)) break;
         status = next;
-        if (relevant(status).every(s => (s.checkpointed ?? 0) > 0 || isDue(s))) break;
+        if (status.every(s => (s.checkpointed ?? 0) > 0 || isDue(s))) break;
       }
     }
-    const due = relevant(status).filter(isDue);
+    const due = status.filter(isDue);
     if (due.length === 0) return [];
     const out: unknown[] = [];
     for (const item of due) {
@@ -784,7 +783,7 @@ async function checkpointSessionIfDue(
     }
     return out;
   }
-  return await session.extensions.call('log.checkpoint', domain ? [domain] : []) as unknown[];
+  return await session.extensions.call('log.checkpoint', []) as unknown[];
 }
 
 /**
@@ -795,18 +794,17 @@ export async function checkpointWorkspacePage(
   slug: string,
   {
     context,
-    domain = null,
     minDelta = 0,
     attach = null,
     signal,
-  }: { context?: PageContext; domain?: string | null; minDelta?: number; attach?: ((slug: string, page: PageContext) => Promise<OwnedSession>) | null; signal?: AbortSignal } = {},
+  }: { context?: PageContext; minDelta?: number; attach?: ((slug: string, page: PageContext) => Promise<OwnedSession>) | null; signal?: AbortSignal } = {},
 ) {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const owned = typeof attach === 'function'
     ? await attach(slug, page)
     : await attachOrOpenPageSession(workspace, slug, page, { signal });
   try {
-    const checkpoints = await checkpointSessionIfDue(owned.session, { domain, minDelta });
+    const checkpoints = await checkpointSessionIfDue(owned.session, { minDelta });
     return { slug, id: page.page.id, checkpoints };
   } finally {
     await owned.detach();

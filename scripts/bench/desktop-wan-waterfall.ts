@@ -917,7 +917,7 @@ try {
   // 3. Interactive Terminal Apps (Python REPL, Nano, SQLite3, bc)
   if (want('termapps') && termId) {
     const activeTermId = termId;
-    // 3a. Python REPL (warm CoW template fork + multi-peer interdependent lines + resize)
+    // 3a. Python REPL (multi-peer interdependent lines + resize)
     const pyLaunch = await runStage('termapp.python_launch', () =>
       runTerminalLine(peerA, observers, activeTermId, 'python', />>>(?:\s|$)/u, { timeout: 45_000, checkFromEnd: false }),
     );

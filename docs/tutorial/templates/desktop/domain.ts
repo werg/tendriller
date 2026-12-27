@@ -1358,8 +1358,6 @@ const desktopDrivePolicy = Object.freeze({
  * with per-topic parallel speculative folding in Chronolog's kernel. Existing two-domain logs that
  * declare an `'os'` domain automatically resolve `'os'`.
  */
-import { resolveDesktopDomain } from './domain-id.ts';
-export { resolveDesktopDomain };
 
 const COMMAND_SENDERS = Object.freeze(['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*']);
 const RUN_CLOCK = Object.freeze({ clockBehindMs: 86_400_000 });

@@ -1,17 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findWarmProcessTemplate, pythonReplProfile, type FindWarmProcessTemplateOptions } from '@chronolog/wasm-os/proc-templates';
 import {
   createAdmissionCache,
   createDesktopSnapshotReader,
   stepHasContent,
 } from '../../docs/tutorial/templates/desktop/desktop-store.ts';
-import { launchSharedTerminalJob } from '../../docs/tutorial/templates/desktop/terminal-launcher.ts';
-import { templateForkUpdates } from '../../docs/tutorial/shared/helpers/provisional-proc.ts';
-import { createOsBridge } from '../../session/os-bridge.ts';
 import { unlistedRunning } from '../../docs/tutorial/templates/desktop/window-close.ts';
 import { fake } from './helpers/fake.ts';
-import type { ProcRecord } from '@chronolog/wasm-os/shapes';
 import type { LogReadViewQuery, LogReadViewQueryResult } from '@chronolog/peer-session';
 import type { TopicReaderView as DesktopView } from '@chronolog/peer-session/browser';
 import type { AdmissionState, GuestScope } from '@tendriller/core/log-admission';
@@ -163,81 +158,6 @@ test('createDesktopSnapshotReader short-circuits unchanged stateRoot and re-quer
   assert.ok(!snap4.changedTopics.has('proc-tree/p1'));
 });
 
-test('os.run omits unused writeTopics on routine ls and transparently retries on os:undeclared_write', async () => {
-  interface MockSubmission {
-    updates: Array<{ topic: string; input: { writes?: string[] } }>;
-  }
-  const submitted: MockSubmission[] = [];
-  let failFirstUndeclared = false;
-  const session = {
-    async query(topic: string, input?: { query?: string; operationId?: string }) {
-      if (topic === 'os/desktop' && input?.query === 'result') {
-        return { operationId: input.operationId, result: { exitCode: 0, stdout: 'ok\n', stderr: '', cwd: '/mnt/shared' } };
-      }
-      return null;
-    },
-    async submit(sub: MockSubmission) {
-      submitted.push(sub);
-      const shouldFail = failFirstUndeclared && !sub.updates[0].input.writes?.includes('mail');
-      return {
-        async materialized() {
-          return shouldFail ? { outcome: 'rejected', rejectionCode: 'os:undeclared_write' } : { outcome: 'accepted' };
-        },
-      };
-    },
-  };
-  const os = createOsBridge(session, { topic: 'os/desktop', vfsTopic: 'vfs', writeTopics: ['mail', 'sudo'], domain: 'os' });
-
-  const res1 = await os.run('ls', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
-  assert.equal(res1.ok, true);
-  assert.equal(submitted.length, 1);
-  assert.deepEqual(submitted[0].updates.map(u => u.topic), ['os/desktop', 'os/journals']);
-
-  // Fallback when an unhinted binary actually writes to an undeclared topic:
-  submitted.length = 0;
-  failFirstUndeclared = true;
-  const res2 = await os.run('custom-bin', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
-  assert.equal(res2.ok, true);
-  assert.equal(submitted.length, 2);
-  assert.deepEqual(submitted.map(s => s.updates.map(u => u.topic)), [['os/desktop', 'os/journals'], ['os/desktop', 'os/journals']]);
-  assert.deepEqual(submitted.map(s => s.updates[0].input.writes), [undefined, ['mail', 'sudo']]);
-});
-
-/** Only the record fields the template lookup reads. */
-const partialTrees = (trees: unknown): NonNullable<FindWarmProcessTemplateOptions['trees']> =>
-  trees as NonNullable<FindWarmProcessTemplateOptions['trees']>;
-
-test('findWarmProcessTemplate enforces guest fork permission and clean prompt for Python REPL', async () => {
-  const hash = 'a'.repeat(64);
-  const descriptorRef = 'cas:sha256-' + hash;
-  const ckpt = 'cas:sha256-' + 'b'.repeat(64);
-  const tplPid = 'tpl-python-repl-' + hash.slice(0, 12);
-  const tplTopic = 'proc-tree/' + tplPid;
-  const trees = {
-    [tplTopic]: {
-      [tplPid]: {
-        pid: tplPid,
-        sharedTemplate: true,
-        ...pythonReplProfile(),
-        cwd: '/mnt/shared',
-        step: 1,
-        checkpointRoot: ckpt,
-        status: 'waiting',
-        waitReason: 'stdin',
-        lastInput: null,
-        inbox: [],
-        descriptorRef,
-        stdout: 'Python 3.12\n>>> ',
-        permissions: { fork: 'writers' },
-      },
-    },
-  };
-  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees: partialTrees(trees), member: { role: 'guest' }, queryOnDemand: false }), null, 'guest must not pick writers-only template');
-  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees: partialTrees(trees), member: { role: 'writer' }, queryOnDemand: false }))?.pid, tplPid);
-  trees[tplTopic][tplPid].permissions.fork = 'anyone';
-  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees: partialTrees(trees), member: { role: 'guest' }, queryOnDemand: false }))?.pid, tplPid);
-});
-
 test('closed process trees invalidate once and stay idle until their window reopens', async () => {
   const reader = createDesktopSnapshotReader();
   const tree = 'proc-tree/p1';
@@ -268,9 +188,9 @@ test('closed process trees invalidate once and stay idle until their window reop
 
 test('Show all reads every process tree, on request only, and lists a process the full index dropped', async () => {
   // The full index dropped bg-old (wm.unlisted 1). Process Manager's Show all is the person's
-  // request: only then does the Desktop read every tree but templates and notebook kernels
+  // request: only then does the Desktop read every tree but those of notebook kernels
   const batches: string[][] = [];
-  const topics = ['wm', 'os/desktop', 'os/journals', 'proc-tree/bg-old', 'proc-tree/done', 'proc-tree/tpl-python-repl', 'proc-tree/nb-1'];
+  const topics = ['wm', 'os/desktop', 'os/journals', 'proc-tree/bg-old', 'proc-tree/done', 'proc-tree/nb-1'];
   const procs: Record<string, Record<string, { pid: string; status: string }>> = {
     'proc-tree/bg-old': { 'bg-old': { pid: 'bg-old', status: 'waiting' } },
     'proc-tree/done': { done: { pid: 'done', status: 'killed' } },
@@ -295,7 +215,7 @@ test('Show all reads every process tree, on request only, and lists a process th
   const all = await reader.read(view('r2'), { allTrees: true });
   const read = batches.flat();
   assert.ok(read.includes('proc-tree/bg-old') && read.includes('proc-tree/done'), 'Show all reads every tree');
-  assert.ok(!read.includes('proc-tree/tpl-python-repl') && !read.includes('proc-tree/nb-1'), 'but never warm templates or notebook kernels');
+  assert.ok(!read.includes('proc-tree/nb-1'), 'but never a notebook kernel');
   const listed = Object.entries(all.trees).flatMap(([procTopic, tree]) => Object.values(tree).map(p => ({ ...p, procTopic })));
   const running = (p: { status?: string }) => !['exited', 'killed'].includes(p.status ?? '');
   assert.deepEqual(listed.filter(running).map(p => p.pid), ['bg-old'], 'Show all lists the process the index dropped');
@@ -308,13 +228,13 @@ test('Show all reads every process tree, on request only, and lists a process th
   assert.ok(batches.slice(after).flat().every(t => !t.startsWith('proc-tree/')));
 });
 
-test('guestsOf recognizes page-wide write-anonymous (@anyone target:page) grants for template permissions', async () => {
+test('guestsOf recognizes page-wide write-anonymous (@anyone target:page) grants for process permissions', async () => {
   const { guestsOf } = await import('../../docs/tutorial/shared/helpers/local-sandbox.ts');
-  const { roomTemplatePermissions } = await import('../../docs/tutorial/shared/helpers/provisional-proc.ts');
+  const { roomProcessPermissions } = await import('../../docs/tutorial/shared/helpers/proc-operation.ts');
   const openApp = { grants: () => [{ subject: '@anyone', role: 'writer', target: 'page' }] };
   assert.deepEqual(guestsOf(openApp), { who: 'anyone', topics: null });
-  assert.deepEqual(roomTemplatePermissions(guestsOf(openApp)), {
-    compute: 'anyone', deliver: 'admins', signal: 'admins', fork: 'anyone',
+  assert.deepEqual(roomProcessPermissions(guestsOf(openApp)), {
+    compute: 'anyone', deliver: 'anyone', signal: 'owner', fork: 'anyone',
   });
 });
 
@@ -328,69 +248,21 @@ test('a late admission read cannot replace a newer room policy', async () => {
   assert.deepEqual(await cache.guests(), { who: 'signed-in' });
 });
 
-test('desktop keeps job names and only picks the template for the active Python descriptor', async () => {
-  const oldHash = '1'.repeat(64);
-  const newHash = '2'.repeat(64);
-  const oldRef = 'cas:sha256-' + oldHash;
-  const newRef = 'cas:sha256-' + newHash;
-  const ckpt = 'cas:sha256-' + 'c'.repeat(64);
-  const trees = [oldHash, newHash].map(h => 'proc-tree/tpl-python-repl-' + h.slice(0, 12));
+test('the desktop keeps job names, and reads no process tree that no window shows', async () => {
   const view = viewOf({
-    stateRoot: 'r', bindingsRoot: 'b', authorityRoot: 'a', topics: ['wm', 'os/desktop', 'os/journals', ...trees],
+    stateRoot: 'r', bindingsRoot: 'b', authorityRoot: 'a', topics: ['wm', 'os/desktop', 'os/journals', 'proc-tree/idle'],
     topicLastOpId: () => 'op',
     async query(_topic, input) {
       if (input?.query === 'jobs') {
         assert.equal(input.includeDescriptors, true);
-        return [{ name: 'python3', descriptor: newRef }];
+        return [{ name: 'python3', descriptor: 'cas:sha256-' + '2'.repeat(64) }];
       }
       return {};
     },
   });
   const snapshot = await createDesktopSnapshotReader().read(view);
   assert.deepEqual(snapshot.jobs, ['python3']);
-  assert.deepEqual(Object.keys(snapshot.trees), [], 'dormant warm templates must not be eagerly materialized on boot');
-  const treeMap: Record<string, Record<string, Record<string, unknown>>> = {
-    [trees[0]]: { ['tpl-python-repl-' + oldHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + oldHash.slice(0, 12), sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', step: 1, checkpointRoot: ckpt, descriptorRef: oldRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
-    [trees[1]]: { ['tpl-python-repl-' + newHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + newHash.slice(0, 12), sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', step: 1, checkpointRoot: ckpt, descriptorRef: newRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
-  };
-  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: partialTrees(treeMap), member: { role: 'guest' }, queryOnDemand: false }))?.topic, trees[1]);
-  const proc = treeMap[trees[1]]['tpl-python-repl-' + newHash.slice(0, 12)];
-  delete proc.descriptorRef;
-  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: partialTrees(treeMap), member: { role: 'guest' }, queryOnDemand: false }), null);
-});
-
-test('warm Python launch pins the observed checkpoint, resizes the child and never retries an uncertain fork', async () => {
-  const hash = 'a'.repeat(64);
-  const descriptorRef = 'cas:sha256-' + hash;
-  const pid = 'tpl-python-repl-' + hash.slice(0, 12);
-  const topic = 'proc-tree/' + pid;
-  const checkpointRoot = 'cas:sha256-' + 'b'.repeat(64);
-  const proc: ProcRecord = fake({
-    pid, sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
-    step: 7, checkpointRoot, tty: { cols: 80, rows: 24 }, permissions: { fork: 'writers' },
-  });
-  type LaunchOp = Parameters<Parameters<typeof launchSharedTerminalJob>[0]['session']['submit']>[0];
-  const ops: LaunchOp[] = [];
-  let result: { outcome: 'accepted' | 'rejected' | 'unknown' } = { outcome: 'accepted' };
-  const launch = () => launchSharedTerminalJob({
-    session: fake({
-      simulate: async (op) => ({ outcomes: op.updates.map(() => ({ outcome: 'accepted' as const })), states: {} }),
-      async submit(op) { ops.push(op as unknown as LaunchOp); return { materialized: async () => result as { outcome: 'accepted' | 'rejected' } }; },
-    }),
-    snapshot: fake({ jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: { [topic]: { [pid]: proc } } }),
-    pid: 'child', win: fake({ id: 'win' }), osTopic: 'os/desktop', processTreeTopic: id => 'proc-tree/' + id,
-    argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 120, rows: 42 }, member: true,
-    getGuests: async () => null, roomProcessPermissions: () => fake({}), jobFailure: reason => Error(reason),
-    templateForkUpdates,
-    terminalJobUpdates: () => [fake({ command: 'exec' })],
-  });
-  assert.equal((await launch()).forkedFromTemplate, true);
-  assert.deepEqual(ops[0].updates.map(u => u.command), ['fork', 'setPermissions', 'resize', 'openWindow']);
-  assert.deepEqual((ops[0].updates[0].input as { arguments?: unknown }).arguments, { pid, childPid: 'child', fromStep: 7, fromCheckpointRoot: checkpointRoot });
-  assert.deepEqual((ops[0].updates[2].input as { arguments?: unknown }).arguments, { pid: 'child', cols: 120, rows: 42, signal: false });
-  result = { outcome: 'unknown' };
-  await assert.rejects(launch());
-  assert.equal(ops.length, 2);
+  assert.deepEqual(Object.keys(snapshot.trees), []);
 });
 
 test('large rooms keep worker batches within the read-view limit', async () => {

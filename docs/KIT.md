@@ -43,7 +43,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `browserProfileId`
 - **`@tendriller/kit/helpers/build-plan`** These functions are also pinned into the consuming reducer.
   `buildPackage`, `planBuild`, `publicationPlan`
-- **`@tendriller/kit/helpers/builds-session`** Builds a page takes instead of compiling, and claims when it compiled them itself, as Chronolog's session states them (`session.programBuilds({ domain, topic })`, keyed by `buildKey(spec)`).
+- **`@tendriller/kit/helpers/builds-session`** Builds a page takes instead of compiling, and claims when it compiled them itself, as Chronolog's session states them (`session.programBuilds(topic)`, keyed by `buildKey(spec)`).
   `sessionBuilds`
 - **`@tendriller/kit/helpers/call-domain`**
   `CALL_REDUCER_SOURCE`, `callBindings`, `callCommands`, `callEventTopics`, `callImports`, `callQueries`, `callSignalTopics`, `callTopics`, `compareUtterances`, `mergeUtterances`, `readCallState`
@@ -102,7 +102,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/local-llm-server`** In-page Virtual OpenAI-Compatible Server (`http://llm.local/v1/*`) for Chronolog OS processes.
   `createLocalLlmServer`, `llmSummary`
 - **`@tendriller/kit/helpers/local-sandbox`**
-  `guestsOf`, `localProcessBranch`, `localSandboxExtensions`, `localVfsAdapter`
+  `guestsOf`, `isOpen`, `localProcessBranch`, `localSandboxExtensions`, `localVfsAdapter`
 - **`@tendriller/kit/helpers/markdown`** Safe, zero-dependency DOM Markdown renderer for Tendriller chat, plans, and widgets.
   `MARKDOWN_STYLE`, `renderInlineMarkdown`, `renderMarkdown`
 - **`@tendriller/kit/helpers/member-names`** How a page shows who someone is.
@@ -155,8 +155,6 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `HUB_MACHINE_SIGNAL_TOPIC`, `HUB_TOPIC`, `createProjectHub`, `deriveHubView`, `hubAgentAliases`, `isHubRunnerId`, `machineLiveMs`, `projectHubCommands`, `projectHubImports`, `projectHubQueries`, `projectHubReducerSource`, `projectHubTopics`, `readAgentFeed`, `resolveHubIdentity`, `shapeHubView`
 - **`@tendriller/kit/helpers/proposals`**
   `SQL_PROPOSALS_IMPORTS`, `SQL_PROPOSALS_MODULE`, `approveSqlProposal`, `dismissSqlProposal`, `listPendingProposals`, `proposeSqlBranch`, `sqlProposals`, `summarizeDiff`
-- **`@tendriller/kit/helpers/provisional-proc`** Coalesce input into replaceable previews and submit one frozen process operation per batch.
-  `PROVISIONAL_SIGNAL_FORMAT`, `buildProcUpdates`, `compactProvisionalOps`, `createProcOutbox`, `createProvisionalProcController`, `isRetryableConflictReason`, `orderProvisionalBatches`, `planProcOperation`, `procBasis`, `processRefusal`, `provisionalTopicFor`, `roomProcessPermissions`, `roomTemplatePermissions`, `submitProcessWindow`, `templateForkUpdates`, `terminalJobUpdates`, `writeRefusal`
 - **`@tendriller/kit/helpers/public-links`** A published release is public to everyone the page serves, so it may name only the page's bare address, never the agent's keyed page link (`/s/<key>/`, the owner's) or its key.
   `pageLinkKey`, `refuseLinkKey`
 - **`@tendriller/kit/helpers/release-url`** Resolve a copied release asset relative to the release root, whether the caller lives at the root (`page.mjs`, `worker.mjs`) or inside a code-split `chunks/` module.

@@ -149,7 +149,6 @@ async function bootSandbox() {
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/dev', 'procs'] }],
   });
   const app = await LogApplicationSession.open({
     host,
@@ -162,17 +161,16 @@ async function bootSandbox() {
   });
   await app.sync();
   const imports = await seedStandardModules(app.cas);
-  const vfsBind = await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+  const vfsBind = await app.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports });
   if (!vfsBind.ok) throw new Error('Failed to bind vfs');
   await app.sync();
-  await osMod.createOs(app, { name: 'dev', domain: 'os', drive: 'vfs', exceptions: 'wasm-eh-v1' });
+  await osMod.createOs(app, { name: 'dev', drive: 'vfs', exceptions: 'wasm-eh-v1' });
   await installSandboxBuilder(app, {
     topic: 'os/dev',
-    domain: 'os',
     wasmBytes: readFileSync(resolveWasmArtifact('tendril-build.wasm')),
     force: true,
   });
-  await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'os', imports: defaultRuntimeImportmap() });
+  await installTendrillerSdkPackage(app, { topic: 'os/dev', imports: defaultRuntimeImportmap() });
 
   // Bind procs with chronolog-tools.continuation.wasm for real WASI npm benchmark!
   const toolsWasm = new Uint8Array(readFileSync(resolveWasmArtifact('chronolog-tools.continuation.wasm')));
@@ -186,14 +184,13 @@ async function bootSandbox() {
     maxFuel: 400_000_000,
   });
   await app.session.bindTopic({
-    domain: 'os',
     topic: 'procs',
     module: await procTreeMod.putProcTreeProgram(app.cas),
     imports,
     config: { derive: { descriptors: [toolsDesc] } },
   });
   await app.sync();
-  const os = createOsBridge(app, { domain: 'os', osTopic: 'os/dev', vfsTopic: 'vfs' });
+  const os = createOsBridge(app, { osTopic: 'os/dev', vfsTopic: 'vfs' });
   return { app, os, toolsDesc, identity };
 }
 
@@ -435,7 +432,7 @@ const notesSources = loadSources(NOTES_DIR, { skip: new Set(['setup.mjs', 'build
 }
 
 await measure('build:notes cold in-log (preview:true)', async () => {
-  const res = (await buildPageOnSandbox(app, { domain: 'os', topic: 'os/dev', vfsTopic: 'vfs', pageDir: '/mnt/shared/notes-app', preview: true, lint: true })) as {
+  const res = (await buildPageOnSandbox(app, { topic: 'os/dev', vfsTopic: 'vfs', pageDir: '/mnt/shared/notes-app', preview: true, lint: true })) as {
     files?: Record<string, unknown>;
     treeRoot?: string;
   };
@@ -444,14 +441,14 @@ await measure('build:notes cold in-log (preview:true)', async () => {
 
 await measure('build:notes warm 1-file edit rebuild (preview:true)', async () => {
   await os.writeFiles([{ path: '/shared/notes-app/page.mjs', text: notesSources['page.mjs'] + '\n// edit 1\n' }]);
-  const res = (await buildPageOnSandbox(app, { domain: 'os', topic: 'os/dev', vfsTopic: 'vfs', pageDir: '/mnt/shared/notes-app', preview: true, lint: true })) as {
+  const res = (await buildPageOnSandbox(app, { topic: 'os/dev', vfsTopic: 'vfs', pageDir: '/mnt/shared/notes-app', preview: true, lint: true })) as {
     files?: Record<string, unknown>;
   };
   return { files: Object.keys(res.files ?? {}).length };
 });
 
 await measure('build:desktop 96-file cold in-log (preview:true)', async () => {
-  const res = (await buildPageOnSandbox(app, { domain: 'os', topic: 'os/dev', vfsTopic: 'vfs', pageDir: '/mnt/shared/desk-tree', preview: true, lint: true })) as {
+  const res = (await buildPageOnSandbox(app, { topic: 'os/dev', vfsTopic: 'vfs', pageDir: '/mnt/shared/desk-tree', preview: true, lint: true })) as {
     files?: Record<string, unknown>;
     treeRoot?: string;
   };
@@ -460,7 +457,7 @@ await measure('build:desktop 96-file cold in-log (preview:true)', async () => {
 
 await measure('build:desktop 96-file warm 1-file edit rebuild (preview:true)', async () => {
   await os.writeFiles([{ path: '/shared/desk-tree/page.mjs', text: desktopSources['page.mjs'] + '\n// edit 1\n' }]);
-  const res = (await buildPageOnSandbox(app, { domain: 'os', topic: 'os/dev', vfsTopic: 'vfs', pageDir: '/mnt/shared/desk-tree', preview: true, lint: true })) as {
+  const res = (await buildPageOnSandbox(app, { topic: 'os/dev', vfsTopic: 'vfs', pageDir: '/mnt/shared/desk-tree', preview: true, lint: true })) as {
     files?: Record<string, unknown>;
   };
   return { files: Object.keys(res.files ?? {}).length };
@@ -469,26 +466,22 @@ await measure('build:desktop 96-file warm 1-file edit rebuild (preview:true)', a
 console.log('\n--- 4. C Compile (wcc + wasm-tools) & JS Import ---');
 await measure('compile:wcc hello.c -> hello.wasm + wasm-tools validate', async () => {
   await os.writeFiles([{ path: '/shared/hello.c', text: '#include <stdio.h>\nint main(void){ puts("hello-wcc"); return 0; }\n' }]);
-  const res = (await execOsSandbox(app, { domain: 'os', topic: 'os/dev', cmd: 'wcc -o /mnt/shared/hello.wasm /mnt/shared/hello.c && wasm-tools validate /mnt/shared/hello.wasm', ephemeral: 'never' })) as { exitCode: number };
+  const res = (await execOsSandbox(app, { topic: 'os/dev', cmd: 'wcc -o /mnt/shared/hello.wasm /mnt/shared/hello.c && wasm-tools validate /mnt/shared/hello.wasm' })) as { exitCode: number };
   return { exitCode: res.exitCode };
 });
 
 await measure('run:js importing installed marked package', async () => {
   const res = (await execOsSandbox(app, {
-    domain: 'os',
     topic: 'os/dev',
     cmd: `js -e "import { marked } from '/mnt/shared/reg-marked/node_modules/marked/lib/marked.esm.js'; console.log(marked('# Hi').trim())"`,
-    ephemeral: 'always',
   })) as { exitCode: number; stdout?: string };
   return { exitCode: res.exitCode, stdout: String(res.stdout ?? '').trim() };
 });
 
 await measure('run:js verifying installed lodash.js (540 KiB bundle)', async () => {
   const res = (await execOsSandbox(app, {
-    domain: 'os',
     topic: 'os/dev',
     cmd: `wc -c /mnt/shared/reg-lodash/node_modules/lodash/lodash.js`,
-    ephemeral: 'always',
   })) as { exitCode: number; stdout?: string };
   return { exitCode: res.exitCode, stdout: String(res.stdout ?? '').trim() };
 });

@@ -449,7 +449,7 @@ export function createLivePreview(
           const drafts = await os.tree(PRIVATE_SRC_DRAFT_PREFIX).list().catch(() => []);
           const draftFiles = (Array.isArray(drafts) ? drafts : []).filter(e => e.kind === 'file');
           if (draftFiles.length > 0) {
-            await os.run(`rm -rf /mnt${PRIVATE_SRC_WORK_DIR} && mkdir -p /mnt${PRIVATE_SRC_WORK_DIR} && cp -r /src/. /mnt${PRIVATE_SRC_WORK_DIR}/ && cp -r /mnt${PRIVATE_SRC_DRAFT_PREFIX}/. /mnt${PRIVATE_SRC_WORK_DIR}/`, { mode: 'commit' });
+            await os.run(`rm -rf /mnt${PRIVATE_SRC_WORK_DIR} && mkdir -p /mnt${PRIVATE_SRC_WORK_DIR} && cp -r /src/. /mnt${PRIVATE_SRC_WORK_DIR}/ && cp -r /mnt${PRIVATE_SRC_DRAFT_PREFIX}/. /mnt${PRIVATE_SRC_WORK_DIR}/`);
             effectiveSrcDir = `/mnt${PRIVATE_SRC_WORK_DIR}`;
           }
         }
@@ -483,7 +483,7 @@ export function createLivePreview(
       const srcStat = tsx ?? ts;
       if (src) {
         lastWatchedSourceSig = `${appDir}:${src}:${srcStat?.version ?? srcStat?.size ?? ''}`;
-        const res = await os.run(`tendril-build /mnt${src} -o /mnt${appDir}/page.mjs`, { mode: canWrite() ? 'commit' : 'ephemeral' });
+        const res = await os.run(`tendril-build /mnt${src} -o /mnt${appDir}/page.mjs`, { preview: !canWrite() });
         const buildMs = Math.round(performance.now() - started);
         if (!res?.ok) {
           const detail = String(res?.stderr || res?.reason || 'Build failed');

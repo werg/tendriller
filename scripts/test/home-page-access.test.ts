@@ -484,7 +484,7 @@ test('a device names the devices of its own account that joined while it was awa
     const until = async (met: () => boolean) => {
       for (let i = 0; !met(); i += 1) { assert.ok(i < 400, 'in time'); await opened.app.sync(); await new Promise(resolve => setTimeout(resolve, 25)); }
     };
-    const holdsKeys = () => until(() => { const group = opened.app.groupOfTopic('homeAccess'); return group !== null && opened.app.holdsGroup(group); });
+    const holdsKeys = () => until(() => { const group = opened.app.groupOfTopic('access'); return group !== null && opened.app.holdsGroup(group); });
     return { ...opened, key: opened.app.id, opening, found, notices, confirm, until, holdsKeys };
   };
   const phone = await device();
@@ -523,7 +523,7 @@ test('a device names the devices of its own account that joined while it was awa
   assert.deepEqual((await stays['admission.confirmDevices']([tablet.key])).notices, []);
   assert.deepEqual(await laptop.notices(), []);
   // Nor does the laptop's, while the phone does not know the laptop; once it does, one confirmation was enough
-  await phone.until(() => (phone.app.topic('homeAccess') as { confirmed?: Record<string, unknown[]> } | undefined)?.confirmed?.[laptop.key]?.length === 2);
+  await phone.until(() => (phone.app.topic('access') as { confirmed?: Record<string, unknown[]> } | undefined)?.confirmed?.[laptop.key]?.length === 2);
   assert.deepEqual((await phone.notices()).map(n => n.devices).flat().sort(), [laptop.key, tablet.key].sort());
   // A device that only signed in does no more than write, and those that it calls its person's do no more for it. The word of the one that made Home counts for the log too
   await phone.app.sync();

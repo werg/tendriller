@@ -11,7 +11,7 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import { principalIdOf } from '../../contract/principal.ts';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
@@ -28,6 +28,7 @@ import { withHostedUpstreams } from './source-upstreams';
 import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, missingFileApproval, rawAccessAllowed, validComputerInput, writtenFiles } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.ts';
+import { allPublic, readersOf } from '../../contract/topic-readers.ts';
 import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.ts';
 import { createSourceRepo, readSourceTreeText } from '../../contract/source.ts';
 import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.ts';
@@ -158,7 +159,7 @@ async function refuseParanoidPage(t: Tendril): Promise<void> {
   if (await pageLogParanoid(t)) throw new HttpError(403, 'paranoid_hosted_mcp', 'This page is in paranoid mode, which turns hosted MCP off.');
 }
 
-/** The page's bound topics (`app` topics in its log's domains), with their program identity. */
+/** The page's bound topics, with their program identity. */
 function boundTopics(app: LogApplicationSession): Record<string, { programHash: string; domain: string }> {
   const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
   const out: Record<string, { programHash: string; domain: string }> = {};
@@ -179,9 +180,8 @@ export function hostedSourceSession(app: LogApplicationSession) {
     const bound = Boolean(binding && binding.exportName === 'sourceRepo');
     return {
       log: true,
-      available: app.genesis.domains.some(d => d.topics.includes('source')),
       bound,
-      privateLog: (registers()?.groups.size ?? 0) > 0 || app.genesis.domains.some(d => domainLabel(d) !== 'public'),
+      privateLog: (registers()?.groups.size ?? 0) > 0 || !allPublic(app.genesis),
       paranoid: app.admissionMode === 'approval',
       // Writers push; the first push binds the topic, which needs `bind`
       canPush: app.can('writer') && (bound || app.can('bind')),
@@ -209,8 +209,8 @@ export function hostedSourceSession(app: LogApplicationSession) {
         if (name === 'source.tree') return readSourceTreeText(app, String(args[1]));
         if (name === 'source.put') {
           // The page owner's `source.put` (session/log-source.mjs): the repository's trees and files, put on the host together
-          const domain = app.genesis.domains.find(d => d.topics.includes('source')) ?? app.genesis.domains.find(d => d.isDefaultDomain);
-          return putContentBatch(app, args[1] as ContentBatchItem[], sourceContentOptions(meta().privateLog, domain ? domainLabel(domain) : null));
+          const readers = readersOf(app.genesis, 'source');
+          return putContentBatch(app, args[1] as ContentBatchItem[], sourceContentOptions(meta().privateLog, readers === 'public' ? null : readers.group));
         }
         if (name === 'branches.list') return branches();
         if (name === 'source.init') {
@@ -1030,7 +1030,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
               const trial = await app.simulate({ operationId, updates: [update] });
               const files = writtenFiles((trial as { outcomes?: Parameters<typeof writtenFiles>[0] }).outcomes);
               if (files) throw new HttpError(403, 'files_not_approved', `Nothing was run: the program would change ${files.join(', ') || 'files'}. ${missing}`);
-              op = await app.submit({ operationId, from: trial, updates: [update], expects } as never);
+              op = await app.submit({ operationId, updates: [update], expects });
             } else op = await bound.command(commandName, input as never, { operationId });
           } catch (error) { throw mapApplicationError(error, 'command', commandName); }
           requests[operationId] = { fingerprint, operationId };

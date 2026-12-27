@@ -52,11 +52,6 @@ export function canWarm({ size, visible, connection }: {
 
 /** a read view, or anything that answers topic queries */
 export type QueryView = TopicReader & { topics?: readonly string[] };
-/** The versions a draft was written against, by path. */
-export type FileVersions = Record<string, { kind: string; version: unknown; opId?: string; pageRoot?: string }>;
-export type FileVersionCache = { root?: unknown; reads?: FileVersions };
-/** the `vfs` topic's `tree` answer */
-export type VfsTree = { treeRoot?: unknown; entries?: ({ path: string } & FileVersions[string])[] };
 export type { WmState };
 
 // The shell needs packages and job names, never the OS command/result history.
@@ -65,9 +60,6 @@ export async function desktopSnapshot(
   view: QueryView,
   osTopic: string,
   inspect: boolean,
-  draftCache: FileVersionCache | null | undefined = null,
-  /** needed with `draftCache` */
-  session?: TopicReader,
 ) {
   const [wmRaw, osState, db, journals, jobs] = await Promise.all([
     view.query('wm', { query: 'wm', arguments: {} }),
@@ -82,13 +74,12 @@ export async function desktopSnapshot(
   const topics = new Set(((wm.list ?? []).map(win => win.procTopic).filter(Boolean)) as string[]);
   if ((wm.list ?? []).some(win => win.appName === 'notebook')) {
     for (const topic of view.topics ?? []) {
-      if (/^proc-tree\/(?:nb-|tpl-python-kernel-)/u.test(topic)) topics.add(topic);
+      if (/^proc-tree\/nb-/u.test(topic)) topics.add(topic);
     }
   }
   const trees = Object.fromEntries(await Promise.all([...topics].map(async topic =>
     [topic, (await view.query(topic, { query: 'list', arguments: {} }) as { procs?: ProcMap } | null)?.procs ?? {}])));
-  const processReads = draftCache ? await fileVersions(view, draftCache, session as TopicReader) : null;
-  return { wm, trees, journals, processReads, os: osState, jobs: Array.isArray(jobs) ? jobs : [], dbRoot: (db as { dbRoot?: string } | null)?.dbRoot ?? null };
+  return { wm, trees, journals, os: osState, jobs: Array.isArray(jobs) ? jobs : [], dbRoot: (db as { dbRoot?: string } | null)?.dbRoot ?? null };
 }
 
 // A single PID needs one worker query on the reader the caller selected.
@@ -104,37 +95,6 @@ export function readDesktopProcess(
 
 export function shouldFocusJob(initiatedPid: string | null, mountedPid: string | null, shellFocused: boolean): boolean {
   return shellFocused && initiatedPid !== null && initiatedPid === mountedPid;
-}
-
-// Keep metadata only. The tree root is a cache key, never a draft guard.
-export async function fileVersions(view: TopicReader, cache: FileVersionCache, session: TopicReader): Promise<FileVersions> {
-  const root = await view.query('vfs', { query: 'treeRoot', arguments: {} });
-  if (cache.reads && root === cache.root) return cache.reads;
-  // A direct worker query can hydrate cold content without copying the
-  // captured domain. Only reuse its answer for this exact filesystem root.
-  const request = { query: 'tree', arguments: {} };
-  const current = (await session.query('vfs', request)) as VfsTree | null;
-  const tree = (current?.treeRoot ?? null) === root ? current : (await view.query('vfs', request)) as VfsTree | null;
-  if (!tree || !Array.isArray(tree.entries) || (tree.treeRoot ?? null) !== root) throw Error('File versions unavailable');
-  const reads = Object.fromEntries(tree.entries.map(({ path, kind, version, opId, pageRoot }) => [
-    path, { kind, version, ...(opId != null && { opId }), ...(pageRoot != null && { pageRoot }) },
-  ]));
-  Object.assign(cache, { root, reads });
-  return reads;
-}
-
-export async function readDesktopProcessBasis(
-  session: TopicReader & { readView(): Promise<TopicReader & { release(): unknown }> },
-  pid: string,
-  cache: FileVersionCache = {},
-  topic = processTreeTopic(pid),
-) {
-  const view = await session.readView();
-  try {
-    const proc = await readDesktopProcess(view, pid, topic);
-    const reads = await fileVersions(view, cache, session);
-    return { proc, reads };
-  } finally { await view.release(); }
 }
 
 // A cold owner can attach before the first pull has delivered the room's

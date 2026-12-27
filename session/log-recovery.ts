@@ -135,7 +135,7 @@ export function requestRecovery(app: LogApplicationSession, { label, attestation
 
 /**
  * Complete threshold guardian recovery and optionally run `onKeyring(keyring)` in Worker RAM
- * (e.g., to decrypt Home's `homeVault` recovery box) before zeroing the rebuilt keyring.
+ * (e.g., to decrypt Home's `vault` recovery box) before zeroing the rebuilt keyring.
  */
 export async function completeRecoveryWithKeyring(
   app: LogApplicationSession,

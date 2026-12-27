@@ -16,6 +16,7 @@ import type { LogOperationInspection } from '@chronolog/peer-session';
 import type { LogApplicationStatus, RemoteLogApplication, RemoteLogOperation } from '@chronolog/peer-session/log-service';
 import { withStops, type PageStops } from '../contract/page-stops.ts';
 import { principalIdOf } from '../contract/principal.ts';
+import { ROOT } from './log-primitives.ts';
 import type { LogApplicationSession } from './log-primitives.ts';
 import type { PageShown } from './log-shown.ts';
 import type { PageExtensionMethods, TypedPageExtensions } from './page-extensions-types.d.mts';
@@ -68,9 +69,6 @@ export function typedQuery<Result>(): <const S extends ApplicationInputSchema>(o
     readonly query: string;
   }) => defineQuery<S, Result>(options);
 }
-
-/** The page's own (default) domain, on every page log (`pageLogDomains`, session/log-page.ts). */
-const PAGE_DOMAIN = 'app';
 
 export type ChangeListener = Parameters<LogApplicationSession['onChange']>[0];
 export type LogChange = Parameters<ChangeListener>[0];
@@ -342,15 +340,15 @@ export function pageSession<S extends LogSession>(
     },
   }) : unavailableSignals(session);
   const presence = pagePresence(sessionId ? { presence: session.presence, id: sessionId, publicKeyHex: session.publicKeyHex, identity } : session);
-  // Content put with no visibility is as open as the page's own domain. The log session alone would
+  // Content put with no visibility is as open as the app's topics. The log session alone would
   // seal it: on a public page under no key (`CONTENT_KEY_MISSING`), or under some declared group's.
-  // Naming a key group seals it to that group, naming a domain follows that domain.
+  // Naming a key group seals it to that group, naming a topic follows that topic.
   const logContent = session.content as LogApplicationSession['content'];
   const content = logContent && Object.freeze(Object.create(logContent, {
     put: {
       enumerable: true,
       value: (input: Parameters<typeof logContent.put>[0], options: Parameters<typeof logContent.put>[1] = {}) =>
-        logContent.put(input, [options.visibility, options.group, options.domain].every(named => named === undefined) ? { ...options, domain: PAGE_DOMAIN } : options),
+        logContent.put(input, [options.visibility, options.group, options.topic].every(named => named === undefined) ? { ...options, topic: ROOT } : options),
     },
   }));
   const methods = new Map<PropertyKey, (...args: unknown[]) => unknown>();

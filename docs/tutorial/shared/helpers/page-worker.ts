@@ -60,7 +60,7 @@ export type Method = (...args: never[]) => unknown;
 export interface PageWorkerExtension {
   methods?: Record<string, Method>;
   access?: Record<string, Access>;
-  exportTopicToApp?: (domain?: string | null, topic?: string) => Promise<unknown>;
+  exportTopicToApp?: (topic?: string) => Promise<unknown>;
   /** The visitor's private workspace, or the private fork with that id (`localSandbox`). */
   branch?: (fork?: string | null) => Promise<LogBranch>;
   close?: () => unknown;
@@ -322,7 +322,7 @@ const workerRunLane = () => (runLane ??= createBrowserWasiRunLane());
 
 const LAZY_SANDBOX_METHODS = Object.freeze([
   'sandbox.warm', 'sandbox.abort', 'sandbox.submit', 'sandbox.simulate',
-  'sandbox.previewProvisional', 'sandbox.resolveConflict', 'sandbox.query',
+  'sandbox.query',
   'sandbox.topicState', 'sandbox.content', 'sandbox.info', 'sandbox.reset', 'sandbox.shareDesktopProcess',
   'sandbox.fork', 'sandbox.forkClose',
 ]);
@@ -387,10 +387,10 @@ function lazyLocalSandbox({ app, names }: Pick<Parameters<typeof import('./local
   return {
     methods,
     access,
-    branch: async (fork: string | null = null) => (await ensure()).branch(null, fork),
-    async exportTopicToApp(domain: string | null = null, topic: string = 'vfs') {
+    branch: async (fork: string | null = null) => (await ensure()).branch(fork),
+    async exportTopicToApp(topic: string = 'vfs') {
       if (!instance) return null;
-      return instance.exportTopicToApp(domain, topic);
+      return instance.exportTopicToApp(topic);
     },
     async close(): Promise<void> {
       if (instance) await instance.close();
@@ -448,12 +448,11 @@ function lazyOsTools(app: App, cfg: OsToolsConfig | null = null) {
         const { prefetchOsProcess } = await loadOs();
         return prefetchOsProcess(app, request);
       },
-      async 'os.installWasiTool'(request: Partial<Parameters<OsBrowser['installWasiToolPackage']>[1]> & { osTopic?: string; domain?: string } = {}) {
+      async 'os.installWasiTool'(request: Partial<Parameters<OsBrowser['installWasiToolPackage']>[1]> & { osTopic?: string } = {}) {
         const { installWasiToolPackage } = await loadOs();
         const osTopic = request.osTopic ?? discoverOsTopic();
-        const domain = request.domain ?? app.session?.domainOfTopic?.(osTopic) ?? 'os';
         // The package refuses a request that names no tool
-        return installWasiToolPackage(app, { ...request, osTopic, domain } as Parameters<OsBrowser['installWasiToolPackage']>[1]);
+        return installWasiToolPackage(app, { ...request, osTopic } as Parameters<OsBrowser['installWasiToolPackage']>[1]);
       },
     },
     access: {
@@ -653,7 +652,7 @@ export function servePageWorker({
             const osExt = lazyOsTools(opened.app, effOsTools && typeof effOsTools === 'object' ? effOsTools : null);
             const exportPrivateTopics = local?.exportTopicToApp
               ? async () => {
-                  const vfs = await (local as Required<PageWorkerExtension>).exportTopicToApp(null, 'vfs').catch(() => null);
+                  const vfs = await (local as Required<PageWorkerExtension>).exportTopicToApp('vfs').catch(() => null);
                   return vfs ? { vfs } : null;
                 }
               : null;

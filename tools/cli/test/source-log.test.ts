@@ -16,10 +16,10 @@ import { createSourceRepo } from '@tendriller/core/source';
 /** A worker port, which the log owner protocol takes. */
 type OwnerPort = MessagePort & LogOwnerPort;
 
-async function page(t: TestContext, { topics = ['notes', 'source'], content = 'public' as 'public' | { group: string } } = {}) {
+async function page(t: TestContext, { content = 'public' as 'public' | { group: string } } = {}) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics }] });
+  const genesis = await createLog(host, { creator: owner, settings: { '/': { readers: content } } });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel() as unknown as { port1: OwnerPort; port2: OwnerPort };
@@ -72,12 +72,6 @@ test('the source repository on the page log: bound on first use, commits and rea
   const all = await repo.readAllFiles('refs/heads/main');
   assert.equal(all.commit.sha, second.commitSha);
   assert.deepEqual([...all.files.keys()].sort(), ['index.html', 'notes.md', 'src/app.mjs']);
-});
-
-test('a page log created without a source topic says so', { timeout: 60_000 }, async t => {
-  const { session } = await page(t, { topics: ['notes'] });
-  const repo = createSourceRepo(session);
-  await assert.rejects(repo.commit({ files: { 'a.txt': 'a' }, ref: 'refs/heads/main' }), { code: 'source_unavailable' });
 });
 
 test("on a private page the source is the page's private content: commits and reads work under the page key", { timeout: 120_000 }, async t => {

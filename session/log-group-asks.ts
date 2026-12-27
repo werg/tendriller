@@ -10,10 +10,10 @@
 // `grp:declined.<group>`, so the same request does not come back until the owner allows it.
 //
 // The lists are public metadata, as the group's grants are: the group, and which agent asks.
-import { groupLabelOfDomain, groupPolicyOf, keysTarget, normalizeGroupDeclaration, normalizeSelector } from './log-groups.ts';
+import { groupPolicyOf, keysTarget, normalizeGroupDeclaration, normalizeSelector } from './log-groups.ts';
 import type { KeyGroupPolicy } from './log-groups.ts';
 import { accountSubject, registersOf, submitAssertions } from './log-grants.ts';
-import { domainLabel } from './log-primitives.ts';
+import { groupDomains, topicsIn } from './log-primitives.ts';
 import type { OwnerAccess } from './log-primitives.ts';
 import { governed } from './log-governance.ts';
 import { sourceState } from './log-source.ts';
@@ -37,7 +37,6 @@ export interface GroupDeclarationInput {
   label?: string;
   members?: string[];
   agents?: boolean;
-  topics?: string[];
 }
 
 /** One request, as `groups.asks` lists it. */
@@ -145,10 +144,7 @@ async function committedGroups(app: LogApplicationSession): Promise<Record<strin
  * (`groups.member`, session/log-admission.ts).
  */
 export function groupAskExtensions(app: LogApplicationSession, { admit }: { admit: (group: string, member: string) => Promise<unknown> }) {
-  const declared = (): DeclaredGroup[] => app.genesis.domains.flatMap(d => {
-    const label = groupLabelOfDomain(d.domain), group = domainLabel(d);
-    return label && group && group !== 'public' ? [{ group, label, topics: [...d.topics], policy: groupPolicyOf(registersOf(app), group) }] : [];
-  });
+  const declared = (): DeclaredGroup[] => groupDomains(app.session).map(({ label, group }) => ({ group, label, topics: topicsIn(app.session, label), policy: groupPolicyOf(registersOf(app), group) }));
   /** the subjects on a list */
   const onList = (list: string): Set<string> => new Set(([...(registersOf(app)?.groupMembers?.values() ?? [])] as ListMember[]).filter(m => m.group === list).map(m => m.member));
   const members = (): readonly LogMember[] => app.members();

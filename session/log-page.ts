@@ -26,13 +26,13 @@ import type {
 } from '@chronolog/peer-session/log-service';
 import { createAuthorityEntry, decodeEntry, deviceSubjectOf, principalOfSubject, readEntry, signHostRequest } from '@chronolog/peer-session';
 import type { BytesStore } from '@chronolog/peer-session';
-import { domainLabel } from './log-primitives.ts';
+import { allPublic, publicParts, ROOT, somePublic } from './log-primitives.ts';
 import type { AuthorityRegisters, Caught, DomainLogGenesis, LogPrincipalIdentity } from './log-primitives.ts';
 import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.ts';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.ts';
-import { declaredGroups, groupDomainName, groupedTopics, groupPolicyAssertions, logGroupPolicy } from './log-groups.ts';
+import { declaredGroups, groupPolicyAssertions, logGroupPolicy } from './log-groups.ts';
 import type { GroupDeclaration, KeyGroupPolicy } from './log-groups.ts';
-import { forkOrigin, keepFollowPlace, layoutDomains, publicAccessAssertions, seedForkLog } from './log-forks.ts';
+import { forkOrigin, keepFollowPlace, layoutSettings, publicAccessAssertions, seedForkLog } from './log-forks.ts';
 import type { ForkSeed } from './log-forks.ts';
 import { firstHomeKeyring, linkPageToHome } from './log-home-keyring.ts';
 import type { HomeSeal, HomeSealRef, HomeSealRoute } from './log-home-keyring.ts';
@@ -59,6 +59,7 @@ import type {
   PageRunSetting,
   PageStepFailure,
   PageTopicBinding,
+  TopicSettings,
   PageTopics,
   SettlementTiming,
   SignIn,
@@ -78,6 +79,7 @@ export type {
   PageRunSetting,
   PageStepFailure,
   PageTopicBinding,
+  TopicSettings,
   PageTopics,
   SettlementTiming,
   SignIn,
@@ -270,7 +272,7 @@ export default attestedBuilders;`;
  * a public cache hit. Check the live policy again before using a restored tree.
  */
 export async function readPageBuilderPolicy(app: LogApplicationSession): Promise<PageBuilderPolicy> {
-  if (app.genesis.domains.some(domain => domainLabel(domain) !== 'public')) throw new Error('PAGE_COMPUTE_PRIVATE');
+  if (!allPublic(app.genesis)) throw new Error('PAGE_COMPUTE_PRIVATE');
   // The policy is read from the domain's final state: a new device's checkpoint included
   await app.caughtUp();
   const topic = '$builders';
@@ -278,7 +280,7 @@ export async function readPageBuilderPolicy(app: LogApplicationSession): Promise
   const binding = app.session.authority?.latest().registers.bindings.get(topic);
   if (!binding || binding.module !== imports['page/builders'] || binding.exportName !== 'default' ||
       !sameStringMap(imports, binding.imports) || !sameStringMap({}, binding.builtins)) throw new Error('PAGE_BUILDERS_BINDING');
-  const result = await app.session.queryFinal(app.session.domainOfTopic(topic) as string, topic, {});
+  const result = await app.session.queryFinal(topic, {});
   if (result.kind !== 'final') throw new Error('PAGE_BUILDERS_UNSETTLED');
   if (result.binding.programHash !== binding.programHash) throw new Error('PAGE_BUILDERS_BINDING');
   const { builders, auditors, threshold, distrusted, claims: said, challenges, requireAudit, quorum } = result.value as {
@@ -307,70 +309,28 @@ export async function readPageBuilderPolicy(app: LogApplicationSession): Promise
 export const PAGE_SOURCE_TOPIC = 'source';
 
 /**
- * The domains of a new page log: the app's topics in one domain, encrypted under one key group
- * unless the page is public, and each declared group's topics in a domain of their own
- * (`g-<label>`), encrypted under the group's key group (`groupIds[label]`), public page or not.
+ * What the topics of a new page log set (`createLog`): the app's are encrypted under one key group
+ * unless the page is public, and those of each declared group (`<label>` and all below it) under
+ * the group's own (`groupIds[label]`), public page or not. A topic may set more for itself and
+ * what is below it, such as an order of its own (`settings` in its spec).
  */
-export function pageLogDomains({ topics, privateLog, group, groups = {}, groupIds = {} }: {
-  readonly topics?: Readonly<Record<string, Pick<PageTopicBinding, 'domain' | 'factFuel'> & { readonly module?: unknown }>>;
+export function pageLogSettings({ topics, privateLog, group, groups = {}, groupIds = {} }: {
+  readonly topics?: Readonly<Record<string, Pick<PageTopicBinding, 'settings'> & { readonly module?: unknown }>>;
   readonly privateLog: boolean;
   readonly group?: string;
   readonly groups?: Readonly<Record<string, GroupDeclaration>>;
   readonly groupIds?: Readonly<Record<string, string>>;
-}): NonNullable<Parameters<typeof createLog>[1]['domains']>[number][] {
-  const names = Object.keys(topics ?? {}).sort();
-  if (names.length === 0) throw Object.assign(Error('A page log needs at least one topic'), { code: 'PAGE_LOG_NO_TOPICS' });
-  // A public page may declare key groups too: its app domain is public, each group's is not (a
-  // verified poll's ballots, say, beside its public question)
-  const declared = Object.values(groups);
-  for (const decl of declared) {
-    for (const topic of decl.topics) {
-      if (topic !== PAGE_SOURCE_TOPIC && !Object.hasOwn(topics ?? {}, topic)) throw Object.assign(Error(`groups.${decl.label} names topic ${topic}, which the page does not define`), { code: 'PAGE_LOG_GROUP_TOPIC_UNKNOWN' });
-    }
+}): Record<string, TopicSettings> {
+  if (Object.keys(topics ?? {}).length === 0) throw Object.assign(Error('A page log needs at least one topic'), { code: 'PAGE_LOG_NO_TOPICS' });
+  const settings: Record<string, TopicSettings> = { [ROOT]: { readers: privateLog ? { group: group as string } : 'public' } };
+  for (const [name, spec] of Object.entries(topics ?? {})) if (spec.settings) settings[name] = spec.settings;
+  for (const label of Object.keys(groups)) {
+    const groupId = groupIds[label];
+    if (groupId === undefined) throw Object.assign(Error(`groups.${label} is missing its key group id`), { code: 'PAGE_LOG_GROUP_ID_MISSING' });
+    settings[label] = { ...settings[label], readers: { group: groupId } };
   }
-  const grouped = groupedTopics(groups);
-  // A topic that names a `domain` folds apart from the app's topics: a fact it waits on (content
-  // not fetched yet, a derivation awaiting attestation) stalls only that domain. It has the app
-  // domain's key (none on a public page).
-  const named = new Map<string, string[]>();
-  /** What one entry may spend there, where a topic asks for more than Chronolog gives by itself. */
-  const fuel = new Map<string, number>();
-  for (const name of names) {
-    const domain = topics?.[name]?.domain;
-    if (domain === undefined) continue;
-    if (typeof domain !== 'string' || !TOPIC_DOMAIN_RE.test(domain) || domain === 'app') {
-      throw Object.assign(Error(`Topic ${name} names domain ${JSON.stringify(domain)}: a domain is 1–16 lowercase letters and digits, starting with a letter, other than app`), { code: 'PAGE_LOG_DOMAIN_INVALID' });
-    }
-    if (grouped.has(name)) throw Object.assign(Error(`Topic ${name} is in a key group and names a domain: a group's topics fold in the group's domain`), { code: 'PAGE_LOG_DOMAIN_INVALID' });
-    named.set(domain, [...(named.get(domain) ?? []), name]);
-    const factFuel = topics?.[name]?.factFuel;
-    if (factFuel !== undefined) fuel.set(domain, Math.max(fuel.get(domain) ?? 0, factFuel));
-  }
-  // Every page log has a `source` topic for its Git repository (contract/source.ts), bound on
-  // first use: public on a public page, under the page's key on a private one — unless a declared
-  // group explicitly owns `source`, in which case it folds in that group's domain only.
-  const defaults = [...new Set([
-    ...names.filter(n => !grouped.has(n) && topics?.[n]?.domain === undefined),
-    ...(grouped.has(PAGE_SOURCE_TOPIC) ? [] : [PAGE_SOURCE_TOPIC]),
-  ])].sort();
-  // A private page names its key group
-  const privacy = { content: privateLog ? { group: group as string } : ('public' as const) };
-  const declaredDomains = declared.flatMap(decl => {
-    const groupId = groupIds[decl.label];
-    if (groupId === undefined) throw Object.assign(Error(`groups.${decl.label} is missing its key group id`), { code: 'PAGE_LOG_GROUP_ID_MISSING' });
-    return [{ domain: groupDomainName(decl.label), privacy: { content: { group: groupId } }, isDefaultDomain: false, topics: decl.topics }];
-  });
-  return [
-    { domain: 'app', privacy, isDefaultDomain: true, topics: defaults },
-    ...[...named].sort(([a], [b]) => (a < b ? -1 : 1)).map(([domain, list]) => {
-      const domainFuel = fuel.get(domain);
-      return { domain, privacy, isDefaultDomain: false, topics: list.sort(), ...(domainFuel !== undefined ? { factFuel: domainFuel } : {}) };
-    }),
-    ...declaredDomains,
-  ];
+  return settings;
 }
-
-const TOPIC_DOMAIN_RE = /^[a-z][a-z0-9]{0,15}$/u;
 
 /**
  * Put the app's module sources and the standard modules into the content store and return the
@@ -417,7 +377,6 @@ export function standardUpgrades(
   bindings: ReadonlyMap<string, Partial<BindRegister>> | null | undefined,
   std: Readonly<Record<string, string>>,
   declared: (topic: string) => boolean = () => false,
-  domainOf: (topic: string) => string | null | undefined = () => null,
   superseded: Superseded = () => false,
 ): PageBinding[] {
   const out: PageBinding[] = [];
@@ -434,9 +393,7 @@ export function standardUpgrades(
       imports[specifier] = nextRef;
       if (have.module === ref) module = nextRef;
     }
-    const domain = domainOf(topic);
-    if (!domain) continue;
-    out.push({ domain, topic, module, exportName: have.exportName ?? 'default', imports,
+    out.push({ topic, module, exportName: have.exportName ?? 'default', imports,
       ...(Object.keys(have.builtins ?? {}).length ? { builtins: { ...have.builtins } } : {}), ...(have.config != null ? { config: have.config } : {}),
       ...(have.interpreter && have.interpreter !== 'quickjs' ? { interpreter: have.interpreter } : {}) });
   }
@@ -479,12 +436,9 @@ async function pageTopicBindings(app: LogApplicationSession, { cas, imports, top
     checkSuperseded = (specifier, ref) => older.has(`${specifier}\0${ref}`);
   }
   const sealed = (topic: string): boolean => registers?.isSealed?.('bind', topic) === true;
-  // New topics follow the declared domain. Preserve existing placements on upgrades.
-  const fallback = app.genesis.domains.find(d => d.isDefaultDomain)?.domain ?? null;
-  const domainOf = (topic: string): string | null => app.session.domainOfTopic(topic) ?? topics?.[topic]?.domain ?? fallback;
   const binds: PageBinding[] = [];
   for (const [topic, spec] of Object.entries(topics ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    // Provisioners can reserve a domain slot for a package they bind after log creation.
+    // One that is bound later, by whoever brings its program
     if (spec.module === null) continue;
     const module = map[spec.module];
     if (!module) throw Object.assign(Error(`Topic ${topic} names module ${spec.module}, which the page does not import`), { code: 'PAGE_LOG_MODULE_MISSING' });
@@ -493,16 +447,14 @@ async function pageTopicBindings(app: LogApplicationSession, { cas, imports, top
     const have = current.get(topic);
     if (have && have.module === module && have.exportName === exportName && sameStringMap(have.imports, map) && sameStringMap(have.builtins, topicBuiltins) &&
       configText(have.config) === configText(spec.config)) continue;
-    const domain = domainOf(topic);
-    if (!domain) throw Object.assign(Error(`Topic ${topic} is in none of the log's domains`), { code: 'PAGE_LOG_TOPIC_UNKNOWN' });
-    binds.push({ domain, topic, module, exportName, imports: map,
+    binds.push({ topic, module, exportName, imports: map,
       ...(Object.keys(topicBuiltins).length ? { builtins: { ...topicBuiltins } } : {}),
       ...(spec.initialState !== undefined ? { initialState: spec.initialState } : {}), ...(spec.config != null ? { config: spec.config } : {}) });
   }
   // Topics this app does not declare (a process tree, an OS, a repository a setup bound) move to this
   // build's standard programs, keeping their own program and config: a rebind each, which names the
   // program it replaces, so two owner devices doing this at once leave one effective rebind
-  binds.push(...standardUpgrades(current, map, topic => sealed(topic) || topic in (topics ?? {}), topic => app.session.domainOfTopic(topic), checkSuperseded));
+  binds.push(...standardUpgrades(current, map, topic => sealed(topic) || topic in (topics ?? {}),checkSuperseded));
   return binds;
 }
 
@@ -812,11 +764,10 @@ export async function openLogPage({
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
   const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
-  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox, deferInitialSync = false) => LogApplicationSession.open({
+  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox) => LogApplicationSession.open({
     genesis: targetGenesis, identity: targetIdentity, host, store,
     ...(casMaxCacheBytes !== undefined && Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
     ...(anonCold ? { bootAuthenticated: false } : {}),
-    ...(deferInitialSync ? { deferInitialSync: true } : {}),
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',
     // The peer mesh: facts and signed signals between members over direct links, the log service
@@ -861,7 +812,7 @@ export async function openLogPage({
   // two overlap. The session depends on nothing else the host says, so it is the page's one session
   // unless the host names another log: the page's log was replaced since this device kept it.
   let warming: { logId: string; opening: Promise<LogApplicationSession>; keep(): void } | null = null;
-  if (kept?.genesis?.logId && !forkSeed && !((compute || builders) && kept.genesis.domains?.some(d => domainLabel(d) !== 'public'))) {
+  if (kept?.genesis?.logId && !forkSeed && !((compute || builders) && !allPublic(kept.genesis))) {
     // The page has one sandbox and a session's close disposes the one it was given: the warm
     // session borrows it, and owns it once it is the page's session
     const lent = givenSandbox ? lendSandbox(givenSandbox) : null;
@@ -958,7 +909,7 @@ export async function openLogPage({
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
     // A copy of a private page opened by its shell, which knows no topics: the parent's layout
     const layout = seed?.layout && Object.keys(topics ?? {}).length === 0
-      ? layoutDomains(seed.layout, { group, privateLog, newGroup: () => bytesHex(crypto.getRandomValues(new Uint8Array(32))) }) : null;
+      ? layoutSettings(seed.layout, { group, privateLog, newGroup: () => bytesHex(crypto.getRandomValues(new Uint8Array(32))) }) : null;
     const groupIds = Object.fromEntries(Object.keys(groups).map(label => [label, bytesHex(crypto.getRandomValues(new Uint8Array(32)))]));
     // What the page grants from its start besides its owner's grant: any account the host attests
     // (its own sign-ins, `trustedIssuers`) writes. A declared group's readers by role are named
@@ -1035,16 +986,21 @@ export async function openLogPage({
         if (home) firstSeal = { keyring: home.seal.keyring, inbox: home.seal.inbox };
         return opened;
       } } as unknown as LogServiceApi;
-    const domains = layout ? layout.domains : pageLogDomains({ topics, privateLog, group, groups, groupIds });
+    // A limit of its own is kept where the topic orders itself: one that sets neither an order nor
+    // readers is ordered as the page is
+    const settings = Object.fromEntries(Object.entries<TopicSettings>(
+      layout ? layout.settings : pageLogSettings({ topics, privateLog, group, groups, groupIds }),
+    ).map(([topic, set]) => [topic,
+      topic !== ROOT && set.limits && !set.order && set.readers === undefined ? { ...set, order: pageSettlement(page, settlement) } : set]));
     const initialPublicAccess = seed?.publicAccess
       ? publicAccessAssertions({
           openRead: seed.publicAccess.openRead === true,
           anyoneWrites: seed.publicAccess.anyoneWrites === true,
-          domains,
+          open: publicParts({ settings }),
           includeDeciderGrant: false,
         })
       : page.room?.transitory === true
-        ? publicAccessAssertions({ openRead: true, anyoneWrites: true, domains, includeDeciderGrant: false })
+        ? publicAccessAssertions({ openRead: true, anyoneWrites: true, open: publicParts({ settings }), includeDeciderGrant: false })
         : [];
     const initialAuthority: AuthorityAssertion[] = [
       ...policies.flatMap(p => groupPolicyAssertions(p.group, p.policy)),
@@ -1071,7 +1027,7 @@ export async function openLogPage({
       ...(accountId ? { creatorAccountId: accountId } : {}),
       // Who anchors it: the page's host, or the owner's devices on a page that keeps the host out
       finality: pageSettlement(page, settlement),
-      domains,
+      settings,
       trustedIssuers: [page.issuerPublicKeyHex],
       grants,
       ...(seed ? { origin: await forkOrigin(seed) } : {}),
@@ -1083,7 +1039,7 @@ export async function openLogPage({
     created = true;
   }
   if (!genesis) throw Object.assign(Error('Page log genesis could not be loaded'), { code: 'PAGE_LOG_MISSING' });
-  if ((compute || builders) && genesis.domains.some(domain => domainLabel(domain) !== 'public')) {
+  if ((compute || builders) && !allPublic(genesis)) {
     throw Object.assign(Error('Compute pools require public domains.'), { code: 'PAGE_COMPUTE_PRIVATE' });
   }
   } catch (error) {
@@ -1092,12 +1048,6 @@ export async function openLogPage({
   }
   const anonymousColdBoot = !created && !restoring && seed === null && !page.accountId && !page.invite
     && identity.id !== genesis.creator && kept?.genesis?.logId !== genesis.logId;
-  // On a cold signed-in open of a private log (all domains private), defer Chronolog's automatic
-  // initial sync until `app.join()` admits this device, avoiding a doomed `boot` (400) + `standing`
-  // round-trip race before `selfAdmit`.
-  const deferColdPrivateJoin = !created && !restoring && !offlineGenesis && seed === null && Boolean(page.accountId) && !page.invite
-    && identity.id !== genesis.creator && kept?.genesis?.logId !== genesis.logId
-    && !genesis.domains.some(domain => domainLabel(domain) === 'public');
   let app: LogApplicationSession;
   if (warming?.logId === genesis.logId) {
     app = await warming.opening;
@@ -1106,7 +1056,7 @@ export async function openLogPage({
   } else {
     await dropWarm();
     await programs;
-    app = await openSessionInstance(genesis, identity, anonymousColdBoot, givenSandbox, deferColdPrivateJoin);
+    app = await openSessionInstance(genesis, identity, anonymousColdBoot, givenSandbox);
   }
   stopWhenGone(app);
   try {
@@ -1166,7 +1116,7 @@ export async function openLogPage({
     // not a member yet, `app.sync()` before joining would always fail `boot` (400 unauthorized) +
     // `standing`: skip the doomed pre-join sync and join directly once attested.
     const skipPreJoinSync = !warm && !created && Boolean(page.accountId) && !page.invite && !app.isMember()
-      && !genesis.domains.some(domain => domainLabel(domain) === 'public');
+      && !somePublic(genesis);
     if (!warm && !created && page.accountId && !page.invite && !app.isMember()) startEarlyAttest();
     const attestation = () => { const given = early ?? signIn(); early = null; return given; };
     if (warm) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
@@ -1278,7 +1228,7 @@ export async function openLogPage({
       const needed = publicAccessAssertions({
         openRead: app.openRole === null,
         anyoneWrites: true,
-        domains: app.genesis.domains,
+        open: publicParts(app.genesis),
         existingRoles: app.roles(),
         existingGrants: app.grants(),
       });

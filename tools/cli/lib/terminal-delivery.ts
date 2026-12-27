@@ -28,7 +28,6 @@ export interface ReceiptReader {
 }
 
 export interface DeliveryOperation {
-  materialized(): Promise<{ outcome: string; rejectionCode?: string | null }>;
   finalized(options: { signal?: AbortSignal }): Promise<{ outcome: string; rejectionCode?: string | null }>;
   inspect?: () => Promise<OperationRow>;
 }
@@ -85,12 +84,16 @@ export function deliveryTracker({ wait, progress, signal, reader, attachMs, read
   const state: DeliveryState = { local: 'pending', publication: 'unconfirmed', observed: false, attachMs, readerSetupMs };
   const notify = (detail: string) => progress?.(detail, elapsed());
   return {
-    async materialized(op: DeliveryOperation) {
-      const row = await op.materialized();
-      state.local = row.outcome;
+    settled(outcome: string) {
+      state.local = outcome;
       state.localMs = elapsed();
-      notify('local ' + row.outcome + ' · publication unconfirmed');
-      return row;
+      notify('local ' + outcome + ' · publication unconfirmed');
+    },
+    /** A command that changed nothing was answered on this device: there is nothing to deliver. */
+    unstored() {
+      state.publication = 'not stored';
+      notify('changed nothing · not stored');
+      return state;
     },
     synced() {
       state.syncMs = elapsed();

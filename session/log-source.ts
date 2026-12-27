@@ -30,25 +30,20 @@ export function sourceState(app: LogApplicationSession, topic: string = PAGE_SOU
   if (topic !== PAGE_SOURCE_TOPIC && (typeof topic !== 'string' || !/^repo\.[a-z][a-z0-9-]{0,47}$/u.test(topic))) {
     throw refused('source_topic_invalid', 'Use source or a repo.<name> topic.');
   }
-  const declared = app.genesis.domains.flatMap(d => d.topics);
-  const known = new Set([...declared, ...(app.session.authority?.latest().registers.bindings?.keys() ?? [])]);
-  const available = known.has(topic) || (topic.startsWith('repo.') && app.genesis.domains.some(d => d.isDefaultDomain));
+  const known = new Set([PAGE_SOURCE_TOPIC, ...(app.session.authority?.latest().registers.bindings?.keys() ?? [])]);
   const binding = app.session.authority?.latest().registers.bindings?.get(topic);
   const bound = Boolean(binding && binding.exportName === SOURCE_BINDING.export);
-  const topicDomain = app.genesis.domains.find(d => d.topics.includes(topic)) ?? app.genesis.domains.find(d => d.isDefaultDomain) ?? null;
-  const label = topicDomain ? domainLabel(topicDomain) : null;
+  const label = domainLabel(app.session.domains.find(d => d.domain === app.session.domainOf(topic)));
   const approval = app.approval?.() ?? null;
   return {
     log: true,
     topic,
-    ...(topicDomain ? { domain: topicDomain.domain } : {}),
     ...(label && label !== 'public' ? { group: label } : {}),
     sealed: app.session.authority?.latest().registers.isSealed?.('bind', topic) === true,
     repositories: [...known].filter(t => t === PAGE_SOURCE_TOPIC || t.startsWith('repo.')).sort(),
     logId: app.genesis.logId,
-    available,
     bound,
-    privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || app.genesis.domains.some(d => domainLabel(d) !== 'public'),
+    privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || app.session.domains.some(d => domainLabel(d) !== 'public'),
     paranoid: app.admissionMode === 'approval',
     canPush: app.can('writer') && (bound || app.can('bind')),
     approval,
@@ -64,7 +59,6 @@ export async function initSource(
   topic: string = PAGE_SOURCE_TOPIC,
 ): Promise<{ readonly topic: string; readonly bound: true; readonly created: boolean }> {
   const state = sourceState(app, topic);
-  if (!state.available) throw refused('source_unavailable', 'This page log was created without a source topic; copy the page into a new one to keep its source.');
   if (state.bound) return { topic, bound: true, created: false };
   if (app.session.authority?.latest().registers.bindings?.has(topic)) throw refused('source_topic_bound', 'This topic already has another program.');
   if (!app.can('bind')) throw refused('source_uninitialized', "This page has no source repository yet: an administrator or the page's agent runs `tendril source init` (or pushes first).");
@@ -83,7 +77,6 @@ export async function putSourceObjects(
   items: readonly ContentBatchItem[],
 ) {
   const state = sourceState(app, topic);
-  if (!state.available) throw refused('source_unavailable', 'This page log was created without a source topic.');
   return putContentBatch(app, items, sourceContentOptions(state.privateLog, state.group));
 }
 

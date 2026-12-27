@@ -30,6 +30,8 @@ interface SubmittedSpec {
   updates: readonly SubmittedUpdate[];
 }
 
+type Write = Awaited<ReturnType<ReturnType<TerminalSession['draft']>['end']>>;
+
 function fixture() {
   const submitted: SubmittedSpec[] = [], lookedUp: string[] = [];
   let cwd = '/mnt/shared';
@@ -37,6 +39,7 @@ function fixture() {
     receiptPrefix: 'scoped.',
     scopeOperationId(id: string) { return this.receiptPrefix + id; },
     async sync() {},
+    operations: { get: async () => ({ inspect: async () => ({ status: 'accepted' as const }), materialized: async () => ({ outcome: 'accepted' as const }) }) },
     async submit(spec: { operationId?: string; updates: readonly { topic: string; command?: string; input?: unknown }[] }) {
       submitted.push(spec as SubmittedSpec);
       return { materialized: async () => ({ outcome: 'accepted' as const }) };
@@ -53,18 +56,27 @@ function fixture() {
   return { session: fake<TerminalSession>(session), submitted, lookedUp };
 }
 
-/** What these fakes read of a simulated or submitted operation. */
-interface Spec {
-  updates?: readonly {
-    topic: string;
-    command?: unknown;
-    input: {
-      command?: unknown;
-      pid?: unknown;
-      permissions?: { deliver?: unknown };
-      arguments: { pid?: unknown; topic?: unknown };
+/** `app.draft` over a fake's `submit`: written when it ends, its outcome when asked. */
+function drafted(session: object): TerminalSession['draft'] {
+  let made = 0;
+  return text => {
+    let { updates } = text, over = false;
+    const operationId = 'draft.' + ++made, ended = Promise.withResolvers<Write | null>();
+    return {
+      operationId, ended: ended.promise,
+      amend(next) { if (!over) updates = next.updates; return Promise.resolve(!over); },
+      drop() { over = true; ended.resolve(null); },
+      end() {
+        over = true;
+        let done: ReturnType<Write['materialized']> | undefined;
+        const submit = (session as { submit(spec: object): Promise<Pick<Write, 'materialized'>> }).submit;
+        const materialized = () => done ??= submit({ operationId, updates }).then(op => op.materialized());
+        const write = { operationId, commandIds: [operationId + '.0'], materialized, finalized: materialized };
+        ended.resolve(write);
+        return Promise.resolve(write);
+      },
     };
-  }[];
+  };
 }
 
 test('exec keeps literal argv, stdin, scoped receipts, and guest exit status without opening a window', async () => {
@@ -94,7 +106,7 @@ test('shell journals each command in the same window and preserves cwd until clo
 test('wrong receipt never prints another command or repeats the operation', async () => {
   const { session, submitted } = fixture();
   session.query = async () => ({ operationId: 'someone-else', result: { exitCode: 0 } });
-  await assert.rejects(runLine(session, { cmd: 'echo x', cwd: '/mnt/shared', operationId: 'unique' }), (e: Error & { operation: { operationId: string } }) => e.operation.operationId === 'unique' && /Unexpected/.test(e.message));
+  await assert.rejects(runLine(session, { cmd: 'echo x', cwd: '/mnt/shared', operationId: 'unique' }), (e: Error & { operation: { operationId: string } }) => e.operation.operationId === 'unique' && /OS_RECEIPT_MISMATCH/.test(e.message));
   assert.equal(submitted.length, 1);
 });
 
@@ -144,8 +156,8 @@ async function tempHome(t: TestContext) {
 
 test('sync and materialization do not imply publication or observer visibility', async () => {
   const tracker = deliveryTracker({ wait: 'synced' });
-  const op: DeliveryOperation = fake({ materialized: async () => ({ outcome: 'accepted' as const }), inspect: async () => ({ pending: { queued: true } }) });
-  await tracker.materialized(op);
+  const op: DeliveryOperation = fake({ inspect: async () => ({ pending: { queued: true } }) });
+  tracker.settled('accepted');
   tracker.synced();
   const result = await tracker.finish(op);
   assert.equal(result.local, 'accepted');
@@ -222,37 +234,6 @@ test('retry and operation reject a fresh URL guest before attaching or resubmitt
   await contextCommand(['add', 'visitor'], { url: 'https://example.test/desktop/' });
   for (const command of ['retry', 'operation']) {
     await assert.rejects(main([command, 'existing', '--context', 'visitor']), /original workspace/);
-  }
-});
-
-test('interactive display previews pure input before materialization, suppresses effects and restores refused input', async () => {
-  for (const mode of ['pure', 'effect', 'refused']) {
-    const input = Object.assign(new EventEmitter(), { isTTY: true, setRawMode() { return this; }, pause() { return this; }, resume() { return this; } });
-    let screen = '', accepted = false, before: string | undefined;
-    const out = Object.assign(new EventEmitter(), { isTTY: true, write: (s: string | Uint8Array) => { screen += s; return true; } });
-    const p = { pid: 'p', status: 'waiting', incarnation: 'a', stdout: 'start' };
-    const procTopic = 'proc-tree/root';
-    const session = {
-      query: async (topic: string) => { assert.equal(topic, procTopic); return accepted ? { ...p, stdout: 'startnext', status: 'exited', exitCode: 0 } : p; },
-      simulate: async (spec: object) => ({ outcomes: present((spec as Spec).updates).map(() => ({ outcome: 'accepted' as const, ...(mode === 'effect' ? { applies: [{ topic: 'vfs', commands: [{ command: 'writeFile', arguments: {} }] }] } : {}) })), states: { [procTopic]: {
-        procs: { p: { ...p, stdout: 'startnext', checkpointRoot: 'new' } },
-      } } }),
-      submit: async (spec: { operationId?: string; updates: readonly { topic: string; command?: string; input?: unknown }[] }) => {
-        assert.equal(spec.updates[0].topic, procTopic);
-        before = screen;
-        assert.equal(spec.updates.length, 1);
-        return { materialized: async () => { accepted = mode !== 'refused'; return { outcome: (accepted ? 'accepted' : 'rejected') as 'accepted' | 'rejected' }; } };
-      },
-    };
-    const job = commandJob(fake({ session, win: { pid: 'p', procTopic }, input, out, onReady: () => input.emit('data', 'x') }));
-    if (mode === 'refused') {
-      await assert.rejects(job, /refused/);
-      assert.ok(screen.lastIndexOf('start') > screen.indexOf('next'));
-    } else {
-      assert.equal((await job).exitCode, 0);
-      assert.equal(screen.match(/next/g)?.length, 1);
-    }
-    assert.equal(before, mode === 'effect' ? 'start' : 'startnext');
   }
 });
 
@@ -350,7 +331,7 @@ test('observed shell reuses a reader and prints each local result before its rec
   assert.equal(progress.match(/independent reader matched/g)?.length, 2);
 });
 
-test('cooked REPL echoes and edits locally until Enter, with no simulation or submission while typing', async () => {
+test('cooked REPL echoes and edits locally until Enter, with no submission while typing', async () => {
   for (const detach of [false, true]) {
     const input = Object.assign(new EventEmitter(), { isTTY: true, setRawMode() { return this; }, pause() { return this; }, resume() { return this; } });
     let screen = '', sent = false;
@@ -359,9 +340,11 @@ test('cooked REPL echoes and edits locally until Enter, with no simulation or su
     const calls: Record<string, unknown>[] = [];
     const session = {
       query: async () => sent ? { ...p, stdout: '>>> 4+2\r\n6\r\n', status: 'exited', exitCode: 0 } : p,
-      simulate: async (spec: object) => { calls.push((spec as unknown as SubmittedSpec).updates[0].input.arguments); return { outcomes: [{ outcome: 'accepted' as const }] }; },
-      submit: async () => ({ materialized: async () => { sent = true; return { outcome: 'accepted' as const }; } }),
+      submit: async (spec: object) => ({ materialized: async () => {
+        calls.push((spec as unknown as SubmittedSpec).updates[0].input.arguments); sent = true; return { outcome: 'accepted' as const };
+      } }),
     };
+    Object.assign(session, { draft: drafted(session) });
     const ready = Promise.withResolvers();
     const job = commandJob(fake({ session, win: { pid: 'p' }, input, out, onReady: ready.resolve }));
     await ready.promise;
@@ -376,50 +359,40 @@ test('cooked REPL echoes and edits locally until Enter, with no simulation or su
     assert.equal(calls.length, detach ? 0 : 1);
     if (!detach) {
       assert.equal(calls[0].data, '4+2\r');
-      assert.equal(calls[0].inputAfter, 'base');
+      // A line to a program that waits for a line holds at any such prompt
+      assert.equal(calls[0].inputAfter, undefined);
       assert.equal(screen.match(/4\+2/g)?.length, 1);
     }
   }
 });
 
-test('a cooked line follows its original prompt through simulation and publication without a capability query', async () => {
-  for (const mode of ['accepted', 'moved']) {
+test('a cooked line is refused with its prompt, and an unfinished one is never sent to another', async () => {
+  for (const mode of ['accepted', 'refused', 'moved']) {
     const input = Object.assign(new EventEmitter(), { isTTY: true, setRawMode() { return this; }, pause() { return this; }, resume() { return this; } });
     const out = Object.assign(new EventEmitter(), { isTTY: true, write() { return true; } });
-    const proc = { pid: 'p', status: 'waiting', waitReason: 'stdin', tty: { echo: true }, incarnation: 3, step: 5,
+    let proc = { pid: 'p', status: 'waiting', waitReason: 'stdin', tty: { echo: true }, incarnation: 3, step: 5,
       stdout: '>>> ', lastInput: 'base', stateRoot: 'a'.repeat(64) };
-    let done = false, probes = 0, preview: SubmittedSpec | undefined, publication: SubmittedSpec | undefined;
+    let done = false, sent = 0;
     const session = {
-      query: async (_: string, q: { query?: string }) => {
-        if (q.query === 'describe') { probes++; throw Error('unexpected probe'); }
-        return done ? { ...proc, status: 'exited', exitCode: 0 } : proc;
-      },
-      simulate: async (spec: object) => { preview = spec as unknown as SubmittedSpec; return { outcomes: [{ outcome: 'accepted' as const }] }; },
-      submit: async (spec: { operationId?: string; updates: readonly { topic: string; command?: string; input?: unknown }[] }) => {
-        publication = spec as SubmittedSpec;
-        return { materialized: async () => { done = true; return mode === 'moved'
-          ? { outcome: 'rejected' as const, rejectionCode: 'proc:state_moved' } : { outcome: 'accepted' as const }; } };
-      },
+      query: async () => done ? { ...proc, status: 'exited', exitCode: 0 } : proc,
+      submit: async () => ({ materialized: async () => { sent++; done = true; return mode === 'refused'
+        ? { outcome: 'rejected' as const, rejectionCode: 'proc:state_moved' } : { outcome: 'accepted' as const }; } }),
     };
+    Object.assign(session, { draft: drafted(session) });
     const ready = Promise.withResolvers();
     const job = commandJob(fake({ session, win: { pid: 'p' }, input, out, onReady: ready.resolve }));
     await ready.promise;
     input.emit('data', '42');
     await new Promise(resolve => setImmediate(resolve));
-    input.emit('data', '\r');
-    if (mode === 'moved') await assert.rejects(job, /shared prompt changed/i);
-    else assert.equal((await job).exitCode, 0);
-    assert.ok(publication && preview);
-    const args = publication.updates[0].input.arguments;
-    assert.deepEqual(args.expectedProcess, { stateRoot: proc.stateRoot, incarnation: 3 });
-    assert.equal(args.inputAfter, 'base');
-    assert.equal(probes, 0);
-    assert.deepEqual(preview.updates, publication.updates);
-    assert.equal(preview.operationId, publication.operationId);
+    if (mode === 'moved') proc = { ...proc, stdout: '>>> x\r\n>>> ', lastInput: 'other', step: 6 };
+    else input.emit('data', '\r');
+    if (mode === 'accepted') assert.equal((await job).exitCode, 0);
+    else await assert.rejects(job, mode === 'moved' ? /unfinished line was not sent/ : /shared prompt changed/i);
+    assert.equal(sent, mode === 'moved' ? 0 : 1);
   }
 });
 
-test('raw editor echoes during publication, batches edits and drops queued input on refusal', async () => {
+test('raw editor echoes during publication, batches edits and types what follows on them', async () => {
   for (const refused of [false, true]) {
     const input = Object.assign(new EventEmitter(), { isTTY: true, setRawMode() { return this; }, pause() { return this; }, resume() { return this; } });
     let screen = '';
@@ -427,21 +400,22 @@ test('raw editor echoes during publication, batches edits and drops queued input
     let proc = { pid: 'p', argv: ['nano'], status: 'waiting', waitReason: 'stdin', tty: { raw: true, echo: false, cols: 80, rows: 24 },
       incarnation: 1, step: 1, lastInput: 'base', stateRoot: 'a'.repeat(64),
       stdout: '\x1b[?1049h\x1b[H GNU nano 9.3\x1b[24;1H^X Exit\x1b[2;1H', exitCode: 0 };
-    const ready = Promise.withResolvers(), pending = Promise.withResolvers(), release = Promise.withResolvers(), calls: { data: string; expectedProcess: { stateRoot: string }; inputAfter?: string }[] = [];
+    const ready = Promise.withResolvers(), pending = Promise.withResolvers(), release = Promise.withResolvers(), calls: { data: string; inputAfter?: string }[] = [];
     const session = {
       query: async () => proc,
-      simulate: async () => ({ outcomes: [{ outcome: 'accepted' as const }] }),
       submit: async (spec: { operationId?: string; updates: readonly { topic: string; command?: string; input?: unknown }[] }) => ({ materialized: async () => {
         const typedSpec = spec as SubmittedSpec;
-        calls.push(typedSpec.updates[0].input.arguments as { data: string; expectedProcess: { stateRoot: string }; inputAfter?: string });
+        calls.push(typedSpec.updates[0].input.arguments as { data: string; inputAfter?: string });
         pending.resolve();
         await release.promise;
         if (refused) return { outcome: 'rejected' as const, rejectionCode: 'proc:state_moved' };
-        proc = { ...proc, step: proc.step + 1, stdout: proc.stdout + calls.at(-1)?.data, lastInput: 'next',
+        // The program's last input is the last command it took
+        proc = { ...proc, step: proc.step + 1, stdout: proc.stdout + calls.at(-1)?.data, lastInput: typedSpec.operationId + '.0',
           status: calls.length === 1 ? 'waiting' : 'exited', exitCode: 0 };
         return { outcome: 'accepted' as const };
       } }),
     };
+    Object.assign(session, { draft: drafted(session) });
     const job = commandJob(fake({ session, win: { pid: 'p' }, input, out, onReady: ready.resolve }));
     await ready.promise;
     input.emit('data', 'a');
@@ -456,9 +430,10 @@ test('raw editor echoes during publication, batches edits and drops queued input
     else await job;
     assert.ok(before.endsWith('b'));
     assert.ok(during.endsWith('c'));
-    assert.deepEqual(calls.map(c => c.data), refused ? ['ab'] : ['ab', 'c\r']);
-    assert.equal(calls[0].expectedProcess.stateRoot, proc.stateRoot);
-    if (!refused) assert.equal(calls[1].inputAfter, 'next');
+    assert.equal(calls[0].data, 'ab');
+    assert.equal(calls[0].inputAfter, 'base');
+    // What was typed on a refused edit names it as its predecessor: the program refuses it too
+    assert.deepEqual(calls.slice(1).map(c => [c.data, c.inputAfter]), [['c\r', 'draft.1.0']]);
   }
 });
 
@@ -472,15 +447,16 @@ function slowReader() {
   const refusal = ({ command, input }: { command: string; input: { arguments: { data: string } } }) => command === 'deliver' && inbox.length + input.arguments.data.length > 48 * 1024 ? 'proc:inbox_full' : null;
   const session = {
     query: async () => proc(),
-    simulate: async ({ updates }: { updates: { command: string; input: { arguments: { data: string } } }[] }) => ({ outcomes: updates.map(refusal).map((reason: string | null) => reason ? { outcome: 'rejected', reason } : { outcome: 'accepted' }) }),
     submit: async ({ updates }: { updates: { command: string; input: { arguments: { data: string } } }[] }) => ({ materialized: async () => {
-      const [{ command, input }] = updates;
+      const [{ command, input }] = updates, reason = refusal(updates[0]);
+      if (reason) return { outcome: 'rejected' as const, rejectionCode: reason };
       if (command === 'deliver') { taken.push(input.arguments.data.length); inbox += input.arguments.data; }
       else { read += inbox.slice(0, 40 * 1024); inbox = inbox.slice(40 * 1024); if (computing) computing--; }
       step++;
       return { outcome: 'accepted' as const, outcomes: updates.map(() => ({ outcome: 'accepted' })) };
     } }),
   };
+  Object.assign(session, { draft: drafted(session) });
   return { session, taken, get read() { return read; }, get step() { return step; }, compute(steps: number) { computing = steps; } };
 }
 const terminalPair = () => {
@@ -675,7 +651,7 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
   const h = pendingShell({ job: options => commandJob({ ...options, onReady() { options.onReady?.(); started.resolve(); } }) });
   const { session } = h;
   const query = session.query, submit = session.submit;
-  session.simulate = async spec => ({ outcomes: ((spec as { updates: readonly unknown[] }).updates).map(() => ({ outcome: 'accepted' })), states: {} });
+  session.draft = drafted(session);
   const base = { argv: ['nano', 'hello.txt'], incarnation: 1, step: 1, status: 'waiting', waitReason: 'stdin',
     stateRoot: 'a'.repeat(64), fileGuard: { path: '/shared/hello.txt' }, tty: { raw: true, echo: false, cols: 80, rows: 24 },
     stdout: '\x1b[?1049h\x1b[H GNU nano 9.3   hello.txt\x1b[24;1H^X Exit\x1b[2;1H' };

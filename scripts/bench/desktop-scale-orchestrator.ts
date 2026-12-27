@@ -30,7 +30,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { imports as desktopImports } from '../../docs/tutorial/templates/desktop/domain.ts';
-import { DESKTOP_ALWAYS_TOPICS, createSharedBuiltins, openDesktopPeer } from './desktop-peer-client.ts';
+import { createSharedBuiltins, openDesktopPeer } from './desktop-peer-client.ts';
 
 interface MemSnapshot {
   rssMb: number;
@@ -202,7 +202,7 @@ async function runRemoteProbe(url: string): Promise<void> {
       }
     }
     const windows = await Promise.all(peers.map((p) => p.listWindows()));
-    const roots = new Set(peers.map((p) => p.stateRoot('os')));
+    const roots = new Set(peers.map((p) => p.stateRoot()));
     const report = {
       mode: 'remote',
       url,
@@ -231,14 +231,9 @@ async function runSelfContainedScale(): Promise<void> {
   const settlement = notaryPolicy(notaryId.publicKeyHex, { quietMs: SLACK, intervalMs: 0 });
 
   const coldTopics = Array.from({ length: COLD_TOPIC_COUNT }, (_, i) => `proc-tree/hist-${String(i).padStart(3, '0')}`);
-  const allOsTopics = [...DESKTOP_ALWAYS_TOPICS, ...coldTopics];
   const genesis = await createLog(host, {
     creator: ownerId,
     finality: settlement,
-    domains: [
-      { domain: 'app', isDefaultDomain: true, topics: ['home'] },
-      { domain: 'os', isDefaultDomain: false, topics: allOsTopics },
-    ],
   });
 
   // Provision real Desktop WM, real Chronolog VFS, and historical proc-tree/* topics.
@@ -248,7 +243,7 @@ async function runSelfContainedScale(): Promise<void> {
     logId: genesis.logId,
     identity: ownerId,
     host,
-    domains: genesis.domains,
+    genesis,
     modules: { cas: setupCas, sandbox: new QuickJsSandbox() },
     now,
   });
@@ -260,14 +255,14 @@ async function runSelfContainedScale(): Promise<void> {
   const histModRef = `cas:sha256-${await setupCas.put(new TextEncoder().encode(HIST_PROC_MODULE), [], 'public')}`;
   const simpleModRef = `cas:sha256-${await setupCas.put(new TextEncoder().encode(SIMPLE_TOPIC_MODULE), [], 'public')}`;
 
-  await setup.bindTopic({ domain: 'app', topic: 'home', module: simpleModRef, initialState: { count: 0, last: null } });
-  await setup.bindTopic({ domain: 'os', topic: 'wm', module: wmModRef, imports: stdImports, initialState: null });
-  await setup.bindTopic({ domain: 'os', topic: 'vfs', module: stdImports['chronolog/vfs'], imports: stdImports, config: { allowPublicWrite: true } });
+  await setup.bindTopic({ topic: 'home', module: simpleModRef, initialState: { count: 0, last: null } });
+  await setup.bindTopic({ topic: 'wm', module: wmModRef, imports: stdImports, initialState: null });
+  await setup.bindTopic({ topic: 'vfs', module: stdImports['chronolog/vfs'], imports: stdImports, config: { allowPublicWrite: true } });
   for (const t of ['os/desktop', 'os/journals', 'accounts', 'runs']) {
-    await setup.bindTopic({ domain: 'os', topic: t, module: simpleModRef, initialState: { count: 0, last: null } });
+    await setup.bindTopic({ topic: t, module: simpleModRef, initialState: { count: 0, last: null } });
   }
   for (const t of coldTopics) {
-    await setup.bindTopic({ domain: 'os', topic: t, module: histModRef, initialState: { pid: t, steps: 0, chunks: [], status: 'running' } });
+    await setup.bindTopic({ topic: t, module: histModRef, initialState: { pid: t, steps: 0, chunks: [], status: 'running' } });
   }
 
   // Admit all peers (writers get 'writer', readers get 'reader') so they mirror real members.
@@ -299,13 +294,13 @@ async function runSelfContainedScale(): Promise<void> {
     await admin.app.caughtUp();
     await admin.app.caughtUp();
     const t0 = performance.now();
-    const exported = (await admin.app.session.exportCheckpoint('os')) as {
+    const exported = (await admin.app.session.exportCheckpoint('/')) as {
       header: { entryCount: number; topicPages?: Record<string, { ref?: string }> };
     } | null;
     if (!exported) throw new Error(`exportCheckpoint returned null at ${tag}`);
     const headerBytes = new TextEncoder().encode(JSON.stringify(exported.header)).byteLength;
     const topicPageCount = Object.keys(exported.header.topicPages ?? {}).length;
-    await admin.app.publishCheckpoint('os');
+    await admin.app.publishCheckpoint('/');
     const ms = Math.round(performance.now() - t0);
     return { tag, ms, entryCount: exported.header.entryCount, headerBytes, topicPageCount, topicPages: exported.header.topicPages ?? {} };
   };
@@ -474,8 +469,8 @@ async function runSelfContainedScale(): Promise<void> {
     // Verify exact cryptographic stateRoot convergence across ALL N peers + admin!
     await admin.sync();
     const swarmProbe = endSwarmProbe();
-    const adminRoot = admin.stateRoot('os');
-    const uniqueRoots = new Set(peers.map((p) => p.stateRoot('os')));
+    const adminRoot = admin.stateRoot();
+    const uniqueRoots = new Set(peers.map((p) => p.stateRoot()));
     uniqueRoots.add(adminRoot);
     const converged = uniqueRoots.size === 1;
     console.log(`  Writer commit ms:  ${JSON.stringify(summarize(writerCommitMs))}`);
@@ -496,7 +491,7 @@ async function runSelfContainedScale(): Promise<void> {
       headerBytes: postSwarmCp.headerBytes,
       topicPageCount: postSwarmCp.topicPageCount,
     });
-    const postSwarmRoot = admin.stateRoot('os');
+    const postSwarmRoot = admin.stateRoot();
     const latecomers: DesktopPeer[] = [];
     const lateBootMs: number[] = [];
     const lateHydrateMs: number[] = [];
@@ -515,7 +510,7 @@ async function runSelfContainedScale(): Promise<void> {
         });
         latecomers.push(late);
         lateBootMs.push(late.bootMs);
-        if (late.stateRoot('os') !== postSwarmRoot) {
+        if (late.stateRoot() !== postSwarmRoot) {
           throw new Error(`Latecomer ${i} stateRoot mismatch!`);
         }
         for (const h of coldPageHashes) {

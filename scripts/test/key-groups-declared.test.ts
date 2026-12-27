@@ -13,14 +13,15 @@ interface GrantEntry {
 
 const names: Record<string, string> = { acct_owner: 'Alice', acct_reader: 'Bob' };
 
-test('tendril.json groups: labels, selectors, one group per topic', () => {
+test('tendril.json groups: labels, selectors, and no topic lists', () => {
   const groups = declaredGroups({ groups: {
-    journal: { members: ['owner'], agents: false, topics: ['journal', 'tenth-step'] },
-    stats: { members: ['owner', 'account:acct_reader', 'reader'], topics: ['stats'] },
+    journal: { members: ['owner'], agents: false },
+    stats: { members: ['owner', 'account:acct_reader', 'reader'] },
   } });
-  assert.deepEqual(groups.journal, { label: 'journal', members: ['owner'], agents: false, topics: ['journal', 'tenth-step'] });
+  assert.deepEqual(groups.journal, { label: 'journal', members: ['owner'], agents: false });
   assert.deepEqual(groups.stats.members, ['account:acct_reader', 'owner', 'role:reader']);
-  assert.throws(() => declaredGroups({ groups: { a: { members: ['owner'], topics: ['x'] }, b: { members: ['owner'], topics: ['x'] } } }), { code: 'group_topic_conflict' });
+  // A group is the topic of its label and all below it
+  assert.throws(() => normalizeGroupDeclaration('x', { members: ['owner'], topics: ['notes'] }), { code: 'group_declaration_invalid' });
   assert.throws(() => normalizeGroupDeclaration('Bad Label', { members: ['owner'] }), { code: 'group_label_invalid' });
   assert.throws(() => normalizeGroupDeclaration('x', { members: ['everyone'] }), { code: 'group_member_invalid' });
 });
@@ -46,7 +47,7 @@ test('a role:writer group stops naming @signed-in once the page opens to read', 
     { subject: '@signed-in', role: 'writer', target: 'page' },
     { subject: 'acct:owner', role: 'owner', target: 'page' },
   ];
-  const decl = normalizeGroupDeclaration('team', { members: ['role:writer'], topics: ['notes'] });
+  const decl = normalizeGroupDeclaration('team', { members: ['role:writer'] });
   const policy = logGroupPolicy(decl, { pageGrants });
   assert.deepEqual(policy, [{ subject: '@signed-in', role: 'reader' }, { subject: 'acct:owner', role: 'reader' }]);
   // The registers as the genesis writes them: the page grants and the group's cut target
@@ -69,11 +70,11 @@ test('a role:writer group stops naming @signed-in once the page opens to read', 
 
 test('closing the page again gives a declared role:writer group back to @signed-in', async () => {
   const { declaredAudienceReaders } = await import('../../session/log-admission.ts');
-  const groups = { team: { members: ['role:writer'], topics: ['notes'] }, journal: { members: ['owner'], topics: ['journal'] } };
+  const groups = { team: { members: ['role:writer'] }, journal: { members: ['owner'] } };
   const domains = [
-    { domain: 'app', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['main'] },
-    { domain: 'g-team', privacy: { content: { group: 'g1' } }, topics: ['notes'] },
-    { domain: 'g-journal', privacy: { content: { group: 'g2' } }, topics: ['journal'] },
+    { domain: '/', privacy: { content: 'public' as const } },
+    { domain: 'team', privacy: { content: { group: 'g1' } } },
+    { domain: 'journal', privacy: { content: { group: 'g2' } } },
   ];
   const regsWith = (signedInRole: string) => ({
     timeMs: 0,
@@ -86,8 +87,7 @@ test('closing the page again gives a declared role:writer group back to @signed-
     ]),
   });
   const appWith = (regs: ReturnType<typeof regsWith>) => ({
-    genesis: { domains },
-    session: { authority: { latest: () => ({ registers: regs }) } },
+    session: { domains, authority: { latest: () => ({ registers: regs }) } },
   });
   // Private again (`@signed-in` writes): the team group's key comes back to it, the owner-only group stays closed
   assert.deepEqual(declaredAudienceReaders(fake(appWith(regsWith('writer'))), groups), [{ relation: 'grant', subject: '@signed-in', role: 'reader', target: 'keys:g1' }]);

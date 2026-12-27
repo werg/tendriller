@@ -233,9 +233,6 @@ async function createBenchSession() {
   const genesis = await createLog(host, {
     creator: identity,
     creatorAccountId: 'bench-admin',
-    domains: [
-      { domain: 'os', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'wm', 'os/journals'] },
-    ],
   });
   const jetRegistry = await nativeJets().catch(() => undefined);
   const session = await LogApplicationSession.open({
@@ -249,17 +246,17 @@ async function createBenchSession() {
   });
   await session.sync();
   const imports = await seedStandardModules(session.cas);
-  const vfsBind = await session.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+  const vfsBind = await session.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports });
   if (!vfsBind.ok) throw new Error('Failed to bind vfs');
   await session.sync();
 
   // Bind os/desktop with the real OS image (including preinstalled nixpkgs tools + Clang 23 + starter tools!)
   const boot = await timed('boot:createOs(desktop)', async () => {
-    await osMod.createOs(session, { name: 'desktop', domain: 'os', exceptions: 'wasm-eh-v1' });
+    await osMod.createOs(session, { name: 'desktop', exceptions: 'wasm-eh-v1' });
     // Ensure latest built tendril-build.wasm is installed (directly from chronolog-os/packages/wasm-os-tools/artifacts!)
     const tbBytes = pkgMod.readStarterPackageBytes('tendril-build');
-    await installSandboxBuilder(session, { topic: 'os/desktop', domain: 'os', wasmBytes: tbBytes, force: true });
-    await installTendrillerSdkPackage(session, { topic: 'os/desktop', domain: 'os' });
+    await installSandboxBuilder(session, { topic: 'os/desktop', wasmBytes: tbBytes, force: true });
+    await installTendrillerSdkPackage(session, { topic: 'os/desktop' });
   });
 
   // Seed starter app + wordstats-c + sales.csv
@@ -308,7 +305,7 @@ record(boot);
 
 try {
   // Check installed compilers in /pkg (both OS image packages and dynamically installed packages)
-  const pkgList = (await execOsSandbox(session, { topic: 'os/desktop', cmd: 'ls /pkg', ephemeral: 'always' })) as { stdout: string };
+  const pkgList = (await execOsSandbox(session, { topic: 'os/desktop', cmd: 'ls /pkg' })) as { stdout: string };
   const pkgs = pkgList.stdout.trim().split(/\s+/u).filter(Boolean);
   const hasClang = pkgs.includes('cc') && pkgs.includes('llvm');
   const hasWcc = pkgs.includes('wcc');
@@ -326,26 +323,25 @@ try {
     });
     record({ ...r1a, meta: r1a.value });
 
-    const r1b = await timed('w1:page_os_exec read-only (rg search, ephemeral)', async () => {
-      const out = (await execOsSandbox(session, { topic: 'os/desktop', cmd: 'rg "Hello Chronolog" /mnt/shared/app', ephemeral: 'auto' })) as {
+    const r1b = await timed('w1:page_os_exec read-only (rg search)', async () => {
+      const out = (await execOsSandbox(session, { topic: 'os/desktop', cmd: 'rg "Hello Chronolog" /mnt/shared/app' })) as {
         ok: boolean;
         stderr: string;
         stdout: string;
-        ephemeral: unknown;
+        stored: boolean;
       };
       if (!out.ok) throw new Error(`rg failed: ${out.stderr}`);
-      return { ephemeral: out.ephemeral, lines: out.stdout.trim().split('\n').length };
+      return { stored: out.stored, lines: out.stdout.trim().split('\n').length };
     });
     record({ ...r1b, meta: r1b.value });
 
-    const r1c = await timed('w1:page_os_exec mutating (tendril-build transpile, ephemeral:auto)', async () => {
+    const r1c = await timed('w1:page_os_exec mutating (tendril-build transpile)', async () => {
       const out = (await execOsSandbox(session, {
         topic: 'os/desktop',
         cmd: 'tendril-build transpile /mnt/shared/app/page.tsx --out /mnt/shared/app/page.mjs --minify',
-        ephemeral: 'auto',
-      })) as { ok: boolean; stderr: string; ephemeral: unknown; modified: unknown };
+      })) as { ok: boolean; stderr: string; stored: boolean };
       if (!out.ok) throw new Error(`transpile failed: ${out.stderr}`);
-      return { ephemeral: out.ephemeral, modified: out.modified };
+      return { stored: out.stored };
     });
     record({ ...r1c, meta: r1c.value });
 
@@ -372,7 +368,6 @@ try {
         const out = (await execOsSandbox(session, {
           topic: 'os/desktop',
           cmd: 'wcc /mnt/shared/apps/wordstats-c/main.c -o /mnt/shared/builds/wordstats.wasm && wasm-tools validate /mnt/shared/builds/wordstats.wasm',
-          ephemeral: 'auto',
         })) as { ok: boolean; stderr: string; stdout: string; exitCode: number };
         if (!out.ok) throw new Error(`wcc failed: ${out.stderr || out.stdout}`);
         return { exitCode: out.exitCode };
@@ -388,7 +383,6 @@ try {
         const run = (await execOsSandbox(session, {
           topic: 'os/desktop',
           cmd: 'cat /mnt/shared/sales.csv | /pkg/wordstats',
-          ephemeral: 'always',
         })) as { ok: boolean; stdout: string; stderr: string };
         if (!run.ok || !run.stdout.includes('lines=4')) throw new Error(`wordstats run failed: ${run.stdout} ${run.stderr}`);
         return { out: run.stdout.trim() };
@@ -401,7 +395,6 @@ try {
         const out = (await execOsSandbox(session, {
           topic: 'os/desktop',
           cmd: 'cd /mnt/shared/src/cstats && make CC=cc && wasm-tools validate /mnt/shared/src/cstats/cstats.wasm',
-          ephemeral: 'auto',
         })) as { ok: boolean; stderr: string; stdout: string; exitCode: number };
         if (!out.ok) throw new Error(`clang make failed: ${out.stderr || out.stdout}`);
         return { exitCode: out.exitCode };
@@ -417,7 +410,6 @@ try {
         const run = (await execOsSandbox(session, {
           topic: 'os/desktop',
           cmd: '/pkg/cstats -v /mnt/shared/sales.csv',
-          ephemeral: 'always',
         })) as { ok: boolean; stdout: string; stderr: string };
         if (!run.ok || !run.stdout.includes('"rows":4')) throw new Error(`cstats run failed: ${run.stdout} ${run.stderr}`);
         return { out: run.stdout.trim() };
@@ -434,7 +426,6 @@ try {
         const out = (await execOsSandbox(session, {
           topic: 'os/desktop',
           cmd: 'cd /mnt/shared/src/cstats && make CC=cc && wasm-tools validate /mnt/shared/src/cstats/cstats.wasm',
-          ephemeral: 'auto',
         })) as { ok: boolean; stderr: string; stdout: string; exitCode: number };
         if (!out.ok) throw new Error(`clang incremental make failed: ${out.stderr || out.stdout}`);
         return { exitCode: out.exitCode };
@@ -457,7 +448,7 @@ try {
 
     // Stage Desktop UI once into /shared/desktop-ui (as an agent checkout from `source`)
     const r3stage = await timed('w3:stage Desktop UI sources into /shared/desktop-ui', async () => {
-      const osBridge = createOsBridge(session, { domain: 'os', osTopic: 'os/desktop', vfsTopic: 'vfs' });
+      const osBridge = createOsBridge(session, { osTopic: 'os/desktop', vfsTopic: 'vfs' });
       await osBridge.writeFiles(
         Object.entries(desktopSources).map(([rel, text]) => ({ path: `/shared/desktop-ui/${rel}`, text })),
         { push: true },

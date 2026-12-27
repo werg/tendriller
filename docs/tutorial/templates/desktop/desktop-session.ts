@@ -10,19 +10,12 @@ export { desktopProcessViews } from './process-views.ts';
 export { packageShelf, enablePackage } from './portable-apps.ts';
 export { sharedGui } from './shared-gui.ts';
 export { notebookKernels } from './notebook-host.ts';
-import * as provisionalProc from '@tendriller/kit/helpers/provisional-proc';
-export const { terminalJobUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal } = provisionalProc;
-export const roomTemplatePermissions = provisionalProc.roomTemplatePermissions ?? ((
-  guests: Parameters<typeof roomProcessPermissions>[0],
-  rules?: Parameters<typeof roomProcessPermissions>[1],
-) => ({
-  ...roomProcessPermissions(guests, rules), deliver: 'admins', signal: 'admins',
-}));
-export const templateForkUpdates = provisionalProc.templateForkUpdates;
+import * as procOperation from '@tendriller/kit/helpers/proc-operation';
+export const { terminalJobUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal } = procOperation;
 export { createAdmissionCache, createDesktopSnapshotReader } from './desktop-store.ts';
 export { joinWindowGroup, joinProcessGroup } from '@tendriller/kit/helpers/window-group';
 export { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
-export { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
+export { createAheadTrials } from './start-ahead.ts';
 export { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
 export { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.ts';
 export { createVmHubController } from './vm-hub-controller.ts';

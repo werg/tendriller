@@ -306,7 +306,7 @@ export async function openDesktopPeer({
     return Math.round(performance.now() - t0);
   }
 
-  function stateRoot(_domain = 'os'): string {
+  function stateRoot(): string {
     return app.session.computeStateRoot();
   }
 

@@ -12,7 +12,7 @@ import type { LogOwnerPort } from '@chronolog/peer-session/log-service';
 import { approvedBy } from '@chronolog/peer-session/testing';
 import { connectPageOwner } from '../../session/native.ts';
 import { sourceExtensions } from '../../session/log-source.ts';
-import { contentImports, PAGE_SOURCE_TOPIC } from '../../session/log-page.ts';
+import { contentImports } from '../../session/log-page.ts';
 import { createSourceRepo } from '../../contract/source.ts';
 
 /** The log service's store, keeping its keys so a test can read everything the host holds. */
@@ -55,7 +55,7 @@ async function privatePage(t: TestContext, { passkey = null }: { passkey?: Retur
   const genesis = await createLog(host, {
     creator: owner,
     ...(passkey ? { signers: { proofs: { [passkey.id]: 'passkey' } } } : {}),
-    domains: [{ domain: 'app', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes', PAGE_SOURCE_TOPIC] }],
+    settings: { '/': { readers: { group } } },
   });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
@@ -90,7 +90,7 @@ test('a private page\'s source push is accepted and read back, and the host hold
 test('an attachment on a private page is the group\'s content: the write naming it is accepted and reads back, with no plaintext on the host; a public reference in a private write is refused by name', { timeout: 120_000 }, async t => {
   const { app, store } = await privatePage(t);
   const imports = await contentImports(app.cas, { 'app/notes': 'export default { reduce(s, tx) { return { ok: true, state: [...(Array.isArray(s) ? s : []), tx.payload] }; }, query(s) { return s; } };' });
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'notes', module: imports['app/notes'], exportName: 'default', imports, initialState: [] })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'notes', module: imports['app/notes'], exportName: 'default', imports, initialState: [] })).ok, true);
   const bytes = new TextEncoder().encode('PRIVATE_ATTACHMENT_MARKER');
   // What chat attachments store on a private page (session/chat-feed.ts putAttachment)
   const ref = await app.content.put(bytes, { visibility: 'private', deduplicate: true, mediaType: 'text/plain' });

@@ -3660,10 +3660,10 @@ async function readDirectory() {
     const [{value}, entries] = await Promise.all([
       opened.query('directory', {}) as Promise<{ value?: unknown }>,
       (async () => {
-        const visibility = (await opened.groups?.visibility?.('homeAccess').catch(() => null)) as { canRead?: boolean; everyone?: boolean } | null | undefined;
+        const visibility = (await opened.groups?.visibility?.('access').catch(() => null)) as { canRead?: boolean; everyone?: boolean } | null | undefined;
         holdsAccess = Boolean(visibility?.canRead && !visibility.everyone);
         // No access rows yet (the group's topic has no state) is an empty list
-        const answer = holdsAccess ? await opened.query('homeAccess', { query: 'list', arguments: {} }) : null;
+        const answer = holdsAccess ? await opened.query('access', { query: 'list', arguments: {} }) : null;
         return ((answer as { value?: unknown } | null)?.value ?? []) as typeof enrolledChildren;
       })(),
     ]);

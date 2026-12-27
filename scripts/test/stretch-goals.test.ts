@@ -147,12 +147,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: 'owner-stretch',
-    domains: [{
-      domain: 'app',
-      privacy: { content: { group: groupId } },
-      isDefaultDomain: true,
-      topics: ['source', 'vfs', 'os/dev', 'tendriller.releases'],
-    }],
+    settings: { '/': { readers: { group: groupId } } },
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
   /** The private release extensions, once installed. */
@@ -168,7 +163,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
   }), { extensions: {
     async call(name: string, args: readonly unknown[] = []): Promise<unknown> {
-      if (name === 'source.meta') return { log: true, privateLog: true, bound: true, domain: 'app', topic: 'source', defaultBranch: 'main' };
+      if (name === 'source.meta') return { log: true, privateLog: true, bound: true, topic: 'source', defaultBranch: 'main' };
       if (name === 'source.tree') return readSourceTreeText(app, String(args[1]));
       if (name === 'source.put') return putSourceObjects(app, ...(args as [Parameters<typeof putSourceObjects>[1], Parameters<typeof putSourceObjects>[2]]));
       if (name === 'branches.route') { routes.set(args[0], args[1]); return { ok: true }; }
@@ -182,11 +177,11 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     await app.sync();
     const std = await seedStandardModules(app.cas);
     const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
-    await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: runConfig });
-    await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig });
-    await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', writes: ['source', 'db', 'procs'], shellWasmBytes });
-    await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
-    await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
+    await app.session.bindTopic({ topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: runConfig });
+    await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig });
+    await createOs(app, { name: 'dev', drive: 'vfs', writes: ['source', 'db', 'procs'], shellWasmBytes });
+    await installSandboxBuilder(app, { topic: 'os/dev', wasmBytes: builderWasmBytes });
+    await installTendrillerSdkPackage(app, { topic: 'os/dev', baseUrl: '/_tendril/sdk' });
 
     releases = privateReleaseExtensions(app).methods as unknown as Record<string, (...args: unknown[]) => unknown>;
     const source = app as unknown as Parameters<typeof createSourceRepo>[0];
@@ -205,7 +200,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     });
 
     // 1. Verifiable in-log build + encrypted release with buildAttestation
-    const built = await buildPageOnSandbox(app, { topic: 'os/dev', domain: 'app', pageDir: '/src', outDir: '/mnt/dist', preview: true, minify: true, lint: true });
+    const built = await buildPageOnSandbox(app, { topic: 'os/dev', pageDir: '/src', outDir: '/mnt/dist', preview: true, minify: true, lint: true });
     assert.equal(built.ok, true);
     const pub = await publishSandboxBuild({
       request: async () => ({ ok: true }),

@@ -7,7 +7,7 @@ Every browser tab, `tendril` agent, and opt-in Hosted MCP Worker (host-trusted: 
 | Requirement | Start with |
 | --- | --- |
 | Relational tables, FTS5 full-text search, `sqlite-vec` vectors, atomic preconditions + rollback, write RLS, row stamping & audit logs and [SQL branches](#review-a-sql-change) | Pinned inventory program composing `chronolog/sql` (`templates/inventory/program.mjs`) + `shared/helpers/proposals.mjs`; see the [template catalog](https://cookbooks.tendriller.dev/) for optional examples |
-| Topic-level confidentiality inside a shared private log | A declared key group (`tendril.json` `"groups": { "journal": { "members": ["owner"], "topics": ["journal"] } }`, members by person and role); the app keeps using the plain topic name ([Declared key groups](MEMBERSHIP.md#key-groups--declared-groups)) |
+| Topic-level confidentiality inside a shared private log | A declared key group (`tendril.json` `"groups": { "journal": { "members": ["owner"] } }`, members by person and role); it holds the topic `journal` and all below it ([Declared key groups](MEMBERSHIP.md#key-groups--declared-groups)) |
 | Fine-grained row/project encryption inside a shared private log | Not on the page log yet (private groups: `chronolog/groups` `privateGroups`, `session.groups.seal`/`unsealRows`, `chronolog/rls` `groupBoxPolicy`, `sealRecipientsPolicy`). Declare a key group per audience instead (the row above) |
 | Local-first encrypted AI memory & hybrid search (FTS5 BM25 + `sqlite-vec` k-NN + RRF) | Built-in `chronolog/sql` + `shared/helpers/hybrid-memory.mjs` |
 | Collaborative prose/code co-editing, Kanban ordering, maps, sets, counters | Built-in `chronolog/text` (`collaborativeText`) and `chronolog/crdt` (`lwwMap`, `orSet`, `pnCounter`, `orderedList`) |
@@ -300,7 +300,7 @@ Neither Chronolog nor Tendriller forces a single governance model. On a page log
 - **Not on the page log:** admission presets and custom admission programs, history admission schedules, kernel-enforced path seals and per-topic trusted-authority upgrades. A binding names its module by content address and only a holder of `bind` changes it. Only a protected repository's program binding and an effects program (`bindLogEffects`) are sealed ([protected merges](PROTECTED_MERGES.md)).
 - **Pre-flight dry runs (`session.simulate`)**: `await session.simulate({ updates })` returns `{ outcomes, states }` against live state without signing or writing to the log: for each update its `topic`, `command`, `outcome` (`accepted` or `rejected`), `reason` and `fuel`, and the resulting topic states. Run it before a destructive command (`tendril simulate` on the CLI).
 
-Personal Home governs its pages by roles and access: its own `homeAccess` program refuses agents with `ctx.can('agent')`, and `homeGovernance` (controller keys and an approval threshold at setup) is gone. See `docs/design/HOME_KEYRING.md` in the repository.
+Personal Home governs its pages by roles and access: its own `access` program refuses agents with `ctx.can('agent')`, and `homeGovernance` (controller keys and an approval threshold at setup) is gone. See `docs/design/HOME_KEYRING.md` in the repository.
 
 ## Pinned interpretation and portable blueprints
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // What builders claim in the page's `$builders`, checked separately from authority to publish.
 import type { evaluateDerivation } from '@chronolog/peer-session/kernel';
-import { domainLabel, type LogApplicationSession } from './log-primitives.ts';
+import { allPublic, type LogApplicationSession } from './log-primitives.ts';
 import type { PageBuildClaim } from './log-page.ts';
 import {
   preparePublication,
@@ -65,7 +65,7 @@ export async function auditPageBuild(
   claimId: string,
   { runners }: { runners?: Parameters<typeof evaluateDerivation>[0]['runners'] } = {},
 ) {
-  if (!app.genesis?.domains?.length || app.genesis.domains.some((d) => domainLabel(d) !== 'public')) {
+  if (!allPublic(app.genesis)) {
     fail('PAGE_COMPUTE_PRIVATE');
   }
   const claim = (await app.query('$builders', { kind: 'claim', id: claimId })) as Omit<PageBuildClaim, 'id'> | null;

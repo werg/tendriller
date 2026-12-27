@@ -9,7 +9,7 @@
 //
 // Each account that agrees to be a contact has one guardian key, derived (Chronolog
 // `deriveLogPrincipal`, info `tendriller/guardian/v1`) from a secret its own Home keeps as a
-// reserved entry of its owner-only `homeAccess` directory, so it survives that account's own device
+// reserved entry of its owner-only `access` directory, so it survives that account's own device
 // changes. The host keeps the public halves per account (`_tendril/account/guardian-key`), the
 // invitations and acceptances (`_tendril/account/guardians/*`), and lets a contact reach the Homes
 // it guards (`_tendril/account/guarding/<home>/log/<method>`: read the log's authority and submit a
@@ -68,7 +68,7 @@ export interface GuardianOverview {
 
 export type HomeGuardianRoutes = ReturnType<typeof homeGuardianRoutes>;
 
-/** The reserved `homeAccess` entry holding the guardian secret: its log id is SHA-256("tendriller/home-guardian/v1"). */
+/** The reserved `access` entry holding the guardian secret: its log id is SHA-256("tendriller/home-guardian/v1"). */
 export const HOME_GUARDIAN_ENTRY = '36edb4ddf7fe57c6a3afebc49219e834fab2ac0b8650ed5388219a5b0b33de10';
 export const HOME_GUARDIAN_PAGE = 'home-guardian';
 /** The HKDF `info` of an account's guardian key. */
@@ -150,7 +150,7 @@ export function homeGuardianExtensions(
     if (!entry) {
       const origin = new URL(globalThis.location?.href ?? 'https://localhost').origin;
       const secret = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-      await (await app.write('homeAccess', 'link', { command: 'link', arguments: { logId: HOME_GUARDIAN_ENTRY, origin, pageId: HOME_GUARDIAN_PAGE, secret } })).materialized();
+      await (await app.write('access', 'link', { command: 'link', arguments: { logId: HOME_GUARDIAN_ENTRY, origin, pageId: HOME_GUARDIAN_PAGE, secret } })).materialized();
       entry = links()[HOME_GUARDIAN_ENTRY];
       if (!entry) throw refused('HOME_GUARDIAN_UNAVAILABLE', 'Home could not keep your trusted-contact key.');
     }

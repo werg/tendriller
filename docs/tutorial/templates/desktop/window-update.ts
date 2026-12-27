@@ -1,6 +1,6 @@
 import type { DesktopWindow } from './desktop-store.ts';
 
-export const NOTEBOOK_KERNEL_TOPIC_RE = /^proc-tree\/(?:nb-|tpl-python-kernel-)/u;
+export const NOTEBOOK_KERNEL_TOPIC_RE = /^proc-tree\/nb-/u;
 export const PROC_TOPIC_RE = /^proc-tree\//u;
 
 /**
