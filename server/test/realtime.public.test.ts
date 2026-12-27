@@ -111,7 +111,7 @@ interface IceResponse {
   turnEnabled: boolean;
   sfuAvailable?: boolean;
   sfuLimits?: { maxPeers: number; maxHeight: number };
-  turnUnavailable: { reason: string } | null;
+  turnUnavailable: { reason: string };
   mediaQuota: { limitBytes: number; exhausted: boolean };
   iceServers: Array<{ urls: string | string[]; username?: string }>;
   expiresAtMs: number;
