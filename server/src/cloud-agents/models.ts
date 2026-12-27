@@ -218,7 +218,7 @@ export function parseWorkersAiResponse(raw: unknown): ParsedWorkersAiResult {
   // Some reasoning models emit <think>...</think> inline inside text when reasoning_content is absent.
   if (!thinking && text.includes("<think>") && text.includes("</think>")) {
     const match = text.match(/<think>([\s\S]*?)<\/think>\s*/);
-    if (match) {
+    if (match && match[1] !== undefined) {
       thinking = match[1].trim();
       text = text.replace(match[0], "").trim();
     }

@@ -110,7 +110,8 @@ function sfu(h: Handle) {
 interface IceResponse {
   turnEnabled: boolean;
   sfuAvailable?: boolean;
-  turnUnavailable: { reason: string };
+  sfuLimits?: { maxPeers: number; maxHeight: number };
+  turnUnavailable: { reason: string } | null;
   mediaQuota: { limitBytes: number; exhausted: boolean };
   iceServers: Array<{ urls: string | string[]; username?: string }>;
   expiresAtMs: number;
@@ -157,8 +158,8 @@ describe("TURN credentials for direct links", () => {
     expect(free.turnEnabled).toBe(true);
     expect(free.turnUnavailable).toBeNull();
     expect(free.sfuAvailable).toBe(true);
-    expect(free.sfuLimits.maxPeers).toBe(4);
-    expect(free.sfuLimits.maxHeight).toBe(480);
+    expect(free.sfuLimits?.maxPeers).toBe(4);
+    expect(free.sfuLimits?.maxHeight).toBe(480);
     expect(free.expiresAtMs).toBeGreaterThan(Date.now() + 50 * 60_000);
     expect(free.mediaQuota.limitBytes).toBe(2 * GB);
     const mint = fake.calls.find(call => call.url.includes("generate-ice-servers"))!;
@@ -329,7 +330,7 @@ describe("Call SFU metering", () => {
       const joined = await previewRun("sessions", { callId: "preview", peerId: (i + 32).toString(16).repeat(1952) });
       expect(joined.status).toBe(201);
       expect(joined.body).toMatchObject({ maxPeers: 4, maxHeight: 480 });
-      previewSessions.push(joined.body.sessionId);
+      previewSessions.push(String(joined.body.sessionId));
     }
     await expect(previewRun("sessions", { callId: "preview", peerId: "ee".repeat(1952) }))
       .rejects.toMatchObject({ status: 429, extra: expect.objectContaining({ quota: "sfu", limit: 4 }) });

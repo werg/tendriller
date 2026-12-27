@@ -145,10 +145,13 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
       // Disabled by default
       const kit = createPageAi({
         base,
-        fetch: (input, init) => req(String(input), {
-          ...init,
-          headers: { ...(init?.headers as Record<string, string> | undefined), Origin: origin },
-        }),
+        fetch: (input, init) => {
+          const { credentials: _credentials, ...rest } = init ?? {};
+          return req(String(input), {
+            ...rest,
+            headers: { ...(rest.headers as Record<string, string> | undefined), Origin: origin },
+          });
+        },
       });
       expect(await kit.status()).toMatchObject({ available: false, reason: "disabled" });
 
@@ -231,7 +234,7 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
       const imgOut = await kit.image({ prompt: "Warm botanical icon of a sprouting tendril", width: 512, height: 512 });
       expect(imgOut.ok).toBe(true);
       expect(imgOut.unitsCharged).toBe(1);
-      expect(imgOut.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
+      expect(String(imgOut.dataUrl).startsWith("data:image/png;base64,")).toBe(true);
 
       // 4. Embeddings for sqlite-vec (1 unit)
       const embOut = await kit.embed(["chronolog", "tendriller"]);

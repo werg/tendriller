@@ -62,7 +62,7 @@ export interface ActionPrincipal {
   delegation: AgentDelegation;
 }
 
-type ActionParamValue = string | number | boolean | null | undefined;
+type ActionParamValue = string | number | boolean | null | undefined | Record<string, unknown>;
 type ActionParams = Record<string, ActionParamValue>;
 type RawActionObject = { [key: string]: unknown };
 
@@ -322,7 +322,7 @@ const ACTIONS: Record<string, ActionSpec> = {
     fields: ['pageId', 'enabled', 'provider', 'callerPolicy', 'dailyUnitCap', 'allowModelOverride', 'tasks', 'chatModel', 'decideModel', 'imageModel', 'embedModel', 'audioModel'],
     parse(raw) {
       checkAllowedKeys(raw, this.fields);
-      const out: Record<string, unknown> = { pageId: pageIdParam(raw) };
+      const out: ActionParams = { pageId: pageIdParam(raw) };
       if (raw.enabled !== undefined) out.enabled = reqBool(raw.enabled, 'enabled');
       if (raw.provider !== undefined) out.provider = str(raw.provider, 64, 'provider');
       if (raw.callerPolicy !== undefined) out.callerPolicy = str(raw.callerPolicy, 32, 'callerPolicy');
@@ -358,7 +358,7 @@ const ACTIONS: Record<string, ActionSpec> = {
       checkAllowedKeys(raw, this.fields);
       const agentId = str(raw.agentId, 64, 'agentId');
       if (!/^ca_[a-z2-7]+$/.test(agentId)) throw bad('agentId must be a Cloud Agent id (ca_...).');
-      const out: Record<string, unknown> = { agentId, pageId: pageIdParam(raw) };
+      const out: ActionParams = { agentId, pageId: pageIdParam(raw) };
       if (raw.triggerPolicy !== undefined) out.triggerPolicy = str(raw.triggerPolicy, 32, 'triggerPolicy');
       if (raw.capabilities !== undefined) {
         if (!isPlainObject(raw.capabilities)) throw bad('capabilities must be an object.');

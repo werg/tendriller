@@ -193,7 +193,7 @@ export function createAccountCredentialStore(env: Env, accountId: string): Crede
         credEnv.BASE_URL = found.baseUrl;
         if (providerId === "cloudflare-ai-gateway") {
           const match = found.baseUrl.match(/\/v1\/([^/]+)\/([^/]+)/);
-          if (match) {
+          if (match && match[1] && match[2]) {
             credEnv.CLOUDFLARE_ACCOUNT_ID = match[1];
             credEnv.CLOUDFLARE_GATEWAY_ID = match[2];
           }

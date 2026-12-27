@@ -22,9 +22,19 @@ export interface PageAiCallOptions {
   readonly signal?: AbortSignal;
 }
 
+export interface PageAiFetchInit {
+  readonly method?: string;
+  readonly credentials?: string;
+  readonly headers?: Record<string, string>;
+  readonly body?: string;
+  readonly signal?: AbortSignal;
+}
+
+export type PageAiFetch = (input: string, init?: PageAiFetchInit) => Promise<Response>;
+
 export interface PageAiOptions {
   readonly base?: string;
-  readonly fetch?: typeof globalThis.fetch;
+  readonly fetch?: PageAiFetch;
 }
 
 export interface PageAiImageInput {
@@ -68,7 +78,7 @@ function normalizeBase(base: string): string {
 /** Create a lightweight client for this tendril's opt-in Page AI Compute API (`_tendril/ai/*`). */
 export function createPageAi(options: PageAiOptions = {}) {
   const base = normalizeBase(options.base ?? './');
-  const fetcher = options.fetch ?? globalThis.fetch.bind(globalThis);
+  const fetcher: PageAiFetch = options.fetch ?? (globalThis.fetch.bind(globalThis) as unknown as PageAiFetch);
 
   async function post(path: string, body: Record<string, unknown>, callOpts: PageAiCallOptions = {}): Promise<Record<string, unknown>> {
     const res = await fetcher(`${base}_tendril/ai/${path}`, {
