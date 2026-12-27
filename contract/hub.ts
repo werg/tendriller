@@ -48,14 +48,6 @@ export const HUB_LIMITS = Object.freeze({
   maxRetryMs: 60_000,
 });
 export const HUB_PATHS: readonly string[] = Object.freeze(['setup/watch']);
-export const HUB_EVENT_KINDS: readonly HubEvent['kind'][] = Object.freeze([
-  'grant',
-  'revoked',
-  'page-deleted',
-  'page-lifecycle',
-  'publication',
-  'agents-changed',
-]);
 const CONNECTING = 0;
 const OPEN = 1;
 const CLOSING = 2;

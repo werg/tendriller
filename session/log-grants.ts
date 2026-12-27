@@ -233,17 +233,6 @@ export const isHomeVisit = (app: LogApplicationSession, publicKey: string): bool
 };
 
 /**
- * Whether this device may do what is the creator device's alone: it is that device, or a device of the
- * creator's account that governs, once the creator device was removed.
- */
-export function actsAsCreator(app: LogApplicationSession): boolean {
-  const { creator, creatorAccountId } = app.genesis, regs = registersOf(app);
-  if (app.id === creator) return true;
-  return creatorAccountId !== undefined && regs?.revoked.has(creator) === true
-    && regs.accounts.get(app.id) === creatorAccountId && app.can('admin');
-}
-
-/**
  * Set the owner grant: the role the owner's accounts (`grp:owners`) hold on the page, so every
  * device they sign in with. The creator's own owner grant moves only from the creator's device:
  * the creator device keeps `owner` (a grant of its own) and its account joins `grp:owners`.
