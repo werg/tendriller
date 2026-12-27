@@ -318,6 +318,7 @@ const LAZY_SANDBOX_METHODS = Object.freeze([
   'sandbox.warm', 'sandbox.abort', 'sandbox.submit', 'sandbox.simulate',
   'sandbox.previewProvisional', 'sandbox.resolveConflict', 'sandbox.query',
   'sandbox.topicState', 'sandbox.content', 'sandbox.info', 'sandbox.reset', 'sandbox.shareDesktopProcess',
+  'sandbox.fork', 'sandbox.forkClose',
 ]);
 
 // Inline copy of `@chronolog/wasm-os/browser` `osSettlement` so cold-booting a Worker with

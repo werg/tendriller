@@ -36,6 +36,10 @@ export interface DesktopWindow {
   title?: string;
   /** the first line a private terminal shows */
   banner?: string;
+  /** the private fork a private window belongs to (private-fork.ts); none: the visitor's own workspace */
+  forkId?: string;
+  /** what a fork's terminal had printed before the fork */
+  earlier?: NonNullable<import('./private-fork.ts').Journal['rows']>;
   appName?: string | null;
   build?: string;
   path?: string | null;

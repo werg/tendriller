@@ -180,7 +180,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     } = ctx;
 
     let cwd = '/mnt/shared';
-    const branch = win.isLocal ? ensureLocalSandboxBranch() : null;
+    const branch = win.isLocal ? ensureLocalSandboxBranch(win.forkId ?? null) : null;
     // The bridge types its branch by the log's submit; the private one takes less
     const osBranch = (branch as unknown) as NonNullable<Parameters<DesktopOs['run']>[1]>['branch'];
     // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
@@ -665,6 +665,13 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           : '\x1b[33mShared terminal · everyone on this page sees the commands, their output and the folder. What you type stays yours until you press Enter.\x1b[0m',
     });
 
+    // In a private fork: what the shared terminal had printed by then, and the folder it was in
+    for (const { command: row, user, result } of win.earlier ?? []) {
+      const out = plain(result.stdout), err = plain(result.stderr);
+      term.appendBlock({ text: `[${plain(user)}] shared:${plain(row.cwd)}$ ${plain(row.cmd)}\n${out}`, errorText: err });
+      cwd = result.cwd;
+    }
+
     // The window's foreground job is its `pid`: a shared window records it, so every peer sees the
     // same screen, and either kind of window can fork it while it waits.
     /** The foreground job on screen. */
@@ -682,7 +689,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     let focusJobPid: string | null = null;
     const detached = new Set<string>();
     const jobPid = () => jobPidHere;
-    const jobProc = (pid: string | null | undefined) => pid ? procOf({ isLocal: win.isLocal, pid, procTopic }) : null;
+    const jobProc = (pid: string | null | undefined) => pid ? procOf({ isLocal: win.isLocal, forkId: win.forkId, pid, procTopic }) : null;
     const jobRunning = (pid: string) => { const p = jobProc(pid); return Boolean(p && p.status !== 'exited' && p.status !== 'killed'); };
     const reportedExited = new Set(jobPidHere && jobProc(jobPidHere) && !jobRunning(jobPidHere) ? [jobPidHere] : []);
     const startedLocally = new Set<string>();
@@ -776,7 +783,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           job?.view.cancelCommit?.();
           job?.view.discardDraft?.();
           if (job?.pid !== pid) return;
-          if (win.isLocal) await localJob.kill(pid, procTopic);
+          if (win.isLocal) await localJob.kill(pid, procTopic, win.forkId ?? null);
           else {
             const tree = procTopic as string; // a running job has its tree
             try {
@@ -801,7 +808,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       jobHost.hidden = false;
       const proc = jobProc(pid);
       const view = mountTuiBody({
-        id: win.id, isLocal: win.isLocal, pid, procTopic: procTopic as string, kind: 'tui', job: true, // a running job has its tree
+        id: win.id, isLocal: win.isLocal, forkId: win.forkId, pid, procTopic: procTopic as string, kind: 'tui', job: true, // a running job has its tree
         appName: proc?.argv?.[0] ?? null, title: win.title,
       }, inner, { onSyncStatus });
       const stallTimer = setInterval(() => {
@@ -947,7 +954,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
                   permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
                   tty: tty && (tty.cols !== found.proc.tty?.cols || tty.rows !== found.proc.tty?.rows) ? tty : null,
                 });
-                await submitLocalProcBatch(forkUpdates, { signal });
+                await submitLocalProcBatch(forkUpdates, { signal }, win.forkId ?? null);
                 forkedTopic = found.topic;
               }
             } catch {
@@ -956,7 +963,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           }
         }
         if (!forkedTopic) {
-          try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }); }
+          try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }, win.forkId ?? null); }
           catch (error) {
             const failed = error as Error & { outcome?: string };
             if (failed?.outcome === 'rejected') throw jobFailure(failed.message);

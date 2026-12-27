@@ -83,11 +83,18 @@ export interface DesktopProcessViewsOptions {
   /** Launch a URL in the Desktop's default Browser app (OSC 777 open-url or clicked links). */
   openBrowserUrl?: (url: string, options?: { newTab?: boolean }) => unknown;
   scrubberFor: (win: ProcWindow, body: HTMLElement, render: (proc: ProcRecord) => unknown) => Scrubber;
-  previewProvisional: ControllerOptions['previewProvisional'];
-  resolveConflict: ControllerOptions['resolveConflict'];
+  previewProvisional: (
+    params: Parameters<NonNullable<ControllerOptions['previewProvisional']>>[0],
+    win?: ProcWindow,
+  ) => ReturnType<NonNullable<ControllerOptions['previewProvisional']>>;
+  resolveConflict: (
+    params: Parameters<NonNullable<ControllerOptions['resolveConflict']>>[0],
+    win?: ProcWindow,
+  ) => ReturnType<NonNullable<ControllerOptions['resolveConflict']>>;
   simulateSubmission: (
     mode: 'private' | 'shared',
     submission: object,
+    win?: ProcWindow,
   ) => Promise<{
     outcomes?: readonly { outcome?: string; reason?: string | null; applies?: readonly SentCommands[] }[];
     states?: Record<string, unknown>;
@@ -259,8 +266,8 @@ export function desktopProcessViews({
       getInputProc: () => procOf(win),
       getDraftReads: staged ? getDraftReads : null, draftPaths,
       stagedEditor: isNanoEditor(win.appName),
-      previewProvisional,
-      resolveConflict,
+      previewProvisional: params => previewProvisional(params, win),
+      resolveConflict: params => resolveConflict(params, win),
       operationJournal,
       orderedInput,
       rebaseLineMode,
@@ -282,7 +289,7 @@ export function desktopProcessViews({
               attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache, topic) : read) as Parameters<typeof planProcOperation>[0]['read'],
             simulate: (input: object) => {
               onProgress?.({ stage: 'executing', detail: `Running ${procLabel}…` });
-              return simulateSubmission(mode, { ...input, ...(signal ? { signal } : {}) });
+              return simulateSubmission(mode, { ...input, ...(signal ? { signal } : {}) }, win);
             },
           });
         } finally {

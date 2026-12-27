@@ -271,10 +271,28 @@ export function connectLocalApps({ page, open, close, windows, focus, shared, me
   get('app-copies-group').ontoggle = () => { if (get('app-copies-group').open) void refresh(); };
   get('sidebar').addEventListener('drawer:open', () => void refresh());
   void refresh();
+  /** Open a private fork's copy of a shared app window at its last point (private-fork.ts). `forked` keeps its points in this tab. */
+  async function openForked(
+    from: { app: string; build?: string; title: string; entries: SaveEntry[] },
+    forked: ReturnType<typeof import('./private-fork.ts').forkSaves>,
+  ) {
+    const app = await builtin(from.app, () => {});
+    if (app.build !== from.build) throw Error(`${from.title} needs the version of the app it was saved with.`);
+    const copyOf = (record: SaveBranch) => {
+      const branch: SaveBranch = { ...record, id: crypto.randomUUID(), head: record.entries.at(-1)?.id ?? null };
+      open('local-app-' + branch.id, branch.title as string, 'local-app', {
+        app, branch, source: null, saves: forked, refresh() {},
+        fork: (parent: SaveBranch, index: number) => copyOf({ ...parent, title: app.title + ' · fork ' + (++copy), entries: parent.entries.slice(0, index + 1) }),
+        tour: false, seed: null, onReady() {},
+      });
+    };
+    copyOf({ id: '', app: from.app, build: app.build, title: from.title, entries: from.entries });
+  }
   return {
     demo,
     watch,
     openPuzzles,
+    openForked,
     resume: (record: SaveBranch) => launch(record.app as string, record),
     open: (id: string, options?: LaunchOptions) => launch(id, null, null, false, undefined, options),
     setMergeRecovery(merge: ((saved: SaveBranch) => unknown) | undefined) { mergeRecovery = merge; void refresh(); },

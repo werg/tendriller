@@ -18,6 +18,7 @@ import type { presencePeople } from '@tendriller/kit/helpers/presence';
 import { badge, button, joinNotice, toast } from './desktop-design.ts';
 import { showInvite } from './invite.ts';
 import { mountWindowPresence, renderWindowAvatars } from './presence-ui.ts';
+import './games-tour.ts';
 import { startTour, waitForState } from './tour.ts';
 import type { TourContext, TourState } from './tour.ts';
 import { createOfflineGrace } from './offline-grace.ts';
@@ -43,6 +44,7 @@ const STYLE = `
 .alone-card p{margin:0 0 var(--os-space-2,8px);color:var(--os-muted);font-size:var(--os-text-sm,13px)}
 .alone-card .alone-actions{display:flex;flex-wrap:wrap;gap:var(--os-space-2,8px)}
 .tour-card{position:fixed;right:var(--os-space-4,16px);bottom:calc(var(--os-space-6,32px) + 48px);z-index:var(--os-z-dialog,60);width:min(360px,calc(100vw - 32px));padding:var(--os-space-4,16px)}
+:root:has(#tt-bar:not([hidden])) .tour-card{bottom:calc(var(--os-space-6,32px) + 136px)}
 .tour-card h3{margin:2px 0 6px;font-size:var(--os-text-lg,16px)}
 .tour-card .tour-progress{color:var(--os-muted)}
 .tour-card .tour-status{min-height:1.2em;margin:6px 0;color:var(--os-ok)}

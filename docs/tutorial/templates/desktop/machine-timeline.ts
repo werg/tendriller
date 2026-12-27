@@ -196,9 +196,9 @@ export function createMachineTimeline<P extends Past = Past>({ listMoments, open
 export function guardSession<S extends object>(
   session: S,
   timeline: { canWrite(): boolean },
-  { background = backgroundWrite }: { background?: (submission: { operationId?: string }) => unknown } = {},
+  { background = backgroundWrite, refusal = viewingPastError }: { background?: (submission: { operationId?: string }) => unknown; refusal?: () => Error } = {},
 ): S {
-  const refuse = () => Promise.reject(viewingPastError());
+  const refuse = () => Promise.reject(refusal());
   return new Proxy(session, {
     get(target, property) {
       const value = Reflect.get(target, property, target);

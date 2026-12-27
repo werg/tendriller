@@ -111,13 +111,15 @@ test('captureForkSeed inlines local-only derived public CAS nodes not yet held b
   await assert.rejects(captureForkSeed(fake(fakeApp), { starter: 'state', parentUrl: 'https://example.test/' }), /probe failed/);
 });
 
-test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and skips ad-hoc proc-tree/* when cleanWindows=true', async () => {
+// The Desktop binds its process trees as the family `proc-tree/*`. A Shared VM that lost that binding
+// could start no process: its notebook answered UNKNOWN_TOPIC:proc-tree/nb-… to every cell.
+for (const family of ['proc-tree/*', 'proc-tree']) test(`captureForkSeed with cleanWindows keeps the ${family} binding and its warm templates, and skips people's processes`, async () => {
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const modHash = await cas.put(new TextEncoder().encode('export default { reduce: s => ({ ok: true, state: s }) }'), [], 'public');
   const ckptHash = await cas.put(new TextEncoder().encode('warm-python-ckpt'), [], 'public');
   const bindings = new Map<string, BindRegister>([
     ['wm', fake<BindRegister>({ domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
-    ['proc-tree', fake<BindRegister>({ domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
+    [family, fake<BindRegister>({ domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
   ]);
   const engineTopics = ['wm', 'proc-tree/tpl-python-repl-1234567890ab', 'proc-tree/user-shell-99'];
   const states: Record<string, unknown> = {
@@ -133,7 +135,7 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
     logId: '2'.repeat(64),
     familyRootLogId: '2'.repeat(64),
     cas,
-    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' as const }, topics: ['wm', 'proc-tree'] }] },
+    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' as const }, topics: ['wm', family] }] },
     groupOfTopic: () => null,
     holdsGroup: () => true,
     topic: (t: string) => {
@@ -151,8 +153,10 @@ test('captureForkSeed preserves prefix-bound proc-tree/tpl-* warm templates and 
     },
   };
   const seed = await captureForkSeed(fakeApp as unknown as Parameters<typeof captureForkSeed>[0], { starter: 'state', parentUrl: 'https://example.test/', cleanWindows: true, publicWrite: true });
+  assert.ok(seed.publicBindings?.[family], 'the binding every new process starts under comes along');
   assert.ok(seed.seeds['proc-tree/tpl-python-repl-1234567890ab'], 'warm template subtopic must be captured');
   assert.ok(seed.publicBindings?.['proc-tree/tpl-python-repl-1234567890ab'], 'warm template subtopic must inherit prefix binding');
+  assert.equal(seed.publicBindings?.['proc-tree/user-shell-99'], undefined, 'nor is it bound');
   assert.equal(seed.seeds['proc-tree/user-shell-99'], undefined, 'ad-hoc user proc-tree topic must be skipped under cleanWindows');
   assert.ok(seed.publicCasRoots?.includes(ckptHash), 'warm template checkpointRoot must be included in publicCasRoots');
 

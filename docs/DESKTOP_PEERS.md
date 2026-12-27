@@ -38,6 +38,7 @@ node scripts/desktop-e2e-ci.mjs run --variant notebook --out test-results/deskto
 | moderation | `DESKTOP_MODERATION` | who can do what, terminals for members, kick, ban with undo, unban |
 | stopped | `DESKTOP_STOPPED` | a page stopped at a command: who sees it, who may take it back |
 | anon | `DESKTOP_ANON` | anonymous collaboration, links, Invite and closing |
+| fork | `DESKTOP_FORK` | a private fork of an earlier moment, back to shared, and putting the history bar away, on a desktop and a phone |
 | coop | `DESKTOP_COOP` | co-op, admission, replay and disconnect |
 | a11y | `DESKTOP_A11Y` | keyboard only, axe-core, 200% zoom and forced colours |
 | mobile | `DESKTOP_MOBILE` | a phone: one window at a time, swipes and the key bar |
