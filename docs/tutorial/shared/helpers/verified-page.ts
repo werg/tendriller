@@ -25,7 +25,11 @@ try {
     profileId: browserProfileId(configuration.applicationId),
     workerUrl: new URL('./kit-verified-worker.mjs', new URL('/_tendril/sdk/', location.origin)),
   });
-  if (invitation) void session.extensions.call('admission.redeem', [invitation]).catch(error => { place.before(say(`Your invitation could not be used. ${why(error)}`)); });
+  if (invitation) {
+    await session.extensions.call('admission.redeem', [invitation]).catch(error => {
+      place.before(say(`Your invitation could not be used. ${why(error)}`));
+    });
+  }
   const { showVerified } = await import('../vendor/verified-app/tab.js');
   // A page's money is somebody's passkey's, and the window that signs for it is the service's
   const approval = verified?.currency === undefined || !configuration.serviceOrigin ? undefined : new URL('/passkey/approve', String(configuration.serviceOrigin)).href;

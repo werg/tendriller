@@ -870,6 +870,16 @@ export function homeFacetsExtensions(
       await revokeVaultAccess(principalHex).catch(() => {});
     }
 
+    const selfDemoting = isSelf && input.tier === 'daily_delegated';
+    if (selfDemoting) {
+      // Re-seal vault boxes and sync recovery keyrings BEFORE demoting self in homeFacets,
+      // while the homeFacets reducer still recognizes this device as a vault_prover.
+      const existingVault = await readVault();
+      if (existingVault) {
+        await writeSealedVault(existingVault, self, readFacets(), deviceId);
+      }
+    }
+
     await writeTopic(app, 'homeFacets', 'register_device', {
       deviceId,
       label,
@@ -881,9 +891,11 @@ export function homeFacetsExtensions(
     });
 
     // If this device holds the vault, re-seal vault boxes so newly promoted provers get a box and downgraded devices lose theirs!
-    const existingVault = await readVault();
-    if (existingVault) {
-      await writeSealedVault(existingVault, self, readFacets(), input.tier === 'daily_delegated' ? deviceId : null);
+    if (!selfDemoting) {
+      const existingVault = await readVault();
+      if (existingVault) {
+        await writeSealedVault(existingVault, self, readFacets(), input.tier === 'daily_delegated' ? deviceId : null);
+      }
     }
 
     return readFacets().devices[deviceId];

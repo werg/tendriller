@@ -10,14 +10,14 @@
 // encrypted policy carries its label for the group's holders. Nothing names a label publicly.
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { declaredGroups, groupedTopics } from '@tendriller/core/log-groups';
 import type { PageTopicBinding } from '../../../session/log-page.ts';
 import type { TypedPageExtensions } from '../../../session/page-extensions-types.d.mts';
 import { ensureKitPackageResolution } from './kit-resolve.ts';
 import { assertPageDomain } from './page-domain.ts';
-import { PAGE_MANIFEST_FILE, pageSource } from './template-registry.ts';
+import { PAGE_MANIFEST_FILE, pageSource, resolveEntryPath } from './template-registry.ts';
 import type { Workspace } from './workspace.ts';
 
 const failure = (code: string, message: string, exit = 64) => Object.assign(Error(message), { code, exit });
@@ -41,10 +41,10 @@ export async function pageGroupDeclarations(root: string, slug: string) {
     (source.template?.manifest?.groups ? { groups: source.template.manifest.groups } : null);
   const groups = declaredGroups(manifest);
   if (!Object.keys(groups).length) return { groups, bindings: {}, imports: {} };
-  const domainPath = join(source.directory, 'domain.mjs');
-  if (!existsSync(domainPath)) throw failure('group_domain_missing', `pages/${slug} declares groups but has no domain.mjs defining their topics.`);
+  const domainPath = resolveEntryPath(source.directory, 'domain');
+  if (!domainPath) throw failure('group_domain_missing', `pages/${slug} declares groups but has no domain.ts or domain.mjs defining their topics.`);
   ensureKitPackageResolution(root);
-  const domain = assertPageDomain(await import(pathToFileURL(domainPath).href), { slug }) as {
+  const domain = assertPageDomain(await import(pathToFileURL(domainPath).href), { slug, fileName: basename(domainPath) }) as {
     topics?: Record<string, TopicBinding>;
     imports?: Record<string, string>;
   };
