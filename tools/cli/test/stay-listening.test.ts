@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import type { AttachedSession } from '../lib/agent.ts';
@@ -19,7 +19,7 @@ const write = (author: string, text: string): HeardCommand => fake<HeardCommand>
 function kitchen(t: TestContext, { chat = true } = {}) {
   const root = tempDir(t, 'stay-listening-'), secret = join(root, '.tendriller'), log: HeardCommand[] = [], waiting = new Set<() => void>();
   const posts = new Map<string, string>();
-  let broken: Error | null = null, hang = false, clock = 1_800_000_000_000;
+  let broken: Error | null = null, hang = false, cutOff = false, clock = 1_800_000_000_000;
   const ws = fake<Workspace>({ root, paths: { root, secret, agent: join(secret, 'agent'), owner: join(secret, 'agent', 'owner') }, config: { service: 'https://service.test', agent: { handle: 'cook' } },
     client: async () => ({ page: () => ({ request: async () => ({ agents: [] }) }) }) });
   const session = fake<AttachedSession>({ identity: { publicKey: hex('a') },
@@ -35,10 +35,15 @@ function kitchen(t: TestContext, { chat = true } = {}) {
         : Promise.resolve({ outcome: chat ? 'accepted' : 'rejected' }) } as never;
     },
     async *changes({ signal }: { signal?: AbortSignal } = {}) { await new Promise<void>((resolve, reject) => { waiting.add(resolve); signal?.addEventListener('abort', () => reject(signal.reason), { once: true }); }); yield {} as never; } });
-  return { ws, posts, broke: (error: Error | null) => { broken = error; }, slow: (value: boolean) => { hang = value; }, later: (ms: number) => { clock += ms; },
+  // The first look at the clock after a message was read: there the command ends
+  const now = () => {
+    if (cutOff && (JSON.parse(readFileSync(join(ws.paths.agent, 'listening', `${page.id}.stay.json`), 'utf8')) as { heard: boolean }).heard) { cutOff = false; throw Error('cut off'); }
+    return clock;
+  };
+  return { ws, posts, cut: () => { cutOff = true; }, broke: (error: Error | null) => { broken = error; }, slow: (value: boolean) => { hang = value; }, later: (ms: number) => { clock += ms; },
     person: (text: string) => { log.push(write('b', text)); for (const wake of waiting) wake(); },
     stay: (flags: Flags = {}, { me = 'conversation-1' as string | null, say, env = {} }: { me?: string | null; say?: string; env?: Record<string, string> } = {}) =>
-      stayOnPage(ws, page, { timeout: '1', stay: true, ...flags }, { sessionId: me, handle: 'cook', now: () => clock, env: { TENDRIL_NO_AUTO_AGENT: '1', ...env }, ...(say === undefined ? {} : { say }),
+      stayOnPage(ws, page, { timeout: '1', stay: true, ...flags }, { sessionId: me, handle: 'cook', now, env: { TENDRIL_NO_AUTO_AGENT: '1', ...env }, ...(say === undefined ? {} : { say }),
         attach: async () => { if (broken) throw broken; return { session, detach: async () => {} }; } }) };
 }
 const texts = (result: { heard?: { changes: { input: unknown }[] }[] }) => (result.heard ?? []).flatMap(event => event.changes.map(change => (change.input as { text: string }).text));
@@ -153,6 +158,25 @@ test('a failed round is tried again; a page that is gone or stays out of reach e
   broke(Object.assign(Error('gone'), { status: 404 }));
   await assert.rejects(stay({ round: '2' }), { hint: /page is gone/u });
   assert.equal(await readStay(ws, page.id), null);
+});
+
+test('two conversations that their host does not name are told apart, and the earlier one ends', async t => {
+  const { stay } = kitchen(t);
+  const name = (next: string) => /--agent-session (stay-[0-9a-f]{8}) --round 2/u.exec(next)?.[1] ?? assert.fail(next);
+  const first = name((await stay({}, { me: null })).next), second = name((await stay({}, { me: null })).next);
+  assert.notEqual(first, second);
+  assert.equal((await stay({ round: '2', 'agent-session': first }, { me: first })).stay.reason, 'taken-over');
+  assert.equal((await stay({ round: '2', 'agent-session': second }, { me: second })).stay.state, 'on');
+});
+
+test('a round that was cut off after it heard something can be asked for again', async t => {
+  const { stay, person, cut } = kitchen(t);
+  await stay();
+  person('salt?');
+  cut();
+  await assert.rejects(stay({ round: '2' }), /cut off/u);
+  const again = await stay({ round: '2' });
+  assert.deepEqual([texts(again), again.repeated, again.stay.round], [['salt?'], true, 3]);
 });
 
 test('a page without a chat refuses the words and the stay goes on', async t => {

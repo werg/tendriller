@@ -39,9 +39,9 @@ export interface StayRecord {
   id: string;
   pageId: string;
   slug: string;
-  /** The conversation that stays; null where its host does not name it. */
-  holder: string | null;
-  /** It named itself with `--agent-session`, so the next commands must as well. */
+  /** The conversation that stays. */
+  holder: string;
+  /** Its host does not say who it is, so the next commands do, with `--agent-session`. */
   named: boolean;
   /** Conversations that stayed before it and have not been told yet. */
   replaced: string[];
@@ -177,16 +177,18 @@ export async function stayOnPage(
   flags: Flags,
   { say, handle, now = Date.now, ...options }: ListenOptions & { say?: string; handle?: string | null; now?: () => number },
 ): Promise<StayResult> {
-  const me = options.sessionId ?? null, env = options.env ?? process.env;
+  const env = options.env ?? process.env;
+  // Where the host does not name its conversation, the next command names it: two of them must not pass for one
+  const me = options.sessionId ?? `stay-${randomUUID().slice(0, 8)}`, named = options.sessionId === null || options.sessionId === undefined || flags['agent-session'] !== undefined;
   const asked = roundOf(flags.round), limit = flags.for === undefined ? undefined : quietLimit(flags.for);
   const base = { slug: page.slug, id: page.id, timedOut: false };
   const ended = (reason: StayEnd, extra: Partial<StayResult> = {}): StayResult => ({ ...base, ...extra, stay: { state: 'ended', reason }, next: ENDED[reason] });
 
-  const session = flags['agent-session'] === undefined ? '' : ` --agent-session ${quoted(flags['agent-session'])}`;
+  const session = named ? ` --agent-session ${quoted(me)}` : '';
   /** Told once. Asked for again after that, this conversation takes the page back. */
   const replaced = () => locked(workspace, async () => {
     const record = await readStay(workspace, page.id);
-    if (!record || !me || record.holder === me || !record.replaced.includes(me)) return false;
+    if (!record || record.holder === me || !record.replaced.includes(me)) return false;
     await writeStay(workspace, { ...record, replaced: record.replaced.filter(id => id !== me) });
     return true;
   });
@@ -206,8 +208,8 @@ export async function stayOnPage(
   const { record, first, replay } = await locked(workspace, async () => {
     const before = await readStay(workspace, page.id), first = before?.holder !== me || !before;
     const record: StayRecord = first
-      ? { id: randomUUID(), pageId: page.id, slug: page.slug, holder: me, named: Boolean(session), sinceMs: now(), activeAtMs: now(), quietMs: DEFAULT_QUIET_MS, round: asked ?? 1, heard: false, nudges: 0, failures: 0, pid: null,
-        replaced: before?.holder && me ? [...before.replaced.filter(id => id !== before.holder && id !== me), before.holder].slice(-8) : [] }
+      ? { id: randomUUID(), pageId: page.id, slug: page.slug, holder: me, named, sinceMs: now(), activeAtMs: now(), quietMs: DEFAULT_QUIET_MS, round: asked ?? 1, heard: false, nudges: 0, failures: 0, pid: null,
+        replaced: before ? [...before.replaced.filter(id => id !== before.holder && id !== me), before.holder].slice(-8) : [] }
       : before;
     // Only the last round can be asked for again, and only what it heard: after an older or an empty one this goes on
     const replay = asked === record.round - 1 && record.heard;
@@ -235,7 +237,8 @@ export async function stayOnPage(
         posted = await post(opened, page, { text: say, handle, operationId, signal });
       },
       ended: async () => (await readStay(workspace, page.id))?.id !== id,
-      keep: write => change(workspace, page.id, id, async current => { await write(); return current; }),
+      // From here on this round can be asked for again, also when the command ends before it prints
+      keep: write => change(workspace, page.id, id, async current => { await write(); return { ...current, round: following, heard: true }; }),
     });
   } catch (error) {
     options.signal?.throwIfAborted();
@@ -295,7 +298,7 @@ export async function holdTurn(
     });
   }
   if (!held.length) return null;
-  const named = (record: StayRecord): string => record.named && record.holder ? ` --agent-session ${quoted(record.holder)}` : '';
+  const named = (record: StayRecord): string => record.named ? ` --agent-session ${quoted(record.holder)}` : '';
   return [
     `You are still staying on ${held.map(record => `the page ${record.slug}`).join(' and ')}, and once your turn ends nobody hears it.`,
     ...held.map(record => `Go on now: \`tendril listen ${quoted(record.slug)} --stay${named(record)} --round ${record.round}\`.`),
