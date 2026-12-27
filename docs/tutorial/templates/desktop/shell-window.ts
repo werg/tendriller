@@ -498,7 +498,9 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
               : (win.isLocal ? `Starting ${program}…` : `Starting ${program} in the shared terminal…`));
             return await startJob(effect.argv, raw, beforePrompt, { signal: stop.signal });
           }
-          if (Object.hasOwn(snapshot.wm?.apps ?? {}, cmd) && (snapshot.wm.apps[cmd] as { kind?: string }).kind === 'tui') {
+          const named = Object.hasOwn(snapshot.wm?.apps ?? {}, cmd) ? snapshot.wm.apps[cmd] as { kind?: string; by?: string } : null;
+          // One that a member registered is opened as an app: else they could take over what others type
+          if (named?.kind === 'tui' && named.by === undefined) {
             const existing = allWindows().find(w => w.isLocal === win.isLocal && w.appName === cmd && w.kind === 'tui');
             if (existing) return focusAnyWindow(existing);
             // A failure is told once (a refusal of the log by its tray, anything else here)

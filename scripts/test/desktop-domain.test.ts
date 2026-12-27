@@ -148,6 +148,17 @@ test('desktop wm guardrails protect pinned windows and enforce owner-only close'
   // Non-admin cannot registerApp
   assert.equal(wm.reduce(state, tx('bob', 'registerApp', { name: 'pi', descriptorRef: 'cas:sha256-' + 'a'.repeat(64) }), ctx()).code, 'wm:admin_only');
 
+  // A member takes a free name and keeps it; a guest takes none, and an administrator any
+  const writer = { ...ctx(), can: (cap: string) => cap === 'writer' }, app = (n: string) => ({ name: 'tool', descriptorRef: 'cas:sha256-' + n.repeat(64) });
+  const taken = wm.reduce(state, tx('bob', 'registerApp', app('a')), writer);
+  assert.equal((taken.state as unknown as { apps: Record<string, { by?: string }> }).apps.tool?.by, 'bob');
+  assert.equal(wm.reduce(taken.state, tx('bob', 'registerApp', app('b')), writer).ok, true);
+  assert.equal(wm.reduce(taken.state, tx('eve', 'registerApp', app('b')), writer).code, 'wm:admin_only');
+  assert.equal(wm.reduce(state, { ...tx('eve', 'registerApp', app('b')), guest: { account: null } }, writer).code, 'wm:admin_only');
+  const over = wm.reduce(taken.state, tx('admin', 'registerApp', app('c')), ctx({ admin: true }));
+  assert.equal((over.state as unknown as { apps: Record<string, { by?: string }> }).apps.tool?.by, undefined);
+  assert.equal(wm.reduce(over.state, tx('bob', 'registerApp', app('a')), writer).code, 'wm:admin_only');
+
   // Admin opens a pinned starter window
   let res = wm.reduce(state, tx('admin', 'openWindow', { id: 'win-starter', title: 'Canvas Demo', kind: 'canvas', pinned: true }), ctx({ admin: true }));
   assert.equal(res.ok, true);

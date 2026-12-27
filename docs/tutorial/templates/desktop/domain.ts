@@ -289,11 +289,13 @@ const implementation = {
       return {ok:true,state:cur};
     }
     if (input.action === 'registerApp') {
-      if (!admin) return { ok: false, code: 'wm:admin_only' };
       const name = typeof input.name === 'string' ? input.name.trim() : '';
+      // A member takes a free name and keeps it. The field by says that no administrator stands behind it: the shell then does not take the name for a command
+      const held = Object.hasOwn(cur.apps, name) ? cur.apps[name] : null;
+      if (!admin && (isGuest(tx) || !ctx.can('writer', tx.author) || (held && held.by !== who))) return { ok: false, code: 'wm:admin_only' };
       const descriptorRef = typeof input.descriptorRef === 'string' ? input.descriptorRef : '';
       if (!ID_RE.test(name) || !descriptorRef.startsWith('cas:sha256-')) return { ok: false, code: 'invalid_app' };
-      cur.apps[name] = { name, descriptorRef, kind: typeof input.kind === 'string' ? input.kind : 'tui' };
+      cur.apps[name] = { name, descriptorRef, kind: typeof input.kind === 'string' ? input.kind : 'tui', ...(admin ? {} : { by: who }) };
       return { ok: true, state: cur };
     }
 
@@ -985,7 +987,7 @@ export const definition = defineApplication({
       command: 'recordBuild',
     }),
     registerApp: defineCommand({
-      description: 'Register a pre-compiled proc-tree Wasm app descriptor (admin only).',
+      description: 'Register a pre-compiled proc-tree Wasm app descriptor under a name nobody has. Only you or an administrator can change it then.',
       input: {
         type: 'object',
         properties: {
