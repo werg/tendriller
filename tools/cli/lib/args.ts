@@ -14,7 +14,7 @@ const SWITCHES = [
   "plan", "force", "keep-local", "no-install", "no-binary", "no-publish", "publish-only", "republish", "no-export", "from-host", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
   "paranoid", "no-paranoid", "browser-first", "bootstrap", "init", "hand-in", "hidden", "restricted", "archived", "apply", "lift",
   // session, hub, tunnel & on-demand daemon
-  "on-demand", "no-auto-agent", "passive", "replay-pending", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
+  "on-demand", "no-auto-agent", "passive", "replay-pending", "stay", "leave", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
   // source & os
   "publish-preview", "auto", "move-log", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
   "cargo", "preview", "prune", "remove", "replace", "install", "no-build", "no-lint", "require-check", "use",
@@ -33,7 +33,7 @@ const VALUES = [
   "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "browser", "budget", "by", "caption",
   "category", "cdp", "cell", "channel", "channel-log-id", "channel-url", "cli", "close", "cmd", "code", "command", "commit", "compare-build", "context", "credential", "cursor",
   "custody", "cwd", "data", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
-  "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "from", "github",
+  "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "for", "from", "github",
   "goal", "group", "handle", "harness", "head", "helper", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
   "kind", "kit", "label", "limit", "lock", "log-id", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
   "min-age-days", "min-entries", "name", "namlu", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
@@ -41,7 +41,7 @@ const VALUES = [
   "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "policy", "port", "prefix", "preset",
   "preview-branch", "previous-kit", "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
   "read-groups", "read-keys", "read-links", "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
-  "role", "room", "rooms", "runs", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
+  "role", "room", "rooms", "round", "runs", "say", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
   "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spaces", "spec", "state", "status", "steps",
   "subdomain", "summary", "table", "tag", "target-date", "template", "text", "theme-color", "tier", "timeout",
   "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "update", "upstream", "url", "value",

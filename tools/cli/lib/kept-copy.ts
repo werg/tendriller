@@ -63,6 +63,8 @@ const MACHINE = [
   /^\.tendriller\/registrations(?:\/|$)/u,
   /^\.tendriller\/(?:bin|connections|sessions\/leases|agent\/owner)(?:\/|$)/u,
   /^\.tendriller\/agent\/(?:attach|daemon|health|kept)\.json$/u, /^\.tendriller\/agent\/spawn\.lock$/u,
+  // A stay is held by a conversation on this machine
+  /^\.tendriller\/agent\/listening\/[^/]*\.stay\.json$/u,
   /^\.tendriller\/.*\.(?:log|jsonl|sqlite(?:-[a-z]+)?)$/u,
 ];
 const isPrivate = (path: string) => path.startsWith('.tendriller/');

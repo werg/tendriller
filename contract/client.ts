@@ -202,6 +202,18 @@ async function credential(
 
 /** How long one search for another address of a page's log may take, for every call that waits on it. */
 const LOG_ROUTE_DISCOVERY_MS = 20_000;
+/**
+ * How long a page's next transport starts where an earlier one of the same client found the log. After
+ * that it tries the page's own host first again, which alone carries the live signals.
+ */
+const LOG_ROUTE_KEPT_MS = 5 * 60_000;
+
+/** What a client knows of the ways to one page's log. */
+interface KnownLogRoutes {
+  /** `agentLogUrls` of the last `log/page` answer. */
+  urls?: unknown;
+  found?: { readonly route: string; readonly reason: string; readonly atMs: number };
+}
 
 const LOG_ROUTE_REFUSED = new Set([301, 302, 303, 307, 308]);
 /** A filtering proxy's own web page in place of the page log, which answers errors as JSON. */
@@ -304,14 +316,20 @@ export function createAgentClient(
   }));
 
   const pages = new Map<string, PageClient>();
+  const logRoutes = new Map<string, KnownLogRoutes>();
   function page(id: string, { applicationId }: { applicationId?: string } = {}): PageClient {
     if (typeof id !== 'string' || !PAGE_ID.test(id)) throw new ApiError(400, { code: 'invalid_page', message: 'Expected a page identity.' });
     const key = id + ':' + (applicationId ?? '');
     const known = pages.get(key);
     if (known) return known;
     const base = `${origin}/api/agent/pages/${id}`;
-    const pageRequest = <T = unknown>(path: string, options?: RequestOptions, schema?: keyof WireContracts): Promise<T> =>
-      call<T>(base + path, options, schema);
+    const ways: KnownLogRoutes = logRoutes.get(id) ?? {};
+    logRoutes.set(id, ways);
+    const pageRequest = async <T = unknown>(path: string, options?: RequestOptions, schema?: keyof WireContracts): Promise<T> => {
+      const answer = await call<T>(base + path, options, schema);
+      if (path === '/log/page') ways.urls = (answer as { agentLogUrls?: unknown } | null | undefined)?.agentLogUrls;
+      return answer;
+    };
     // Control streams share the hub.
     const socket: PageClient['socket'] = (path, protocols = []) => getHub().socket(id, path, protocols);
     // A raw authenticated transport for helpers that take a fetch (pairing); confined to this page.
@@ -340,7 +358,8 @@ export function createAgentClient(
      * host: calls go to the page as usual, and only when that host cannot be reached at all do they
      * move, with the agent's token, to the addresses the service named for this page (`agentLogUrls`
      * in `log/page`). An answer from the page, an error included, is never retried elsewhere, and a
-     * redirect is never followed. `onRoute({ route, reason })` hears each change.
+     * redirect is never followed. `onRoute({ route, reason })` hears each change. What one transport
+     * of a page learns serves the client's next one, for a while (`LOG_ROUTE_KEPT_MS`).
      */
     const logTransport: PageClient['logTransport'] = ({ pageUrl, onRoute = () => {} }) => {
       const prefix = new URL('_tendril/log/', pageUrl.endsWith('/') ? pageUrl : `${pageUrl}/`).href;
@@ -354,16 +373,25 @@ export function createAgentClient(
       // Every waiting call shares one discovery, so it stops at its own deadline and not at one caller's
       const discover = async (): Promise<string | null> => {
         const signal = AbortSignal.timeout(LOG_ROUTE_DISCOVERY_MS);
-        const info = (await pageRequest<{ agentLogUrls?: unknown } | null>('/log/page', { signal }));
-        for (const target of agentLogRoutes(info?.agentLogUrls, { id, origin, pageUrl })) {
-          try {
-            const answer = await at(target, 'capabilities', { method: 'GET', signal });
-            await answer.body?.cancel();
-            // A parked or misrouted address may answer 200 with a web page
-            if (answer.ok && !/^text\/html/iu.test(answer.headers.get('Content-Type') ?? '')) return target;
-          } catch (error) { if (signal.aborted) throw error; }
-        }
-        return null;
+        const tried = new Set<string>();
+        const answering = async (): Promise<string | null> => {
+          for (const target of agentLogRoutes(ways.urls, { id, origin, pageUrl })) {
+            if (tried.has(target)) continue;
+            tried.add(target);
+            try {
+              const answer = await at(target, 'capabilities', { method: 'GET', signal });
+              await answer.body?.cancel();
+              // A parked or misrouted address may answer 200 with a web page
+              if (answer.ok && !/^text\/html/iu.test(answer.headers.get('Content-Type') ?? '')) return target;
+            } catch (error) { if (signal.aborted) throw error; }
+          }
+          return null;
+        };
+        // The addresses an earlier `log/page` named save asking for them; none answering, the service may name others now
+        const found = await answering();
+        if (found) return found;
+        await pageRequest('/log/page', { signal });
+        return answering();
       };
       const find = (signal: AbortSignal | null | undefined): Promise<string | null> => {
         finding ??= discover().catch(() => null).finally(() => { finding = null; });
@@ -379,6 +407,11 @@ export function createAgentClient(
         const url = typeof input === 'string' || input instanceof URL ? new URL(input).href : null;
         if (url === null || !url.startsWith(prefix)) return fetcher(input, init);
         const method = url.slice(prefix.length);
+        const kept = ways.found;
+        if (!route && kept && Date.now() - kept.atMs < LOG_ROUTE_KEPT_MS && agentLogRoutes([kept.route], { id, origin, pageUrl }).length) {
+          route = kept.route;
+          onRoute({ route, reason: kept.reason });
+        }
         if (route) {
           try {
             const answer = await at(route, method, init);
@@ -388,6 +421,7 @@ export function createAgentClient(
             if (init.signal?.aborted) throw error;
           }
           route = null; // this address stopped answering: start again from the page's own host
+          delete ways.found;
         }
         let blocked: Response | null = null;
         let failure: unknown = null;
@@ -404,10 +438,9 @@ export function createAgentClient(
         await blocked?.body?.cancel();
         if (route !== found) {
           route = found;
-          onRoute({
-            route: found,
-            reason: blocked ? `HTTP ${blocked.status}` : unreachableReason(failure as { code?: unknown; cause?: { code?: unknown } } | null | undefined),
-          });
+          const reason = blocked ? `HTTP ${blocked.status}` : unreachableReason(failure as { code?: unknown; cause?: { code?: unknown } } | null | undefined);
+          ways.found = { route: found, reason, atMs: Date.now() };
+          onRoute({ route: found, reason });
         }
         return at(found, method, init);
       };

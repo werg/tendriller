@@ -39,7 +39,7 @@ test('a page is heard before it is published: the log is reached, then the agent
   assert.equal(calls.length, 1);
   assert.deepEqual({ ...listening, now: undefined, next: undefined, note: undefined }, { state: 'open', since: 'before-publication', log: 'page-host', host: 'unknown', holds: 'turn', idleWake: 'not-established',
     agent: { mode: 'on-demand', started: true }, now: undefined, next: undefined, note: undefined });
-  assert.match(listening.now ?? '', /tendril listen kitchen --timeout 45/u);
+  assert.match(listening.now ?? '', /tendril listen kitchen --stay` now.*Do not end your turn/u);
   // The lease keeps the program alive after the creating command has ended
   assert.deepEqual((await sweepLeases(ws)).active.map(lease => [lease.sessionId, lease.slug]), [['page:kitchen', 'kitchen']]);
   assert.equal((await beginListening(workspace(t, { reach: { reachable: true, route: 'https://pages.test/api/agent/pages/abcdefghijkl/log' } }), page, { env, ensure: running([]) })).log, 'service-route');

@@ -229,6 +229,8 @@ Commands find the workspace from `--workspace DIR`, `TENDRIL_WORKSPACE`, the nea
 ```sh
 tendril page new notes [--name "Shared notes"] [--icon 📝] [--theme-color "#165c43"]   # create a page granted to this agent
 tendril listen [notes] [--timeout 1800] [--replay-pending]   # wait until a person writes to the page, print it, exit
+tendril listen notes --stay [--round N] [--say TEXT|-] [--for 2h|always]   # one round of staying on the page, then the next command
+tendril listen notes --leave [--say TEXT|-]      # stop staying
 tendril page info notes [--show-url]             # page metadata & URL (alias for --page notes info)
 tendril page export notes [OUT_FILE]             # export all readable zero-arg queries to a 0600 JSON snapshot
 tendril page grant garden PAGE_ID                # register a page the owner granted
@@ -273,7 +275,10 @@ this machine, start the agent program on demand and report `listening`. They sto
 page that is already open returns `resumed: true`; with other settings than the page has it is refused as
 `page_already_initialized`, and `page access`, `page paranoid` or `page owner-grant` change them. `tendril listen` waits
 up to `--timeout` seconds (0 to 86400, default 1800; 0 checks once) and keeps its place between
-calls; `--replay-pending` prints the last batch again. See
+calls; `--replay-pending` prints the last batch again. `--stay` is for a host where nothing wakes an
+idle conversation: it listens one round, `--say` posts in the page's chat first (`-` reads the text
+from standard input), and the result names the next command until the stay ends
+([Stay on the page](../CONVERSATION_DELIVERY.md#stay-on-the-page)). See
 [Conversation delivery](../CONVERSATION_DELIVERY.md#listening-starts-with-page-creation).
 
 Any registered page opens directly via `openNativePage(context)` with zero local `pages/<slug>/agent.mjs` boilerplate required; `tendril page init <slug>` initializes its log when creating new pages locally.

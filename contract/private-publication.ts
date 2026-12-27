@@ -4,9 +4,10 @@
 // Tendriller boot shell, Worker and shared runtime chunks. The page's own app (its HTML, modules,
 // CSS, private params and assets) is a private release of a key group:
 //
-// - every file is the group's private content (`app.content.put(bytes, { visibility: 'private',
-//   group })`): sealed under the group's epoch key, its ciphertext published to the log service as
-//   public CAS nodes no one without the key can read. `files[].content` names it.
+// - every file is the group's private content (as `app.content.put(bytes, { visibility: 'private',
+//   group })` stores it, all of them in one upload): sealed under the group's epoch key, its
+//   ciphertext published to the log service as public CAS nodes no one without the key can read.
+//   `files[].content` names it.
 // - the release record (paths, hashes, the content references, entry, CSS and params) is the
 //   state of the domain's encrypted topic `tendriller.releases` (`tendriller.releases.<domain>` for
 //   a declared group's domain), bound to the releases program below: only members of the group
@@ -26,7 +27,7 @@
 // Group keys never leave the session that holds them.
 import type { DomainRecord, LogApplicationSession } from '@chronolog/peer-session';
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
-import type { ContentRef } from './content-batch.ts';
+import { putContentBatch, type ContentRef } from './content-batch.ts';
 
 /**
  * One file of a private release: `content` names its bytes (private content, or on a public page a public blob).
@@ -114,6 +115,15 @@ export interface PublishedPrivateRelease {
   readonly unchanged?: true;
   readonly opId?: string | null;
   readonly final?: false;
+}
+
+/** A releases topic's binding (`bindTopic`). */
+export interface ReleasesBinding {
+  readonly domain: string;
+  readonly topic: string;
+  readonly module: string;
+  readonly exportName: 'default';
+  readonly imports: Record<string, string>;
 }
 
 /** A domain that keeps app releases (`releaseDomains`): `group` is null for a public one. */
@@ -456,16 +466,34 @@ export function resolveEncryptedBranch({
 const releasesState = (app: LogApplicationSession, topic: string): PrivateReleasesState | null | undefined =>
   app.topic(topic) as PrivateReleasesState | null | undefined;
 
-async function ensureReleasesBound(app: LogApplicationSession, { domain }: { readonly domain: string }): Promise<string> {
+/** The binding of a domain's releases topic, or null when the log has it. */
+async function releasesBinding(app: LogApplicationSession, { domain }: { readonly domain: string }): Promise<ReleasesBinding | null> {
   const topic = releasesTopic(domain);
   const map = await contentImports(app.cas, { [RELEASES_MODULE]: RELEASES_SOURCE });
   const module = map[RELEASES_MODULE];
   if (module === undefined) throw fail('private_release_module_missing', 'Private releases module import is missing.');
   const bound = app.session.authority?.latest().registers.bindings.get(topic);
-  if (bound?.module === module && bound.domain === domain) return topic;
-  const result = await app.session.bindTopic({ domain, topic, module, exportName: 'default', imports: map });
-  if (result.ok === false) throw fail(result.code ?? 'private_release_bind_refused', `Binding the private releases of ${domain} was refused: ${result.code}`);
-  return topic;
+  return bound?.module === module && bound.domain === domain ? null : { domain, topic, module, exportName: 'default', imports: map };
+}
+
+async function ensureReleasesBound(app: LogApplicationSession, target: { readonly domain: string }): Promise<string> {
+  const binding = await releasesBinding(app, target);
+  if (binding) {
+    const result = await app.session.bindTopic(binding);
+    if (result.ok === false) throw fail(result.code ?? 'private_release_bind_refused', `Binding the private releases of ${target.domain} was refused: ${result.code}`);
+  }
+  return releasesTopic(target.domain);
+}
+
+/**
+ * What a new private page binds for its app's releases, for a setup that binds its other topics at
+ * the same time: the first publication then finds the topic bound and has no authority write of its
+ * own to wait for. Empty on a public page, and where the topic is bound.
+ */
+export async function initialReleaseBindings(app: LogApplicationSession): Promise<ReleasesBinding[]> {
+  const own = privateDomains(app).find(d => d.key === 'default');
+  const binding = own ? await releasesBinding(app, own) : null;
+  return binding ? [binding] : [];
 }
 
 /**
@@ -506,18 +534,21 @@ async function sealPrivateRelease(
   // The owner may have let this device in a moment ago
   if (!readsDomain(app, target)) await app.sync().catch(() => {});
   if (!readsDomain(app, target)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key, so it cannot publish its private release.');
-  const out: PrivateReleaseFile[] = [];
-  for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
-    signal?.throwIfAborted?.();
-    const bytes = file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes);
-    const type = file.type ?? typeOf(file.path);
-    // A public page's app is public content: what it serves, anyone may read
-    const content = target.public
-      ? await app.content.put(bytes, { visibility: 'public', mediaType: type, ...(signal ? { signal } : {}) })
-      : await app.content.put(bytes, { visibility: 'private', deduplicate: true, mediaType: type,
-        ...(target.key === 'default' || target.group === null ? {} : { group: target.group }), ...(signal ? { signal } : {}) });
-    out.push({ path: file.path, hash: await sha256Hex(bytes), size: bytes.byteLength, type, content: JSON.parse(JSON.stringify(content)) as ContentRef });
-  }
+  signal?.throwIfAborted?.();
+  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)).map(file => ({
+    path: file.path,
+    bytes: file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes),
+    mediaType: file.type ?? typeOf(file.path),
+  }));
+  // One upload carries them all: a request per file, one after another, took most of a publication
+  // over a slow line. A public page's app is public content: what it serves, anyone may read
+  const contents = await putContentBatch(app, sorted, target.public
+    ? { visibility: 'public' }
+    : { visibility: 'private', deduplicate: true, ...(target.key === 'default' || target.group === null ? {} : { group: target.group }) });
+  signal?.throwIfAborted?.();
+  const out: PrivateReleaseFile[] = await Promise.all(sorted.map(async ({ path, bytes, mediaType }, i) => ({
+    path, hash: await sha256Hex(bytes), size: bytes.byteLength, type: mediaType, content: JSON.parse(JSON.stringify(contents[i])) as ContentRef,
+  })));
   // Readers fetch the ciphertext from the log service: it must be there before the release names it
   if (app.content.unpublished > 0) await app.sync().catch(() => {});
   if (app.content.unpublished > 0) throw fail('private_release_upload_incomplete', 'The encrypted files did not reach the page host yet. Retry when it is reachable.');

@@ -4,6 +4,7 @@
 // gives the owner's account the owner role once someone claims the page. A browser-first page
 // (`browserFirst: true`) leaves the log to the owner's first browser.
 import { accessOf, ownerGrantOf, setAccess, setOwnerGrant } from '@tendriller/core/log-admission';
+import { initialReleaseBindings } from '@tendriller/core/private-publication';
 import { openNativePage } from '../native-page.ts';
 import type { PageContext } from '../local.ts';
 import type { provisionDeclarativeSandbox } from './wasm-os-setup.ts';
@@ -100,10 +101,13 @@ export async function initializePageData(
         }
       }
       if (Object.keys(reserved).length > 0) effectiveTopics = { ...(topics ?? {}), ...reserved };
-      provisionSandbox = owner => setup.provisionDeclarativeSandbox(owner.app, sandboxSpec, {
+      provisionSandbox = async owner => setup.provisionDeclarativeSandbox(owner.app, sandboxSpec, {
         callerDir: sandboxSpec.callerDir ?? null,
         host: context.host ?? null,
         sync: false,
+        // On a new log the app's topics and its releases topic are bound in the sandbox's own fact:
+        // each authority write is an upload and a submission that the next one waits for
+        ...(owner.initialBindings ? { initialBindings: [...owner.initialBindings, ...await initialReleaseBindings(owner.app)] } : {}),
       });
     }
   }
@@ -148,6 +152,11 @@ export async function initializePageData(
     // groups start unkeyed (epoch 0) with zero key material ever created on the agent.
     const deferHandover = Boolean(paranoid || grantRole || access !== null || withOwner || provisionSandbox);
     const owner = await openNativePage(context, {
+      // This session writes the page's first data and closes. It syncs when it writes, and does not ask
+      // for news every two seconds meanwhile: where the live signal socket is out of reach, that polling
+      // sent a slow authority write a second time and made the next one wait for it
+      syncIntervalMs: 0,
+      ...(provisionSandbox ? { deferInitialBindings: true } : {}),
       ...open,
       ...(deferHandover ? { deferHandover: true } : {}),
       imports,

@@ -198,6 +198,17 @@ test('a stalled terminal job offers the way out: retry the network wait, or stop
   assert.equal(diagnoseStalledJob(fake({ argv: ['npm'], status: 'yielded', step: 12 }), { pid: 'npm-1', elapsedMs: 25_000 })?.action, 'stop');
 });
 
+test('the terminal names the site that Node waits for, and nothing once the answer comes', async () => {
+  const { describeRunningJob, diagnoseStalledJob } = await import('../../docs/tutorial/templates/desktop/shell-window.ts');
+  const node = (n: number): Parameters<typeof describeRunningJob>[0] => fake({
+    argv: ['npm'], status: 'waiting', waitReason: 'input', owner: 'me', exchanges: [{ id: 1, method: 'GET', url: 'https://registry.npmjs.org/ed', n }],
+  });
+  assert.equal(describeRunningJob(node(0), { me: ['me'] }), 'npm · waiting for network access (registry.npmjs.org)…');
+  assert.match(describeRunningJob(node(0), { me: ['you'], who: () => 'Ann' }), /waiting for Ann to allow/u);
+  assert.equal(diagnoseStalledJob(node(0), { elapsedMs: 16_000, me: ['me'] })?.action, 'retry-network');
+  assert.doesNotMatch(describeRunningJob(node(2), { me: ['me'] }), /network/u);
+});
+
 test('the shell keeps what a program printed when it ends, but not the screen of an editor', async () => {
   const { printedText } = await import('../../docs/tutorial/templates/desktop/shell-window.ts');
   const ended = (stdout: string) => printedText({ status: 'exited', stdout } as ProcRecord);

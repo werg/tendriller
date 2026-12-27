@@ -282,6 +282,9 @@ their messages will be handled unattended.
 | Idle push (between turns) | Background task `tendril session wait` (re-arm after each message) | Background `tendril session wait` or `consumers/codex-queue.mjs` | Non-daemon background `run_command` (`IsDaemon: false`) running `tendril session wait` (reactive wakeup; re-arm after each message) |
 | Trust / prerequisites | Project hooks prompt once | Repo must be trusted in `~/.codex/config.toml` + approve repo hooks once | `.agents/hooks.json` loads automatically |
 
+The `Stop` hook also holds an agent that [stays on a page](CONVERSATION_DELIVERY.md#stay-on-the-page)
+(`tendril listen <slug> --stay`): it sends the agent back to listen, at most twice without a round in between.
+
 Every hook reads stdin JSON, identifies the harness, attaches to the shared client for a
 single bounded read when a session page is active, never blocks the session on failure
 (prints nothing and exits `0`), and deduplicates delivered messages in
