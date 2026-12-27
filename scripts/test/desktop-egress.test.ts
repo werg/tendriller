@@ -307,7 +307,7 @@ for (const isPrivate of [true, false]) {
       ...(isPrivate ? { initialGroups: [groupEpoch(group, key)] } : {}),
       domains: [{ domain: 'app', isDefaultDomain: true, privacy: { content: isPrivate ? { group } : 'public' }, topics: ['vfs', 'os/desktop', 'procs'] }],
     });
-    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: true } });
+    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: 'own' } });
     t.after(() => app.close());
     if (isPrivate) app.session.setGroupKey(group, key);
     await app.sync();

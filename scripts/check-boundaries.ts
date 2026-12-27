@@ -45,6 +45,12 @@ const contractCodecImports = new Map<string, Set<string>>([
   ['contract/page-env.ts', new Set(['@chronolog/peer-session/kernel'])],
   // A page stopped at a command: Chronolog OS says which one, loaded only once a page stopped
   ['contract/page-stops.ts', new Set(['@chronolog/wasm-os/stopped'])],
+  // A run that installs packages is written again with them, as Chronolog OS does it: its types, and the
+  // module itself loaded only by such a run
+  ['contract/os-run.ts', new Set(['@chronolog/wasm-os/shapes', '@chronolog/peer-session/log-service'])],
+  ['contract/os-packages.ts', new Set(['@chronolog/wasm-os/browser'])],
+  // Key handoffs and content requests load these parts of Chronolog only when used
+  ['contract/chronolog-keys.ts', new Set(['@chronolog/peer-session'])],
   // A run's output that is a blob (large, or not text) is read as Chronolog OS records it
   ['contract/sandbox-tools.ts', new Set(['@chronolog/wasm-os/run-output', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   ['contract/proc-debugger.ts', new Set(['@chronolog/wasm-os/run-output'])],
@@ -105,7 +111,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) {
       const allowedChronolog =
         (authorityImports.has(rel) && portableAuthority.has(spec)) ||
         // Explicit key handoffs load the portable HPKE owner only when used.
-        (['contract/key-envelope.ts', 'server/src/mcp-crypto.ts'].includes(rel) && spec === '@chronolog/peer-session') ||
+        (rel === 'server/src/mcp-crypto.ts' && spec === '@chronolog/peer-session') ||
         contractCodecImports.get(rel)?.has(spec) ||
         (['server/src/log-service.ts', 'server/src/log-r2-store.ts', 'server/src/log-edge.ts', 'server/src/notary-signals.ts', 'server/src/notary-log.ts', 'server/src/log-authority.ts', 'server/src/wasm.d.ts', 'server/src/shared-content.ts'].includes(rel) && spec === '@chronolog/peer-session/log-service') ||
         // The host's one reader of page authority: Chronolog exports its grant vocabulary (roles,

@@ -1,9 +1,9 @@
 // Game canvases in words, from each game's own state, for screen readers: a description the
 // canvas points to (read when the reader asks or focuses the canvas), and a few events worth
 // saying without being asked. Updated at a calm rate, never per frame. Joins and leaves are
-// already spoken by the lobby feed (simulation-view.ts), so they are not repeated here.
+// already spoken by the lobby feed (live-view.ts), so they are not repeated here.
 import { announce } from './desktop-design.ts';
-import { seatColour } from './sim-lobby.ts';
+import { seatColour } from './game-lobby.ts';
 
 const SPEED: Readonly<Record<number, string>> = { 1: 'fast', 2: 'normal', 4: 'slow', 8: 'very slow' };
 const count = (n: unknown) => Number(n ?? 0).toLocaleString('en-US');
@@ -35,7 +35,7 @@ export interface GameState {
   title?: string;
 }
 
-/** "Playing: you (green), Ada (indigo)." from the lobby's players (sim-lobby.ts lobbyView().players). */
+/** "Playing: you (green), Ada (indigo)." from the lobby's players (game-lobby.ts lobbyView().players). */
 export function whoText(players: readonly Player[] = []): string {
   return players.length ? 'Playing: ' + players.map(p => `${p.here ? 'you' : p.name} (${p.colourName})`).join(', ') + '.' : 'No one is playing.';
 }
@@ -53,8 +53,8 @@ export function describeLife({ values = {}, cursor = null, players = [] }: { val
   return text + ' ' + whoText(players);
 }
 
-/** Doom Clone: your health, armor and ammo, or those of the first player, whom a watcher follows. */
-export function describeDoom({ values = {}, seat = -1, players = [], title = 'Doom Clone' }: { values?: GameValues; seat?: number; players?: readonly Player[]; title?: string } = {}): string {
+/** Freedoom: your health, armor and ammo, or those of the first player, whom a watcher follows. */
+export function describeFreedoom({ values = {}, seat = -1, players = [], title = 'Freedoom' }: { values?: GameValues; seat?: number; players?: readonly Player[]; title?: string } = {}): string {
   const who = seat >= 0 ? 'You' : `Watching the ${seatColour(0)?.name ?? 'first'} player`;
   const health = values.health ?? 0;
   const state = health <= 0 ? 'down' : `health ${count(health)}, armor ${count(values.armor)}, ammo ${count(values.ammo)}`;
@@ -70,7 +70,7 @@ export function gameEvents(kind: string | undefined, before: GameState | null | 
     if (!a.paused && b.paused) said.push('Paused');
     if (a.paused && !b.paused) said.push('Running');
     if ((a.alive ?? 0) > 0 && (b.alive ?? 0) === 0) said.push('The board is empty');
-  } else if (kind === 'doom' && (after.seat ?? -1) >= 0 && before.seat === after.seat) {
+  } else if (kind === 'freedoom' && (after.seat ?? -1) >= 0 && before.seat === after.seat) {
     const was = a.health ?? NaN, now = b.health ?? NaN;
     if (was > 0 && now <= 0) said.push('You are down');
     else if (was > 25 && now > 0 && now <= 25) said.push(`Health low: ${now}`);
@@ -96,7 +96,7 @@ export interface CanvasDescriptionOptions {
  */
 export function mountCanvasDescription(
   canvas: HTMLCanvasElement,
-  { kind, read, every = 2000, describe = kind === 'life' ? describeLife : describeDoom, say = text => announce(text), doc = canvas.ownerDocument }: CanvasDescriptionOptions = {},
+  { kind, read, every = 2000, describe = kind === 'life' ? describeLife : describeFreedoom, say = text => announce(text), doc = canvas.ownerDocument }: CanvasDescriptionOptions = {},
 ) {
   const text = doc.createElement('p');
   text.className = 'os-sr-only';

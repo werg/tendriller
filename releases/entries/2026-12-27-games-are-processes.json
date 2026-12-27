@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-27-games-are-processes",
+  "date": "2026-12-27",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Desktop games are processes you can replay and fork; members install packages without a vote",
+  "summary": "Freedoom and the Game of Life now run as ordinary Chronolog OS processes, played over direct links between the players' browsers. In a Shared VM, `pkg add` installs at once.",
+  "body": "A game's inputs go to the page's log a stretch at a time. Anybody can replay it from there, or fork it at an earlier moment and play on. When an administrator kicks somebody, their seat in a game is free at once.\n\nA member's `pkg add figlet` in the terminal installs for everyone without asking. A name that the image has, or that another member installed, still needs a vote.\n\nFor your own pages and tools: the kit helper `simulation-runtime` is gone, and a live process of Chronolog OS takes its place (`openLiveSession` in `@chronolog/wasm-os/live-session`). `attest` of a run is `true` or `false`. `\"deferred\"` is gone, because every run is now sent before it is computed.",
+  "docs_url": "/docs/WASM_OS_INTEGRATION.md",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

@@ -17,7 +17,7 @@ import {
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import type { SettlementPolicy } from '@chronolog/peer-session/log-service';
-import type { ApplicationDefinition } from '@chronolog/peer-session';
+import type { ApplicationDefinition, LogBranch } from '@chronolog/peer-session';
 import type { QuickJsSandbox } from '@chronolog/peer-session/sandbox';
 import { serveBrowserOwner, TAB_OWNER_PROTOCOL } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
@@ -61,6 +61,8 @@ export interface PageWorkerExtension {
   methods?: Record<string, Method>;
   access?: Record<string, Access>;
   exportTopicToApp?: (domain?: string | null, topic?: string) => Promise<unknown>;
+  /** The visitor's private workspace, or the private fork with that id (`localSandbox`). */
+  branch?: (fork?: string | null) => Promise<LogBranch>;
   close?: () => unknown;
 }
 
@@ -74,6 +76,8 @@ export interface PageWorkerContext {
   sandbox: QuickJsSandbox;
   builtins: ReturnType<typeof createBuiltinRuntime>;
   warmRunLane: () => unknown;
+  /** The visitor's private workspace, or the private fork with that id. */
+  privateBranch: (fork?: string | null) => Promise<LogBranch>;
 }
 
 export interface OsToolsConfig {
@@ -380,6 +384,7 @@ function lazyLocalSandbox({ app, names }: Pick<Parameters<typeof import('./local
   return {
     methods,
     access,
+    branch: async (fork: string | null = null) => (await ensure()).branch(null, fork),
     async exportTopicToApp(domain: string | null = null, topic: string = 'vfs') {
       if (!instance) return null;
       return instance.exportTopicToApp(domain, topic);
@@ -674,7 +679,8 @@ export function servePageWorker({
             const methodMap = methods as Record<string, Method>;
             const dynamicClosers: (() => unknown)[] = [];
             const loadedPlugins = new Set<unknown>();
-            const extensionCtx = (): PageWorkerContext => ({ app: opened.app, identity: opened.identity, names: opened.names, base, configuration, sandbox, builtins, warmRunLane: () => workerRunLane().warm?.() });
+            const extensionCtx = (): PageWorkerContext => ({ app: opened.app, identity: opened.identity, names: opened.names, base, configuration, sandbox, builtins, warmRunLane: () => workerRunLane().warm?.(),
+              privateBranch: fork => local?.branch?.(fork) ?? Promise.reject(new Error('This page has no private workspace.')) });
             const attachRegistered = (extension: PageWorkerExtension | null | undefined | void) => {
               const registered = extension as PageWorkerExtension | null | undefined;
               if (registered?.methods) Object.assign(methods, registered.methods);

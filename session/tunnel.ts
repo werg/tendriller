@@ -414,7 +414,7 @@ function relayEndpoint(session: TunnelSession, tunnelId: string) {
   };
   const local = async () => {
     if (closed) throw fail('TUNNEL_CLOSED');
-    return localKeys ??= import('@chronolog/peer-session').then(({ createWrapKeyPair }) => createWrapKeyPair()).then(async pair => {
+    return localKeys ??= import('../contract/chronolog-keys.ts').then(({ createWrapKeyPair }) => createWrapKeyPair()).then(async pair => {
       if (closed) { pair.privateKey.fill(0); throw fail('TUNNEL_CLOSED'); }
       return { ...pair, hash: await fingerprint(pair.publicKey) };
     });

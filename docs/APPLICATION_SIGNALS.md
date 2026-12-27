@@ -57,12 +57,11 @@ The desktop puts each shared window it shows in its own group (`joinWindowGroup`
 `@tendriller/kit/helpers/window-group`, topic `window/<id>`): showing the window joins, hiding or
 closing it leaves. Its live input drafts, canvas cursors and previews go to that group alone, so
 they reach exactly the devices that have the window open, and its titlebar shows them
-(`presenceViewers`). The desktop's real-time simulations (Freedoom co-op, Game of Life) send each
-seat's inputs to the window's group with the kit's `simulation-runtime`: every frame repeats the
-inputs no peer has acknowledged yet, so a lost frame costs nothing, and a replica that lacks an
-input predicts it and rolls back when it arrives. The same inputs are committed to the log, which
-seals them; nobody leads and nobody waits. `createOrderedLane` remains for protocols that need
-every packet in order.
+(`presenceViewers`). The desktop's real-time games (Freedoom, Game of Life) are processes of the
+OS, and play over their process tree's topic instead: Chronolog's live topics (`openLiveTopic`)
+send each player's inputs to whoever has the tree open, repeat what no peer has acknowledged yet,
+and go back when a late input comes. The log gets the same inputs a stretch at a time; nobody leads
+and nobody waits. `createOrderedLane` remains for protocols that need every packet in order.
 
 ## The page presence
 

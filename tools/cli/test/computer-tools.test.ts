@@ -91,13 +91,13 @@ test('a lost promotion response retires the handle instead of silently resubmitt
 
 test('only explicit governance actions reach the page builder topic', async () => {
   const { call, calls } = fixture();
-  const args = { action: 'attest', input: { action: 'configure', claims: [], challenge: 'id' } };
+  const args = { action: 'vote', input: { action: 'configure', outputRef: 'ref', challenge: 'id' } };
   await call('builder_decide', args);
   assert.deepEqual(calls[0], ['simulate', {
     updates: [{
       topic: '$builders',
-      command: 'attest',
-      input: { action: 'attest', claims: [], challenge: 'id' },
+      command: 'vote',
+      input: { action: 'vote', outputRef: 'ref', challenge: 'id' },
     }],
   }]);
   await assert.rejects(call('builder_decide', { ...args, action: 'prove' }), { code: 'invalid_arguments' });

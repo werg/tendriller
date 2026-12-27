@@ -131,15 +131,6 @@ export function joinProcessGroup(session: WindowSession, rootPid: string): Reado
   return wrapTopicGroup(session, { topic: processTreeTopic(rootPid), interest: true, requireSignals: false });
 }
 
-// A fixed-tick simulation has no POSIX process. The creation order distinguishes
-// a reopened window from packets still in flight for its previous match.
-export function joinSimulationGroup(session: WindowSession, { id, order }: { id: string; order: number }): Readonly<WindowGroup> {
-  if (!/^[A-Za-z0-9._-]{1,64}$/u.test(id ?? '') || !Number.isSafeInteger(order) || order < 0) {
-    throw new TypeError('A simulation needs a window instance');
-  }
-  return wrapTopicGroup(session, { topic: `simulation/${order}/${id}`, interest: false, requireSignals: true });
-}
-
 /**
  * Ordered, reliable lane over a group's disposable signals (delegated to Chronolog).
  */

@@ -54,16 +54,11 @@ reducer over the log-backed machine state, with three latency optimizations:
    empty). Pure read-only commands finish at once with a `local (read-only)` badge, write no fact
    and cause no contention with other writers. Refused writes (for example into someone else's
    `/home/<other>`) also fail fast locally.
-2. **Shared-computer fast path (`attest: 'deferred'`).** When a command modifies shared state,
-   blocking inline attestation would stall the submitter's tab while it computes before sending
-   the intent, and two people typing concurrently would race on stale read-sets. `page.mjs`
-   submits shared-computer runs with `attest: 'deferred'`: the intent is signed and sent at once.
-   Concurrent intents sort by their signed `(authorTime, factId)`. The fastest executor (or the
-   submitter's background sync) executes the derivation once against the command's predecessor
-   state and publishes a standalone execution claim (`publishAttestations()`, also for signed-in
-   guests, scoped to their own `factId`). Every trusting tab adopts it with no local re-execution.
-   Use `attest: 'deferred'` for interactive shared-computer commands; keep `attest: true` when
-   promoting already-computed `localBranch.publish()` work or single-writer offline batches.
+2. **Shared-computer fast path.** A command that modifies shared state is signed and sent before
+   it runs here, so nobody waits for the submitter's tab to compute. Concurrent commands sort by
+   their signed `(authorTime, factId)`. With `attest: true` a signed claim of what the command came
+   to follows in an entry of its own, and a tab that trusts the submitter takes it instead of
+   running the command again.
 3. **Local ephemeral branches ("try locally").** `session.branch({ domain: 'os' })` keeps `/tmp`,
    working state and drive writes in this tab without touching the shared log. `Publish` promotes
    the pending entries to the shared log (reusing the derivations computed locally), `Reset`

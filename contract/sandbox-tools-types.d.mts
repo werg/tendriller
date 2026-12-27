@@ -49,7 +49,8 @@ export interface SandboxWriter extends SandboxReader {
   submit(submission: LogSubmission & { readonly domain?: string }): Promise<{
     materialized(): Promise<{ readonly outcome: string; readonly rejectionCode?: string | null }>;
   }>;
-  simulate?(submission: Pick<LogSubmission, 'updates'>): Promise<LogSimulation>;
+  simulate?(submission: Pick<LogSubmission, 'updates' | 'content'>): Promise<LogSimulation>;
+  scopeOperationId?(operationId: string): string;
   sync?(): Promise<void>;
   readView?(): Promise<{
     queryMany?(requests: readonly { readonly topic: string; readonly input?: unknown }[]): Promise<readonly ({ readonly ok: true; readonly value: unknown } | { readonly ok: false })[]>;
@@ -120,7 +121,7 @@ export interface DriveCommand {
   };
 }
 /** What one accepted command answers in its outcome (`outcomes[i].result`); `opId` names its write. */
-export interface OsRunOutcome { readonly opId?: string; readonly result?: SandboxCommandResult | null; readonly unsaved?: readonly DriveCommand[] }
+export interface OsRunOutcome { readonly opId?: string; /** What it installed, by name; null: removed. */ readonly packages?: Readonly<Record<string, string | null>>; readonly result?: SandboxCommandResult | null; readonly unsaved?: readonly DriveCommand[] }
 /** Commands one topic sent to another with its fold answer (`outcomes[i].applies`). */
 export interface SentTopicCommands { readonly topic: string; readonly commands: readonly DriveCommand[] }
 /** The state of an `os/<name>` topic, as the tools read it after a run. */
@@ -267,7 +268,7 @@ export interface InvokeLogToolOptions {
   preview?: boolean;
   /** `auto` and `smart` run a command that looks read-only without writing it to the log. */
   ephemeral?: string;
-  attest?: boolean | 'deferred';
+  attest?: boolean;
   operationId?: string;
 }
 /** What `invokeLogTool` did. `result` is the program's for an OS or VM topic's `run`. */

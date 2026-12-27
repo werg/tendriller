@@ -7,18 +7,16 @@ import { intervening } from './rebase.ts';
 import { replayAtHead } from './gui-replay.ts';
 import { readStep, type StepSession } from './step-program.ts';
 import { mountPackage, type PackageWindow } from './package-view.ts';
-import { mountSimulation, type SimApp } from './simulation-view.ts';
 import { builtin } from './app-frame.ts';
 import type { FrameCallbacks } from './app-frame.ts';
 import { builtinIsReady, type BuiltinApp } from './app-assets.ts';
 import { record, readPoint, writePoint, type PointOperation, type PointSession, type SharedPoint } from './shared-points.ts';
 import { mountLocalApp, type TimelineSaves, type TimelineWindow } from './app-timeline.ts';
 import { frameSeats } from './turn-seats.ts';
-import { seatClaimRetryMs, turnSeatClaim, type Places } from './sim-lobby.ts';
+import { seatClaimRetryMs, turnSeatClaim } from './game-lobby.ts';
 import { keyName } from './trust-ui.ts';
 import { appSaves, encode, type SaveAction, type SaveBranch, type SaveEntry } from './app-saves.ts';
 import type { DesktopWindow } from './desktop-store.ts';
-import type { SimWindow } from './sim-tape.ts';
 
 export type { DesktopWindow, BuiltinApp, SaveAction, SaveEntry, SharedPoint };
 /** A shared window's checkpoints as `record` reads them off a gui window, which has its app and build. */
@@ -28,7 +26,6 @@ export type DeviceCopy = SaveBranch;
 /** A shared app window: the `wm` topic opens it with its app, build and points. */
 export type GuiWindow = DesktopWindow & { appName: string; build: string; points: SharedPoint[] };
 export type Packed = Awaited<ReturnType<typeof encode>>;
-export type Seat = Places[number];
 /** What the window's status line shows (null: nothing). */
 export type SetStatus = (state: { phase: string; text: string } | null) => unknown;
 /** What a new window opens with: a tour, or a saved state to start from. */
@@ -98,7 +95,7 @@ export interface SharedGuiOptions {
   canWrite: () => boolean;
   refresh: () => Promise<unknown>;
   setSeat: (claim: { id: string; client: string; join: boolean; slot?: number; epoch?: number }) => unknown;
-  open: (args: { kind: 'gui'; id: string; appName: string; build: string; title: string; source?: unknown; recording?: unknown }) => unknown;
+  open: (args: { kind: 'gui'; id: string; appName: string; build: string; title: string; source?: unknown }) => unknown;
   focus: (win: DesktopWindow) => unknown;
   page: string;
   resumeRecovery: (record: DeviceCopy) => unknown;
@@ -109,7 +106,6 @@ export interface SharedGuiOptions {
   mountTimeline?: typeof mountLocalApp;
   kernelFor?: ((win: DesktopWindow, mode: 'shared') => FrameCallbacks['kernel']) | null;
   subscribeKernelStatus?: ((mode: 'shared', which: { pid: string | null; winId: string }, listener: (status: unknown) => unknown) => (() => void) | null | undefined) | null;
-  windowOf?: (id: string) => DesktopWindow | null | undefined;
   pictures?: boolean;
   contentVisibility?: string | null;
   activity?: {
@@ -139,8 +135,6 @@ export function sharedGui({
   mountTimeline = mountLocalApp,
   kernelFor = null,
   subscribeKernelStatus = null,
-  // Another shared window's record in the log's window list, by id (null: not there)
-  windowOf = () => null,
   // Sign a picture of the window into each save. Chronolog takes one on a public domain only:
   // anyone may read a preview, so a private page's saves carry none (PREVIEW_PRIVATE_DOMAIN).
   pictures = true,
@@ -157,7 +151,7 @@ export function sharedGui({
     app: { id: string; build: string; title: string },
     tour?: unknown,
     source?: unknown,
-    { seed = null, recording = null }: { seed?: unknown; recording?: unknown } = {},
+    { seed = null }: { seed?: unknown } = {},
   ) {
     const id = 'gui-' + crypto.randomUUID();
     openings.set(id, { tour, seed });
@@ -167,10 +161,8 @@ export function sharedGui({
         id,
         appName: app.id,
         build: app.build,
-        title: app.title + (source ? ' · fork' : recording ? ' · from a recording' : ''),
+        title: app.title + (source ? ' · fork' : ''),
         ...(source ? { source } : {}),
-        // A recording's match taken over (sim-tape.mjs adoptRecording)
-        ...(recording ? { recording } : {}),
       });
       return id;
     } catch (error) {
@@ -191,15 +183,14 @@ export function sharedGui({
       link?: TimelineWindow['link'] | null;
     } = {},
   ) {
-    // A window keeps the sharing mode it opened with. Simulations, packages
+    // A window keeps the sharing mode it opened with. Packages
     // and turn-based games have their own operation boundaries.
-    const previewMode = !win.pkg && !win.sim && !win.seats && previewUntilDone();
+    const previewMode = !win.pkg && !win.seats && previewUntilDone();
     /** The unshared edit of a previewing window. */
     let draft: { id: string; copy: DeviceCopy } | null = null;
     /** A cell link that came before the app mounted. */
     let wantCell: { cell: number | string; resolve: (value: unknown) => void } | null = null;
     const lifetime = new AbortController();
-    let simulation: ReturnType<typeof mountSimulation> | undefined;
     let controller: Controller | undefined;
     let app: BuiltinApp | undefined;
     /** The checkpoint the window shows. */
@@ -219,11 +210,11 @@ export function sharedGui({
       wanted = false;
     // White and Black (Chess): a writer takes a free side by itself when the board opens, or when it
     // gains write access with the board open; never after it left its side, and never later for
-    // someone who already watched with write access (sim-lobby `turnSeatClaim`)
+    // someone who already watched with write access (game-lobby.ts `turnSeatClaim`)
     let couldWrite: boolean | null = null, explicitlyLeftSeat = false, seatTries = 0;
     let seatRetry: ReturnType<typeof setTimeout> | undefined;
     function ensureTurnSeat() {
-      if (closed || !latest.seats || latest.sim) return;
+      if (closed || !latest.seats) return;
       const can = canWrite();
       const claim = turnSeatClaim({
         seats: latest.seats,
@@ -340,7 +331,7 @@ export function sharedGui({
         let failure: Refusal | null | undefined;
         let format: string | null | undefined;
         let submittedOp: PendingSave['op'] | null = null;
-        const recoverable = Boolean(app && app.runtime !== 'fixed' && !win.pkg);
+        const recoverable = Boolean(app && !win.pkg);
         const savePoint = (
           record: WindowBranch,
           payload: Uint8Array,
@@ -731,47 +722,7 @@ export function sharedGui({
     function sync() {
       if (closed) return;
       if (!app) return shown || wanted ? ensureApp() : undefined;
-      if (!shown && !wanted && app.runtime !== 'fixed') return;
-      if (app.runtime === 'fixed') {
-        const updateSimFork = () => {
-          const sim = latest.sim as { sealed?: number; start?: number; segment?: number } | null | undefined;
-          if (!sim || !canWrite()) { setFork(null); return; }
-          const seg = Math.max(1, Number(sim.segment ?? 1));
-          const tick = Math.max(Number(sim.sealed ?? 0), Number(sim.start ?? 0)) * seg;
-          setFork({
-            label: '⑂ Fork live',
-            title: 'Fork this live simulation side-by-side at its latest sealed state — diverge independently',
-            enabled: canWrite(),
-            highlight: true,
-            run: () => launch(app as BuiltinApp, null, { id: latest.id, tick }),
-          });
-        };
-        if (!simulation) {
-          // Take over: a new shared window continues the match from a sealed tick
-          const running = app;
-          const fork = (tick: number) => launch(running, null, { id: latest.id, tick });
-          updateSimFork();
-          simulation = mountSimulation(body, {
-            app: running as unknown as SimApp,
-            win: latest as unknown as SimWindow,
-            os,
-            session,
-            tabId,
-            canWrite,
-            setSeat,
-            fork,
-            adopt: recording => launch(running, null, null, { recording }),
-            windowOf,
-            visible: shown,
-            contentVisibility,
-          });
-          controller = simulation as unknown as Controller;
-        } else {
-          updateSimFork();
-          simulation.update(latest as unknown as SimWindow);
-        }
-        return;
-      }
+      if (!shown && !wanted) return;
       if (writing || advancing || hold) return;
       const head = latest.points.at(-1)?.id ?? null;
       if (awaitingBase !== undefined && head === awaitingBase && head !== applied) return;
@@ -856,7 +807,7 @@ export function sharedGui({
           tour: !head && opening?.tour,
           seed: !head && opening?.seed,
           // White and Black in a turn-based window (Chess): auto-claimed seamlessly for writers, still switchable
-          ...(latest.seats && !latest.sim && {
+          ...(latest.seats && {
             seats: () => frameSeats(latest.seats, session.identity?.publicKey, keyName),
             takeSeat: (slot: number, join: boolean) => {
               if (!join) explicitlyLeftSeat = true;
@@ -917,7 +868,7 @@ export function sharedGui({
     }
     function ensureApp() {
       if (loading) return;
-      if (!latest.points.length && !opening && !latest.sim) {
+      if (!latest.points.length && !opening) {
         if (waitingForStart === canWrite()) return;
         waitingForStart = canWrite();
         body.textContent = latest.appName === 'nethack'
@@ -992,8 +943,7 @@ export function sharedGui({
         if (shown === visible) return;
         shown = visible;
         followKernel(kernelStatusPid);
-        if (simulation) simulation.visibility?.(visible);
-        else if (visible) sync();
+        if (visible) sync();
       },
       // No view has one today, so a caller hears nothing rather than a TypeError
       machinePoint: () => controller?.machinePoint?.(),

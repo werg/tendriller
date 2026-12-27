@@ -51,6 +51,7 @@ import type {
   OpenedLogPage,
   OpenLogPageOptions,
   PageBinding,
+  PageBuildClaim,
   PageBuilderPolicy,
   PageDeriveSetting,
   PageInterface,
@@ -69,6 +70,7 @@ export type {
   OpenedLogPage,
   OpenLogPageOptions,
   PageBinding,
+  PageBuildClaim,
   PageBuilderPolicy,
   PageDeriveSetting,
   PageInterface,
@@ -279,11 +281,12 @@ export async function readPageBuilderPolicy(app: LogApplicationSession): Promise
   const result = await app.session.queryFinal(app.session.domainOfTopic(topic) as string, topic, {});
   if (result.kind !== 'final') throw new Error('PAGE_BUILDERS_UNSETTLED');
   if (result.binding.programHash !== binding.programHash) throw new Error('PAGE_BUILDERS_BINDING');
-  const { builders, auditors, threshold, distrusted, challenges, requireAudit, quorum } = result.value as {
+  const { builders, auditors, threshold, distrusted, claims: said, challenges, requireAudit, quorum } = result.value as {
     readonly builders: readonly string[];
     readonly auditors: readonly string[];
     readonly threshold: number;
     readonly distrusted: Readonly<Record<string, unknown>>;
+    readonly claims: Readonly<Record<string, Omit<PageBuildClaim, 'id'>>>;
     readonly challenges: Readonly<Record<string, { readonly status: string; readonly drvRef: string }>>;
     readonly requireAudit: boolean;
     readonly quorum: number;
@@ -296,7 +299,8 @@ export async function readPageBuilderPolicy(app: LogApplicationSession): Promise
     const entry = challenges[id];
     return entry ? [entry.drvRef] : [];
   }));
-  return { trustedSigners, trustedAuditors, disputed, disputedDerivations, threshold, requireAudit, quorum };
+  const claims = Object.entries(said).map(([id, { signer, kind, drvRef, outputRef, runtime }]) => ({ id, signer, kind, drvRef, outputRef, runtime }));
+  return { claims, trustedSigners, trustedAuditors, disputed, disputedDerivations, threshold, requireAudit, quorum };
 }
 
 /** The page log's Git source topic (contract/source.ts `SOURCE_TOPIC`). */
@@ -792,7 +796,7 @@ export async function openLogPage({
     ...(builders.auditors !== undefined ? { auditors: normalizeBuilderKeys(builders.auditors) } : {}),
   };
   const policy: DeriveOptions | null = compute === undefined ? pageDerive(givenDerive) :
-    { policy: { mode: 'execute' }, attest: compute === 'worker' ? 'deferred' : false };
+    { policy: { mode: 'execute' }, attest: compute === 'worker' ? 'all' : false };
   const derive = pageRunOptions(policy, { runLane, processProofs });
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};

@@ -1,7 +1,7 @@
 // The Desktop builds in a workspace set up as a user's: the published SDK, kit and tools and the
 // Chronolog session, as `npm install` of the starter puts them, and no @chronolog/wasm-os (a user
 // installs none; the kit ships Chronolog OS). Every import of its page, its Worker and its
-// standalone modules (sim/) resolves, each @chronolog/wasm-os one to the kit's copy.
+// standalone modules (tendril.json `modules`) resolves, each @chronolog/wasm-os one to the kit's copy.
 // The shared-browser view and topic likewise come from the kit's copy of the public
 // @chronolog/browser package: a user installs the kit, not @chronolog/browser.
 //
@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { cp, mkdir, readdir, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectPageBuild } from '../../tools/cli/lib/page-derivation.ts';
@@ -38,7 +38,7 @@ async function userWorkspace(t: TestContext): Promise<string> {
   return directory;
 }
 
-test("the Desktop page, its Worker and its simulation worker build in a user's workspace, Chronolog OS from the kit", { timeout: 300_000 }, async t => {
+test("the Desktop page, its Worker and its games' worker build in a user's workspace, Chronolog OS from the kit", { timeout: 300_000 }, async t => {
   const kitWasmOs = join(root, 'dist/kit/wasm-os/package.json');
   assert.ok(existsSync(kitWasmOs), 'the built kit ships Chronolog OS with its package.json (scripts/build.mjs, installKitWasmOs): rebuild');
   const kitSharedBrowser = join(root, 'dist/kit/chronolog-browser/package.json');
@@ -49,8 +49,8 @@ test("the Desktop page, its Worker and its simulation worker build in a user's w
   const kit = join(directory, 'node_modules/@tendriller/kit');
   // The template as the kit ships it, standalone modules included
   const template = join(kit, 'templates/desktop');
-  const sim = (await readdir(join(template, 'sim')).catch(() => [] as string[])).filter(file => /\.(?:ts|mjs)$/u.test(file)).map(file => `sim/${file}`).sort();
-  assert.ok(sim.length > 0, "the kit ships the Desktop's simulation worker (build.ts modules: ['sim'])");
+  const { modules } = JSON.parse(readFileSync(join(template, 'tendril.json'), 'utf8')) as { modules: string[] };
+  assert.ok(modules.includes('live-game-worker.mjs'), "the Desktop has the worker its live games run in");
   const pageDir = join(directory, 'pages/desktop');
   await cp(template, pageDir, { recursive: true });
   const esbuild = await import(join(directory, 'node_modules/esbuild/lib/main.js'));
@@ -58,7 +58,7 @@ test("the Desktop page, its Worker and its simulation worker build in a user's w
   const workerEntry = existsSync(join(pageDir, 'worker.ts')) ? 'worker.ts' : existsSync(join(pageDir, 'worker.mjs')) ? 'worker.mjs' : null;
   const { lock, files } = await collectPageBuild({
     esbuild, workspaceRoot: directory, pageDir, rootDir: pageDir, entry,
-    workerEntry, modules: sim, sharedDir: kit,
+    workerEntry, modules, sharedDir: kit,
   });
   const wasmOs = Object.entries(lock.resolutions).filter(([key]) => /\0@chronolog\/wasm-os(?:\/|$)/u.test(key));
   const imported = new Set(wasmOs.map(([key]) => key.split('\0')[1]));

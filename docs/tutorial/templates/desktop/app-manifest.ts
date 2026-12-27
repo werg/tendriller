@@ -2,7 +2,7 @@
 //
 // Replaces scattered per-app capability checks (`isNanoEditor`, `appName === 'pi'`,
 // `appName === 'life'`, `appName === 'notebook'`, ad-hoc `bundleCost` lookups) with ONE
-// canonical manifest covering simulations, document apps, puzzles, interactive WASI
+// canonical manifest covering live games, document apps, puzzles, interactive WASI
 // processes/REPLs, and workspace panes.
 import { PROGRAM_INTERACTION_PROFILES } from '@chronolog/wasm-os/jobs';
 import type { ProgramInteractionProfile } from '@chronolog/wasm-os/jobs';
@@ -14,8 +14,8 @@ export type DesktopAppManifest = Readonly<
   Omit<ProgramInteractionProfile, 'inputModel' | 'frameLayout'> & {
     inputModel: string;
     frameLayout: string | null;
-    category: 'process' | 'simulation' | 'puzzle' | 'document';
-    runtime: 'process' | 'fixed' | 'puzzle' | 'document';
+    category: 'process' | 'game' | 'puzzle' | 'document';
+    runtime: 'process' | 'live' | 'puzzle' | 'document';
     syncPolicy: 'provisional' | 'rollback' | 'attested';
     bundleCost: string;
     assetBytes?: number | null;
@@ -40,7 +40,7 @@ const PROCESS_MANIFESTS: Readonly<Record<string, DesktopAppManifest>> = Object.f
 );
 
 function normalizeGuiEntry(entry: CatalogApp): DesktopAppManifest {
-  const isSim = entry.runtime === 'fixed';
+  const isLive = entry.runtime === 'live';
   const isPuzzle = entry.runtime === 'puzzle';
   const isNotebook = Boolean(entry.kernel) || entry.id === 'notebook';
   const bundleCost = entry.bundleCost ?? 'heavy-external';
@@ -49,10 +49,10 @@ function normalizeGuiEntry(entry: CatalogApp): DesktopAppManifest {
   return Object.freeze({
     id: entry.id,
     title: entry.title ?? entry.id,
-    category: isSim ? 'simulation' : isPuzzle ? 'puzzle' : 'document',
-    runtime: isSim ? 'fixed' : isPuzzle ? 'puzzle' : 'document',
+    category: isLive ? 'game' : isPuzzle ? 'puzzle' : 'document',
+    runtime: isLive ? 'live' : isPuzzle ? 'puzzle' : 'document',
     inputModel,
-    syncPolicy: isSim ? 'rollback' : 'attested',
+    syncPolicy: isLive ? 'rollback' : 'attested',
     bundleCost,
     assetBytes: Number.isFinite(entry.assetBytes) ? entry.assetBytes : null,
     warmTemplate: isNotebook ? 'python-kernel' : null,
@@ -74,7 +74,7 @@ for (const [id, spec] of Object.entries(PROCESS_MANIFESTS)) {
   MANIFEST_MAP.set(id, spec);
 }
 
-/** Full unified manifest list across simulations, document/puzzle apps, and interactive processes. */
+/** Full unified manifest list across live games, document/puzzle apps, and interactive processes. */
 export const APP_MANIFEST: readonly DesktopAppManifest[] = Object.freeze([...MANIFEST_MAP.values()]);
 
 /** Set of app IDs whose assets are inline or lightweight (<= 512 KiB) and open immediately without an Open gate. */

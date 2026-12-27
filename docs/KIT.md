@@ -175,8 +175,6 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `createAgentRpc`, `createSignalRequests`, `sendPieces`, `serveAgentRpc`, `serveSignalRequests`, `whenConnected`
 - **`@tendriller/kit/helpers/silent-steps`** A program that computes without end would be stepped without end, and what each step computed is kept in the log.
   `SILENT_STEPS`, `createSilenceWatch`, `silenceKey`, `silentWords`
-- **`@tendriller/kit/helpers/simulation-runtime`** Leaderless real-time simulation as a CRDT over Chronolog facts.
-  `acceptsInput`, `createLiveLink`, `createRollback`, `decodeRuns`, `encodeRuns`, `foldSegments`, `ledgerProfile`, `namedInputs`, `seatFacts`, `simulationLedger`, `simulationProfile`, `tapeMerge`
 - **`@tendriller/kit/helpers/source-preview`** Reusable in-browser `/src` rebuild, sandboxed `srcdoc` Live Preview, WASI `/api/*` request bridge, and branch preview/publish helpers for any self-hosted Tendriller page.
   `PREVIEW_BRIDGE_CHANNEL`, `PREVIEW_MIME_BY_EXT`, `VIRTUAL_PORTS_DIR`, `buildPreviewDocument`, `buildSelfHostedSource`, `currentSourceHeadSha`, `dispatchPreviewRequest`, `dispatchVirtualPortRequest`, `listVirtualPorts`, `normalizeVfsPath`, `postHmrPatch`, `readBuiltVfsFiles`, `registerVirtualPort`, `resolveSdkImportmapPath`
 - **`@tendriller/kit/helpers/sources`** The places a page works with besides its own log.
@@ -204,7 +202,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/wasm-builder`**
   `BUILD_RECEIPT_FORMAT`, `DERIVATION_FORMAT`, `STARTER_BUILD_APPS`, `canonicalJson`, `compileAppInSandbox`, `createDerivationDescriptor`, `executableBytes`, `publishCompiledRoomApp`, `sha256Hex`, `stageOutputs`, `stripWasmCustomSections`, `validateCompiledWasmAbi`
 - **`@tendriller/kit/helpers/window-group`** A shared window's live group and per-process topic-affinity binding, backed by Chronolog's generalized `createTopicGroup` and `createOrderedSignalLane` (`@chronolog/peer-session/browser`).
-  `DEFAULT_RELAY_MIN_INTERVAL_MS`, `createOrderedLane`, `joinProcessGroup`, `joinSimulationGroup`, `joinWindowGroup`, `processGroupRoot`, `windowGroupTopic`
+  `DEFAULT_RELAY_MIN_INTERVAL_MS`, `createOrderedLane`, `joinProcessGroup`, `joinWindowGroup`, `processGroupRoot`, `windowGroupTopic`
 - **`@tendriller/kit/helpers/xterm-terminal`** Web-only terminal emulator built on `@xterm/xterm` + `@xterm/addon-fit`.
   `createTerminalWidget`, `createXtermTerminal`, `extractOpenUrls`
 - **`@tendriller/kit/media/call-room`** WebRTC video/audio + custom binary data streaming + on-device per-person transcription for a call on a Tendriller page.

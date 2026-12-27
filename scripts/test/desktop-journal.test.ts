@@ -60,3 +60,9 @@ test('a program started by its words is recorded as the line that would start it
   assert.equal(folded.ok, true, folded.code);
   assert.deepEqual(folded.state[0].rows[0].command, { cmd: "node 'ask me.js' 'it'\\''s' --n=1", cwd: '/mnt' });
 });
+
+test('a line whose run lacked the packages it installs is recorded once, by the write that brings them', () => {
+  const lacked = run(osRow({ command: { cmd: 'pkg add figlet', cwd: '/mnt' }, brings: ['cas:sha256-' + '1'.repeat(64)], result: { cwd: '/mnt', stdout: '', stderr: '', exitCode: null } }));
+  assert.equal(lacked.ok, true, lacked.code);
+  assert.deepEqual(lacked.state, []);
+});

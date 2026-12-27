@@ -6,9 +6,9 @@ import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { definition, imports, desktopInitialTopics, resolveDesktopDomain } from './domain.ts';
 import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
 import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.ts';
+import { LIVE_FUEL, LIVE_GAMES } from './live-games.ts';
 import { EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from './notebook-seed.ts';
 import type { LogApplicationSession } from '@chronolog/peer-session';
-import type { PageSession } from '@tendriller/core/page-session';
 import type { PageContext } from '@tendriller/kit/local';
 
 // A phase of the Desktop's setup, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as
@@ -69,7 +69,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
   writes: ['proc-tree', 'source', 'db', 'wm', 'mail', 'sudo'],
   installBuilder: true,
   installSdk: true,
-  // A vote the page's members passed runs its command as root: `pkg add` in the terminal (root-runs.mjs)
+  // A vote the page's members passed runs its command as root: `sudo` in the terminal (root-runs.ts)
   sudo: 'sudo',
   dirs: [
     '/shared', '/shared/app', '/shared/assets', '/shared/packages', '/shared/builds',
@@ -92,6 +92,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
   tools: STANDARD_SANDBOX_TOOLS,
   apps: [
     { name: 'pi', kind: 'tui' },
+    ...Object.keys(LIVE_GAMES).map(name => ({ name, kind: 'canvas', maxFuel: LIVE_FUEL })),
   ],
 });
 
@@ -135,8 +136,8 @@ export async function initializePage(
       traceSpan('init:desktop', () => setUpDesktop(owner.app, context, owner.initialBindings as SandboxBindings)),
     ...(publication
       ? {
-          withInitializedOwner: (owner: { session: PageSession<LogApplicationSession> }) =>
-            publication.publish(owner.session as unknown as Parameters<Publication['publish']>[0]),
+          withInitializedOwner: (owner: { session: unknown }) =>
+            publication.publish(owner.session as Parameters<Publication['publish']>[0]),
         }
       : {}),
   }));

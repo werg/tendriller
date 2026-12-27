@@ -201,7 +201,7 @@ function publicationBootPaths(publication: PublicationManifest, hints: unknown):
 }
 
 /**
- * Large or optional app data payloads (such as CAD/Qt/Freedoom/puzzle JSON shards or assets
+ * Large or optional app data payloads (such as CAD/Qt/puzzle JSON shards or assets
  * marked `lazy: true`) are cached on first demand instead of eagerly during Service Worker
  * publication precache so they never starve critical cold-boot network traffic.
  */

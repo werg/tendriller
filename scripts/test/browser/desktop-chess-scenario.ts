@@ -1,7 +1,7 @@
 // DESKTOP_CHESS: two peers share one Chess window. Bob sees it as a card until he presses Open App. Each
 // writer plays a side the moment the board opens (the Desktop seats it on a free one); a player sees Stop
 // playing and no Play button, a watcher sees Play for a free side. A watcher and the other side's player
-// cannot move a side, and the Desktop's reducer refuses it too (turn-seats.mjs).
+// cannot move a side, and the Desktop's reducer refuses it too (turn-seats.ts).
 // An illegal move is refused in place; of two moves on one position (Bob's by hand, Ada's engine
 // move) exactly one lands and the other is kept as a recovered copy; the other browser shows an engine move as signed
 // and re-runs its search only when asked to verify it (the move and its analysis must match; the badge then reads

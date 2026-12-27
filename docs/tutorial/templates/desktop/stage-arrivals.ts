@@ -53,7 +53,7 @@ export function arrivalPlace({ id, own = false, followed = false, caughtUp = fal
   return idle ? { stage: true, replaces: idle } : { stage: false, notice: true };
 }
 
-/** The notice for windows that wait in the taskbar: "Ada opened Doom Clone" (and "and 2 more"). */
+/** The notice for windows that wait in the taskbar: "Ada opened Freedoom" (and "and 2 more"). */
 export function arrivalNotice(who: string | null | undefined, title: string | null | undefined, count = 1): string {
   const name = who ? (who[0] ?? '').toUpperCase() + who.slice(1) : 'Someone';
   return `${name} opened ${title || 'a window'}` + (count > 1 ? ` and ${count - 1} more` : '');

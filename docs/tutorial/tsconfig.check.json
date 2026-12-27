@@ -30,6 +30,6 @@
     "noImplicitOverride": true
   },
   "include": ["**/*.ts", "**/*.d.ts", "**/*.d.mts"],
-  // doom-engine.mjs is Emscripten output; shared/vendor/verified-app/tab-*.js are minified esbuild chunks built by chronolog-ledger.
-  "exclude": ["node_modules", "templates/desktop/doom-engine.mjs", "shared/vendor/verified-app/tab-*.js"]
+  // shared/vendor/verified-app/tab-*.js are minified esbuild chunks built by chronolog-ledger.
+  "exclude": ["node_modules", "shared/vendor/verified-app/tab-*.js"]
 }

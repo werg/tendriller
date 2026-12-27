@@ -58,9 +58,8 @@ async function game({ page, url, navigate, time }: AppScenarioContext) {
   const canvas = view.locator('canvas.sim-live');
   await canvas.waitFor();
   const sceneMs = await page.evaluate(() => performance.now());
-  // Opening the window already made this player one (the log picks a free place); the match then waits
-  // behind the overlay's Play. Its label changes with the state, so find it by its data attribute, and
-  // only once it is enabled: it is disabled while the automatic join is still under way
+  // Play sits this player down on a free seat. Its label changes with the state, so find it by its
+  // data attribute, and only once it is enabled: it is disabled while somebody joins
   const play = view.locator('[data-sim="play"]:enabled');
   await play.waitFor();
   const active = view.locator('canvas.sim-live[data-input=on]');

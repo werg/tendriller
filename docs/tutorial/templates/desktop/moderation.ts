@@ -90,6 +90,8 @@ export interface ModerationContext {
   people: () => { device: string; label?: string | null }[];
   wm: () => Wm;
   procs: () => Record<string, Proc> | null | undefined;
+  /** The seats that a key holds in the shared live games. */
+  gameSeats: (key: string) => Promise<readonly GameSeat[]>;
   onChanged?: () => unknown;
 }
 
@@ -208,11 +210,14 @@ export function guestTopics(bindings: Bindings | null | undefined, programs: unk
   return [...all].filter(t => !PROGRAM_TOPICS.includes(t) && !isProcessTreeTopic(t)).sort();
 }
 
-/** The window-manager and process updates of a kick: its windows and seats, then each live process it owns. */
-export function kickUpdates(subject: string, pids: { pid: string; procTopic: string }[] = []) {
+/** A seat of a live game (live-runs.ts): the game's process tree, and which seat of it. */
+export interface GameSeat { topic: string; slot: number }
+
+/** The updates of a kick: in one write its windows and seats, those in live games too; then each live process it owns. */
+export function kickUpdates(subject: string, pids: { pid: string; procTopic: string }[] = [], seats: readonly GameSeat[] = []) {
   const update = (topic: string, command: string, args: Record<string, unknown>) => ({ topic, command, input: { command, arguments: args } });
   return {
-    wm: [update('wm', 'kick', { subject })],
+    kick: [update('wm', 'kick', { subject }), ...seats.map(({ topic, slot }) => update(topic, 'seat', { slot, leave: true, of: subject }))],
     procs: pids.map(({ pid, procTopic }) => [update(procTopic, 'signal', { pid, signal: 'SIGKILL' })]),
   };
 }
@@ -361,16 +366,16 @@ function act(label: string, run: () => Promise<string | void>, refresh: Refresh)
   };
 }
 
-async function submit(session: ModerationContext['session'], updates: ReturnType<typeof processAccessUpdate>[] | ReturnType<typeof kickUpdates>['wm'], operationId: string) {
+async function submit(session: ModerationContext['session'], updates: ReturnType<typeof processAccessUpdate>[] | ReturnType<typeof kickUpdates>['kick'], operationId: string) {
   const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, updates, attest: true });
   const done = await op.materialized();
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? 'refused'), { code: done.rejectionCode });
 }
 
 async function kick(ctx: ModerationContext, guest: Guest): Promise<string> {
-  const plan = kickUpdates(guest.key, guest.pids);
+  const plan = kickUpdates(guest.key, guest.pids, await ctx.gameSeats(guest.key));
   const base = `kick.${guest.key.slice(0, 16)}.${crypto.randomUUID().slice(0, 8)}`;
-  await submit(ctx.session, plan.wm, base);
+  await submit(ctx.session, plan.kick, base);
   // A process that ended meanwhile is refused alone; the others still stop
   const stopped = await Promise.allSettled(plan.procs.map((updates, i) => submit(ctx.session, updates, `${base}.${i}`)));
   ctx.onChanged?.();

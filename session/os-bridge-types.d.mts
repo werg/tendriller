@@ -29,7 +29,7 @@ export interface OsPreview {
 }
 export interface OsBranch {
   query(topic: string, input?: unknown): Promise<unknown>;
-  submit(submission: Pick<LogSubmission, 'updates' | 'authorTimeMs' | 'signal'>): Promise<OsPreview>;
+  submit(submission: Pick<LogSubmission, 'updates' | 'authorTimeMs' | 'content' | 'operationId' | 'signal'>): Promise<OsPreview>;
   close(): Promise<void>;
 }
 /**
@@ -161,7 +161,7 @@ export interface OsRunResult {
   /** The parsed output (`json: true`), or null when it is not JSON. */
   readonly json: unknown;
   readonly view: ChronologView | null;
-  /** A recorded run's write, and what it used. */
+  /** A recorded run's write, and what it used. One that installed packages has an ID made from the given one. */
   readonly operationId?: string;
   readonly usage?: unknown;
 }

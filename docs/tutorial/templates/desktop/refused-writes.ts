@@ -60,7 +60,7 @@ export function describeWrite(submission: Submission | null | undefined) {
   const is = (u: Update, topic: string, name: string) => (u?.topic === undefined || u.topic === topic) && commandOf(u) === name;
   const open = updates.find(u => is(u, 'wm', 'openWindow'));
   const seat = updates.find(u => is(u, 'wm', 'setSeat'));
-  if (seat) return argsOf(seat).join === false ? 'Stop playing' : argsOf(seat).join ? 'Join the game' : 'Get ready';
+  if (seat) return argsOf(seat).join === false ? 'Stop playing' : 'Join the game';
   const fork = updates.find(u => isProcessTreeTopic(u.topic ?? '') && commandOf(u) === 'fork');
   const title = argsOf(open).title;
   if (fork) return title ? `Fork “${title}”` : 'Fork';

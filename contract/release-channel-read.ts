@@ -217,7 +217,7 @@ export async function readVerifiedReleaseContent(
   if (!rootHash) throw error('RELEASE_CONTENT_REF_INVALID', 'Release content requires a cas:sha256-<hex> reference.');
   const [{ ContentAddressedStore, MemoryBytesStore, readBlobDag }, { publicNames }, host] = await Promise.all([
     import('@chronolog/peer-session/kernel'),
-    import('@chronolog/peer-session'),
+    import('./chronolog-keys.ts'),
     connectReleaseChannel(pin, { fetcher, signal }),
   ]);
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });

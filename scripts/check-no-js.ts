@@ -12,7 +12,6 @@ const root = resolve(import.meta.dirname, '..');
 /** Explicit allowlist of non-authored / runtime-constrained JS glue files (exact repo-relative paths). */
 export const ALLOWED_JS_FILES: ReadonlyMap<string, string> = new Map([
   ['.github/scripts/branch-preview.cjs', 'GitHub Actions actions/github-script CommonJS helper'],
-  ['docs/tutorial/templates/desktop/doom-engine.mjs', 'Emscripten-generated Freedoom engine output (typed in doom-engine.d.mts)'],
   ['scripts/tendriller-bootstrap.mjs', 'Generated standalone bootstrap artifact (built from scripts/bootstrap/*.ts)'],
   ['tools/sea/launcher.cjs', 'Node Single Executable Application (SEA) CommonJS entrypoint glue'],
   ['docs/tutorial/templates/verified-board/verified/rules.mjs', 'Lean-compiled verified-app reducer'],

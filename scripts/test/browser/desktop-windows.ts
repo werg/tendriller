@@ -2,7 +2,7 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 
 // Look at window `id` in tab `t`, as a person switching windows does: from its taskbar button, or
-// its app's stack menu when several windows share one button ("2 Doom Clone"; `title` names it).
+// its app's stack menu when several windows share one button ("2 Freedoom"; `title` names it).
 // At most two windows are on stage (one on a phone); a window this tab opened earlier may have left
 // it, and someone else's new window waits in the taskbar while this person uses the stage
 // (stage-arrivals.mjs). Off stage a window is hidden, and no button in it has a role

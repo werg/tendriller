@@ -1,10 +1,9 @@
 import { planBuild, buildPackage, publicationPlan } from '@tendriller/kit/helpers/build-plan';
 import { stepValidation } from './step-program.ts';
-import { catalog, simulationBuildText } from './gui-catalog.ts';
+import { catalog } from './gui-catalog.ts';
 import { DESKTOP_PACK_DIGESTS } from './desktop-assets.ts';
-import { simulations } from './simulation-catalog.ts';
-import { turnSeatActive, turnSeatFreed, turnSeatRule } from './turn-seats.ts';
-import { ledgerProfile, simulationLedger } from '@tendriller/kit/helpers/simulation-runtime';
+import { LIVE_GAMES } from './live-games.ts';
+import { turnSeat, turnSeatActive, turnSeatFreed, turnSeatRule } from './turn-seats.ts';
 import { pinApplicationInterface } from '@tendriller/kit/helpers/pinned-interface';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
@@ -20,12 +19,9 @@ import { browserImports, browserTopics } from '@chronolog/browser/domain';
  *   and the `proc-tree/<root>` topics (`chronolog/proc-tree`), provisioned via `DESKTOP_SANDBOX` in `setup.mjs`.
  */
 const WM_FORMAT = 'chronolog-wm/v4';
-// This release's build of each catalog app, as app-assets.mjs `load` computes it: a document app's
-// pack digest, a fixed simulation's hash (taken in the reducer) of the text naming its packs
+// This release's build of each catalog app, as app-assets.ts `load` computes it: its pack's digest
 const packDigests = DESKTOP_PACK_DIGESTS as Readonly<Record<string, string>>;
-const appBuilds = Object.fromEntries(catalog.filter(app=>app.runtime!=='fixed').map(app=>[app.id,packDigests[app.id]]));
-const simBuildTexts = Object.fromEntries(catalog.filter(app=>app.runtime==='fixed').map(app=>
-  [app.id,simulationBuildText(app,packDigests[app.id],packDigests[String(app.engine)])]));
+const appBuilds = Object.fromEntries(catalog.filter(app=>app.runtime!=='live').map(app=>[app.id,packDigests[app.id]]));
 const wmProgramSource = `
 import { open as openImage } from 'chronolog:pages';
 import { sha256 } from 'chronolog:crypto';
@@ -33,17 +29,16 @@ const publicationPlan = (${publicationPlan.toString()});
 const planBuild = (${planBuild.toString()});
 const buildPackage = (${buildPackage.toString()});
 ${stepValidation}
-const profiles = ${JSON.stringify(Object.fromEntries(catalog.map(app=>[app.id,app.seats||0])))};
+const profiles = ${JSON.stringify(Object.fromEntries(catalog.filter(app=>app.runtime!=='live').map(app=>[app.id,app.seats||0])))};
 const appBuilds = ${JSON.stringify(appBuilds)};
-const simBuildTexts = ${JSON.stringify(simBuildTexts)};
-const releaseBuild = name => Object.hasOwn(simBuildTexts,name) ? sha256(simBuildTexts[name]) : Object.hasOwn(appBuilds,name) ? appBuilds[name] : undefined;
-const simApps = new Set(${JSON.stringify(simulations.map(s=>s.id))});
-// Seats in a turn-based window (Chess): only a side's holder moves it (turn-seats.mjs)
+const releaseBuild = name => Object.hasOwn(appBuilds,name) ? appBuilds[name] : undefined;
+// Games that run live (live-games.ts): processes, whose seats and inputs are in their own trees
+const liveGames = new Set(${JSON.stringify(Object.keys(LIVE_GAMES))});
+// Seats in a turn-based window (Chess): only a side's holder moves it (turn-seats.ts)
 const turnSeatRule = (${turnSeatRule.toString()});
+const turnSeat = (${turnSeat.toString()});
 const turnSeatFreed = (${turnSeatFreed.toString()});
 const turnSeatActive = (${turnSeatActive.toString()});
-// Shared real-time simulations: the freeze rule, tape, snapshots and forks (one definition with the runtime)
-const simLedger = (${simulationLedger.toString()})(${JSON.stringify(Object.fromEntries(simulations.map(s=>[s.id,ledgerProfile(s)])))}, text => sha256(text));
 const WM_FORMAT = ${JSON.stringify(WM_FORMAT)};
 const MAX_WINDOWS = 16;
 const MAX_WINDOWS_PER_USER = 10;
@@ -67,6 +62,12 @@ const procIn = (ctx, procTopic, pid) => ctx.topic(procTopic)?.procs?.[pid];
 function forgetEnded(cur, ctx, procTopic, pid) {
   const key = runKey(procTopic, pid);
   if (Object.hasOwn(cur.running, key) && !liveProc(procIn(ctx, procTopic, pid))) delete cur.running[key];
+}
+// The games that were played and closed: each stays in its tree, and can be played back from there
+const GAMES_MAX = 32;
+function rememberGame(cur, ctx, w, at) {
+  if (!liveGames.has(w.appName) || !w.pid || !w.procTopic || cur.games.some(g => g.topic === w.procTopic)) return;
+  if (ctx.topic(w.procTopic)?.live?.tick > 0) cur.games = [{ topic: w.procTopic, appName: w.appName, title: w.title, at }, ...cur.games].slice(0, GAMES_MAX);
 }
 function indexRunning(cur, ctx, entry) {
   const key = runKey(entry.procTopic, entry.pid);
@@ -147,6 +148,7 @@ function normalize(state) {
       forks: {},
       running: {},
       unlisted: 0,
+      games: [],
     };
   }
   const desktopMeta = parseDesktopMeta(state.desktopMeta);
@@ -165,6 +167,7 @@ function normalize(state) {
     forks: { ...(state.forks ?? {}) },
     running: { ...(state.running ?? {}) },
     unlisted: Number.isSafeInteger(state.unlisted) && state.unlisted > 0 ? state.unlisted : 0,
+    games: Array.isArray(state.games) ? state.games : [],
   };
 }
 
@@ -305,15 +308,15 @@ const implementation = {
       // A guest may leave a seat of a watch-only window, never take one
       if (input.join === true && guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
       // A turn-based window's seat is free to take once its holder saved nothing for ten minutes.
-      // Without a slot the seat is any free one, picked here in log order (simulationLedger seat)
+      // Without a slot the seat is any free one, picked here in log order (turn-seats.ts turnSeat)
       const seen = input.join === true ? turnSeatFreed(w, input.slot, at) : w;
-      const r = simLedger.seat(seen, input, tx.author, Boolean(w) && (w.owner === who || admin));
+      const r = turnSeat(seen, input, tx.author, Boolean(w) && (w.owner === who || admin));
       if (!r.ok) return r;
       // Already seated here, no seat free, or leaving a free seat: nothing changes
       if (r.w === seen) return {ok:true,state:cur};
       // The holder's principal too, so a kick by account frees the seats of all its keys
       if (input.join === true && r.w.seats[r.slot]) r.w.seats[r.slot] = {...r.w.seats[r.slot], who};
-      if (input.join === true && !r.w.sim) r.w.seats = turnSeatActive(r.w.seats, tx.author, at);
+      if (input.join === true) r.w.seats = turnSeatActive(r.w.seats, tx.author, at);
       cur.windows[w.id] = {...r.w,updatedAtMs:at};
       return {ok:true,state:cur};
     }
@@ -351,19 +354,6 @@ const implementation = {
       for (const f of Object.values(cur.forks)) if (f.maker === principal || (account === null && f.author === subject)) delete cur.forks[f.id];
       return {ok:true,state:cur};
     }
-    if (input.action === 'simInput' || input.action === 'simTape' || input.action === 'simMerge' || input.action === 'simSnapshot') {
-      // A seat's inputs for one segment, a compacted tape, merged tapes, or a final-state snapshot
-      const w = cur.windows[input.id];
-      if (!w?.sim) return {ok:false,code:'wm:sim_missing'};
-      if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
-      const r = input.action === 'simInput' ? simLedger.input(w, input, tx.author)
-        : input.action === 'simTape' ? simLedger.tape(w, input, tx.author)
-        : input.action === 'simMerge' ? simLedger.merge(w, input, tx.author)
-        : simLedger.snapshot(w, input, tx.author, at, tx.opId);
-      if (!r.ok) return r;
-      cur.windows[w.id] = {...r.w,updatedAtMs:at};
-      return {ok:true,state:cur};
-    }
 
     if (input.action === 'commitStep') {
       const w=cur.windows[input.id];
@@ -386,7 +376,6 @@ const implementation = {
       const w = cur.windows[input.id];
       if (!w || w.kind !== 'gui' || w.build !== input.build) return {ok:false,code:'wm:gui_missing'};
       if (guestReadOnly(w, tx)) return {ok:false,code:'wm:guest_read_only'};
-      if (w.sim) return {ok:false,code:'wm:sim_window'};
       if(w.pkg) return {ok:false,code:'wm:derived_only'};
       const head = w.points.at(-1)?.id ?? null;
       if (head !== input.base) return {ok:false,code:'wm:gui_stale'};
@@ -410,14 +399,15 @@ const implementation = {
       const {factId:_claimed,...given}=p;
       const saved={...given,action,time:at,author:who,...(typeof tx.factId==='string' && {factId:tx.factId})};
       cur.windows[w.id] = {...w, points:[...w.points.slice(-47), saved],updatedAtMs:at,
-        ...(w.seats && !w.sim && {seats:turnSeatActive(w.seats, tx.author, at)})};
+        ...(w.seats && {seats:turnSeatActive(w.seats, tx.author, at)})};
       return {ok:true,state:cur};
     }
 
     if (input.action === 'openWindow') {
       const id = typeof input.id === 'string' && ID_RE.test(input.id) ? input.id : ('win-' + String(tx.opId).slice(0, 12));
       const rawKind = input.kind === 'browser' ? 'shared-browser' : input.kind;
-      const kind = typeof rawKind === 'string' && KINDS.has(rawKind) ? rawKind : 'terminal';
+      // A live game is a process, however it was asked for: whoever may write and sees its window starts it, unless its opener says that it does (starting)
+      const kind = liveGames.has(input.appName) ? 'canvas' : typeof rawKind === 'string' && KINDS.has(rawKind) ? rawKind : 'terminal';
       const existing = cur.windows[id];
       if (existing?.kind === 'gui' || (kind === 'gui' && existing)) return {ok:false,code:'wm:gui_exists'};
       let gui = {};
@@ -432,33 +422,12 @@ const implementation = {
           gui.pkg=pkg;gui.launcher=tx.author;
         }
         const slots = profiles[input.appName];
-        if (slots && !simApps.has(input.appName)) {
-          // A turn-based app (Chess): seats, no simulation; a fork starts with free seats
+        if (slots) {
+          // A turn-based app (Chess): a fork starts with free seats
           gui.seats = Array(slots).fill(null);
           gui.epoch = 0;
         }
-        if (slots && simApps.has(input.appName)) {
-          // A simulation starts fresh, or takes over another match at a sealed tick
-          let origin = null;
-          if (input.source) {
-            const src = cur.windows[input.source.id];
-            if (!src?.sim || src.build!==build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
-            const r = simLedger.fork(src, input.source.tick);
-            if (!r.ok) return r;
-            origin = r.origin;
-          }
-          // UX3: take over a recording whose window is closed (simulationLedger adopt, recording-ui.mjs)
-          else if (input.recording) {
-            const r = simLedger.adopt(input.appName, input.recording);
-            if (!r.ok) return r;
-            origin = r.origin;
-          }
-          gui.seats = Array(slots).fill(null);
-          gui.epoch = 0;
-          gui.openedBy = tx.author;
-          gui.sim = simLedger.open(input.appName, origin);
-          if (!gui.sim) return {ok:false,code:'wm:gui_invalid'};
-        } else if (input.source) {
+        if (input.source) {
           const src = cur.windows[input.source.id];
           const origin = src?.points?.find(p=>p.id===input.source.point);
           if (!origin || src.build!==build || src.appName!==input.appName) return {ok:false,code:'wm:gui_missing'};
@@ -492,6 +461,7 @@ const implementation = {
           const evict = candidates.find(w => !isLiveWindow(w)) ?? (guest ? idleAny[0] : candidates[0]);
           if (!evict) return { ok: false, code: guest ? 'wm:room_full' : 'too_many_windows' };
           delete cur.windows[evict.id];
+          rememberGame(cur, ctx, evict, at);
           if (evict.pid && evict.procTopic) forgetEnded(cur, ctx, evict.procTopic, evict.pid);
         }
       }
@@ -546,6 +516,7 @@ const implementation = {
         appName,
         path: typeof input.path === 'string' ? input.path.slice(0, 256) : (existing?.path ?? null),
         ...(url ? { url } : {}),
+        ...(input.starting === true && !pid && liveGames.has(appName) && {starting:true}),
         order: existing ? existing.order : cur.nextOrder++,
         owner: existing ? existing.owner : who,
         pinned: admin ? (input.pinned !== undefined ? Boolean(input.pinned) : Boolean(existing?.pinned)) : Boolean(existing?.pinned),
@@ -660,6 +631,7 @@ const implementation = {
       if (guestReadOnly(existing, tx) && !admin) return { ok: false, code: 'wm:guest_read_only' };
       if (existing.owner && existing.owner !== who && !admin && !cur.demoMode) return { ok: false, code: 'wm:not_window_owner' };
       delete cur.windows[id];
+      rememberGame(cur, ctx, existing, at);
       // A process that ended (the page's close signals it earlier in the same fact) leaves the
       // index; one that runs on without its window stays, and Process Manager lists it
       if (existing.pid && existing.procTopic) forgetEnded(cur, ctx, existing.procTopic, existing.pid);
@@ -755,6 +727,7 @@ const implementation = {
       forkList: Object.values(cur.forks).map(openedFork).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
       // Shared processes started with a window and not yet seen to end, oldest first
       unlisted: cur.unlisted,
+      games: cur.games,
       running: Object.values(cur.running).sort((a, b) => (a.startedAt - b.startedAt) || (runKey(a.procTopic, a.pid) < runKey(b.procTopic, b.pid) ? -1 : 1)),
     };
   },
@@ -1008,13 +981,13 @@ export const definition = defineApplication({
         type: 'object',
         properties: {
           id: { type: 'string', pattern: '^[A-Za-z0-9._-]{1,64}$', description: 'Unique window ID (e.g. win-excalidraw-1, win-term-1).' },
-          kind: { type: 'string', enum: ['gui', 'terminal', 'tui', 'canvas', 'view', 'procs', 'shared-browser', 'browser'], description: 'Window surface kind ("gui" for Excalidraw/Notebook/Life/Chess/Doom Clone/Puzzles; "terminal" for POSIX shell/Python; "browser"/"shared-browser" for the Desktop Browser).' },
+          kind: { type: 'string', enum: ['gui', 'terminal', 'tui', 'canvas', 'view', 'procs', 'shared-browser', 'browser'], description: 'Window surface kind ("gui" for Excalidraw/Notebook/Chess/Puzzles; "canvas" for the live games, Life and Freedoom; "terminal" for POSIX shell/Python; "browser"/"shared-browser" for the Desktop Browser).' },
           title: { type: 'string', description: 'Window title shown in titlebar and taskbar.' },
           url: { type: 'string', description: 'Optional http(s) URL to open when kind is "browser" or "shared-browser".' },
           appName: { type: 'string', description: 'Built-in app id (excalidraw, notebook, life, chess, freedoom, fifteen, net, mines, ...) or installed pkg-* name.' },
           pid: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional process ID for terminal/tui/canvas/view windows.' },
           procTopic: { type: 'string', description: 'Optional proc-tree/<name> topic hosting the process.' },
-          seed: { type: 'string', description: 'Optional deterministic seed for puzzles or simulations.' },
+          seed: { type: 'string', description: 'Optional deterministic seed for puzzles.' },
           pinned: { type: 'boolean', description: 'Admin-only: prevent non-admins from closing this window.' },
           guests: { type: 'string', enum: ['write', 'read'], description: 'Set "read" to make this window watch-only for guests.' },
         },
@@ -1025,118 +998,21 @@ export const definition = defineApplication({
       command: 'openWindow',
     }),
     setSeat: defineCommand({
-      description: 'Claim, release, or toggle ready on a multiplayer control seat (e.g. Chess white/black or Doom Clone player 0-3). Join without a slot to take any free seat (your own if you hold one); claims are decided in log order.',
+      description: 'Claim or release a side of a turn-based game (Chess: white is seat 0, black seat 1). Join without a slot to take any free seat (your own if you hold one); claims are decided in log order.',
       input: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Target shared window ID.' },
-          slot: { type: 'integer', minimum: 0, maximum: 15, description: 'Zero-based seat slot index; omit with join true to take any free seat.' },
+          slot: { type: 'integer', minimum: 0, maximum: 1, description: 'Zero-based seat slot index; omit with join true to take any free seat.' },
           join: { type: 'boolean', description: 'True to claim the seat, false to release it.' },
           client: { type: 'string', description: 'Client instance identifier claiming or releasing the seat.' },
           epoch: { type: 'integer', minimum: 0, description: 'The seat epoch you saw, when freeing a seat someone else holds (never needed to join or to leave your own).' },
-          ready: { type: 'boolean', description: 'Optional ready flag toggle for the current seat holder (omit join).' },
         },
         required: ['id'],
         additionalProperties: true,
       },
       topic: 'wm',
       command: 'setSeat',
-    }),
-    simInput: defineCommand({
-      description: 'Commit one seat\'s run-length encoded input events for segment k of a shared real-time simulation (Game of Life, Doom Clone), standing for the seat\'s idle segments [from, k) too.',
-      input: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', description: 'Target simulation window ID.' },
-          seat: { type: 'integer', minimum: 0, description: 'Seat index submitting input.' },
-          k: { type: 'integer', minimum: 0, description: 'Simulation segment index.' },
-          from: { type: 'integer', minimum: 0, description: 'Optional first of the seat\'s idle segments before k (no input there); defaults to k.' },
-          runs: { type: 'array', items: true, description: 'Run-length encoded input vectors [[count, vector], ...] totaling one segment.' },
-          mark: { type: 'array', items: true, description: 'Optional [tick, stateDigest] finality mark.' },
-        },
-        required: ['id'],
-        additionalProperties: true,
-      },
-      topic: 'wm',
-      command: 'simInput',
-    }),
-    simTape: defineCommand({
-      description: 'Archive sealed simulation segments [from, to) into a content-addressed tape point.',
-      input: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', description: 'Target simulation window ID.' },
-          from: { type: 'integer', minimum: 0, description: 'Start segment index (must match sim.base).' },
-          to: { type: 'integer', minimum: 1, description: 'Exclusive end segment index archived into tape.' },
-          point: {
-            type: 'object',
-            description: 'Tape file metadata ({ file, digest, size, content }).',
-            properties: {
-              file: { type: 'string' },
-              digest: { type: 'string' },
-              size: { type: 'integer', minimum: 1 },
-            },
-            additionalProperties: true,
-          },
-        },
-        required: ['id'],
-        additionalProperties: true,
-      },
-      topic: 'wm',
-      command: 'simTape',
-    }),
-    simMerge: defineCommand({
-      description: 'Merge the consecutive simulation tape records covering [from, to) into one content-addressed index file a level up.',
-      input: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', description: 'Target simulation window ID.' },
-          from: { type: 'integer', minimum: 0, description: 'First segment of the first record merged.' },
-          to: { type: 'integer', minimum: 1, description: 'Exclusive end segment of the last record merged.' },
-          point: {
-            type: 'object',
-            description: 'Index file metadata ({ file, digest, size, content, node }): node is the hash of the CAS node linking the index file and the merged tapes.',
-            properties: {
-              file: { type: 'string' },
-              digest: { type: 'string' },
-              size: { type: 'integer', minimum: 1 },
-              node: { type: 'string' },
-            },
-            additionalProperties: true,
-          },
-        },
-        required: ['id'],
-        additionalProperties: true,
-      },
-      topic: 'wm',
-      command: 'simMerge',
-    }),
-    simSnapshot: defineCommand({
-      description: 'Record a final-state simulation snapshot staged as a content-addressed point.',
-      input: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', description: 'Target simulation window ID.' },
-          tick: { type: 'integer', minimum: 0, description: 'Simulation tick captured by this snapshot.' },
-          state: { type: 'string', description: 'Hex state digest at this tick.' },
-          point: {
-            type: 'object',
-            description: 'Snapshot file metadata ({ file, digest, size, length, gzip, content }).',
-            properties: {
-              file: { type: 'string' },
-              digest: { type: 'string' },
-              size: { type: 'integer', minimum: 1 },
-              length: { type: 'integer', minimum: 1 },
-              gzip: { type: 'boolean' },
-            },
-            additionalProperties: true,
-          },
-        },
-        required: ['id'],
-        additionalProperties: true,
-      },
-      topic: 'wm',
-      command: 'simSnapshot',
     }),
     commitStep: defineCommand({
       description: 'Advance a deterministic Wasm GUI window from the current signed derivation.',
@@ -1437,6 +1313,8 @@ export default {
     if (tx.payload?.command !== 'record' || typeof stream !== 'string' || !stream || stream.length > 200 ||
         tx.updateIndex !== 1 || updates.length !== 2 || updates[0].topic !== ctx.config.topic ||
         typeof row?.opId !== 'string' || !row.opId || (row.factId !== undefined && row.factId !== tx.factId)) return {ok:false,code:'journal:unmatched'};
+    // It lacked packages and changed nothing: it is written again with them, and that write is recorded
+    if (row.brings?.length) return {ok:true,state:state ?? []};
     // A program started in a terminal is recorded by its words: the line that would start it
     const word = value => /^[\\w./:=@%+,-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\\\''") + "'";
     const line = typeof row.command?.cmd === 'string' ? row.command.cmd

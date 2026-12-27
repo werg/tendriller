@@ -5,8 +5,10 @@ export { mountLocalApp } from './app-timeline.ts';
 export { mountPuzzlePicker } from './puzzle-picker.ts';
 
 import { catalog, puzzleGames, type CatalogApp } from './gui-catalog.ts';
+import { liveGame, type LiveGame } from './live-games.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 
+import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 import { canWarm } from './startup.ts';
 import { FIFTEEN_REPLAY } from './desktop-links.ts';
 import { FIFTEEN_SEED } from './desktop-scenes.ts';
@@ -26,7 +28,7 @@ interface TendrilPublicationGlobal {
 let warming = false;
 export function warmLocalApp(id: string): void {
   const spec = catalog.find(app => app.id === id);
-  if (!spec || spec.parts || spec.engine || warming || builtinIsReady(id)) return;
+  if (!spec || spec.parts || spec.runtime === 'live' || warming || builtinIsReady(id)) return;
   const manifest = (globalThis as unknown as TendrilPublicationGlobal).__TENDRIL__?.publication?.assets;
   const size = manifest?.find(asset => asset.path === id + '.json')?.size ?? (!manifest && id === 'fifteen' ? 180000 : 0);
   const eligible = () => canWarm({ size, visible: !document.hidden, connection: navigator.connection });
@@ -59,6 +61,8 @@ export interface SharedApps {
 export interface LaunchOptions {
   seed?: unknown;
   privately?: boolean;
+  /** The process of a private game that was open before a reload. */
+  pid?: string;
 }
 
 export interface ConnectLocalAppsOptions {
@@ -69,11 +73,13 @@ export interface ConnectLocalAppsOptions {
   windows: () => AppWindow[];
   focus: (win: AppWindow) => unknown;
   shared?: (options: { force: boolean }) => SharedApps | null | undefined;
+  /** Open a live game's window in the Shared VM; its id. */
+  openSharedGame?: (game: LiveGame) => Promise<string>;
   mergeRecovery?: (saved: SaveBranch) => unknown;
   progress: (title: string, task: (report: Report) => unknown) => Promise<unknown>;
 }
 
-export function connectLocalApps({ page, open, close, windows, focus, shared, mergeRecovery, progress }: ConnectLocalAppsOptions) {
+export function connectLocalApps({ page, open, close, windows, focus, shared, openSharedGame, mergeRecovery, progress }: ConnectLocalAppsOptions) {
   const get = (id: string): PageElement => document.getElementById(id) as PageElement;
   const status = get('local-app-status');
   const shelf = get('app-copies');
@@ -170,13 +176,25 @@ export function connectLocalApps({ page, open, close, windows, focus, shared, me
     source: { branch: SaveBranch; index: number } | null | undefined,
     tour: boolean | number[],
     replaces: string | undefined,
-    { seed = null, privately = false }: LaunchOptions,
+    { seed = null, privately = false, pid }: LaunchOptions,
     report: Report,
     onReady: () => void,
   ) {
     // Open shared when the desktop is in Shared mode; in Private mode every app (including
-    // multi-seat games/simulations) runs locally in a usable private persisted instance.
+    // the games) runs locally in a usable private persisted instance.
     const room = !source && !record && !privately && shared?.({ force: false });
+    const game = liveGame(id);
+    if (game) {
+      // A process of the computer, not a document: live-view.ts starts it in the window
+      const current = windows().find(w => w.appName === id && (room ? !w.isLocal && w.kind === 'canvas' : w.isLocal && w.kind === 'local-app'));
+      if (replaces) close(replaces);
+      if (current) return focus(current);
+      if (room && openSharedGame) return openSharedGame(game);
+      open(`local-app-${id}-${crypto.randomUUID().slice(0, 8)}`, game.title, 'local-app', {
+        app: catalog.find(app => app.id === id), appName: id, onReady, ...(pid ? { pid, procTopic: processTreeTopic(pid) } : {}),
+      });
+      return;
+    }
     if (room) {
       const current = windows().filter(w => !w.isLocal && w.kind === 'gui' && w.appName === id)
         .sort((a, b) => (b.points?.length ?? 0) - (a.points?.length ?? 0))[0];

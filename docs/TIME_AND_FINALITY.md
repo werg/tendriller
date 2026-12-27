@@ -122,4 +122,4 @@ Clocks:
 | Signal frames (TTL ≤ 120 s) and the relay replay guard (300 s) | host | No | Ephemeral relay, never part of the log. |
 | `FACT_FROM_FUTURE` | host admission | No | The host refuses a fact dated more than 60 s ahead and returns `retryAtMs`. The author's session keeps it queued. |
 | Home delegation and team roster cuts | authored | No | Pages follow Home's and the roster's signed authority state up to a cut. |
-| Deferred machine runs (`attest: 'deferred'` in `contract/sandbox-tools.mjs`, `vm/` topics) | authored | No | The deferred intent folds here once the service has it back, and that fold answers (as Chronolog OS's `machines.mjs` does since chronolog-os e39cef9). |
+| Machine runs (`contract/sandbox-tools.ts`, `os/` and `vm/` topics) | authored | No | A run goes out before its program runs. The fold here answers. |

@@ -8,6 +8,7 @@
 import { readRunOutput, readStepOutput } from '@chronolog/wasm-os/run-output';
 
 export type { SandboxSession };
+import type { LogSimulation } from '@chronolog/peer-session/log-service';
 import type {
   SandboxBranchResult,
   SandboxUpdate,
@@ -55,8 +56,8 @@ import type { StopSummary } from './page-stops.ts';
 import type { VfsWriteEntry } from './vfs-write-tree.ts';
 
 /** What the first command of a submission answered: its exit code and output. */
-const runResult = ({ outcomes }: Pick<SandboxBranchResult, 'outcomes'>): SandboxCommandResult | null =>
-  (outcomes?.[0]?.result as OsRunOutcome | undefined)?.result ?? null;
+const runRecord = ({ outcomes }: Pick<SandboxBranchResult, 'outcomes'>): OsRunOutcome | undefined => outcomes?.[0]?.result as OsRunOutcome | undefined;
+const runResult = (answer: Pick<SandboxBranchResult, 'outcomes'>): SandboxCommandResult | null => runRecord(answer)?.result ?? null;
 /**
  * What one run sent to other topics with its fold answer (`applies`), or returned unsaved when `applyDrive: false`.
  */
@@ -114,6 +115,7 @@ export function decodeBase64Bytes(b64: string): Uint8Array {
 import { summarizeStops, withStops } from './page-stops.ts';
 import { kitImportProblem } from './sdk-importmap.ts';
 import { asksForRoot, ROOT_VOTE_ENV } from './root-vote.ts';
+import { bringPackages, runChanges, writeRun, type RunWrite } from './os-run.ts';
 import { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, readDriveFileList, resolveVfsBlobReader, resolveVfsBlobUploader } from './vfs-write-tree.ts';
 export { buildVfsCasWriteFacts, buildVfsWriteTreeBatches, partitionWriteTreeEntries, resolveVfsBlobReader, resolveVfsBlobUploader };
 
@@ -366,7 +368,7 @@ export async function invokeLogTool(session: SandboxSession, {
   writes = [],
   preview = true,
   ephemeral = 'auto',
-  attest = undefined,
+  attest = true,
   operationId = undefined,
 }: InvokeLogToolOptions): Promise<LogToolRun> {
   const resolvedDomain = resolveSandboxDomain(session, domain, topic);
@@ -404,7 +406,7 @@ export async function invokeLogTool(session: SandboxSession, {
   if (preview) {
     const branch = await session.branch({ domain: resolvedDomain });
     try {
-      const res = await branch.submit({ operationId: opId, updates });
+      const { answer: res } = await bringPackages(branch, { operationId: opId, updates }, write => branch.submit(write), runRecord, { prepare: false });
       const topicState = (res.states?.[topic] ?? await branch.query(topic, null).catch(() => null) as OsTopicState | null);
       const latestResult = await readable(session, runResult(res));
       return {
@@ -427,10 +429,11 @@ export async function invokeLogTool(session: SandboxSession, {
     ((ephemeral === 'auto' || ephemeral === 'smart') && !likelyMutatingShellCommand(cmd, argv))
   );
   if (shouldTryEphemeral && session.simulate) {
-    const sim = await session.simulate({ updates });
+    const { simulate } = session;
+    const { answer: sim, write } = await bringPackages<RunWrite, LogSimulation>(session, { updates },
+      next => simulate.call(session, ephemeral === 'always' ? { updates: next.updates } : next), runRecord, { prepare: ephemeral !== 'always' });
     const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
-    const sent = sentBy(sim.outcomes?.[0]);
-    const modified = allAccepted && (sent.commands.length > 0 || sent.topics.length > 0);
+    const modified = allAccepted && (runChanges(sim.outcomes[0]) || sentBy(sim.outcomes[0]).commands.length > 0);
     if (ephemeral === 'always' || !modified) {
       const latestResult = await readable(session, runResult(sim));
       return {
@@ -444,22 +447,14 @@ export async function invokeLogTool(session: SandboxSession, {
         result: allAccepted ? latestResult : null,
       };
     }
-    const effectiveAttest = attest ?? (isVm ? 'deferred' : true);
-    const op = await session.submit({
+    const done = await writeRun(session, {
+      ...write,
       domain: resolvedDomain,
       operationId: sim.operationId ?? opId,
       ...(sim.operationId && sim.authorTimeMs !== undefined ? { from: { authorTimeMs: sim.authorTimeMs, operationId: sim.operationId } } : {}),
-      updates,
-      attest: effectiveAttest,
+      attest,
     });
-    let done;
-    if (effectiveAttest === 'deferred') {
-      done = await op.materialized();
-    } else {
-      done = await op.materialized();
-    }
     const accepted = done.outcome === 'accepted';
-    const found = accepted ? await session.query(topic, { query: 'result', operationId: sim.operationId ?? opId }).catch(() => null) : null;
     return {
       preview: false,
       ephemeral: false,
@@ -467,28 +462,15 @@ export async function invokeLogTool(session: SandboxSession, {
       accepted,
       rejectionCode: accepted ? null : done.rejectionCode ?? 'refused',
       topic,
-      operationId: sim.operationId ?? opId,
-      result: accepted ? await readable(session, (found as OsRunOutcome | null)?.result) : null,
+      operationId: done.operationId,
+      result: accepted ? await readable(session, done.record?.result) : null,
     };
   }
 
-  const effectiveAttest = attest ?? (isVm ? 'deferred' : true);
-  const op = await session.submit({ domain: resolvedDomain, operationId: opId, updates, attest: effectiveAttest });
-  let done;
-  if (effectiveAttest === 'deferred') {
-    // A deferred intent folds here once the service has it back: that fold answers, not finality
-    // (chronolog-os machines.mjs does the same)
-    if (typeof session.sync === 'function') await session.sync();
-    done = await op.materialized();
-  } else {
-    done = await op.materialized();
-    if (typeof session.sync === 'function') await session.sync();
-  }
-  let result = null;
-  if (isOsOrVm && command === 'run') {
-    const found = (await session.query(topic, { query: 'result', operationId: opId }).catch(() => null) as { result?: SandboxCommandResult | null } | null);
-    result = await readable(session, found?.result);
-  }
+  const submission = { domain: resolvedDomain, operationId: opId, updates, attest };
+  const done = isOsOrVm && command === 'run' ? await writeRun(session, submission)
+    : { operationId: opId, record: null, ...await (await session.submit(submission)).materialized() };
+  await session.sync?.();
   return {
     preview: false,
     ephemeral: false,
@@ -496,8 +478,8 @@ export async function invokeLogTool(session: SandboxSession, {
     accepted: done.outcome === 'accepted',
     rejectionCode: done.rejectionCode ?? null,
     topic,
-    operationId: opId,
-    result,
+    operationId: done.operationId,
+    result: await readable(session, done.record?.result),
   };
 }
 
@@ -543,7 +525,8 @@ export async function execOsCmd(
   const commandInput = Array.isArray(argv) ? { argv: argv.map(String) } : { cmd };
   const updates = [{ topic, command: 'run', input: { command: commandInput, ...(applyDrive ? {} : { applyDrive: false }) } }];
   if (isBranch) {
-    const res = await (target as SandboxBranch).submit({ operationId: opId, updates });
+    const branch = target as SandboxBranch;
+    const { answer: res } = await bringPackages(branch, { operationId: opId, updates }, write => branch.submit(write), runRecord, { prepare: false });
     const result = await readable(target, runResult(res));
     const rejectionCode = res.accepted ? null : (refusalReason(res.outcomes) ?? 'refused');
     return {
@@ -554,24 +537,13 @@ export async function execOsCmd(
     };
   }
   const session = (target as SandboxSession);
-  const op = await session.submit({ domain, operationId: opId, attest: true, updates });
-  const done = await op.materialized();
-  if (typeof session.sync === 'function') await session.sync();
-  const found = (await session.query(topic, { query: 'result', operationId: opId }).catch(() => null)) as
-    | (OsRunOutcome & { readonly wrote?: readonly string[]; readonly applies?: readonly { readonly commands?: readonly DriveCommand[] }[] })
-    | null;
-  const driveCommands = Array.isArray(found?.unsaved)
-    ? found.unsaved
-    : Array.isArray(found?.applies)
-      ? found.applies.flatMap(a => Array.isArray(a?.commands) ? a.commands : [])
-      : Array.isArray(found?.wrote)
-        ? found.wrote.map(path => ({ command: 'move', arguments: { to: path } }))
-        : [];
+  const { outcome, rejectionCode, record } = await writeRun(session, { domain, operationId: opId, attest: true, updates });
+  await session.sync?.();
   return {
-    accepted: done.outcome === 'accepted',
-    rejectionCode: done.rejectionCode ?? null,
-    result: await readable(session, found?.result),
-    driveCommands,
+    accepted: outcome === 'accepted',
+    rejectionCode,
+    result: await readable(session, record?.result),
+    driveCommands: (record?.unsaved as readonly DriveCommand[] | undefined) ?? record?.wrote?.map(path => ({ command: 'move', arguments: { to: path } })) ?? [],
   };
 }
 

@@ -1,5 +1,5 @@
-// The starter's templates/ for a test workspace, without the desktop's content packs: its Qt, CAD,
-// Doom and NetHack data are about 60 MB of base64 JSON no CLI test reads, and most tests copy the tree.
+// The starter's templates/ for a test workspace, without the desktop's content packs: they
+// are megabytes of base64 JSON no CLI test reads, and most tests copy the tree.
 import { cp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';

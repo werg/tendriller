@@ -189,7 +189,7 @@ export function createMachineTimeline<P extends Past = Past>({ listMoments, open
 /**
  * `session` with its writes (`submit`, `write`, `command`) refused with `VIEWING_PAST` while
  * `timeline.canWrite()` is false, except `background(submission)` work (`backgroundWrite`: process
- * wake-ups that were due, and a shared simulation's clock, which others are playing in).
+ * wake-ups that were due).
  * Everything else (reads, queries, branches) passes through. Restore and fork use the session
  * itself: they change the present, or a fork, on purpose.
  */

@@ -539,8 +539,9 @@ tendril os env apply --page <slug>          # chronolog.env.json in this folder,
 | `page:/shared/builds/tool.wasm` | A command built on the page itself |
 
 `mytool=./tool.wasm` names an own command. `--preview` on `add`, `remove` or `apply` shows the plan and writes
-nothing. Changing a page's environment takes an administrator. Anyone else is told how to ask the page's
-members: `pkg add figlet` in its terminal, then the same `tendril os env add` once they approved it.
+nothing. Changing a page's environment as a whole takes an administrator. Any other member installs a package
+of the catalogue with `pkg add figlet` in the page's terminal. Where the name belongs to the image or to
+somebody else's package, that asks the page's members.
 `tendril os pkg scaffold-nix <dir>` starts an own command from a template.
 
 Use `tendril listen <slug>` (or `tendril hub wait` / `tendril session wait`, or MCP `wait_for_messages` / `agent_message({ listenAfter: true })`) to wait push-based for new Room Chat messages (non-daemon `IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code) and re-arm after every reply and every `timeout`.

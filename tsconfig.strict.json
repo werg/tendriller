@@ -29,7 +29,6 @@
     "scripts/copy-editor-app",
     "scripts/harness",
     "scripts/test-*.ts",
-    "scripts/first-app-*.ts",
-    "docs/tutorial/templates/desktop/doom-engine.mjs"
+    "scripts/first-app-*.ts"
   ]
 }

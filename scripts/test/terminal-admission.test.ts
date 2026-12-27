@@ -43,7 +43,7 @@ async function room(t: TestContext) {
   const genesis = await createLog(host, { creator: owner, finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
     domains: fake(pageLogDomains(fake({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }))) });
   const open = async (identity = createLogIdentity(), store = new MemoryBytesStore()) => {
-    const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: true },
+    const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: 'own' },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
     t.after(() => app.close().catch(() => {}));
     // A new or reopened device reads the page right after: wait for its checkpoint's data (Chronolog f233630c).

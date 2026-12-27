@@ -158,7 +158,7 @@ async function bootSandbox() {
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' }, attest: 'own' },
   });
   await app.sync();
   const imports = await seedStandardModules(app.cas);
@@ -329,17 +329,12 @@ async function runWasiNpm(
   throw new Error(`Exceeded maxQuanta=${maxQuanta} (status=${finalProc?.status}, step=${finalProc?.step}, fuel=${totalFuel})`);
 }
 
-function loadSources(dir: string, { skip = new Set<string>(), includeSim = false } = {}): Record<string, string> {
+function loadSources(dir: string, { skip = new Set<string>() } = {}): Record<string, string> {
   const out: Record<string, string> = {};
   for (const name of readdirSync(dir).sort()) {
     if (skip.has(name)) continue;
     if (name.endsWith('.mjs') || name === 'index.html' || name === 'tendril.json' || name === 'AGENTS.md' || name === 'desktop-agent.json') {
       out[name] = readFileSync(join(dir, name), 'utf8');
-    }
-  }
-  if (includeSim && existsSync(join(dir, 'sim'))) {
-    for (const name of readdirSync(join(dir, 'sim')).sort()) {
-      if (name.endsWith('.mjs')) out[`sim/${name}`] = readFileSync(join(dir, 'sim', name), 'utf8');
     }
   }
   return out;
@@ -388,7 +383,7 @@ for (const pkg of ['marked', 'lodash']) {
 }
 
 console.log('\n--- 2. Batch VFS Staging: 96-file Desktop UI (2 MiB) ---');
-const desktopSources = loadSources(DESKTOP_DIR, { skip: new Set(['setup.mjs', 'build.mjs', 'agent.mjs', 'os-image.json']), includeSim: true });
+const desktopSources = loadSources(DESKTOP_DIR, { skip: new Set(['setup.mjs', 'build.mjs', 'agent.mjs', 'os-image.json']) });
 desktopSources['tendril.json'] = JSON.stringify(
   {
     format: 'tendriller-page/v1',
@@ -397,8 +392,8 @@ desktopSources['tendril.json'] = JSON.stringify(
     entry: 'page.mjs',
     worker: 'worker.mjs',
     html: 'index.html',
-    modules: ['sim'],
-    copy: ['AGENTS.md', 'desktop-agent.json', 'life-engine.mjs'],
+    modules: ['live-game-worker.mjs', 'live-runs.mjs'],
+    copy: ['AGENTS.md', 'desktop-agent.json'],
   },
   null,
   2,

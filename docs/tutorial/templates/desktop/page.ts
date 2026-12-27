@@ -88,7 +88,12 @@ import type { NameState } from './name-prompt.ts';
 import type { Pane } from './observed-window.ts';
 import type { InstalledPackage } from './portable-apps.ts';
 import type { ProcWindow } from './process-views.ts';
-import type { SimApp } from './simulation-view.ts';
+import { gameStartsHere, liveGame, startCommands, type LiveGame } from './live-games.ts';
+import type { GameStart } from './live-view.ts';
+import type { GameMoment } from './live-replay.ts';
+import type { GamePlace } from './live-runs.ts';
+import type { LiveTree } from '@chronolog/wasm-os/live-session';
+import type { GameSeat } from './moderation.ts';
 import type { FileVersionCache } from './startup.ts';
 import type { runOutput } from './trust-ui.ts';
 import type { RoomMeta } from './vm-hub-controller.ts';
@@ -102,7 +107,7 @@ const loadLivePreview = lazyModule(() => import('./live-preview.ts'));
 const loadSharedRooms = lazyModule(() => import('./shared-rooms.ts'));
 const loadInlineCopy = lazyModule(() => import('@tendriller/kit/helpers/inline-copy'));
 const loadForksView = lazyModule(() => import('@tendriller/kit/helpers/forks-view'));
-const loadSimulationView = lazyModule(() => import('./simulation-view.ts'));
+const loadLiveView = lazyModule(() => import('./live-view.ts'));
 const loadTogether = lazyModule(() => import('./together.ts'));
 const loadModeration = lazyModule(() => import('./moderation.ts'));
 const loadEgress = lazyModule(() => import('./egress-approval.ts'));
@@ -854,7 +859,8 @@ const boot = async () => {
       // The window goes at once; its process ends as the private sandbox folds the signal, which
       // may wait behind a run there, so the close never waits on it
       // A window that ends has a process.
-      if (ends) void localJob.kill(win.pid as string, win.procTopic, win.forkId ?? null).catch(reportError);
+      // A private game's tree is in the workspace alone: this page lists it only once it writes there
+      if (ends || (liveGame(win.appName) && win.pid)) void localJob.kill(win.pid as string, win.procTopic, win.forkId ?? null).catch(reportError);
       return;
     }
     const target = { id: win.id, order: win.order };
@@ -871,6 +877,97 @@ const boot = async () => {
       if (!denied((error as Error).message)) throw error;
       await wmCommand('closeWindow', target);
     }
+  }
+
+  // ─────────────────────────────── the games that run live (live-games.ts, live-view.ts)
+  const gamePlace = (win: PageWindow): GamePlace | null => (win.pid && win.procTopic
+    ? { topic: win.procTopic, ...(win.isLocal ? { isPrivate: true, fork: win.forkId ?? null } : {}) } : null);
+  /** The process a shared game window starts: every page that shows the window names the same, so the log takes one. */
+  function gamePid(game: LiveGame, win: PageWindow): string {
+    if (win.isLocal) return `${game.id}-${crypto.randomUUID().slice(0, 8)}`;
+    const again = win.pid && /^(.*?)(?:\.(\d+))?$/u.exec(win.pid);
+    return again ? `${again[1]}.${Number(again[2] ?? 1) + 1}` : `${game.id}-${win.order}-${win.id.replace(/^win-/u, '')}`.slice(0, 56);
+  }
+  /** The seats that `key` holds in the shared live games: a kick frees them with its windows (moderation.ts). */
+  async function gameSeats(key: string): Promise<GameSeat[]> {
+    const games = Object.values(snapshot.wm?.windows ?? {}).filter(win => liveGame(win.appName) && win.pid);
+    return (await Promise.all(games.map(async win => {
+      const topic = processTreeTopic(win.pid as string);
+      const tree = await session.query(topic, { query: 'live', arguments: {} }) as LiveTree | null;
+      return (tree?.seats ?? []).flatMap((seat, slot) => (seat && (seat.key === key || seat.who === key) ? [{ topic, slot }] : []));
+    }))).flat();
+  }
+
+  /** What starts `game` in `win`, or in a new window beside it `from` a moment of a run. */
+  async function beginGame(game: LiveGame, win: PageWindow, from: GameMoment | null, digest: (seats: (string | null)[]) => Promise<string>): Promise<GameStart> {
+    const spec = snapshot.wm?.apps?.[game.id] as AppSpec | undefined;
+    if (!spec) throw Error('This game is not on this desktop.');
+    const isLocal = Boolean(win.isLocal), fresh = from !== null;
+    const name = `${game.id}-${crypto.randomUUID().slice(0, 8)}`;
+    const target = fresh ? { id: `${isLocal ? 'local' : 'win'}-${name}`, title: `${game.title} · fork` } : { id: win.id, title: win.title || game.title };
+    const pid = fresh ? name : gamePid(game, win), topic = processTreeTopic(pid);
+    const permissions = isLocal ? { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' }
+      : roomProcessPermissions(await (admissionCache as NonNullable<typeof admissionCache>).guests());
+    // Whoever starts a board, plays alone or takes a game over sits down with it. A lobby waits for Play
+    const sits = isLocal || fresh || !game.lobby;
+    const updates = [
+      ...startCommands(game, { pid, descriptorRef: spec.descriptorRef, permissions, from: from && { checkpointRoot: from.checkpointRoot, tick: from.from } })
+        .map(({ command: verb, arguments: args }) => command(topic, verb, args)),
+      ...(sits ? [command(topic, 'seat', {})] : []),
+      ...(from?.runs.length ? [command(topic, 'live', { from: from.from, runs: from.runs, digest: await digest([myDeviceId() ?? null, ...Array<null>(game.seats - 1).fill(null)]) })] : []),
+      ...(isLocal ? [] : [command('wm', 'openWindow', { ...target, kind: 'canvas', appName: game.id, pid })]),
+    ];
+    const place: GamePlace = { topic, ...(isLocal ? { isPrivate: true, fork: win.forkId ?? null } : {}) };
+    return {
+      place, updates,
+      // A private workspace has the checkpoint already; from the log it may still have to come
+      refs: [spec.descriptorRef, ...(from && !isLocal ? [from.checkpointRoot] : [])],
+      started: async () => {
+        if (fresh) localLayout = 'grid';
+        if (!isLocal) {
+          if (fresh) localFocusedId = target.id;
+          return live.refresh();
+        }
+        if (fresh) return openLocalWorkspaceApp(target.id, target.title, 'local-app', { app: win.app, appName: game.id, pid, procTopic: topic });
+        const now = localWindows.get(win.id);
+        if (now?.pid) void localJob.kill(now.pid, now.procTopic, now.forkId ?? null).catch(warnOn('Ending the last game'));
+        if (now) localWindows.set(win.id, { ...now, pid, procTopic: topic });
+        syncWindows();
+      },
+    };
+  }
+  function mountGameBody(win: PageWindow, body: HTMLElement): WindowController {
+    const game = liveGame(win.appName) as LiveGame;
+    const now = () => (win.isLocal ? localWindows.get(win.id) : snapshot.wm?.windows?.[win.id] as PageWindow | undefined) ?? win;
+    return mountLazyController(body, async () => {
+      const [{ mountLiveGame }, { liveClient }] = await Promise.all([loadLiveView(), import('./live-client.ts')]);
+      return mountLiveGame(body, {
+        game, session, me: myDeviceId() ?? '', windowId: win.id, isPrivate: Boolean(win.isLocal),
+        canWrite: () => Boolean(win.isLocal) || canWrite(),
+        place: () => gamePlace(now()),
+        begin: from => beginGame(game, now(), from, seats => liveClient(session)('digest', { game: from?.digest ?? '', seats })),
+        openedHere: () => openedGames.has(win.id),
+        startsHere: () => win.isLocal === true || gameStartsHere({ starting: now().starting, openedHere: openedGames.has(win.id), mine: myKeys().has(now().owner) }),
+        group: () => mounted.get(win.id)?.group ?? null,
+        link: () => windowLinkUrl(win.id),
+        past: () => (snapshot.wm?.games ?? []).filter(played => played.appName === game.id).map(({ topic, at }) => ({ topic, atMs: at })),
+        multiplayer: win.forkId ? null : () => openSharedVms(),
+        setFork: forkSetter(win),
+        ...(win.onReady ? { onReady: win.onReady } : {}),
+        onPlay: () => { plays[game.id] = (plays[game.id] ?? 0) + 1; together?.changed(); },
+      }) as unknown as WindowController;
+    }, `Loading ${game.title}…`, activity);
+  }
+  /** How often something done here counted in each game (the tour waits for it). */
+  const plays: Record<string, number> = {};
+  /** The windows of shared games that were opened on this page. */
+  const openedGames = new Set<string>();
+  async function openSharedGame(game: LiveGame): Promise<string> {
+    const id = `win-${crypto.randomUUID().slice(0, 8)}`;
+    localFocusedId = id;
+    openedGames.add(id);
+    await wmCommand('openWindow', { id, title: game.title, kind: 'canvas', appName: game.id, starting: true });
+    return id;
   }
 
   // The link that opens shared window `id` (desktop-links.ts), on this page and branch
@@ -900,7 +997,7 @@ const boot = async () => {
   // process window's ⋯ menu shares a copy of it, at its current checkpoint, with the Shared VM and
   // leaves the private window as it is. Other windows choose their scope at launch (launchPrivately).
   const canShareCopy = (win: PageWindow | null | undefined) => {
-    if (!win?.isLocal || win.forkId || !win.pid || !publicWorkspace || !canWrite()) return false;
+    if (!win?.isLocal || win.forkId || !win.pid || liveGame(win.appName) || !publicWorkspace || !canWrite()) return false;
     const proc = procOf(win);
     return Boolean(proc?.checkpointRoot) && !(proc?.httpRequest || (proc?.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
   };
@@ -910,7 +1007,7 @@ const boot = async () => {
 
   // Every window has one Fork action in its title bar. It copies what the window shows:
   // the latest state, or the step selected in its history. Apps with their own
-  // timeline (GUI apps, simulations) report that point through setFork.
+  // timeline (GUI apps, live games) report that point through setFork.
   const forkSources = new Map<string, ForkSource>();
   const historicalSteps = new Map<string, NonNullable<Parameters<DesktopContext['forkProcWindow']>[1]>>();
   const forkedWindows = new Map<string, { fromStep: number | null | undefined; fromTitle?: string }>();
@@ -919,7 +1016,7 @@ const boot = async () => {
     const button = entry?.forkBtn;
     if (!button || button.dataset.busy) return;
     let source = forkSources.get(win.id);
-    if (!source && win.pid) {
+    if (!source && win.pid && !liveGame(win.appName)) {
       const step = historicalSteps.get(win.id) ?? null;
       const proc = procOf(win);
       const root = step ? step.checkpointRoot : proc?.checkpointRoot;
@@ -1194,7 +1291,7 @@ const boot = async () => {
             openApp: id => { minimizeWelcome(); return openAppById(id); },
             has: id => Boolean(resolveLauncher(id, launcherContext())),
             runShared: cmd => { minimizeWelcome(); return runInSharedTerminal(cmd); },
-            state: () => ({ windows: allWindows(), canWrite: canWrite(), me: shortWho(), shellLast: lastShellRun() }),
+            state: () => ({ windows: allWindows(), canWrite: canWrite(), me: shortWho(), shellLast: lastShellRun(), plays }),
           },
         });
         for (const entry of mounted.values()) {
@@ -1289,7 +1386,7 @@ const boot = async () => {
     demoAssetsPrefetched = true;
     const run = () => {
       if (document.hidden || savesData()) { demoAssetsPrefetched = false; return; }
-      for (const id of ['life', 'fifteen']) void builtin(id).catch(warnOn('Demo asset prefetch'));
+      for (const id of ['fifteen']) void builtin(id).catch(warnOn('Demo asset prefetch'));
     };
     if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 2_500 });
     else setTimeout(run, 800);
@@ -1934,7 +2031,8 @@ const boot = async () => {
         desktop.append(el);
 
         let controller: WindowController;
-        if (win.kind === 'gui') {
+        if (liveGame(win.appName) && (win.kind === 'canvas' || win.kind === 'local-app')) controller = mountWhenShown(() => mountGameBody(win, body));
+        else if (win.kind === 'gui') {
           el.dataset.sharedApp = String(win.appName);
           const live = () => gui.mount(body,win,onSyncStatus,forkSetter(win),{visible:visibleIds.has(win.id),demand:windowView(win),link:cell => copyCellLink(win, cell)});
           // Updated with its window each render.
@@ -1949,22 +2047,9 @@ const boot = async () => {
           // A local app window carries its catalog entry.
           const app = win.app as NonNullable<PageWindow['app']>;
           el.dataset.localApp = app.id;
-          if (win.app?.runtime === 'fixed') {
-            controller = mountLazyController(body, async () => {
-              const { mountLocalSimulation } = await loadSimulationView();
-              return mountLocalSimulation(body, {
-                // A fixed app is a simulation.
-                app: app as unknown as SimApp,
-                visible: visibleIds.has(win.id),
-                onReady: win.onReady,
-                onStartCoop: () => openSharedVms(),
-              });
-            }, `Loading ${win.app?.title ?? 'simulation'}…`, activity);
-          } else {
-            controller = mountLocalApp(body, ({...win,setFork:forkSetter(win),link:(cell: string | number) => copyCellLink(win, cell),...(app.kernel && {kernel:kernelOf(win,'private')})} as unknown as Parameters<typeof mountLocalApp>[1]), () => {
-              if (localFocusedId !== win.id) focusAnyWindow(win);
-            });
-          }
+          controller = mountLocalApp(body, ({...win,setFork:forkSetter(win),link:(cell: string | number) => copyCellLink(win, cell),...(app.kernel && {kernel:kernelOf(win,'private')})} as unknown as Parameters<typeof mountLocalApp>[1]), () => {
+            if (localFocusedId !== win.id) focusAnyWindow(win);
+          });
         }
         // Process windows mount when first shown (observed-window.ts)
         else if (win.kind === 'terminal') controller = mountWhenShown(() => mountShellBody(win, body, onSyncStatus));
@@ -2828,7 +2913,7 @@ const boot = async () => {
       syncWindows();
       renderStatus();
     },
-    windows: allWindows, focus: focusAnyWindow,
+    windows: allWindows, focus: focusAnyWindow, openSharedGame,
   });
   // Links (desktop-links.ts): a replay plays at once in this browser, privately. Windows, apps
   // and scenes wait for the workspace, then open in the visitor's default scope. desktop-shell.ts
@@ -3477,7 +3562,7 @@ const boot = async () => {
       window.addEventListener('pagehide', () => egress?.stop?.());
     }).catch(err => console.warn('Network access setup failed:', err));
     egressList.hidden = false;
-    gui = sharedGui({os,session:session as unknown as Parameters<Runtime['sharedGui']>[0]['session'],tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity:activity as unknown as Parameters<Runtime['sharedGui']>[0]['activity'],windowOf:id=>snapshot.wm?.list?.find(w=>w.id===id)??null,kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
+    gui = sharedGui({os,session:session as unknown as Parameters<Runtime['sharedGui']>[0]['session'],tabId,processStorage,previewUntilDone,allowOrdered:rebasing.enabled,canWrite,activity:activity as unknown as Parameters<Runtime['sharedGui']>[0]['activity'],kernelFor:(win,mode)=>kernelOf(win,mode),subscribeKernelStatus:(mode,pid,fn)=>notebookKernel?.subscribeStatus?.(mode,pid,fn)??(()=>{}),setSeat:args=>wmCommand('setSeat',args),refresh:()=>live.refresh(),
       page:configuration.pageId || configuration.applicationId,
       pictures: configuration.privateLog === false,
       contentVisibility: configuration.privateLog === true ? 'private' : 'public',
@@ -3647,7 +3732,7 @@ const boot = async () => {
       launcher?.addEventListener('focus', warmNotebook);
     }
     let rootRuns: ReturnType<Awaited<ReturnType<typeof loadRootRuns>>['desktopRootRuns']> | null = null;
-    // `sudo` and `pkg add` in a terminal ask this page's members (root-runs.ts)
+    // `sudo` in a terminal asks this page's members, and so does `pkg add` for a name that is taken (root-runs.ts)
     const watchRootRequests = async () => {
       const { desktopRootRuns } = await loadRootRuns();
       rootRuns ??= desktopRootRuns({ session, os, domain: resolveDesktopDomain(session), osTopic: OS_TOPIC,
@@ -3735,7 +3820,7 @@ const boot = async () => {
           startPresence();
           // Who can do what, and administrators' moderation (reads the page's rules only when opened)
           void loadModeration().then(({ mountModeration }) => {
-            mountModeration({ session, people: () => people, wm: () => snapshot.wm, procs: () => Object.fromEntries(sharedProcesses().map(p => [p.procTopic + '/' + p.pid, p])), onChanged: () => void live.refresh() });
+            mountModeration({ session, people: () => people, wm: () => snapshot.wm, procs: () => Object.fromEntries(sharedProcesses().map(p => [p.procTopic + '/' + p.pid, p])), gameSeats, onChanged: () => void live.refresh() });
           }).catch(err => console.warn('Moderation setup failed:', err));
           timeTravel.attach({
             session: attachment.session, windows: allWindows, procOf,
@@ -3803,7 +3888,7 @@ const boot = async () => {
               autoDemoStarted = true;
               for (const item of saved.windows) {
                 if (item.kind === 'local-app') {
-                  if (guiCatalog.some(a => a.id === item.appId)) void localApps.open(item.appId as string);
+                  if (guiCatalog.some(a => a.id === item.appId)) void localApps.open(item.appId as string, item.pid ? { pid: item.pid } : {});
                 } else {
                   openLocalWorkspaceApp(item.id, item.title, item.kind);
                 }

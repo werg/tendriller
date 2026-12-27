@@ -53,7 +53,7 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' }, attest: 'own' },
     jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
   });
 

@@ -41,14 +41,16 @@ export interface RecordInputs {
   wasm?: WasmPageExecutor;
 }
 
+/** What a builder says of its own build, in the page's `$builders`. */
+export interface BuildClaim { drvRef: string; outputRef: string; runtime: string }
+
 export interface BuilderPolicy {
+  claims: readonly { signer: string; kind: string; drvRef: string; outputRef: string; runtime: string }[];
   trustedSigners: string[];
   threshold: number;
   requireAudit?: boolean;
   disputedDerivations?: string[];
 }
-
-export type PureBuildCache = ReturnType<typeof createPureBuildCache>;
 
 const fail = (code: string, message: string) => Object.assign(Error(message), { code });
 const MAP = 'importmap.json';
@@ -326,8 +328,8 @@ export function createRuntimePageRunner({ wasm }: { wasm?: WasmPageExecutor } = 
 
 /**
  * An explicit public build pool. The owner supplies readPolicy and the mirror.
- * A publisher signs only the output it just compiled locally. A consumer needs
- * a previously reviewed treeRoot as well as the live, unsanctioned quorum.
+ * A publisher claims only the output it just compiled locally. A consumer needs
+ * a previously reviewed treeRoot as well as the live claims of an unsanctioned quorum.
  */
 export async function buildPureRuntimePage(
   { files, runtime, configuration, wasm, signal }: {
@@ -337,10 +339,11 @@ export async function buildPureRuntimePage(
     wasm: WasmPageExecutor;
     signal?: AbortSignal;
   },
-  { mirror, readPolicy, signer, expectedTreeRoot }: {
+  { mirror, readPolicy, claim, expectedTreeRoot }: {
     mirror: Parameters<typeof createPureBuildCache>[0]['mirror'];
     readPolicy: () => Promise<BuilderPolicy>;
-    signer?: { publicKey: string; privateKey: Parameters<PureBuildCache['publish']>[3] };
+    /** Makes this device a publisher: writes the claim to the page's `$builders`, with the recipe and the output from `cas` (`claimPageBuild`). */
+    claim?: (claim: BuildClaim, cas: Cas) => Promise<unknown>;
     expectedTreeRoot?: string;
   },
 ) {
@@ -350,18 +353,20 @@ export async function buildPureRuntimePage(
   const cas = new CasCtor({ store: new MemoryBytesStore() });
   const params = { protocol: WASM_PAGE_PROTOCOL, configuration };
   const { drvRef } = await recordRuntimeBuild(cas, { files, runtime, params, wasm });
-  const pin = (outputRef: string): { pure: true; drvRef: string; outputRef: string; runtime: string } => ({
-    pure: true, drvRef, outputRef, runtime: WASM_PAGE_PROTOCOL,
-  });
-  const policy = await readPolicy();
-  const cache = openCache({ mirror, trustedSigners: new Set(policy.trustedSigners), threshold: policy.threshold });
+  const pin = (outputRef: string) => ({ pure: true as const, drvRef, outputRef });
+  const cache = openCache({ mirror });
   signal?.throwIfAborted();
-  // The mirror API returns only a hit flag. Without the exact voter set,
-  // conservatively rebuild any recipe with an open or refuted claim.
-  const reusable = (p: BuilderPolicy): boolean => !p.requireAudit && !new Set(p.disputedDerivations).has(drvRef);
-  if (!signer && expectedTreeRoot && reusable(policy) && await cache.restore(cas, pin(expectedTreeRoot))) {
-    const current = await readPolicy(), active = new Set(current.trustedSigners);
-    if (reusable(current) && current.threshold <= policy.threshold && [...policy.trustedSigners].every(key => active.has(key))) {
+  // Enough trusted builders claim the reviewed tree. A recipe with an open or refuted claim is
+  // built again, whichever output that claim named.
+  const reusable = (p: BuilderPolicy, outputRef: string): boolean => {
+    if (p.requireAudit || new Set(p.disputedDerivations).has(drvRef)) return false;
+    const trusted = new Set(p.trustedSigners);
+    const builders = p.claims.filter(c => trusted.has(c.signer) && c.kind === 'build' && c.drvRef === drvRef
+      && c.outputRef === outputRef && c.runtime === WASM_PAGE_PROTOCOL).map(c => c.signer);
+    return new Set(builders).size >= p.threshold;
+  };
+  if (!claim && expectedTreeRoot && reusable(await readPolicy(), expectedTreeRoot) && await cache.restore(cas, pin(expectedTreeRoot))) {
+    if (reusable(await readPolicy(), expectedTreeRoot)) {
       const built = await publicTree(cas, expectedTreeRoot, path => !/^(?:_tendril|_publications)(?:\/|$)|^~/u.test(path)
         && path.split('/').every(part => part && part !== '.' && part !== '..'));
       const compiler = await wasm.compiler();
@@ -374,10 +379,9 @@ export async function buildPureRuntimePage(
   const treeRoot = await putOutputTree(cas, result.built);
   if (expectedTreeRoot && treeRoot !== expectedTreeRoot) throw fail('preview_tree_mismatch', 'The reviewed output changed.');
   signal?.throwIfAborted();
-  if (signer) {
-    const live = await readPolicy();
-    if (!new Set(live.trustedSigners).has(signer.publicKey)) throw fail('builder_untrusted', 'The builder is not eligible.');
-    await cache.publish(cas, pin(treeRoot), signer.publicKey, signer.privateKey);
+  if (claim) {
+    await cache.publish(cas, pin(treeRoot));
+    await claim({ drvRef, outputRef: treeRoot, runtime: WASM_PAGE_PROTOCOL }, cas);
   }
   return { ...result, treeRoot, drvRef, cacheHit: false };
 }

@@ -437,9 +437,10 @@ export function localVfsAdapter(
       const updates = [
         { topic: osTopic, command: 'run', input: { command: { cmd, cwd, ...(Object.keys(env).length ? { env } : {}) } } },
       ];
-      const res = mode === 'ephemeral'
-        ? await branch.simulate({ updates })
-        : await branch.submit({ updates });
+      const { bringPackages } = await import('@tendriller/core/os-bridge');
+      const { answer: res } = await bringPackages(branch, { updates }, write => mode === 'ephemeral'
+        ? branch.simulate({ updates: write.updates })
+        : branch.submit(write), answer => answer.outcomes?.[0]?.result, { prepare: false });
       const r = (res?.outcomes?.[0]?.result as { result?: { exitCode?: number; stdout?: unknown; stderr?: unknown; cwd?: string } } | undefined)?.result ?? {}; // the run answers with its result
       const refused = res?.outcomes?.find(o => o.outcome !== 'accepted')?.reason ?? null;
       return {
@@ -954,6 +955,8 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
   };
   return {
     methods,
+    /** The branch itself, for what drives it in this Worker (a game that runs live). */
+    branch: get,
     // Shared promotion additionally checks the signer and is committed through normal admission.
     access: Object.fromEntries(Object.keys(methods).map(name => [name, 'read' as const])),
     /**

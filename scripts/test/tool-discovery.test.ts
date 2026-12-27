@@ -34,7 +34,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' }, attest: 'own' },
     jetRegistry: new JetRegistry({ auditSampleRate: 0.05 }),
   });
   try {
@@ -129,18 +129,18 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     }
     await runComputerTool(computerSession, 'page_branch_discard', { branchId });
 
-    // 3c. Shared-machine fast path (`attest: 'deferred'`) commits & settles cleanly
-    const deferred = await invokeLogTool(app, {
+    // 3c. A run that claims nothing commits as well: others run it themselves
+    const unclaimed = await invokeLogTool(app, {
       topic: 'os/commons',
-      cmd: 'printf "deferred-ok" > /mnt/deferred.txt && cat /mnt/deferred.txt',
+      cmd: 'printf "unclaimed-ok" > /mnt/unclaimed.txt && cat /mnt/unclaimed.txt',
       preview: false,
-      attest: 'deferred',
+      attest: false,
     });
-    assert.equal(deferred.accepted, true);
-    assert.equal(deferred.ephemeral, false);
-    assert.equal(deferred.result?.stdout?.trim(), 'deferred-ok');
-    const deferredFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/deferred.txt', encoding: 'utf8' } }) as VfsContent | null;
-    assert.equal(deferredFile?.text?.trim(), 'deferred-ok');
+    assert.equal(unclaimed.accepted, true);
+    assert.equal(unclaimed.ephemeral, false);
+    assert.equal(unclaimed.result?.stdout?.trim(), 'unclaimed-ok');
+    const unclaimedFile = await app.query('vfs', { query: 'readRange', arguments: { path: '/unclaimed.txt', encoding: 'utf8' } }) as VfsContent | null;
+    assert.equal(unclaimedFile?.text?.trim(), 'unclaimed-ok');
 
     // 3d. Unlock 3 (Self-Hosting Pages) & structured cwd: git commit + push from inside os/commons
     //     atomically updates `source/commons` AND emits structured `result.cwd` with zero WRAP hack!

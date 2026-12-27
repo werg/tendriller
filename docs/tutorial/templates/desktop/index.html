@@ -821,7 +821,7 @@
     .sim-compact .sim-scene .sim-watching { display: none; }
     .sim-compact .sim-extra { padding: 6px 10px; border-bottom: 1px solid var(--deck-line); background: var(--deck-surface-2); }
     .sim-compact .sim-bar button[aria-expanded=true] { border-color: var(--mint); }
-    /* Seamless Start Overlay for Doom Clone & simulations */
+    /* The overlay a live game starts with (live-view.ts) */
     .sim-overlay {
       position: relative; z-index: 4; display: grid; place-items: center; width: 100%; height: 100%; padding: 16px;
       background: radial-gradient(circle at 50% 40%, rgba(8, 16, 14, .48), rgba(4, 9, 8, .78));
@@ -852,7 +852,6 @@
     .sim-roster .sim-player::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--player); }
     .sim-roster .sim-player-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .sim-roster .sim-player[data-you=true] { border-color: var(--player); background: color-mix(in srgb, var(--player) 16%, var(--os-surface-2)); }
-    .sim-roster .sim-player[data-live=true]::after { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--os-ok); }
     .sim-roster .sim-player[data-away=true] { opacity: .65; }
     .sim-roster .sim-watchers { color: var(--os-muted); font-weight: 500; }
     .sim-overlay-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; width: 100%; }
@@ -880,7 +879,7 @@
     .sim-view .sim-timeline input {flex:1;min-width:12ch;}
     .sim-view .sim-thumbs {display:flex;gap:4px;overflow-x:auto;width:100%;}
     .sim-view .sim-thumb {padding:0;width:64px;height:44px;flex:none;}
-    /* sim-lobby:begin (UX5: players, watching, connection readout, stamp preview, feed, touch controls) */
+    /* games:begin (players, watching, connection readout, stamp preview, feed, touch controls) */
     .sim-view .sim-people {display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-1) var(--os-space-3);}
     .sim-view .sim-invite {display:flex;margin:0;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);flex-basis:100%;font-weight:var(--os-weight-medium);color:var(--os-ink);}
     .sim-view .sim-invite[hidden] {display:none;}
@@ -902,7 +901,7 @@
     .sim-view .sim-touch-buttons {display:grid;grid-template-columns:repeat(2,56px);gap:var(--os-space-2);align-content:end;pointer-events:auto;}
     .sim-view .sim-touch-buttons button {min-height:48px;touch-action:none;user-select:none;-webkit-user-select:none;}
     @media (prefers-reduced-motion: no-preference) { .sim-view .sim-stick span {transition:transform var(--os-motion-fast) var(--os-motion-ease);} }
-    /* sim-lobby:end */
+    /* games:end */
     #rebase-help {display:block;line-height:1.35;color:var(--deck-subtle);font-size:.76rem}
     @container (width < 535px) {
       .local-history { padding:5px; gap:3px; flex-wrap:wrap; }
@@ -2290,7 +2289,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
               <button type="button" class="desk-icon" data-launch="open-notebook"><span class="app-icon" data-icon="chart"></span><span>Notebook</span></button>
               <button type="button" class="desk-icon" data-launch="open-excalidraw"><span class="app-icon" data-icon="whiteboard"></span><span>Excalidraw</span></button>
               <button type="button" class="desk-icon" data-launch="open-pi"><span class="app-icon" data-icon="pi"></span><span>Pi Agent</span></button>
-              <button type="button" class="desk-icon" data-launch="open-freedoom"><span class="app-icon" data-icon="target"></span><span>Doom Clone</span></button>
+              <button type="button" class="desk-icon" data-launch="open-freedoom"><span class="app-icon" data-icon="target"></span><span>Freedoom</span></button>
               <button type="button" class="desk-icon" data-launch="open-chess"><span class="app-icon" data-icon="chess"></span><span>Chess</span></button>
               <button type="button" class="desk-icon" data-launch="open-life"><span class="app-icon" data-icon="life"></span><span>Game of Life</span></button>
               <button type="button" class="desk-icon" data-launch="open-puzzles"><span class="app-icon" data-icon="puzzle"></span><span>Puzzles</span></button>
@@ -2326,7 +2325,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <button type="button" id="open-local-shell"><span class="app-icon" data-icon="terminal"></span><span class="app-name">New Terminal</span></button>
                 <button type="button" id="open-shared-browser" title="Browser · localhost, web pages, and shared browsing"><span class="app-icon" data-icon="browser"></span><span class="app-name">Browser</span></button>
                 <button type="button" id="open-excalidraw" data-app="excalidraw" hidden><span class="app-icon" data-icon="whiteboard"></span><span class="app-name">Excalidraw</span></button>
-                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Doom Clone</span></button>
+                <button type="button" id="open-freedoom" data-app="freedoom" hidden><span class="app-icon" data-icon="target"></span><span class="app-name">Freedoom</span></button>
                 <button type="button" id="open-life" data-app="life" hidden><span class="app-icon" data-icon="life"></span><span class="app-name">Game of Life</span></button>
                 <button type="button" id="open-notebook" data-app="notebook" hidden><span class="app-icon" data-icon="chart"></span><span class="app-name">Notebook</span></button>
                 <button type="button" id="open-chess" data-app="chess" hidden><span class="app-icon" data-icon="chess"></span><span class="app-name">Chess</span></button>
@@ -2465,9 +2464,9 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <div class="featured-row">
                   <button type="button" id="scene-freedoom" class="spotlight-card spotlight-coop" data-scene="freedoom" hidden>
                     <span class="app-icon" data-icon="target"></span>
-                    <strong data-copy="welcome.apps.freedoom.title">Play a Doom clone</strong>
+                    <strong data-copy="welcome.apps.freedoom.title">Play Freedoom together</strong>
                     <small data-copy="welcome.apps.freedoom.body">Up to 4 players in real time. Every browser runs the game itself, with no game server. Start one, choose Invite and send the link.</small>
-                    <span class="spotlight-cta" data-copy="welcome.apps.freedoom.cta">Play Doom Clone →</span>
+                    <span class="spotlight-cta" data-copy="welcome.apps.freedoom.cta">Play Freedoom →</span>
                   </button>
                   <div class="spotlight-card history-invite">
                     <span class="app-icon" data-icon="fifteen"></span>

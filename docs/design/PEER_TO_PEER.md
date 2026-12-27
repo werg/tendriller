@@ -10,7 +10,7 @@ What it means in Tendriller:
 - One presence (`session.presence`, sections who/activity/call/agent) for the desktop people list,
   window viewers, call participants and agent cards.
 - Shared windows are signal groups (`docs/tutorial/shared/helpers/window-group.mjs`); drafts,
-  cursors, previews and the Freedoom co-op inputs (leaderless rollback) run on group signals.
+  cursors, previews and the inputs of live games run on group signals.
 - Calls start as a mesh over held links and move to the SFU past six video senders or after a
   failed direct link, when the host has one; otherwise later joiners send audio only.
 
@@ -81,7 +81,7 @@ the end-to-end tests run both browsers on one machine.
 ## Chronolog OS on the fabric
 
 - Window groups: opening a shared window subscribes to its group topic; closing it leaves. Input
-  drafts, cursors and the simulations' live inputs run in the group automatically. No join button.
+  drafts, cursors and the games' live inputs run in the group automatically. No join button.
 - Durable input stays a signed fact, as now.
 
 ## Chronolog OS root

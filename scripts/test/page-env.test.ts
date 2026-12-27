@@ -7,7 +7,7 @@ import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { admitPrincipal, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy } from '@chronolog/peer-session';
 import { contentInStore } from '@chronolog/peer-session/log-service';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { casRef, MemoryBytesStore, putBlobDag } from '@chronolog/peer-session/kernel';
 import { bindOsServices, claimOsAccount, createOs, runOnOs } from '@chronolog/wasm-os';
 import { putNixCatalogueMount } from '@chronolog/wasm-os/nix-catalogue';
 import { loadNixCatalogue } from '@chronolog/wasm-os/nix-catalogue-node';
@@ -186,17 +186,21 @@ test('a removed package takes along what came only with it', { timeout: 120_000 
   assert.deepEqual(await installed(), ['mdurl', 'other']);
 });
 
-test('a member installs only what the others approved', { timeout: 180_000 }, async t => {
+test('a member who is no administrator installs from the terminal, and by a vote where the name is taken', { timeout: 180_000 }, async t => {
   const { admin, member } = await openPage(t);
   const kit = await localPageEnvKit(member, { app: member });
   const add = () => pageEnv(member, kit, { add: ['nixpkgs:figlet'] });
   await assert.rejects(add(), (error: { code?: string }) => error.code === 'os:admin_only' && /`pkg add figlet`/u.test(String(error)));
+  // An administrator has the name
+  const { hash } = await putBlobDag(admin.cas, PROGRAM, 'public');
+  await (await admin.submit({ updates: [{ topic: 'os/desktop', command: 'installPackage', input: { name: 'figlet', ref: casRef(hash) } }], content: [String(hash)] })).materialized();
+  await admin.sync();
+  await member.sync();
 
   const asked = await runOnOs(member, { name: 'desktop', cmd: 'pkg add figlet', writes: ['sudo'], env: { CHRONOLOG_PRESENT: '2' } });
   assert.equal(asked.result?.exitCode, 0, asked.result?.stderr);
   await member.sync();
   await assert.rejects(add(), { code: 'os:vote_pending' });
-  assert.deepEqual(names(await pageEnv(member, kit)), []);
 
   await admin.sync();
   const [{ id }] = await admin.query('sudo', { query: 'recent', arguments: {} }) as { id: string }[];

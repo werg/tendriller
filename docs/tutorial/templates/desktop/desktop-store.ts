@@ -27,7 +27,7 @@ export type { AdmissionState };
 
 /**
  * A shared window as the `wm` topic keeps it (domain.mjs). `isLocal` marks one only this device
- * holds (private-windows.mjs); `seats`, `sim`, `pkg` and `points` belong to app windows.
+ * holds (private-windows.mjs); `seats`, `pkg` and `points` belong to app windows.
  */
 export interface DesktopWindow {
   id: string;
@@ -49,8 +49,8 @@ export interface DesktopWindow {
   procTopic?: string;
   /** the opener's account, or its key without one */
   owner?: string;
-  /** the key of the device that opened a simulation window */
-  openedBy?: string;
+  /** a live game's: the page that opened it starts its process (live-games.ts `gameStartsHere`) */
+  starting?: boolean;
   pinned?: boolean;
   /** 'read': watch-only for guests */
   guests?: 'read' | 'write';
@@ -59,8 +59,6 @@ export interface DesktopWindow {
   updatedAtMs?: number;
   isLocal?: boolean;
   seats?: (Seat | null)[];
-  /** a simulation window's input log */
-  sim?: { start: number; sealed: number; open?: unknown[] } | null;
   pkg?: unknown;
   points?: SharedPoint[];
 }
@@ -82,6 +80,8 @@ export interface WmState {
   forks?: Record<string, unknown>;
   forkList?: unknown[];
   running?: unknown[];
+  /** the live games that were played and closed, newest first */
+  games?: readonly { topic: string; appName: string; title: string; at: number }[];
   unlisted?: number;
 }
 

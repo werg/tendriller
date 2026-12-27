@@ -48,7 +48,7 @@ const ROLE_ALIASES: Readonly<Record<string, string>> = Object.freeze({ admin: 'r
  */
 export async function keyFingerprint(publicKeyHex: unknown): Promise<string> {
   if (typeof publicKeyHex !== 'string' || !SIGNING.test(publicKeyHex)) throw failure('group_member_invalid', 'A device key is 3,904 lowercase hex.');
-  const { deviceSubjectOf } = await import('@chronolog/peer-session');
+  const { deviceSubjectOf } = await import('../contract/chronolog-keys.ts');
   return deviceSubjectOf(publicKeyHex).slice('pid:'.length);
 }
 

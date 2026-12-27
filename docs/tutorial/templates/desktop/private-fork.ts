@@ -58,7 +58,7 @@ export function forkWindows(
       const earlier = journals?.find(j => j.id === `sh:${win.order}:${win.id}:`)?.rows ?? [];
       windows.push({ id, kind, title, appName, ...program, forkId: fork, ...(earlier.length ? { earlier } : {}) });
     } else if (PROGRAMS.has(kind) && pid && procTopic) windows.push({ id, kind, title, appName, ...program, forkId: fork });
-    else if (kind === 'gui' && !win.sim && !win.pkg && win.points?.length) apps.push(win);
+    else if (kind === 'gui' && !win.pkg && win.points?.length) apps.push(win);
     else left.push(win);
   }
   return { windows, apps, left };

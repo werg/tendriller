@@ -402,7 +402,7 @@ export function mountLocalApp(body: HTMLElement, win: TimelineWindow, focus: () 
     }, 120);
     const view: AppFrame = createAppFrame(stage, app, branch.id, entry?.path, {
       focus: () => { if (!disposed && view === current) { interacted = true; focus(); } },
-      // The live frame may take or leave a seat of a turn-based window (turn-seats.mjs)
+      // The live frame may take or leave a seat of a turn-based window (turn-seats.ts)
       seat: win.takeSeat ? (slot, join) => {
         if (disposed || view !== current) throw Error('This window changed.');
         return win.takeSeat!(slot, join);
@@ -754,7 +754,7 @@ export function mountLocalApp(body: HTMLElement, win: TimelineWindow, focus: () 
         } catch (error) { finish(error); }
       });
   }
-  // A turn-based window's seats, for the app to show and to gate its own moves (turn-seats.mjs)
+  // A turn-based window's seats, for the app to show and to gate its own moves (turn-seats.ts)
   function tellSeats(): void {
     const seats = win.seats?.();
     if (seats) current?.seats?.(seats);

@@ -205,7 +205,8 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       const retained = new Set<string>();
       for (const { operationId, command: rowCmd, user, result } of rows) {
         retained.add(operationId);
-        if (operationId === pending || displayed.has(operationId)) continue;
+        // A run that installs packages is written again under an ID made from its first
+        if ((pending && operationId.startsWith(pending)) || displayed.has(operationId)) continue;
         const line = `[${plain(user)}] shared:${plain(rowCmd.cwd)}$ ${plain(rowCmd.cmd)}`;
         const out = plain(result.stdout);
         const err = plain(result.stderr);
@@ -225,7 +226,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       try {
         const res = await os.run(cmd, { ...options, operationId, mode: 'commit', journal: { topic: 'os/journals', stream } });
         if (res.accepted) {
-          displayed.add(operationId);
+          displayed.add(res.operationId ?? operationId);
           cwd = res.cwd;
         } else if (res.reason === 'journal:directory_changed') {
           (res as { reason?: string | null }).reason = 'Someone changed directories. Check the prompt and run the command again.';

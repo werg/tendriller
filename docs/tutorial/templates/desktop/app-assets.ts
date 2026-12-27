@@ -1,5 +1,5 @@
 import { fingerprint } from './app-saves.ts';
-import { catalog, simulationBuildText } from './gui-catalog.ts';
+import { catalog } from './gui-catalog.ts';
 import type { CatalogApp } from './gui-catalog.ts';
 import { downloadProgress } from './download-progress.ts';
 import { EXTERNAL_DESKTOP_ASSETS } from './desktop-assets.ts';
@@ -245,7 +245,7 @@ async function streamGzippedBinary(file: string, expected: string | null, progre
 // many once every part's size is known)
 export type AssetReport = (text: string, progress?: ReturnType<ReturnType<typeof downloadProgress>['update']>) => unknown;
 
-// `parts`: how many numbered parts follow the manifest; a one-file pack (the Doom source) names none.
+// `parts`: how many numbered parts follow the manifest; a one-file pack names none.
 export async function unpackAsset(name: string, parts?: number, report: AssetReport = () => {}): Promise<{ bytes: Uint8Array<ArrayBuffer>; digest: string }> {
   const tally = downloadProgress({ files: (parts ?? 0) + 1 });
   const fetchPart = (part: string) => asset(part, (received, total) => {
@@ -294,24 +294,15 @@ export async function unpackAsset(name: string, parts?: number, report: AssetRep
   return { bytes, digest: pack.digest };
 }
 
-/** A catalog app with its document unpacked (a fixed simulation: with its digests). */
+/** A catalog app with its document unpacked. */
 export interface BuiltinApp extends CatalogApp {
   build: string;
   document?: string;
-  digest?: string;
-  engineDigest?: string;
   profile?: string | AssetPack | null;
 }
 
 async function load(spec: CatalogApp, report: (text: string) => unknown): Promise<BuiltinApp> {
   const { id, parts } = spec;
-  if (spec.runtime === 'fixed') {
-    // Defer fetching the actual assets until a reader explicitly joins.
-    // a fixed simulation names its engine
-    const [{ digest }, { digest: engine }] = await Promise.all([asset(id), asset(spec.engine as string)]);
-    const build = await fingerprint(new TextEncoder().encode(simulationBuildText(spec, digest, engine)));
-    return { ...spec, build, digest, engineDigest: engine, profile: typeof spec.profile === 'string' ? spec.profile : null };
-  }
   const { bytes, digest } = await unpackAsset(id, parts,report);
   // A commutation profile measured for this exact build, if the catalog names
   // one. rebasePlan ignores a profile whose build differs.
@@ -355,41 +346,5 @@ export async function warmLinkedApp(link: { kind: string; id?: string } | null |
   if (link?.kind !== 'app') return;
   const spec = catalog.find(item => item.id === link.id);
   if (!spec) return;
-  if (spec.runtime === 'fixed') await Promise.all([builtin(spec.id), simulationData(spec)]);
-  else await builtin(spec.id);
-}
-
-// Keep only the most recent simulation payload across window mounts and
-// recordings. Each window must match its own manifest before using it.
-interface SimulationJob {
-  id: string;
-  parts?: number;
-  listeners: Set<(text: string) => unknown>;
-  promise: ReturnType<typeof unpackAsset> | null;
-}
-
-let recent: SimulationJob | null | undefined;
-
-export async function simulationData(app: { id: string; parts?: number; digest?: string }, report: (text: string) => unknown = () => {}) {
-  let job = recent;
-  if (!job || job.id !== app.id || job.parts !== app.parts) {
-    job = {id:app.id, parts:app.parts, listeners:new Set(), promise: null};
-    recent = job;
-    const created = job;
-    job.promise = unpackAsset(app.id, app.parts, text => {
-      for (const listener of created.listeners) listener(text);
-    }).catch(error => {
-      if (recent === created) recent = null;
-      throw error;
-    });
-  }
-  job.listeners.add(report);
-  try {
-    const data = await (job.promise as ReturnType<typeof unpackAsset>);
-    if (app.digest != null && data.digest !== app.digest) {
-      if (recent === job) recent = null;
-      throw Error('Application data changed');
-    }
-    return data;
-  } finally { job.listeners.delete(report); }
+  if (spec.runtime !== 'live') await builtin(spec.id);
 }

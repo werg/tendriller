@@ -21,6 +21,7 @@ import { localVfsAdapter } from '../../docs/tutorial/shared/helpers/local-sandbo
 import { currentSourceHeadSha } from '../../docs/tutorial/shared/helpers/source-preview.ts';
 import { selectWriteTopicsForCommand } from '../../session/os-bridge.ts';
 import { WM_REDUCER_SOURCE } from '../../docs/tutorial/templates/desktop/domain.ts';
+import './helpers/core-from-source.ts';
 import { fake } from './helpers/fake.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -43,7 +44,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' }, attest: 'own' },
   });
   t.after(() => app.close());
   await app.sync();

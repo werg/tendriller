@@ -49,7 +49,7 @@ import { kitImportProblem } from '../contract/sdk-importmap.ts';
 import type { SourceQueryAnswers, SourceReleases, SourceSession, SourceState } from '../contract/source-types.d.mts';
 import { readDriveFileList, registerVfsCasAdapter } from '../contract/vfs-write-tree.ts';
 import type { LogApplicationSession } from './log-primitives.ts';
-import { auditPageBuild, verifyPageBuild } from './page-compute.ts';
+import { auditPageBuild, claimPageBuild, verifyPageBuild } from './page-compute.ts';
 import type { VerifiedBuild } from './page-compute.ts';
 import type { PrivateReleasesState, PublishedPrivateRelease } from './private-publication.ts';
 import { preparePublication, publishPageRelease } from './publication.ts';
@@ -66,6 +66,7 @@ export {
   auditPageBuild,
   BUILD_ATTESTATION_FORMAT,
   buildProcExecutionTimeline,
+  claimPageBuild,
   createBuildAttestation,
   createIncrementalHmrSession,
   createProcDebugger,

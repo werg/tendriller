@@ -7,7 +7,7 @@
  *   2. In-VM C / Nix-style package -> Wasm compilation (`wcc` and full `cc`/Clang + `make`)
  *      + `wasm-tools validate` + `page_env_write` (`page:/…`) + running `/pkg/<tool>`
  *   3. Self-hosted OS Desktop Demo UI build (all ~60+ real Desktop `.mjs` files, `worker.mjs`,
- *      `sim/simulation-worker.mjs`, `domain.mjs` lint, dynamic imports, `/_tendril/sdk/*` importmap)
+ *      `live-runs.mjs`, `domain.mjs` lint, dynamic imports, `/_tendril/sdk/*` importmap)
  *      100% INSIDE the VM — both cold full build and warm 1-file edit rebuild!
  *   4. Agentic codebase observation (`desktop_snapshot`, `page_fs_read`, `inspectPageAst`)
  *
@@ -112,16 +112,8 @@ function loadDesktopUiSources(): Record<string, string> {
       sources[name] = readFileSync(join(DESKTOP_DIR, name), 'utf8');
     }
   }
-  const simDir = join(DESKTOP_DIR, 'sim');
-  if (existsSync(simDir)) {
-    for (const name of readdirSync(simDir).sort()) {
-      if (name.endsWith('.mjs')) {
-        sources[`sim/${name}`] = readFileSync(join(simDir, name), 'utf8');
-      }
-    }
-  }
   // Declarative tendril.json with lightweight copy set (excludes multi-MB binary game JSONs to isolate compiler speed,
-  // while keeping doom-engine.mjs, life-engine.mjs, AGENTS.md, desktop-agent.json and sim/ worker!)
+  // while keeping AGENTS.md, desktop-agent.json and the live games' modules)
   sources['tendril.json'] = JSON.stringify(
     {
       format: 'tendriller-page/v1',
@@ -130,8 +122,8 @@ function loadDesktopUiSources(): Record<string, string> {
       entry: 'page.mjs',
       worker: 'worker.mjs',
       html: 'index.html',
-      modules: ['sim'],
-      copy: ['AGENTS.md', 'desktop-agent.json', 'life-engine.mjs'],
+      modules: ['live-game-worker.mjs', 'live-runs.mjs'],
+      copy: ['AGENTS.md', 'desktop-agent.json'],
     },
     null,
     2,
@@ -253,7 +245,7 @@ async function createBenchSession() {
     store: new MemoryBytesStore(),
     ...(jetRegistry ? { jetRegistry } : {}),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' }, attest: 'own' },
   });
   await session.sync();
   const imports = await seedStandardModules(session.cas);
@@ -495,10 +487,10 @@ try {
         report?: { rebuiltFiles?: number; reusedFiles?: number };
       };
       if (!built.ok) throw new Error(`Desktop in-VM build failed (${built.stage}): ${built.stderr || JSON.stringify(built.lint)}`);
-      const hasSim = built.files.some((f) => f.path === 'sim/simulation-worker.mjs');
+      const hasLive = built.files.some((f) => f.path === 'live-runs.mjs');
       const hasWorkspace = built.files.some((f) => f.path === 'workspace-apps.mjs');
-      if (!hasSim || !hasWorkspace) {
-        throw new Error(`Missing expected modules in Desktop build (sim=${hasSim}, workspace=${hasWorkspace})`);
+      if (!hasLive || !hasWorkspace) {
+        throw new Error(`Missing expected modules in Desktop build (live=${hasLive}, workspace=${hasWorkspace})`);
       }
       return {
         files: built.files.length,
@@ -572,7 +564,7 @@ try {
       let checkedModules = 0;
       const unresolved: string[] = [];
       for (const rel of bootData.files) {
-        if (!rel.endsWith('.mjs') || rel === 'life-engine.mjs' || rel === 'doom-engine.mjs') continue;
+        if (!rel.endsWith('.mjs')) continue;
         const { content } = (await pageFsOp(session, { op: 'read', path: `/shared/desktop-dist/${rel}` })) as { content: string };
         const dir = posix.dirname(rel);
         const stack: unknown[] = [parse(content, { ecmaVersion: 'latest', sourceType: 'module' })];

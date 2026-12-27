@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// Verify detached builder attestations separately from authority to publish.
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
-import type { SignedClaim, evaluateDerivation } from '@chronolog/peer-session/kernel';
+// What builders claim in the page's `$builders`, checked separately from authority to publish.
+import type { evaluateDerivation } from '@chronolog/peer-session/kernel';
 import { domainLabel, type LogApplicationSession } from './log-primitives.ts';
+import type { PageBuildClaim } from './log-page.ts';
 import {
   preparePublication,
   releaseFileRecord,
@@ -10,13 +10,12 @@ import {
   type PageHostRequest,
 } from './publication.ts';
 
-export type { LogApplicationSession, SignedClaim };
+export type { LogApplicationSession };
 
-/** Signed claims that `drvRef` builds `outputRef` under `runtime`. */
+/** That `drvRef` builds `outputRef` under `runtime`: what the page's builders have to have claimed. */
 export interface BuildEvidence {
   readonly drvRef: string;
   readonly outputRef: string;
-  readonly claims: readonly SignedClaim[];
   readonly runtime: string;
 }
 
@@ -36,35 +35,54 @@ const fail = (code: string): never => {
 const ref = /^cas:sha256-[0-9a-f]{64}$/u;
 
 /**
- * Full independent replay for a verifiable derivation. Never sign or submit
- * evidence automatically. The reviewer decides whether to open a challenge.
+ * Say in the page's `$builders` that this device built `drvRef` itself and got `outputRef`. Counts
+ * as the word of the member who writes it, and can't be taken back. The log keeps the recipe and
+ * the output with all they name, so that others can check: what `app` lacks of it comes from `from`.
+ */
+export async function claimPageBuild(
+  app: LogApplicationSession,
+  { drvRef, outputRef, runtime }: BuildEvidence,
+  { from }: { from?: LogApplicationSession['cas'] } = {},
+): Promise<void> {
+  if (from) {
+    const { parseCasRef } = await import('@chronolog/peer-session/kernel');
+    await app.cas.putManyVerified(
+      await from.collectSubgraph([drvRef, outputRef].map(parseCasRef), { allowedPartition: 'public' }),
+    );
+  }
+  const input = { action: 'claim', kind: 'build', drvRef, outputRef, runtime };
+  const op = await app.submit({ updates: [{ topic: '$builders', input }] });
+  const { outcome, rejectionCode } = await op.materialized();
+  if (outcome !== 'accepted') fail(rejectionCode ?? 'COMPUTE_CLAIM_REFUSED');
+}
+
+/**
+ * Full independent replay of what the claim `claimId` in `$builders` says. Never submits anything
+ * by itself: the reviewer decides whether to write the `challenge` to `$builders`.
  */
 export async function auditPageBuild(
   app: LogApplicationSession,
-  claim: SignedClaim,
+  claimId: string,
   { runners }: { runners?: Parameters<typeof evaluateDerivation>[0]['runners'] } = {},
 ) {
   if (!app.genesis?.domains?.length || app.genesis.domains.some((d) => domainLabel(d) !== 'public')) {
     fail('PAGE_COMPUTE_PRIVATE');
   }
-  const copy = structuredClone(claim) as SignedClaim<'build'>; // Checked below
-  const { verifyClaim, QuickJsSandbox, evaluateDerivation: runDerivation, createDerivationChallenge } =
-    await import('@chronolog/peer-session/kernel');
-  if (!verifyClaim(copy, 'build') || !copy.payload.drvRef) return fail('COMPUTE_INVALID_CLAIM');
+  const claim = (await app.query('$builders', { kind: 'claim', id: claimId })) as Omit<PageBuildClaim, 'id'> | null;
+  if (!claim) return fail('COMPUTE_CLAIM_NOT_FOUND');
+  const { QuickJsSandbox, evaluateDerivation: runDerivation } = await import('@chronolog/peer-session/kernel');
   const sandbox = new QuickJsSandbox();
   try {
     const { outputRef } = await runDerivation({
       cas: app.cas,
       sandbox,
-      drvRefOrHash: copy.payload.drvRef,
+      drvRefOrHash: claim.drvRef,
       partition: 'public',
       skipMemo: true,
       runners,
     });
     const challenge =
-      outputRef === copy.payload.outputRef
-        ? null
-        : { ...createDerivationChallenge(copy, outputRef, app.publicKeyHex), challenger: app.id };
+      outputRef === claim.outputRef ? null : { action: 'challenge' as const, claim: claimId, recomputedOutput: outputRef };
     return { outputRef, challenge };
   } finally {
     sandbox.dispose();
@@ -72,51 +90,36 @@ export async function auditPageBuild(
 }
 
 /**
- * Check that enough of the page's trusted builders (and auditors, where its policy asks) signed
- * `evidence`, and that none of it is disputed.
+ * Check that enough of the page's trusted builders claimed this build in `$builders`, and that no
+ * claim of it is disputed. Where the policy asks for an audit, an auditor who is not one of these
+ * builders has to have built it too and claimed the same.
  */
 export async function verifyPageBuild(
   app: LogApplicationSession,
-  { drvRef, outputRef, claims, runtime }: BuildEvidence,
+  { drvRef, outputRef, runtime }: BuildEvidence,
 ): Promise<{ outputRef: string; builders: string[]; auditors: string[] }> {
   if (
     typeof drvRef !== 'string' ||
     !ref.test(drvRef) ||
     typeof outputRef !== 'string' ||
     !ref.test(outputRef) ||
-    !Array.isArray(claims) ||
-    !claims.length ||
-    claims.length > 64 ||
     typeof runtime !== 'string' ||
     !runtime
   ) {
     fail('COMPUTE_INVALID_BUILD');
   }
-  const copy = structuredClone(claims);
-  const [{ verifyClaim, claimId }, { readPageBuilderPolicy }] = await Promise.all([
-    import('@chronolog/peer-session/kernel'),
-    import('./log-page.ts'),
-  ]);
+  const { readPageBuilderPolicy } = await import('./log-page.ts');
   const policy = await readPageBuilderPolicy(app);
-  const accepted = new Set<string>();
-  const auditors = new Set<string>();
-  for (const claim of copy) {
-    if (!verifyClaim(claim)) fail('COMPUTE_INVALID_CLAIM');
-    const { payload, signer } = claim;
-    const signerId = principalOfSubject(deviceSubjectOf(signer));
-    if (payload.outputRef !== outputRef || payload.drvRef !== drvRef || payload.runtime !== runtime) {
-      fail('COMPUTE_BUILD_MISMATCH');
-    }
-    if (policy.disputed.has(claimId(claim))) fail('COMPUTE_DISPUTED');
-    if (payload.kind === 'build' && policy.trustedSigners.has(signerId)) accepted.add(signerId);
-    if (payload.kind === 'audit' && policy.trustedAuditors.has(signerId)) {
-      if (payload.verdict === 'revoked') fail('COMPUTE_REVOKED');
-      auditors.add(signerId);
-    }
-  }
-  if (accepted.size < policy.threshold) fail('COMPUTE_THRESHOLD_UNMET');
-  if (policy.requireAudit && ![...auditors].some((k) => !accepted.has(k))) fail('COMPUTE_AUDIT_REQUIRED');
-  return { outputRef, builders: [...accepted].sort(), auditors: [...auditors].sort() };
+  const claims = policy.claims.filter(
+    (c) => c.kind === 'build' && c.drvRef === drvRef && c.outputRef === outputRef && c.runtime === runtime,
+  );
+  if (claims.some((c) => policy.disputed.has(c.id))) fail('COMPUTE_DISPUTED');
+  const signers = [...new Set(claims.map((c) => c.signer))].sort();
+  const builders = signers.filter((k) => policy.trustedSigners.has(k));
+  const auditors = signers.filter((k) => policy.trustedAuditors.has(k));
+  if (builders.length < policy.threshold) fail('COMPUTE_THRESHOLD_UNMET');
+  if (policy.requireAudit && !auditors.some((k) => !builders.includes(k))) fail('COMPUTE_AUDIT_REQUIRED');
+  return { outputRef, builders, auditors };
 }
 
 /**

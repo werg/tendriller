@@ -49,7 +49,7 @@ export async function sealKeyBytes(
   const { info, aad } = domainBytes(domain, context);
   const plaintext = bytes.slice();
   try {
-    const { hpkeSealBase, hexToBytes, bytesToHex } = await import('@chronolog/peer-session');
+    const { hpkeSealBase, hexToBytes, bytesToHex } = await import('./chronolog-keys.ts');
     const sealed = await hpkeSealBase(hexToBytes(publicKey), plaintext, info, aad);
     return { v: 1, alg: KEY_ENVELOPE_ALGORITHM, enc: bytesToHex(sealed.encapsulatedKey), ct: toBase64url(sealed.ciphertext) };
   } finally { plaintext.fill(0); }
@@ -82,7 +82,7 @@ export async function openKeyBytes(
   const encapsulation = env.enc;
   const seed = privateKey.slice();
   try {
-    const { hpkeOpenBase, hexToBytes } = await import('@chronolog/peer-session');
+    const { hpkeOpenBase, hexToBytes } = await import('./chronolog-keys.ts');
     return await hpkeOpenBase(seed, hexToBytes(publicKey), hexToBytes(encapsulation), ciphertext, info, aad);
   } finally { seed.fill(0); }
 }

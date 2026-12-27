@@ -30,7 +30,7 @@ interface UploadedAsset {
 
 test('pageScopeBase and assetUrl resolve content-addressed _tendril/assets URLs across subdomain, keyed, and private paths', () => {
   const digest = 'a'.repeat(64);
-  const externalAssets = { 'freedoom-0.json': { sha256: digest, size: 100 } };
+  const externalAssets = { 'nethack-0.json': { sha256: digest, size: 100 } };
 
   assert.equal(
     pageScopeBase('https://chronolog-os.tendriller.site/_publications/3/runtime-chunk-ABC.mjs').href,
@@ -45,12 +45,12 @@ test('pageScopeBase and assetUrl resolve content-addressed _tendril/assets URLs 
     'https://chronolog-os.tendriller.site/',
   );
   assert.equal(
-    assetUrl('freedoom-0', { externalAssets, moduleUrl: 'https://chronolog-os.tendriller.site/_publications/3/runtime-chunk-ABC.mjs' }),
-    `https://chronolog-os.tendriller.site/_tendril/assets/${digest}/freedoom-0.json`,
+    assetUrl('nethack-0', { externalAssets, moduleUrl: 'https://chronolog-os.tendriller.site/_publications/3/runtime-chunk-ABC.mjs' }),
+    `https://chronolog-os.tendriller.site/_tendril/assets/${digest}/nethack-0.json`,
   );
   assert.equal(
-    assetUrl('freedoom-0', { externalAssets, moduleUrl: 'https://tendriller.site/s/secretkey/_publications/3/runtime-chunk-ABC.mjs' }),
-    `https://tendriller.site/s/secretkey/_tendril/assets/${digest}/freedoom-0.json`,
+    assetUrl('nethack-0', { externalAssets, moduleUrl: 'https://tendriller.site/s/secretkey/_publications/3/runtime-chunk-ABC.mjs' }),
+    `https://tendriller.site/s/secretkey/_tendril/assets/${digest}/nethack-0.json`,
   );
   // Local kit-shipped asset resolves next to the publication
   assert.equal(

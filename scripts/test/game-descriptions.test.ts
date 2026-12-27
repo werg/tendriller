@@ -20,11 +20,11 @@ test('events: said once when they happen, not on every reading', () => {
   assert.deepEqual(gameEvents('life', life(5, 1), life(5, 1)), []);
   assert.deepEqual(gameEvents('life', life(5, 1), life(0, 0)), ['Running', 'The board is empty']);
   const doom = (health: number, ammo: number, seat = 0) => ({ seat, values: { health, armor: 0, ammo } });
-  assert.deepEqual(gameEvents('doom', doom(60, 10), doom(20, 10)), ['Health low: 20']);
-  assert.deepEqual(gameEvents('doom', doom(20, 10), doom(15, 10)), [], 'already low');
-  assert.deepEqual(gameEvents('doom', doom(20, 1), doom(0, 0)), ['You are down', 'Out of ammo']);
-  assert.deepEqual(gameEvents('doom', doom(60, 10, -1), doom(0, 0, -1)), [], 'a spectator hears no one else\'s health');
-  assert.deepEqual(gameEvents('doom', doom(60, 10, 0), doom(10, 10, 1)), [], 'a new seat starts fresh');
+  assert.deepEqual(gameEvents('freedoom', doom(60, 10), doom(20, 10)), ['Health low: 20']);
+  assert.deepEqual(gameEvents('freedoom', doom(20, 10), doom(15, 10)), [], 'already low');
+  assert.deepEqual(gameEvents('freedoom', doom(20, 1), doom(0, 0)), ['You are down', 'Out of ammo']);
+  assert.deepEqual(gameEvents('freedoom', doom(60, 10, -1), doom(0, 0, -1)), [], 'a spectator hears no one else\'s health');
+  assert.deepEqual(gameEvents('freedoom', doom(60, 10, 0), doom(10, 10, 1)), [], 'a new seat starts fresh');
 });
 
 test('the canvas points to a description that follows the game, and events are announced', () => {

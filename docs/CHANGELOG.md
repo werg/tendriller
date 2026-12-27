@@ -26,6 +26,40 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-27-games-are-processes"></a>
+
+### 2026-12-27 · [Feature] Desktop games are processes you can replay and fork; members install packages without a vote
+
+Core `0.3.0-rc.17` · Slug `2026-12-27-games-are-processes` · Changelog only
+
+Freedoom and the Game of Life now run as ordinary Chronolog OS processes, played over direct links between the players' browsers. In a Shared VM, `pkg add` installs at once.
+
+A game's inputs go to the page's log a stretch at a time. Anybody can replay it from there, or fork it at an earlier moment and play on. When an administrator kicks somebody, their seat in a game is free at once.
+
+A member's `pkg add figlet` in the terminal installs for everyone without asking. A name that the image has, or that another member installed, still needs a vote.
+
+For your own pages and tools: the kit helper `simulation-runtime` is gone, and a live process of Chronolog OS takes its place (`openLiveSession` in `@chronolog/wasm-os/live-session`). `attest` of a run is `true` or `false`. `"deferred"` is gone, because every run is now sent before it is computed.
+
+Reference: [/docs/WASM_OS_INTEGRATION.md](https://tendriller.dev/docs/WASM_OS_INTEGRATION.md)
+
+<a id="2026-12-27-builders-claim-in-the-log"></a>
+
+### 2026-12-27 · [Breaking] Builders claim a page build in the page's log, not in signed files
+
+Core `0.3.0-rc.17` · Slug `2026-12-27-builders-claim-in-the-log` · Changelog only
+
+Detached build claims are gone. A builder writes its claim to the page's `$builders` with `claimPageBuild`, and everybody checks a build against the claims there.
+
+In `@tendriller/core/sandbox-build`:
+
+- `verifyPageBuild` and a publish's `verification` take no `claims` any more, only `drvRef`, `outputRef` and `runtime`.
+- `auditPageBuild(app, claimId)` takes the ID of a claim, from the `claims` of `readPageBuilderPolicy(app)`.
+- An auditor builds it too and claims the same output. There are no separate audit claims.
+
+`buildPureRuntimePage` in `@tendriller/tools/runtime-bundle` takes `claim` in place of `signer`: `claim: (built, cas) => claimPageBuild(app, built, { from: cas })`. The MCP tool `page_builder_decide` has the actions `claim` and `vote`; `attest` is gone.
+
+Reference: [/docs/WASM_OS_INTEGRATION.md](https://tendriller.dev/docs/WASM_OS_INTEGRATION.md)
+
 <a id="2026-12-26-verified-pages-money"></a>
 
 ### 2026-12-26 · [Feature] Verified pages can have money of their own

@@ -214,7 +214,7 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   assert.equal(operation.stored, true);
   assert.equal((await operation.materialized()).outcome, 'accepted');
   assert.equal((await operation.inspect()).operationId, 'my-verbatim-op-42');
-  assert.equal((await second.session.query('list', null) as { value: { count: number } }).value.count, 1);
+  assert.equal((await (second.session as unknown as Pick<BoundApplicationSession, 'query'>).query('list', null) as { value: { count: number } }).value.count, 1);
   assert.equal(opened, 2, 'one explicit bounded owner plus exactly one shared retained owner');
   const owner = first.startedSupervisor ? first : second;
   const peer = first.startedSupervisor ? second : first;

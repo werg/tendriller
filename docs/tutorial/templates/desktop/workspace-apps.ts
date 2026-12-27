@@ -173,10 +173,10 @@ export async function readWorkspaceTree(session: Pick<ExplorerSession, 'applicat
   return { entries, observed };
 }
 
-// Shared snapshots and replay tapes are split into immutable chunks. Only
+// Shared snapshots are split into immutable chunks. Only
 // suppress the exact staging convention, leaving other dotfiles accessible.
 export function explorerEntries<E extends { kind?: string; path: string }>(entries: E[], showChunks = false): E[] {
-  const chunk = /^\/shared\/\.gui-(?:sim-|tape-|rec-)?[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[0-9]+$/u;
+  const chunk = /^\/shared\/\.gui-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-[0-9]+$/u;
   return showChunks ? entries : entries.filter(e => e.kind !== 'file' || !chunk.test(e.path));
 }
 

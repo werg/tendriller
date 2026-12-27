@@ -1,7 +1,10 @@
-// Commands that ask a page's members for a root run, wherever they are typed: the page's terminal,
+// Commands that may ask a page's members for a root run, wherever they are typed: the page's terminal,
 // `tendril exec` or an agent's tool.
 
-/** Whether a command asks the page's members for a root run: `sudo …`, `pkg add …`, `pkg remove …`. */
+/**
+ * Whether a command may ask the page's members for a root run: `sudo …`, and `pkg add …` or `pkg remove …`
+ * for a name that is the image's or another member's.
+ */
 export function asksForRoot(cmd: string | null = null, argv: readonly unknown[] | null = null): boolean {
   const text = Array.isArray(argv) ? argv.slice(0, 2).map(String).join(' ') : String(cmd ?? '');
   return /(?:^|[;&|(\n])\s*(?:sudo|pkg\s+(?:add|remove))(?=\s|$)/u.test(text);

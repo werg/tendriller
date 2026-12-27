@@ -1,5 +1,5 @@
-// Freedoom's sound in the page: the sounds each new tick started (the engine port lists them,
-// doom-engine-port.c chronolog_sounds) played with Web Audio from the WAD's own DMX lumps, at a
+// Freedoom's sound in the page: the sounds each new tick started (the program tells them as its
+// events) played with Web Audio from the WAD's own DMX lumps, at a
 // volume and pan for where the sound is from the viewed marine, as Doom mixes it. Sound is only
 // output: it never enters the game state, the inputs or a digest, and a muted or hidden window
 // plays nothing. Browsers start audio only after a click or key press, so `unlock()` is called
@@ -37,7 +37,8 @@ export interface SoundMix {
 }
 
 export interface SoundPlayerOptions {
-  wad?: Uint8Array;
+  /** The game's sound lumps (`DS…`) by name, as `soundLumps` gives them. */
+  lumps?: Readonly<Record<string, Uint8Array>>;
   volume?: number;
   AudioContextClass?: typeof AudioContext;
 }
@@ -62,6 +63,11 @@ export function wadSounds(wad: unknown): Map<string, SoundLump> {
     if (name.startsWith('DS') && offset + size <= wad.length) out.set(name, { offset, size });
   }
   return out;
+}
+
+/** The bytes of the WAD's sound lumps by name: all the page needs of it. */
+export function soundLumps(wad: Uint8Array): Record<string, Uint8Array> {
+  return Object.fromEntries([...wadSounds(wad)].map(([name, { offset, size }]) => [name, wad.slice(offset, offset + size)]));
 }
 
 /**
@@ -102,20 +108,17 @@ export function soundMix(listener: SoundPoint | null | undefined, source: SoundP
 
 /** The page's player for one match. Nothing is decoded or started until a sound plays. */
 export function createSoundPlayer({
-  wad,
+  lumps = {},
   volume = 0.5,
   AudioContextClass = globalThis.AudioContext ?? (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext,
 }: SoundPlayerOptions = {}) {
   let context: AudioContext | null = null;
-  let lumps: Map<string, SoundLump> | null = null;
   const buffers = new Map<string, AudioBuffer | null>();
   const voices: AudioBufferSourceNode[] = [];
   /** Only called while a context runs. */
   function buffer(name: string): AudioBuffer | null {
     if (buffers.has(name)) return buffers.get(name) ?? null;
-    lumps ??= wadSounds(wad);
-    const lump = lumps.get(name);
-    const sound = lump ? decodeDmx((wad as Uint8Array).subarray(lump.offset, lump.offset + lump.size)) : null;
+    const sound = Object.hasOwn(lumps, name) ? decodeDmx(lumps[name]) : null;
     let made: AudioBuffer | null = null;
     if (sound) {
       made = (context as AudioContext).createBuffer(1, sound.samples.length, sound.rate);

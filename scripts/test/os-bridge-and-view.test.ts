@@ -237,18 +237,13 @@ for (const writeTarget of ['log', 'family'] as const) {
     assert.equal(command.family !== null ? 'family' : 'log', writeTarget);
     const claimNotes = (entry: { notes?: readonly { relation: string; value?: unknown }[] }) =>
       (entry.notes ?? []).filter(note => note.relation === 'claim');
-    if (writeTarget === 'log') {
-      assert.equal(claimNotes(command).length, 1);
-      assert.equal((claimNotes(command)[0].value as { runtime?: string }).runtime, 'wasi-proc-v3');
-    } else {
-      assert.equal(claimNotes(command).length, 0, 'derivation claims must never be family-targeted');
-      await app.sync();
-      const pulled = await host.pullAfter(genesis.logId, 'os', '');
-      const claims = pulled.entries.map(entry => (entry.entry ? readEntry(decodeEntry(entry.entry)) : null)).filter((fact): fact is NonNullable<typeof fact> => fact !== null && claimNotes(fact).length > 0);
-      assert.equal(claims.length, 1);
-      assert.equal(claims[0].family, null);
-      assert.equal((claimNotes(claims[0])[0].value as { runtime?: string }).runtime, 'wasi-proc-v3');
-    }
+    assert.equal(claimNotes(command).length, 0, 'the write went out before its run: the claim is an entry of its own');
+    await app.sync();
+    const pulled = await host.pullAfter(genesis.logId, 'os', '');
+    const claims = pulled.entries.map(entry => (entry.entry ? readEntry(decodeEntry(entry.entry)) : null)).filter((fact): fact is NonNullable<typeof fact> => fact !== null && claimNotes(fact).length > 0);
+    assert.equal(claims.length, 1);
+    assert.equal(claims[0].family, null, 'derivation claims must never be family-targeted');
+    assert.equal((claimNotes(claims[0])[0].value as { runtime?: string }).runtime, 'wasi-proc-v3');
 
     const signed = createOsBridge(bridgeSession, { writeTopics: ['mail', 'sudo'] });
     const staged = await signed.run('chronolog mail send admin hello && chronolog sudo touch /mnt/must-not-run', { cwd: '/mnt' });
@@ -994,7 +989,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     identity,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' }, attest: 'own' },
   });
   t.after(() => app.close());
   await app.sync();

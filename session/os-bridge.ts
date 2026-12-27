@@ -20,6 +20,7 @@ import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 import { readRunOutput } from '@chronolog/wasm-os/run-output';
 import { isStopError, withStops } from '../contract/page-stops.ts';
 import { asksForRoot, ROOT_VOTE_ENV } from '../contract/root-vote.ts';
+import { bringPackages } from '../contract/os-run.ts';
 import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.ts';
 import { buildVfsCasWriteFacts, registerVfsCasAdapter, resolveVfsBlobReader, resolveVfsBlobUploader } from '../contract/vfs-write-tree.ts';
 import { parseChronologViewFromOutput } from '../contract/view-protocol.ts';
@@ -53,6 +54,7 @@ import type {
 import type { PageBuildSession } from './sandbox-build.ts';
 
 export { shellQuote };
+export { bringPackages, runChanges, writeRun } from '../contract/os-run.ts';
 export type {
   OsBranch,
   OsBridgeOptions,
@@ -912,6 +914,8 @@ export function createOsBridge(
         });
       };
 
+      const recordOf = (res: { readonly outcomes?: readonly { readonly result?: unknown }[] }): unknown => res.outcomes?.[0]?.result;
+      let write: Pick<LogSubmission, 'updates' | 'content'> & { readonly operationId: string } = submission;
       let trial: unknown = null;
       if (signal?.aborted) throw abortError();
       if (mode !== 'commit') {
@@ -924,9 +928,12 @@ export function createOsBridge(
                 previewBranch ? previewBranch.query(topic, { query: 'accountCount' }) : singleQuery(topic, { query: 'accountCount' }),
               )) as { readonly count?: number } | null)
             : null;
-          const res = previewBranch
-            ? await raceAbort(previewBranch.submit({ updates, ...(signal ? { signal } : {}) }))
-            : await raceAbort(session.simulate({ ...submission, ...(signal ? { signal } : {}) }));
+          const tried = await bringPackages(session, write, ({ operationId: id, ...next }) => raceAbort(previewBranch
+            ? previewBranch.submit({ ...next, operationId: id, ...(signal ? { signal } : {}) })
+            : session.simulate({ ...submission, ...next, ...(mode === 'ephemeral' ? { content: [] } : {}), ...(signal ? { signal } : {}) })),
+          recordOf, { prepare: mode !== 'ephemeral' && !previewBranch });
+          const res = tried.answer;
+          write = { ...tried.write, operationId: attemptOpId };
           const outcomes = res.outcomes ?? [];
           const accepted = res.accepted ?? (outcomes.length > 0 && outcomes.every((o) => o.outcome === 'accepted'));
           const state = res.states?.[topic] as OsRunState | undefined;
@@ -956,67 +963,74 @@ export function createOsBridge(
         }
       }
 
-      let done: OsWriteOutcome | undefined;
-      let matched: { readonly operationId?: string; readonly result?: OsCommandResult | null } | null | undefined;
-      let op: OsOperation | undefined;
+      type Receipt = { readonly operationId?: string; readonly result?: OsCommandResult | null; readonly brings?: readonly string[] } | null | undefined;
       const trialMeta = trial as { readonly operationId?: string; readonly authorTimeMs?: number } | null;
-      try {
-        const useFrom = trialMeta?.operationId !== undefined && trialMeta.authorTimeMs !== undefined;
-        const submitBase = useFrom
-          ? { domain, operationId: trialMeta.operationId, updates, from: { authorTimeMs: trialMeta.authorTimeMs, operationId: trialMeta.operationId } }
-          : submission;
-        op = await raceAbort(session.submit({
-          ...submitBase,
-          attest,
-          ...(signal ? { signal } : {}),
-        }));
-        done = await raceAbort(op.materialized(signal ? { signal } : {}));
-        if (
-          done.outcome !== 'accepted' &&
-          done.rejectionCode === 'os:undeclared_write' &&
-          !forceAllWriteTopics &&
-          selectedTopics.length < activeWriteTopics.length
-        ) {
-          return { _retryWithAllWriteTopics: true };
-        }
-        if (done.outcome === 'accepted') {
+      const from = trialMeta?.operationId !== undefined && trialMeta.authorTimeMs !== undefined
+        ? { operationId: trialMeta.operationId, from: { authorTimeMs: trialMeta.authorTimeMs, operationId: trialMeta.operationId } }
+        : {};
+      const commit = async (next: typeof write): Promise<{ done: OsWriteOutcome; matched: Receipt }> => {
+        const id = next.operationId;
+        let done: OsWriteOutcome | undefined;
+        let op: OsOperation | undefined;
+        try {
+          op = await raceAbort(session.submit({
+            ...next,
+            attest,
+            ...(signal ? { signal } : {}),
+          }));
+          const settled = (sent: OsOperation) => raceAbort(sent.materialized(signal ? { signal } : {}));
+          done = await settled(op);
+          if (done.outcome === 'accepted' && next.content?.length && session.sync) {
+            // Only this device took it so far. Whether the packages are there the log's host says
+            await raceAbort(session.sync().catch(() => {}));
+            done = await settled(op);
+          }
+          if (done.outcome !== 'accepted') return { done, matched: null };
           // A single lookup by operation ID needs no pinned multi-topic snapshot.
           // Remote readView.open copies every topic's state from the worker into the tab.
           // Native owners scope writes by attachment. Only the receipt uses
           // this ID. Keep the caller's ID for submission and retries.
-          const receiptId = session.scopeOperationId?.(attemptOpId) ?? attemptOpId;
-          const lookup = { query: 'result', operationId: receiptId };
-          matched = (await raceAbort(singleQuery(topic, lookup))) as typeof matched;
-          if (!Number.isInteger(matched?.result?.exitCode) || matched?.operationId !== receiptId) {
+          const receiptId = session.scopeOperationId?.(id) ?? id;
+          const matched = (await raceAbort(singleQuery(topic, { query: 'result', operationId: receiptId }))) as Receipt;
+          if ((!matched?.brings?.length && !Number.isInteger(matched?.result?.exitCode)) || matched?.operationId !== receiptId) {
             throw Error('Committed OS result no longer retained.');
           }
-          matched = { ...matched, result: await raceAbort(readable(matched.result)) };
+          return { done, matched: { ...matched, result: await raceAbort(readable(matched.result)) } };
+        } catch (caught) {
+          const cause = caught as Caught;
+          if (signal?.aborted || (!op && isCrossDomainOrUnknown(cause))) throw cause;
+          // Nothing is unknown about these: the page stopped, or this device could not finish the run. They say what to do
+          if (isStopError(caught)) throw Object.assign(caught, { operationId: id });
+          const accepted = done?.outcome === 'accepted';
+          throw Object.assign(
+            Error(
+              (accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
+                ' (' + id + '). Check history before retrying. ' +
+                (cause?.message ?? String(cause)),
+              { cause },
+            ),
+            {
+              operationId: id,
+              accepted,
+              code: cause?.code,
+              reason: cause?.reason,
+              phase: accepted ? 'readback' : op ? 'materialized' : 'submit',
+            },
+          );
         }
-      } catch (caught) {
-        const cause = caught as Caught;
-        if (signal?.aborted || (!op && isCrossDomainOrUnknown(cause))) throw cause;
-        // Nothing is unknown about these: the page stopped, or this device could not finish the run. They say what to do
-        if (isStopError(caught)) throw Object.assign(caught, { operationId: attemptOpId });
-        const accepted = done?.outcome === 'accepted';
-        throw Object.assign(
-          Error(
-            (accepted ? 'Command accepted, output unavailable' : 'Command status unknown') +
-              ' (' + attemptOpId + '). Check history before retrying. ' +
-              (cause?.message ?? String(cause)),
-            { cause },
-          ),
-          {
-            operationId: attemptOpId,
-            accepted,
-            code: cause?.code,
-            reason: cause?.reason,
-            phase: accepted ? 'readback' : op ? 'materialized' : 'submit',
-          },
-        );
+      };
+      const { answer: { done, matched }, write: written } = await bringPackages(session, { ...submission, ...write, ...from }, commit, answer => answer.matched);
+      if (
+        done.outcome !== 'accepted' &&
+        done.rejectionCode === 'os:undeclared_write' &&
+        !forceAllWriteTopics &&
+        selectedTopics.length < activeWriteTopics.length
+      ) {
+        return { _retryWithAllWriteTopics: true };
       }
       return {
         ...formatResult(done.outcome === 'accepted', matched?.result, done.rejectionCode, false),
-        operationId: attemptOpId,
+        operationId: written.operationId,
         usage: matched?.result?.usage,
       };
     };
@@ -1035,9 +1049,8 @@ export function createOsBridge(
   };
 
   /** Resumable Asyncify WASI `proc-tree` job controls.
-   * Defaults to `attest: true` so interactive inputs (`deliver`, `resize`, `signal`) fold
-   * provisionally locally in ~25ms and carry a signed claim for zero-exec sync to peers, rather
-   * than blocking every keystroke on a remote sequencer roundtrip (`attest: 'deferred'`). */
+   * A write goes out before it runs. By default (`attest: true`) a signed claim of what it came to
+   * follows, so that peers need not run interactive inputs (`deliver`, `resize`, `signal`) again. */
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   const procSubmit = async (
     updates: readonly ProcUpdate[],

@@ -74,7 +74,7 @@ const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'page_tool_run',
-    description: 'Invoke a discovered chronolog-tool/v1 topic (os/<name>, procs, proc/<id>, vm/<name>) on a page. Defaults to preview: true on an isolated ephemeral branch; when preview: false, auto-detects non-modifying os/<name> commands to run ephemerally and supports attest: "deferred" for the non-blocking shared-VM fast path.',
+    description: 'Invoke a discovered chronolog-tool/v1 topic (os/<name>, procs, proc/<id>, vm/<name>) on a page. Defaults to preview: true on an isolated ephemeral branch; when preview: false, auto-detects non-modifying os/<name> commands to run ephemerally.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -90,7 +90,7 @@ const TOOL_SPECS: ToolSpec[] = [
         writes: { type: 'array', items: { type: 'string' } },
         preview: { type: 'boolean' },
         ephemeral: { type: 'string', enum: ['auto', 'always', 'never'] },
-        attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
+        attest: { type: 'boolean' },
       },
       required: ['page', 'topic'],
       additionalProperties: false,
@@ -111,7 +111,7 @@ const TOOL_SPECS: ToolSpec[] = [
         stdin: { type: 'string' },
         preview: { type: 'boolean' },
         ephemeral: { type: 'string', enum: ['auto', 'always', 'never'] },
-        attest: { anyOf: [{ type: 'boolean' }, { type: 'string', enum: ['deferred'] }] },
+        attest: { type: 'boolean' },
         operationId: { type: 'string', minLength: 1, maxLength: 128 },
       },
       required: ['page'],

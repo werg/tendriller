@@ -1443,7 +1443,7 @@ try {
     }
   }
 
-  // 11. Freedoom (cold external asset integrity + render)
+  // 11. Freedoom (its process starts and shows its first picture)
   if (want('freedoom')) {
     await runStage('app.freedoom_open', () =>
       measureAction(

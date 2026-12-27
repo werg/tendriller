@@ -108,7 +108,8 @@ async function makeLog(
       store: storage,
       syncIntervalMs: 0,
       builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
-      derive: { policy, attest: true },
+      // (a replica below runs nothing itself, so even a run that is cheaper to repeat than to send is claimed)
+      derive: { policy, attest: 'own', claimAnySize: true },
     });
     t.after(() => app.close());
     await app.sync();

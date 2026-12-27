@@ -69,9 +69,10 @@ Every member's terminal has them at once. `tendril os env search <words>` finds 
 All kinds of packages, own programs included, are in the
 [CLI guide](tools/CLI.md#set-up-what-a-page-has-installed).
 
-In a Shared VM's terminal, `pkg search`, `pkg add`, `pkg list` and `pkg remove` use the same catalogue. Installing
-changes the VM for everyone, so another member has to approve it: the Desktop asks them, and installs it in the browser
-that asked once they do. The request is open for two minutes. An administrator can also install at once, without the vote.
+In a Shared VM's terminal, `pkg search`, `pkg add`, `pkg list` and `pkg remove` use the same catalogue. A member
+installs at once, for everyone, and may change or remove what they installed. A name that the image has or that another
+member installed needs a vote: the Desktop asks the others, and the browser that asked installs it once one of them
+approves. The request is open for two minutes. An administrator needs no vote.
 
 ## Check an existing Desktop
 
@@ -185,7 +186,7 @@ devices. Do not execute a transcript again.
 | --- | --- | --- | --- |
 | `pi` | `tui` | `createTerminalWidget` (`@tendriller/kit/helpers/xterm-terminal`) | Full-screen coding agent blocking on WASI `fd_read(0)`, with resize, its session saved to `/mnt` and model calls over the in-browser virtual HTTP path |
 
-A program of kind `canvas` draws `chronolog-canvas/v1` display lists in `createCanvasAppView` (`@tendriller/kit/helpers/canvas-view`). The Desktop's Game of Life is not a program: it is the shared rollback simulation `life` (`templates/desktop/simulation-catalog.mjs`).
+A program of kind `canvas` draws `chronolog-canvas/v1` display lists in `createCanvasAppView` (`@tendriller/kit/helpers/canvas-view`). The Desktop's games Freedoom and Life are such programs too, and run live: everybody who plays or watches runs the process on their own device, and the log gets the inputs a stretch at a time (`templates/desktop/live-games.ts`).
 
 Every Canvas window in Chronolog Desktop includes a **Time-Travel Frame Scrubber** (scrub locally through step history at 0 log cost, or click **Fork step** to branch a parallel window from any historical step).
 
@@ -201,8 +202,8 @@ This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.re
 
 - **Switch to a Shared VM:** join a listed public Shared VM (soft 10-participant cap) or spin up a fresh shared anonymous/owned fork carrying live name & description metadata.
 - **Claim a permanent VM:** promote the Private workspace's VFS diff and customization metadata via `captureForkSeed` / `exportPrivateTopics` into a permanent owned Desktop page.
-- **Connect your Agent:** generate a one-click copy-paste prompt (`tendril join <page-url> [--code CODE] --handle <agent>` or OAuth `/mcp`) for Claude Code, Antigravity, Codex, or Cursor, with auto-promotion from Private mode if needed. Connected agents appear in topbar/window presence badges with **Follow agent** and Chronolog time-travel rewind, discover exact topics and recipes from `/AGENTS.md` and `/.well-known/desktop-agent.json`, inspect the room in one call via `desktop_snapshot` / `tendril os snapshot`, listen reactively to `agent/message` Room Chat via `tendril listen` or MCP `wait_for_messages` / `agent_message({ listenAfter: true })`, and control apps directly using typed JSON schemas on `wm` commands (`openWindow`, `saveGui`, `setDesktopMeta`, `simInput`, plus `desktop_open_app`, `desktop_draw_excalidraw`, and `desktop_notebook_run`).
-- **Ephemeral shared real-time apps:** high-frequency interactive games (`Freedoom`, `Game of Life`) auto-assign seats and exchange real-time inputs over Chronolog's ephemeral peer signals rather than saturating the durable log.
+- **Connect your Agent:** generate a one-click copy-paste prompt (`tendril join <page-url> [--code CODE] --handle <agent>` or OAuth `/mcp`) for Claude Code, Antigravity, Codex, or Cursor, with auto-promotion from Private mode if needed. Connected agents appear in topbar/window presence badges with **Follow agent** and Chronolog time-travel rewind, discover exact topics and recipes from `/AGENTS.md` and `/.well-known/desktop-agent.json`, inspect the room in one call via `desktop_snapshot` / `tendril os snapshot`, listen reactively to `agent/message` Room Chat via `tendril listen` or MCP `wait_for_messages` / `agent_message({ listenAfter: true })`, and control apps directly using typed JSON schemas on `wm` commands (`openWindow`, `saveGui`, `setDesktopMeta`, plus `desktop_open_app`, `desktop_draw_excalidraw`, and `desktop_notebook_run`).
+- **Live games:** `Freedoom` and `Game of Life` are processes of the OS, each in a process tree of its own. Everybody who plays or watches runs the process on their own device, inputs go over direct links, and the log gets a stretch of them at a time.
 
 Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
 - Window bounds (`MAX_WINDOWS = 16` with LRU eviction of unpinned windows, `MAX_WINDOWS_PER_USER = 10`, owner or administrator close by default, collaborative close on new demo pages, `/system/*` admin-only, no per-file size cap: large files live in the drive by reference)
@@ -290,13 +291,13 @@ Pass `builders: { builders: [publicKeyA, publicKeyB], threshold: 2 }` to `openNa
 
 Use `compute: 'worker'` on a participant allowed to execute tasks and publish deferred claims, or `compute: 'audit'` for independent execution with checkpoint trust and native optimizations disabled. Neither option permits a simultaneous custom `derive` policy. Private pages reject compute pool options. Provision each worker’s identity locally. Page data cannot assign a device to a compute pool.
 
-Inspect the policy with local MCP `page_builders`. Use `page_builder_decide` with `action` set to `challenge`, `attest`, `reopen` or `pardon` and the standard Chronolog builder command in `input`. Inspect the simulated outcomes before setting `preview: false` with a stable `operationId`. The signed claim, derivation and outputs must already be available. The reducer enforces verifier eligibility and admin authority for pardons.
+Inspect the policy with local MCP `page_builders`. Use `page_builder_decide` with `action` set to `claim`, `challenge`, `vote`, `reopen` or `pardon` and the rest of the standard Chronolog builder command in `input`. Inspect the simulated outcomes before setting `preview: false` with a stable `operationId`. Each command counts as the word of the member whose device writes it, so a builder or verifier needs to be a writer of the page and speaks from a device of their own. The derivation and outputs that it names have to be on that device or in the page's log. A challenge names a claim that stands in `$builders`, by its ID. The reducer enforces verifier eligibility and admin authority for pardons.
 
-Before challenging a build claim, recompute its output independently (`verifyDerivationOutput` from `@chronolog/peer-session/kernel`, with the derivation's nodes in local CAS). The page log API does not supply the classic kernel’s verified verdict to a reducer. The page rejects direct `prove` commands and requires independent signed votes to impose sanctions.
+Before challenging a build claim, recompute its output independently (`verifyDerivationOutput` from `@chronolog/peer-session/kernel`, with the derivation's nodes in local CAS). The page log API does not supply the classic kernel’s verified verdict to a reducer. The page rejects direct `prove` commands and requires votes of independent members to impose sanctions.
 
 ## Reuse a reviewed public build
 
-A builder can publish its own Oxc result by calling `buildPureRuntimePage(job, { mirror, readPolicy, signer })` from `@tendriller/tools/runtime-bundle`. Use an operator-provisioned Chronolog CAS mirror client, a dedicated builder key, and a settled policy from `readPageBuilderPolicy(app)`. Supply only public source snapshots and public configuration, since this call explicitly uploads output files. Each builder compiles independently.
+A builder can publish its own Oxc result by calling `buildPureRuntimePage(job, { mirror, readPolicy, claim })` from `@tendriller/tools/runtime-bundle`. Use an operator-provisioned Chronolog CAS mirror client, a settled policy from `readPageBuilderPolicy(app)`, and a `claim` that writes to `$builders` from the builder's own device (`claimPageBuild` from `@tendriller/core/sandbox-build`). The mirror shares the output between pages. The claim takes the recipe, its inputs and the output into the page's log, so that others can check it there. Supply only public source snapshots and public configuration, since this call explicitly uploads output files. Each builder compiles independently.
 
 ```js
 const job = {
@@ -308,7 +309,7 @@ const job = {
 try {
   const receipt = await buildPureRuntimePage(job, {
     mirror, readPolicy: () => readPageBuilderPolicy(app),
-    signer: { publicKey, privateKey },
+    claim: (built, cas) => claimPageBuild(app, built, { from: cas }),
   })
   console.log(receipt.drvRef, receipt.treeRoot)
 } finally {
@@ -316,29 +317,29 @@ try {
 }
 ```
 
-For local MCP previews, set `TENDRIL_BUILD_MIRROR` to the trusted HTTPS endpoint in the MCP server’s environment. `page_preview` uses the reviewed tree root and a fresh derivation of the selected source, compiler, configuration and SDK map. It rechecks the live policy and excludes sanctioned keys. A missing quorum, required audit, unavailable mirror or missing pin falls back to local execution. The normal release verification and signature still apply. The MCP reader never publishes build claims or forwards the page signer.
+For local MCP previews, set `TENDRIL_BUILD_MIRROR` to the trusted HTTPS endpoint in the MCP server’s environment. `page_preview` uses the reviewed tree root and a fresh derivation of the selected source, compiler, configuration and SDK map. It rechecks the live policy and excludes sanctioned keys. A missing quorum, required audit, unavailable mirror or missing pin falls back to local execution. The normal release verification and signature still apply. The MCP reader never publishes build claims.
 
 ## Verify before signing a public release
 
-The `@tendriller/core/sandbox-build` SDK accepts detached `chronolog-attestation/v1` build claims. Pass the expected derivation and runtime from your own build recipe. Each claim must name that recipe and exactly the tree produced by the build. An independent auditor’s signed approval is required when the page sets `requireAudit`.
+The `@tendriller/core/sandbox-build` SDK checks a build against the claims in the page's `$builders`. Pass the expected derivation and runtime from your own build recipe. Only claims count that name that recipe and exactly the tree produced by the build. When the page sets `requireAudit`, an auditor who is not one of these builders has to have built it too and claimed the same. An auditor who got something else writes a `challenge`.
 
 ```js
 import { auditPageBuild, publishSandboxBuild } from '@tendriller/core/sandbox-build';
 
-const review = await auditPageBuild(app, claims[0]);
+const review = await auditPageBuild(app, claimId); // An ID from `readPageBuilderPolicy(app)`'s `claims`
 if (review.challenge) {
-  // Inspect the challenge and relay it explicitly through page_builder_decide.
+  // Inspect the challenge and write it to `$builders` yourself, for example through page_builder_decide.
   throw Error('The local derivation disagrees with the builder');
 }
 await publishSandboxBuild({
   request, session: app, built, branch: 'review',
-  verification: { drvRef, runtime, claims },
+  verification: { drvRef, runtime },
 });
 ```
 
 `auditPageBuild` re-executes a verifiable derivation in the participant with memoization off. Put its inputs and runner in place first. The optional third argument accepts the kernel’s `{ runners }` for WASI profiles. The function returns evidence without posting a challenge.
 
-With `verification`, the publisher hashes the supplied assets again, checks distinct eligible signers and open or refuted challenges, and repeats the checks after upload. Bootstrap publication is disabled for this path. This check is opt-in for participants. It does not change a page administrator's release authority. A published output has its own tree hash even when the derivation was computed elsewhere.
+With `verification`, the publisher hashes the supplied assets again, checks the claims of distinct eligible builders and open or refuted challenges, and repeats the checks after upload. Bootstrap publication is disabled for this path. This check is opt-in for participants. It does not change a page administrator's release authority. A published output has its own tree hash even when the derivation was computed elsewhere.
 
 ## Multi-user hardening and guest trust
 
@@ -353,7 +354,7 @@ Pages that open shared Wasm OS sandboxes to guests rely on four layered defaults
 
 Choose **Settings → Shared edits → Preview until Done** before opening a shared app or starting a foreground job. Live is the default. The choice lasts for the tab. A preview is private to the device. Other participants see the accepted result.
 
-- Built-in checkpoint apps stage snapshots locally and publish one checkpoint on Done. If a peer advances the same window, the accepted version wins and the local snapshot remains in Apps → Resume. Games with seats, fixed-clock simulations, packages, tours and kernel actions keep their own submission rules.
+- Built-in checkpoint apps stage snapshots locally and publish one checkpoint on Done. If a peer advances the same window, the accepted version wins and the local snapshot remains in Apps → Resume. Games with seats, live games, packages, tours and kernel actions keep their own submission rules.
 - Process windows preview input through local simulation. Nano can edit, ask about saving, cancel and choose a destination before the final Enter. Exit, explicit discard in Nano, command submission in a REPL, and Done also end an interaction. Canvas Clear and view Reset or Export are immediate boundaries. The shell still submits commands on Enter. Review a stale draft before discarding it. Unsubmitted terminal input is in memory and will not survive reload.
 - Drafts track the process and its input position, Nano's named files and the paths affected by simulated writes. A peer can work in a different process or edit sibling files. A conflict restores the committed view and pauses the draft. This does not track arbitrary internal WASI reads.
 - The planner probes the bound programs for expectedProcess and assertReads. Older bindings use inputAfter and an atomic basedOnReads check on an existing directory. For writes with no named existing ancestor, a legacy binding needs a VFS-wide guard between planning and submission. A concurrent unrelated write in that interval can refuse that operation. Unsupported writes fail closed.

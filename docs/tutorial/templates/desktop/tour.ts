@@ -21,7 +21,7 @@
 //   has(id)             whether that app is on this desktop
 //   invite()            the invite dialog for this page (link and QR code)
 //   runShared(cmd)      run a command in the shared terminal (opens one if needed), for real
-//   state()             { windows, people, shellLast, canWrite, me }: shellLast changes whenever a
+//   state()             { windows, people, shellLast, plays, canWrite, me }: shellLast changes whenever a
 //                       command finishes in a shared terminal; people are the others online
 //   waitFor(test, signal)  resolves when test(state()) holds, checked on every change
 //   signal              aborts when the tour ends
@@ -30,7 +30,7 @@ import { announce, button as osButton } from './desktop-design.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 
 /** What `state()` answers. */
-export type TourState = { windows: DesktopWindow[]; people: unknown[]; shellLast?: unknown; canWrite?: unknown; me?: unknown };
+export type TourState = { windows: DesktopWindow[]; people: unknown[]; shellLast?: unknown; plays?: Readonly<Record<string, number>>; canWrite?: unknown; me?: unknown };
 /** What the page gives the tour's steps (built in together.mjs; see above). */
 export interface TourContext {
   openScene: (id: string) => unknown;

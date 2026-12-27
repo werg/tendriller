@@ -1,10 +1,12 @@
-// `sudo` and `pkg add` in a terminal: a command that changes the Desktop for everyone runs as root
-// once the page's members approved it. The OS counts the votes and holds a run to exactly the command
-// that was voted on (@chronolog/wasm-os/root-run); this module only does what a person would otherwise
-// type: it shows members the question, and the device that asked runs the command once it passed.
+// `sudo` in a terminal, and a `pkg add` or `pkg remove` that its member may not do alone: the command runs
+// as root once the page's members approved it. A member installs under a free name without any of this, and
+// may change what they installed. What needs a vote is a name that the image has or somebody else installed.
+// The OS counts the votes and holds a run to exactly the command that was voted on
+// (@chronolog/wasm-os/root-run); this module only does what a person would otherwise type: it shows members
+// the question, and the device that asked runs the command once it passed.
 //
-// An administrator may change packages without a vote (`tendril os env add` does), so the one who
-// asked for packages is offered to install them at once: a page with one member has nobody to ask.
+// An administrator needs no vote for packages. Where one asked all the same (`sudo pkg …`), they are offered
+// to do it at once: a page with one member has nobody to ask.
 
 import type { LogTopicUpdate } from '@chronolog/wasm-os/shapes';
 import type { createOsBridge } from '@tendriller/core/os-bridge';

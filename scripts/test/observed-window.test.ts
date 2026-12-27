@@ -61,8 +61,8 @@ test('only the window\'s opener, a seated player, or a visitor who chose it is p
   assert.equal(partOfWindow(game, { me: ['carol'] }), false, 'a spectator is not');
   assert.equal(partOfWindow({ ...win, pkg: {} }, { me: ['bob'] }), true, 'a package window keeps its own rules');
   assert.equal(partOfWindow({ ...win, isLocal: true }, { me: [] }), true);
-  assert.equal(partOfWindow({ ...win, appName: 'life' }, { me: ['bob'], inlineApps: new Set(['life', 'notebook']) }), true, 'inline apps mount without an opt-in Open gate');
-  assert.equal(partOfWindow({ ...win, appName: 'freedoom' }, { me: ['bob'], inlineApps: new Set(['life', 'notebook']) }), false, 'heavy external apps keep the opt-in Open gate');
+  assert.equal(partOfWindow({ ...win, appName: 'fifteen' }, { me: ['bob'], inlineApps: new Set(['fifteen', 'notebook']) }), true, 'inline apps mount without an opt-in Open gate');
+  assert.equal(partOfWindow({ ...win, appName: 'nethack' }, { me: ['bob'], inlineApps: new Set(['fifteen', 'notebook']) }), false, 'heavy external apps keep the opt-in Open gate');
 });
 
 test('a window a viewer chose to open stays open for that viewer after a reload, never for another viewer', () => {

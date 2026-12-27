@@ -89,7 +89,7 @@ export async function createHostedIdentity(
 ): Promise<{ publicKey: string; wrappedKeysBase64: string }> {
   if (!pageId || !applicationId || !grantId) throw Error('HOSTED_MCP_INPUT_INVALID');
   // Loaded only when connecting: keeps the Chronolog graph out of the page's critical bundle
-  const { createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey } = await import('@chronolog/peer-session');
+  const { createSigningIdentity, exportSigningIdentity, destroySigningPrivateKey } = await import('@chronolog/peer-session/signing');
   const identity = await createSigningIdentity();
   try {
     const exported = await exportSigningIdentity(identity);

@@ -40,6 +40,7 @@ import { sharedOsImage, type SharedImageHost } from './shared-os-image.ts';
 import {
   extractLibZip,
   putAllUnlessHostHolds,
+  putAppPackage,
   putAppProgram,
   putToolLib,
   putToolWasm,
@@ -80,9 +81,13 @@ export interface DomainSource {
 export interface ProcApp {
   name: string;
   kind: string;
+  /** The most fuel one step of it may use, where it needs more than the others. */
+  maxFuel?: number;
 }
 
-export interface RegisteredApp extends ProcApp {
+export interface RegisteredApp {
+  name: string;
+  kind: string;
   descriptorRef: string;
 }
 
@@ -175,7 +180,7 @@ export interface SandboxSpec {
   sdkReleaseChannel?: PackageOptions['sdkReleaseChannel'];
   claimedAccounts?: boolean;
   anonymousNames?: string;
-  /** The topic whose passed votes run a command as root (`pkg add` in the terminal). */
+  /** The topic whose passed votes run a command as root (`sudo` in the terminal). */
   sudo?: string;
   derivationDeciders?: { readonly guests?: string };
 }
@@ -746,6 +751,12 @@ export function readInteractiveContinuation(
   return readContinuationFile(JSON.parse(readFileSync(jsonPath, 'utf8')), new Uint8Array(readFileSync(wasmPath)), name);
 }
 
+/** Where the files are that a program reads at `/pkg/<name>` (`putAppPackage`), or null when it has none. */
+function interactivePackage(artifactsDir: string | null, name: string, { wasmOsDir = null }: { wasmOsDir?: string | null } = {}): string | null {
+  const locate = (file: string) => (wasmOsDir ? tryWasmOsArtifact(wasmOsDir, file) : join(artifactsDir!, file)); // one of the two is given
+  return [locate(`${name}.lib.zip`), locate(`${name}.lib.json`)].find(path => path !== null && existsSync(path)) ?? null;
+}
+
 /**
  * Store a process tree's program and its interactive apps' programs and descriptors (the parts of
  * `ensureProcTreeTopic` that need no binding). Returns `{ std, module, registeredApps }`.
@@ -764,9 +775,15 @@ export async function prepareProcTree(
   const std = await seedStandardModules(app.cas);
   const putApps: RegisteredApp[] = [];
   if (wasmOsDir || artifactsDir) {
-    for (const { name, kind } of apps) {
+    for (const { name, kind, maxFuel: appFuel = maxFuel } of apps) {
       const prog = readInteractiveContinuation(artifactsDir, name, { wasmOsDir, allowMinimalShell });
       if (!prog) continue;
+      const packageFile = interactivePackage(artifactsDir, name, { wasmOsDir });
+      const packageHash = packageFile && await putAppPackage(app, packageFile);
+      if (packageFile && !packageHash) {
+        console.warn(`${name} is not installed: this page's host does not have its files.`);
+        continue;
+      }
       const progRef = casRef((await putUnlessHostHolds(app, cas => putAppProgram(cas, prog)))!); // a program the store just put
       const descRef = await putWasiProcV3Descriptor(app.cas, {
         format: WASI_PROC_V3_DESCRIPTOR_FORMAT,
@@ -775,7 +792,8 @@ export async function prepareProcTree(
         // The descriptor admits what its program declares (pi takes 8 MiB): Chronolog refuses a
         // program whose memory exceeds its descriptor's
         maxMemoryBytes: Number.isSafeInteger(prog.maxMemoryBytes) ? Math.max(prog.maxMemoryBytes, maxMemoryBytes) : maxMemoryBytes,
-        maxFuel,
+        maxFuel: appFuel,
+        ...(packageHash ? { packages: { [name]: casRef(packageHash) } } : {}),
       });
       putApps.push({ name, kind, descriptorRef: descRef });
     }

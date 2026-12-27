@@ -397,7 +397,7 @@ export async function startPackedHost({
   try {
     await fixture.host.ready;
     const accounts = fixture.accounts = await fixture.host.getD1Database('ACCOUNTS', 'first-app-packed-host') as unknown as AccountsDatabase;
-    // The Desktop's large app bundles (Chess, Freedoom, Excalidraw, puzzles) are served from the FILES
+    // The Desktop's large app bundles (Chess, Excalidraw, puzzles) are served from the FILES
     // bucket under _tendril/assets, as on a deployment: put them in this host's own bucket, once
     await seedDesktopAssets(fixture.host, { root, directory });
     if (!seed) return fixture;

@@ -33,6 +33,7 @@ import { checkModeration, openGuest } from './desktop-moderation-scenario.ts';
 import { checkPrivateFork } from './desktop-private-fork-scenario.ts';
 import { checkStopped, installStopping, withoutVerifier } from './desktop-stopped-scenario.ts';
 import { checkFiles } from './desktop-files-scenario.ts';
+import { checkGames } from './desktop-games-scenario.ts';
 import { checkPrograms, SILENT_STEPS_KEY } from './desktop-programs-scenario.ts';
 import { checkChaos } from './desktop-chaos-scenario.ts';
 import { exitedWithStatus } from './job-exit.ts';
@@ -111,7 +112,6 @@ type DesktopFixtureWindow = Window & typeof globalThis & {
   fixtureGuiRelease: () => void;
 }
 
-type SimViewElement = HTMLElement & { simFinals?: Map<number, string> };
 
 const lifeTest = process.env.DESKTOP_LIFE === '1';
 const directTest = process.env.DESKTOP_DIRECT === '1';
@@ -138,6 +138,8 @@ const moderationTest = process.env.DESKTOP_MODERATION === '1';
 const stoppedTest = process.env.DESKTOP_STOPPED === '1';
 // A visitor without an account forks an earlier moment privately, and goes back (desktop-private-fork-scenario.mjs)
 const forkTest = process.env.DESKTOP_FORK === '1';
+// The live games as processes of the OS, and how they play (desktop-games-scenario.ts)
+const gamesTest = process.env.DESKTOP_GAMES === 'freedoom' || process.env.DESKTOP_GAMES === 'life' ? process.env.DESKTOP_GAMES : null;
 const coop = !startupTest && !forkTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || reconcileGui || chessTest || notebookTest || a11yTest || mobileTest || filesTest || chaosTest || process.env.DESKTOP_COOP === '1');
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
@@ -412,6 +414,8 @@ const scenarioName = ([
   [directTest, 'Direct desktop previews, durable edits and reconnect'],
   [startupTest, 'Desktop private startup, verified handoff and unavailable workspace'],
   [anonTest, 'Desktop anonymous collaboration, links, Invite and closing'],
+  [gamesTest === 'freedoom', 'Freedoom at 35 steps a second, a process that kill ends and a reload keeps'],
+  [gamesTest === 'life', 'Life as a process, on two screens'],
   [forkTest, 'Desktop private fork: an earlier moment, private work, back to shared, on a desktop and a phone'],
   [moderationTest, 'Desktop moderation: who can do what, terminals for members, kick, ban with undo, and unban'],
   [stoppedTest, 'Desktop stopped at a command: who sees it, who may take it back, and everyone goes on'],
@@ -553,6 +557,20 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
       const bob = await openUser('bob', BOB.token, worldState.publicUrl);
       await checkStopped({ ada, bob,
         openGuest: () => openGuest(browser!, worldState.publicUrl, { contexts, logs, prepare: withoutVerifier }) });
+      assertHealthy();
+      return;
+    }
+
+    if (gamesTest !== null) {
+      mark('the games');
+      const ada = await openUser('ada', FIXTURE_OWNER.token, worldState.pageUrl);
+      const openBob = async () => {
+        const bob = await openUser('bob', BOB.token, worldState.publicUrl);
+        await ada.evaluate(key => (window as DesktopFixtureWindow).fixtureAdmit(key), await bob.evaluate(() => (window as DesktopFixtureWindow).fixtureKey));
+        await bob.waitForFunction(() => (window as DesktopFixtureWindow).fixtureReader());
+        return bob;
+      };
+      await checkGames({ browser: browser!, ada, openBob, launch, mark, game: gamesTest, shots: process.env.TENDRIL_SCREENSHOTS ?? null });
       assertHealthy();
       return;
     }
@@ -757,14 +775,14 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
     await sharedShell.locator('.wm-sync-pill').waitFor({ state: 'hidden', timeout: 30_000 });
 
     mark('3. Game of Life');
-    // 3. Game of Life (the shared simulation `life`): every tab runs the engine and shows one board
+    // 3. Game of Life, a process that runs live: every tab runs it and shows one board
     await launch(tabA, '#open-life');
     const lifeWinA = tabA.locator('.wm-window.shared[data-app-name="life"]').first();
     await lifeWinA.locator('.sim-view').waitFor({ timeout: 60_000 });
     simWindows.life = await lifeWinA.getAttribute('data-win-id');
     const life = simSelector('life');
     const lifeView = (tab: Page): Locator => tab.locator(life);
-    // Game of Life is an inline open-canvas simulation: Bob sees it live right away without an
+    // Game of Life is open to everybody: Bob sees it live right away without an
     // Open gate, and Ada plays from the moment she opens it, with no players panel shown.
     await lifeView(tabB).waitFor({ timeout: 60_000 });
     await tabA.waitForFunction(at => Number((document.querySelector(at) as HTMLElement | null)?.dataset.seat) >= 0, life, { timeout: 30_000 });
@@ -775,10 +793,10 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
     await lifeGeneration(tabB, life, before);
     await lifeView(tabA).locator('[data-sim="step"]').click();
     await lifeGeneration(tabA, life, before + 1);
-    // Stepping a paused board ends its segment at once: the stepped moment is sealed as soon as the
-    // step's fact folds (simulation-runtime's freeze rule), not when the match clock reaches it
-    const steppedTo = Number(await lifeView(tabA).evaluate(view => (view as HTMLElement).dataset.closed));
-    assert.ok(steppedTo > 0, 'the step closed its segment');
+    // A paused board that nobody touches rests: what was played is in the log at once, not when the
+    // stretch is full
+    const steppedTo = Number(await lifeView(tabA).evaluate(view => (view as HTMLElement).dataset.tick));
+    assert.ok(steppedTo > 0, 'the step was played');
     // Tab B renders the same generation
     await lifeGeneration(tabB, life, before + 1);
     // A signed-in guest, not a writer, can watch and rewind the board and take over from a sealed
@@ -1142,9 +1160,9 @@ async function exercisePeers(owner: Page, visitor: Page): Promise<void> {
   return await checkCoop(owner, visitor);
 }
 
-// The shared simulations have no host and no start button: every viewer runs the engine, every
-// seat sends its own inputs and commits them to the log. Replicas must agree on the final digest
-// at every sealed boundary they both reached.
+// A game that runs live has no host: everybody who plays or watches runs its process, players send
+// their inputs to each other, and the log gets a stretch of them at a time. Whoever runs the
+// stretches in the log again must come to what the log says.
 // Each app's original window, by id once known (a take-over opens a second one)
 const simWindows: Record<string, string | null> = {};
 const simSelector = (app: string): string => (simWindows[app] ? '.wm-window[data-win-id="' + simWindows[app] + '"]'
@@ -1164,8 +1182,8 @@ const sitsAt = (t: Page, app: string, slot: number) =>
   t.waitForFunction(([at, s]) => (document.querySelector(at as string) as HTMLElement | null)?.dataset.seat === String(s),
     [simSelector(app), slot], { timeout: 30000 });
 // Life is an open canvas: it has no seat buttons (its lobby stays hidden). Opening the window sits its
-// opener down, and anyone else sits by pressing a control or the board (simulation-view
-// `ensureOpenCanvasSeat`). `selector` is the view; its `data-seat` is the slot, -1 while it watches
+// opener down, and anyone else sits by pressing a control or the board (live-view.ts
+// `sit`). `selector` is the view; its `data-seat` is the slot, -1 while it watches
 const holdsSeat = (t: Page, selector: string) =>
   t.waitForFunction(at => Number((document.querySelector(at) as HTMLElement | null)?.dataset.seat) >= 0, selector,
     { timeout: 30000 });
@@ -1182,23 +1200,25 @@ async function lifeState(tab: Page, selector: string): Promise<{ generation?: nu
 }
 const lifeGeneration = (tab: Page, selector: string, n: number | undefined) => expect.poll(async () =>
   (await lifeState(tab, selector).catch(() => ({} as { generation?: number }))).generation, { timeout: 60_000 }).toBe(n);
-async function agreeOnFinal(a: Page, b: Page, app: string, afterTick: number): Promise<{ tick: number; digests: (string | undefined)[] }> {
-  const final = (t: Page) => simView(t, app).evaluate((v, afterVal) => {
-    const sv = v as SimViewElement;
-    const ticks = [...(sv.simFinals?.keys() ?? [])].filter(tk => tk > afterVal);
-    return ticks.length ? [ticks.at(-1)!, sv.simFinals!.get(ticks.at(-1)!)] as const : null;
-  }, afterTick);
-  let pair: { tick: number; digests: (string | undefined)[] } | undefined;
+// Both tabs run what the log has of the game again (Verify), past `afterTick`: each comes to what the
+// log says, and both to the same
+async function agreeOnLog(a: Page, b: Page, app: string, afterTick: number): Promise<string> {
+  for (const t of [a, b]) {
+    await t.waitForFunction(([sel, tick]) => Number((document.querySelector(sel as string) as HTMLElement | null)?.dataset.sealed) > (tick as number),
+      [simSelector(app), afterTick], { timeout: 60000 });
+    await openMore(simView(t, app));
+  }
+  let said: (string | undefined)[] = [];
   await expect.poll(async () => {
-    const [p, q] = await Promise.all([final(a), final(b)]);
-    if (!p || !q) return false;
-    const tick = Math.min(p[0], q[0]);
-    const digests = await Promise.all([a, b].map(t => simView(t, app).evaluate((v, tk) => (v as SimViewElement).simFinals?.get(tk), tick)));
-    pair = { tick, digests };
-    return digests.every(Boolean);
-  }, { timeout: 60000 }).toBe(true);
-  assert.equal(pair!.digests[0], pair!.digests[1], app + ' replicas disagree at tick ' + pair!.tick);
-  return pair!;
+    said = await Promise.all([a, b].map(async t => {
+      await simView(t, app).evaluate(v => { delete (v as HTMLElement).dataset.verified; });
+      await simView(t, app).locator('[data-sim="verify"]').click();
+      await expect(simView(t, app).locator('[data-sim="verify"]')).toBeEnabled({ timeout: 60000 });
+      return (await simData(t, app)).verified;
+    }));
+    return said.every(Boolean) && said[0] === said[1] ? 'the same' : said.join(' and ');
+  }, { timeout: 120000, message: app + ': both replicas come to' }).toBe('the same');
+  return said[0]!;
 }
 
 async function checkCoop(a: Page, b: Page): Promise<void> {
@@ -1215,47 +1235,35 @@ async function checkCoop(a: Page, b: Page): Promise<void> {
   await a.locator('#open-freedoom').evaluate(el => (el as HTMLElement).click());
   simWindows[app] = await a.locator('.wm-window[data-app-name="freedoom"]').first().getAttribute('data-win-id');
   const at0 = simSelector(app);
-  // Opening the window made its opener a player: there is no button to press, and a join that names no
-  // place takes any free one (simulation-view `claimSeatAutomatically`). The match waits for Play
-  await sitsAt(a, app, 0);
-  await expect(control(a, 'play')).toBeVisible({ timeout: 60000 });
-  await expect(view(a).locator('.sim-role')).toContainText("You're playing");
-  await expect(view(a).locator('.sim-overlay-roster .sim-player[data-you="true"] .sim-player-name')).toHaveText('You');
+  // Opening the window starts the game's process and shows its first picture. Nobody plays before Play
+  await expect(control(a, 'play')).toBeVisible({ timeout: 90000 });
+  await expect(view(a).locator('canvas.sim-live')).toHaveAttribute('data-input', 'off');
+  assert.equal((await simData(a, app)).tick, undefined, 'the game holds until a player presses Play');
   await a.evaluate(key => (window as DesktopFixtureWindow).fixtureAdmit(key), await b.evaluate(() => (window as DesktopFixtureWindow).fixtureKey));
   await b.waitForFunction(() => (window as DesktopFixtureWindow).fixtureReader());
   await checkFabric(a, b);
   await checkDirectApps(a, b);
-  // B sees A's game as a card first: a 14 MB bundle downloads only when B opens it. The card says who
-  // plays and that there is room, never places; one ▶ Join Game loads it, and opening the view makes
-  // B a player as it makes an opener one (sim-lobby `seatsItself`, mounting), with no further press.
-  // The other half of that rule, gaining write access while the view is already mounted, cannot
-  // happen here (B reads nothing of the private room before it is admitted): sim-lobby.test.mjs covers it
-  const card = b.locator('.wm-window.shared[data-app-name="freedoom"] .observed-card');
-  await card.waitFor({ state: 'attached', timeout: 60000 });
-  const join = card.locator('[data-action="open-observed"]');
-  await join.evaluate(el => (el as HTMLElement).click());
+  // B sees A's game with the picture the log has of it; the game itself is downloaded when B plays or
+  // watches. ▶ Play sits each of them down on a free seat, the log picking which
+  await showWindow(b, simWindows[app], 'Freedoom');
+  await expect(control(b, 'play')).toBeVisible({ timeout: 60000 });
+  assert.equal((await simData(b, app)).tick, undefined, 'B runs nothing before it plays');
+  await control(a, 'play').click();
+  await sitsAt(a, app, 0);
+  await expect(control(b, 'play')).toHaveText('▶ Join Game', { timeout: 60000 });
+  await control(b, 'play').click();
   await sitsAt(b, app, 1);
-  await expect(view(b).locator('.sim-role')).toContainText("You're playing");
   await openMore(view(b));
   await openMore(view(a));
   // Both see both people playing
   for (const t of [a, b]) {
+    await expect(view(t).locator('.sim-role')).toContainText("You're playing");
     await expect(players(t)).toHaveCount(2, { timeout: 30000 });
     await expect(view(t).locator('.sim-people .sim-player[data-you="true"] .sim-player-name')).toHaveText('You');
+    await expect(view(t).locator('canvas.sim-live')).toHaveAttribute('data-input', 'on', { timeout: 30000 });
+    await t.waitForFunction(at => Number((document.querySelector(at) as HTMLElement | null)?.dataset.tick) > 35, at0, { timeout: 30000 });
+    await expect(control(t, 'play')).toBeHidden({ timeout: 30000 });
   }
-  console.log('Players OK');
-  // A new match holds its clock until a player presses Play: nothing advances, and no input is taken, before that
-  for (const t of [a, b]) {
-    await expect(control(t, 'play')).toBeVisible({ timeout: 30000 });
-    await expect(view(t).locator('canvas.sim-live')).toHaveAttribute('data-input', 'off');
-  }
-  const heldAt = Number((await simData(a, app)).tick ?? 0);
-  await a.waitForTimeout(1500);
-  assert.equal(Number((await simData(a, app)).tick ?? 0), heldAt, 'the clock holds until a player presses Play');
-  for (const t of [a, b]) await control(t, 'play').click();
-  for (const t of [a, b]) await expect(view(t).locator('canvas.sim-live')).toHaveAttribute('data-input', 'on', { timeout: 30000 });
-  for (const t of [a, b]) await t.waitForFunction(at => Number((document.querySelector(at) as HTMLElement | null)?.dataset.tick) > 35, at0, { timeout: 30000 });
-  await expect(control(a, 'play')).toBeHidden({ timeout: 30000 });
   console.log('Play OK');
   // Both play at once; nobody starts the match
   await view(b).locator('canvas.sim-live').click();
@@ -1269,20 +1277,11 @@ async function checkCoop(a: Page, b: Page): Promise<void> {
   const at = simSelector(app);
   await a.waitForFunction(sel => Number((document.querySelector(sel) as HTMLElement).dataset.sealed) > 280, at, { timeout: 60000 });
   await states();
-  const agreed = await agreeOnFinal(a, b, app, 280);
-  console.log('Freedoom final digests agree', JSON.stringify(agreed));
+  console.log('Freedoom: both come to what the log says', await agreeOnLog(a, b, app, 280));
   const p = await simData(a, app);
   const parsedPlayers = JSON.parse(p.players ?? '[]') as { x: number; angle: number }[];
   assert.ok(parsedPlayers[0].x !== -192, 'P1 moved');
   assert.ok(parsedPlayers[1].angle !== 0, 'P2 turned');
-  // Verify: a separate engine rebuilds the sealed stretch and checks every recorded digest
-  await openMore(view(b));
-  await control(b, 'verify').click();
-  await b.waitForFunction(sel => (document.querySelector(sel) as HTMLElement).dataset.verified ||
-    /Mismatch/.test(document.querySelector(sel + ' .sim-readout')?.textContent ?? ''), at, { timeout: 120000 });
-  await states();
-  assert.ok((await simData(b, app)).verified, 'Verify replayed the sealed tape');
-  console.log('Verify OK');
   // Rewind to a sealed moment and take over from there: a second shared window, the original stays
   await control(a, 'rewind').click();
   await a.waitForFunction(sel => (document.querySelector(sel) as HTMLElement).dataset.scrub, at, { timeout: 60000 });
@@ -1291,7 +1290,7 @@ async function checkCoop(a: Page, b: Page): Promise<void> {
   // a notice while B uses the stage. Either way it never takes the place of the game B plays in
   const original = (t: Page) => t.locator(`.wm-window[data-win-id="${simWindows[app]}"]`);
   await expect.poll(async () => await b.locator('.wm-window[data-app-name="freedoom"]').count() === 2 ||
-    await b.locator('.os-toast', { hasText: /opened Doom Clone/u }).count() > 0, { timeout: 30000 }).toBe(true);
+    await b.locator('.os-toast', { hasText: /opened Freedoom/u }).count() > 0, { timeout: 30000 }).toBe(true);
   await expect(original(b)).toBeVisible();
   await expect(view(b).locator('.sim-role')).toContainText("You're playing");
   await control(a, 'live').click();
@@ -1300,7 +1299,7 @@ async function checkCoop(a: Page, b: Page): Promise<void> {
   // B still has its game on stage: Life came while B played, and B looking at Life kept the game
   // beside it. A opened Life itself, which took A's stage: A switches back to the original match
   await expect(original(b)).toBeVisible();
-  await showWindow(a, simWindows[app], 'Doom Clone');
+  await showWindow(a, simWindows[app], 'Freedoom');
   // B stops playing mid-match: A is told and B watches: no input, sound off until B turns it on, A
   // alone in the roster, B counted among the watchers
   await openMore(view(b));
@@ -1377,8 +1376,7 @@ async function checkLifeTogether(a: Page, b: Page): Promise<void> {
   await view(b).locator('.sim-feed li', { hasText: / paused$/u }).waitFor({ timeout: 20000 });
   const sealed = Number((await simData(a, app)).tick);
   await expect.poll(async () => (JSON.parse((await simData(b, app)).players ?? '[{}]') as { alive: number }[])[0].alive, { timeout: 20000 }).toBeGreaterThan(5);
-  const agreed = await agreeOnFinal(a, b, app, sealed + 48);
-  console.log('Life final digests agree', JSON.stringify(agreed));
+  console.log('Life: both come to what the log says', await agreeOnLog(a, b, app, sealed));
   // Resumed on both boards, so whoever reads `paused` next does not read the old pause
   await view(a).locator('[data-sim="pause"]').click();
   for (const tab of [a, b]) await tab.waitForFunction(sel => (document.querySelector(sel) as HTMLElement | null)?.dataset.paused === 'false', at, { timeout: 20000 });
@@ -1431,8 +1429,7 @@ async function checkLife(a: Page, b: Page): Promise<void> {
   await view(b).locator('[data-sim="step"]').click();
   for (const tab of [a, b]) await lifeGeneration(tab, life, start + 4);
   const steppedAt = Number(await view(b).evaluate(v => (v as HTMLElement).dataset.tick));
-  const agreed = await agreeOnFinal(a, b, 'life', steppedAt);
-  console.log('Life caught up after reconnect', JSON.stringify(agreed));
+  console.log('Life caught up after reconnect', await agreeOnLog(a, b, 'life', steppedAt));
   // B takes over from the latest sealed moment; the copy starts at the stepped generation
   await b.waitForFunction(([at, tick]) => Number((document.querySelector(at as string) as HTMLElement | null)?.dataset.sealed) > (tick as number), [life, steppedAt], { timeout: 60000 });
   await view(b).evaluate(v => { delete (v as HTMLElement).dataset.scrub; });

@@ -214,7 +214,7 @@ test('a write refused as it folds is told in the OS\'s words; accepted, backgrou
   const { session, listed } = fakeSession(submission => (
     submission.operationId === 'proc.fork.denied'
       ? rejected('proc:fork_denied')
-      : /^(wake|sim)\./u.test(submission.operationId ?? '') || submission.updates.every(u => u.command === 'deliver')
+      : /^wake\./u.test(submission.operationId ?? '') || submission.updates.every(u => u.command === 'deliver')
         ? rejected('proc:prompt_changed')
         : { outcome: 'accepted' }
   ));
@@ -222,16 +222,15 @@ test('a write refused as it folds is told in the OS\'s words; accepted, backgrou
   const followed = followRefusals(session, { explain: friendlyError, onRefused: refusal => told.push(refusal) });
   await followed.submit({ ...forkSubmission, operationId: 'proc.fork.denied' });
   await followed.submit({ operationId: 'wake.pi.4', updates: [update('proc-tree/pi', 'step', { pid: 'pi' })] });
-  await followed.submit({ operationId: 'sim.life.seg', updates: [update('wm', 'simSegment', { id: 'life' })] });
   await followed.submit({ operationId: 'typed.1', updates: [update('proc-tree/pi', 'deliver', { pid: 'pi', data: 'x' })] });
   await followed.submit({ ...forkSubmission, operationId: 'proc.fork.fine' });
   await settle();
   assert.deepEqual(
     told.map(r => [r.label, r.code, r.late, r.title]),
     [['Fork “pi · fork”', 'proc:fork_denied', false, 'You cannot copy this program.']],
-    'only the refused fork is told here: due wake-ups, a simulation\'s clock and typed input are reported where they were made',
+    'only the refused fork is told here: due wake-ups and typed input are reported where they were made',
   );
-  assert.deepEqual([...listed.keys()], ['proc.fork.denied', 'wake.pi.4', 'sim.life.seg'], 'its terminal told the typed input; background work stays for diagnostics');
+  assert.deepEqual([...listed.keys()], ['proc.fork.denied', 'wake.pi.4'], 'its terminal told the typed input; background work stays for diagnostics');
 });
 
 test('a guest\'s kill of someone else\'s process is refused and told; its ^C is typed input the terminal reports', async () => {

@@ -154,11 +154,10 @@ export async function localPageEnvKit(
     },
     lockManifest: async manifest => (await osEnv()).lockEnv(await withVersions(manifest).catch(restated), lockOptions).catch(restated),
     async runApproved({ id, name, domain }) {
-      const { requestedPackages, runApproved } = await osRootRun();
+      const { runApproved } = await osRootRun();
       const first = await runApproved(session, { id, name, domain, sudo: 'sudo' });
-      if (first.code !== 'CONTENT_UNAVAILABLE') return first;
-      const request = (await session.query('sudo', { query: 'get', arguments: { id } })) as { argv: string[] } | null;
-      return runApproved(session, { id, name, domain, sudo: 'sudo', provide: () => provide(requestedPackages(request?.argv ?? [])) });
+      // The host lacks the packages: send them along
+      return first.code === 'CONTENT_UNAVAILABLE' ? runApproved(session, { id, name, domain, sudo: 'sudo', provide }) : first;
     },
   };
 }

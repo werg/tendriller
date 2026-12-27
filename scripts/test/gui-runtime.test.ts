@@ -442,37 +442,31 @@ test('shared checkpoint reads verify CAS content presence and exact length', asy
   await assert.rejects(readChunks({ file: 'test', size: 256 }, session), /missing CAS/);
 });
 
-test('explicit app links share one checked download with the window and can retry damaged data', async t => {
-  const { warmLinkedApp, simulationData } = await import('../../docs/tutorial/templates/desktop/app-assets.ts');
+test('an app link downloads its app once with the window, checked, and can retry damaged data; a live game has nothing to download here', async t => {
+  const { builtin, warmLinkedApp } = await import('../../docs/tutorial/templates/desktop/app-assets.ts');
   const { readFile } = await import('node:fs/promises');
   const assetDir = new URL('../../docs/tutorial/templates/desktop-assets/', import.meta.url);
-  const manifest = JSON.parse(await readFile(new URL('freedoom.json', assetDir), 'utf8')) as { parts: number; digest: string };
   let good = false;
   const calls: string[] = [];
   t.mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
     // External bundles come only from the host's content address (_tendril/assets/<sha>/<name>)
     const file = new URL(String(url)).pathname.split('/').pop() ?? '';
-    const name = file.replace('.json', '');
-    calls.push(name);
-    if (!good) return Response.json({ parts: manifest.parts, digest: 'broken' });
-    const bytes = await readFile(new URL(file, assetDir));
-    return new Response(bytes, { headers: { 'content-type': 'application/json' } });
+    calls.push(file);
+    const pack = await readFile(new URL(file, assetDir), 'utf8');
+    return new Response(good ? pack : pack.replace('"digest":"', '"digest":"0'), { headers: { 'content-type': 'application/json' } });
   });
-  const app = { id: 'freedoom', parts: manifest.parts, digest: manifest.digest };
-  await warmLinkedApp({ kind: 'window', id: 'freedoom' });
+  await warmLinkedApp({ kind: 'window', id: 'chess' });
   await warmLinkedApp({ kind: 'app', id: 'unknown' });
-  assert.equal(calls.length, 0);
-  await assert.rejects(simulationData(app), /integrity/);
+  await warmLinkedApp({ kind: 'app', id: 'freedoom' });
+  assert.deepEqual(calls, []);
+  await assert.rejects(builtin('chess'), /integrity/);
   good = true;
   calls.length = 0;
-  const warming = warmLinkedApp({ kind: 'app', id: app.id });
-  const read = simulationData(app);
+  const warming = warmLinkedApp({ kind: 'app', id: 'chess' });
+  const app = await builtin('chess');
   await warming;
-  const loaded = await read;
-  assert.equal(loaded.digest, manifest.digest);
-  assert.ok(loaded.bytes.byteLength > 0);
-  assert.equal(calls.filter(n => n === 'freedoom-0').length, 1);
-  await assert.rejects(simulationData({ ...app, digest: 'wrong' }), /changed/);
+  assert.ok((app.document?.length ?? 0) > 0);
+  assert.deepEqual(calls, ['chess.json']);
 });
 
 test('a cold visitor whose replica lacks the window manager after one sync waits for the live view, not a boot failure', async () => {

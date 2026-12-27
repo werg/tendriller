@@ -137,7 +137,7 @@ const checks: Record<string, (wm: WmReducer) => Promise<void>> = {
   },
   async readOnly(wm) {
     let s = wm.reduce(null, tx(MEMBER, 'openWindow', { id: 'app', kind: 'gui', appName: 'fifteen', build }), ctx()).state;
-    s = wm.reduce(s, tx(MEMBER, 'openWindow', { id: 'game', kind: 'gui', appName: 'life', build }), ctx()).state;
+    s = wm.reduce(s, tx(MEMBER, 'openWindow', { id: 'game', kind: 'gui', appName: 'chess', build }), ctx()).state;
     // Before: a guest saves a point and takes a seat
     const saved = wm.reduce(s, tx(GUEST, 'saveGui', { id: 'app', build, base: null, point: point('g1') }), ctx());
     assert.equal(saved.ok, true, saved.code);
@@ -158,7 +158,6 @@ const checks: Record<string, (wm: WmReducer) => Promise<void>> = {
     assert.equal(wm.reduce(s, tx(GUEST, 'saveGui', { id: 'app', build, base: null, point: point('g2') }), ctx()).code, 'wm:guest_read_only', 'a guest cannot save to a watch-only window');
     assert.equal(wm.reduce(s, tx(MEMBER, 'saveGui', { id: 'app', build, base: 'g1', point: { ...point('m1'), parent: 'g1' } }), ctx()).ok, true);
     assert.equal(wm.reduce(s, tx(GUEST, 'setSeat', { id: 'game', client: 'g', slot: 0, epoch: 0, join: true }), ctx()).code, 'wm:guest_read_only', 'a guest cannot take a seat in a watch-only window');
-    assert.equal(wm.reduce(s, tx(GUEST, 'simInput', { id: 'game', seat: 0, k: 0, runs: [] }), ctx()).code, 'wm:guest_read_only', 'a guest cannot send simulation input to a watch-only window');
     assert.equal(wm.reduce(s, tx(GUEST, 'commitStep', { id: 'app' }), ctx()).code, 'wm:guest_read_only', 'a guest cannot step a watch-only window');
     // A signed-in guest is a guest too
     assert.equal(wm.reduce(s, tx(OTHER, 'saveGui', { id: 'app', build, base: null, point: point('g3') }, { account: 'acct-1' }), ctx()).code, 'wm:guest_read_only', 'a signed-in guest cannot save to a watch-only window');
@@ -188,7 +187,7 @@ const checks: Record<string, (wm: WmReducer) => Promise<void>> = {
     ];
     for (const [who, id, opts] of opens)
       s = wm.reduce(s, tx(who, 'openWindow', { id, kind: 'terminal' }, opts), ctx()).state;
-    s = wm.reduce(s, tx(MEMBER, 'openWindow', { id: 'game', kind: 'gui', appName: 'life', build }), ctx()).state;
+    s = wm.reduce(s, tx(MEMBER, 'openWindow', { id: 'game', kind: 'gui', appName: 'chess', build }), ctx()).state;
     s = wm.reduce(s, tx(GUEST, 'setSeat', { id: 'game', client: 'g', slot: 0, epoch: 0, join: true }), ctx()).state;
     s = wm.reduce(s, tx(OTHER, 'setSeat', { id: 'game', client: 'o', slot: 1, epoch: 1, join: true }, { account: 'acct-9' }), ctx()).state;
     // Nobody but an administrator kicks, and an administrator is never kicked
@@ -200,12 +199,12 @@ const checks: Record<string, (wm: WmReducer) => Promise<void>> = {
     const kicked = wm.reduce(s, tx(ADMIN, 'kick', { subject: GUEST }), ctx());
     assert.equal(kicked.ok, true, kicked.code);
     assert.deepEqual(Object.keys(kicked.state.windows).sort(), ['game', 'm1', 'o1', 's1'], "a kick removes exactly the guest's windows");
-    assert.deepEqual(kicked.state.windows.game.seats.map(x => x?.author ?? null), [null, OTHER, null, null], "a kick frees the guest's seat");
+    assert.deepEqual(kicked.state.windows.game.seats.map(x => x?.author ?? null), [null, OTHER], "a kick frees the guest's seat");
     assert.equal(kicked.state.windows.game.epoch, s.windows.game.epoch + 1);
     // By account: the signed-in guest's windows and seats, whatever key held them
     const byAccount = wm.reduce(kicked.state, tx(ADMIN, 'kick', { subject: 'account:acct-9' }), ctx()).state;
     assert.deepEqual(Object.keys(byAccount.windows).sort(), ['game', 'm1', 'o1']);
-    assert.deepEqual(byAccount.windows.game.seats, [null, null, null, null], 'a kick by account frees the seats its keys hold');
+    assert.deepEqual(byAccount.windows.game.seats, [null, null], 'a kick by account frees the seats its keys hold');
   },
   async caps(wm) {
     let s: WmState | null = null;
@@ -263,7 +262,7 @@ async function fixture(t: TestContext, bindings: typeof topics = topics) {
   });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: DerivePolicy = { mode: 'execute' }): Promise<OpenSession> {
     const app = await LogApplicationSession.open({
-      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
+      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: 'own' },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
     });
     t.after(() => app.close());

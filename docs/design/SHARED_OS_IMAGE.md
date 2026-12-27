@@ -286,10 +286,10 @@ Pages still bound to a collected image keep working. Their peers serve the nodes
 
 A Desktop's setup also installs the kit's own content: the WASI tools (`js`, `jq`, `rg`, `fd`,
 `tree-sitter`, `wasm-tools`, `wcc` and its `lib.zip`), the page builder (`tendril-build`) and
-the interactive apps' programs (`pi`). Every page installed the same 3.3 MB of it into its own
-log (4.8 MB sent). The host now keeps it like an image:
+the interactive apps' programs (`pi`, and the Desktop's games with their files). The host keeps
+one copy of it for all pages, like an image:
 
-- **Release.** `docs/tutorial/shared/helpers/kit-content.mjs` `kitContentRoot` puts every module
+- **Release.** `docs/tutorial/shared/helpers/kit-content.ts` `kitContentRoot` puts every module
   of the installed `@chronolog/wasm-os-tools` (each `.wasm`, each `.lib.zip` as a tree) and every
   program of `@chronolog/wasm-os-apps` exactly as a setup puts them, under one root node.
   `scripts/build.mjs` writes it as `kitContent` beside `osImages` (cached with them). The host
@@ -299,8 +299,12 @@ log (4.8 MB sent). The host now keeps it like an image:
   store, asks the page's log host `holdsContent` for its hash, and stores it in the page only if
   the host does not hold it whole. The package node (with its name and description), descriptors
   and bindings stay the page's own.
+- **Freedoom's files** (14 MB) are not in the kit, which has only their hash
+  (`wasm-os/artifacts/freedoom.lib.json`). A setup names them if the host holds them, and leaves
+  the game out if it does not (`putAppPackage`).
 - **Reads.** A device runs a tool from the host's copy: the page's log service reads through to
-  the store as for an image.
+  the store as for an image. A game's files come when somebody presses Play or watches, each node
+  checked against its hash, and stay on the device.
 - **Retention.** A page's log names content under the kit root without a binding that says so, so
   the host records the reference when the page's log asks for content under a kit root
   (`holdsWhole` for the page): the record is `kind: 'kit'`, and the page refers to the root

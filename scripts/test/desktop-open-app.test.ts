@@ -9,6 +9,7 @@ import { bindPageTopics, pageLogDomains } from '../../session/log-page.ts';
 import { desktopDrawExcalidraw, desktopOpenApp } from '../../contract/sandbox-tools.ts';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.ts';
 import { builtin } from '../../docs/tutorial/templates/desktop/app-assets.ts';
+import { liveGame } from '../../docs/tutorial/templates/desktop/live-games.ts';
 import { catalog } from '../../docs/tutorial/templates/desktop/gui-catalog.ts';
 import { fake } from './helpers/fake.ts';
 
@@ -39,7 +40,7 @@ async function desktop(t: TestContext): Promise<LogApplicationSession> {
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false,
-    derive: { policy: { mode: 'execute' }, attest: true }, builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+    derive: { policy: { mode: 'execute' }, attest: 'own' }, builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
   });
   t.after(() => app.close());
   await app.sync();
@@ -48,15 +49,17 @@ async function desktop(t: TestContext): Promise<LogApplicationSession> {
   return app;
 }
 
-const windowOf = async (app: LogApplicationSession, id: string): Promise<{ build: string; points: { id: string }[] }> =>
-  ((await app.query('wm', { query: 'wm', arguments: {} })) as { windows: Record<string, { build: string; points: { id: string }[] }> }).windows[id];
+const windowOf = async (app: LogApplicationSession, id: string): Promise<{ kind: string; build?: string; points: { id: string }[] }> =>
+  ((await app.query('wm', { query: 'wm', arguments: {} })) as { windows: Record<string, { kind: string; build?: string; points: { id: string }[] }> }).windows[id];
 
-test('every catalog app opened without a build has the build the browser computes for it', async t => {
+test('every catalog app opened without a build has the build the browser computes for it, and a live game is a process window', async t => {
   packsFromDisk(t);
   const app = await desktop(t);
   for (const { id } of catalog) {
     const opened = await desktopOpenApp(app, { app: id });
-    assert.equal((await windowOf(app, opened.id))?.build, (await builtin(id)).build, id);
+    const window = await windowOf(app, opened.id);
+    if (liveGame(id)) assert.deepEqual([window.kind, window.build], ['canvas', undefined], id);
+    else assert.equal(window.build, (await builtin(id)).build, id);
   }
 });
 

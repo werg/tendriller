@@ -72,6 +72,8 @@ export const VARIANTS: Readonly<Record<string, VariantSpec>> = Object.freeze({
   shell: { file: WM, env: { DESKTOP_SHELL: '1' }, build: true, scenario: 'Shared shell across two browsers' },
   files: { file: WM, env: { DESKTOP_FILES: '1' }, build: true, scenario: 'Desktop programs: a long paste arrives, a silent program asks, and the files one writes are saved, watched, left or private' },
   chaos: { file: WM, env: { DESKTOP_CHAOS: '1' }, build: true, scenario: 'Desktop chaos: two people, lost networks, closed tabs and host restarts; what was confirmed is kept once' },
+  freedoom: { file: WM, env: { DESKTOP_GAMES: 'freedoom' }, build: true, scenario: 'Freedoom at 35 steps a second, a process that kill ends and a reload keeps' },
+  'life-process': { file: WM, env: { DESKTOP_GAMES: 'life' }, build: true, scenario: 'Life as a process, on two screens' },
   life: { file: WM, env: { DESKTOP_LIFE: '1' }, build: true, scenario: 'Life reconnect and writer handoff' },
   excalidraw: { file: WM, env: { DESKTOP_GUI_RECONCILE: '1' }, build: true, scenario: 'Desktop GUI reconciliation and durable conflict recovery' },
   nethack: { file: WM, env: { DESKTOP_DUNGEON: '1' }, build: true, scenario: 'Shared dungeon' },
@@ -322,11 +324,11 @@ async function inputs({ variant }: { variant: string }): Promise<number> {
     } catch (error) {
       problems.push(`@chronolog/wasm-os is not installed: ${error instanceof Error ? error.message : String(error)}`);
     }
-    // The Desktop's external app bundles (Chess, Doom, NetHack, puzzles) the e2e host seeds: declared by the build, present and verified
+    // The Desktop's external app bundles (Chess, NetHack, puzzles) the e2e host seeds: declared by the build, present and verified
     const { declaredDesktopAssets } = (await import(pathToFileURL(join(ROOT, 'scripts/publish-runtime.ts')).href)) as { declaredDesktopAssets: () => Promise<unknown[]> };
     try {
       const assets = await declaredDesktopAssets();
-      if (assets.length === 0) problems.push('the built kit declares no external Desktop assets, so Chess, Doom and NetHack would not open');
+      if (assets.length === 0) problems.push('the built kit declares no external Desktop assets, so Chess and NetHack would not open');
       else console.log(`Desktop assets: ${assets.length} declared, each matching its digest`);
     } catch (error) {
       problems.push(`Desktop assets: ${error instanceof Error ? error.message : String(error)}`);

@@ -86,6 +86,22 @@ export function readContinuation(dir: string, name: string) {
   return readContinuationFile(JSON.parse(readFileSync(jsonPath, 'utf8')), new Uint8Array(readFileSync(wasmPath)), name);
 }
 
+/** The hash of what `<name>.lib.zip` holds, which a kit carries in the archive's place (`<name>.lib.json`). */
+export const appPackageHash = async (zipBytes: Uint8Array): Promise<string | null> =>
+  putToolLib(new ContentAddressedStore({ store: new MemoryBytesStore() }), zipBytes);
+
+/**
+ * Make sure the page can name the package `<name>` reads at `/pkg/<name>`, and return its hash. `file` is its
+ * archive, `<name>.lib.zip`, or what a kit has of a big one: its hash in `<name>.lib.json`. The host holds the
+ * files with the release's kit content, and a device fetches them when it starts the program. Null: neither
+ * this machine nor the host has them.
+ */
+export async function putAppPackage(app: HeldContentApp, file: string): Promise<string | null> {
+  if (file.endsWith('.zip')) return putUnlessHostHolds(app, cas => putToolLib(cas, new Uint8Array(readFileSync(file))));
+  const { hash } = JSON.parse(readFileSync(file, 'utf8')) as { hash: string };
+  return (await heldByHost(app, [hash])).has(hash) ? hash : null;
+}
+
 /**
  * The kit's content root over the tools and apps installed beside `wasmOsDir` (the
  * `@chronolog/wasm-os-tools` and `@chronolog/wasm-os-apps` artifacts), stored in `cas`: one node
@@ -106,6 +122,7 @@ export async function kitContentRoot(
     else if (file.endsWith('.lib.zip')) parts[`tools/${file}`] = (await putToolLib(cas, bytes()))!; // a tree the store just put
   }
   for (const file of files(apps)) {
+    if (file.endsWith('.lib.zip')) parts[`apps/${file}`] = (await putToolLib(cas, new Uint8Array(readFileSync(join(apps, file)))))!; // a tree the store just put
     if (!file.endsWith('.continuation.wasm')) continue;
     const name = file.slice(0, -'.continuation.wasm'.length);
     const program = readContinuation(apps, name);
@@ -139,6 +156,17 @@ export async function putUnlessHostHolds<Hash extends string | null>(
 /** The most hashes one `holdsContent` request asks about (the log service's limit). */
 const HOLDS_CONTENT_HASHES = 256;
 
+/** Which of `hashes` the page's host holds whole. One that cannot say holds nothing. */
+async function heldByHost(app: HeldContentApp, hashes: readonly string[]): Promise<Set<string>> {
+  const host = app.session?.host, logId = app.session?.logId, held = new Set<string>();
+  if (!host || typeof host.holdsContent !== 'function' || typeof logId !== 'string') return held;
+  for (let i = 0; i < hashes.length; i += HOLDS_CONTENT_HASHES) {
+    const answer = await host.holdsContent(logId, publicNames(hashes.slice(i, i + HOLDS_CONTENT_HASHES))).then(a => a?.held ?? [], () => []);
+    for (const hash of answer) held.add(hash);
+  }
+  return held;
+}
+
 /**
  * `putUnlessHostHolds` for several parts: their hashes found apart from the page's store, the host
  * asked about all of them in one `holdsContent` request (one per 256), and those it does not hold
@@ -155,13 +183,7 @@ export async function putAllUnlessHostHolds<Hash extends string | null>(
     return out;
   }
   const hashes = await Promise.all(puts.map(put => put(new ContentAddressedStore({ store: new MemoryBytesStore() }))));
-  const unique = [...new Set(hashes)];
-  const held = new Set<string | null>();
-  for (let i = 0; i < unique.length; i += HOLDS_CONTENT_HASHES) {
-    // A host that cannot say holds nothing: the page stores the parts as before
-    const answer = await host.holdsContent(logId, publicNames(unique.slice(i, i + HOLDS_CONTENT_HASHES) as string[])).then(a => a?.held ?? [], () => []);
-    for (const hash of answer) held.add(hash);
-  }
+  const held: ReadonlySet<string | null> = await heldByHost(app, [...new Set(hashes)] as string[]);
   // Write sequentially into `app.cas` so parallel multi-chunk DAGs do not contend on CAS retention revision.
   const out: Hash[] = [];
   for (let i = 0; i < puts.length; i++) {

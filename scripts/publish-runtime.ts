@@ -218,7 +218,7 @@ export async function declaredDesktopAssets({
   return files;
 }
 
-/** Retain all content-addressed external desktop assets (Freedoom, NetHack, Chess, 40 Puzzles) in R2. */
+/** Retain all content-addressed external desktop assets (NetHack, Chess, 40 Puzzles) in R2. */
 export async function publishDesktopAssets({
   configPath,
   manifestPath = join(root, 'dist/kit/templates/desktop/desktop-assets.mjs'),

@@ -60,16 +60,18 @@ type FilesWindow = Window & typeof globalThis & {
 
 type GameWindow = Window & typeof globalThis & {
   Game: {
-    simulations: { id: string }[];
-    keyControls: (canvas: HTMLCanvasElement, app: { id: string }, notify: () => void) => {
-      sample: () => number[];
+    LIVE_GAMES: { freedoom: unknown };
+    keyControls: (canvas: HTMLCanvasElement, game: unknown, register: () => void) => {
+      input: () => string;
+      taken: () => void;
       setTouch: (state: { stick: [number, number]; held: unknown[] }) => void;
       close: () => void;
     };
   };
   canvas: HTMLCanvasElement;
   controls: {
-    sample: () => number[];
+    input: () => string;
+    taken: () => void;
     setTouch: (state: { stick: [number, number]; held: unknown[] }) => void;
     close: () => void;
   };
@@ -145,7 +147,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
     bundle: true,
     write: false,
     format: 'esm',
-    entryPoints: [fileURLToPath(new URL('task-stacks.mjs', dir))],
+    entryPoints: [fileURLToPath(new URL('task-stacks.ts', dir))],
   });
   const tasks = 'data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64');
   const browser = await chromium.launch();
@@ -182,7 +184,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
   const before = await shape();
   assert.equal(before.length, 2);
   assert.equal(before[0][0], '13Terminal');
-  // One button per app: the running Terminal is its pin (task-stacks.mjs), idle pins stay icons
+  // One button per app: the running Terminal is its pin (task-stacks.ts), idle pins stay icons
   assert.equal(await page.locator('#window-tabs .wtab .app-icon').count(), 2);
   assert.equal(await tabs.first().getAttribute('data-launch'), 'open-local-shell');
   await tabs.first().click();
@@ -208,9 +210,8 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
 
 test('a window\'s ⋯ menu shows once an item applies, runs items from the keyboard and returns focus', async t => {
   const dir = new URL('../../../docs/tutorial/templates/desktop/', import.meta.url);
-  const moduleUrl = (source: string): string => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
-  const design = moduleUrl(await readFile(new URL('desktop-design.mjs', dir), 'utf8'));
-  const menu = moduleUrl((await readFile(new URL('window-menu.mjs', dir), 'utf8')).replace('./desktop-design.mjs', design));
+  const { outputFiles } = await build({ bundle: true, write: false, format: 'esm', entryPoints: [fileURLToPath(new URL('window-menu.ts', dir))] });
+  const menu = 'data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64');
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -522,7 +523,7 @@ test('Freedoom accepts short movement taps only when playing and releases contro
     format: 'esm',
     stdin: {
       resolveDir: fileURLToPath(desktop),
-      contents: "import {keyControls} from './simulation-view.ts'; import {simulations} from './simulation-catalog.ts'; window.Game={keyControls,simulations};",
+      contents: "import {keyControls} from './live-controls.ts'; import {LIVE_GAMES} from './live-games.ts'; window.Game={keyControls,LIVE_GAMES};",
     },
     plugins: [{
       name: 'kit',
@@ -539,11 +540,15 @@ test('Freedoom accepts short movement taps only when playing and releases contro
   await page.evaluate(() => {
     const w = window as GameWindow;
     w.canvas = document.querySelector('canvas')!;
-    const app = w.Game.simulations.find(item => item.id === 'freedoom')!;
-    w.controls = w.Game.keyControls(w.canvas, app, () => {});
+    w.controls = w.Game.keyControls(w.canvas, w.Game.LIVE_GAMES.freedoom, () => {});
     w.canvas.focus();
   });
-  const sample = () => page.evaluate(() => (window as GameWindow).controls.sample().slice(0, 3));
+  // What the program is told, and that a tick took it
+  const sample = () => page.evaluate(() => {
+    const { controls } = window as GameWindow, input = controls.input();
+    controls.taken();
+    return input === '-' ? [0, 0, 0] : input.split(',').slice(0, 3).map(Number);
+  });
   await page.keyboard.press('w');
   await page.evaluate(() => { (window as GameWindow).canvas.dataset.input = 'on'; });
   assert.deepEqual(await sample(), [0, 0, 0], 'spectator taps must not replay on taking a seat');

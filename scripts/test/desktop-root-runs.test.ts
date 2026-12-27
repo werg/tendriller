@@ -1,15 +1,17 @@
-// `pkg add` in a Shared VM's terminal (docs/tutorial/templates/desktop/root-runs.ts) on a real log and
-// OS: members see the question, the device that asked runs the approved command once, and nothing is
-// installed without the vote except by an administrator.
+// `pkg add` and root requests in a Shared VM's terminal (docs/tutorial/templates/desktop/root-runs.ts) on a
+// real log and OS: a member installs under a free name at once. A name somebody else holds is asked for:
+// members see the question, and the device that asked runs the approved command once.
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { admitPrincipal, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy } from '@chronolog/peer-session';
 import { contentInStore } from '@chronolog/peer-session/log-service';
-import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
+import { casRef, MemoryBytesStore, putBlobDag } from '@chronolog/peer-session/kernel';
 import { bindOsServices, createOs, runOnOs } from '@chronolog/wasm-os';
 import { putNixCatalogueMount } from '@chronolog/wasm-os/nix-catalogue';
 import { loadNixCatalogue } from '@chronolog/wasm-os/nix-catalogue-node';
 import { runApproved } from '@chronolog/wasm-os/root-run';
+import { execOsCmd, type SandboxSession } from '../../contract/sandbox-tools.ts';
+import { createOsBridge } from '../../session/os-bridge.ts';
 import { followRootRequests, packageChanges, requestText, type RootRequest } from '../../docs/tutorial/templates/desktop/root-runs.ts';
 
 /** Two members' devices on a page whose host holds the catalogue. */
@@ -77,48 +79,80 @@ function desktop(app: LogApplicationSession, administrator: boolean) {
   };
 }
 
+/** `app` holds `name`: under it is a program of its own. */
+async function take(app: LogApplicationSession, name: string): Promise<string> {
+  const ref = casRef((await putBlobDag(app.cas, new TextEncoder().encode('of the page'), 'public')).hash);
+  const op = await app.submit({ content: [ref.slice('cas:sha256-'.length)], updates: [{ topic: 'os/desktop', command: 'installPackage', input: { name, ref } }] });
+  assert.equal((await op.materialized()).outcome, 'accepted');
+  await app.sync();
+  return ref;
+}
+
 const terminal = (app: LogApplicationSession, cmd: string) => runOnOs(app, { name: 'desktop', cmd, writes: ['sudo'] });
 
-test('a member’s pkg add installs once another member approves it, on the device that asked', { timeout: 120_000 }, async t => {
+for (const from of ['the terminal', 'a journalled line', 'a tool'] as const) {
+  test(`a member’s pkg add from ${from} installs at once, for everybody, and asks nobody`, { timeout: 120_000 }, async t => {
+    const { admin, member } = await openDesktop(t);
+    const os = createOsBridge(member, { domain: 'os', topic: 'os/desktop' });
+    if (from === 'a tool') {
+      const done = await execOsCmd(member as unknown as SandboxSession, { topic: 'os/desktop', domain: 'os', cmd: 'pkg add figlet' });
+      assert.deepEqual([done.accepted, done.result?.exitCode], [true, 0], done.rejectionCode ?? done.result?.stderr);
+    } else {
+      // A window tries a line here first and then knows what to bring. A line that goes out at once is written again
+      const done = await os.run('pkg add figlet', { cwd: '/mnt', mode: from === 'the terminal' ? 'auto' : 'commit' });
+      assert.equal(done.exitCode, 0, done.reason ?? done.stderr);
+    }
+    const other = desktop(admin, true);
+    await other.update();
+    assert.ok((await other.packages()).figlet);
+    assert.deepEqual(other.shown, []);
+  });
+}
+
+test('for a name somebody else holds members vote, and the device that asked installs once', { timeout: 120_000 }, async t => {
   const { admin, member } = await openDesktop(t);
   const asker = desktop(member, false), approver = desktop(admin, true);
-  assert.equal((await terminal(member, 'pkg add figlet')).result?.exitCode, 0);
+  const held = await take(admin, 'figlet');
+  await member.sync();
+  const os = createOsBridge(member, { domain: 'os', topic: 'os/desktop', writeTopics: ['sudo'] });
+  const asked = await os.run('pkg add figlet', { cwd: '/mnt' });
+  assert.match(asked.stdout, /asked/u, asked.reason ?? asked.stderr);
 
   await asker.update();
   assert.deepEqual(asker.shown, [] as typeof asker.shown, 'the one who asked has nothing to answer');
-  assert.equal((await asker.packages()).figlet, undefined, 'and nothing is installed without the vote');
+  assert.equal((await asker.packages()).figlet?.ref, held, 'and nothing changes without the vote');
   await approver.update();
   await approver.update();
   assert.equal(approver.shown.length, 1, 'one question, however often the page updates');
   await approver.shown[0].press('Approve');
   await approver.update();
   assert.equal(approver.shown[0].open, false);
-  assert.equal((await approver.packages()).figlet, undefined, 'an approval runs on the device that asked');
+  assert.equal((await approver.packages()).figlet?.ref, held, 'an approval runs on the device that asked');
 
   await asker.update();
   await asker.update();
   assert.deepEqual(asker.shown.map(n => n.tone), ['ok']);
   await approver.update();
-  assert.ok((await approver.packages()).figlet, 'the package is there for everyone');
+  assert.notEqual((await approver.packages()).figlet?.ref, held, 'the package is there for everyone');
   assert.equal(approver.shown.length, 1);
 });
 
-test('a refused request installs nothing; an administrator alone installs without a vote', { timeout: 120_000 }, async t => {
+test('a refused request installs nothing, and a vote cannot be gone around', { timeout: 120_000 }, async t => {
   const { admin, member } = await openDesktop(t);
-  const asker = desktop(member, false), alone = desktop(admin, true);
+  const asker = desktop(member, false), other = desktop(admin, true);
+  const held = await take(admin, 'figlet');
+  await member.sync();
   await terminal(member, 'pkg add figlet');
-  await alone.update();
-  await alone.shown[0].press('Refuse');
-  await terminal(admin, 'pkg add figlet');
-  await alone.update();
-  assert.equal(alone.shown.length, 2);
-  assert.equal((await alone.packages()).figlet, undefined);
-  await alone.shown[1].press('Install now');
-  assert.ok((await alone.packages()).figlet);
-  await alone.update();
-  assert.equal(alone.shown[1].open, false);
+  await other.update();
+  await other.shown[0].press('Refuse');
   await asker.update();
-  assert.deepEqual(asker.shown, [], 'the other member is not asked about what is already installed');
+  assert.equal((await asker.packages()).figlet?.ref, held);
+  assert.deepEqual(asker.shown, []);
+  // A shell that asks for no vote is refused by the OS itself
+  const os = createOsBridge(member, { domain: 'os', topic: 'os/desktop' });
+  const forced = await os.run("CHRONOLOG_NEEDS_VOTE='[]' pkg add figlet", { cwd: '/mnt', attest: true });
+  assert.deepEqual([forced.ok, forced.reason], [false, 'os:admin_only']);
+  assert.equal((await asker.packages()).figlet?.ref, held);
 });
 
 test('a request reads as words; only an exact package request counts as one', () => {

@@ -37,6 +37,7 @@ import {
 import type { LogOwnerPort } from '@chronolog/peer-session/log-service';
 import { principalOfSubject } from '@chronolog/peer-session';
 import { connectPageOwner } from '../../session/native.ts';
+import type { PageSession } from '../../session/page-session.ts';
 import { privateReleaseExtensions, privateReleaseHistory } from '../../session/private-publication.ts';
 import type { PublishedPrivateRelease } from '../../session/private-publication.ts';
 import type { PrivateReleasesState } from '../../contract/private-publication.ts';
@@ -378,7 +379,8 @@ async function logPage(t: TestContext, { content = 'public' }: { content?: 'publ
   // Chronolog's port type and the DOM's differ only in the listener's event type
   const asPort = (port: object): LogOwnerPort => port as LogOwnerPort;
   const stop = serveLogApplication(app, asPort(port1), { access: 'admin', extensions: { methods: { ...branches.methods, ...releases.methods }, access: { ...branches.access, ...releases.access } } });
-  const session = await connectPageOwner(asPort(port2), { applicationId: 'rollback-app' });
+  // The page defines no commands of its own, so its session is a plain one
+  const session = await connectPageOwner(asPort(port2), { applicationId: 'rollback-app' }) as PageSession;
   t.after(async () => { session.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
   return { app, session };
 }

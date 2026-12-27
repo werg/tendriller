@@ -10,22 +10,23 @@ import { fake } from './helpers/fake.ts';
 
 const row = { command: { cmd: 'ls', cwd: '/shared' }, user: 'Ada', result: { cwd: '/shared/x', stdout: 'a\n' } };
 
-test('a fork opens terminals with what they had printed, running programs and saved apps; live games stay', () => {
+test('a fork opens terminals with what they had printed, running programs, live games among them, and saved apps', () => {
   const list = fake<DesktopWindow[]>([
     { id: 'sh-1', order: 3, kind: 'terminal', title: 'Terminal', owner: 'ada' },
     { id: 'win-pi', kind: 'tui', title: 'pi', appName: 'pi', pid: 'pi-1', procTopic: 'proc-tree/pi-1' },
     { id: 'win-old', kind: 'canvas', title: 'No process' },
     { id: 'g1', kind: 'gui', appName: 'chess', points: [{ id: 'p1' }] },
-    { id: 'g2', kind: 'gui', appName: 'freedoom', points: [{ id: 'p1' }], sim: { sealed: 1 } },
+    { id: 'g2', kind: 'canvas', title: 'Freedoom', appName: 'freedoom', pid: 'freedoom-1', procTopic: 'proc-tree/freedoom-1' },
     { id: 'g3', kind: 'gui', appName: 'pkg-x', points: [{ id: 'p1' }], pkg: { title: 'x' } },
   ]);
   const { windows, apps, left } = forkWindows(list, [{ id: 'sh:3:sh-1:', rows: [row] }, { id: 'sh:4:sh-1:', rows: [row, row] }], 'fork-a');
   assert.deepEqual(windows, [
     { id: 'fork-a-sh-1', kind: 'terminal', title: 'Terminal', appName: undefined, forkId: 'fork-a', earlier: [row] },
     { id: 'fork-a-win-pi', kind: 'tui', title: 'pi', appName: 'pi', pid: 'pi-1', procTopic: 'proc-tree/pi-1', forkId: 'fork-a' },
+    { id: 'fork-a-g2', kind: 'canvas', title: 'Freedoom', appName: 'freedoom', pid: 'freedoom-1', procTopic: 'proc-tree/freedoom-1', forkId: 'fork-a' },
   ]);
   assert.deepEqual(apps.map(w => w.id), ['g1']);
-  assert.deepEqual(left.map(w => w.id), ['win-old', 'g2', 'g3']);
+  assert.deepEqual(left.map(w => w.id), ['win-old', 'g3']);
   assert.deepEqual(forkWindows(null, null, 'fork-a'), { windows: [], apps: [], left: [] });
 });
 

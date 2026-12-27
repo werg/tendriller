@@ -40,7 +40,8 @@
   "html": "index.html",
   "compactWorker": false,
   "modules": [
-    "sim",
+    "live-game-worker.ts",
+    "live-runs.ts",
     "worker-extensions.ts"
   ],
   "copy": [
@@ -48,11 +49,7 @@
     "chronolog-icon.png",
     "chronolog-os.webp",
     "desktop-agent.json",
-    "doom-engine.mjs",
     "fifteen.json",
-    "life-engine.json",
-    "life-engine.ts",
-    "life.json",
     "notebook.json",
     "os-image.json",
     "wallpaper-dark.webp",

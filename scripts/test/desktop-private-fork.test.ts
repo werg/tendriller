@@ -31,7 +31,7 @@ async function fixture(t: TestContext) {
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
       prefetch: false,
-      derive: { policy: { mode: 'execute' }, attest: true },
+      derive: { policy: { mode: 'execute' }, attest: 'own' },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
     });
     t.after(() => app.close());

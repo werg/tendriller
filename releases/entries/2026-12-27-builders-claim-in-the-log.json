@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-27-builders-claim-in-the-log",
+  "date": "2026-12-27",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "Builders claim a page build in the page's log, not in signed files",
+  "summary": "Detached build claims are gone. A builder writes its claim to the page's `$builders` with `claimPageBuild`, and everybody checks a build against the claims there.",
+  "body": "In `@tendriller/core/sandbox-build`:\n\n- `verifyPageBuild` and a publish's `verification` take no `claims` any more, only `drvRef`, `outputRef` and `runtime`.\n- `auditPageBuild(app, claimId)` takes the ID of a claim, from the `claims` of `readPageBuilderPolicy(app)`.\n- An auditor builds it too and claims the same output. There are no separate audit claims.\n\n`buildPureRuntimePage` in `@tendriller/tools/runtime-bundle` takes `claim` in place of `signer`: `claim: (built, cas) => claimPageBuild(app, built, { from: cas })`. The MCP tool `page_builder_decide` has the actions `claim` and `vote`; `attest` is gone.",
+  "docs_url": "/docs/WASM_OS_INTEGRATION.md",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

@@ -3,7 +3,7 @@
 // hosted one (`page_env`); each brings Chronolog OS itself as a `PageEnvKit`.
 //
 // A change is one fact (`applyEnv`, checked against the revision it was planned on), which only an
-// administrator may write. A page's members can approve one instead: `pkg add` in the terminal.
+// administrator may write. Any member adds packages of the catalogue with `pkg add` in the terminal.
 import { findOsTopic, readVfsBinary, resolveSandboxDomain } from './sandbox-tools.ts';
 import type {
   EnvLock,
@@ -194,7 +194,7 @@ async function describePackages(packages: readonly (readonly [string, EnvPackage
 }
 
 /**
- * The request to run the change as root that the page's members approved (`pkg add` in the terminal asks).
+ * The request to run the change as root that the page's members approved (`pkg add` asks where it needs a vote).
  * Returns the newest one still to run or to decide.
  */
 async function askedFor(
@@ -384,7 +384,7 @@ const stable = (value: unknown): string => JSON.stringify(value, (_key, v: unkno
 const libraryOnly = (env: OsPolicy['env'] = {}): Record<string, string> =>
   Object.fromEntries(Object.entries(env).filter(([key]) => key === 'CHRONOLOG_PYTHON_LIBDIRS' || key === 'CHRONOLOG_JS_MODULES'));
 
-/** The change of someone who is no administrator: run it when the page's members approved it, else say how to ask. */
+/** The change of someone who is no administrator: run it when the page's members approved it, else say what to run. */
 async function runAsked(
   session: SandboxWriter,
   kit: PageEnvKit,
@@ -403,7 +403,7 @@ async function runAsked(
   const specs = [...new Set(change.installed.map(item => item.spec))];
   const votable = onlyPackages && (diff.remove.length > 0) !== (specs.length > 0) && specs.every(spec => spec?.startsWith('nixpkgs:'));
   if (!votable) {
-    throw fail('os:admin_only', "Only an administrator of this page may change its environment like this. Its members can approve packages of the catalogue by vote: run `pkg add <name>` in the page's terminal.");
+    throw fail('os:admin_only', "Only an administrator of this page may change its environment like this. Any member adds packages of the catalogue: run `pkg add <name>` in the page's terminal.");
   }
   const command = diff.remove.length ? `pkg remove ${diff.remove.join(' ')}` : `pkg add ${specs.map(spec => spec?.slice('nixpkgs:'.length)).join(' ')}`;
   const asked = await askedFor(session, diff);
@@ -413,5 +413,5 @@ async function runAsked(
     throw fail(code ?? 'refused', `The members approved it, but the page refused the run (${code ?? outcome}): only the one who asked may run it. Ask yourself with \`${command}\` in the page's terminal.`);
   }
   if (asked) throw fail('os:vote_pending', `The members are still voting on it (${asked.yes} of ${asked.quorum}): they answer with \`sudo --vote ${asked.id} yes\` in the page's terminal. Then do this again.`);
-  throw fail('os:admin_only', `Only an administrator installs directly. Ask the page's members: run \`${command}\` in its terminal, and do this again once they approved it.`);
+  throw fail('os:admin_only', `Only an administrator changes the environment as a whole. Run \`${command}\` in the page's terminal: it takes effect at once, unless the name is the image's or another member's. Then it asks the page's members, and you do this again once they approved it.`);
 }

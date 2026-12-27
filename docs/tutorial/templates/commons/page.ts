@@ -7,6 +7,7 @@ import type { LogReadView } from '@chronolog/peer-session';
 // Build, preview and publish load their code on first use, not for every reader
 const loadBuildTools = () => Promise.all([import('@tendriller/core/os-bridge'), import('@tendriller/core/sandbox-build')])
   .then(([bridge, build]) => ({ ...bridge, ...build }));
+const loadRuns = () => import('@tendriller/core/os-bridge');
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -61,7 +62,7 @@ interface MachineState {
   accounts?: Record<string, { user: string }>;
   commands?: number;
   packages?: Record<string, unknown>;
-  results?: { operationId: string; result?: CommandResult; command?: KeptCommand; user?: string; timeMs?: number }[];
+  results?: { operationId: string; brings?: readonly string[]; result?: CommandResult; command?: KeptCommand; user?: string; timeMs?: number }[];
 }
 
 /** A file shown in place, its text null when it is not text. */
@@ -493,7 +494,8 @@ async function boot() {
 
     // In local mode show local branch entries; otherwise show the shared machine transcript
     const mineById = new Map(runs.filter(r => r.machine === machine).map(r => [r.operationId, r]));
-    const results = state?.results ?? [];
+    // A run that lacked the packages it installs changed nothing: the same command follows with them
+    const results = (state?.results ?? []).filter(r => !r.brings?.length);
     const seen = new Set(results.map(r => r.operationId));
     const entries: Entry[] = mode === 'local'
       ? localEntries
@@ -561,8 +563,8 @@ async function boot() {
       const entry: Entry = { id: operationId, pending: true, error: null, result: null, command: { text: cmd, cwd }, user: myName, at: Date.now(), mine: true };
       localEntries.push(entry); render();
       try {
-        const branch = await ensureLocalBranch();
-        const submitted = await branch.submit({ updates });
+        const [branch, { bringPackages }] = await Promise.all([ensureLocalBranch(), loadRuns()]);
+        const { answer: submitted } = await bringPackages(branch, { updates }, write => branch.submit(write), answer => answer.outcomes[0]?.result, { prepare: false });
         entry.pending = false;
         if (!submitted.accepted) {
           const reason = submitted.outcomes.find(o => o.outcome !== 'accepted')?.reason ?? 'refused';
@@ -586,11 +588,14 @@ async function boot() {
       //    simulate locally (~12 ms) and inspect the actual deterministic outputs. Commands that
       //    make zero drive or staged writes finish instantaneously without touching the shared log;
       //    refused writes fail fast locally without spamming the sequencer.
-      let trial = null;
+      const { bringPackages, runChanges, writeRun } = await loadRuns();
+      let trial = null, write: Parameters<typeof session.simulate>[0] = { updates };
       if (typeof session.simulate === 'function') {
-        const sim = await session.simulate({ updates });
+        const tried = await bringPackages(session, write, next => session.simulate(next), answer => answer.outcomes[0]?.result);
+        const sim = tried.answer;
+        write = tried.write;
         const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
-        const modified = allAccepted && sim.outcomes.some(o => (o.applies?.length ?? 0) > 0);
+        const modified = allAccepted && runChanges(sim.outcomes[0]);
         if (!modified) {
           if (!allAccepted) {
             const reason = sim.outcomes?.find(o => o.outcome !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK' && o.reason !== 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE')?.reason
@@ -607,15 +612,14 @@ async function boot() {
         }
         trial = sim;
       }
-      // 2. Modifying commands: use the non-blocking shared-computer fast path (`attest: 'deferred'`)
-      //    so the signed intent sequences immediately without head-of-line lag contention.
-      const op = await session.submit({
+      // 2. Modifying commands go out before they run here, and a signed claim of what they came to follows
+      const done = await writeRun(session, {
+        ...write,
         operationId: trial?.operationId ?? operationId,
         ...(trial ? { from: trial } : {}),
-        attest: 'deferred',
-        updates,
+        attest: true,
       });
-      const done = await op.materialized();
+      run.operationId = done.operationId;
       if (done.outcome !== 'accepted') run.error = explain({ code: String(done.rejectionCode ?? 'refused').split(': ')[0], message: done.rejectionCode });
     } catch (error) {
       run.error = explain(error);
@@ -623,7 +627,7 @@ async function boot() {
     keepRuns();
     await live.refresh();
     // Where the command left you is where the next one starts
-    const result = data.machines?.[name]?.results?.find(r => r.operationId === operationId);
+    const result = data.machines?.[name]?.results?.find(r => r.operationId === run.operationId);
     const moved = splitCwd(result?.result).cwd;
     if (moved) { localStorage.setItem(cwdKey(name), moved); render(); }
   }

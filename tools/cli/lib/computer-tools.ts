@@ -1,6 +1,8 @@
 // Local page-log tools. Branch handles belong to one authenticated attachment, never a slug
 // or global daemon. A branch is an in-memory log fork, distinct from a published UI branch.
 
+import { bringPackages, writeRun, type RunWrite } from '../../../contract/os-run.ts';
+
 /** The JSON Schema the tool arguments are declared in (the parts `matches` reads). */
 export interface Schema {
   type: string;
@@ -61,7 +63,7 @@ export interface Fork {
   publish(options: { attest: boolean }): Promise<readonly { operationId?: string; id?: string }[]>;
   close(): Promise<unknown>;
   query(topic: string, input: object): Promise<unknown>;
-  submit(request: { updates: Update[] }): Promise<StagedResult>;
+  submit(request: RunWrite): Promise<StagedResult>;
   simulate(request: { updates: Update[] }): Promise<StagedResult>;
 }
 
@@ -72,12 +74,12 @@ export interface ComputerSession {
   query(topic: string, input: object): Promise<unknown>;
   simulate(request: { updates: Update[] }): Promise<StagedResult>;
   submit(request: {
-    updates: Update[];
+    updates: RunWrite['updates'];
     operationId?: string;
     authorTimeMs?: number;
     attest?: boolean;
-    content?: string[];
-    target?: 'log';
+    content?: readonly string[];
+    target?: 'family' | 'log';
   }): Promise<{ materialized(): Promise<unknown> }>;
 }
 
@@ -145,8 +147,8 @@ export const computerTools = [
   tool('page_branch_publish', 'Promote the exact factIds reviewed via page_branch_diff, in order as individual parent writes. Closes the fork.',
     { ...branch, factIds: list(str(128), 64) }, ['branchId', 'factIds']),
   tool('page_builders', 'Read the page builder policy and sanctions, or one challenge by ID.', { challenge: { type: 'string', pattern: '^[a-f0-9]{64}$' } }),
-  tool('page_builder_decide', 'Relay a signed build challenge, independent votes or new evidence. Only an administrator can pardon a signer. Simulates by default. A live vote requires preview:false and operationId.',
-    { ...write, action: oneOf('challenge', 'attest', 'reopen', 'pardon'), input: record }, ['action', 'input']),
+  tool('page_builder_decide', 'Claim what a build gives, challenge a claim, vote on a challenge with what you built yourself, or reopen one with something new. Only an administrator can pardon a signer. Simulates by default. A live vote requires preview:false and operationId.',
+    { ...write, action: oneOf('claim', 'challenge', 'vote', 'reopen', 'pardon'), input: record }, ['action', 'input']),
   tool('page_proc_list', 'List process hierarchy and lifecycle state without reading inboxes or guest memory.', { ...branch, topic: name }),
   tool('page_proc_spawn', 'Spawn a process on a bound proc-tree topic (default procs).' + mode,
     {
@@ -310,32 +312,43 @@ async function run(
   }
   signal?.throwIfAborted();
   if (!entry && preview === false) {
-    const op = await session.submit({ operationId, updates, attest: true });
-    const observed = await op.materialized();
-    const synced = await session.sync().then(() => true, () => false);
-    return { topic, operationId, preview: false, synced, materialized: observed };
+    const write = { operationId: operationId as string, updates, attest: true };
+    const sync = () => session.sync().then(() => true, () => false);
+    if (key === 'page_branch_run') {
+      // A command that installs packages goes out again with them, under an ID made from this one
+      const { operationId, outcome, rejectionCode, record } = await writeRun(session, write);
+      return { topic, operationId, preview: false, synced: await sync(), materialized: { outcome, rejectionCode }, result: record?.result ?? null };
+    }
+    const materialized = await (await session.submit(write)).materialized();
+    return { topic, operationId, preview: false, synced: await sync(), materialized };
   }
   if (entry && entry.changes.length >= MAX_FACTS) throw fail('branch_full', 'Review and publish or discard the fork.');
-  const result = entry ? await (target as Fork).submit({ updates }) : await (target as ComputerSession).simulate({ updates });
-  const accepted = result.accepted ?? (result.outcomes.length > 0 && result.outcomes.every(o => o.outcome === 'accepted'));
-  const out = { topic, preview: true, accepted, outcomes: result.outcomes };
-  if (entry && accepted) {
-    const outcomes = (result.outcomes ?? []) as readonly { applies?: readonly { commands?: readonly SentWrite[] }[] }[];
+  const isAccepted = (r: StagedResult) => r.accepted ?? (r.outcomes.length > 0 && r.outcomes.every(o => o.outcome === 'accepted'));
+  // Each accepted write on a fork is one of its changes, also a run that is written again for want of packages
+  const stage = async (fork: Fork, write: RunWrite): Promise<StagedResult> => {
+    const result = await fork.submit(write);
+    if (!isAccepted(result)) return result;
+    const outcomes = result.outcomes as readonly { applies?: readonly { commands?: readonly SentWrite[] }[] }[];
     const writes: SentWrite[] = outcomes.flatMap(o => (o?.applies ?? []).flatMap(a => a?.commands ?? []));
-    const firstUpdate = updates[0];
-    if (!firstUpdate) throw invalid('No update to submit.');
-    const change: Change = {
+    entry!.changes.push({
       factId: result.factId,
       topic,
-      command: firstUpdate.command,
+      command: write.updates[0]!.command as string,
       writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),
       writeCount: writes.length,
-    };
-    entry.changes.push(change);
+    });
+    return result;
+  };
+  const { answer: result } = await bringPackages<RunWrite, StagedResult>(target, { updates },
+    write => entry ? stage(target as Fork, write) : session.simulate({ updates: write.updates as Update[] }),
+    answer => answer.outcomes[0]?.result, { prepare: false });
+  const accepted = isAccepted(result);
+  const out = { topic, preview: true, accepted, outcomes: result.outcomes };
+  if (entry && accepted) {
     return {
       ...out,
       branchId,
-      ...change,
+      ...entry.changes.at(-1),
       ...(key === 'page_branch_run' ? { result: (result.outcomes[0]?.result as { result?: unknown } | null | undefined)?.result ?? null } : {}),
     };
   }

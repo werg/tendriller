@@ -1,11 +1,11 @@
-import { simulations } from './simulation-catalog.ts';
+import { LIVE_GAMES } from './live-games.ts';
 import { puzzles } from './puzzle-catalog.ts';
 import { EXTERNAL_DESKTOP_ASSETS } from './desktop-assets.ts';
 
 /**
  * Apps whose external bundle is at or below this threshold (512 KiB) load directly when their
  * window becomes visible without requiring a manual "Open App" click; only genuinely multi-MB
- * engines (Freedoom, NetHack, Excalidraw, Chess) keep the opt-in download gate.
+ * engines (NetHack, Excalidraw, Chess) keep the opt-in download gate.
  */
 export const AUTO_OPEN_MAX_BYTES = 512 * 1024;
 
@@ -38,18 +38,14 @@ export const puzzleGames = puzzles.map(({ id, title, description, file }) => {
 });
 
 /**
- * One bundled app. A simulation also carries its engine, seats, lobby and input model
- * (simulation-catalog.ts); a document app only an id, a title and what its bundle costs.
+ * One bundled app: its id, its title and what its bundle costs. A game that runs live
+ * (`runtime: 'live'`, live-games.ts) has no bundle here: it is a program of the computer.
  */
 export interface CatalogApp {
   id: string;
   title: string;
-  intro?: string;
   runtime?: string;
-  engine?: string;
-  source?: string;
   parts?: number;
-  licenses?: string;
   inputModel?: string;
   seats?: number;
   kernel?: boolean;
@@ -59,17 +55,10 @@ export interface CatalogApp {
   [key: string]: unknown;
 }
 
-/**
- * What a fixed simulation's build is the sha256 of: its catalog entry and the digests of its two
- * packs. The browser (app-assets.ts) and the window manager (domain.ts) both use it.
- */
-export const simulationBuildText = (spec: CatalogApp, digest: unknown, engineDigest: unknown): string =>
-  JSON.stringify([spec, digest, engineDigest]);
-
 // Bundled document apps. A drawer launcher with `data-app="<id>"` appears
 // once its id has an entry here.
 export const catalog: CatalogApp[] = [
-  ...simulations.map(sim => (sim.bundleCost === 'inline' ? sim : { ...sim, ...bundleCostFor(sim.id, { fallback: sim.bundleCost ?? 'heavy-external' }) })),
+  ...Object.values(LIVE_GAMES).flatMap(game => game ?? []).map(({ id, title, seats, lobby }) => ({ id, title, seats, runtime: 'live', inputModel: lobby ? 'seats' : 'open-canvas', bundleCost: 'inline', assetBytes: null })),
   { id: 'excalidraw', title: 'Excalidraw', ...bundleCostFor('excalidraw') },
   { id: 'nethack', title: 'NetHack', ...bundleCostFor('nethack') },
   // White and Black are seats: only a side's holder moves it (turn-seats.ts)

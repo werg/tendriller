@@ -1,6 +1,6 @@
 # Chronolog OS — Agent Capability & Control Guide
 
-This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by a verifiable, eventually consistent Chronolog CRDT log. You can read and edit files, run POSIX/Python/JS/Git/SQLite commands, inspect Live Preview errors, launch and control GUI apps (Excalidraw, Python Notebook, Live Preview, Game of Life, Chess, Doom Clone), update the VM's theme/name, and (when administrator) install declarative Nix/WASI packages.
+This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by a verifiable, eventually consistent Chronolog CRDT log. You can read and edit files, run POSIX/Python/JS/Git/SQLite commands, inspect Live Preview errors, launch and control GUI apps (Excalidraw, Python Notebook, Live Preview, Game of Life, Chess, Freedoom), update the VM's theme/name, and (when administrator) install declarative Nix/WASI packages.
 
 ## Machine Discovery & MCP
 
@@ -68,7 +68,7 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 - Open Live Preview on the user's screen if needed, then re-read `desktop_snapshot` → inspect `previewStatus.buildError` and `previewStatus.consoleErrors` to catch and fix any runtime/console errors autonomously.
 
 ### 2. Launch & Control Desktop Apps
-- **Launch any app:** Use MCP `desktop_open_app` (or `call_application_command` → `openWindow`) with `kind: "gui"` and `appName` in `["excalidraw", "notebook", "life", "chess", "freedoom", "fifteen", "net", "mines"]`, or `kind: "terminal"`.
+- **Launch any app:** Use MCP `desktop_open_app` (or `call_application_command` → `openWindow`) with `kind: "gui"` and `appName` in `["excalidraw", "notebook", "chess", "fifteen", "net", "mines"]`, `kind: "canvas"` for the live games `"life"` and `"freedoom"`, or `kind: "terminal"`.
 - **Draw in Excalidraw:** Use MCP `desktop_draw_excalidraw` with structured shapes (`rectangle`, `ellipse`, `diamond`, `text`, `arrow`) — it creates/updates an Excalidraw window and commits the `saveGui` checkpoint live so every connected browser renders your diagram immediately.
 - **Run Python Notebook cells:** Use `page_notebook_run` or `desktop_notebook_run`; inspect cells and outputs with `page_notebook_read`.
 - **Restyle / Redecorate the VM:** Call `setDesktopMeta` with `{ name, description, style: { wallpaper, accent, theme, chrome } }`.
@@ -107,6 +107,6 @@ tendril os env add nixpkgs:nasm pypi:rich --page <slug>   # MCP: page_env_write 
 ```
 They are commands and libraries of the terminal at once, for everyone. `tendril os env search <words>` finds packages, `env list` shows what is installed, `env remove` removes with what came only for it, and `env apply chronolog.env.json` sets up a whole environment. An own command installs the same way: `./tool.wasm`, a project folder or a flake.
 
-- **In the terminal:** `pkg search json`, `pkg add nasm`, `pkg list`, `pkg remove nasm`. `pkg add` asks the members of the page; once another member answers `sudo --vote <id> yes`, it installs.
-- **As an agent that is no administrator:** the error names the `pkg add` to run. Do the same `env add` again once it is approved.
+- **In the terminal:** `pkg search json`, `pkg add nasm`, `pkg list`, `pkg remove nasm`. `pkg add` installs at once. For a name that the image has or another member installed it asks the members of the page, and installs once another member answers `sudo --vote <id> yes`.
+- **As an agent that is no administrator:** the error names the `pkg add` to run in the terminal.
 - **A window app** (Wasm GUI, at most 1 MiB): `tendril os app install ./my-app.wasm --page <slug>` or MCP `desktop_install_app`.

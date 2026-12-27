@@ -54,6 +54,7 @@ interface WmWindowEntry {
   epoch: number;
   openedBy?: string;
   owner?: string;
+  starting?: boolean;
   seats: Array<{ author: string; client?: string; ready?: boolean } | null>;
   points: Array<{
     id: string;
@@ -70,19 +71,6 @@ interface WmWindowEntry {
       [key: string]: unknown;
     };
   }>;
-  sim?: {
-    start: number;
-    sealed: number;
-    base: number;
-    open: unknown[];
-    idle: unknown[];
-    tail: unknown[];
-    tape: unknown[];
-    snaps: unknown[];
-    marks: unknown[];
-    split: unknown;
-    origin: { parts: Array<{ from: number }> } | null;
-  };
   pkg?: { build: string };
   execution?: unknown;
 }
@@ -104,6 +92,7 @@ interface WmReducer {
     windows: Record<string, WmWindowEntry>;
     running: Array<{ pid: string; procTopic: string; program: string; appName: string; kind: string; title: string; startedAt: number; owner: string }>;
     unlisted: number;
+    games: { topic: string; appName: string }[];
     desktopMeta?: unknown;
     builds: Record<string, unknown>;
   };
@@ -214,7 +203,7 @@ const newFixture = async (t: TestContext, options: Record<string, unknown> = {})
   });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: DerivePolicy = { mode: 'execute' }): Promise<LogApplicationSession> {
     const app = await LogApplicationSession.open({
-      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
+      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: 'own' },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }), ...options,
     });
     t.after(() => app.close());
@@ -662,7 +651,7 @@ test("derivation deciders: writers by default; guests decide only by the page's 
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' }, attest: 'own' },
   });
   t.after(() => app.close());
   await app.sync();
@@ -764,59 +753,40 @@ test('two shared GUI writers publish exactly one successor, atomically with its 
   }
 });
 
-test('simulation windows: free seats, the freeze rule in the reducer, no checkpoint saves, take-over forks', async () => {
-  const wm = await loadWm(), id = 'game', build = 'd'.repeat(64);
-  const { simulations } = await import('../../docs/tutorial/templates/desktop/simulation-catalog.ts');
-  const S = present(simulations.find(s => s.id === 'life')).segment;
-  const win = { id, kind: 'gui', appName: 'life', build };
-  let state = wm.reduce(null, tx('a', 'openWindow', win), ctx()).state;
-  assert.deepEqual(state.windows[id].sim, { start: 0, sealed: 0, base: 0, open: [], idle: [], tail: [], tape: [], snaps: [], marks: [], split: null, origin: null });
-  const join = (who: string, slot: number, epoch: number, isJoin = true) => wm.reduce(state, tx(who, 'setSeat', { id, client: who, slot, epoch, join: isJoin }), ctx());
-  state = join('a', 0, 0).state;
-  assert.equal(join('b', 0, 1).code, 'wm:seat_taken');
-  assert.equal(join('a', 1, 1).code, 'wm:already_seated');
-  // A join is decided on the window as the log has it: a claim made before 'a' sat still takes a free seat
-  state = join('b', 1, 0).state;
-  const runs = [[S, [0, 0, 0, 0, 0]]];
-  const input = (who: string, seat: number, k: number, r: unknown[] = runs) => wm.reduce(state, tx(who, 'simInput', { id, seat, k, runs: r }), ctx());
-  assert.equal(input('b', 0, 0).code, 'wm:sim_not_seated');
-  assert.equal(input('a', 0, 0, [[S, [12, 0, 0, 0, 0]]]).code, 'wm:sim_invalid');
-  // Life's ops end at 11, the glider gun
-  assert.ok(input('a', 0, 0, [[S, [11, 40, 20, 1, 0]]]).ok);
-  // Ready is the holder's own flag on the log, and changes no claim
-  const ready = (who: string, slot: number, value: boolean) => wm.reduce(state, tx(who, 'setSeat', { id, slot, ready: value }), ctx());
-  assert.equal(ready('a', 1, true).code, 'wm:seat_owner');
-  const readied = ready('a', 0, true).state.windows[id];
-  assert.deepEqual([readied.seats[0]?.ready, readied.seats[1]?.ready, readied.epoch], [true, false, 2]);
-  for (let k = 0; k < 2; k++) state = input('a', 0, k).state;
-  assert.equal(state.windows[id].sim?.sealed, 1);
-  assert.equal(input('b', 1, 0).code, 'wm:sim_sealed');
-  state = input('b', 1, 1).state;
-  // Both holders committed segment 1: nobody seated can add to it, so it is sealed too
-  assert.equal(state.windows[id].sim?.sealed, 2);
-  const save = wm.reduce(state, tx('a', 'saveGui', {
-    id, build, base: null,
-    point: { id: 'p', file: 'p', parent: null, size: 1, length: 1, gzip: false, path: '/', label: 'P', digest: build, action: { summary: 'P' } },
-  }), ctx());
-  assert.equal(save.code, 'wm:sim_window');
-  assert.equal(join('other', 1, 2, false).code, 'wm:seat_owner');
-  const fork = (tick: number) => wm.reduce(state, tx('c', 'openWindow', { id: 'fork', kind: 'gui', appName: 'life', build, source: { id, tick } }), ctx());
-  assert.equal(fork(S * 3).code, 'wm:sim_unsealed');
-  const forked = fork(S).state.windows.fork;
-  assert.deepEqual([forked.sim?.start, forked.seats, forked.sim?.origin?.parts[0].from], [1, [null, null, null, null], 0]);
+test('a live game opens as the window of a process, whoever asks for it and however; it takes no saves and has no seats of its own', async () => {
+  const wm = await loadWm();
+  const opened = wm.reduce(null, tx('a', 'openWindow', { id: 'game', kind: 'gui', appName: 'life', title: 'Game of Life' }), ctx());
+  assert.equal(opened.ok, true, opened.code);
+  const { game } = opened.state.windows;
+  assert.deepEqual([game.kind, game.pid, game.seats, game.points], ['canvas', null, undefined, undefined]);
+  assert.equal(game.starting, undefined, 'whoever sees it starts it');
+  // A page that opens it starts it too, and says so until the process is there
+  const promised = wm.reduce(null, tx('a', 'openWindow', { id: 'game', kind: 'canvas', appName: 'life', starting: true }), ctx());
+  assert.equal(promised.state.windows.game.starting, true);
+  const begun = wm.reduce(promised.state, { ...tx('b', 'openWindow', { id: 'game', kind: 'canvas', appName: 'life', pid: 'life-1' }), updateIndex: 1, updates: [{ topic: 'proc-tree/life-1' }, { topic: 'wm' }] },
+    ctx({ topics: { 'proc-tree/life-1': { procs: { 'life-1': { pid: 'life-1', status: 'waiting' } } } } }));
+  assert.equal(begun.ok, true, begun.code);
+  assert.deepEqual([begun.state.windows.game.pid, begun.state.windows.game.starting, begun.state.windows.game.owner], ['life-1', undefined, 'a']);
+  assert.equal(wm.reduce(opened.state, tx('a', 'setSeat', { id: 'game', client: 'a', join: true }), ctx()).code, 'wm:invalid_seat');
+  assert.equal(wm.reduce(opened.state, tx('a', 'saveGui', { id: 'game', build: 'd'.repeat(64), base: null, point: {} }), ctx()).code, 'wm:gui_missing');
 });
 
-test('a simulation window names the device that opened it, apart from the account that owns it', async () => {
-  const wm = await loadWm(), win = { id: 'game', kind: 'gui', appName: 'life', build: 'd'.repeat(64) };
-  const opened = wm.reduce(null, { ...tx('device-key', 'openWindow', win), account: 'ada' }, ctx()).state.windows.game;
-  assert.deepEqual([opened.openedBy, opened.owner], ['device-key', 'ada']);
+test('a live game that was played is remembered when its window closes; one nobody played is not', async () => {
+  const wm = await loadWm(), topic = 'proc-tree/life-1-game';
+  const tree = (tick: number) => ({ ...ctx(), topic: (name: string) => (name === topic ? { procs: { 'life-1-game': { pid: 'life-1-game', status: 'waiting' } }, live: { pid: 'life-1-game', tick } } : null) });
+  const started = { ...tx('a', 'openWindow', { id: 'game', kind: 'canvas', appName: 'life', title: 'Game of Life', pid: 'life-1-game' }), updateIndex: 1, updates: [{ topic }, { topic: 'wm' }] };
+  const open = wm.reduce(null, started, tree(0)).state;
+  assert.equal(open.windows.game.procTopic, topic);
+  const games = (tick: number) => wm.query(wm.reduce(open, tx('a', 'closeWindow', { id: 'game' }), tree(tick)).state, { query: 'wm' }).games;
+  assert.deepEqual(games(240).map(g => [g.topic, g.appName]), [[topic, 'life']]);
+  assert.deepEqual(games(0), []);
 });
 
 // People who open a shared window together each take a seat: a claim without a slot is decided in
 // log order on the seats as they are, so none is refused for coming second
 async function checkSeats(wm: WmReducer): Promise<void> {
   const build = 'd'.repeat(64);
-  const specs: [string, number][] = [['life', 4], ['chess', 2]];
+  const specs: [string, number][] = [['chess', 2]];
   for (const [appName, slots] of specs) {
     const id = 'w-' + appName;
     let state = wm.reduce(null, tx('a', 'openWindow', { id, kind: 'gui', appName, build }), ctx()).state;
@@ -852,7 +822,7 @@ test('people who open a shared window together each take a seat: any-seat claims
 test("a chess window has White and Black seats: only a side's holder saves its move, a watcher saves nothing", async () => {
   const wm = await loadWm(), id = 'chess-1', build = 'c'.repeat(64);
   let state = wm.reduce(null, tx('a', 'openWindow', { id, kind: 'gui', appName: 'chess', build }), ctx()).state;
-  assert.deepEqual([state.windows[id].seats, state.windows[id].sim], [[null, null], undefined]);
+  assert.deepEqual(state.windows[id].seats, [null, null]);
   const point = (pid: string, parent: string | null, ...steps: string[]) => ({
     id: pid, file: pid, parent, size: 1, length: 1, gzip: false, path: '/', label: pid, digest: build,
     action: { summary: pid, ...(steps.length && { command: ['chess', 'x'.repeat(64), ...steps] }) },
@@ -1043,11 +1013,12 @@ test('desktop GUI launchers use published assets and refuse external frame sourc
   };
   assert.throws(() => createAppFrame(null, { src: 'https://external.invalid/' }), /bundled application/);
   for (const { id, parts, runtime } of catalog) {
+    // A live game has no bundle
+    if (runtime === 'live') continue;
     const { data, digest } = await read(id);
     const payload = parts ? (await Promise.all(Array.from({ length: parts }, (_, i) => read(id + '-' + i)))).join('') : data;
     const bytes = gunzipSync(Buffer.from(payload, 'base64'));
     assert.equal(createHash('sha256').update(bytes).digest('hex'), digest, id);
-    if (runtime === 'fixed') continue;
     const csp = bytes.toString('utf8', 0, 4096).match(/Content-Security-Policy"\s+content="([^"]+)"/)?.[1];
     assert.ok(csp?.includes("default-src 'none'"), id);
     assert.doesNotMatch(csp ?? '', /https?:|wss?:|\*/, id);
@@ -1440,7 +1411,7 @@ test('Files hides only generated shared checkpoint chunks by default', async () 
   const { explorerEntries } = await import('../../docs/tutorial/templates/desktop/workspace-apps.ts');
   const id = '263ac437-d7cc-48db-9a05-ac24101d20a6';
   const user = ['.env', '.gui-design.txt', '.gui-sim-personal-0', 'sub/.gui-' + id + '-0'].map(name => ({ path: '/shared/' + name, kind: 'file' }));
-  const chunks = ['sim-', 'tape-', 'rec-', ''].map(type => ({ path: '/shared/.gui-' + type + id + '-11', kind: 'file' }));
+  const chunks = ['0', '11'].map(part => ({ path: '/shared/.gui-' + id + '-' + part, kind: 'file' }));
   const all = [...user, ...chunks];
   assert.deepEqual(explorerEntries(all), user);
   assert.deepEqual(explorerEntries(all, true), all);
@@ -1590,7 +1561,7 @@ test('localProcessBranch strips AbortSignal for structured-clone RPC and aborts 
   assert.equal(present(receivedSignal).aborted, true, 'worker branch signal is aborted via sandbox.abort');
 });
 
-test('writeChunked stores large simulation snapshots in CAS with background publish and readChunks rejects missing CAS refs', async () => {
+test('writeChunked stores large snapshots in CAS with background publish and readChunks rejects missing CAS refs', async () => {
   const { writeChunked, readChunks } = await import('../../docs/tutorial/templates/desktop/shared-points.ts');
   const casStore = new Map<string, Uint8Array<ArrayBuffer>>();
   let vfsWrites = 0;
@@ -1626,8 +1597,8 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
   for (let i = 0; i < payload.length; i++) payload[i] = i & 0xff;
   await writeChunked({
     // writeChunked takes no filesystem: `os` is handed over only so that a write through it would be counted
-    ...{ os }, session: session as unknown as PointSession, operationId: 'sim.snap.test', blob: new Blob([payload]),
-    wm: { command: 'simSnapshot', arguments: { id: 'w1', tick: 60, state: 'b'.repeat(64), point: { file: 'sim-test', size: payload.length, length: payload.length, digest: 'c'.repeat(64), gzip: false } } },
+    ...{ os }, session: session as unknown as PointSession, operationId: 'gui.save.test', blob: new Blob([payload]),
+    wm: { command: 'saveGui', arguments: { id: 'w1', point: { file: 'gui-test', size: payload.length, length: payload.length, digest: 'c'.repeat(64), gzip: false } } },
   });
   assert.equal(vfsWrites, 0, 'CAS-backed snapshots must never write chunked VFS log facts');
   assert.equal(submitted.length, 1);
@@ -1644,8 +1615,8 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
       content: { unpublished: 0, get: async () => assert.fail('a save reads nothing back'), async put(_b: Uint8Array, opts: { visibility: string }) { seenVis = opts.visibility; return { visibility: opts.visibility, hash: 'd'.repeat(64) }; } },
       async submit() { return { materialized: async () => ({ outcome: 'accepted' as const }), finalized: async () => assert.fail('a point does not wait for finality') }; },
     },
-    operationId: 'sim.snap.proxy', blob: new Blob([new Uint8Array([9])]), visibility: 'public',
-    wm: { command: 'saveGui', arguments: { id: 'w1', point: { file: 'sim-proxy' } } },
+    operationId: 'gui.save.proxy', blob: new Blob([new Uint8Array([9])]), visibility: 'public',
+    wm: { command: 'saveGui', arguments: { id: 'w1', point: { file: 'gui-proxy' } } },
   });
   assert.equal(seenVis, 'public');
   // Points without a CAS content reference are rejected outright (no legacy VFS chunk fallback).

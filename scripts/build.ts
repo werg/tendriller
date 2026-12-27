@@ -281,7 +281,34 @@ export async function buildPublicArtifacts() {
       throw new Error(`SDK wasm-os-${name} must be a zero-import standalone module`);
     }
   }
-  const skippedContract = new Set(['tsconfig.json', 'engine.d.mts', 'testing.d.mts', 'signatures.ts']);
+  // Mark @chronolog/peer-session externals side-effect-free so esbuild tree-shakes unused imports
+  // from os-browser instead of pulling QuickJS/materializer onto browser main threads!
+  const pureChronologExternals: Plugin = {
+    name: 'pure-chronolog-externals',
+    setup(b) {
+      b.onResolve({ filter: /^@chronolog\/peer-session(?:\/|$)/ }, a => ({
+        path: a.path,
+        external: true,
+        sideEffects: false,
+      }));
+      b.onResolve({ filter: /^\.\/.*\.m?js$/ }, a =>
+        a.importer.includes('wasm-os') ? { path: resolve(a.resolveDir, a.path), sideEffects: false } : undefined,
+      );
+    },
+  };
+  // What brings the packages a run installs (contract/os-run.ts) loads by itself, with Chronolog's kernel, when a run needs it
+  await build({
+    entryPoints: [join(root, 'contract/os-packages.ts')],
+    outdir: sdk,
+    outExtension: { '.js': '.mjs' },
+    chunkNames: 'os-packages-[hash]',
+    splitting: true,
+    bundle: true,
+    format: 'esm',
+    target: 'es2022',
+    plugins: [pureChronologExternals],
+  });
+  const skippedContract = new Set(['tsconfig.json', 'engine.d.mts', 'testing.d.mts', 'signatures.ts', 'os-packages.ts']);
   for (const file of readdirSync(join(root, 'contract'))) {
     if (skippedContract.has(file)) continue;
     const full = join(root, 'contract', file);
@@ -335,8 +362,6 @@ export async function buildPublicArtifacts() {
     }
   }
   // Ship the shared OS effect classifier without making SDK consumers install the OS runtime.
-  // Mark @chronolog/peer-session externals side-effect-free so esbuild tree-shakes unused imports
-  // from os-browser instead of pulling QuickJS/materializer onto browser main threads!
   const osRunModifying = await build({
     stdin: { contents: "export { isOsRunModifying } from '@chronolog/wasm-os/browser';", resolveDir: root },
     outfile: join(sdk, 'session/os-run-modifying.mjs'),
@@ -344,21 +369,7 @@ export async function buildPublicArtifacts() {
     format: 'esm',
     target: 'es2022',
     metafile: true,
-    plugins: [
-      {
-        name: 'pure-chronolog-externals',
-        setup(b) {
-          b.onResolve({ filter: /^@chronolog\/peer-session(?:\/|$)/ }, a => ({
-            path: a.path,
-            external: true,
-            sideEffects: false,
-          }));
-          b.onResolve({ filter: /^\.\/.*\.m?js$/ }, a =>
-            a.importer.includes('wasm-os') ? { path: resolve(a.resolveDir, a.path), sideEffects: false } : undefined,
-          );
-        },
-      },
-    ],
+    plugins: [pureChronologExternals],
   });
   if (Object.values(osRunModifying.metafile.outputs).some(module => module.imports.length)) {
     throw new Error('SDK os-run-modifying must be a zero-import standalone module');
@@ -516,7 +527,7 @@ export async function buildPublicArtifacts() {
   // The verified templates have their proved apps with them, which the first-app download needn't carry
   for (const name of ['verified-board', 'verified-money']) cpSync(join(root, 'docs/tutorial/templates', name), join(kit, 'templates', name), { recursive: true });
   // Ship desktop template code, visual assets & core metadata in @tendriller/kit without embedding
-  // the multi-megabyte game payloads (puzzles, NetHack, Freedoom; stored separately in docs/tutorial/templates/desktop-assets/).
+  // the multi-megabyte game payloads (puzzles, NetHack; stored separately in docs/tutorial/templates/desktop-assets/).
   const DESKTOP_KIT_ASSETS = new Set([
     'template.json',
     'tendril.json',
@@ -525,8 +536,6 @@ export async function buildPublicArtifacts() {
     'chronolog-os.webp',
     'wallpaper-light.webp',
     'wallpaper-dark.webp',
-    'life.json',
-    'life-engine.json',
     'notebook.json',
     'os-image.json',
     'AGENTS.md',
@@ -538,8 +547,8 @@ export async function buildPublicArtifacts() {
   for (const file of desktopEntries.filter(f => (/\.(?:ts|d\.mts|mjs|html)$/u.test(f) && f !== 'desktop-assets.ts') || DESKTOP_KIT_ASSETS.has(f))) {
     copyKitTemplateFile(join(desktopSourceDir, file), join(kit, 'templates/desktop', file));
   }
-  // Emit a content-addressed manifest for all externalized desktop JSON payloads (Freedoom,
-  // NetHack, Chess, 40 Puzzles, licenses, source) so kit-built and self-hosted pages load them
+  // Emit a content-addressed manifest for all externalized desktop JSON payloads (NetHack,
+  // Chess, 40 Puzzles) so kit-built and self-hosted pages load them
   // from the host's immutable R2 store (`/_tendril/assets/<sha256>/<name>`) with SHA-256 checks.
   const externalDesktopAssets: Record<string, { sha256: string; size: number; etag: string }> = {};
   const externalAssetFiles = existsSync(desktopAssetsDir)
@@ -568,11 +577,6 @@ export async function buildPublicArtifacts() {
       `export const EXTERNAL_DESKTOP_ASSETS = Object.freeze(${JSON.stringify(externalDesktopAssets, null, 2)});\n` +
       `export const DESKTOP_PACK_DIGESTS = Object.freeze(${JSON.stringify(packDigests, null, 2)});\n`,
   );
-  // Its standalone modules too (build `modules: ['sim']`: the simulation worker), which a
-  // user's deploy bundles beside the page
-  for (const file of readdirSync(join(root, 'docs/tutorial/templates/desktop/sim')).filter(f => /\.(?:ts|mjs)$/u.test(f)).sort()) {
-    copyKitTemplateFile(join(root, 'docs/tutorial/templates/desktop/sim', file), join(kit, 'templates/desktop/sim', file));
-  }
   for (const artifact of [
     'chronolog-shell.wasm',
     'tendril-build.wasm',
@@ -590,12 +594,27 @@ export async function buildPublicArtifacts() {
     'wcc.lib.zip',
     'pi.continuation.wasm',
     'pi.continuation.json',
+    // The Desktop's live games, each with its package (its program's files and licences)
+    'freedoom.continuation.wasm',
+    'freedoom.continuation.json',
+    'life.continuation.wasm',
+    'life.continuation.json',
+    'life.lib.zip',
   ]) {
     const src = resolveWasmArtifact(artifact, { workspaceRoot: root });
     const destination = join(kit, 'wasm-os/artifacts', artifact);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(src, destination);
   }
+  // Freedoom's files are 14 MB: a kit names them by their hash. The host has them with the release's kit
+  // content (scripts/lib/os-images.ts), and a device fetches them when somebody presses Play
+  const { appPackageHash } = await import('../docs/tutorial/shared/helpers/kit-content.ts');
+  const freedoomFiles = resolveWasmArtifact('freedoom.lib.zip', { workspaceRoot: root });
+  writeJson(join(kit, 'wasm-os/artifacts/freedoom.lib.json'), {
+    hash: await appPackageHash(new Uint8Array(readFileSync(freedoomFiles))),
+    // The program is GPL-2.0: where its source and licence are
+    archive: `@chronolog/wasm-os-apps@${(JSON.parse(readFileSync(resolve(dirname(freedoomFiles), '../package.json'), 'utf8')) as { version: string }).version}/artifacts/freedoom.lib.zip`,
+  });
   installKitWasmOs(kit, wasmOsSource);
   // Ship the shared-browser view and topic from the public @chronolog/browser package.
   // A user's workspace installs the kit, so Desktop and call pages build without a separate install.

@@ -232,8 +232,19 @@ export type PageBinding = Parameters<LogApplicationSession['session']['bindTopic
 /** The serializable interface of an application definition. */
 export interface PageInterface { readonly id: string; readonly version: string; readonly commands: unknown; readonly queries: unknown }
 
-/** The page's final builder policy: whose build claims count, and what is disputed. */
+/** What a member said in `$builders`: that `drvRef` gives `outputRef`. `id` names it in a challenge. */
+export interface PageBuildClaim {
+  readonly id: string;
+  readonly signer: string;
+  readonly kind: string;
+  readonly drvRef: string;
+  readonly outputRef: string;
+  readonly runtime: string;
+}
+
+/** The page's final builder policy: what was claimed, whose build claims count, and what is disputed. */
 export interface PageBuilderPolicy {
+  readonly claims: readonly PageBuildClaim[];
   readonly trustedSigners: ReadonlySet<string>;
   readonly trustedAuditors: ReadonlySet<string>;
   /** Claim ids under a challenge that was not settled for the claim, and the derivations they name. */

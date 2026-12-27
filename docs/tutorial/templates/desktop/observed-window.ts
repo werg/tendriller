@@ -99,7 +99,7 @@ function formatBundleSize(bytes: number | null) {
 }
 
 /**
- * Who plays a game window (a shared simulation, Chess), by name, and whether there is room:
+ * Who plays a turn-based game window (Chess), by name, and whether there is room:
  * "Ada is playing · room for 3 more", "Ada and Bob are playing · full: you can watch". People
  * never see the places underneath. Null for a window that is not a game.
  */
@@ -213,8 +213,7 @@ export function mountObservedWindow(
   globalThis.document?.addEventListener?.('visibilitychange', onVisibility);
   const render = () => {
     title.textContent = current.title || current.appName || 'Shared app';
-    // A game with room is joined by loading it (the view seats whoever may play); a full one is watched
-    button.textContent = !current?.sim ? 'Open App' : current.seats?.some?.(s => !s) ? '▶ Join Game' : '▶ Watch Live';
+    button.textContent = 'Open App';
     facts.replaceChildren(...observedSummary(current, { who, sizeBytes }).map(text => Object.assign(document.createElement('div'), { textContent: text })));
     findPicture();
   };

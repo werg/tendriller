@@ -43,7 +43,7 @@ function run(args: string[]): Promise<void> {
 
 async function main(): Promise<void> {
   await run(["d1", "migrations", "apply", "ACCOUNTS", "--local", "--config", config, "--persist-to", state]);
-  // The large Desktop app bundles (Chess, Freedoom, Excalidraw, Puzzles) load from the FILES bucket
+  // The large Desktop app bundles (Chess, Excalidraw, Puzzles) load from the FILES bucket
   // under _tendril/assets, as on a deployment; seed them into this server's own store (dev.ts does
   // the same for `npm run dev`)
   const seeded = await ensureLocalDesktopAssets({ persistTo: state, configPath: resolve(config), concurrency: 4 });

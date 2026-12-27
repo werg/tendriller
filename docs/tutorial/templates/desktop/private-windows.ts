@@ -11,6 +11,8 @@ export interface SavedWindow {
   kind: string;
   title: string;
   appId?: string;
+  /** the process of a game, which goes on after a reload */
+  pid?: string;
 }
 
 export interface SavedWindows {
@@ -46,6 +48,7 @@ export function serializePrivateWindows(
         kind: 'local-app',
         appId: w.app.id,
         title: typeof w.title === 'string' && w.title.trim() ? w.title.trim().slice(0, 60) : w.app.id,
+        ...(w.pid ? { pid: w.pid } : {}),
       });
     }
     if (list.length >= MAX_SAVED_WINDOWS) break;
@@ -81,6 +84,7 @@ export function parsePrivateWindows(raw: unknown): SavedWindows {
           kind: 'local-app',
           appId: item.appId,
           title: typeof item.title === 'string' && item.title.trim() ? item.title.trim().slice(0, 60) : item.appId,
+          ...(typeof item.pid === 'string' && /^[A-Za-z0-9._-]{1,64}$/u.test(item.pid) ? { pid: item.pid } : {}),
         });
       }
       if (windows.length >= MAX_SAVED_WINDOWS) break;

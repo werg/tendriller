@@ -7,55 +7,10 @@ export const EXTERNAL_DESKTOP_ASSETS = Object.freeze({
     "size": 2767323,
     "etag": "125b2ddec7e9ac1dd16061241325ba81"
   },
-  "doom-engine.json": {
-    "sha256": "71fdd28adf339343de84b1f785249f4309d2949319e76f3899d2070501c11df5",
-    "size": 1058,
-    "etag": "83e6650e7ccd47af20a6a46c3880777c"
-  },
-  "doom-source.json": {
-    "sha256": "295cff24008076226cc6979f4e53a530cefb3861ec6ed580c91a954b8a09f638",
-    "size": 4198396,
-    "etag": "c4a1f3c8898fe421f768e0c5fd03f4e6"
-  },
   "excalidraw.json": {
     "sha256": "23589b4da6cdc61ac6947785acdcc97a672f5dfb3faccc4c3bfc439ff2d2f686",
     "size": 3065211,
     "etag": "48ae810594afb84177d16e58e01886df"
-  },
-  "freedoom-0.json": {
-    "sha256": "39f4d031dac31b76ff1492ba6cb1c66d3d50261880fc2e6395bc3801b4449be9",
-    "size": 3145727,
-    "etag": "aef76ee76a9fa875185e9a6f8f1aa713"
-  },
-  "freedoom-1.json": {
-    "sha256": "fa987f201478c79be8887215d0277b63615655056158801442c3d42204027b98",
-    "size": 3145727,
-    "etag": "9f049460d9adf93feadf37de2a3858df"
-  },
-  "freedoom-2.json": {
-    "sha256": "472a003a2cebfbcc5ded0baaa33fbcd4b21ada0fc544cdb5d2c778db01442982",
-    "size": 3145727,
-    "etag": "d4ebe6f0721a0d00ad45414a35c51938"
-  },
-  "freedoom-3.json": {
-    "sha256": "b6555b88910b328fcb7b751906b56058c5bc45ed8c3421c344106304532c8e97",
-    "size": 3145727,
-    "etag": "2a567bf07d50174e952911e9fe027c29"
-  },
-  "freedoom-4.json": {
-    "sha256": "695e9291b98b24d57ef93709f6cdfded40becb463a9ab298b95ad6dfc830b5cf",
-    "size": 2233759,
-    "etag": "03f68e0bde80e42af7890cf2942995d1"
-  },
-  "freedoom-licenses.json": {
-    "sha256": "98c8c5a3c7c73109c41e5a4972b64fcca417238b2f8a08841ae42fcd56b3210e",
-    "size": 30216,
-    "etag": "3ccb863ba3afe3876961f7501af11d9e"
-  },
-  "freedoom.json": {
-    "sha256": "3409662d2f080db3a14051fdc72d95014c81b20cba7c9c5da9b4df6b5d8e6aa6",
-    "size": 327,
-    "etag": "6054f74d69a3fbad8c01b9c1b0ba2514"
   },
   "nethack.json": {
     "sha256": "03475c05c02c7fde396d60f84b80737ba9a7e3de7644bb130f3c2be68fc03845",
@@ -265,14 +220,9 @@ export const EXTERNAL_DESKTOP_ASSETS = Object.freeze({
 });
 export const DESKTOP_PACK_DIGESTS = Object.freeze({
   "fifteen": "e59725aaf853cb8c148bfaf24af5c28f20a18a3ce562e541df763f113aad98ee",
-  "life-engine": "0a6ebcdf4b8af03dfecbceae00415dc2aecc1238ed202174d4781e3e47a41905",
-  "life": "7fc18c296adebc7d3f99888742f62ccb18ea8db3543487044af2a7b7b15aed6e",
   "notebook": "2ad05509c20131e6f194d7e8582c835e1ce4a70aca476bf5d7a7a325b4082b4c",
   "chess": "553e6118090dc8b21452fdc65dffa1e55341034e48faf697a42f19a84d139d90",
-  "doom-engine": "033acdff5c23269a41f6c207f1af72ed374fa35a9fcafe532cc408df5d6a7e17",
-  "doom-source": "9f65456135fe4c814cda77f5b7e63cb651b46f80d6befdc2e3982b5fed940430",
   "excalidraw": "86f81e35bd77008746408ec27a885bf4655bdf1a63f78bb6198972f3fc31ff51",
-  "freedoom": "a8772e088847032510d97ba2312406a6998f21cbab44d4ff10696faa9c0ecd4b",
   "nethack": "f258a9816348a2b4292b39fcde2544284506c4c07017dc933a5518110cf3f9a0",
   "puzzle-blackbox": "fa4cccf369bee4beb2a495198f037f5172c1644b89314692ad979b71af3abe5c",
   "puzzle-bridges": "45b16a744b5ac8300dacb0fde7dcef10b08cbfd9c022401eba2fd8f6f7684aea",

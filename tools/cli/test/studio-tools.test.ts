@@ -215,7 +215,7 @@ test('studioTools reads, lists, and writes against a real chronolog/vfs reducer'
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' }, attest: 'own' },
   });
   try {
     await app.sync();

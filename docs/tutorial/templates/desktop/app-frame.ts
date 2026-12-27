@@ -111,7 +111,7 @@ export function createAppFrame(
   let history: unknown[] | null = null;
   let historyText = ''; // frame-history.mjs: the last history told to the app
   let seats: unknown = null;
-  let seatsText = ''; // turn-seats.mjs frameSeats: the window's seats, told to the app
+  let seatsText = ''; // turn-seats.ts frameSeats: the window's seats, told to the app
   let kernelStatusVal: unknown = null;
   let kernelStatusText = ''; // live push kernel-status for notebook iframes
   // A link to a part of the app (a notebook cell) asks the app to reveal it: sent once the app's
@@ -293,7 +293,7 @@ export function createAppFrame(
         port?.postMessage({ type: 'reveal', cell });
       });
     },
-    // Tell the app its window's seats (turn-seats.mjs frameSeats), when they changed
+    // Tell the app its window's seats (turn-seats.ts frameSeats), when they changed
     seats(list: unknown): void {
       const text = JSON.stringify(list);
       if (text === seatsText) return;
