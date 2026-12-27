@@ -810,6 +810,7 @@ export async function harnessHook(
     }
 
     if (ev === 'session-end') {
+      await (await import('./stay-listening.ts')).endStaysOf(workspace, sessionId).catch(() => {});
       const summary = input.reason === 'clear' ? 'Session cleared' : 'Session ended';
       if (hubSession?.slug && !sessionEnded && !flags.keep) {
         const { endHubSessionRecord } = await import('./hub.ts');
@@ -831,7 +832,15 @@ export async function harnessHook(
       return undefined;
     }
 
+    // On the page a conversation stays on (`tendril listen --stay`), its turn does not end by oversight.
+    // This counts its own nudges, so it also holds a turn that a hook has continued already
+    const staying = async (): Promise<unknown> => {
+      const reason = ev === 'stop' ? await (await import('./stay-listening.ts')).holdTurn(workspace, sessionId, { host: harness }).catch(() => null) : null;
+      return reason ? formatStopBlockOutput(harness, reason) : undefined;
+    };
     if ((!instance && !hubSession?.slug) || sessionEnded) {
+      const held = await staying();
+      if (held) return held;
       if (ev === 'stop' && harness === 'antigravity' && input.fullyIdle) {
         await releaseLease(workspace, sessionId).catch(() => {});
         if (hubSession?.sessionId) await releaseLease(workspace, `hub:${hubSession.sessionId}`).catch(() => {});
@@ -865,12 +874,14 @@ export async function harnessHook(
 
     if (ev === 'stop') {
       const alreadyContinuing = input.stop_hook_active === true || input.continuationActive === true;
-      if (alreadyContinuing) return undefined;
+      if (alreadyContinuing) return staying();
       const fresh = await fetchFresh().catch(() => []);
       if (fresh.length) {
         await markDelivered(workspace, sessionId, fresh.map(keyOf));
         return formatStopBlockOutput(harness, formatFresh(fresh));
       }
+      const held = await staying();
+      if (held) return held;
       // Antigravity has no SessionEnd event: trim idle lease TTL when fully idle so an abandoned
       // conversation does not hold an on-demand daemon open forever.
       if (harness === 'antigravity' && input.fullyIdle === true) {

@@ -46,7 +46,7 @@ export function onboardingGuide(flags: { server?: string } = {}, env: Record<str
     completion: [
       'Lead the handoff with the live page, selected publication receipt, observed bidirectional commands and running process/resume details; source files alone are not the requested application.',
       'A loaded or published page alone does not establish a connected application.',
-      'Creating a page starts listening to it: report `listening` from its result, run `tendril listen <slug>` before sharing the link, and never publish around PAGE_LISTENER_UNAVAILABLE.',
+      'Creating a page starts listening to it: report `listening` from its result, run `tendril listen <slug>` before sharing the link (with `--stay`, and without ending your turn, where nothing can wake you), and never publish around PAGE_LISTENER_UNAVAILABLE.',
       'For interactive pages, identify your current harness, read its listener setup guide, and verify a fresh event through the supported route before claiming receipt.',
       'Verify a domain command, coherent query, reopen and peer exchange in the intended environment.',
       'When setup is blocked, report the missing artifact or authority and the next concrete step; keep the selected platform-native path.',
