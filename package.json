@@ -76,7 +76,7 @@
     "bench:tunnel": "node scripts/private-tmp.ts node scripts/bench/tunnel.ts --assert"
   },
   "devDependencies": {
-    "@chronolog/browser": "0.1.1",
+    "@chronolog/browser": "file:test/artifacts/chronolog-browser-0.1.1.tgz",
     "@chronolog/pack": "0.7.2",
     "@chronolog/peer-session": "0.7.2",
     "@chronolog/wasm-os": "0.16.0",

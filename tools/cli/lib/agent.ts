@@ -8,6 +8,7 @@ import type { ApplicationDefinition as BrowserApplicationDefinition } from '@chr
 import { evaluateBroadcastMatch, verifyBroadcastSignature } from '@tendriller/core';
 import type {
   NativeAttachedSession,
+  NativeAttachment,
   NativeControlProxy,
   NativeOperationScope,
   PageOwnerSession,
@@ -1028,6 +1029,7 @@ export interface AttachPageOptions {
 export interface AttachedPageHandle {
   session: AttachedSession;
   control: NativeControlProxy;
+  rtc?: NativeAttachment['rtc'];
   mode: 'attach';
   transport: string;
   detach(): Promise<void>;

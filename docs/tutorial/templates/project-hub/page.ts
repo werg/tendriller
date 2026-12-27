@@ -1569,8 +1569,7 @@ function renderTools(root: HTMLElement, toolIdParam?: string, queryObj: Record<s
     && root.contains(mountedTool.wrap)
     && (mountedTool.verified ? mountedTool.codeKey === codeKey : mountedTool.key === moduleKey);
 
-  /** @param {typeof import('@tendriller/kit/helpers/hub-tools').mountAssetTree} mountAssetTreeFn */
-  const buildCtx = mountAssetTreeFn => ({
+  const buildCtx = (mountAssetTreeFn: typeof import('@tendriller/kit/helpers/hub-tools').mountAssetTree) => ({
     tool: mountedTool?.verifiedTool ?? active,
     hub,
     session,

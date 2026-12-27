@@ -288,9 +288,9 @@ export interface DesktopContext {
   getLive: () => { refresh(): Promise<unknown> };
   getMember: () => boolean;
   getOs: () => DesktopOs;
-  getPrefetchProcess: () => ReturnType<typeof createProcessPrefetcher> | null;
+  getPrefetchProcess: () => ReturnType<CreateProcessPrefetcher> | null;
   getSession: () => DesktopSession;
-  getShellWarmer: () => ReturnType<typeof createShellWarmer> | null;
+  getShellWarmer: () => ReturnType<CreateShellWarmer> | null;
   getSnapshot: () => PageSnapshot;
   loadPkgRegistry: () => Promise<typeof import('@tendriller/kit/helpers/pkg-registry')>;
   localJob: LocalJob;
