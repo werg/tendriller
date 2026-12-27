@@ -235,8 +235,10 @@ export async function stayOnPage(
   const current = await readStay(workspace, page.id);
   if (current?.id !== id) {
     if (current && me) await writeStay(workspace, { ...current, replaced: current.replaced.filter(other => other !== me) });
-    // What was heard in that last moment is still told, by whom it reached
-    return { ...result, ...ended(current ? 'taken-over' : 'left'), ...(posted ? { posted } : {}), heard: result.heard };
+    const over = ended(current ? 'taken-over' : 'left');
+    // Heard just before the end, so nobody else is told it
+    return { ...result, ...over, ...(posted ? { posted } : {}), heard: result.heard,
+      ...(result.heard.length ? { next: `Handle \`heard\` first: it reached only you. ${over.next}` } : {}) };
   }
   const heard = result.heard.length > 0, active = heard || posted !== undefined;
   record = { ...current, round: round + 1, heard, failures: 0, pid: null, ...(active ? { activeAtMs: now() } : {}) };

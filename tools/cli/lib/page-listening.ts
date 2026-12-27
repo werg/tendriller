@@ -480,7 +480,7 @@ export async function listenToPage(
     announce?: Announce;
     /** Runs once the page is open, before the first read. */
     ready?: ((session: AttachedSession, options: { signal: AbortSignal }) => Promise<void>) | undefined;
-    /** Asked every few seconds: whether nobody waits for this result any more. */
+    /** Asked after every read: whether nobody waits for this result any more. Then nothing counts as heard. */
     ended?: (() => Promise<boolean>) | undefined;
   },
 ): Promise<Heard> {
@@ -538,6 +538,8 @@ export async function listenToPage(
       lifetime.throwIfAborted();
       const { events, next } = await readHeard(session, cursor, ignored, rejected, lifetime);
       cursor = next;
+      // Whoever listens in place of this reads on from the kept place, so what was read here stays unread
+      if (await ended?.()) return { slug: page.slug, id: page.id, heard: [], timedOut: false, ...before, next: 'You are not listening any more.' };
       if (events.length) {
         await writeState(workspace, page.id, { from: state?.from ?? 'listen', acked: from, next, ackedRejected: fromRejected, rejected: [...rejected], ...before });
         return { slug: page.slug, id: page.id, heard: events, timedOut: false, ...before, ...(synced ? {} : { synced }),
@@ -546,7 +548,6 @@ export async function listenToPage(
       if (once || (replay && 'earlier' in before)) return { slug: page.slug, id: page.id, heard: [], timedOut: once, ...before,
         ...(synced ? {} : { synced }),
         next: `${!synced ? 'The page\'s log did not answer just now, so this is only what had arrived here before. Check again.' : 'earlier' in before ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
-      if (await ended?.()) return { slug: page.slug, id: page.id, heard: [], timedOut: false, ...before, next: 'You are not listening any more.' };
       // Close the read/subscribe gap: read again after each change, and at least every five seconds
       const rescan = AbortSignal.timeout(5_000);
       try { for await (const _ of session.changes({ signal: AbortSignal.any([lifetime, rescan]) })) break; }

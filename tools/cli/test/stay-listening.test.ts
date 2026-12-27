@@ -104,6 +104,20 @@ test('one conversation stays at a time: the later one takes over and the earlier
   assert.equal((await stay({}, { me: 'conversation-2' })).stay.state, 'on', 'asked for again after that, it takes the page back');
 });
 
+test('what a person writes while a stay changes hands reaches the conversation that stays', async t => {
+  const { stay, person } = kitchen(t);
+  await stay();
+  const waiting = stay({ round: '2', timeout: '20' });
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const taking = stay({}, { me: 'conversation-2' });
+  // The earlier round is still waiting, and may read the message first
+  await new Promise(resolve => setTimeout(resolve, 100));
+  person('who is there?');
+  const [told, stays] = await Promise.all([waiting, taking]);
+  assert.deepEqual([texts(told), told.stay.reason], [[], 'taken-over']);
+  assert.deepEqual([texts(stays), stays.stay.state], [['who is there?'], 'on']);
+});
+
 test('a failed round is tried again; a page that is gone or stays out of reach ends the stay', async t => {
   const { stay, broke, ws } = kitchen(t);
   await stay();
