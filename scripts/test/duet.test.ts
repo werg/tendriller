@@ -175,7 +175,7 @@ test('one command sets up a page in a cloud session, and takes it up again in th
   assert.deepEqual([finished.page.id, finished.page.state, finished.listening.confirmed], [empty.page.id, 'created', true]);
   const access = await ok<{ access: string }>(second, 'page', 'access', 'list');
   assert.equal(access.access, 'read', `made as first asked: ${JSON.stringify(access)}`);
-  assert.deepEqual([existsSync(join(folder, 'pages/list/page.mjs')), existsSync(join(folder, 'node_modules'))], [true, false], 'its source is kept, installed packages are not');
+  assert.deepEqual([existsSync(join(folder, 'pages/list/page.ts')), existsSync(join(folder, 'node_modules'))], [true, false], 'its source is kept, installed packages are not');
 
   // Without a page: every page of the agent, and what is new on each
   const all = await ok<{ pages: Array<{ slug: string; listening: { state: string }; heard: unknown[] }> }>(second, 'duet');
