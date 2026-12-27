@@ -138,7 +138,6 @@ const mapCache = new Map<string, RootMap>();
 const servedCache = new Map<string, string>();
 /** `<root>/<tid>` references this isolate wrote: each is written once. */
 const referencedCache = new Set<string>();
-const referenceInFlight = new Map<string, Promise<void>>();
 
 interface SharedSnapshot {
   readonly v: 2;
@@ -155,11 +154,10 @@ interface HydratedSnapshot {
   at: number;
 }
 let snapshotCache: HydratedSnapshot | null = null;
-let rootsLoading: Promise<void> | null = null;
 
 /** Tests: forget what this isolate cached. */
 export function clearSharedContentCaches(): void {
-  rootCache.clear(); mapCache.clear(); servedCache.clear(); rootListCache = null; snapshotCache = null; rootsLoading = null;
+  rootCache.clear(); mapCache.clear(); servedCache.clear(); referencedCache.clear(); rootListCache = null; snapshotCache = null;
 }
 
 async function readJson<T>(env: Env, key: string): Promise<T | null> {
@@ -256,8 +254,6 @@ function addBatch(map: RootMap, key: string, entries: readonly Entry[]): void {
 
 /** Roots whose records and indexes are read at once (`loadRoots`). */
 export const SHARED_ROOT_LOAD_PARALLEL = 32;
-/** A root's record and node map being read (`loadRoots`): one read for every caller meanwhile. */
-const rootLoads = new Map<string, Promise<void>>();
 
 function buildSnapshot(stamp: string, rootEtags: Readonly<Record<string, string>>, records: readonly SharedRootRecord[]): SharedSnapshot {
   const packIds = new Map<string, number>();
@@ -350,106 +346,98 @@ function hydrateSnapshot(snap: SharedSnapshot, now: number): HydratedSnapshot {
  * compressed snapshot stamped by the root ETags lets future cold isolates hydrate in one R2 list
  * and one R2 get (and incrementally patch only changed roots on updates). A warm isolate reads nothing.
  */
+// Concurrent misses deliberately do not share one pending R2 load across Worker requests:
+// a Worker promise belongs to the request whose I/O settles it, and awaiting it from another
+// request stalls/cancels that request when the first ends or is aborted (see isolate-cache.ts).
 async function loadRoots(env: Env, now: number): Promise<void> {
   if (snapshotCache !== null && now >= snapshotCache.at && now - snapshotCache.at < ROOT_TTL_MS) return;
-  if (rootsLoading !== null) return rootsLoading;
-  rootsLoading = (async () => {
-    const objects = await listObjects(env, ROOTS);
-    const roots = objects.map(o => nameOf(o.key));
-    rootListCache = { roots, at: now };
-    if (roots.length === 0) { snapshotCache = null; return; }
-    const currentEtags: Record<string, string> = {};
-    for (const o of objects) currentEtags[nameOf(o.key)] = o.etag;
-    const stamp = await sha256Hex(objects.map(o => `${nameOf(o.key)}:${o.etag}`).sort().join('\n'));
-    if (snapshotCache !== null && snapshotCache.stamp === stamp) {
-      snapshotCache.at = now;
-      return;
-    }
-    const snap = await readGzipJson<SharedSnapshot>(env, SNAPSHOT);
-    if (snap !== null && snap.v === 2 && snap.stamp === stamp) {
-      snapshotCache = hydrateSnapshot(snap, now);
-      return;
-    }
-    if (snap !== null && snap.v === 2) {
-      // Incrementally patch the existing snapshot by reading only roots whose ETag changed.
-      const prevByRoot = new Map(snap.roots.map(record => [record.root, record]));
-      const changed = roots.filter(root => snap.rootEtags[root] !== currentEtags[root]);
-      const addedRoots = new Set<string>();
-      let hasFilling = false;
-      for (let at = 0; at < changed.length; at += SHARED_ROOT_LOAD_PARALLEL) {
-        await Promise.all(changed.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(async root => {
-          const record = await sharedRoot(env, root, now);
-          if (record === null || record.state === 'collecting') return;
-          if (record.state !== 'complete') { hasFilling = true; return; }
-          if (!prevByRoot.has(root)) {
-            const map = await rootMap(env, root, now);
-            if (!map.complete) { hasFilling = true; return; }
-            addedRoots.add(root);
-          }
-        }));
-      }
-      if (!hasFilling) {
-        const nextRecords: SharedRootRecord[] = [];
-        for (const root of roots) {
-          if (snap.rootEtags[root] === currentEtags[root]) {
-            const kept = prevByRoot.get(root);
-            if (kept !== undefined) nextRecords.push(kept);
-            continue;
-          }
-          const rec = rootCache.get(root)?.record ?? null;
-          if (rec !== null && rec.state === 'complete') nextRecords.push(rec);
+  const objects = await listObjects(env, ROOTS);
+  const roots = objects.map(o => nameOf(o.key));
+  rootListCache = { roots, at: now };
+  if (roots.length === 0) { snapshotCache = null; return; }
+  const currentEtags: Record<string, string> = {};
+  for (const o of objects) currentEtags[nameOf(o.key)] = o.etag;
+  const stamp = await sha256Hex(objects.map(o => `${nameOf(o.key)}:${o.etag}`).sort().join('\n'));
+  if (snapshotCache !== null && snapshotCache.stamp === stamp) {
+    snapshotCache.at = now;
+    return;
+  }
+  const snap = await readGzipJson<SharedSnapshot>(env, SNAPSHOT);
+  if (snap !== null && snap.v === 2 && snap.stamp === stamp) {
+    snapshotCache = hydrateSnapshot(snap, now);
+    return;
+  }
+  if (snap !== null && snap.v === 2) {
+    // Incrementally patch the existing snapshot by reading only roots whose ETag changed.
+    const prevByRoot = new Map(snap.roots.map(record => [record.root, record]));
+    const changed = roots.filter(root => snap.rootEtags[root] !== currentEtags[root]);
+    const addedRoots = new Set<string>();
+    let hasFilling = false;
+    for (let at = 0; at < changed.length; at += SHARED_ROOT_LOAD_PARALLEL) {
+      await Promise.all(changed.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(async root => {
+        const record = await sharedRoot(env, root, now);
+        if (record === null || record.state === 'collecting') return;
+        if (record.state !== 'complete') { hasFilling = true; return; }
+        if (!prevByRoot.has(root)) {
+          const map = await rootMap(env, root, now);
+          if (!map.complete) { hasFilling = true; return; }
+          addedRoots.add(root);
         }
-        if (nextRecords.length > 0) {
-          const patched = patchSnapshot(snap, stamp, currentEtags, nextRecords, addedRoots);
-          await writeGzipJson(env, SNAPSHOT, patched);
-          snapshotCache = hydrateSnapshot(patched, now);
-          return;
-        }
-      }
-    }
-    snapshotCache = null;
-    const toLoad = roots.filter(root => {
-      const hit = rootCache.get(root);
-      const freshRecord = hit !== undefined && now >= hit.at && now - hit.at < ROOT_TTL_MS;
-      if (freshRecord && (hit.record === null || hit.record.state === 'collecting')) return false;
-      const map = mapCache.get(root);
-      if (freshRecord && map?.complete) return false;
-      return true;
-    });
-    for (let at = 0; at < toLoad.length; at += SHARED_ROOT_LOAD_PARALLEL) {
-      await Promise.all(toLoad.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(root => {
-        let load = rootLoads.get(root);
-        if (load === undefined) {
-          load = (async () => {
-            const mapHit = mapCache.get(root);
-            if (mapHit?.complete) {
-              await sharedRoot(env, root, now);
-              return;
-            }
-            // Fetch root record and index in parallel on cold isolates to halve R2 round trips.
-            const [record] = await Promise.all([sharedRoot(env, root, now), rootMap(env, root, now)]);
-            if (record !== null && record.state === 'collecting') return;
-          })().finally(() => rootLoads.delete(root));
-          rootLoads.set(root, load);
-        }
-        return load;
       }));
     }
-    const completeRecords: SharedRootRecord[] = [];
-    let allSettled = true;
-    for (const root of roots) {
-      const record = rootCache.get(root)?.record ?? null;
-      if (record === null || record.state === 'collecting') continue;
-      if (record.state !== 'complete' || !mapCache.get(root)?.complete) { allSettled = false; break; }
-      completeRecords.push(record);
+    if (!hasFilling) {
+      const nextRecords: SharedRootRecord[] = [];
+      for (const root of roots) {
+        if (snap.rootEtags[root] === currentEtags[root]) {
+          const kept = prevByRoot.get(root);
+          if (kept !== undefined) nextRecords.push(kept);
+          continue;
+        }
+        const rec = rootCache.get(root)?.record ?? null;
+        if (rec !== null && rec.state === 'complete') nextRecords.push(rec);
+      }
+      if (nextRecords.length > 0) {
+        const patched = patchSnapshot(snap, stamp, currentEtags, nextRecords, addedRoots);
+        await writeGzipJson(env, SNAPSHOT, patched);
+        snapshotCache = hydrateSnapshot(patched, now);
+        return;
+      }
     }
-    if (allSettled && completeRecords.length > 0) {
-      const built = buildSnapshot(stamp, currentEtags, completeRecords);
-      await writeGzipJson(env, SNAPSHOT, built);
-      snapshotCache = hydrateSnapshot(built, now);
-    }
-  })().finally(() => { rootsLoading = null; });
-  return rootsLoading;
+  }
+  snapshotCache = null;
+  const toLoad = roots.filter(root => {
+    const hit = rootCache.get(root);
+    const freshRecord = hit !== undefined && now >= hit.at && now - hit.at < ROOT_TTL_MS;
+    if (freshRecord && (hit.record === null || hit.record.state === 'collecting')) return false;
+    const map = mapCache.get(root);
+    if (freshRecord && map?.complete) return false;
+    return true;
+  });
+  for (let at = 0; at < toLoad.length; at += SHARED_ROOT_LOAD_PARALLEL) {
+    await Promise.all(toLoad.slice(at, at + SHARED_ROOT_LOAD_PARALLEL).map(async root => {
+      const mapHit = mapCache.get(root);
+      if (mapHit?.complete) {
+        await sharedRoot(env, root, now);
+        return;
+      }
+      // Fetch root record and index in parallel on cold isolates to halve R2 round trips.
+      const [record] = await Promise.all([sharedRoot(env, root, now), rootMap(env, root, now)]);
+      if (record !== null && record.state === 'collecting') return;
+    }));
+  }
+  const completeRecords: SharedRootRecord[] = [];
+  let allSettled = true;
+  for (const root of roots) {
+    const record = rootCache.get(root)?.record ?? null;
+    if (record === null || record.state === 'collecting') continue;
+    if (record.state !== 'complete' || !mapCache.get(root)?.complete) { allSettled = false; break; }
+    completeRecords.push(record);
+  }
+  if (allSettled && completeRecords.length > 0) {
+    const built = buildSnapshot(stamp, currentEtags, completeRecords);
+    await writeGzipJson(env, SNAPSHOT, built);
+    snapshotCache = hydrateSnapshot(built, now);
+  }
 }
 
 /** The live roots (not being collected) holding `hash`, with its entry in each. */
@@ -527,14 +515,8 @@ export async function holdsManyWhole(env: Env, hashes: readonly string[], now = 
 async function referenceOnce(env: Env, root: string, tid: string): Promise<void> {
   const key = root + '/' + tid;
   if (referencedCache.has(key)) return;
-  let pending = referenceInFlight.get(key);
-  if (!pending) {
-    pending = referenceSharedRoot(env, root, tid)
-      .then(() => { referencedCache.add(key); })
-      .finally(() => { referenceInFlight.delete(key); });
-    referenceInFlight.set(key, pending);
-  }
-  await pending;
+  await referenceSharedRoot(env, root, tid);
+  referencedCache.add(key);
 }
 
 /** A node of `record` was served: at most one write per root per day. */
@@ -867,7 +849,6 @@ export async function releaseSharedRoot(env: Env, root: string, tid: string): Pr
   if (HEX.test(root)) await env.FILES.delete(REFS + root + '/' + tid);
   const key = root + '/' + tid;
   referencedCache.delete(key);
-  referenceInFlight.delete(key);
 }
 
 /**
@@ -880,7 +861,6 @@ export async function releasePageSharedRoots(env: Env, tid: string, now = Date.n
   await deleteKeys(env, keys.map(key => REFS + key));
   for (const key of keys) {
     referencedCache.delete(key);
-    referenceInFlight.delete(key);
   }
 }
 
