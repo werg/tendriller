@@ -1220,15 +1220,15 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
 }
 
 /**
- * Keep the page's `open_readers` / `open_writers` settings (and the account index's
- * `open_readers`, which serves the page's public assets) equal to the log's open roles.
+ * Keep the page's `open_readers` / `open_writers` settings, here and in the account index (which serves
+ * the page's public assets and tells Home), equal to the log's open roles.
  */
 function noteOpenRoles(tendril: Tendril, openRoles: readonly string[]): void {
   const readers = openReads(openRoles), writers = openWrites(openRoles);
-  if (tendril.db.get<boolean>('open_writers', false) !== writers) tendril.db.set('open_writers', writers);
-  if (tendril.db.get<boolean>('open_readers', false) === readers) return;
+  if (tendril.db.get<boolean>('open_readers', false) === readers && tendril.db.get<boolean>('open_writers', false) === writers) return;
   tendril.db.set('open_readers', readers);
-  tendril.ctx.waitUntil(tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = ? WHERE id = ?').bind(readers ? 1 : 0, tendril.tid).run()
+  tendril.db.set('open_writers', writers);
+  tendril.ctx.waitUntil(tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = ?, open_writers = ? WHERE id = ?').bind(+readers, +writers, tendril.tid).run()
     .then(() => undefined, () => undefined));
 }
 
