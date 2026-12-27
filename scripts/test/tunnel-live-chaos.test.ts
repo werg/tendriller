@@ -455,8 +455,12 @@ test('Live-LogService Tunnel Direct WebRTC DataChannel fast path: zero-relay lar
     await server.close();
   });
 
-  // Let the initial announce settle, then reset relay counter to verify direct traffic sends 0 signals.
-  await new Promise(r => setTimeout(r, 50));
+  // Let initial announce + mesh-join signals settle before zeroing the relay counter.
+  for (let stable = 0, last = -1, deadline = Date.now() + 2_500; stable < 3 && Date.now() < deadline;) {
+    await new Promise(r => setTimeout(r, 60));
+    if (relayedCount === last) stable++;
+    else { last = relayedCount; stable = 0; }
+  }
   relayedCount = 0;
 
   // 1. Large 192 KiB GET + 64 KiB POST over direct DataChannel (zero relayed signals!).
@@ -628,8 +632,12 @@ test('Tunnel direct DataChannel: async connecting->open reuses one stream across
     await server.close();
   });
 
-  // Reset relay counter right before the 10 concurrent requests (after initial announce/join signals settle).
-  await new Promise(r => setTimeout(r, 10));
+  // Let initial announce + mesh-join signals settle before zeroing the relay counter.
+  for (let stable = 0, last = -1, deadline = Date.now() + 2_500; stable < 3 && Date.now() < deadline;) {
+    await new Promise(r => setTimeout(r, 60));
+    if (relayedCount === last) stable++;
+    else { last = relayedCount; stable = 0; }
+  }
   relayedCount = 0;
 
   // Fire 10 concurrent requests while the direct DataChannel is still `'connecting'`!

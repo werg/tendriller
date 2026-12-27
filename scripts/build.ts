@@ -1185,8 +1185,10 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
       .filter(path => !entries.includes(path)),
     roots: [
       ...pageRoots(join(root, 'docs/tutorial/templates')),
+      // Space-only pages load live-view + sources without a page log; keep log-only chunks (e.g. page-stops) out of them.
+      ['kit-persisted-view.mjs', 'kit-boot-fetch.mjs', 'kit-page-element.mjs', 'chronolog-live-view.mjs', 'kit-sources.mjs'].filter(f => entries.includes(f)),
       ...['kit-local-sandbox.mjs', 'wasm-os-browser.mjs'].filter(f => entries.includes(f)).map(f => [f]),
-    ],
+    ].filter(group => group.length > 0),
     minify: sdkCommon.minify,
   });
   assertNoCompiler([sdkOut], root);
