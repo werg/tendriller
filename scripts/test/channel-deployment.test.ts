@@ -113,12 +113,12 @@ test('the OS catalog pins every archive, rejects a missing package and preserves
 
 test('unidirectional release recording advances each product independently, rejects version/byte conflicts, and honors revocation and pause', async () => {
   const { initial, advance } = await import('../../contract/release-plan.ts');
-  const { osNames, osBytes, osCatalog, packages, nameOf } = await import('../../contract/release-manifest.ts');
+  const { osNames, osBytes, osCatalog } = await import('../../contract/release-manifest.ts');
   const archives = osNames.map(name => ({ name, version: '1.0.0', integrity: 'sha512-' + 'A'.repeat(86) + '==' }));
   const os = osBytes(osCatalog(archives, 'b'.repeat(40)));
   const npm = JSON.stringify({
     format: 'chronolog-npm-release/v1', source_commit: 'c'.repeat(40), version: '1.0.0',
-    artifacts: packages.map(id => ({ name: nameOf(id), sha256: '1'.repeat(64) })),
+    artifacts: ['@chronolog/peer-session', 'chronolog-db'].map(name => ({ name, sha256: '1'.repeat(64) })),
   });
   const host = JSON.stringify({
     ...(JSON.parse(manifest.toString('utf8')) as CoreManifest),
@@ -148,6 +148,12 @@ test('unidirectional release recording advances each product independently, reje
   const npmId = step('record-chronolog', npm).id;
   assert.equal(state.registry, npmId);
   assert.throws(() => step('record-chronolog', npm.replace('c'.repeat(40), 'd'.repeat(40)), '3'), /already published/);
+
+  // A version may have a package that none had before; what is no package of Chronolog's, or named twice, is refused
+  const withMore = (name: string) => JSON.stringify({ ...JSON.parse(npm), version: '1.0.1', source_commit: 'f'.repeat(40), artifacts: [...JSON.parse(npm).artifacts, { name, sha256: '2'.repeat(64) }] });
+  assert.throws(() => step('record-chronolog', withMore('left-pad'), '3'), /Invalid Chronolog package left-pad/);
+  assert.throws(() => step('record-chronolog', withMore('chronolog-db'), '3'), /Invalid Chronolog package set/);
+  assert.notEqual(step('record-chronolog', withMore('@chronolog/ui'), '3').id, npmId);
 
   // Newer version succeeds independently
   const npmNext = step('record-chronolog', npm.replace('1.0.0', '1.1.0').replace('c'.repeat(40), 'e'.repeat(40)), '4');
