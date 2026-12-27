@@ -104,7 +104,6 @@ export type PageSignals = BrowserPageSession['signals'];
 /** Hears a kernel's status (`liveStatus`). */
 export type StatusListener = (status: Record<string, unknown>) => unknown;
 
-export const NOTEBOOK_APP = 'notebook';
 export const NOTEBOOK_SIGNAL_FORMAT = 'chronolog-notebook-activity/v1';
 // The activity of one kernel is disposable. Only the durable reducer can
 // accept a step. Presence in this group grants no read or write permission.

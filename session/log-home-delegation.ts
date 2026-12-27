@@ -99,7 +99,6 @@ export const MAX_HOME_GRANTS = 100_000;
 const ROLE_RANK: Record<string, number> = { admin: 3, courier: 2, writer: 1, reader: 0 };
 const DELEGABLE = new Set(Object.keys(ROLE_RANK));
 const CAPPED_ORDER = ['owner', 'admin', 'writer', 'reader'];
-const refused = (code: string, message: string): Error & { code: string } => Object.assign(new Error(message), { code });
 const messageOf = (error: unknown): string => String((error as Caught)?.message ?? error);
 
 /**
@@ -116,27 +115,6 @@ export function homeDelegationGrants(
   );
   grants.sort((a, b) => ((ROLE_RANK[b.role] ?? 0) - (ROLE_RANK[a.role] ?? 0)) || (a.accountId < b.accountId ? -1 : a.accountId > b.accountId ? 1 : 0));
   return grants.slice(0, MAX_HOME_GRANTS).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
-}
-
-/**
- * Normalize a list of delegation grants (kept for compatibility with tests/tools).
- */
-export function cutGrants(cut: { readonly entries?: readonly unknown[] } | null | undefined): DelegationGrant[] {
-  const raw = cut?.entries;
-  if (!Array.isArray(raw)) return [];
-  const out: DelegationGrant[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') throw refused('HOME_DELEGATION_VIEW_INVALID', 'Invalid delegation grant entry.');
-    const g = item as Record<string, unknown>;
-    if (typeof g.role !== 'string') throw refused('HOME_DELEGATION_VIEW_INVALID', 'Delegation grant is missing a role.');
-    out.push({
-      ...(typeof g.accountId === 'string' ? { accountId: g.accountId } : {}),
-      ...(typeof g.deviceHex === 'string' ? { deviceHex: g.deviceHex } : {}),
-      role: g.role,
-      ...(typeof g.expiresAtMs === 'number' ? { expiresAtMs: g.expiresAtMs } : {}),
-    });
-  }
-  return out;
 }
 
 /**

@@ -33,7 +33,3 @@ export function parseJsonAs<T>(
   }
   return value;
 }
-
-export async function readJsonResponse(response: { json(): Promise<unknown> }): Promise<unknown> {
-  return response.json();
-}

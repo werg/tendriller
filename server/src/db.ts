@@ -53,8 +53,6 @@ CREATE TABLE IF NOT EXISTS activity (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts I
 CREATE TABLE IF NOT EXISTS log_store (k TEXT PRIMARY KEY, v BLOB NOT NULL);
 `;
 
-export const REQUIRED_TABLES: readonly string[] = Object.freeze(tablesAfter(SCHEMA, STORAGE_MIGRATIONS));
-
 type Bindable = string | number | null | ArrayBuffer;
 const MISSING = Symbol('missing metadata');
 const MAX_CACHED_ENTRIES = 256;

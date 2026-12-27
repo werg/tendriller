@@ -98,10 +98,11 @@ test.before(async () => {
   manifest.configuration = { ...(manifest.configuration as Record<string, unknown> | undefined), namlu: service.origin };
   manifest.sources = SOURCES;
   await writeFile(join(source, 'tendril.json'), JSON.stringify(manifest, null, 2));
-  const code = await readFile(join(source, 'page.mjs'), 'utf8');
+  const pageFile = existsSync(join(source, 'page.ts')) ? 'page.ts' : 'page.mjs';
+  const code = await readFile(join(source, pageFile), 'utf8');
   const opened = 'await untilLocalOpen();\n';
   assert.ok(code.includes(opened), 'the notes template opens as this test expects');
-  await writeFile(join(source, 'page.mjs'), "import { openSources } from '@tendriller/kit/helpers/sources';\n" + code.replace(opened, opened + BOXES));
+  await writeFile(join(source, pageFile), "import { openSources } from '@tendriller/kit/helpers/sources';\n" + code.replace(opened, opened + BOXES));
   await setup('init', 'places', '--browser-first');
   await setup('deploy', 'places');
   pageUrl = (JSON.parse(await readFile(join(world.app, '.tendriller/pages', page.id, 'page.json'), 'utf8')) as { page_url: string }).page_url;

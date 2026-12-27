@@ -1074,7 +1074,3 @@ async function readStored(t: Tendril, file: VersionFile, req: Request, timing?: 
     });
   } finally { timing?.add("bytes", Date.now() - start); }
 }
-
-export function filesResponse(t: Tendril, version: number) {
-  return json({ version: version > 0 ? version : null, files: versionFiles(t, version) });
-}

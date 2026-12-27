@@ -8,6 +8,7 @@ import { execFile } from 'node:child_process';
 import type { ExecFileOptionsWithStringEncoding } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, readdir, stat, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -238,11 +239,12 @@ export async function prepareWorld({
           cwd: dir,
           env: { ...process.env, TENDRIL_WORKSPACE: dir },
         });
+      const setupScript = join(dir, existsSync(join(dir, 'setup.ts')) ? 'setup.ts' : 'setup.mjs');
       const ws: WorkspaceHandle = {
         account,
         dir,
         tendril: async (args) => JSON.parse(await nodeIn([cli, ...args])) as Record<string, unknown>,
-        setup: async (args) => JSON.parse(await nodeIn([join(dir, 'setup.ts'), ...args])) as Record<string, unknown>,
+        setup: async (args) => JSON.parse(await nodeIn([setupScript, ...args])) as Record<string, unknown>,
       };
       log(`bench: register workspace agent${account === 0 ? '' : ` of account ${account}`}`);
       await ws.tendril([

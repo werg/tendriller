@@ -37,6 +37,8 @@ export interface Env {
   BRANCH_PREVIEW_SHA?: string;
   BRANCH_PREVIEW_BRANCH?: string;
   PUBLIC_CREATIONS_PER_HOUR?: string;
+  /** Optional per-IP daily anonymous creation cap (defaults to 30; raised by local E2E harnesses). */
+  CREATION_IP_DAILY_LIMIT?: string;
   DO_GLOBAL_DAILY_REQUESTS?: string;
   DO_GLOBAL_DAILY_ROWS_READ?: string;
   DO_GLOBAL_DAILY_ROWS_WRITTEN?: string;

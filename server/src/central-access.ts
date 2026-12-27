@@ -303,17 +303,6 @@ function sameValue(x: unknown, y: unknown): boolean {
   return xk.every(k => Object.hasOwn(y, k) && sameValue((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k]));
 }
 
-const DELIVERY_DEADLINE = 'central_delivery_due';
-export const centralDue = (t:Tendril) => t.db.get<number|null>(DELIVERY_DEADLINE,null);
-export function scheduleCentralAt(t:Tendril, at:number) {
-  const prev=centralDue(t);
-  if(prev===null || at<prev) { t.db.set(DELIVERY_DEADLINE,at); t.scheduleAlarm(); }
-}
-export async function deliverCentralIfDue(t:Tendril) {
-  const at=centralDue(t);
-  if(at!==null && at<=t.now()) { t.db.del(DELIVERY_DEADLINE); await deliverCentralKeys(t); }
-}
-
 /** Per page object: the delivery an authority change scheduled that has not started yet. */
 const scheduled = new WeakMap<Tendril, Promise<readonly GroupLockbox[]>>();
 /** Per page object: the latest delivery scheduled (started or not), until it ends. */

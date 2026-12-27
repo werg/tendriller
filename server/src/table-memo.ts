@@ -33,12 +33,6 @@ export function tableMemo<T>(t: Tendril, table: string, name: string, compute: (
   return value;
 }
 
-/** The memo's value if it is still exact at `generation` (captured before the caller's writes). */
-export function peekTableMemo<T>(t: Tendril, table: string, name: string, generation: string): T | undefined {
-  const hit = memosOf(t).get(`${table}\u0000${name}`);
-  return hit && hit.generation === generation ? hit.value as T : undefined;
-}
-
 /**
  * Carry a memo across the caller's own writes: `before` is the table's generation captured
  * before them, `writes` the number of row-writing statements the caller issued to the table

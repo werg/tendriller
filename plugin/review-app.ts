@@ -42,7 +42,8 @@ if (mode === 'setup') {
   const context = await local.pageContext();
   await mkdir(context.page.source, { recursive: true });
   const entry = join(context.page.source, 'agent.mjs');
-  if (!existsSync(entry)) await writeFile(entry, "export { definition, imports, topics, openPage } from '../../review-agent.ts';\n", { flag: 'wx' });
+  const agentEntry = existsSync(join(root, 'review-agent.ts')) ? 'review-agent.ts' : 'review-agent.mjs';
+  if (!existsSync(entry)) await writeFile(entry, `export { definition, imports, topics, openPage } from '../../${agentEntry}';\n`, { flag: 'wx' });
   console.log(JSON.stringify({ pageUrl: context.page.pageUrl, applicationId: context.page.applicationId }));
   process.exit(0);
 }
@@ -75,9 +76,11 @@ if (mode === 'build') {
       assetNames: 'assets/[name]-[hash]',
       loader: { '.wasm': 'file' },
     };
+    const pageEntry = existsSync(join(root, 'review-page.ts')) ? 'review-page.ts' : 'review-page.mjs';
+    const workerEntry = existsSync(join(root, 'review-worker.ts')) ? 'review-worker.ts' : 'review-worker.mjs';
     await Promise.all([
-      build({ ...common, entryPoints: ['review-page.ts'], outfile: fileURLToPath(new URL('page.mjs', output)) }),
-      build({ ...common, entryPoints: ['review-worker.ts'], outfile: fileURLToPath(new URL('worker.mjs', output)) }),
+      build({ ...common, entryPoints: [pageEntry], outfile: fileURLToPath(new URL('page.mjs', output)) }),
+      build({ ...common, entryPoints: [workerEntry], outfile: fileURLToPath(new URL('worker.mjs', output)) }),
     ]);
   } catch (error) { await rm(output, { recursive: true, force: true }); throw error; }
   console.log('Built the complete page/ graph. Publish it before the owner browser key exists.');

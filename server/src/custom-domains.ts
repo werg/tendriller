@@ -23,7 +23,6 @@ import { heldForAnother } from "./released-names";
  */
 const customDomainRows = new TtlCache<CustomDomainRow | null>(20_000, 10_000, 1024);
 
-export function invalidateCustomDomainCache(): void { customDomainRows.clear(); }
 import { requireWritesOpen } from "./service-state";
 import { barePageUrl, publicBase, type PageRoute } from "./urls";
 import {

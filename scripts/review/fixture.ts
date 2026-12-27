@@ -1,5 +1,7 @@
-import { readFileSync, copyFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { resolve, dirname } from 'node:path';
+import { rewriteRelativeToMjs } from '../lib/package-types.ts';
 
 /** Enumerated public consumer sources only; never copy private device stores or generated application data. */
 export const REVIEW_FIXTURE_FILES: Array<[string, string]> = [
@@ -62,7 +64,12 @@ export function installReviewFixtureSources(root: string, project: string): stri
   for (const [file, source] of REVIEW_FIXTURE_FILES) {
     const target = resolve(project, file);
     mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(resolve(root, source), target);
+    if (source.endsWith('.ts') && file.endsWith('.mjs')) {
+      const stripped = stripTypeScriptTypes(readFileSync(resolve(root, source), 'utf8'), { mode: 'strip' });
+      writeFileSync(target, rewriteRelativeToMjs(stripped));
+    } else {
+      copyFileSync(resolve(root, source), target);
+    }
   }
   return REVIEW_FIXTURE_FILES.map(([file]) => file);
 }

@@ -148,6 +148,62 @@ export async function publishAgentPresence(
  * Run `work` with the hosted connection's session on the page log. `ensureCurrent` runs before the
  * device state is saved (the connection may have been revoked meanwhile).
  */
+/**
+ * Persist only keys mutated since `startSeq` (covering put, putMany, delete, deleteMany,
+ * compareAndSwap, conditionalBatch, putAllIfEmpty, and putStreamIfEmpty via MemoryBytesStore's
+ * changelog, falling back to a full prefix scan if the changelog was reset).
+ */
+async function persistChangedStoreEntries(
+  t: Tendril,
+  store: MemoryBytesStore,
+  startSeq: number,
+  saved: ReadonlyMap<string, string>,
+  prefix: string,
+  signingSeedHex: string,
+  context: (key: string) => string,
+  storeRoom: (bytes: number) => Promise<void>,
+): Promise<void> {
+  const delta = await store.readChangesSince(startSeq);
+  const mutated: { key: string; value: Uint8Array }[] = [];
+  const removals: string[] = [];
+  if (delta.reset) {
+    const seen = new Set<string>();
+    for await (const entry of store.iteratePrefix('')) {
+      seen.add(entry.key);
+      mutated.push(entry);
+    }
+    for (const key of saved.keys()) if (!seen.has(key)) removals.push(key);
+  } else {
+    const touched = new Set<string>();
+    for (const change of delta.changes) touched.add(change.key);
+    for (const key of touched) {
+      const val = await store.get(key);
+      if (val !== null) mutated.push({ key, value: val });
+      else if (saved.has(key)) removals.push(key);
+    }
+  }
+  const sealedEntries = await Promise.all(mutated.map(async ({ key, value }) => {
+    const digest = await digestHex(value);
+    if (saved.get(key) === digest) return null;
+    const sealed = await sealHostedRequests(signingSeedHex, context(key), value);
+    return { key, sealed };
+  }));
+  const writes: { key: string; sealed: Uint8Array }[] = [];
+  let added = 0;
+  for (const item of sealedEntries) {
+    if (item === null) continue;
+    writes.push(item);
+    added += item.sealed.byteLength;
+  }
+  if (writes.length > 0 || removals.length > 0) {
+    await storeRoom(added);
+    t.transaction(() => {
+      for (const w of writes) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', prefix + w.key, w.sealed.slice().buffer);
+      for (const key of removals) t.db.run('DELETE FROM mcp_store WHERE k = ?', prefix + key);
+    });
+  }
+}
+
 export async function withHostedLogSession<T>(
   t: Tendril,
   row: HostedConnection,
@@ -176,35 +232,7 @@ export async function withHostedLogSession<T>(
   const context = (key: string) => `${t.tid}:${logId}:${row.grant_id}:${row.public_key}:device:${key}`;
 
   // The device's state, unsealed into RAM in parallel
-  const backing = new MemoryBytesStore();
-  const dirty = new Set<string>();
-  const deleted = new Set<string>();
-  const store: BytesStore = new Proxy(backing, {
-    get(target, prop, receiver) {
-      if (prop === 'put') {
-        return async (key: string, value: Uint8Array) => {
-          deleted.delete(key);
-          dirty.add(key);
-          return target.put(key, value);
-        };
-      }
-      if (prop === 'putMany') {
-        return async (items: readonly { key: string; value: Uint8Array }[]) => {
-          for (const item of items) { deleted.delete(item.key); dirty.add(item.key); }
-          return target.putMany ? target.putMany(items) : Promise.all(items.map(i => target.put(i.key, i.value))).then(() => undefined);
-        };
-      }
-      if (prop === 'delete') {
-        return async (key: string) => {
-          dirty.delete(key);
-          deleted.add(key);
-          return target.delete(key);
-        };
-      }
-      const value = Reflect.get(target, prop, receiver);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
+  const store = new MemoryBytesStore();
   const prefix = DEVICE_PREFIX(row.grant_id);
   const saved = new Map<string, string>();
   const rows = t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>('SELECT k, v FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix));
@@ -216,9 +244,10 @@ export async function withHostedLogSession<T>(
   }));
   for (const item of unsealed) {
     if (item === null) continue;
-    await backing.put(item.key, item.plain);
+    await store.put(item.key, item.plain);
     saved.set(item.key, item.digest);
   }
+  const startSeq = await store.latestChangeSeq();
 
   const service = logServiceHost(t).service;
   let closing = false;
@@ -252,33 +281,7 @@ export async function withHostedLogSession<T>(
     const value = await work(withStops(app), store);
     await app.sync();
     ensureCurrent();
-    // Only seal keys that actually changed during this call (avoids full-store scan & double SHA-256).
-    const mutated: { key: string; value: Uint8Array }[] = [];
-    for (const key of dirty) {
-      const val = await backing.get(key);
-      if (val !== null) mutated.push({ key, value: val });
-    }
-    const sealedEntries = await Promise.all(mutated.map(async ({ key, value }) => {
-      const digest = await digestHex(value);
-      if (saved.get(key) === digest) return null;
-      const sealed = await sealHostedRequests(material.signingSeedHex, context(key), value);
-      return { key, sealed };
-    }));
-    const writes: { key: string; sealed: Uint8Array }[] = [];
-    let added = 0;
-    for (const item of sealedEntries) {
-      if (item === null) continue;
-      writes.push(item);
-      added += item.sealed.byteLength;
-    }
-    const removals = [...deleted].filter(key => saved.has(key));
-    if (writes.length > 0 || removals.length > 0) {
-      await storeRoom(added);
-      t.transaction(() => {
-        for (const w of writes) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', prefix + w.key, w.sealed.slice().buffer);
-        for (const key of removals) t.db.run('DELETE FROM mcp_store WHERE k = ?', prefix + key);
-      });
-    }
+    await persistChangedStoreEntries(t, store, startSeq, saved, prefix, material.signingSeedHex, context, storeRoom);
     return value;
   } finally {
     closing = true;
@@ -335,35 +338,7 @@ export async function withCloudAgentLogSession<T>(
   const context = (key: string) => `${t.tid}:${logId}:cloud:${agent.agentId}:${identity.publicKeyHex}:device:${key}`;
   const prefix = CLOUD_DEVICE_PREFIX(agent.agentId);
 
-  const backing = new MemoryBytesStore();
-  const dirty = new Set<string>();
-  const deleted = new Set<string>();
-  const store: BytesStore = new Proxy(backing, {
-    get(target, prop, receiver) {
-      if (prop === 'put') {
-        return async (key: string, value: Uint8Array) => {
-          deleted.delete(key);
-          dirty.add(key);
-          return target.put(key, value);
-        };
-      }
-      if (prop === 'putMany') {
-        return async (items: readonly { key: string; value: Uint8Array }[]) => {
-          for (const item of items) { deleted.delete(item.key); dirty.add(item.key); }
-          return target.putMany ? target.putMany(items) : Promise.all(items.map(i => target.put(i.key, i.value))).then(() => undefined);
-        };
-      }
-      if (prop === 'delete') {
-        return async (key: string) => {
-          dirty.delete(key);
-          deleted.add(key);
-          return target.delete(key);
-        };
-      }
-      const value = Reflect.get(target, prop, receiver);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
+  const store = new MemoryBytesStore();
 
   const saved = new Map<string, string>();
   if (!agent.ephemeralGuest) {
@@ -380,10 +355,11 @@ export async function withCloudAgentLogSession<T>(
     }));
     for (const item of unsealed) {
       if (item === null) continue;
-      await backing.put(item.key, item.plain);
+      await store.put(item.key, item.plain);
       saved.set(item.key, item.digest);
     }
   }
+  const startSeq = await store.latestChangeSeq();
 
   const service = logServiceHost(t).service;
   let closing = false;
@@ -414,32 +390,7 @@ export async function withCloudAgentLogSession<T>(
     const value = await work(withStops(app), store);
     await app.sync();
     if (!agent.ephemeralGuest) {
-      const mutated: { key: string; value: Uint8Array }[] = [];
-      for (const key of dirty) {
-        const val = await backing.get(key);
-        if (val !== null) mutated.push({ key, value: val });
-      }
-      const sealedEntries = await Promise.all(mutated.map(async ({ key, value }) => {
-        const digest = await digestHex(value);
-        if (saved.get(key) === digest) return null;
-        const sealed = await sealHostedRequests(agent.signingSeedHex, context(key), value);
-        return { key, sealed };
-      }));
-      const writes: { key: string; sealed: Uint8Array }[] = [];
-      let added = 0;
-      for (const item of sealedEntries) {
-        if (item === null) continue;
-        writes.push(item);
-        added += item.sealed.byteLength;
-      }
-      const removals = [...deleted].filter(key => saved.has(key));
-      if (writes.length > 0 || removals.length > 0) {
-        await storeRoom(added);
-        t.transaction(() => {
-          for (const w of writes) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', prefix + w.key, w.sealed.slice().buffer);
-          for (const key of removals) t.db.run('DELETE FROM mcp_store WHERE k = ?', prefix + key);
-        });
-      }
+      await persistChangedStoreEntries(t, store, startSeq, saved, prefix, agent.signingSeedHex, context, storeRoom);
     }
     return value;
   } finally {

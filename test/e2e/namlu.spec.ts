@@ -2,9 +2,12 @@
  * The Namlu helper in a real browser: the connect window, the real callback page on the page's
  * origin, cross-origin queries and the change stream, against the in-memory Namlu over HTTP.
  */
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { stripTypeScriptTypes } from "node:module";
 import { expect, test } from "@playwright/test";
+import { rewriteRelativeToMjs } from "../../scripts/lib/package-types.ts";
 import { NAMLU_CALLBACK_PATH, namluCallback } from "../../server/src/namlu-callback";
 // @ts-expect-error an untyped test helper
 import { fakeNamlu, TRIPS } from "../../scripts/test/helpers/fake-namlu.ts";
@@ -75,7 +78,12 @@ async function pageServer(service: string) {
       const response = await namluCallback(new Request(url, { method: req.method }));
       res.writeHead(response.status, Object.fromEntries(response.headers)).end(await response.text());
     } else if (/^\/(helpers|vendor)\/[\w/-]+\.m?js$/u.test(url.pathname)) {
-      res.writeHead(200, { "content-type": "text/javascript" }).end(await readFile(new URL(`../../docs/tutorial/shared${url.pathname}`, import.meta.url)));
+      const tsPath = url.pathname.endsWith(".mjs") ? `${url.pathname.slice(0, -4)}.ts` : null;
+      const tsUrl = tsPath ? new URL(`../../docs/tutorial/shared${tsPath}`, import.meta.url) : null;
+      const body = tsUrl && existsSync(tsUrl)
+        ? rewriteRelativeToMjs(stripTypeScriptTypes(await readFile(tsUrl, "utf8"), { mode: "strip" }))
+        : await readFile(new URL(`../../docs/tutorial/shared${url.pathname}`, import.meta.url));
+      res.writeHead(200, { "content-type": "text/javascript" }).end(body);
     }
     else res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end(({ "/reader": READER, "/payer": PAYER }[url.pathname] ?? PAGE)(service));
   });

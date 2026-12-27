@@ -18,17 +18,6 @@ export const newAgentId = () => "ag_" + randomB32(26);
 export const newBroadcastId = () => "bc_" + randomB32(26);
 export const newLinkId = () => "l_" + randomB32(10);
 
-/** Six decimal digits, uniformly distributed. */
-export function sixDigits(): string {
-  const buf = new Uint32Array(1);
-  // Rejection sampling to avoid modulo bias.
-  for (;;) {
-    crypto.getRandomValues(buf);
-    const v = buf[0]!;
-    if (v < 4_294_000_000) return String(v % 1_000_000).padStart(6, "0");
-  }
-}
-
 export const TENDRIL_ID_RE = /^[a-z2-7]{12}$/;
 export const PAGE_KEY_RE = /^[a-z2-7]{26}$/;
 export const AGENT_TOKEN_RE = /^ta_[a-z2-7]{32}$/;

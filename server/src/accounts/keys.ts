@@ -157,11 +157,6 @@ export function renderRecoveryBody(view: RecoveryView): { body: string; script: 
   return { body, script };
 }
 
-export function renderRecoveryHtml(view: RecoveryView): string {
-  const { body, script } = renderRecoveryBody(view);
-  return renderShell({ title: "Home recovery", body, script, brand: brandMark(undefined, "/?home=1") });
-}
-
 export async function dashboard(req: Request, env: Env, url: URL): Promise<Response> {
   const session = await serviceSession(req, env, true, true);
   if (!session || !env.ACCOUNTS) {

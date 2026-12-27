@@ -168,15 +168,3 @@ export async function humanMemberKeyTest(t: Tendril): Promise<((key: string) => 
     return allowGuests;
   };
 }
-
-/**
- * A test for "this author key is a device of the page's owner account", from the log's authority
- * registers: attested as the owner's account and not revoked. Null when the page has no owner or no
- * log, or is in paranoid mode (approval admission).
- */
-export async function ownerKeyTest(t: Tendril): Promise<((key: string) => boolean) | null> {
-  const owner = t.db.get<string | null>('owner_account', null);
-  const regs = await pageLogRegisters(t);
-  if (!owner || regs === null || regs.admissionMode === 'approval') return null;
-  return (key) => { const id = principalOfSubject(deviceSubjectOf(key)); return !regs.revoked.has(id) && accountOfDevice(regs, id) === owner; };
-}

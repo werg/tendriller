@@ -141,9 +141,11 @@ export async function checkCreationIp(env: Env, req: Request): Promise<{ ip: str
 /** Returns a compensation action to call if anonymous creation fails. */
 export async function reserveCreationIp(env: Env, req: Request): Promise<() => Promise<void>> {
   const db = env.ACCOUNTS, { ip, day } = await checkCreationIp(env, req);
+  const parsed = Number(env.CREATION_IP_DAILY_LIMIT);
+  const limit = Number.isInteger(parsed) && parsed > 0 ? parsed : 30;
   const row = await db.prepare(`INSERT INTO creation_ip (ip, day, count) VALUES (?, ?, 1)
-    ON CONFLICT(ip, day) DO UPDATE SET count = count + 1 WHERE count < 30 RETURNING count`)
-    .bind(ip, day).first<{ count: number }>();
+    ON CONFLICT(ip, day) DO UPDATE SET count = count + 1 WHERE count < ? RETURNING count`)
+    .bind(ip, day, limit).first<{ count: number }>();
   if (!row) throw new HttpError(429, "rate_limited", "Daily creation limit reached");
   return async () => { await db.prepare("UPDATE creation_ip SET count = count - 1 WHERE ip = ? AND day = ? AND count > 0").bind(ip, day).run(); };
 }

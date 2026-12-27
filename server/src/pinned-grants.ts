@@ -54,6 +54,3 @@ function remember(key: string, grant: PinnedGrant | null, now: number, ttl: numb
   }
   kept.set(key, { until: now + ttl, grant });
 }
-
-/** Tests: forget every kept grant. */
-export function clearPinnedGrants(): void { kept.clear(); }

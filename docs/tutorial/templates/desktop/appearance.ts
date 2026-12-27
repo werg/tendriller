@@ -2,11 +2,12 @@
 // window chrome style, and instance name/description. Works identically in Private Persisted
 // mode (stored in Chronolog's local private persisted branch + mirrored to localStorage for
 // zero-flicker paint) and Shared mode (synced via `wm.setDesktopMeta` + `PATCH _tendril/room-meta`).
-import { PALETTE } from './desktop-design.ts';
 import { desktopSounds } from './desktop-sounds.ts';
 
 const THEME = 'chronolog.desktop.theme';
 const MOTION = 'chronolog.desktop.motion';
+/** `--os-paper` of each theme (index.html), for the browser's own bars. */
+const PAPER = { light: '#f7f3e8', dark: '#0e1612' };
 const privateMetaKey = () => 'chronolog.desktop.privateMeta:' + (globalThis.location?.pathname ?? '/');
 
 const read = (key: string): string | null => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -153,7 +154,7 @@ export function mountAppearance(doc: Document = document) {
     if (chrome && chrome !== 'glass') root.dataset.chrome = chrome;
     else delete root.dataset.chrome;
     const meta = doc.querySelector('meta[name=theme-color]') as HTMLMetaElement | null;
-    if (meta) meta.content = dark ? (PALETTE.dark.paper ?? '') : (PALETTE.light.paper ?? '');
+    if (meta) meta.content = PAPER[dark ? 'dark' : 'light'];
     if (motion === 'system') delete root.dataset.motion; else root.dataset.motion = motion;
   }
   scheme.addEventListener('change', paint);

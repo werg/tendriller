@@ -7,7 +7,7 @@ const indexRow = (id: string) =>
   env.ACCOUNTS.prepare('SELECT open_readers, open_writers FROM tendrils WHERE id = ?').bind(id)
     .first<{ open_readers: number; open_writers: number }>();
 
-async function seed(id: string, owner: string, indexOpenReaders: 0 | 1, objectOpenReaders: boolean) {
+async function seed(id: string, owner: string, indexOpenReaders: 0 | 1, objectOpenReaders: boolean, objectOpenWriters = false) {
   await env.ACCOUNTS.prepare('INSERT OR IGNORE INTO accounts (id, created_at) VALUES (?, ?)').bind(owner, Date.now()).run();
   await env.ACCOUNTS.prepare('INSERT INTO tendrils (id, owner_account, created_at, open_readers) VALUES (?, ?, ?, ?)')
     .bind(id, owner, Date.now(), indexOpenReaders).run();
@@ -15,6 +15,7 @@ async function seed(id: string, owner: string, indexOpenReaders: 0 | 1, objectOp
     t.db.set('id', id);
     t.db.set('owner_account', owner);
     t.db.set('open_readers', objectOpenReaders);
+    t.db.set('open_writers', objectOpenWriters);
     t.db.set('application', { id: 'a'.repeat(64) });
     t.db.run("INSERT INTO links (id, key, key_hash, role, label, created_at, expires_at) VALUES ('l_main', 'fixture', 'fixture', 'owner', 'main', ?, NULL)", t.now());
     const summary = await pageSummary(t, true);
@@ -40,5 +41,12 @@ describe('page summary visibility', () => {
     expect((await indexRow('sumvisprvaaa'))?.open_readers).toBe(0);
     const home = await ownedPageSummaries(env, 'acct_sumvis_prv', ['sumvisprvaaa']);
     expect(home.get('sumvisprvaaa')).toMatchObject({ open_readers: false, visibility: 'private' });
+  });
+
+  it('does not show a page as open to write from a stale object copy after the log closed it', async () => {
+    await seed('sumviswrtaaa', 'acct_sumvis_wrt', 1, true, true);
+    expect(await indexRow('sumviswrtaaa')).toEqual({ open_readers: 1, open_writers: 0 });
+    const home = await ownedPageSummaries(env, 'acct_sumvis_wrt', ['sumviswrtaaa']);
+    expect(home.get('sumviswrtaaa')).toMatchObject({ open_writers: false, visibility: 'public-read' });
   });
 });

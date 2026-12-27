@@ -49,7 +49,7 @@ import { DEFAULT_TRANSITORY_PARTICIPANT_CAP, handleForkStatusUpdate, parseRoomSt
 import { sweepNotaryGarbage } from './log-r2-store';
 import { releasePageImages } from './log-builtins';
 import { releasePageFiles, storedFileObject } from './shared-files';
-import { centralDue, deliverCentralIfDue, endSignInKey, settleSignInLink } from './central-access';
+import { endSignInKey, settleSignInLink } from './central-access';
 import { pageHostKey } from './host-keys';
 import { handleHomeDelegationInternal, homeAllowsAccount, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
@@ -1879,8 +1879,6 @@ export class Tendril extends DurableObject<Env> {
     const expires = this.expiresAt();
     const procDue = nextProcDeadline(this);
     if (procDue !== null) times.push(procDue);
-    // A Home's following pages a push missed (home-delegation.ts)
-    const keysDue=centralDue(this); if(keysDue!==null) times.push(keysDue);
     // The host's anchoring duty on a page with host finality (log-anchors.ts)
     const anchorDue = anchorDutyDue(this); if (anchorDue !== null) times.push(anchorDue);
     const followersDue = nextFollowerDeadline(this);
@@ -1913,7 +1911,6 @@ export class Tendril extends DurableObject<Env> {
       const due = this.expiresAt();
       if (due !== null && due <= this.now() && !lifetimeChangePending(this)) { await this.destroy(); return; }
       if (this.ctx.getWebSockets('log-signals').length) await holdSignalLease(this);
-      await deliverCentralIfDue(this);
       try { await runPageAnchorDuty(this); }
       catch (error) { console.error('Anchoring the page log remains pending', error); }
       try { await retryBehindFollowers(this); }

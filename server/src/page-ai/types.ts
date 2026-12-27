@@ -29,18 +29,6 @@ export const DEFAULT_PAGE_AI_TASKS: Readonly<PageAiTasks> = Object.freeze({
   audio: true,
 });
 
-/**
- * Unified AI Compute Unit weights (shared with Cloud Agent turns in `usage_periods.cloud_agent_turns`).
- * BYOK calls always charge 0 hosted units.
- */
-export const PAGE_AI_UNIT_COSTS: Readonly<Record<PageAiTaskKind, number>> = Object.freeze({
-  chat: 1,
-  decide: 1,
-  embed: 1,
-  audio: 1,
-  image: 3,
-});
-
 export const DEFAULT_PAGE_AI_MODELS = Object.freeze({
   chat: DEFAULT_WORKERS_AI_MODEL,
   decide: "@cf/zai-org/glm-4.7-flash",
