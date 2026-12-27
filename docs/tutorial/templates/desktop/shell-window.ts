@@ -17,7 +17,7 @@ import { procWindowKind, unlistedNote, unlistedRunning, windowlessRow, windowles
 import type { RunningEntry } from './window-close.ts';
 import type { DesktopContext, DesktopOs, DesktopWindow, WindowController } from './page.ts';
 import { OS_BROWSER_ENV, parseBrowserLaunchCommand } from './browser-launch.ts';
-import { extractOpenUrls } from '@tendriller/kit/helpers/xterm-terminal';
+import { extractOpenUrls } from '@tendriller/kit/helpers/terminal-osc';
 import { programs } from '@tendriller/kit/helpers/terminal-who';
 
 export type { DesktopContext, DesktopWindow, ProcRecord, DesktopOs };

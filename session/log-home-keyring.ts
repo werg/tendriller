@@ -199,17 +199,18 @@ async function linkKeyring(
   if (typeof homeInbox !== 'string' || !WRAP_KEY.test(homeInbox) || typeof seal !== 'function') return null;
   const groups = app.session.authority?.latest().registers.groups;
   if (!groups?.size || app.admissionMode === 'approval') return null;
+  const inbox = await homeInboxId(homeInbox);
+  const idOf = (k: string) => principalOfSubject(deviceSubjectOf(k));
+  const sealedMember = (stored: HomeSealRef | null | undefined) =>
+    stored?.inbox === inbox ? homeKeyrings(app).find(m => m.principalHex === idOf(stored.keyring)) : undefined;
+  // The host's hint names this Home's keyring, and it is the only one: nothing to do (check before
+  // `can('admin')` so an unconfirmed owner device doesn't spin a 16-minute `linkLater` poll loop).
+  if (sealHint && homeKeyrings(app).length === 1 && sealedMember(sealHint)) return null;
   if (!app.can('admin')) return expectAdmin ? { pending: true } : null;
   const holding = [...groups].filter(([group]) => app.holdsGroup(group));
   if (!holding.length || app.status.awaitingKeys || holding.some(([group, g]) => app.session.getGroupKey(group, g.currentEpoch) === null)) {
     return { pending: true };
   }
-  const inbox = await homeInboxId(homeInbox);
-  const idOf = (k: string) => principalOfSubject(deviceSubjectOf(k));
-  const sealedMember = (stored: HomeSealRef | null | undefined) =>
-    stored?.inbox === inbox ? homeKeyrings(app).find(m => m.principalHex === idOf(stored.keyring)) : undefined;
-  // The host's hint names this Home's keyring, and it is the only one: nothing to do
-  if (sealHint && homeKeyrings(app).length === 1 && sealedMember(sealHint)) return null;
   let stored = await seal().catch(() => undefined);
   if (stored === undefined) return null; // offline: the next open links
   let synced = false;

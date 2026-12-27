@@ -51,10 +51,12 @@ export interface ChunkModule {
   names: string[];
   edits: ModuleEdit[];
   waits: boolean;
+  hasExportAll: boolean;
 }
 
 export interface PlanGroupsOptions {
   roots: string[][];
+  lazyRoots?: string[][];
   entries: Set<string>;
   minimum: number;
   share: number;
@@ -65,6 +67,10 @@ export interface GroupChunksOptions {
   entries: string[];
   chunks: string[];
   roots: string[][];
+  /** Dynamic-only chunk roots: grouped apart without ever splitting any chunk statically reached by `roots`. */
+  lazyRoots?: string[][];
+  /** Inline dynamic `import("./stub.mjs")` targeting a joined group directly to the group file (zero stub RTT). */
+  inlineLazy?: boolean;
   minify?: boolean;
   minimum?: number;
   share?: number;
@@ -79,9 +85,10 @@ const exportName = (node: EstreeNode): string => node.type === 'Identifier' ? (n
 function read(directory: string, file: string): ChunkModule {
   const source = readFileSync(join(directory, file), 'utf8');
   const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module' }) as unknown as EstreeNode;
-  const module: ChunkModule = { file, source, size: Buffer.byteLength(source), imports: [], lazy: [], names: [], edits: [], waits: false };
+  const module: ChunkModule = { file, source, size: Buffer.byteLength(source), imports: [], lazy: [], names: [], edits: [], waits: false, hasExportAll: false };
   const resolve = (specifier: string): string => posix.join(posix.dirname(file), specifier);
   for (const node of tree.body ?? []) {
+    if (node.type === 'ExportAllDeclaration') module.hasExportAll = true;
     if (node.type === 'ExportNamedDeclaration') {
       for (const specifier of node.specifiers ?? []) if (specifier.exported) module.names.push(exportName(specifier.exported));
       const decls = node.declaration?.declarations ?? (node.declaration ? [node.declaration] : []);
@@ -164,7 +171,7 @@ function short(index: number): string {
 /**
  * Which chunks to join. Each group is a set of files that become one.
  */
-export function planGroups(modules: Map<string, ChunkModule>, { roots, entries, minimum, share }: PlanGroupsOptions): { groups: string[][]; ordered: string[] } {
+export function planGroups(modules: Map<string, ChunkModule>, { roots, lazyRoots = [], entries, minimum, share }: PlanGroupsOptions): { groups: string[][]; ordered: string[] } {
   const closure = (from: string[], edges: (file: string) => string[]): Set<string> => {
     const seen = new Set(from);
     const queue = [...from];
@@ -175,6 +182,7 @@ export function planGroups(modules: Map<string, ChunkModule>, { roots, entries, 
   };
   const imports = (file: string): string[] => modules.get(file)?.imports ?? [];
   const reached = roots.map(files => closure(files, imports));
+  const lazyReached = lazyRoots.map(files => closure(files, imports));
   // What can be opened with nothing loaded yet: the public entries.
   const needs = [...entries].map(file => {
     const files = closure([file], imports);
@@ -216,10 +224,20 @@ export function planGroups(modules: Map<string, ChunkModule>, { roots, entries, 
     imports(file).forEach(visit);
     ordered.push(file);
   };
-  [...roots.flat(), ...modules.keys()].forEach(visit);
+  [...roots.flat(), ...lazyRoots.flat(), ...modules.keys()].forEach(visit);
   for (const file of ordered) {
-    const signature = reached.map(files => files.has(file) ? '1' : '0').join('');
-    if (entries.has(file) || !signature.includes('1') || (modules.get(file) as ChunkModule).waits) continue;
+    const staticSig = reached.map(files => files.has(file) ? '1' : '0').join('');
+    let signature: string;
+    if (staticSig.includes('1')) {
+      signature = `s:${staticSig}`;
+    } else if (lazyReached.length > 0) {
+      const lazySig = lazyReached.map(files => files.has(file) ? '1' : '0').join('');
+      if (!lazySig.includes('1')) continue;
+      signature = `l:${lazySig}`;
+    } else {
+      continue;
+    }
+    if (entries.has(file) || (modules.get(file) as ChunkModule).waits) continue;
     const groups = bySignature.get(signature) ?? [];
     bySignature.set(signature, groups);
     const single = groupOf.get(file) as string[];
@@ -241,10 +259,10 @@ export function planGroups(modules: Map<string, ChunkModule>, { roots, entries, 
 /**
  * Join chunks of an esbuild output in place.
  */
-export async function groupChunks({ directory, entries, chunks, roots, minify = true, minimum = 16 * 1024, share = 0.1 }: GroupChunksOptions): Promise<{ groups: number; joined: number; stubs: number }> {
+export async function groupChunks({ directory, entries, chunks, roots, lazyRoots = [], inlineLazy = false, minify = true, minimum = 16 * 1024, share = 0.1 }: GroupChunksOptions): Promise<{ groups: number; joined: number; stubs: number; groupPaths: ReadonlyMap<string, string> }> {
   const modules = new Map<string, ChunkModule>([...entries, ...[...chunks].sort()].map(file => [file, read(directory, file)]));
   const entrySet = new Set(entries);
-  const { groups } = planGroups(modules, { roots, entries: entrySet, minimum, share });
+  const { groups } = planGroups(modules, { roots, lazyRoots, entries: entrySet, minimum, share });
 
   // Each member's exports get names that are unique within its group.
   const member = new Map<string, { group: string[]; names: Map<string, string> }>();
@@ -280,14 +298,33 @@ export async function groupChunks({ directory, entries, chunks, roots, minify = 
     : hashed(stemOf(file), file, identity.get(unitOf(file)) as string);
 
   const stubs = new Set<string>();
+  const validIdent = /^[$_\p{ID_Start}][$\u200c\u200d\p{ID_Continue}]*$/u;
   const rewrite = (module: ChunkModule, at: string, keep?: Set<string>): string => {
     let source = '';
     let from = 0;
-    for (const edit of [...module.edits].sort((a, b) => a.start - b.start)) {
+    const editRange = (edit: ModuleEdit): { start: number; end: number; inline: boolean } => {
+      if (
+        inlineLazy &&
+        edit.kind === 'lazy' &&
+        edit.node.type === 'ImportExpression' &&
+        member.has(edit.target) &&
+        !(modules.get(edit.target)?.hasExportAll ?? false)
+      ) {
+        return { start: edit.node.start, end: edit.node.end, inline: true };
+      }
+      return { start: edit.start, end: edit.end, inline: false };
+    };
+    for (const edit of [...module.edits].sort((a, b) => editRange(a).start - editRange(b).start)) {
       if (keep?.has(edit.target)) continue;
       const joined = member.get(edit.target);
+      const range = editRange(edit);
       let text: string;
-      if (edit.kind === 'import' && joined && edit.specifiers) {
+      if (range.inline && joined) {
+        const path = JSON.stringify(relative(at, groupPath(joined.group)));
+        const pairs = [...joined.names].map(([orig, renamed]) =>
+          `${validIdent.test(orig) ? orig : JSON.stringify(orig)}:m.${renamed}`).join(',');
+        text = `(import(${path}).then(m=>({${pairs}})))`;
+      } else if (edit.kind === 'import' && joined && edit.specifiers) {
         const path = JSON.stringify(relative(at, groupPath(joined.group)));
         const names = edit.specifiers.map(({ imported, local }) => ({ name: joined.names.get(imported) as string, local }));
         text = edit.node.type === 'ImportDeclaration'
@@ -299,8 +336,8 @@ export async function groupChunks({ directory, entries, chunks, roots, minify = 
         const span = edit.kind === 'lazy' ? edit : (edit.node.source as EstreeNode);
         text = module.source.slice(edit.start, span.start) + JSON.stringify(relative(at, pathOf(edit.target))) + module.source.slice(span.end, edit.end);
       }
-      source += module.source.slice(from, edit.start) + text;
-      from = edit.end;
+      source += module.source.slice(from, range.start) + text;
+      from = range.end;
     }
     return source + module.source.slice(from);
   };
@@ -342,5 +379,7 @@ export async function groupChunks({ directory, entries, chunks, roots, minify = 
   }
   for (const file of chunks) rmSync(join(directory, file));
   for (const [file, source] of output) writeFileSync(join(directory, file), source);
-  return { groups: groups.length, joined: member.size, stubs: stubs.size };
+  const groupPaths = new Map<string, string>();
+  for (const [file, info] of member) groupPaths.set(file, groupPath(info.group));
+  return { groups: groups.length, joined: member.size, stubs: stubs.size, groupPaths };
 }

@@ -678,7 +678,9 @@ export async function handleStatelessLogRoute(
       invalidateNotaryPage(tid);
       const changed = (a: unknown, b: unknown) => encodeLogWire(a) !== encodeLogWire(b);
       const central = [...after.keyringScopes.values(), ...before.keyringScopes.values()].includes(CENTRAL_KEYRING_SCOPE);
+      const bindingsChanged = changed(before.bindings, after.bindings);
       if (
+        bindingsChanged ||
         changed(before.sources, after.sources) ||
         changed(orgGroupGrantsOf(before), orgGroupGrantsOf(after)) ||
         changed(before.routes, after.routes) ||
@@ -692,7 +694,11 @@ export async function handleStatelessLogRoute(
         const keysFor = central && joiner !== null && res.ok ? joiner : null;
         const sync = await room(env, tid, 'sync-authority', {
           method: 'POST',
-          body: JSON.stringify({ previousRequests: [...before.recoveryRequests.keys()], ...(keysFor ? { keysFor } : {}) }),
+          body: JSON.stringify({
+            previousRequests: [...before.recoveryRequests.keys()],
+            ...(keysFor ? { keysFor } : {}),
+            ...(bindingsChanged ? { bindingsChanged: true } : {}),
+          }),
         });
         if (!sync.ok) throw new HttpError(503, 'authority_sync_failed');
         if (keysFor) answer = await withJoinKeys(res, sync);

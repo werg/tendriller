@@ -94,7 +94,7 @@ export async function bootPrivateShell({
     const maybeMountUnlockDevices = (st: AdmissionState): void => {
       if (mountingApp) return;
       const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'removed' ||
-        (st.phase === 'admitted' && st.keysLate === true));
+        (st.phase === 'admitted' && (st.keysLate === true || (st.waitingForKeys === true && !st.centralAccess && st.homeSharing === true))));
       if (!needsUnlock) {
         cleanupUnlockDevices();
         return;

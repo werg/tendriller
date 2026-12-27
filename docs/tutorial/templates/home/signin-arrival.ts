@@ -302,6 +302,7 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
                   const assertion = (await call('homeFacets.answerChallenge', {
                     challenge,
                     facetId: selectedFacet.facetId,
+                    ...(selectedFacet.kind === 'named' && challenge.namedProof ? { namedProof: challenge.namedProof } : {}),
                     ...(selectedFacet.kind === 'zk_pseudonym' && labelInput.value.trim() ? { displayLabel: labelInput.value.trim() } : {}),
                   })) as Record<string, unknown>;
                   settled = true;

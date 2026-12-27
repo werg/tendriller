@@ -747,17 +747,35 @@ export async function ensurePublishRole(
   throw failure('publish_role_pending', `This agent may not publish "${slug}" yet: no device that administers the page has given it the role. Ask the owner to open ${address} and leave it open, then run this again. If the owner allowed only chat and edits, ask again with \`tendril connect ${page.page.id} --role operator\`.`, 75);
 }
 
-/** Best-effort auto-checkpoint of domains past `minDelta` settled entries since their last checkpoint. */
+/** Best-effort auto-checkpoint of domains past `minDelta` settled entries since their last checkpoint (or any settled entry when `checkpointed === 0`). */
 async function checkpointSessionIfDue(
   session: PublishSession,
-  { domain = null, minDelta = 64 }: { domain?: string | null; minDelta?: number } = {},
+  { domain = null, minDelta = 64, waitForFinalMs = 0 }: { domain?: string | null; minDelta?: number; waitForFinalMs?: number } = {},
 ): Promise<unknown[]> {
   if (typeof session?.extensions?.call !== 'function') return [];
   if (minDelta > 0) {
-    const status = await session.extensions.call('log.checkpointStatus', []).catch(() => null);
+    type CpStatus = { domain: string; tip?: number; checkpointed?: number; unfinal?: number | null };
+    const readStatus = () => session.extensions!.call('log.checkpointStatus', []).catch(() => null) as Promise<CpStatus[] | null>;
+    let status = await readStatus();
     if (!Array.isArray(status)) return [];
-    const due = (status as { domain: string; tip?: number; checkpointed?: number }[])
-      .filter(s => (!domain || s.domain === domain) && ((s.tip ?? 0) - (s.checkpointed ?? 0)) >= minDelta);
+    const relevant = (list: CpStatus[]) => list.filter(s => !domain || s.domain === domain);
+    const isDue = (s: CpStatus) => (s.checkpointed ?? 0) === 0
+      ? (s.tip ?? 0) >= 1
+      : ((s.tip ?? 0) - (s.checkpointed ?? 0)) >= minDelta;
+    // Right after first publish, host finality anchoring may still be settling (quietMs 500 ms,
+    // intervalMs 5 s): wait briefly so a brand-new encrypted page gets its initial checkpoint
+    // instead of forcing every cold open to replay from genesis.
+    if (waitForFinalMs > 0 && relevant(status).some(s => (s.checkpointed ?? 0) === 0 && !isDue(s))) {
+      const deadline = Date.now() + waitForFinalMs;
+      while (Date.now() < deadline) {
+        await new Promise(resolveWait => setTimeout(resolveWait, 400));
+        const next = await readStatus();
+        if (!Array.isArray(next)) break;
+        status = next;
+        if (relevant(status).every(s => (s.checkpointed ?? 0) > 0 || isDue(s))) break;
+      }
+    }
+    const due = relevant(status).filter(isDue);
     if (due.length === 0) return [];
     const out: unknown[] = [];
     for (const item of due) {
@@ -1135,7 +1153,7 @@ async function publishEncryptedPlan(
       error,
     );
   }) as Published;
-  if (!paranoid) await checkpointSessionIfDue(session).catch(() => {});
+  if (!paranoid) await checkpointSessionIfDue(session, { waitForFinalMs: 6_000 }).catch(() => {});
   return {
     ...published,
     build: {

@@ -3825,10 +3825,20 @@ function acceptGuardianInvite(state: AdmissionState): void {
     .catch((error: unknown) => toast(`Couldn’t accept the invitation: ${messageOf(error) ?? error}`, { tone: 'danger' }));
 }
 
+let hostedAutoRecoveryAttempted = false;
 function renderAdmissionRecoveryBanner(state: AdmissionState): void {
   const reads = (at: AdmissionState | null) => at?.phase === 'admitted' && !waitsForKeys(at);
   const changed = reads(admissionState) !== reads(state);
   admissionState = state;
+  // On a fresh browser opening Personal Home directly under "Automatic" (`hosted` recovery),
+  // open the hosted `access`/`vault` recovery copy automatically instead of stalling 4 s on the
+  // manual "Recover Home" banner (mirrors `connect-arrival.ts` / `signin-arrival.ts`).
+  if (scopeParam === 'account' && state?.phase === 'admitted' && state.waitingForKeys && state.homeRecoveryEnabled && !hostedAutoRecoveryAttempted) {
+    hostedAutoRecoveryAttempted = true;
+    void homeCall('homeRecovery.methods')
+      .then((methods: unknown) => (methods as { hosted?: boolean } | null | undefined)?.hosted ? homeCall('homeRecovery.openHosted', true) : undefined)
+      .catch(() => {});
+  }
   // Whoever opened this tab before the device was let in sees it fill once it is
   if (changed && activeTab === 'facets') void refreshFacetsPanel();
   updateAccessSetup();

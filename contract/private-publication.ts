@@ -26,6 +26,7 @@
 // loader lists and opens releases through them, and `tendril page publish` publishes through them.
 // Group keys never leave the session that holds them.
 import type { DomainRecord, LogApplicationSession } from '@chronolog/peer-session';
+import { bytesToHex, concatBytes, encodeCanonicalCbor, hexToBytes, sha256Sync, utf8 } from '@chronolog/peer-session/canonical';
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import { putContentBatch, type ContentRef } from './content-batch.ts';
 
@@ -280,6 +281,48 @@ const contentIdOf = (
 /** The prefix of a private release's identity (`tree:sha256-<hex>`): not a content reference, as no node is stored. */
 export const PRIVATE_TREE_PREFIX = 'tree:sha256-';
 
+function compareCodePoints(left: string, right: string): number {
+  const len = Math.min(left.length, right.length);
+  for (let i = 0; i < len;) {
+    const lc = left.codePointAt(i) as number;
+    const rc = right.codePointAt(i) as number;
+    if (lc !== rc) return lc < rc ? -1 : 1;
+    i += lc > 0xffff ? 2 : 1;
+  }
+  return left.length - right.length;
+}
+
+const CAS_DOMAIN_NAME = utf8('chronolog/cas/v1');
+const CAS_DOMAIN_PREFIX = (() => {
+  const prefix = new Uint8Array(4 + CAS_DOMAIN_NAME.length + 1);
+  new DataView(prefix.buffer).setUint32(0, CAS_DOMAIN_NAME.length, false);
+  prefix.set(CAS_DOMAIN_NAME, 4);
+  prefix[4 + CAS_DOMAIN_NAME.length] = 0;
+  return prefix;
+})();
+
+function computeCasHash(bytes: Uint8Array, links: readonly string[] = []): string {
+  const unique = links.length <= 1 ? links : [...new Set(links)].sort();
+  return bytesToHex(sha256Sync(concatBytes(CAS_DOMAIN_PREFIX, encodeCanonicalCbor([bytes, unique.map(hexToBytes)]))));
+}
+
+function normalizeTreePath(input: string): string {
+  if (typeof input !== 'string' || input.length === 0 || input.length > 512) {
+    throw new Error(`CAS_PATH_INVALID:${String(input)}`);
+  }
+  const normalized = input.replaceAll('\\', '/').replace(/^\.\//u, '');
+  if (normalized.startsWith('/') || normalized.endsWith('/') || normalized.includes('\0')) {
+    throw new Error(`CAS_PATH_INVALID:${input}`);
+  }
+  const parts = normalized.split('/');
+  for (const part of parts) {
+    if (part.length === 0 || part === '.' || part === '..') {
+      throw new Error(`CAS_PATH_INVALID:${input}`);
+    }
+  }
+  return parts.join('/');
+}
+
 /**
  * A private release's identity: the hash of the `chronolog-tree/v1` of its files (path -> its
  * content manifest), as `tree:sha256-<hex>`. The node is never stored or published (its entries
@@ -287,15 +330,24 @@ export const PRIVATE_TREE_PREFIX = 'tree:sha256-';
  * nowhere (`content:undeclared`).
  */
 export async function privateReleaseTreeRoot(files: readonly PrivateReleaseFile[]): Promise<string> {
-  const { computeCasHash, encodeTreeNode } = await loadKernelMod();
-  const entries: Record<string, string> = {};
-  for (const file of [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+  const rawEntries: [string, string][] = [];
+  for (const file of files) {
     const id = contentIdOf(file?.content);
     if (!id) throw fail('private_release_invalid', `File ${file?.path} names no content.`);
-    entries[file.path] = `cas:sha256-${id}`;
+    rawEntries.push([file.path, id]);
   }
-  const node = encodeTreeNode({ format: 'chronolog-tree/v1', entries });
-  return `${PRIVATE_TREE_PREFIX}${computeCasHash(node.bytes, node.links)}`;
+  rawEntries.sort((a, b) => compareCodePoints(a[0], b[0]));
+  const entriesMap = new Map<string, string>();
+  const linkSet = new Set<string>();
+  for (const [rawPath, id] of rawEntries) {
+    entriesMap.set(normalizeTreePath(rawPath), `cas:sha256-${id}`);
+    linkSet.add(id);
+  }
+  const bytes = encodeCanonicalCbor(new Map<string, string | Map<string, string>>([
+    ['entries', entriesMap],
+    ['format', 'chronolog-tree/v1'],
+  ]));
+  return `${PRIVATE_TREE_PREFIX}${computeCasHash(bytes, [...linkSet].sort())}`;
 }
 
 /**
@@ -676,9 +728,11 @@ function getOpenedCache(app: LogApplicationSession): Map<string, Promise<OpenedP
   return cache;
 }
 
+const PACK_MAX_ROOTS = 4;
+
 /**
- * Batch-prefetch all missing CAS roots (manifests + linked ciphertext chunks) for `files` in ONE
- * closure-enabled `fetchContent` RPC instead of 2 × N serial round trips per file.
+ * Batch-prefetch all missing CAS roots (manifests + linked ciphertext chunks) for `files` in
+ * closure-enabled `fetchContent` RPCs instead of 2 × N serial round trips per file.
  */
 async function prefetchReleaseContent(app: LogApplicationSession, files: readonly PrivateReleaseFile[]): Promise<void> {
   if (typeof app?.session?.fetchContent !== 'function' || !app?.cas?.getRaw) return;
@@ -690,15 +744,29 @@ async function prefetchReleaseContent(app: LogApplicationSession, files: readonl
     if (raw === null) missing.push(id);
   }));
   if (missing.length === 0) return;
-  // Fetch manifests AND linked ciphertext chunks in one closure-enabled round trip.
-  await app.session.fetchContent(missing).catch(() => {});
+  // Pass `isPublic: true` so checkpoint-booted private pages don't fail Chronolog's `askable()`
+  // filter (encrypted release manifests live in public ciphertext CAS). Batch in groups of <= 4
+  // roots so Chronolog's `packEligible` path streams manifests + ciphertext chunks in bulk packs.
+  const batches: string[][] = [];
+  for (let i = 0; i < missing.length; i += PACK_MAX_ROOTS) batches.push(missing.slice(i, i + PACK_MAX_ROOTS));
+  await Promise.all(
+    batches.map(batch =>
+      (app.session.fetchContent as (hashes: string[], signal?: AbortSignal, opts?: { isPublic?: boolean }) => Promise<unknown>)(
+        batch,
+        undefined,
+        { isPublic: true },
+      ).catch(() => {}),
+    ),
+  );
 }
+
+const CODE_FILE_RE = /\.(?:m?js|css|html?)$/iu;
 
 /**
  * Open `release` (a record from `readPrivateReleases`): checks its `treeRoot` against its files,
- * reads the entry, `app.html` and the CSS, then files up to `eagerBytes` each in release order
- * until they total `eagerTotalBytes`, each verified by its SHA-256. Every other file is read on
- * demand (`readFile`).
+ * reads the entry, `app.html` and the CSS, then code/markup files before other assets up to
+ * `eagerBytes` each until they total `eagerTotalBytes`, each verified by its SHA-256. Every other
+ * file is read on demand (`readFile`).
  */
 export async function openPrivateRelease(
   app: LogApplicationSession,
@@ -711,20 +779,30 @@ export async function openPrivateRelease(
   if (opening) return opening;
   const run = (async (): Promise<OpenedPrivateRelease> => {
     const needed = (f: PrivateReleaseFile): boolean => f.path === release.entry || f.path === 'app.html' || (release.css ?? []).includes(f.path);
+    // Prioritize code/markup/styles before large binary/data assets so JS modules aren't evicted to `lazy`.
+    const optional = release.files.filter(f => !needed(f));
+    const prioritized = [
+      ...optional.filter(f => CODE_FILE_RE.test(f.path)),
+      ...optional.filter(f => !CODE_FILE_RE.test(f.path)),
+    ];
     let budget = eagerTotalBytes;
-    const eager = release.files.filter(f => {
-      if (needed(f)) return true;
-      if (f.size > eagerBytes || f.size > budget) return false;
+    const chosen = new Set<string>(release.files.filter(needed).map(f => f.path));
+    for (const f of prioritized) {
+      if (f.size > eagerBytes || f.size > budget) continue;
       budget -= f.size;
-      return true;
-    });
-    // Overlap treeRoot verification with the single batched content closure fetch for all eager files.
+      chosen.add(f.path);
+    }
+    const eager = release.files.filter(f => chosen.has(f.path));
+    // Overlap treeRoot verification with the batched content closure fetch for all eager files.
     const [readFile] = await Promise.all([
       privateReleaseReader(app, release),
       prefetchReleaseContent(app, eager),
     ]);
-    // Decrypt and SHA-256 verify all eager files concurrently (WebCrypto runs off the JS thread).
-    const files = (await Promise.all(eager.map(f => readFile(f.path)))) as OpenedFile[]; // each is one of the release's files
+    // Decrypt and SHA-256 verify eager files sequentially once blobs are prefetched into CAS:
+    // each `app.content.get` updates the local CAS retention catalogue, so firing N reads in
+    // parallel collides on the single retention revision (`CONTENT_CACHE_CONTENTION` 25-100ms sleeps).
+    const files: OpenedFile[] = [];
+    for (const f of eager) files.push((await readFile(f.path)) as OpenedFile);
     const opened = new Set(files.map(f => f.path));
     return {
       treeRoot: release.treeRoot, entry: release.entry, css: release.css ?? [], params: release.params ?? {},
@@ -760,35 +838,54 @@ export function prewarmPrivateRelease(app: LogApplicationSession): Promise<Opene
   }
 }
 
+const READER_CACHE = new WeakMap<LogApplicationSession, Map<string, Promise<(path: string) => Promise<OpenedFile | null>>>>();
+
 /**
  * Read one file of `release` by path (null if it has none), verified by its SHA-256.
+ * Cached per `(app, treeRoot)` so lazy `privatePub.readFile` calls do not re-hash the full tree.
  */
 async function privateReleaseReader(
   app: LogApplicationSession,
   release: PrivateRelease,
 ): Promise<(path: string) => Promise<OpenedFile | null>> {
-  if (release.treeRoot !== await privateReleaseTreeRoot(release.files)) throw fail('private_release_tree_mismatch', 'The release files do not rebuild its treeRoot.');
-  const byPath = new Map(release.files.map(f => [f.path, f]));
-  return async path => {
-    const file = byPath.get(path);
-    if (!file) return null;
-    // Tabs reopening together can exhaust the local cache's immediate
-    // revision retries. Yield before retrying only this immutable read.
-    let bytes: Uint8Array | null;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        bytes = await app.content.get(file.content, { expectedBytes: file.size });
-        break;
-      } catch (error) {
-        if ((error as { readonly message?: string } | null | undefined)?.message !== 'CONTENT_CACHE_CONTENTION' || attempt >= 2) throw error;
-        await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 25 : 100));
-        app.signal?.throwIfAborted?.();
+  const key = typeof release?.treeRoot === 'string' && app && typeof app === 'object' ? release.treeRoot : null;
+  let map = key ? READER_CACHE.get(app) : undefined;
+  const cached = key ? map?.get(key) : undefined;
+  if (cached) return cached;
+  const buildReader = (async (): Promise<(path: string) => Promise<OpenedFile | null>> => {
+    if (release.treeRoot !== await privateReleaseTreeRoot(release.files)) throw fail('private_release_tree_mismatch', 'The release files do not rebuild its treeRoot.');
+    const byPath = new Map(release.files.map(f => [f.path, f]));
+    return async path => {
+      const file = byPath.get(path);
+      if (!file) return null;
+      // Tabs reopening together can exhaust the local cache's immediate
+      // revision retries. Yield before retrying only this immutable read.
+      let bytes: Uint8Array | null;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          bytes = await app.content.get(file.content, { expectedBytes: file.size });
+          break;
+        } catch (error) {
+          if ((error as { readonly message?: string } | null | undefined)?.message !== 'CONTENT_CACHE_CONTENTION' || attempt >= 2) throw error;
+          await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 25 : 100));
+          app.signal?.throwIfAborted?.();
+        }
       }
+      if (!(bytes instanceof Uint8Array)) throw fail('private_content_missing', `Private file ${path} is not available yet.`);
+      if (bytes.byteLength !== file.size || await sha256Hex(bytes) !== file.hash) throw fail('private_content_mismatch', `Private file ${path} failed its integrity check.`);
+      return { path, bytes, type: file.type };
+    };
+  })();
+  if (key) {
+    if (!map) { map = new Map(); READER_CACHE.set(app, map); }
+    map.set(key, buildReader);
+    if (map.size > 4) {
+      const oldest = map.keys().next().value;
+      if (oldest !== undefined) map.delete(oldest);
     }
-    if (!(bytes instanceof Uint8Array)) throw fail('private_content_missing', `Private file ${path} is not available yet.`);
-    if (bytes.byteLength !== file.size || await sha256Hex(bytes) !== file.hash) throw fail('private_content_mismatch', `Private file ${path} failed its integrity check.`);
-    return { path, bytes, type: file.type };
-  };
+    buildReader.catch(() => { if (map?.get(key) === buildReader) map.delete(key); });
+  }
+  return buildReader;
 }
 
 /**
