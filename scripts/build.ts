@@ -1102,6 +1102,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
       return [bundleName, resolved];
     }),
   );
+  const wasmOsStoppedEntry = resolvePackageExport(wasmOsDir, wasmOsPkg, 'stopped');
   // Loaded on demand and by few pages, and complete by themselves: no page's shared files are split for them
   const standaloneEntries = ['core-home-signin', 'chronolog-zk-seat', 'chronolog-approval'].filter(name => Object.hasOwn(entryMap, name));
   const isolatedEntries = new Set(['kit-private-shell', 'kit-verified-worker', ...standaloneEntries]);
@@ -1133,6 +1134,9 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
       const entry = entryMap[name];
       return entry ? [build({ ...sdkCommon, entryPoints: { [name]: entry }, splitting: false })] : [];
     }),
+    ...(wasmOsStoppedEntry
+      ? [build({ ...sdkCommon, entryPoints: { 'wasm-os-stopped': wasmOsStoppedEntry }, splitting: false })]
+      : []),
     ...(entryMap['kit-private-shell']
       ? [
           build({
@@ -1148,6 +1152,9 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
                   );
                   b.onResolve({ filter: /^\.\/page-api\.(?:ts|mjs)$/ }, args =>
                     args.kind === 'dynamic-import' ? { path: './kit-page-api.mjs', external: true } : undefined,
+                  );
+                  b.onResolve({ filter: /^(?:@chronolog\/wasm-os\/stopped|\.\/wasm-os-stopped\.mjs)$/ }, args =>
+                    args.kind === 'dynamic-import' && wasmOsStoppedEntry ? { path: './wasm-os-stopped.mjs', external: true } : undefined,
                   );
                 },
               },
@@ -1177,20 +1184,71 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
   ]);
   // Splitting leaves hundreds of small chunks; join those that pages load together.
   const entries = Object.keys(sharedEntryMap).map(name => `${name}.mjs`);
-  await groupChunks({
+  const metaOutputs = (shared.metafile as Metafile).outputs;
+  const allSharedChunks = Object.keys(metaOutputs)
+    .map(path => relative(sdkOut, resolve(path)).replaceAll('\\', '/'))
+    .filter(path => !entries.includes(path));
+  const chunkMeta = new Map(
+    Object.entries(metaOutputs).map(([outPath, meta]) => [
+      relative(sdkOut, resolve(outPath)).replaceAll('\\', '/'),
+      meta,
+    ]),
+  );
+  // Group the page Worker's hot dynamic imports so cold opens don't pay ~18 serial RTTs across
+  // Chronolog's `@chronolog-lazy` modules. `lazyRoots` only touches chunks NOT statically reached
+  // by `roots`, so static page closures (`pageSizes`) stay unchanged.
+  const workerSandboxChunks = allSharedChunks.filter(path =>
+    /^chunks\/(?:sandbox|emscripten-module\.browser|ffi|module-[A-Z0-9]{8})-/u.test(path),
+  );
+  const workerColdBootChunks = allSharedChunks.filter(path => {
+    if (
+      /^chunks\/(?:reducer-host-local|log-builtin-hints|machine-provider|log-peer-mesh|log-session-authoring|log-content-probe|log-entrance|content|content-mirror|pinned-wasm-compile|private-content|own-content|merkle-pages|device-acts|device-number|private-publication)-/u.test(
+        path,
+      )
+    ) {
+      return true;
+    }
+    if (/^chunks\/src-/u.test(path)) {
+      const inputs = Object.keys(chunkMeta.get(path)?.inputs ?? {});
+      return inputs.some(input => input.includes('@chronolog/sqlite-cas'));
+    }
+    return false;
+  });
+  const grouped = await groupChunks({
     directory: sdkOut,
     entries,
-    chunks: Object.keys((shared.metafile as Metafile).outputs)
-      .map(path => relative(sdkOut, resolve(path)).replaceAll('\\', '/'))
-      .filter(path => !entries.includes(path)),
+    chunks: allSharedChunks,
     roots: [
       ...pageRoots(join(root, 'docs/tutorial/templates')),
       // Space-only pages load live-view + sources without a page log; keep log-only chunks (e.g. page-stops) out of them.
       ['kit-persisted-view.mjs', 'kit-boot-fetch.mjs', 'kit-page-element.mjs', 'chronolog-live-view.mjs', 'kit-sources.mjs'].filter(f => entries.includes(f)),
-      ...['kit-local-sandbox.mjs', 'wasm-os-browser.mjs'].filter(f => entries.includes(f)).map(f => [f]),
     ].filter(group => group.length > 0),
+    // Keep QuickJS sandbox glue (`workerSandboxChunks`) apart from `wasm-os-browser.mjs` /
+    // `kit-local-sandbox.mjs` (which pull ~700 KB of Wasm OS / WASI / continuation glue) AND group
+    // the Worker's hot cold-boot dynamic chunks, without ever splitting any chunk statically
+    // reached by `roots` (`pageSizes`).
+    lazyRoots: [
+      workerSandboxChunks,
+      ...['kit-local-sandbox.mjs', 'wasm-os-browser.mjs'].filter(f => entries.includes(f)).map(f => [f]),
+      workerColdBootChunks,
+    ].filter(group => group.length > 0),
+    inlineLazy: true,
     minify: sdkCommon.minify,
   });
+  // Stream the Worker's cold-boot dynamic chunk groups as soon as `kit-page-worker.mjs` evaluates
+  // (page Worker scope only — never reducer workers or main window), overlapping them with WASM
+  // compilation and log bootstrap instead of serializing behind awaits.
+  const workerPrewarmGroups = [...new Set(
+    [...workerSandboxChunks, ...workerColdBootChunks]
+      .map(chunk => grouped.groupPaths.get(chunk))
+      .filter((path): path is string => typeof path === 'string'),
+  )].sort();
+  if (workerPrewarmGroups.length > 0 && entries.includes('kit-page-worker.mjs')) {
+    const workerEntryPath = join(sdkOut, 'kit-page-worker.mjs');
+    const prewarmImports = workerPrewarmGroups.map(p => `import(${JSON.stringify(`./${p}`)}).catch(()=>{})`).join(',');
+    const prewarmSnippet = `\nif(typeof self!=="undefined"&&typeof document==="undefined"&&!(typeof self.name==="string"&&self.name.startsWith("chronolog-reducer:"))){${prewarmImports};}\n`;
+    writeFileSync(workerEntryPath, readFileSync(workerEntryPath, 'utf8') + prewarmSnippet);
+  }
   assertNoCompiler([sdkOut], root);
   writeFileSync(join(sdkOut, 'chronolog-receipt-verifier.mjs'), 'export default "/_tendril/receipt-verifier.wasm";\n');
   const importmap = { imports: buildSdkImportmap('/_tendril/sdk') };

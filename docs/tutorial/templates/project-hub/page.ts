@@ -14,10 +14,17 @@ import { renderMarkdown } from '@tendriller/kit/helpers/markdown';
 import { askItems, messageDelivery, parseAddressing, verifiedAgentHandle } from '@tendriller/kit/helpers/agent-requests';
 import type { AgentFeed } from '@tendriller/kit/helpers/agent-requests';
 import { deriveHubView, hubAgentAliases } from './domain.ts';
-import { HUB_MACHINE_SIGNAL_TOPIC, isHubRunnerId, machineLiveMs } from '@tendriller/kit/helpers/project-hub';
 import type { HubView as CanonicalHubView, MachineMetrics } from '@tendriller/kit/helpers/project-hub';
 import type { LoadedToolModule, ToolMounted } from '@tendriller/kit/helpers/hub-tools';
 import { pageApiBase } from '@tendriller/kit/helpers/page-api';
+
+// Inlined from @tendriller/kit/helpers/project-hub to keep its 315 KB SQL schema/reducer bundle off cold open.
+const HUB_MACHINE_SIGNAL_TOPIC = 'hub/machine';
+const MACHINE_LIVE_MS = 60_000;
+const RUNNER_ID_RE = /^runner-([0-9a-f]{64})-[0-9a-f]{32}$/;
+const isHubRunnerId = (value: unknown): value is string => typeof value === 'string' && RUNNER_ID_RE.test(value);
+const machineLiveMs = ({ ttlMs }: { readonly ttlMs?: unknown }): number =>
+  typeof ttlMs === 'number' && Number.isFinite(ttlMs) ? Math.min(300_000, Math.max(200, ttlMs)) : MACHINE_LIVE_MS;
 
 /** Compact relative-time formatter (inlined to avoid pulling session-components on cold open). */
 function ago(ms: number | null | undefined): string {

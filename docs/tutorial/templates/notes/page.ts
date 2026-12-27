@@ -12,7 +12,7 @@ import { createSubmissionState } from '@tendriller/kit/helpers/submission-state'
 import { currentSnapshotReads, liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import type { Snapshot } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
-import { mountDevices } from '@tendriller/kit/helpers/devices-view';
+import type { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import {
@@ -87,6 +87,7 @@ let attachment: Attachment | undefined;
 let session: Attachment['session'] | undefined;
 let live: ReturnType<typeof createLiveView> | undefined;
 let devices: ReturnType<typeof mountDevices> | undefined;
+let devicesLoading: Promise<ReturnType<typeof mountDevices> | undefined> | null = null;
 let pageForks: ReturnType<typeof import('@tendriller/kit/helpers/forks-view').mountPageForks> | undefined;
 let pageForksLoading: Promise<ReturnType<typeof import('@tendriller/kit/helpers/forks-view').mountPageForks> | undefined> | null = null;
 let stopAdmission: ReturnType<typeof observeAdmission> | undefined;
@@ -323,6 +324,21 @@ const SYSTEM: Record<string, [title: string, subtitle: string]> = {
   forks: ['Versions & forks', 'Make your own copy of this page.'],
   diagnostics: ['Diagnostics', 'A snapshot of how this device is doing. Share it when asking for help.'],
 };
+function ensureDevices() {
+  if (devices) return Promise.resolve(devices);
+  if (!session || shutDown) return Promise.resolve(undefined);
+  const activeSession = session;
+  return (devicesLoading ??= import('@tendriller/kit/helpers/devices-view').then(({ mountDevices }) => {
+    if (shutDown || !session || session !== activeSession) return undefined;
+    devices = mountDevices({
+      root: $('#devices'), session: activeSession, pageUrl: pageApiBase(configuration), storage, configuration,
+      onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
+      onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
+    });
+    return devices;
+  }).catch(() => { devicesLoading = null; return undefined; }));
+}
+
 function ensureForks() {
   if (pageForks) return Promise.resolve(pageForks);
   if (!session || shutDown) return Promise.resolve(undefined);
@@ -356,6 +372,7 @@ const system = mountSheet({
     if (!node) { body.append(emptyState({ icon: 'search', title: 'Nothing here', body: 'This link points to a part of the app that doesn’t exist.' })); return; }
     sheet.setSubtitle(SYSTEM[id]?.[1] ?? '');
     body.append(node);
+    if (id === 'devices') void ensureDevices();
     if (id === 'forks') void ensureForks().then(mounted => mounted?.refresh()).catch(() => {});
     return () => $('#parking')?.append(node);
   },
@@ -678,17 +695,26 @@ async function connect() {
       submission.admission(next);
       renderConnection();
       if (shown !== `${waitingForKeys()}${keysLate()}`) renderEmpty();
+      const needsDevices = next && (
+        next.phase !== 'admitted'
+        || next.waitingForKeys === true
+        || next.keysLate === true
+        || (next.pending?.length ?? 0) > 0
+        || (next.notices?.length ?? 0) > 0
+        || (next.departures?.length ?? 0) > 0
+        || Boolean(next.agentAsks?.waiting)
+        || next.recoveryCode === 'used'
+        || /^#(?:admit|invite)=/u.test(location.hash)
+      );
+      if (needsDevices) void ensureDevices();
     }, () => { submission.admission(null); renderConnection(); });
 
     // The casts: the page session's types are wider than the runtime's (a description's id may be null, delivery 'none')
     window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
     window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
     window.tendril.transport.install(session);
-    devices = mountDevices({
-      root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration,
-      onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
-      onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
-    });
+    // Defer `devices-view` (198 KB / 62 KB br) off the cold-open critical path; loaded on demand
+    // when opening "Devices & access" or whenever admission needs user attention.
     mediaUrls = createMediaUrlCache(session);
     agent = createAgentSuggestions(session);
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });

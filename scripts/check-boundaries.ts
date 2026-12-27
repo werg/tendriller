@@ -33,7 +33,7 @@ const contractCodecImports = new Map<string, Set<string>>([
   ['contract/keyring.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   ['contract/source.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/approval'])],
   ['contract/source-types.d.mts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service', '@chronolog/peer-session/approval'])],
-  ['contract/private-publication.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel'])],
+  ['contract/private-publication.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/canonical', '@chronolog/peer-session/kernel'])],
   // Reducer dry runs load a module as the page log runs programs
   ['contract/source-tools.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   // Fetching a pinned upstream: its page log's host client, content store and (for updates) session

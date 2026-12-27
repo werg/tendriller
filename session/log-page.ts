@@ -809,10 +809,11 @@ export async function openLogPage({
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
   const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
-  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox) => LogApplicationSession.open({
+  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox, deferInitialSync = false) => LogApplicationSession.open({
     genesis: targetGenesis, identity: targetIdentity, host, store,
     ...(casMaxCacheBytes !== undefined && Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
     ...(anonCold ? { bootAuthenticated: false } : {}),
+    ...(deferInitialSync ? { deferInitialSync: true } : {}),
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',
     // The peer mesh: facts and signed signals between members over direct links, the log service
@@ -1088,6 +1089,12 @@ export async function openLogPage({
   }
   const anonymousColdBoot = !created && !restoring && seed === null && !page.accountId && !page.invite
     && identity.id !== genesis.creator && kept?.genesis?.logId !== genesis.logId;
+  // On a cold signed-in open of a private log (all domains private), defer Chronolog's automatic
+  // initial sync until `app.join()` admits this device, avoiding a doomed `boot` (400) + `standing`
+  // round-trip race before `selfAdmit`.
+  const deferColdPrivateJoin = !created && !restoring && !offlineGenesis && seed === null && Boolean(page.accountId) && !page.invite
+    && identity.id !== genesis.creator && kept?.genesis?.logId !== genesis.logId
+    && !genesis.domains.some(domain => domainLabel(domain) === 'public');
   let app: LogApplicationSession;
   if (warming?.logId === genesis.logId) {
     app = await warming.opening;
@@ -1096,7 +1103,7 @@ export async function openLogPage({
   } else {
     await dropWarm();
     await programs;
-    app = await openSessionInstance(genesis, identity, anonymousColdBoot);
+    app = await openSessionInstance(genesis, identity, anonymousColdBoot, givenSandbox, deferColdPrivateJoin);
   }
   stopWhenGone(app);
   try {

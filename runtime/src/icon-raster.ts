@@ -25,7 +25,7 @@ async function draw(url: string, size = SIZE): Promise<string> {
   return btoa(binary);
 }
 
-export function rasterizeHomeScreenIcon(cfg: TendrilConfig): void {
+export function rasterizeHomeScreenIcon(cfg: TendrilConfig, ready?: { onReady?(fn: () => void): (() => void) | void }): void {
   const request = cfg.iconRaster;
   if (!request || typeof document === "undefined" || typeof fetch !== "function") return;
   const run = async () => {
@@ -51,12 +51,35 @@ export function rasterizeHomeScreenIcon(cfg: TendrilConfig): void {
       link.replaceWith(next);
     }
   };
-  const start = () => { run().catch(() => { /* Keep the SVG/brand icons. */ }); };
-  // Run promptly after initial paint so the page's own 512px PNGs are stored before
-  // the user opens install options, without blocking document parsing.
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => { setTimeout(start, 0); }, { once: true });
-  } else {
-    setTimeout(start, 0);
-  }
+  let started = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let offReady: (() => void) | void;
+  const start = () => {
+    if (started) return;
+    started = true;
+    if (fallbackTimer !== null) { clearTimeout(fallbackTimer); fallbackTimer = null; }
+    if (typeof offReady === "function") offReady();
+    document.removeEventListener("tendril:private-ready", scheduleIdle);
+    run().catch(() => { /* Keep the SVG/brand icons. */ });
+  };
+  const scheduleIdle = () => {
+    if (started) return;
+    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback;
+    if (typeof ric === "function") ric(start, { timeout: 2000 });
+    else setTimeout(start, 250);
+  };
+  // Defer icon rasterization & upload until after the page (and any encrypted app) finishes
+  // booting so three base64 PNG uploads never compete with critical Worker/WASM downloads on
+  // constrained connections.
+  document.addEventListener("tendril:private-ready", scheduleIdle, { once: true });
+  offReady = ready?.onReady?.(scheduleIdle);
+  const armFallback = () => {
+    if (started || fallbackTimer !== null) return;
+    // Encrypted shells render `#tendril-private-shell` until `tendril:private-ready` fires;
+    // don't race a 3-PNG base64 upload against a cold encrypted Worker/WASM download.
+    const privateShellActive = Boolean(document.getElementById("tendril-private-shell"));
+    fallbackTimer = setTimeout(scheduleIdle, privateShellActive ? 30_000 : 6_000);
+  };
+  if (document.readyState === "complete") armFallback();
+  else window.addEventListener("load", armFallback, { once: true });
 }

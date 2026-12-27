@@ -1485,7 +1485,12 @@ export class Tendril extends DurableObject<Env> {
       if (ended) throw endedVisitError(ended);
       // An account already a member on the log (any of its devices), or a member of the Home this
       // page follows (`from:home/*`), opens the page by its plain URL.
-      if (accountIsPageMember(this, b.account_id) || await homeAllowsAccount(this, b.account_id)) {
+      const isPageMember = accountIsPageMember(this, b.account_id);
+      if (isPageMember || await homeAllowsAccount(this, b.account_id)) {
+        if (!isPageMember) {
+          this.db.run("INSERT OR REPLACE INTO guest_accounts (account_id, link_id, approved, created_at) VALUES (?, '__org__', 1, ?)",
+            b.account_id, this.now());
+        }
         await this.recordVisitorSignal("guest", b.account_id);
         if (this.db.get<boolean>("disabled", false)) throw new HttpError(403, "disabled");
         return json({ approved: true, member: true });

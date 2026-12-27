@@ -255,6 +255,9 @@ const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'unde
 let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
 // Precompile ML-DSA-65 WASM eagerly alongside QuickJS so log open never stalls on crypto init.
 let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
+// Eagerly start loading QuickJsSandbox at Worker start instead of waiting until openSession().
+let sandboxModPromise: Promise<typeof import('@chronolog/peer-session/sandbox')> | null =
+  (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : import('@chronolog/peer-session/sandbox');
 
 /**
  * The SQLite-CAS module, when a program first needs it or a hint asks: the module the document
@@ -554,7 +557,8 @@ export function servePageWorker({
           });
           quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
-          const [store, quickJsWasm, , { QuickJsSandbox }] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise, import('@chronolog/peer-session/sandbox')]);
+          sandboxModPromise ??= import('@chronolog/peer-session/sandbox');
+          const [store, quickJsWasm, , { QuickJsSandbox }] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise, sandboxModPromise]);
           sqliteHintStore = store;
           // On a warm reopen of a private SQLite page (whose host stays blind to private builtins),
           // start compiling cached `sqlite-cas.wasm` immediately in parallel with `openLogPage`.

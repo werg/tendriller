@@ -353,7 +353,7 @@ async function delegateTo(
   if (declared?.logId === sourceLogId && !current && !force) return { following: false, off: true };
   // On a private source (Home), the page's device is not a member of Home and cannot call genesisOf
   // unauthenticated; Chronolog 0.4 authority sources (`setSource`) bind by `sourceLogId` directly.
-  const cutTimeMs = (await homeDelegationCutTime(source, sourceLogId)) ?? Date.now();
+  const cutTimeMs = Date.now();
   if (declared?.logId !== sourceLogId) {
     await app.setSource(alias, { logId: sourceLogId });
   }

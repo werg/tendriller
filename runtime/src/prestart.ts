@@ -47,53 +47,91 @@ export interface PrestartedWorker {
   discard(): void;
 }
 
+interface EarlyPrestartHandle {
+  w: Worker;
+  wh: string;
+  buf: unknown[];
+  fail(): boolean;
+  off(): void;
+}
+
 /** Start the page Worker named by `cfg.boot` and compile its WASM; null when it did not start. */
 export function prestartPageWorker(cfg: TendrilConfig, scope: typeof globalThis = globalThis): PrestartedWorker | null {
   const boot = cfg.boot, publication = cfg.publication;
   const NativeWorker = scope.Worker;
-  if (!boot?.worker || !publication || typeof NativeWorker !== "function") return null;
+  const earlySlot = scope as typeof globalThis & { __TENDRIL_PRESTART__?: EarlyPrestartHandle };
+  const early = earlySlot.__TENDRIL_PRESTART__;
+  if (early) delete earlySlot.__TENDRIL_PRESTART__;
+  if (!boot?.worker || !publication || typeof NativeWorker !== "function") {
+    try { early?.off(); early?.w.terminate(); } catch { /* ignore */ }
+    return null;
+  }
   // A device whose page data was removed runs none of the page (removal-gate.ts), unless this is
   // the sign-in navigation that opens it again.
   try {
-    if (localDataRemoved() && !new URL(location.href).searchParams.has(SIGN_IN_PARAM)) return null;
+    if (localDataRemoved() && !new URL(location.href).searchParams.has(SIGN_IN_PARAM)) {
+      try { early?.off(); early?.w.terminate(); } catch { /* ignore */ }
+      return null;
+    }
   } catch { /* Storage unavailable: the page decides. */ }
   let base: URL, workerHref: string, wasm: string[];
   try {
     base = new URL(publication.base, location.href);
     workerHref = new URL(encodePublicationPath(boot.worker), base).href;
     wasm = (boot.wasm ?? []).map(path => path.startsWith("/") ? new URL(path, location.href).href : new URL(encodePublicationPath(path), base).href);
-  } catch { return null; }
+  } catch {
+    try { early?.off(); early?.w.terminate(); } catch { /* ignore */ }
+    return null;
+  }
 
   let worker: Worker;
-  try { worker = new NativeWorker(workerHref, { type: "module", name: PRESTART_NAME }); }
-  catch { return null; }
-  runtimeMark("runtime:worker-prestart");
-  let pending: Worker | null = worker, failed = false;
+  let pending: Worker | null;
+  let failed = false;
   const buffered: unknown[] = [];
   const onMessage = (event: MessageEvent) => { buffered.push(event.data); };
   const onError = () => { failed = true; };
-  worker.addEventListener("message", onMessage);
-  worker.addEventListener("error", onError);
-  // Queued until the Worker's module has evaluated; the plan arrives before anything else.
-  let pageLogUrl: string | null = null;
-  if (typeof cfg.base === "string" && cfg.base) {
-    try { pageLogUrl = new URL("_tendril/log/page", new URL(cfg.base, location.href)).href; } catch { /* ignore */ }
-  }
-  worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "wasm-plan", urls: wasm, ...(pageLogUrl ? { pageLogUrl } : {}) });
-  if (pageLogUrl) {
-    const url = pageLogUrl;
-    fetch(url, { credentials: "same-origin", cache: "no-store" })
-      .then(res => (res.ok ? res.json() : null))
-      .then(
-        data => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "page-log", url, data }); } catch { /* Terminated. */ } },
-        () => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "page-log", url, data: null }); } catch { /* Terminated. */ } },
+
+  if (early && early.wh === workerHref) {
+    // Adopt the Worker already started by `<head>`'s inline prestart script.
+    worker = early.w;
+    pending = worker;
+    failed = early.fail();
+    buffered.push(...early.buf.splice(0));
+    early.off();
+    worker.addEventListener("message", onMessage);
+    worker.addEventListener("error", onError);
+    runtimeMark("runtime:worker-prestart");
+  } else {
+    if (early) {
+      try { early.off(); early.w.terminate(); } catch { /* ignore */ }
+    }
+    try { worker = new NativeWorker(workerHref, { type: "module", name: PRESTART_NAME }); }
+    catch { return null; }
+    runtimeMark("runtime:worker-prestart");
+    pending = worker;
+    worker.addEventListener("message", onMessage);
+    worker.addEventListener("error", onError);
+    // Queued until the Worker's module has evaluated; the plan arrives before anything else.
+    let pageLogUrl: string | null = null;
+    if (typeof cfg.base === "string" && cfg.base) {
+      try { pageLogUrl = new URL("_tendril/log/page", new URL(cfg.base, location.href)).href; } catch { /* ignore */ }
+    }
+    worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "wasm-plan", urls: wasm, ...(pageLogUrl ? { pageLogUrl } : {}) });
+    if (pageLogUrl) {
+      const url = pageLogUrl;
+      fetch(url, { credentials: "same-origin", cache: "no-store" })
+        .then(res => (res.ok ? res.json() : null))
+        .then(
+          data => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "page-log", url, data }); } catch { /* Terminated. */ } },
+          () => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "page-log", url, data: null }); } catch { /* Terminated. */ } },
+        );
+    }
+    for (const url of wasm) {
+      compileFromDocument(url).then(
+        module => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "wasm", url, module }); } catch { /* Terminated. */ } },
+        () => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "wasm", url, module: null }); } catch { /* Terminated. */ } },
       );
-  }
-  for (const url of wasm) {
-    compileFromDocument(url).then(
-      module => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "wasm", url, module }); } catch { /* Terminated. */ } },
-      () => { try { worker.postMessage({ protocol: PRESTART_PROTOCOL, type: "wasm", url, module: null }); } catch { /* Terminated. */ } },
-    );
+    }
   }
 
   const release = () => {

@@ -22,5 +22,5 @@ if (!window.tendril) {
   if (prestarted) api.local.onClose(() => prestarted.discard());
   Object.defineProperty(window, "tendril", { value: api, configurable: true, enumerable: true, writable: false });
   mountUtility(api);
-  rasterizeHomeScreenIcon(config);
+  rasterizeHomeScreenIcon(config, { onReady: fn => api.on("ready", fn) });
 }

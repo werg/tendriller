@@ -883,6 +883,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
       await tendril.env.ACCOUNTS.prepare('UPDATE tendrils SET log_id=? WHERE id=?').bind(pageLogId(tendril),tendril.tid).run();
       invalidateNotaryPage(tendril.tid);
       await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), pageLogId(tendril));
+      tendril.ctx.waitUntil(pageBuiltins(tendril).catch(() => {}));
     }
     return wire(200, { result });
   } catch (err) {
@@ -1780,11 +1781,12 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const transitory = isTransitoryRoom(tendril);
     const roomInfo = roomParticipantInfo(tendril);
     const about = owner ? knownPageOwner(tendril) : null;
+    const homePromise = owner ? homeOfPage(tendril).catch(() => null) : null;
     const [name, homeInbox, home, rosterLogId, ownerTeamId, centralAccess, invite] = await Promise.all([
       principal?.accountId ? pageNameInfo(tendril, principal.accountId).catch(() => null) : null,
       about?.then(known => known?.homeInbox ?? null) ?? null,
-      owner ? homeOfPage(tendril).catch(() => null) : null,
-      owner ? rosterLogIdOfPage(tendril).catch(() => null) : null,
+      homePromise,
+      owner ? (async () => (await rosterLogIdOfPage(tendril, homePromise ? await homePromise : undefined).catch(() => null)))() : null,
       owner && tendril.env.ACCOUNTS ? tendril.env.ACCOUNTS.prepare('SELECT owner_team_id FROM tendrils WHERE id = ?').bind(tendril.tid).first<string | null>('owner_team_id').catch(() => null) : null,
       about ? centralAccessOffer(tendril, { owner: about }) : null,
       inviteToJoinWith(tendril, principal),
@@ -2248,7 +2250,7 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
     if (view && p.role !== 'owner' && (!p.accountId || !await delegationViewLists(t,logId,p.accountId))) throw new HttpError(403,'forbidden');
     return json({ok:true});
   }
-  const body = await req.json<{delegation?:boolean;previousRequests?:string[];keysFor?:string}>();
+  const body = await req.json<{delegation?:boolean;previousRequests?:string[];keysFor?:string;bindingsChanged?:boolean}>();
   if (body.delegation) scheduleHomeDelegationPush(t);
   else {
     const regs = await pageLogRegisters(t);
@@ -2259,6 +2261,8 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
       noteOrgGroupRules(t,regs);
       noteCentralAuthority(t,regs);
       noteGuardianRequests(t,{recoveryRequests:new Map((body.previousRequests ?? []).map(k=>[k,true]))},regs);
+      if (body.bindingsChanged) await pageBuiltins(t).catch(() => {});
+      else if (t.db.get('log_builtins', null) === null && regs.bindings.size > 0) t.ctx.waitUntil(pageBuiltins(t).catch(() => {}));
       // A device that just joined (`selfAdmit`): the keys the central keyring seals it ride back with
       // its join's answer (notary-log.ts), so it reads with nobody else online and asks for no lockbox
       if (typeof body.keysFor === 'string' && (/^[0-9a-f]{64}$/u.test(body.keysFor) || /^[0-9a-f]{3904}$/u.test(body.keysFor)))

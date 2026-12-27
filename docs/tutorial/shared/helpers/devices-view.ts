@@ -946,7 +946,8 @@ export function mountDevices({
   function renderHomeUnlock(value: AdmissionState): void {
     const hasHome = value.homeSharing === true;
     // A device of the account that joined but holds no key yet: Home can open the page for it
-    const waiting = (value.keysLate === true || ['waiting-admission', 'removed'].includes(value.phase)) && hasHome;
+    // (don't wait 4 s for keysLate when the host holds no central key).
+    const waiting = (value.keysLate === true || (value.phase === 'admitted' && value.waitingForKeys === true && !value.centralAccess) || ['waiting-admission', 'removed'].includes(value.phase)) && hasHome;
     if (waiting && knownHome === undefined && configuration?.page_url) {
       knownHome = null;
       void pageHome(configuration).then((home) => { knownHome = home; if (home && state) { homeUnlockShown = null; renderHomeUnlock(state); } }, () => {});

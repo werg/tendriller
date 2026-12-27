@@ -257,6 +257,20 @@ async function routePageAuthStep(req: Request, env: Env, url: URL): Promise<Resp
       if (info.open_readers) return issuePageCode(env, id, "", session, "guest", verifiedHost, true);
     } else if (owner.owner_account === session.accountId) {
       return issuePageCode(env, id, "", session, "owner", verifiedHost, true);
+    } else if (owner.owner_account) {
+      const orgClaim = await stub(env, id).fetch(claimRequest(id, "", "org", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ account_id: session.accountId }),
+      }, true));
+      if (orgClaim.ok) {
+        await orgClaim.body?.cancel();
+        return issuePageCode(env, id, "", session, "guest", verifiedHost, true);
+      }
+      const refused = await orgClaim.json().catch(() => null) as { error?: { code?: string; reason?: string; group?: string; group_name?: string } } | null;
+      if (refused?.error?.code === "org_membership_ended") return endedMembershipPage(refused.error, returnTo);
+      if (refused?.error?.code === "account_removed") return removedPage();
+      if (info.open_readers) return issuePageCode(env, id, "", session, "guest", verifiedHost, true);
     } else if (info.open_readers) {
       return issuePageCode(env, id, "", session, "guest", verifiedHost, true);
     }
