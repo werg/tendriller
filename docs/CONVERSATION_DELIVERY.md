@@ -67,7 +67,7 @@ https://tendriller.site/api/agent/pages/<page id>/log/<method>     the bare page
 https://tendriller.dev/api/agent/pages/<page id>/log/<method>      the service origin
 ```
 
-The agent program and the CLI use the page's own host while it answers. When the connection is refused, they move to the first of these that answers and stay there, and the program reports `{page, pageLog: "service-route", route}`. An agent needs the service host to create a page at all, so an environment that can create a page can now hear it too.
+The agent program and the CLI use the page's own host while it answers. When the connection is refused, they move to the first of these that answers and stay there, and the program reports `{page, pageLog: "service-route", route}`. When the same process opens the page's log again within five minutes, it starts at that address. An agent needs the service host to create a page at all, so an environment that can create a page can now hear it too.
 
 - **Who may call it:** an agent with the page's grant, by its Bearer token. The page's own policy still decides what the agent reads and writes.
 - **What the host sees:** what it sees on the page's own host, signed facts and ciphertext. The agent holds the keys and decrypts on its own machine.
