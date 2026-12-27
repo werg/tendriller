@@ -29,6 +29,22 @@ export const answerBlock = (res: { accepted?: boolean; stdout?: string; stderr?:
   ? { text: res.stdout || (res.stderr ? '' : '(ok)'), errorText: res.stderr }
   : { text: res.reason ?? 'refused', error: true };
 
+/** The site that a waiting program has asked and that has not answered yet: '' where it has a request and the site is not to be read, null for none. */
+function siteWaitedFor(proc: ProcRecord | null | undefined): string | null {
+  const live = processLiveStatus(proc);
+  // Node and npm have several requests out at a time, and hear of keys too while they wait
+  const streamed = proc?.status === 'waiting' ? (proc as { exchanges?: readonly { url: string; n: number }[] }).exchanges?.find(exchange => exchange.n === 0) : undefined;
+  if (live.state !== 'waiting-http' && !streamed) return null;
+  try { return new URL(live.httpRequest?.url ?? streamed?.url ?? '').host; } catch { return ''; }
+}
+
+/** Whether the network is another person's to allow. */
+const someoneElsesProgram = (proc: ProcRecord | null | undefined, me: Asker['me'] = []): boolean => {
+  const mine = new Set(me.filter(Boolean));
+  const owner = processLiveStatus(proc).owner;
+  return Boolean(owner && mine.size > 0 && !mine.has(owner) && (!proc?.ownerKey || !mine.has(proc.ownerKey)));
+};
+
 /**
  * Human-readable status line for a foreground job running in a terminal window.
  * Surfaces HTTP egress waits (with origin and whether another peer owns the prompt)
@@ -40,14 +56,10 @@ export function describeRunningJob(proc: ProcRecord | null | undefined, { pid = 
     : String(pid || 'program').split('-')[0] || 'program';
   const prog = rawProg.slice(0, 32);
   const live = processLiveStatus(proc);
-  if (live.state === 'waiting-http') {
-    let host = 'the network';
-    try {
-      if (live.httpRequest?.url) host = new URL(live.httpRequest.url).host || host;
-    } catch { /* keep generic host */ }
-    const mine = new Set(me.filter(Boolean));
-    const ownedByOther = Boolean(live.owner && mine.size > 0 && !mine.has(live.owner) && (!proc?.ownerKey || !mine.has(proc.ownerKey)));
-    return ownedByOther
+  const site = siteWaitedFor(proc);
+  if (site !== null) {
+    const host = site || 'the network';
+    return someoneElsesProgram(proc, me)
       ? `${prog} · waiting for ${who(live.owner)} to allow network access (${host})…`
       : `${prog} · waiting for network access (${host})…`;
   }
@@ -92,12 +104,10 @@ export function diagnoseStalledJob(proc: ProcRecord | null | undefined, { pid = 
     : String(pid || 'program').split('-')[0] || 'program';
   const prog = rawProg.slice(0, 32);
   const sec = Math.max(1, Math.round(elapsedMs / 1000));
-  if (live.state === 'waiting-http' && elapsedMs >= 15_000) {
-    let host = 'the network';
-    try { if (live.httpRequest?.url) host = new URL(live.httpRequest.url).host || host; } catch { /* generic */ }
-    const mine = new Set(me.filter(Boolean));
-    const ownedByOther = Boolean(live.owner && mine.size > 0 && !mine.has(live.owner) && (!proc?.ownerKey || !mine.has(proc.ownerKey)));
-    return ownedByOther
+  const site = siteWaitedFor(proc);
+  if (site !== null && elapsedMs >= 15_000) {
+    const host = site || 'the network';
+    return someoneElsesProgram(proc, me)
       ? { message: `Still waiting for ${who(live.owner)} to allow network access (${host}) · ${sec}s. Click Back to shell to keep working.`, action: 'stop' }
       : { message: `Still waiting for network access (${host}) · ${sec}s. Check for a permission dialog, click Retry network, or Stop.`, action: 'retry-network' };
   }

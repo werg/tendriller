@@ -99,7 +99,10 @@ const session = {
 };
 
 const ask = askWithDialog({ openDialog });
+// Its programs ask in the way of the gateway only
+const idle = () => ({ start() {}, stop() {} });
 const egress = mountEgress({
+  createOutside: idle, createDriveWatch: idle, device: {},
   session, simulate: async () => ({ states: {} }), storage: localStorage, createEgressGateway,
   ask: (request: { pid: string }) => { asked.push(request.pid); return ask(request); },
   onError: (error: Error) => { (window as unknown as { egress: EgressHandle }).egress.errors.push(error.message); },

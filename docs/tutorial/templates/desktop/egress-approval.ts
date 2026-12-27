@@ -4,8 +4,16 @@ import { resolveDesktopDomain } from './domain-id.ts';
 // (pip, a notebook cell, `chronolog fetch`) cannot reach the network itself: it waits with an
 // HTTP request in the process tree, and this device, the owner's, fetches it once it is allowed
 // and delivers the answer as a signed step, so every peer sees the same response
-// (`createEgressGateway`, @chronolog/wasm-os/http). Only the owner's device releases its own
-// processes' requests; nothing goes through the host.
+// Only the owner's device releases its own processes' requests; nothing goes through the host.
+//
+// Two kinds of programs ask: Node, npm and what runs on them open /dev/http and read an answer
+// as it streams (`createOutside`, @chronolog/wasm-os/outside); the others wait with one whole
+// request (`createEgressGateway`, @chronolog/wasm-os/http). A program that watches files is
+// woken here too when somebody else changes them (`createDriveWatch`).
+//
+// Keys and tokens stay on this device (@chronolog/wasm-os/vault). A program and the page's log
+// hold a placeholder, and the key takes its place in a request to a site that the person let
+// have it. A sign-in's tokens are kept so by themselves; "Keys on this device" adds one by hand.
 //
 // What a person sees: a dialog that says who (which program, started by you), what (the site and
 // the address) and why (the program asked for it), with Allow once, Always allow <site> and
@@ -19,10 +27,13 @@ import { resolveDesktopDomain } from './domain-id.ts';
 //   egressApp(session, { simulate }) the page session as the app the gateway expects
 //   storageJournal(storage)          the gateway's dispatch journal, kept across reloads
 //   programLabel(proc)               "pip (Python)", "Python", "chronolog fetch", ...
-//   mountEgress({ ... })             one gateway per owner on the shared workspace
-//   askWithDialog / showApprovals    the dialogs (desktop-design.ts primitives)
+//   mountEgress({ ... })             what serves this owner's programs on the shared workspace
+//   askWithDialog / showApprovals / showKeys    the dialogs (desktop-design.ts primitives)
 
 import type { GatewayApp, HttpApproval, HttpJournal, HttpJournalRow, CreateEgressGatewayOptions } from '@chronolog/wasm-os/http';
+import type { Exchange } from '@chronolog/wasm-os/outside';
+import type { Vault } from '@chronolog/wasm-os/vault';
+import type { Watching } from '@chronolog/wasm-os/drive-watch';
 import type { LogSubmission, ProcRecord } from '@chronolog/wasm-os/shapes';
 import type { DesktopSession } from './page.ts';
 import type { openDialog as desktopOpenDialog } from './desktop-design.ts';
@@ -42,11 +53,15 @@ export interface ApprovalRequest {
   url: string | null;
   urls?: readonly string[];
   canRemember: boolean;
+  /** Keys of this device that go along, by name; `elsewhere`: this site has not had it yet. */
+  secrets?: readonly { label: string; elsewhere: boolean }[];
+  /** Headers with a key that lies open in the page. */
+  exposed?: readonly string[];
 }
 /** Resolves to 'once', 'always' or 'deny'. */
 export type Ask = (request: ApprovalRequest) => Promise<string>;
 /** A process as far as the gateway's owner is matched. */
-export type OwnedProc = Partial<ProcRecord> & { ownerKey?: string };
+export type OwnedProc = Partial<ProcRecord> & { ownerKey?: string; exchanges?: readonly Exchange[]; watching?: Watching };
 export type Trees = Record<string, Record<string, OwnedProc> | null | undefined>;
 export type OpenDialog = typeof desktopOpenDialog;
 
@@ -61,6 +76,8 @@ export interface Approved {
   origin: string;
   program?: string | null;
   at?: number;
+  /** The person let requests go there with a key that everyone here can read. */
+  exposed?: boolean;
 }
 
 /** The sites this profile always allows, in `storage` (a Web Storage-shaped object). */
@@ -75,9 +92,9 @@ export function approvalMemory(storage: Store | null | undefined, { now = () => 
   return {
     /** Remembered sites, newest first: `{ origin, program, at }`. */
     list: (): Approved[] => read().sort((a, b) => (b.at ?? 0) - (a.at ?? 0)),
-    remembered: (origin: string): boolean => read().some(row => row.origin === origin),
-    remember(origin: string, program: string | null = null): void {
-      write([...read().filter(row => row.origin !== origin), { origin, program, at: now() }]);
+    remembered: (origin: string, { exposed = false } = {}): boolean => read().some(row => row.origin === origin && (!exposed || row.exposed === true)),
+    remember(origin: string, program: string | null = null, { exposed = false } = {}): void {
+      write([...read().filter(row => row.origin !== origin), { origin, program, at: now(), ...(exposed ? { exposed } : {}) }]);
       changed();
     },
     revoke(origin: string): void {
@@ -90,7 +107,8 @@ export function approvalMemory(storage: Store | null | undefined, { now = () => 
 }
 
 /**
- * The gateway's `approve`: a remembered site answers 'origin' without asking; otherwise
+ * `approve` of both: a remembered site answers 'origin' without asking, unless it would get a
+ * key for the first time or, for the first time, one that lies open in the page; otherwise
  * `ask(request)` resolves to 'once', 'always' or 'deny'. One question at a time, so a burst
  * of requests (pip's index page, then its files) never stacks dialogs; a site allowed always
  * while others waited answers them too.
@@ -104,6 +122,8 @@ export function createApprover({ memory, ask }: { memory: Pick<ReturnType<typeof
     pid = null,
     url = null,
     urls = url === null ? [] : [url],
+    secrets = [],
+    exposed = [],
   }: {
     origin: string;
     method?: string;
@@ -111,14 +131,17 @@ export function createApprover({ memory, ask }: { memory: Pick<ReturnType<typeof
     pid?: string | null;
     url?: string | null;
     urls?: readonly string[];
+    secrets?: ApprovalRequest['secrets'];
+    exposed?: ApprovalRequest['exposed'];
   }): Promise<HttpApproval> {
     const verb = String(method || 'GET').toUpperCase();
     const turn = queue.then(async (): Promise<HttpApproval> => {
-      if (memory.remembered(origin)) return 'origin';
+      const open = exposed.length > 0;
+      if (memory.remembered(origin, { exposed: open }) && !secrets.some(secret => secret.elsewhere)) return 'origin';
       let choice: string;
-      try { choice = await ask({ origin, method: verb, program, pid, url, urls, canRemember: true }); }
+      try { choice = await ask({ origin, method: verb, program, pid, url, urls, canRemember: true, ...(secrets.length ? { secrets } : {}), ...(open ? { exposed } : {}) }); }
       catch { choice = 'deny'; }
-      if (choice === 'always') { memory.remember(origin, program); return 'origin'; }
+      if (choice === 'always') { memory.remember(origin, program, { exposed: open || memory.remembered(origin, { exposed: true }) }); return 'origin'; }
       if (choice === 'once') return 'once';
       return 'denied';
     });
@@ -205,6 +228,10 @@ export interface MountEgressOptions {
   simulate: PageSimulate;
   storage: Store | null | undefined;
   createEgressGateway: typeof import('@chronolog/wasm-os/http').createEgressGateway;
+  createOutside: typeof import('@chronolog/wasm-os/outside').createOutside;
+  createDriveWatch: typeof import('@chronolog/wasm-os/drive-watch').createDriveWatch;
+  /** This device's keys, and which requests it has sent. */
+  device: { vault: Vault; journal: HttpJournal };
   ask: Ask;
   procTopic?: string;
   deviceKey?: string | null;
@@ -213,71 +240,87 @@ export interface MountEgressOptions {
   gatewayOptions?: Partial<CreateEgressGatewayOptions>;
 }
 
+/** What serves one kind of request of one owner's programs in one process tree. */
+interface Server { start(): void; stop(): void; tick?(): Promise<unknown> | void }
+const KINDS = ['gateway', 'outside', 'watch'] as const;
+const ENDED = new Set(['exited', 'killed']);
+
 /**
- * Run one gateway for this device's own processes on the shared workspace. `setOwner(owner)`
- * (the account id the process tree records, or this device's key without an account) starts it,
- * and starts a new one when the owner changes; `stop()` ends it. `createEgressGateway` is
- * passed in so this module loads without the OS package.
+ * Serve this device's own processes on the shared workspace. `setOwner(owner)` (the account id
+ * the process tree records, or this device's key without an account) starts it, and starts anew
+ * when the owner changes; `stop()` ends it. What it needs of the OS package is passed in, so this
+ * module loads without it.
  */
 export function mountEgress({
-  session, simulate, storage, createEgressGateway, ask, procTopic = 'procs', deviceKey = null, onError, onReceipt, gatewayOptions = {},
+  session, simulate, storage, createEgressGateway, createOutside, createDriveWatch, device, ask, procTopic = 'procs', deviceKey = null, onError, onReceipt, gatewayOptions = {},
 }: MountEgressOptions) {
   const memory = approvalMemory(storage);
   const approve = createApprover({ memory, ask });
   const app = egressApp(session, { simulate });
   const journal = storageJournal(storage);
-  const gateways = new Map<string, ReturnType<typeof createEgressGateway>>();
+  const servers = new Map<string, Server>();
   let owner: string | null = null;
   let trees: Trees | null = {};
   const reset = () => {
-    for (const gateway of gateways.values()) gateway.stop();
-    gateways.clear();
+    for (const server of servers.values()) server.stop();
+    servers.clear();
   };
-  const matchesOwner = (proc: OwnedProc | null | undefined): proc is OwnedProc => Boolean(
-    proc && proc.httpRequest && proc.status === 'waiting' && (
-      (owner && proc.owner === owner)
-      || (deviceKey && (proc.owner === deviceKey || proc.ownerKey === deviceKey))
-    ),
+  const isMine = (proc: OwnedProc | null | undefined): proc is OwnedProc => Boolean(
+    proc && ((owner && proc.owner === owner) || (deviceKey && (proc.owner === deviceKey || proc.ownerKey === deviceKey))),
   );
+  /** Another device of the same account steps the programs that it started. */
+  const startedHere = (proc: OwnedProc) => isMine(proc) && (!proc.ownerKey || !deviceKey || proc.ownerKey === deviceKey);
+  const make = (kind: typeof KINDS[number], topic: string, effectiveOwner: string): Server => {
+    const domain = resolveDesktopDomain(app);
+    // A long answer is kept apart from its receipt, under the same key as the processes: open on a public page only
+    const contentOptions = { domain };
+    if (kind === 'outside') {
+      return createOutside(app, {
+        owner: effectiveOwner, approve, vault: device.vault, journal: device.journal, procTopic: topic, domain, contentOptions,
+        programOf: programLabel, ...(onError ? { onError } : {}), ...(gatewayOptions.fetchFn ? { fetchFn: gatewayOptions.fetchFn } : {}),
+      });
+    }
+    if (kind === 'watch') return createDriveWatch(app, { mine: proc => startedHere(proc), procTopic: topic, submitOptions: { domain }, ...(onError ? { onError } : {}) });
+    return createEgressGateway(app, {
+      owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', domain, journal, contentOptions,
+      watchFiles: procTopic !== 'proc-tree', submitOptions: { attest: true }, programOf: programLabel, onError, onReceipt, ...gatewayOptions,
+    });
+  };
   function reconcile() {
     if (!owner && !deviceKey) return;
     // The drive gateway already owns file requests. Process deliveries
-    // are scoped to a tree and only need a listener during an HTTP wait.
-    const family = procTopic === 'proc-tree';
-    const wanted = new Map<string, { topic: string; effectiveOwner: string }>();
-    if (family) {
+    // are scoped to a tree and only need a listener once a program there asks.
+    const wanted = new Map<string, { kind: typeof KINDS[number]; topic: string; effectiveOwner: string }>();
+    const want = (kind: typeof KINDS[number], topic: string, effectiveOwner: string) => wanted.set(`${kind}\0${topic}\0${effectiveOwner}`, { kind, topic, effectiveOwner });
+    if (procTopic === 'proc-tree') {
       for (const [topic, procs] of Object.entries(trees ?? {})) {
         for (const proc of Object.values(procs ?? {})) {
-          if (!matchesOwner(proc)) continue;
+          if (!isMine(proc)) continue;
           // One of them matched
           const effectiveOwner = (proc.owner || owner || deviceKey) as string;
-          wanted.set(`${topic}\0${effectiveOwner}`, { topic, effectiveOwner });
+          if (proc.httpRequest && proc.status === 'waiting') want('gateway', topic, effectiveOwner);
+          // An answer streams over many steps, and a program that asked once asks again: served until it ends
+          const goesOn = (kind: 'outside' | 'watch') => servers.has(`${kind}\0${topic}\0${effectiveOwner}`) && !ENDED.has(proc.status ?? '');
+          if (proc.exchanges?.length || goesOn('outside')) want('outside', topic, effectiveOwner);
+          if (proc.watching || goesOn('watch')) want('watch', topic, effectiveOwner);
         }
       }
-    } else if (owner || deviceKey) {
-      const effectiveOwner = (owner || deviceKey) as string;
-      wanted.set(`${procTopic}\0${effectiveOwner}`, { topic: procTopic, effectiveOwner });
-    }
-    for (const [key, gateway] of gateways) {
+    } else for (const kind of KINDS) want(kind, procTopic, (owner || deviceKey) as string);
+    for (const [key, server] of servers) {
       if (wanted.has(key)) continue;
-      gateway.stop();
-      gateways.delete(key);
+      server.stop();
+      servers.delete(key);
     }
-    for (const [key, { topic, effectiveOwner }] of wanted) {
-      if (gateways.has(key)) continue;
-      const domain = resolveDesktopDomain(app);
-      const gateway = createEgressGateway(app, {
-        owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', domain, journal,
-        // A long answer is kept apart from its receipt, under the same key as the processes: open on a public page only
-        contentOptions: { domain },
-        watchFiles: !family, submitOptions: { attest: true }, programOf: programLabel, onError, onReceipt, ...gatewayOptions,
-      });
-      gateways.set(key, gateway);
-      gateway.start();
+    for (const [key, { kind, topic, effectiveOwner }] of wanted) {
+      if (servers.has(key)) continue;
+      const server = make(kind, topic, effectiveOwner);
+      servers.set(key, server);
+      server.start();
     }
   }
   return {
     memory,
+    vault: device.vault,
     setOwner(next: unknown): void {
       if (typeof next !== 'string' || !next || next === owner) return;
       owner = next;
@@ -287,8 +330,9 @@ export function mountEgress({
     nudge(): { ready: boolean; activeCount: number } {
       reconcile();
       // "Retry network": look again, even when no change announced the waiting request
-      for (const gateway of gateways.values()) void gateway.tick?.().catch(error => onError?.(error, 'scan'));
-      return { ready: Boolean(owner || deviceKey), activeCount: gateways.size };
+      for (const server of servers.values()) void Promise.resolve(server.tick?.()).catch(error => onError?.(error, 'scan'));
+      const asking = new Set([...servers.keys()].filter(key => !key.startsWith('watch\0')).map(key => key.slice(key.indexOf('\0'))));
+      return { ready: Boolean(owner || deviceKey), activeCount: asking.size };
     },
     stop(): void { reset(); owner = null; },
   };
@@ -297,7 +341,7 @@ export function mountEgress({
 const hostOf = (origin: string): string => { try { return new URL(origin).host; } catch { return String(origin); } };
 
 /** The question, in plain words: who asks, for what, and what happens to the answer. */
-export function approvalText({ origin, method = 'GET', program, pid, url, urls = [] }: Omit<ApprovalRequest, 'program' | 'pid' | 'url'> & Partial<ApprovalRequest>) {
+export function approvalText({ origin, method = 'GET', program, pid, url, urls = [], secrets = [], exposed = [] }: Omit<ApprovalRequest, 'program' | 'pid' | 'url'> & Partial<ApprovalRequest>) {
   const site = hostOf(origin);
   const who = program ?? 'A program';
   const many = urls.length > 1;
@@ -312,12 +356,15 @@ export function approvalText({ origin, method = 'GET', program, pid, url, urls =
     more: many ? { label: `and ${urls.length - 1} more`, urls: urls.slice(1) } : null,
     note: `Your browser makes ${many ? `these ${urls.length} requests` : 'this one request'} directly to the site, without cookies or saved logins. ` +
       'The answer is saved in this page, so everyone here sees the same result.',
+    // Which keys go along, and those that others here can read
+    keys: secrets.length ? `It takes ${secrets.map(secret => secret.label).join(', ')} along, kept on this device.${secrets.some(secret => secret.elsewhere) ? ` ${site} has not had ${secrets.length > 1 ? 'all of these' : 'this'} before.` : ''}` : null,
+    exposed: exposed.length ? `The request carries a key that everyone in this page can read (${exposed.join(', ')}). Keep it on this device instead, and give the program its placeholder.` : null,
     always: `Always allow ${site}`,
   };
 }
 
 /** `ask` for createApprover, as a dialog (desktop-design.ts `openDialog`). */
-export function askWithDialog({ openDialog, doc = globalThis.document, onManage = null }: { openDialog: OpenDialog; doc?: Document; onManage?: (() => unknown) | null }) {
+export function askWithDialog({ openDialog, doc = globalThis.document, onManage = null, onKeys = null }: { openDialog: OpenDialog; doc?: Document; onManage?: (() => unknown) | null; onKeys?: (() => unknown) | null }) {
   return async (request: ApprovalRequest): Promise<string> => {
     const text = approvalText(request);
     const p = (cls: string | null, content: string) => { const node = doc.createElement('p'); if (cls) node.className = cls; node.textContent = content; return node; };
@@ -335,15 +382,21 @@ export function askWithDialog({ openDialog, doc = globalThis.document, onManage 
       more.append(summary, all);
       body.push(more);
     }
-    body.push(p('egress-note', text.note));
-    if (onManage) {
-      const manage = doc.createElement('button');
-      manage.type = 'button';
-      manage.className = 'os-btn ghost sm';
-      manage.textContent = 'Network access you allowed…';
-      manage.addEventListener('click', () => onManage());
-      body.push(manage);
+    const link = (label: string, open: () => unknown) => {
+      const button = doc.createElement('button');
+      button.type = 'button';
+      button.className = 'os-btn ghost sm';
+      button.textContent = label;
+      button.addEventListener('click', () => open());
+      body.push(button);
+    };
+    if (text.keys) body.push(p('egress-keys', text.keys));
+    if (text.exposed) {
+      body.push(p('egress-exposed', text.exposed));
+      if (onKeys) link('Keys on this device…', onKeys);
     }
+    body.push(p('egress-note', text.note));
+    if (onManage) link('Network access you allowed…', onManage);
     const actions: NonNullable<NonNullable<Parameters<OpenDialog>[0]>['actions']> = [{ text: 'Don’t allow', value: 'deny' }];
     if (text.always) actions.push({ text: text.always, value: 'always' });
     actions.push({ text: 'Allow once', variant: 'primary', value: 'once' });
@@ -354,7 +407,7 @@ export function askWithDialog({ openDialog, doc = globalThis.document, onManage 
 }
 
 /** "Network access you allowed": every remembered site, with when and for what, and Revoke. */
-export function showApprovals({ memory, openDialog, doc = globalThis.document }: { memory: ReturnType<typeof approvalMemory>; openDialog: OpenDialog; doc?: Document }) {
+export function showApprovals({ memory, openDialog, doc = globalThis.document, onKeys = null }: { memory: ReturnType<typeof approvalMemory>; openDialog: OpenDialog; doc?: Document; onKeys?: (() => unknown) | null }) {
   const list = doc.createElement('ul');
   list.className = 'egress-approvals';
   const render = () => {
@@ -387,9 +440,94 @@ export function showApprovals({ memory, openDialog, doc = globalThis.document }:
   const off = memory.onChange(render);
   const intro = doc.createElement('p');
   intro.textContent = 'Programs you start may use these sites without asking. Revoke one to be asked again.';
-  const dialog = openDialog({ title: 'Network access you allowed', body: [intro, list], actions: [{ text: 'Done', value: 'done' }] });
+  const dialog = openDialog({ title: 'Network access you allowed', body: [intro, list], actions: [
+    ...(onKeys ? [{ text: 'Keys on this device…', onClick: () => { onKeys(); return false; } }] : []), { text: 'Done', value: 'done' },
+  ] });
   void dialog.closed.then(off);
   return dialog;
+}
+
+/**
+ * "Keys on this device": each key's name, the sites that may get it, its placeholder to copy, and
+ * Forget; and a form that keeps another. The values are never shown again.
+ */
+export function showKeys({ vault, keepSecret, openDialog, copy, onError = null, doc = globalThis.document }: {
+  vault: Vault;
+  keepSecret: typeof import('@chronolog/wasm-os/vault').keepSecret;
+  openDialog: OpenDialog;
+  copy: (button: HTMLElement, text: string) => unknown;
+  onError?: ((error: unknown) => unknown) | null;
+  doc?: Document;
+}) {
+  const text = <K extends keyof HTMLElementTagNameMap>(tag: K, content: string, cls = ''): HTMLElementTagNameMap[K] => {
+    const node = doc.createElement(tag);
+    node.textContent = content;
+    if (cls) node.className = cls;
+    return node;
+  };
+  const list = doc.createElement('ul');
+  list.className = 'egress-approvals';
+  const button = (label: string, name: string, act: (self: HTMLElement) => unknown) => {
+    const node = text('button', label, 'os-btn sm');
+    node.type = 'button';
+    node.setAttribute('aria-label', `${label} ${name}`);
+    node.addEventListener('click', () => { void Promise.resolve(act(node)).catch(error => onError?.(error)); });
+    return node;
+  };
+  const render = async () => {
+    const secrets = await vault.all();
+    list.replaceChildren(...(secrets.length ? secrets.map(({ label, origins, placeholder }) => {
+      const item = doc.createElement('li');
+      item.append(text('strong', label), ' ', text('span', origins.map(hostOf).join(', ') || 'no site yet', 'egress-meta'), ' ',
+        button('Copy placeholder', label, self => copy(self, placeholder)), ' ',
+        button('Forget', label, async () => { await vault.delete(placeholder); await render(); }));
+      return item;
+    }) : [text('li', 'No keys yet.')]));
+  };
+  const form = doc.createElement('form');
+  form.className = 'egress-key-form';
+  const field = (label: string, type: string, placeholder: string) => {
+    const input = doc.createElement('input');
+    input.type = type;
+    input.placeholder = placeholder;
+    input.required = true;
+    input.autocomplete = 'off';
+    const row = text('label', label);
+    row.append(input);
+    form.append(row);
+    return input;
+  };
+  const name = field('Name', 'text', 'OPENAI_API_KEY'), value = field('Key', 'password', ''), site = field('Site that may get it', 'text', 'api.openai.com');
+  const add = text('button', 'Keep key', 'os-btn sm primary');
+  add.type = 'submit';
+  form.append(add);
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void (async () => {
+      const origin = keyOrigin(site.value);
+      site.setCustomValidity(origin ? '' : 'Enter a site, such as api.example.com');
+      if (!origin) { site.reportValidity(); return; }
+      await keepSecret(vault, value.value.trim(), [origin], name.value.trim());
+      form.reset();
+      await render();
+    })().catch(error => onError?.(error));
+  });
+  site.addEventListener('input', () => site.setCustomValidity(''));
+  void render().catch(error => onError?.(error));
+  return openDialog({
+    title: 'Keys on this device',
+    body: [text('p', 'A program gets a placeholder instead of the key, so nobody else here can read it. This browser puts the key in its place when the program calls a site you allowed.'), list, form],
+    actions: [{ text: 'Done', value: 'done' }],
+  });
+}
+
+/** The site a person typed, as an origin: `api.example.com` or a whole https: address. Null for anything else. */
+export function keyOrigin(typed: string): string | null {
+  const address = typed.trim();
+  try {
+    const url = new URL(/^[a-z]+:\/\//iu.test(address) ? address : `https://${address}`);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.origin : null;
+  } catch { return null; }
 }
 
 export interface DesktopEgressOptions {
@@ -416,15 +554,19 @@ export function desktopEgress({ session, simulate, storage, procTopic = 'procs',
   let owner: string | null = null;
   let stopped = false;
   let trees: Trees = {};
-  const load = () => (loading ??= Promise.all([import('@chronolog/wasm-os/http'), import('./desktop-design.ts')]).then(([http, design]) => {
+  const load = () => (loading ??= Promise.all([
+    import('@chronolog/wasm-os/http'), import('@chronolog/wasm-os/outside'), import('@chronolog/wasm-os/drive-watch'),
+    import('@chronolog/wasm-os/device-store'), import('@chronolog/wasm-os/vault'), import('./desktop-design.ts'),
+  ]).then(([http, outside, watch, store, keys, design]) => {
     let egress: ReturnType<typeof mountEgress>;
-    const manage = () => showApprovals({ memory: egress.memory, openDialog: design.openDialog });
+    const manageKeys = () => showKeys({ vault: egress.vault, keepSecret: keys.keepSecret, openDialog: design.openDialog, copy: design.copyWithFeedback, onError });
+    const manage = () => showApprovals({ memory: egress.memory, openDialog: design.openDialog, onKeys: manageKeys });
     const sessionIds = session as { identity?: { id?: string }; id?: string; publicKeyHex?: string };
     egress = mountEgress({
       session, simulate, storage, procTopic,
       deviceKey: sessionIds?.identity?.id ?? sessionIds?.id ?? session?.publicKeyHex ?? null,
-      createEgressGateway: http.createEgressGateway,
-      ask: askWithDialog({ openDialog: design.openDialog, onManage: manage }),
+      createEgressGateway: http.createEgressGateway, createOutside: outside.createOutside, createDriveWatch: watch.createDriveWatch, device: store.deviceStore(),
+      ask: askWithDialog({ openDialog: design.openDialog, onManage: manage, onKeys: manageKeys }),
       onError: error => onError?.(error),
     });
     egress.setTrees(trees);

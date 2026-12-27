@@ -3,9 +3,12 @@
 // (@chronolog/wasm-os/http) releasing this owner's request and nobody else's.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createEgressGateway, readHttpBody } from '@chronolog/wasm-os/http';
+import { createDriveWatch } from '@chronolog/wasm-os/drive-watch';
+import { createEgressGateway, memoryHttpJournal, readHttpBody } from '@chronolog/wasm-os/http';
+import { createOutside } from '@chronolog/wasm-os/outside';
+import { keepSecret, memoryVault } from '@chronolog/wasm-os/vault';
 import {
-  approvalMemory, approvalText, createApprover, mountEgress,
+  approvalMemory, approvalText, createApprover, keyOrigin, mountEgress,
   type ApprovalRequest, type Session, type Store,
 } from '../../docs/tutorial/templates/desktop/egress-approval.ts';
 import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.ts';
@@ -25,6 +28,15 @@ const memoryStorage = (): MemoryStorage => {
   };
 };
 const PYPI = 'https://pypi.org';
+/** What the Desktop takes from the OS package, with the keys of a new device. */
+const osParts = () => ({ createEgressGateway, createOutside, createDriveWatch, device: { vault: memoryVault(), journal: memoryHttpJournal() } });
+/** Servers that only say when they start and stop. */
+const recorded = (say: (event: string, topic: string, owner: string) => void) => {
+  const make = (kind: string) => (_: unknown, options?: { procTopic?: string; owner?: string }) => ({
+    start() { say(`+${kind}`, options?.procTopic ?? '', options?.owner ?? ''); }, stop() { say(`-${kind}`, options?.procTopic ?? '', options?.owner ?? ''); },
+  });
+  return { createEgressGateway: make('gateway'), createOutside: make('outside'), createDriveWatch: make('watch'), device: osParts().device };
+};
 
 interface FakeSubmission {
   attest?: boolean;
@@ -173,7 +185,7 @@ test('a real gateway releases this owner’s approved request once, never anothe
   const fetched: string[] = [];
   const asked: ApprovalRequest[] = [];
   const egress = mountEgress({
-    session: session as unknown as Parameters<typeof mountEgress>[0]['session'], storage: memoryStorage(), createEgressGateway,
+    session: session as unknown as Parameters<typeof mountEgress>[0]['session'], storage: memoryStorage(), ...osParts(),
     simulate: async () => fake({ states: {} }),
     ask: async request => { asked.push(request); return 'always'; },
     gatewayOptions: { fetchFn: async url => { fetched.push(String(url)); return new Response('hello', { status: 200, headers: { 'content-type': 'text/plain' } }); } },
@@ -201,7 +213,7 @@ test('Retry network (nudge) releases a request that no change announced', async 
   const session = fakeSession(procs);
   const fetched: string[] = [];
   const egress = mountEgress({
-    session: session as unknown as Parameters<typeof mountEgress>[0]['session'], storage: memoryStorage(), createEgressGateway, simulate: async () => fake({ states: {} }),
+    session: session as unknown as Parameters<typeof mountEgress>[0]['session'], storage: memoryStorage(), ...osParts(), simulate: async () => fake({ states: {} }),
     ask: async () => 'once',
     gatewayOptions: { fetchFn: async url => { fetched.push(String(url)); return new Response('x'); } },
   });
@@ -219,7 +231,7 @@ test('nearest refused case: a denied request is delivered as a refusal and nothi
   const session = fakeSession({ mine: waiting('mine', 'acct-me', 'https://example.org/data.json') });
   const fetched: string[] = [];
   const egress = mountEgress({
-    session: session as unknown as Parameters<typeof mountEgress>[0]['session'], storage: memoryStorage(), createEgressGateway, simulate: async () => fake({ states: {} }),
+    session: session as unknown as Parameters<typeof mountEgress>[0]['session'], storage: memoryStorage(), ...osParts(), simulate: async () => fake({ states: {} }),
     ask: async () => 'deny',
     gatewayOptions: { fetchFn: async url => { fetched.push(String(url)); return new Response('x'); } },
   });
@@ -234,11 +246,7 @@ test('nearest refused case: a denied request is delivered as a refusal and nothi
 test('desktop HTTP listeners follow this owner’s waiting trees independently of duplicate child PIDs', () => {
   const events: string[] = [];
   const egress = mountEgress(fake({
-    session: {}, storage: memoryStorage(), procTopic: 'proc-tree',
-    createEgressGateway: (_: unknown, options?: { watchFiles?: boolean; procTopic?: string }) => {
-      assert.equal(options?.watchFiles, false);
-      return { start() { events.push('+' + (options?.procTopic ?? '')); }, stop() { events.push('-' + (options?.procTopic ?? '')); } };
-    },
+    session: {}, storage: memoryStorage(), procTopic: 'proc-tree', ...recorded((event, topic) => { events.push(`${event} ${topic}`); }),
   }));
   const makeWaiting = (owner: string): NonNullable<Parameters<typeof egress.setTrees>[0]>[string] =>
     fake({ child: { pid: 'child', owner, httpRequest: { id: 'r' }, status: 'waiting' } });
@@ -249,21 +257,35 @@ test('desktop HTTP listeners follow this owner’s waiting trees independently o
   egress.setOwner('other');
   egress.setTrees({});
   egress.stop();
-  assert.deepEqual(events, ['+proc-tree/a', '-proc-tree/a', '+proc-tree/b', '-proc-tree/b']);
+  assert.deepEqual(events, ['+gateway proc-tree/a', '-gateway proc-tree/a', '+gateway proc-tree/b', '-gateway proc-tree/b']);
+});
+
+test('a program that streams answers or watches files is served from its first request until it ends', () => {
+  const events: string[] = [];
+  const egress = mountEgress(fake({
+    session: {}, storage: memoryStorage(), procTopic: 'proc-tree', ...recorded((event, topic) => { events.push(`${event} ${topic}`); }),
+  }));
+  egress.setOwner('me');
+  const say = (proc: object) => egress.setTrees({ 'proc-tree/n': fake({ n: { pid: 'n', owner: 'me', status: 'waiting', ...proc } }) });
+  say({});
+  assert.deepEqual(events, [], 'nobody asked for anything');
+  say({ exchanges: [{ id: 1 }] });
+  say({ status: 'runnable' });
+  say({ watching: { drive: null, paths: ['/mnt/a'] } });
+  assert.deepEqual(events.splice(0), ['+outside proc-tree/n', '+watch proc-tree/n'], 'between two requests it goes on');
+  say({ status: 'exited' });
+  assert.deepEqual(events, ['-outside proc-tree/n', '-watch proc-tree/n']);
+  egress.setTrees({ 'proc-tree/o': fake({ o: { pid: 'o', owner: 'other', status: 'waiting', exchanges: [{ id: 1 }] } }) });
+  assert.equal(events.length, 2, 'another person’s program is theirs to serve');
+  egress.stop();
 });
 
 test('desktop HTTP listeners match device-key processes when signed in with an account id', () => {
   const started: Array<{ topic: string; owner: string }> = [];
   const deviceKey = 'ab'.repeat(32);
   const egress = mountEgress(fake({
-    session: {},
-    storage: memoryStorage(),
-    procTopic: 'proc-tree',
-    deviceKey,
-    createEgressGateway: (_: unknown, options?: { procTopic?: string; owner?: string }) => ({
-      start() { started.push({ topic: options?.procTopic ?? '', owner: options?.owner ?? '' }); },
-      stop() {},
-    }),
+    session: {}, storage: memoryStorage(), procTopic: 'proc-tree', deviceKey,
+    ...recorded((event, topic, owner) => { if (event === '+gateway') started.push({ topic, owner }); }),
   }));
   egress.setOwner('acc_signed_in_user');
   egress.setTrees({
@@ -273,6 +295,49 @@ test('desktop HTTP listeners match device-key processes when signed in with an a
   });
   egress.stop();
   assert.deepEqual(started, [{ topic: 'proc-tree/npm-1', owner: deviceKey }]);
+});
+
+test('what Node asks through /dev/http is asked here, and the key goes only where the person let it', async () => {
+  const parts = osParts();
+  const secret = await keepSecret(parts.device.vault, 'sk-test-0123456789abcdef', [], 'OPENAI_API_KEY');
+  const exchange = { id: 1, digest: 'd'.repeat(64), method: 'GET', url: 'https://api.example.com/v1/models', headers: [['authorization', `Bearer ${secret.placeholder}`]], body: null, n: 0, got: 0, taken: 0 };
+  const session = fakeSession(fake({ node: { pid: 'node', owner: 'acct-me', incarnation: 1, argv: ['/pkg/node/bin/node'], status: 'waiting', exchanges: [exchange] } }));
+  const sent: Array<string | null> = [];
+  const asked: ApprovalRequest[] = [];
+  const storage = memoryStorage();
+  approvalMemory(storage).remember('https://api.example.com');
+  const egress = mountEgress({
+    session: session as unknown as Session, storage, ...parts, simulate: async () => fake({ states: {} }),
+    ask: async request => { asked.push(request); return 'once'; },
+    gatewayOptions: { fetchFn: async (_, init) => { sent.push(new Headers(init?.headers).get('authorization')); return new Response('[]'); } },
+  });
+  egress.setOwner('acct-me');
+  for (let i = 0; i < 50 && !session.submitted.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  egress.stop();
+  assert.deepEqual(sent, ['Bearer sk-test-0123456789abcdef']);
+  assert.deepEqual(asked.map(({ origin, program, secrets }) => ({ origin, program, secrets })),
+    [{ origin: 'https://api.example.com', program: 'node', secrets: [{ label: 'OPENAI_API_KEY', elsewhere: true }] }], 'a remembered site is asked about before it gets a key');
+  assert.match(approvalText(asked[0]).keys ?? '', /OPENAI_API_KEY.*has not had this before/u);
+  assert.ok(!JSON.stringify(session.submitted).includes('sk-test'), 'the log never sees the key');
+  assert.deepEqual((await parts.device.vault.all())[0].origins, ['https://api.example.com']);
+});
+
+test('a key that lies open in the page is said so once for a remembered site', async () => {
+  const memory = approvalMemory(memoryStorage());
+  const asked: ApprovalRequest[] = [];
+  const approve = createApprover({ memory, ask: async request => { asked.push(request); return 'always'; } });
+  assert.equal(await approve({ origin: PYPI }), 'origin');
+  assert.equal(approvalText(asked[0]).exposed, null);
+  assert.equal(await approve({ origin: PYPI, exposed: ['authorization'] }), 'origin');
+  assert.match(approvalText(asked[1]).exposed ?? '', /everyone in this page can read \(authorization\)/u);
+  assert.equal(await approve({ origin: PYPI, exposed: ['authorization'] }), 'origin');
+  assert.equal(asked.length, 2, 'the third request needs no question');
+});
+
+test('a key is kept for a site, never for something that is none', () => {
+  assert.equal(keyOrigin(' api.openai.com '), 'https://api.openai.com');
+  assert.equal(keyOrigin('https://api.example.com/v1/'), 'https://api.example.com');
+  for (const typed of ['', 'http://api.example.com', 'https://me:pw@example.com', 'not a site']) assert.equal(keyOrigin(typed), null, typed);
 });
 
 // A long answer is kept beside its receipt (over 4 KB): on a private page it is sealed like everything else there
@@ -316,7 +381,7 @@ for (const isPrivate of [true, false]) {
     const gateways = {
       desktop: (fetchFn: typeof fetch) => {
         const egress = mountEgress({
-          session: fake(app), storage: memoryStorage(), createEgressGateway, ask: async () => 'once',
+          session: fake(app), storage: memoryStorage(), ...osParts(), ask: async () => 'once',
           simulate: async (_, submission) => fake(await app.simulate(fake(submission))), gatewayOptions: { fetchFn },
         });
         egress.setOwner('acct-me');
