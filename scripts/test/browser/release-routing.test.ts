@@ -480,32 +480,40 @@ test('an encrypted page publishes its private release before the public shell th
     const { publishEncryptedPage } = (await import(pathToFileURL(dir + '/publish.mjs').href)) as {
       publishEncryptedPage: (ctx: unknown, opts: unknown) => Promise<unknown>;
     };
-    const order: string[] = [];
-    const session = {
-      extensions: {
-        async call(method: string) {
-          order.push(method);
-          return { group: 'default', revision: 1, treeRoot: 'tree:sha256-' + '1'.repeat(64) };
+    const run = async ({ refusePrivate = false } = {}) => {
+      const order: string[] = [];
+      const session = {
+        logId: 'a'.repeat(64),
+        extensions: {
+          async call(method: string) {
+            // Long enough for the shell's files to arrive meanwhile
+            await new Promise(resolve => setTimeout(resolve, 50));
+            order.push(method);
+            if (refusePrivate) throw Object.assign(Error('refused'), { code: 'refused' });
+            return { group: 'default', revision: 1, treeRoot: 'tree:sha256-' + '1'.repeat(64) };
+          },
         },
-      },
-    };
-    // The host refuses the shell's upload: by then the private release must already be published
-    const context = {
-      page: { pageUrl: 'https://page.test/' },
-      host: {
-        async request(path: string) {
-          order.push('host:' + String(path).split('?')[0]);
-          throw Object.assign(Error('stop'), { code: 'stop' });
+        async publishRelease() { order.push('publishRelease'); },
+      };
+      const context = {
+        page: { pageUrl: 'https://page.test/' },
+        host: {
+          async request(path: string, init?: { body?: { have?: string[] } }) {
+            order.push('host:' + path);
+            return init?.body?.have ? { missing: init.body.have } : {};
+          },
         },
-      },
+      };
+      const failure = await publishEncryptedPage(context, {
+        session,
+        publicRoot: pathToFileURL(dir + '/'),
+        encryptedFiles: [{ path: 'app.mjs', bytes: new Uint8Array([1]) }],
+      }).then(() => null, (error: { code?: string }) => error.code);
+      return { order, failure };
     };
-    await publishEncryptedPage(context, {
-      session,
-      publicRoot: pathToFileURL(dir + '/'),
-      encryptedFiles: [{ path: 'app.mjs', bytes: new Uint8Array([1]) }],
-    }).catch(() => {});
-    assert.equal(order[0], 'privatePub.publish', order.join(' '));
-    assert.ok(order.slice(1).some(step => step.startsWith('host:')), order.join(' '));
+    // The shell's files are only stored early, once. Its release, which open pages follow, comes last
+    assert.deepEqual(await run(), { order: ['host:/log/assets', 'host:/log/assets', 'privatePub.publish', 'publishRelease'], failure: null });
+    assert.deepEqual(await run({ refusePrivate: true }), { order: ['host:/log/assets', 'host:/log/assets', 'privatePub.publish'], failure: 'refused' });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

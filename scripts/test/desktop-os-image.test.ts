@@ -336,6 +336,28 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   }
 });
 
+test('a new page\'s declared sandbox binds the drive, the OS and the app\'s own topics in one authority fact, with its directories in the package write', { timeout: 600_000 }, async t => {
+  const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const identity = createLogIdentity();
+  const genesis = await createLog(service, { creator: identity, domains: [{ domain: 'app', isDefaultDomain: true, topics: ['files', 'os/dev', 'procs', 'vfs'] }] });
+  const app = await LogApplicationSession.open({ genesis, identity, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  t.after(() => app.close());
+  await app.sync();
+  const std = await seedStandardModules(app.cas);
+  const facts: string[][] = [];
+  const bind = app.session.bindTopics.bind(app.session);
+  app.session.bindTopics = params => { facts.push(params.flatMap(p => (Array.isArray(p.topic) ? p.topic : [p.topic]))); return bind(params); };
+  const spec = { name: 'dev', topics: ['vfs', 'procs'], dirs: ['/shared', '/shared/work'], installSdk: false };
+  const own = { domain: 'app', topic: 'files', module: std['chronolog/vfs'], imports: std };
+  assert.ok(await step('setup', () => provisionDeclarativeSandbox(app, spec, { initialBindings: [own] })));
+  assert.equal(facts.length, 1, JSON.stringify(facts));
+  for (const topic of ['files', 'vfs', 'os/dev']) assert.equal(facts[0].filter(x => x === topic).length, 1, topic);
+  for (const path of spec.dirs) assert.ok(await app.query('vfs', { query: 'stat', arguments: { path } }), path);
+  // Setting it up again changes nothing
+  await provisionDeclarativeSandbox(app, spec);
+  assert.equal(facts.length, 1);
+});
+
 test('the standalone kit accepts guarded terminal launches and refuses an unstaged write', async () => {
   const { ensureProcTreeTopic } = await import('../../docs/tutorial/shared/helpers/wasm-os-setup.ts');
   const { terminalJobUpdates } = await import('../../docs/tutorial/shared/helpers/proc-operation.ts');

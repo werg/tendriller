@@ -1,6 +1,6 @@
 import { readdir, readFile } from 'node:fs/promises';
 import type { Tracer } from '@tendriller/core/contract';
-import { preparePublication, publishPageRelease } from '@tendriller/core/publication';
+import { preparePublication, publishPageRelease, uploadReleaseAssets } from '@tendriller/core/publication';
 import { refuseLinkKey } from './helpers/public-links.ts';
 
 export type Release = Parameters<typeof publishPageRelease>[0];
@@ -38,6 +38,11 @@ export interface PublishPageOptions {
  * browser-first page's first deploy) until the log names one.
  */
 export async function publishPage(context: PublishContext, { root, session, branch }: PublishPageOptions) {
+  const { publish } = await prepareEntries(context, await readRoot(root));
+  return publish(session, branch);
+}
+
+async function readRoot(root: URL): Promise<{ path: string; bytes: Uint8Array }[]> {
   const entries: { path: string; bytes: Uint8Array }[] = [];
   async function visit(base: URL, prefix = ''): Promise<void> {
     for (const item of await readdir(base, { withFileTypes: true })) {
@@ -48,28 +53,32 @@ export async function publishPage(context: PublishContext, { root, session, bran
     }
   }
   await traceSpan('publish:read-files', () => visit(root));
-  const publish = await prepareEntries(context, entries);
-  return publish(session, branch);
+  return entries;
 }
 
 // A standard build already holds these exact files in memory. Prepare
 // locally while setup runs, retaining all network effects for publication.
-export function preparePagePublisher(context: PublishContext, files: Iterable<readonly [path: string, bytes: Uint8Array]>) {
-  return prepareEntries(context, Array.from(files, ([path, bytes]) => ({ path, bytes })));
+export async function preparePagePublisher(context: PublishContext, files: Iterable<readonly [path: string, bytes: Uint8Array]>) {
+  return (await prepareEntries(context, Array.from(files, ([path, bytes]) => ({ path, bytes })))).publish;
 }
 
 async function prepareEntries(context: PublishContext, entries: Parameters<typeof preparePublication>[0]) {
   refuseLinkKey(entries, context.page.pageUrl);
   const { files, assets, treeRoot } = await traceSpan('publish:prepare', () => preparePublication(entries));
-  return (session?: PublishingSession, branch?: string) => publishPrepared(context, { session, branch, files, assets, treeRoot });
+  return {
+    /** Store the files on the host ahead of `publish`, which then only states the release. */
+    upload: () => uploadReleaseAssets((path, init) => context.host.request(path, init), files, assets),
+    publish: (session?: PublishingSession, branch?: string, stored?: number) =>
+      publishPrepared(context, { session, branch, files, assets, treeRoot, stored }),
+  };
 }
 
 async function publishPrepared(
   context: PublishContext,
-  { session, branch, files, assets, treeRoot }: { session?: PublishingSession; branch?: string } & Pick<Release, 'files' | 'assets' | 'treeRoot'>,
+  { session, branch, files, assets, treeRoot, stored }: { session?: PublishingSession; branch?: string; stored?: number } & Pick<Release, 'files' | 'assets' | 'treeRoot'>,
 ) {
   const { uploaded, version = null } = await publishPageRelease({
-    request: (path, init) => context.host.request(path, init), session, files, assets, treeRoot, ...(branch ? { branch } : {}),
+    request: (path, init) => context.host.request(path, init), session, files, assets, treeRoot, ...(branch ? { branch } : {}), ...(stored === undefined ? {} : { uploaded: stored }),
   });
   const pageUrl = context.page.pageUrl;
   const branchUrl = branch && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/~${branch}/` : pageUrl;
@@ -125,6 +134,10 @@ export async function publishEncryptedPage(
   const files = [...encryptedFiles, ...externalBlobs].map(file => ({
     path: file.path, bytes: file.bytes instanceof Uint8Array ? file.bytes : new Uint8Array(file.bytes), ...(file.type ? { type: file.type } : {}),
   }));
+  // The shell's files go to the host meanwhile: nothing names them before the shell's release does
+  const shell = publicRoot ? await prepareEntries(context, await readRoot(publicRoot)) : null;
+  const stored = shell?.upload();
+  stored?.catch(() => {}); // reported below, once the private release is in
   // The private release first: a member's page switches to the new shell only once the private
   // release it opens is on the device (the loader's followPrivateRelease), so the release must be in
   // the log before the shell's update reaches the page
@@ -134,8 +147,7 @@ export async function publishEncryptedPage(
     treeRoot: string;
     unchanged?: boolean;
   };
-  let publicResult = null;
-  if (publicRoot) publicResult = await publishPage(context, { root: publicRoot, session });
+  const publicResult = shell ? await shell.publish(session, undefined, await stored) : null;
   const pageUrl = context.page.pageUrl;
   const branchUrl = branch && branch !== 'main' && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/#~${branch}` : pageUrl;
   return {

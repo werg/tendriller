@@ -214,7 +214,7 @@ export async function uploadReleaseAssets(
  * page's log through `session` (the page's log session; needs `bind`), which the host serves once
  * it settles. Before the page has a log, a granted agent's release is the page's bootstrap release
  * (`log/bootstrap-release`), served until the log names one. `request` is as for
- * `uploadReleaseAssets`. Returns `{ branch, treeRoot, uploaded, version?, bootstrap? }`.
+ * `uploadReleaseAssets`; `uploaded` is its answer when the caller stored the files already. Returns `{ branch, treeRoot, uploaded, version?, bootstrap? }`.
  */
 export async function publishPageRelease({
   request,
@@ -224,6 +224,7 @@ export async function publishPageRelease({
   treeRoot,
   entry = 'index.html',
   branch,
+  uploaded: stored,
 }: {
   readonly request: PageHostRequest;
   readonly session?: PublishingSession | null;
@@ -232,8 +233,9 @@ export async function publishPageRelease({
   readonly treeRoot: string;
   readonly entry?: string;
   readonly branch?: string;
+  readonly uploaded?: number;
 }): Promise<PublishedPageRelease> {
-  const uploaded = await uploadReleaseAssets(request, files, assets);
+  const uploaded = stored ?? await uploadReleaseAssets(request, files, assets);
   const logId = typeof session?.logId === 'string'
     ? session.logId
     : ((await traceSpan('publish:log-probe', () => request('/log/page'))) as { readonly logId?: string | null } | null | undefined)?.logId;

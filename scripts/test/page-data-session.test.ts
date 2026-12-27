@@ -57,7 +57,7 @@ test('a template\'s setup runs in the page data\'s one session, opened with its 
     open: { derive: 'submitters', prefetch: false, definition: fake({ id: 'd' }) },
     withOwner: async owner => { events.push(['setup', owner.created]); },
   });
-  assert.deepEqual(events, [['open', { derive: 'submitters', prefetch: false, definition: { id: 'd' }, deferHandover: true, imports, topics }], ['setup', true], ['finishHandover'], ['close']]);
+  assert.deepEqual(events, [['open', { syncIntervalMs: 0, derive: 'submitters', prefetch: false, definition: { id: 'd' }, deferHandover: true, imports, topics }], ['setup', true], ['finishHandover'], ['close']]);
   assert.equal(result.dataInitialized, true);
 });
 
@@ -67,5 +67,5 @@ test('a setup that fails still closes the session without handing over ownership
   assert.deepEqual(events.map(([kind]) => kind), ['open', 'close']);
   events.length = 0;
   await initializePageData(context(), { imports: {}, topics: {} });
-  assert.deepEqual(events, [['open', { imports: {}, topics: {} }], ['finishHandover'], ['close']]);
+  assert.deepEqual(events, [['open', { syncIntervalMs: 0, imports: {}, topics: {} }], ['finishHandover'], ['close']]);
 });

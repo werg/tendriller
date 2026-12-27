@@ -25,8 +25,9 @@ function network(hosts: Readonly<Record<string, HostHandler | undefined>>, agent
     return answer(url, init);
   };
   const routes: { route: string; reason?: string }[] = [];
-  const page = createAgentClient({ service, token: TOKEN }, { fetch: fetchFn }).page(PAGE);
-  return { calls, routes, transport: page.logTransport({ pageUrl, onRoute: value => routes.push(value) }) };
+  const client = createAgentClient({ service, token: TOKEN }, { fetch: fetchFn });
+  const open = (page = client.page(PAGE)) => page.logTransport({ pageUrl, onRoute: value => routes.push(value) });
+  return { calls, routes, client, open, transport: open() };
 }
 const ok: HostHandler = url => Response.json({ from: url.hostname });
 const pull = (transport: ReturnType<typeof network>['transport']) => transport.fetch(`${pageUrl}_tendril/log/pullAfter?a=1`, { method: 'GET' });
@@ -164,4 +165,43 @@ test('an aborted call is not retried', async () => {
   controller.abort();
   await assert.rejects(transport.fetch(`${pageUrl}_tendril/log/info`, { method: 'POST', body: '[]', signal: controller.signal }));
   assert.equal(calls.length, 1);
+});
+
+test('the client\'s next transport of the page starts where the last one found the log', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const hosts: Record<string, HostHandler | undefined> = { 'pages.test': ok, 'service.test': ok };
+  const { transport, calls, routes, client, open } = network(hosts);
+  await pull(transport);
+  const before = calls.length;
+  // The CLI opens the page's log again under the application's identity
+  const next = open(client.page(PAGE, { applicationId: 'app' }));
+  assert.equal(next.route, null);
+  assert.deepEqual(await next.check(), { reachable: true, route: bare });
+  assert.deepEqual(calls.slice(before).map(call => [call.host, call.path]), [['pages.test', `${path}/capabilities`]], 'the refused host is not tried again');
+  assert.deepEqual(routes, Array(2).fill({ route: bare, reason: 'ECONNREFUSED' }));
+  // Later on the page's own host has its turn again: it alone carries live signals
+  t.mock.timers.tick(5 * 60_000);
+  hosts[`${PAGE}.pages.test`] = ok;
+  const later = open();
+  assert.deepEqual(await (await pull(later)).json(), { from: `${PAGE}.pages.test` });
+  assert.equal(later.route, null);
+});
+
+test('a kept address that stopped answering is dropped for the page host and a new search', async () => {
+  const hosts: Record<string, HostHandler | undefined> = { 'pages.test': ok, 'service.test': ok };
+  const { transport, open, routes } = network(hosts);
+  await pull(transport);
+  delete hosts['pages.test'];
+  const next = open();
+  assert.deepEqual(await (await pull(next)).json(), { from: 'service.test' });
+  assert.deepEqual(routes.map(value => value.route), [bare, bare, own]);
+  assert.deepEqual(await open().check(), { reachable: true, route: own });
+});
+
+test('addresses an earlier `log/page` named save asking for them', async () => {
+  const { transport, calls, client } = network({ 'pages.test': ok });
+  await client.page(PAGE, { applicationId: 'app' }).request('/log/page');
+  await pull(transport);
+  assert.equal(calls.filter(call => call.path === `${path}/page`).length, 1);
+  assert.equal(transport.route, bare);
 });
