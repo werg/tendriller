@@ -24,6 +24,8 @@ export { shouldUpdateMountedWindow, slimProcessRecord, slimProcessTree, slimStep
  * @property {string} kind 'terminal', 'tui', 'canvas', 'gui', 'view', 'procs', …
  * @property {string} [title]
  * @property {string} [banner] the first line a private terminal shows
+ * @property {string} [forkId] the private fork a private window belongs to (private-fork.mjs); none: the visitor's own workspace
+ * @property {NonNullable<import('./private-fork.mjs').Journal['rows']>} [earlier] what a fork's terminal had printed before the fork
  * @property {string | null} [appName]
  * @property {string} [build]
  * @property {string | null} [path]

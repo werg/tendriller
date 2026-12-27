@@ -91,7 +91,9 @@ export function registerTerminal(/** @type {TerminalWidget | null | undefined} *
   if (!el || !terminal || targets.has(el)) return;
   targets.set(el, widget);
   el.addEventListener('focusin', () => { active = widget; changed(); });
-  el.addEventListener('focusout', () => queueMicrotask(changed));
+  // After the whole tap: a tap's mousedown moves the focus, and hiding the bar before its click moves
+  // the taskbar down from under the finger, so the tap would miss the button it was on
+  el.addEventListener('focusout', () => setTimeout(changed));
 }
 
 function send(/** @type {TerminalWidget | null} */ widget, /** @type {string} */ data) {

@@ -13,11 +13,12 @@ export function simInputs(/** @type {readonly Partial<import('./desktop-store.mj
 export const lifeInputs = (/** @type {readonly Partial<import('./desktop-store.mjs').DesktopWindow>[]} */ windows) => simInputs(windows, 'life');
 
 registerTourStep({
-  id: 'freedoom', order: 15, title: 'Play a Doom clone',
-  body: 'Doom Clone runs in real time for up to 4 players. There is no server: every browser runs the game. ' +
-    'Join a seat, choose Invite friends, and play together in real time.',
+  id: 'freedoom', order: 15, title: 'Play multiplayer Doom, peer to peer',
+  body: 'Freedoom for up to 4 players, with no game server. Each browser runs the game and sends the others only its key presses. ' +
+    'Late ones rewind and replay, so every screen ends up the same: eventually consistent. Choose Join Game, then Invite friends.',
   available: ctx => ctx.has('freedoom') && ctx.state().canWrite,
   run: ctx => ctx.openScene('freedoom'),
+  act: { label: 'Invite a player', run: ctx => ctx.invite() },
   done: async (ctx, signal) => {
     const before = simInputs(ctx.state().windows, 'freedoom');
     await ctx.waitFor(state => simInputs(state.windows, 'freedoom') > before, signal);

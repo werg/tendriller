@@ -172,11 +172,11 @@ export function createMachineTimeline({ listMoments, openPast, onChange = () => 
  * @template {object} S
  * @param {S} session
  * @param {{ canWrite(): boolean }} timeline
- * @param {{ background?: (submission: { operationId?: string }) => unknown }} [options]
+ * @param {{ background?: (submission: { operationId?: string }) => unknown, refusal?: () => Error }} [options] `refusal`: what a refused write is told
  * @returns {S}
  */
-export function guardSession(session, timeline, { background = backgroundWrite } = {}) {
-  const refuse = () => Promise.reject(viewingPastError());
+export function guardSession(session, timeline, { background = backgroundWrite, refusal = viewingPastError } = {}) {
+  const refuse = () => Promise.reject(refusal());
   return new Proxy(session, {
     get(target, property) {
       const value = Reflect.get(target, property, target);

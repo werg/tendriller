@@ -247,7 +247,24 @@ export function connectLocalApps({page, open, close, windows, focus, shared, mer
   get('app-copies-group').ontoggle = () => { if (get('app-copies-group').open) void refresh(); };
   get('sidebar').addEventListener('drawer:open', () => void refresh());
   void refresh();
-  return {demo,watch,openPuzzles,resume: (/** @type {SaveBranch} */ record) => launch(/** @type {string} a saved copy names its app */ (record.app), record),
+  /**
+   * Open a private fork's copy of a shared app window at its last point (private-fork.mjs). `saves` keeps
+   * its points in this tab.
+   * @param {{ app: string, build?: string, title: string, entries: import('./app-saves.mjs').SaveEntry[] }} from
+   * @param {Pick<ReturnType<typeof appSaves>, 'list' | 'verdict'> & { load: Function, save: Function }} forked
+   */
+  async function openForked(from, forked) {
+    const app = await builtin(from.app, () => {});
+    if (app.build !== from.build) throw Error(`${from.title} needs the version of the app it was saved with.`);
+    const copyOf = (/** @type {SaveBranch} */ record) => {
+      const branch = { ...record, id: crypto.randomUUID(), head: record.entries.at(-1)?.id ?? null };
+      open('local-app-' + branch.id, /** @type {string} a copy keeps its title */ (branch.title), 'local-app', { app, branch, source: null, saves: forked, refresh() {},
+        fork: (/** @type {SaveBranch} */ parent, /** @type {number} */ index) => copyOf({ ...parent, title: app.title + ' · fork ' + (++copy), entries: parent.entries.slice(0, index + 1) }),
+        tour: false, seed: null, onReady() {} });
+    };
+    copyOf({ id: '', app: from.app, build: app.build, title: from.title, entries: from.entries });
+  }
+  return {demo,watch,openPuzzles,openForked,resume: (/** @type {SaveBranch} */ record) => launch(/** @type {string} a saved copy names its app */ (record.app), record),
     open: /** @type {(id: string, options?: LaunchOptions) => ReturnType<typeof launch>} */ ((id, options) => launch(id, null, null, false, undefined, options)),
     setMergeRecovery(/** @type {typeof mergeRecovery} */ merge) { mergeRecovery = merge; void refresh(); },
   };

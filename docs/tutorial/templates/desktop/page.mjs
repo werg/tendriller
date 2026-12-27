@@ -14,7 +14,7 @@ import { loadCachedPrivateMeta, mountAppearance, saveCachedPrivateMeta } from '.
 import { animateMinimize, mountDesktopA11y, removeWindowAnimated, sessionChipLabel, sessionChipName } from './desktop-a11y.mjs';
 import { reopenWindowArgs, windowClosePlan } from './window-close.mjs';
 import { deliveryProblem, slowConfirmation } from './saving-status.mjs';
-import { reducedMotion, sound, toast } from './desktop-design.mjs';
+import { announce, reducedMotion, sound, toast } from './desktop-design.mjs';
 import { builtin, warmLinkedApp } from './app-assets.mjs';
 import { connectLocalApps, mountLocalApp, mountPuzzlePicker } from './local-apps.mjs';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
@@ -46,6 +46,8 @@ import { createDesktopTrust, keyName } from './trust-ui.mjs';
 import { guestName } from './guest-name.mjs';
 // Time travel (UX1): the machine timeline, its write guard and deep links
 import { createTimeTravel } from './time-travel.mjs';
+import { forkSaves, forkWindows, inForkError, mountForkBar } from './private-fork.mjs';
+import { readPoint, record as pointsOf } from './shared-points.mjs';
 import { addWindowMenuItem, openMenu, refreshWindowMenus, windowCommands, windowMenuButton } from './window-menu.mjs';
 import { arrivalNotice, arrivalPlace, windowInUse } from './stage-arrivals.mjs';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
@@ -159,7 +161,7 @@ const loadNixPackages = lazyModule(() => import('./nix-packages.mjs'));
  * @typedef {object} LocalJob
  * @property {(options: { pid: string, descriptorRef: string, tty?: import('@chronolog/wasm-os/shapes').Tty | null, maxFuel?: number, quantumFuel?: number, args?: string[], env?: Record<string, string> }) => Promise<unknown>} spawn
  * @property {DesktopContext['submitLocalProcBatch']} submitBatch
- * @property {(pid: string, topic?: string) => Promise<unknown>} kill
+ * @property {(pid: string, topic?: string, place?: string | null) => Promise<unknown>} kill `place`: the private fork it runs in, or null
  */
 /**
  * What page.mjs hands the modules it mounts.
@@ -187,7 +189,7 @@ const loadNixPackages = lazyModule(() => import('./nix-packages.mjs'));
  * @property {(name: string, args: unknown) => Promise<unknown>} wmCommand
  * @property {import('@tendriller/kit/helpers/boot-fetch').PageConfiguration} configuration
  * @property {ReturnType<typeof createDesktopTrust>} desktopTrust
- * @property {() => DesktopBranch} ensureLocalSandboxBranch
+ * @property {(place?: string | null) => DesktopBranch} ensureLocalSandboxBranch
  * @property {(win: DesktopWindow) => void} focusAnyWindow
  * @property {() => { refresh(): Promise<unknown> }} getLive
  * @property {() => boolean} getMember
@@ -201,13 +203,13 @@ const loadNixPackages = lazyModule(() => import('./nix-packages.mjs'));
  * @property {Map<string, DesktopWindow>} localWindows
  * @property {(base: string, path: string) => string} normalizeMountPath
  * @property {(path: string) => unknown} openFileInWorkspace
- * @property {(win: Pick<DesktopWindow, 'isLocal' | 'pid' | 'procTopic'>) => import('@chronolog/wasm-os/shapes').ProcRecord | null | undefined} procOf
+ * @property {(win: Pick<DesktopWindow, 'isLocal' | 'pid' | 'procTopic' | 'forkId'>) => import('@chronolog/wasm-os/shapes').ProcRecord | null | undefined} procOf
  * @property {<T>(title: string, task: (...args: Parameters<Parameters<ReturnType<typeof createActivityTracker>['track']>[1]>) => T | Promise<T>) => Promise<T>} progress
  * @property {(error: unknown) => void} reportError
  * @property {(branch?: DesktopBranch | Promise<DesktopBranch> | null, options?: { prefetchOnly?: boolean }) => void} scheduleShellWarm
  * @property {(priority?: 'idle' | 'high') => void} scheduleWarmTemplatePrefetch
  * @property {(appName: string, options: { kind?: string, tty?: import('@chronolog/wasm-os/shapes').Tty | null, args?: string[], forceLocal?: boolean, forceShared?: boolean }, report?: unknown) => Promise<unknown>} startProcApp
- * @property {(updates: (DesktopUpdate | ReturnType<DesktopContext['terminalJobUpdates']>[number])[], options?: { authorTimeMs?: number, signal?: AbortSignal, operationId?: string }) => Promise<unknown>} submitLocalProcBatch
+ * @property {(updates: (DesktopUpdate | ReturnType<DesktopContext['terminalJobUpdates']>[number])[], options?: { authorTimeMs?: number, signal?: AbortSignal, operationId?: string }, place?: string | null) => Promise<unknown>} submitLocalProcBatch
  * @property {() => unknown} syncWindows
  * @property {(win: Pick<DesktopWindow, 'pid' | 'kind' | 'isLocal' | 'procTopic'> & Partial<DesktopWindow>, step?: import('@chronolog/wasm-os/shapes').ProcStep | null) => Promise<unknown>} forkProcWindow
  * @property {() => unknown[]} runningIndex the room's index of shared processes
@@ -390,7 +392,13 @@ const boot = async () => {
     },
   });
   // While an earlier moment is shown, the session the page writes through refuses shared writes
-  const timeTravel = createTimeTravel();
+  // The private fork this tab holds (private-fork.mjs), and whether the Desktop shows it now
+  /** @type {{ id: string, label: string, branch: DesktopBranch, trees: Map<string, ProcMap>, left: number, kernels: ReturnType<Runtime['notebookKernels']> | null } | null} */
+  let privateFork = null;
+  let showsFork = false;
+  // Where private windows and programs belong: a fork's id, or null for the visitor's own workspace
+  const herePlace = () => (showsFork && privateFork ? privateFork.id : null);
+  const timeTravel = createTimeTravel({ blocked: () => (herePlace() ? inForkError() : null), fork: options => forkPrivately(options), leaveFork: () => showPlace(false) });
   const applicationId = host.__TENDRIL__?.application?.id;
   const index = desktopIndex(/^[a-f0-9]{64}$/.test(applicationId ?? '') ?
     openPageStorage({profileId:browserProfileId(applicationId)}).storage : null);
@@ -500,7 +508,7 @@ const boot = async () => {
   // drawer's and palette's "Open privately"), and each window keeps the scope it opened with, shown
   // by its title-bar badge. Queued pre-connect launches use the scope once the workspace opens.
   let vmScope = 'private';
-  const sharedScope = () => canWrite() && vmScope === 'shared';
+  const sharedScope = () => canWrite() && vmScope === 'shared' && !herePlace();
   const isPrivateMode = () => !sharedScope();
 
   // Per-client ephemeral windows & zero-sign-in local sandbox procs (0 log writes!)
@@ -510,11 +518,13 @@ const boot = async () => {
   let localSandboxBranch = null;
   /** @type {Map<string, ProcMap>} */
   const localTrees = new Map();
-  const localTopicFor = (/** @type {string} */ pid) => {
-    for (const [topic, tree] of localTrees) if (Object.hasOwn(tree, pid)) return topic;
+  const goneTrees = new Map();
+  const treesAt = (/** @type {string | null} */ place) => (place === null ? localTrees : privateFork?.id === place ? privateFork.trees : goneTrees);
+  const localTopicFor = (/** @type {string} */ pid, place = herePlace()) => {
+    for (const [topic, tree] of treesAt(place)) if (Object.hasOwn(tree, pid)) return topic;
     return processTreeTopic(pid);
   };
-  const localProcesses = () => [...localTrees].flatMap(([procTopic, tree]) =>
+  const localProcesses = (place = herePlace()) => [...treesAt(place)].flatMap(([procTopic, tree]) =>
     Object.values(tree).map(proc => ({ ...proc, procTopic })));
   const sharedProcesses = () => Object.entries(snapshot.trees ?? {}).flatMap(([procTopic, tree]) =>
     Object.values(tree).map(proc => ({ ...proc, procTopic })));
@@ -525,7 +535,9 @@ const boot = async () => {
   /** @type {Map<string, MountedWindow>} */
   const mounted = new Map();
 
-  function ensureLocalSandboxBranch() {
+  /** @returns {DesktopBranch} the private branch of `place`; a window passes its own, so what it does stays where it is */
+  function ensureLocalSandboxBranch(/** @type {string | null} */ place = herePlace()) {
+    if (place !== null) return privateFork?.id === place ? privateFork.branch : localProcessBranch(session, null, { fork: place });
     return localSandboxBranch ??= localProcessBranch(session);
   }
   // Anything the person opens or starts: the fork scene's warm (below) yields to it
@@ -535,22 +547,22 @@ const boot = async () => {
    * @param {Parameters<DesktopContext['submitLocalProcBatch']>[0]} updates
    * @param {Parameters<typeof submitPrivate>[2]} [options]
    */
-  async function submitLocalProcBatch(updates, options) {
+  async function submitLocalProcBatch(updates, options, place = herePlace()) {
     yieldSceneWarm();
-    const branch = await ensureLocalSandboxBranch();
+    const branch = await ensureLocalSandboxBranch(place);
     const res = await submitPrivate(branch, /** @type {Parameters<typeof submitPrivate>[1]} terminal job updates are the same records */ (updates), options);
     for (const topic of new Set(updates.map(u => u.topic).filter(isProcessTreeTopic))) {
       const tree = /** @type {{ procs?: unknown } | undefined} */ (res.states?.[topic])?.procs ?? /** @type {{ procs?: unknown }} */ (await branch.query(topic, { query: 'list', arguments: {} })).procs;
-      localTrees.set(topic, /** @type {ProcMap} a process topic lists its processes */ (tree));
+      treesAt(place).set(topic, /** @type {ProcMap} a process topic lists its processes */ (tree));
     }
     syncWindows();
     renderStatus();
     return res;
   }
 
-  async function submitLocalProc(/** @type {string} */ command, /** @type {{ pid: string } & Record<string, unknown>} */ args, topic = processTreeTopic(args.pid)) {
+  async function submitLocalProc(/** @type {string} */ command, /** @type {{ pid: string } & Record<string, unknown>} */ args, topic = processTreeTopic(args.pid), place = herePlace()) {
     return submitLocalProcBatch(
-      [{ topic, command, input: { command, arguments: args } }],
+      [{ topic, command, input: { command, arguments: args } }], undefined, place,
     );
   }
 
@@ -569,8 +581,9 @@ const boot = async () => {
       wasi: true,
     }),
     submitBatch: submitLocalProcBatch,
-    kill: (pid, topic) => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }, topic),
+    kill: (pid, topic, place) => submitLocalProc('signal', { pid, signal: 'SIGKILL', step: true }, topic, place),
   };
+  const localJobAt = (/** @type {string | null} */ place) => ({ ...localJob, submitBatch: (/** @type {Parameters<typeof submitLocalProcBatch>[0]} */ updates, /** @type {Parameters<typeof submitLocalProcBatch>[1]} */ options) => submitLocalProcBatch(updates, options, place) });
 
   // A program that only computes pauses here after many steps: its window asks (process-views.mjs)
   const silence = createSilenceWatch({
@@ -619,9 +632,9 @@ const boot = async () => {
     sharedClock.update(visible && canWrite()?mine:{});
   }
   // A window with no process or no tree names none
-  const treeOf = (/** @type {Pick<PageWindow, 'isLocal' | 'procTopic'> | null | undefined} */ win) => (win?.isLocal ? localTrees.get(win.procTopic ?? '') : snapshot.trees?.[win?.procTopic ?? '']);
-  const procOf = (/** @type {Pick<PageWindow, 'isLocal' | 'procTopic' | 'pid'> | null | undefined} */ win) => treeOf(win)?.[win?.pid ?? ''];
-  const jobFor = (/** @type {PageWindow} */ win) => (win?.isLocal ? /** @type {DesktopOs['job']} the private sandbox takes what the process views ask of a job */ (/** @type {unknown} */ (localJob)) : os.job);
+  const treeOf = (/** @type {Pick<PageWindow, 'isLocal' | 'procTopic' | 'forkId'> | null | undefined} */ win) => (win?.isLocal ? treesAt(win.forkId ?? null).get(win.procTopic ?? '') : snapshot.trees?.[win?.procTopic ?? '']);
+  const procOf = (/** @type {Pick<PageWindow, 'isLocal' | 'procTopic' | 'pid' | 'forkId'> | null | undefined} */ win) => treeOf(win)?.[win?.pid ?? ''];
+  const jobFor = (/** @type {PageWindow} */ win) => (win?.isLocal ? /** @type {DesktopOs['job']} the private sandbox takes what the process views ask of a job */ (/** @type {unknown} */ (localJobAt(win.forkId ?? null))) : os.job);
   async function refreshProc(/** @type {PageWindow} */ win) {
     if (!win || win.isLocal) return;
     const pid = /** @type {string} only process windows refresh */ (win.pid);
@@ -744,7 +757,7 @@ const boot = async () => {
       // Show the original and forked process side by side (matching GUI app forks).
       localLayout = 'grid';
       if (win.isLocal) {
-        await submitLocalProc('fork', args, win.procTopic);
+        await submitLocalProc('fork', args, win.procTopic, win.forkId ?? null);
         openLocalWorkspaceApp(window.id, window.title, forkKind, { ...window, procTopic: win.procTopic });
       } else {
         localFocusedId = window.id;
@@ -789,7 +802,7 @@ const boot = async () => {
       if (localFocusedId === win.id) localFocusedId = null;
       // The window goes at once; its process ends as the private sandbox folds the signal, which
       // may wait behind a run there, so the close never waits on it
-      if (ends) void localJob.kill(/** @type {string} a window that ends has a process */ (win.pid), win.procTopic).catch(reportError);
+      if (ends) void localJob.kill(/** @type {string} a window that ends has a process */ (win.pid), win.procTopic, win.forkId ?? null).catch(reportError);
       return;
     }
     const target = { id: win.id, order: win.order };
@@ -835,7 +848,7 @@ const boot = async () => {
   // process window's ⋯ menu shares a copy of it, at its current checkpoint, with the Shared VM and
   // leaves the private window as it is. Other windows choose their scope at launch (launchPrivately).
   const canShareCopy = (/** @type {PageWindow | null | undefined} */ win) => {
-    if (!win?.isLocal || !win.pid || !publicWorkspace || !canWrite()) return false;
+    if (!win?.isLocal || win.forkId || !win.pid || !publicWorkspace || !canWrite()) return false;
     const proc = procOf(win);
     return Boolean(proc?.checkpointRoot) && !(proc?.httpRequest || (proc?.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
   };
@@ -904,8 +917,9 @@ const boot = async () => {
     return history;
   };
 
-  const previewProvisional = (/** @type {Record<string, unknown>} */ params) => session.extensions.call('sandbox.previewProvisional', [{ domain: resolveDesktopDomain(session), ...params }]);
-  const resolveConflict = (/** @type {Record<string, unknown>} */ params) => session.extensions.call('sandbox.resolveConflict', [{ domain: resolveDesktopDomain(session), ...params }]);
+  const forkOf = (/** @type {{ forkId?: string } | undefined} */ win) => (win?.forkId ? { fork: win.forkId } : {});
+  const previewProvisional = (/** @type {Record<string, unknown>} */ params, /** @type {{ forkId?: string } | undefined} */ win) => session.extensions.call('sandbox.previewProvisional', [{ domain: resolveDesktopDomain(session), ...params, ...forkOf(win) }]);
+  const resolveConflict = (/** @type {Record<string, unknown>} */ params, /** @type {{ forkId?: string } | undefined} */ win) => session.extensions.call('sandbox.resolveConflict', [{ domain: resolveDesktopDomain(session), ...params, ...forkOf(win) }]);
 
   // A port cannot carry an AbortSignal through an extension call: abortable member shared runs go
   // to session.simulate directly, while guest/extension runs use an explicit abortToken + sandbox.abort.
@@ -922,14 +936,19 @@ const boot = async () => {
     });
   };
   /** @typedef {{ signal?: AbortSignal, selectProcess?: unknown }} Simulation */
-  const simulateSubmission = (/** @type {'private' | 'shared'} */ mode, /** @type {Simulation} */ { signal, ...submission }) => mode === 'shared' && signal && member
+  const simulateSubmission = (/** @type {'private' | 'shared'} */ mode, /** @type {Simulation} */ { signal, ...submission }, /** @type {{ forkId?: string } | undefined} */ win = undefined) => mode === 'shared' && signal && member
     ? session.simulate(/** @type {Parameters<PageSession['simulate']>[0]} named for the domain, as a write is */ (/** @type {unknown} */ ({ domain: resolveDesktopDomain(session), ...submission, signal })))
     : mode === 'private' && submission.selectProcess
-      ? ensureLocalSandboxBranch().simulate(/** @type {Parameters<DesktopBranch['simulate']>[0]} the caller's updates */ (/** @type {unknown} */ ({ ...submission, ...(signal ? { signal } : {}) })))
-      : abortableSandboxSimulate({ domain: resolveDesktopDomain(session), mode, ...submission }, signal);
+      ? ensureLocalSandboxBranch(win?.forkId ?? null).simulate(/** @type {Parameters<DesktopBranch['simulate']>[0]} the caller's updates */ (/** @type {unknown} */ ({ ...submission, ...(signal ? { signal } : {}) })))
+      : abortableSandboxSimulate({ domain: resolveDesktopDomain(session), mode, ...submission, ...(mode === 'private' ? forkOf(win) : {}) }, signal);
   // Notebook windows run cells in a kernel process (notebook-host.mjs), once the workspace is open.
   /** @type {ReturnType<Runtime['notebookKernels']> | null} */
   let notebookKernel = null;
+  // A private fork's notebooks run on the fork
+  /** @type {((place: string | null) => ReturnType<Runtime['notebookKernels']>) | null} */
+  let makeKernels = null;
+  const kernelsAt = (/** @type {{ forkId?: string }} */ win) => (win.forkId && makeKernels && privateFork?.id === win.forkId
+    ? privateFork.kernels ??= makeKernels(win.forkId) : notebookKernel);
   /** @type {ReturnType<Awaited<ReturnType<typeof loadEgress>>['desktopEgress']> | null} */
   let egress = null;
   const egressList = document.createElement('button');
@@ -941,8 +960,8 @@ const boot = async () => {
   // The image's wheels, read once, for `pip install` suggestions.
   const wheelNames = wheelhouseReader(() => os?.file('/pkg/wheels/wheelhouse.json').readText());
   /** @typedef {ReturnType<ReturnType<Runtime['notebookKernels']>>} Kernel */
-  const kernelOf = (/** @type {PageWindow} */ win, /** @type {'private' | 'shared'} */ mode) => (/** @type {Parameters<Kernel>[0]} */ request, /** @type {Parameters<Kernel>[1]} */ options) => notebookKernel
-    ? notebookKernel(win, mode)(request, options) : Promise.reject(Error('The workspace is still opening.'));
+  const kernelOf = (/** @type {PageWindow} */ win, /** @type {'private' | 'shared'} */ mode) => (/** @type {Parameters<Kernel>[0]} */ request, /** @type {Parameters<Kernel>[1]} */ options) => kernelsAt(win)
+    ? /** @type {NonNullable<typeof notebookKernel>} */ (kernelsAt(win))(win, mode)(request, options) : Promise.reject(Error('The workspace is still opening.'));
 
   function normalizeMountPath(/** @type {string} */ base, /** @type {string} */ rawTarget) {
     const joined = rawTarget.startsWith('/') ? rawTarget : `${base.replace(/\/$/u, '')}/${rawTarget}`;
@@ -1025,7 +1044,8 @@ const boot = async () => {
   };
 
   function announceSelf(phase = 'online', /** @type {{ path?: string | null, summary?: string }} */ { path = localFocusedId, summary = '' } = {}) {
-    if (!workspaceReady) return;
+    // What someone does in a private fork is theirs
+    if (!workspaceReady || herePlace()) return;
     void session.presence.set('who', { label: shortWho(), kind: 'human' }).catch(warnOn('Updating presence'));
     void session.presence.set('activity', { phase, ...(path ? { path: String(path).slice(0, 256) } : {}),
       ...(summary ? { summary: String(summary).slice(0, 128) } : {}) }).catch(warnOn('Sharing workspace activity'));
@@ -1334,8 +1354,8 @@ const boot = async () => {
     command,
     forkProcWindow,
     // The room's running index: a shared process no window shows is listed without reading its tree
-    runningIndex: () => (sharedScope() || !isPrivateFirstDemo() ? snapshot.wm?.running ?? [] : []),
-    unlistedCount: () => (sharedScope() || !isPrivateFirstDemo() ? snapshot.wm?.unlisted ?? 0 : 0),
+    runningIndex: () => (herePlace() ? [] : sharedScope() || !isPrivateFirstDemo() ? snapshot.wm?.running ?? [] : []),
+    unlistedCount: () => (herePlace() ? 0 : sharedScope() || !isPrivateFirstDemo() ? snapshot.wm?.unlisted ?? 0 : 0),
     // Show all: Process Manager asks to read every process tree (never automatic: dac39cc6)
     showingAll: () => showAllProcesses,
     setShowAll: async (on, { refresh = true } = {}) => {
@@ -1352,14 +1372,17 @@ const boot = async () => {
     localProcesses: () => localProcesses(),
     procRunning,
     reportError,
-    sharedProcesses: () => sharedProcesses(),
+    sharedProcesses: () => (herePlace() ? [] : sharedProcesses()),
     submitShared,
   });
 
   const allWindows = /** @returns {PageWindow[]} */ () => [
-    ...(isPrivateFirstDemo() && !sharedScope() ? [] : (snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false }))),
-    ...[...localWindows.values()].map(w => ({ ...w, isLocal: true })),
+    ...(herePlace() || (isPrivateFirstDemo() && !sharedScope()) ? [] : (snapshot.wm?.list ?? []).map(w => ({ ...w, isLocal: false }))),
+    ...[...localWindows.values()].filter(w => (w.forkId ?? null) === herePlace()).map(w => ({ ...w, isLocal: true })),
   ];
+  // Windows of the place not shown (the shared computer while in a private fork, or that fork): kept
+  // as they are, out of sight
+  const parkedIds = () => new Set([...(herePlace() ? snapshot.wm?.list ?? [] : []), ...[...localWindows.values()].filter(w => (w.forkId ?? null) !== herePlace())].map(w => w.id));
   /** @type {string[]} */
   let mruWindowIds = [];
   /** @type {string[]} */
@@ -1471,6 +1494,7 @@ const boot = async () => {
     const topics = changedTopics instanceof Set ? changedTopics : null;
     const all = allWindows();
     const activeIds = new Set(all.map(w => w.id));
+    const parked = parkedIds();
     /** @type {PageWindow[]} */
     const newlyArrived = [];
     for (const w of all) {
@@ -1482,7 +1506,7 @@ const boot = async () => {
     // A window this visitor just opened (a click or key moments ago), not a room loading or a peer's window.
     if (newlyArrived.length && lastNavSig && navigator.userActivation?.isActive) sound('open');
     for (const id of [...knownWinIds]) {
-      if (!activeIds.has(id)) knownWinIds.delete(id);
+      if (!activeIds.has(id) && !parked.has(id)) knownWinIds.delete(id);
     }
     mruWindowIds = mruWindowIds.filter(id => activeIds.has(id));
     stageSlots = stageSlots.filter(id => activeIds.has(id));
@@ -1630,7 +1654,9 @@ const boot = async () => {
     }
 
     for (const [id, entry] of mounted.entries()) {
-      if (!activeIds.has(id)) {
+      if (parked.has(id)) {
+        if (entry.shown !== false) { entry.shown = false; entry.el.hidden = true; entry.controller.visibility?.(false); }
+      } else if (!activeIds.has(id)) {
         demand.get(id)?.close();
         entry.controller.destroy?.();
         entry.presenceUi?.destroy();
@@ -1950,16 +1976,16 @@ const boot = async () => {
           const { createFileExplorer, privateExplorerOs } = await loadWorkspaceApps();
           const onPreview = (/** @type {string} */ target) => {
             const nextDir = target === '/src' ? '/src' : '/shared/app';
-            if (localWindows.has('local-preview')) {
-              localFocusedId = 'local-preview';
+            if (localWindows.has(placeId('local-preview'))) {
+              localFocusedId = placeId('local-preview');
               syncWindows();
-              mounted.get('local-preview')?.controller?.setDir?.(nextDir);
+              mounted.get(placeId('local-preview'))?.controller?.setDir?.(nextDir);
             } else {
               openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview', { initialDir: nextDir });
             }
           };
           if (isPrivateMode()) {
-            const branch = ensureLocalSandboxBranch();
+            const branch = ensureLocalSandboxBranch(win.forkId ?? null);
             const localOs = privateExplorerOs(localVfsAdapter(branch, 'vfs'));
             const localSession = /** @type {import('./workspace-apps.mjs').ExplorerSession} the branch answers the explorer's queries */ (/** @type {unknown} */ ({
               applicationId: configuration?.applicationId ?? 'private-os',
@@ -1978,7 +2004,7 @@ const boot = async () => {
           const { createLivePreview, privatePreviewOs } = await loadLivePreview();
           const initialDir = win.initialDir === '/src' ? '/src' : '/shared/app';
           if (isPrivateMode()) {
-            const localOs = privatePreviewOs(localVfsAdapter(ensureLocalSandboxBranch(), 'vfs'));
+            const localOs = privatePreviewOs(localVfsAdapter(ensureLocalSandboxBranch(win.forkId ?? null), 'vfs'));
             return createLivePreview(body, { os: localOs, session, initialDir, privateSrc: true, canWrite: () => true, onOpenFile: path => openFileInWorkspace(path) });
           }
           let reportedErrorBefore = false;
@@ -2105,7 +2131,7 @@ const boot = async () => {
     // An item may apply now that did not before (a process's first checkpoint): show its ⋯ button
     refreshWindowMenus();
     renderInspector(all.find(w => w.id === focused));
-    if (isPrivateMode() && privateWorkspaceHydrated) {
+    if (isPrivateMode() && !herePlace() && privateWorkspaceHydrated) {
       savePrivateWindows(all, localFocusedId ?? undefined);
     }
     shownPids = new Map();
@@ -2415,7 +2441,7 @@ const boot = async () => {
     forceTour = false;
     closeDesktopDock();
     if (!shared) {
-      const existingCount = [...localWindows.values()].filter(w => w.kind === 'terminal').length;
+      const existingCount = allWindows().filter(w => w.isLocal && w.kind === 'terminal').length;
       const id = `local-sh-${crypto.randomUUID().slice(0, 6)}`;
       openLocalWorkspaceApp(id, existingCount ? `Terminal ${existingCount + 1}` : 'Terminal', 'terminal');
       return id;
@@ -2539,6 +2565,9 @@ const boot = async () => {
     queuedControls.add(card.id);
   }
 
+  // Tools open once, by a fixed id: a private fork has its own (Files there shows the fork's files)
+  const TOOL_IDS = new Set(['local-files', 'local-preview', 'local-procs', 'local-browser', 'local-forks-gallery', 'local-connect-agent', 'local-puzzles']);
+  const placeId = (/** @type {string} */ id) => (TOOL_IDS.has(id) && herePlace() ? `${id}-${herePlace()}` : id);
   /**
    * @param {string} id
    * @param {string} title
@@ -2547,6 +2576,9 @@ const boot = async () => {
    */
   function openLocalWorkspaceApp(id, title, kind, { replaces, ...extra } = {}) {
     yieldSceneWarm();
+    id = placeId(id);
+    const place = herePlace();
+    if (place) extra.forkId = place;
     // A window that replaces another, like a game chosen in Puzzles, takes its place.
     if (replaces && localWindows.delete(replaces)) {
       stageSlots = stageSlots.map(slot => slot === replaces ? id : slot);
@@ -2561,9 +2593,95 @@ const boot = async () => {
     revealWindow(id, { focusInput: kind === 'terminal' });
   }
 
+  // ─────────────────────────────── a private fork of this computer (private-fork.mjs)
+  // What the place not shown had in focus and on stage, to come back to
+  let elsewhere = { focused: /** @type {string | null} */ (null), slots: /** @type {string[]} */ ([]), mru: /** @type {string[]} */ ([]) };
+  const forkBar = mountForkBar({ onBack: () => void showPlace(false).catch(reportError), onOpen: () => void showPlace(true).catch(reportError),
+    onDiscard: () => void discardFork().catch(reportError), onCompare: () => privateFork && timeTravel.compareFork(privateFork, { open: path => void showPlace(true).then(() => openFileInWorkspace(path)).catch(reportError) }) });
+  const renderForkBar = () => forkBar.render(privateFork && { label: privateFork.label, left: privateFork.left, home: vmScope === 'shared' ? 'Back to shared' : 'Back to my VM' }, showsFork);
+
+  /** Show the private fork, or go back. The windows of each side stay as they are while the other shows. */
+  async function showPlace(/** @type {boolean} */ fork) {
+    if (fork === showsFork || (fork && !privateFork)) return;
+    // Typed input and edits still waiting to be saved belong to the side they were made on
+    const saving = await Promise.allSettled([...mounted.values()].filter(entry => entry.shown).map(entry => entry.controller.flush?.()));
+    const failed = saving.find(result => result.status === 'rejected');
+    if (failed && fork) throw Error(`A window could not save its last change, so the fork did not open: ${/** @type {Error | undefined} */ (/** @type {PromiseRejectedResult} */ (failed).reason)?.message ?? 'unknown reason'}`);
+    if (fork === showsFork || (fork && !privateFork)) return; // Someone switched meanwhile
+    if (fork) announceSelf('online', { path: null, summary: 'in workspace' });
+    const back = elsewhere;
+    elsewhere = { focused: localFocusedId, slots: stageSlots, mru: mruWindowIds };
+    showsFork = fork;
+    localFocusedId = back.focused;
+    stageSlots = back.slots;
+    mruWindowIds = back.mru;
+    minimizeWelcome();
+    closeDesktopDock();
+    renderForkBar();
+    renderStatus();
+    syncWindows();
+    announce(fork ? 'Showing your private fork. Only you see it.' : 'Back to shared');
+  }
+
+  /** Fork the computer as it was at `at`, or as it is now, and show the fork. */
+  async function forkPrivately(/** @type {{ at?: { factId: string } | null, label: string }} */ { at = null, label }) {
+    if (privateFork && !confirm(`You have a private fork already: this computer ${privateFork.label}. Replace it? What you did there is deleted.`)) return false;
+    const id = `fork-${crypto.randomUUID().slice(0, 8)}`;
+    const domain = resolveDesktopDomain(session);
+    await activity.track('Private fork', async () => {
+      await session.extensions.call('sandbox.fork', [{ domain, fork: id, at }]);
+      try {
+        const branch = localProcessBranch(session, null, { fork: id });
+        const [wm, journals] = await Promise.all([
+          /** @type {Promise<Partial<PageSnapshot['wm']> | null>} */ (branch.query('wm', { query: 'wm', arguments: {} })),
+          /** @type {Promise<import('./private-fork.mjs').Journal[] | null>} */ (branch.query('os/journals', null)).catch(error => { warnOn('What the terminals had printed')(error); return null; }),
+        ]);
+        const { windows, apps, left } = forkWindows(wm?.list, Array.isArray(journals) ? journals : null, id);
+        /** @type {Map<string, ProcMap>} */
+        const trees = new Map();
+        await Promise.all([...new Set(windows.flatMap(w => (w.procTopic ? [w.procTopic] : [])))].map(async topic => {
+          const list = /** @type {{ procs?: ProcMap } | null} */ (await branch.query(topic, { query: 'list', arguments: {} }));
+          trees.set(topic, list?.procs ?? {});
+        }));
+        await discardFork({ show: false });
+        privateFork = { id, label, branch, trees, left: left.length, kernels: null };
+        for (const win of windows) localWindows.set(win.id, /** @type {PageWindow} */ ({ ...win, isLocal: true }));
+        elsewhere = { focused: windows.at(-1)?.id ?? null, slots: [], mru: [] };
+        await showPlace(true);
+        // App windows open from their last point; one that cannot is told and stays in shared
+        const saves = forkSaves({ readShared: (copy, entry) => readPoint(copy.build, copy, entry, /** @type {import('./shared-points.mjs').PointSession} */ (/** @type {unknown} */ (session))) });
+        for (const win of apps) {
+          if (herePlace() !== id) break;
+          await localApps.openForked(/** @type {Parameters<typeof localApps.openForked>[0]} */ (pointsOf(win)), saves).catch(error => {
+            if (privateFork?.id === id) { privateFork.left++; renderForkBar(); }
+            toast(`${win.title ?? 'An app'} did not open in the fork: ${error.message}`, { tone: 'warn' });
+          });
+        }
+        if (!windows.length && !apps.length && herePlace() === id) await openTerminal({ shared: false });
+      } catch (error) {
+        if (privateFork?.id !== id) await session.extensions.call('sandbox.forkClose', [{ fork: id }]).catch(warnOn('Closing a fork'));
+        throw error;
+      }
+    }, { detail: 'Copying this computer…' });
+    return true;
+  }
+
+  async function discardFork({ show = true } = {}) {
+    const gone = privateFork;
+    if (!gone) return;
+    if (show && !confirm('Discard this private fork? What you did in it is deleted.')) return;
+    await showPlace(false);
+    privateFork = null;
+    for (const [id, win] of localWindows) if (win.forkId === gone.id) localWindows.delete(id);
+    renderForkBar();
+    syncWindows();
+    await session.extensions.call('sandbox.forkClose', [{ fork: gone.id }]);
+    if (show) toast('Private fork discarded');
+  }
+
   async function openFileInWorkspace(/** @type {string} */ filePath) {
     const clean = filePath.startsWith('/mnt/') ? filePath.slice(4) : filePath;
-    const id = 'local-files';
+    const id = placeId('local-files');
     if (localWindows.has(id) && mounted.get(id)?.controller?.openPath) {
       localFocusedId = id;
       syncWindows();
@@ -2613,7 +2731,7 @@ const boot = async () => {
 
   const localApps = connectLocalApps({progress,
     // A game with seats opens shared whenever this visitor may write: it has no private mode
-    shared: (/** @type {{ force?: boolean }} */ { force = false } = {}) => (force ? canWrite() : sharedScope()) ? gui : null,
+    shared: (/** @type {{ force?: boolean }} */ { force = false } = {}) => (force ? canWrite() && !herePlace() : sharedScope()) ? gui : null,
     page: pageId,
     open(id, title, kind, options) {
       forceTour = false;
@@ -2835,7 +2953,7 @@ const boot = async () => {
       ...windowActions,
       cmd('history', 'Time travel · Rewind this computer', 'History', openTimeTravel),
       cmd('shield', 'What my browser did', 'Trust', () => $('sb-browser-work')?.click()),
-      cmd('rooms', shared ? 'Shared VM · People, invite & connection' : 'Private VM · Share it', 'Session', () => openPopover('people-pop')),
+      ...herePlace() ? [cmd('rooms', vmScope === 'shared' ? 'Back to shared' : 'Back to my VM', 'Session', () => void showPlace(false).catch(reportError))] : [cmd('rooms', shared ? 'Shared VM · People, invite & connection' : 'Private VM · Share it', 'Session', () => openPopover('people-pop'))],
       shared && roomMeta?.inviteUrl ? cmd('link', 'Copy invite link', 'Shared VM', () => $('session-copy-invite')?.click()) : null,
       shared && together ? cmd('rooms', 'Invite people · QR code and link', 'Shared VM', () => together?.invite()) : null,
       shared ? cmd('chat', 'Chat with this Shared VM', 'Chat & voice', openChat) : null,
@@ -2928,10 +3046,10 @@ const boot = async () => {
     closeDesktopDock();
     minimizeWelcome();
     localLayout = 'grid';
-    if (localWindows.has('local-preview')) {
-      localFocusedId = 'local-preview';
+    if (localWindows.has(placeId('local-preview'))) {
+      localFocusedId = placeId('local-preview');
       syncWindows();
-      mounted.get('local-preview')?.controller?.setDir?.('/src');
+      mounted.get(placeId('local-preview'))?.controller?.setDir?.('/src');
     } else {
       openLocalWorkspaceApp('local-preview', 'Live Preview', 'live-preview', { initialDir: '/src' });
     }
@@ -3174,30 +3292,31 @@ const boot = async () => {
       simulateSubmission: /** @type {ProcessViewOptions['simulateSubmission']} */ (/** @type {unknown} */ (simulateSubmission)), processStorage, activity, onStepping, silence,
     }));
     const kernelTopics = new Map();
-    const kernelTopic = (/** @type {'private' | 'shared'} */ mode, /** @type {string} */ pid) => mode === 'private' ? localTopicFor(pid) :
-      kernelTopics.get(pid) ?? Object.keys(snapshot.trees ?? {}).find(t => Object.hasOwn(snapshot.trees[t], pid)) ?? processTreeTopic(pid);
-    notebookKernel = notebookKernels({
+    makeKernels = place => {
+      const kernelTopic = (/** @type {'private' | 'shared'} */ mode, /** @type {string} */ pid) => mode === 'private' ? localTopicFor(pid, place) :
+        kernelTopics.get(pid) ?? Object.keys(snapshot.trees ?? {}).find(t => Object.hasOwn(snapshot.trees[t], pid)) ?? processTreeTopic(pid);
+      return notebookKernels({
       topicFor: /** @type {(mode: 'private' | 'shared', pid: unknown) => string} a kernel's pid */ (kernelTopic),
       onError: backgroundError,
       onTree(mode, pid, topic) { if (mode === 'shared') kernelTopics.set(pid, topic); },
       rootPidFor: pid => processGroupRoot(pid, snapshot.trees?.[kernelTopic('shared', pid)], kernelTopic('shared', pid)),
       topic: PROCS_TOPIC,
       programs: () => snapshot.wm?.apps ?? {},
-      simulate: /** @type {NotebookOptions['simulate']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {Simulation} */ submission) => activity.track('Notebook', () => simulateSubmission(mode, submission), { detail: 'Running cell…' }))),
-      submit: /** @type {NotebookOptions['submit']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {DesktopUpdate[]} */ updates, /** @type {Parameters<typeof submitLocalProcBatch>[1]} */ options) => activity.track('Notebook', () => /** @type {Promise<unknown>} */ (mode === 'private' ? submitLocalProcBatch(updates, options) : os.job.submitBatch(updates, options)), { detail: 'Saving output…' }))),
+      simulate: /** @type {NotebookOptions['simulate']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {Simulation} */ submission) => activity.track('Notebook', () => simulateSubmission(mode, submission, place ? { forkId: place } : undefined), { detail: 'Running cell…' }))),
+      submit: /** @type {NotebookOptions['submit']} */ (/** @type {unknown} */ ((/** @type {'private' | 'shared'} */ mode, /** @type {DesktopUpdate[]} */ updates, /** @type {Parameters<typeof submitLocalProcBatch>[1]} */ options) => activity.track('Notebook', () => /** @type {Promise<unknown>} */ (mode === 'private' ? submitLocalProcBatch(updates, options, place) : os.job.submitBatch(updates, options)), { detail: 'Saving output…' }))),
       permissions: async () => roomProcessPermissions(await /** @type {NonNullable<typeof admissionCache>} made with the session */ (admissionCache).guests()),
       // Plots: files on the shared or private persisted drive, read when a cell shows them.
       writeFiles: (mode, files) => mode === 'private'
         ? Promise.all(files.map(({ path, bytes, mediaType }) =>
-            localVfsAdapter(ensureLocalSandboxBranch(), 'vfs').file(path).writeBytes(bytes, { mediaType })))
+            localVfsAdapter(ensureLocalSandboxBranch(place), 'vfs').file(path).writeBytes(bytes, { mediaType })))
         : os.writeFiles(files.map(({ path, bytes, mediaType }) => ({ path, bytes, mediaType }))),
       readFile: async (mode, path) => mode === 'private'
-        ? localVfsAdapter(ensureLocalSandboxBranch(), 'vfs').file(path).readBytes().catch(() => null)
+        ? localVfsAdapter(ensureLocalSandboxBranch(place), 'vfs').file(path).readBytes().catch(() => null)
         : os.file(path).readBytes(),
-      printed: mode => stepOutputReader(/** @type {Parameters<typeof stepOutputReader>[0]} what reads content */ (/** @type {unknown} */ (mode === 'private' ? ensureLocalSandboxBranch() : session)), { domain: resolveDesktopDomain(session) }),
+      printed: mode => stepOutputReader(/** @type {Parameters<typeof stepOutputReader>[0]} what reads content */ (/** @type {unknown} */ (mode === 'private' ? ensureLocalSandboxBranch(place) : session)), { domain: resolveDesktopDomain(session) }),
       who: () => shortWho(),
       // Comparison forks left running are found among this device's forks (notebook-host.mjs).
-      list: async mode => Object.fromEntries((mode === 'private' ? localProcesses() : sharedProcesses()).map(p => [p.pid, p])),
+      list: async mode => Object.fromEntries((mode === 'private' ? localProcesses(place) : sharedProcesses()).map(p => [p.pid, p])),
       deviceKey: () => session?.publicKeyHex ?? null,
       // Bytes of the Python image and packages a cold kernel start downloads (shown under the cell).
       onContentProgress: (_mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
@@ -3223,13 +3342,13 @@ const boot = async () => {
           }
         };
         if (mode === 'private') {
-          const cached = localTrees.get(localTopicFor(pid))?.[pid];
+          const cached = treesAt(place).get(localTopicFor(pid, place))?.[pid];
           if (cached) return { proc: cached };
           // Query the private persisted branch (which clones the hydrated shared templates
           // read-only, plus retains persisted private kernels across page reloads).
-          const branch = ensureLocalSandboxBranch();
+          const branch = ensureLocalSandboxBranch(place);
           const queryLocal = (/** @type {string} */ topic) => branch.query(topic, { query: 'get', arguments: { pid, history: 'refs' } });
-          const topic = localTopicFor(pid);
+          const topic = localTopicFor(pid, place);
           const found = await readOne(topic, queryLocal);
           if (found) return { proc: found };
           const kernelDesc = /** @type {AppSpec | undefined} */ (snapshot.wm?.apps?.['python-kernel'])?.descriptorRef;
@@ -3260,6 +3379,8 @@ const boot = async () => {
         return { proc: null };
       },
     });
+    };
+    notebookKernel = makeKernels(null);
     // Network access for this device's own processes in the shared workspace, asked here (egress-approval.mjs).
     void loadEgress().then(({ desktopEgress }) => {
       egress = desktopEgress({ session, simulate: /** @type {import('./egress-approval.mjs').PageSimulate} */ (/** @type {unknown} */ (simulateSubmission)), storage: processStorage.storage, procTopic: PROCS_TOPIC,
@@ -3387,7 +3508,7 @@ const boot = async () => {
       activity,
       appearance,
       configuration,
-      ensureLocalSandboxBranch,
+      ensureLocalSandboxBranch: () => ensureLocalSandboxBranch(null),
       getAdministrator: () => administrator,
       getRoomMeta: () => roomMeta,
       getSignInUrl: () => signInUrl,
@@ -3506,6 +3627,7 @@ const boot = async () => {
         index.record(snapshot.wm?.list);
         together?.changed();
         notebookKernel?.notifyProcessChange?.();
+        privateFork?.kernels?.notifyProcessChange?.();
         if (welcomeCopy && (lastWelcomeVfsKey === null || snapshot.vfsLastOpId === null || snapshot.vfsLastOpId !== lastWelcomeVfsKey)) {
           lastWelcomeVfsKey = snapshot.vfsLastOpId ?? null;
           void Promise.resolve(welcomeCopy.refresh()).catch(warnOn('Refreshing welcome text'));
@@ -3584,7 +3706,7 @@ const boot = async () => {
               applyDesktopMeta({ name: meta.name, description: meta.description, style: meta.style });
             }
           });
-        } else if (workspaceReady && isPrivateMode() && !loadCachedPrivateMeta()) {
+        } else if (workspaceReady && isPrivateMode() && !herePlace() && !loadCachedPrivateMeta()) {
           void ensureLocalSandboxBranch().topicState('wm').then(localWm => {
             const meta = /** @type {{ privateMeta?: unknown, desktopMeta?: unknown } | null | undefined} */ (localWm);
             const restored = meta?.privateMeta ?? meta?.desktopMeta;
@@ -3596,8 +3718,8 @@ const boot = async () => {
         }
         // Restore a returning visitor's open private workspace windows once after connect.
         // The primary scene warms once the desktop is idle
-        if (workspaceReady && isPrivateMode()) forkSceneWarm.whenIdle();
-        if (workspaceReady && isPrivateMode() && !privateWorkspaceHydrated) {
+        if (workspaceReady && isPrivateMode() && !herePlace()) forkSceneWarm.whenIdle();
+        if (workspaceReady && isPrivateMode() && !herePlace() && !privateWorkspaceHydrated) {
           privateWorkspaceHydrated = true;
           if (!autoDemoStarted && localWindows.size === 0) {
             const saved = loadSavedPrivateWindows();
@@ -3624,7 +3746,7 @@ const boot = async () => {
           // until a terminal mounts so opening Notebook/Life/Files has 0 Worker contention).
           scheduleShellWarm(null, { prefetchOnly: true });
           scheduleDemoAssetPrefetch();
-          if (!autoDemoStarted && localWindows.size === 0 && (!sharedScope() || (snapshot.wm?.list?.length ?? 0) === 0)) {
+          if (!autoDemoStarted && !herePlace() && localWindows.size === 0 && (!sharedScope() || (snapshot.wm?.list?.length ?? 0) === 0)) {
             autoDemoStarted = true;
             if (isPrivateMode()) void openTerminal({ shared: false }).catch(reportError);
             else if (isTransitoryRoom()) void openTerminal({ shared: true }).catch(reportError);

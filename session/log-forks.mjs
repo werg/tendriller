@@ -347,12 +347,32 @@ export function layoutDomains(layout, { group, newGroup, privateLog = true }) {
 }
 
 /**
- * The binding `topic` runs under: its own, or that of its longest bound prefix.
+ * The name that binds `topic` with others like it (`proc-tree/*` for `proc-tree/sh-1`), as Chronolog
+ * resolves one: every part after the first is `*`. A name of one part has none.
+ * @param {string} topic
+ */
+const familyOf = topic => {
+  const parts = topic.split('/');
+  return parts.length > 1 ? parts[0] + '/*'.repeat(parts.length - 1) : null;
+};
+
+/**
+ * One process's tree, as opposed to the family binding (`proc-tree/*`) every tree starts under and
+ * the warm templates (`proc-tree/tpl-*`) new processes fork from: a copy with clean windows leaves
+ * out the first and always takes the other two, or nothing can start in it.
+ * @param {string} topic
+ */
+const isOwnProcessTree = topic => topic.startsWith('proc-tree/') && topic !== 'proc-tree/*' && !topic.startsWith('proc-tree/tpl-');
+
+/**
+ * The binding `topic` runs under: its own, its family's (`proc-tree/*`), or that of its longest bound prefix.
  * @template B
  * @param {ReadonlyMap<string, B>} bindings @param {string} topic
  */
 function bindingForTopic(bindings, topic) {
   if (bindings.has(topic)) return bindings.get(topic);
+  const family = familyOf(topic);
+  if (family !== null && bindings.has(family)) return bindings.get(family);
   for (let i = topic.lastIndexOf('/'); i > 0; i = topic.lastIndexOf('/', i - 1)) {
     const prefix = topic.slice(0, i);
     if (bindings.has(prefix)) return bindings.get(prefix);
@@ -432,8 +452,8 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
     const publicDomains = new Set(app.genesis.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain));
     const ownGroup = domainLabel(app.genesis.domains.find(d => d.isDefaultDomain)) ?? null;
-    // Include both explicitly bound topics and active prefix-bound subtopics (e.g. `proc-tree/tpl-*`
-    // warm runtime templates living under the `proc-tree` prefix binding).
+    // Include both explicitly bound topics and active ones their family binds (e.g. `proc-tree/tpl-*`
+    // warm runtime templates under `proc-tree/*`).
     const allTopics = new Set(bindings.keys());
     /** @type {Map<string, string[]>} */
     const topicsByDomain = new Map();
@@ -454,7 +474,7 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     // `app.topic(topic)` never throws `TOPIC_NOT_RESIDENT`.
     for (const topic of allTopics) {
       if (isReleasesTopic(topic)) continue;
-      if (cleanWindows && topic.startsWith('proc-tree/') && !topic.startsWith('proc-tree/tpl-')) continue;
+      if (cleanWindows && isOwnProcessTree(topic)) continue;
       const b = bindingForTopic(bindings, topic);
       if (b?.domain) recordDomainTopic(b.domain, topic);
     }
@@ -469,8 +489,8 @@ export async function captureForkSeed(app, { starter = 'state', parentUrl = null
     for (const topic of [...allTopics].sort()) {
       // The app's releases come along as `releases`, sealed again for the copy
       if (isReleasesTopic(topic)) continue;
-      // For a clean-room transitory fork, skip ad-hoc user proc-tree topics while preserving warm templates (`proc-tree/tpl-*`).
-      if (cleanWindows && topic.startsWith('proc-tree/') && !topic.startsWith('proc-tree/tpl-')) continue;
+      // For a clean-room transitory fork, skip ad-hoc user proc-tree topics (`isOwnProcessTree`).
+      if (cleanWindows && isOwnProcessTree(topic)) continue;
       const group = app.groupOfTopic(topic);
       if (group !== null && !app.holdsGroup(group)) { skipped.push(topic); continue; }
       // A key group's topics stay encrypted: a public copy never takes them, even from a member

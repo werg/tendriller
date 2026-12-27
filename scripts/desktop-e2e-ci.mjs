@@ -33,6 +33,7 @@ export const VARIANTS = Object.freeze({
   moderation: { file: WM, env: { DESKTOP_MODERATION: '1' }, build: true, scenario: 'Desktop moderation: who can do what, terminals for members, kick, ban with undo, and unban' },
   stopped: { file: WM, env: { DESKTOP_STOPPED: '1' }, build: true, scenario: 'Desktop stopped at a command: who sees it, who may take it back, and everyone goes on' },
   anon: { file: WM, env: { DESKTOP_ANON: '1' }, build: true, scenario: 'Desktop anonymous collaboration, links, Invite and closing' },
+  fork: { file: WM, env: { DESKTOP_FORK: '1' }, build: true, scenario: 'Desktop private fork: an earlier moment, private work, back to shared, on a desktop and a phone' },
   coop: { file: WM, env: { DESKTOP_COOP: '1' }, build: true, scenario: 'Desktop WM E2E co-op, admission, replay and disconnect' },
   a11y: { file: WM, env: { DESKTOP_A11Y: '1' }, build: true, scenario: 'Desktop keyboard only (windows, terminal, help, panes, minimise, close, theme), then axe-core, 200% zoom and forced colours' },
   mobile: { file: WM, env: { DESKTOP_MOBILE: '1' }, build: true, scenario: "Desktop on a phone: one window at a time, swipes, and the key bar's Ctrl-C stops a program" },

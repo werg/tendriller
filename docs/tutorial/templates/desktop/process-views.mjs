@@ -66,9 +66,9 @@ import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
  * @param {import('@tendriller/kit/helpers/silent-steps').SilenceWatch} [options.silence] counts the steps this device runs of which nothing shows
  * @param {(win: ProcWindow) => Promise<unknown>} options.refreshFor
  * @param {(win: ProcWindow, body: HTMLElement, render: (proc: ProcRecord) => unknown) => Scrubber} options.scrubberFor
- * @param {ControllerOptions['previewProvisional']} options.previewProvisional
- * @param {ControllerOptions['resolveConflict']} options.resolveConflict
- * @param {(mode: 'private' | 'shared', submission: object) => Promise<{ outcomes?: readonly { outcome?: string, reason?: string | null, applies?: readonly import('@chronolog/wasm-os/shapes').SentCommands[] }[], states?: Record<string, unknown> }>} options.simulateSubmission
+ * @param {(params: Parameters<ControllerOptions['previewProvisional']>[0], win: ProcWindow) => ReturnType<ControllerOptions['previewProvisional']>} options.previewProvisional
+ * @param {(params: Parameters<ControllerOptions['resolveConflict']>[0], win: ProcWindow) => ReturnType<ControllerOptions['resolveConflict']>} options.resolveConflict
+ * @param {(mode: 'private' | 'shared', submission: object, win?: ProcWindow) => Promise<{ outcomes?: readonly { outcome?: string, reason?: string | null, applies?: readonly import('@chronolog/wasm-os/shapes').SentCommands[] }[], states?: Record<string, unknown> }>} options.simulateSubmission
  * @param {{ viewId: string, storage: Pick<Storage, 'getItem' | 'setItem'> }} options.processStorage the page's, open before any shared window
  * @param {import('./page.mjs').DesktopContext['activity'] | null} [options.activity]
  * @param {(win: ProcWindow, stepping: boolean) => unknown} [options.onStepping] a window begins, or ceases, to step its shared process
@@ -219,8 +219,8 @@ export function desktopProcessViews({
       getInputProc: () => procOf(win),
       getDraftReads: staged ? getDraftReads : null, draftPaths,
       stagedEditor: isNanoEditor(win.appName),
-      previewProvisional,
-      resolveConflict,
+      previewProvisional: params => previewProvisional(params, win),
+      resolveConflict: params => resolveConflict(params, win),
       operationJournal,
       orderedInput,
       rebaseLineMode,
@@ -243,7 +243,7 @@ export function desktopProcessViews({
               attempt.conditional ? () => readDesktopProcessBasis(session, win.pid, draftCache, topic) : read),
             simulate: (/** @type {object} */ input) => {
               onProgress?.({ stage: 'executing', detail: `Running ${procLabel}…` });
-              return simulateSubmission(mode, { ...input, ...(signal ? { signal } : {}) });
+              return simulateSubmission(mode, { ...input, ...(signal ? { signal } : {}) }, win);
             },
           });
         } finally {

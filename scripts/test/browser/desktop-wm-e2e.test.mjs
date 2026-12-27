@@ -30,6 +30,7 @@ import { checkA11y } from './desktop-a11y-scenario.mjs';
 import { auditA11y } from './desktop-a11y-audit.mjs';
 import { checkMobile, PHONE } from './desktop-mobile-scenario.mjs';
 import { checkModeration, openGuest } from './desktop-moderation-scenario.mjs';
+import { checkPrivateFork } from './desktop-private-fork-scenario.mjs';
 import { checkStopped, installStopping, withoutVerifier } from './desktop-stopped-scenario.mjs';
 import { checkFiles } from './desktop-files-scenario.mjs';
 import { checkPrograms, SILENT_STEPS_KEY } from './desktop-programs-scenario.mjs';
@@ -75,7 +76,9 @@ const anonTest = process.env.DESKTOP_ANON === '1';
 const moderationTest = process.env.DESKTOP_MODERATION === '1';
 // A public page stopped at a command: who sees it, who may take it back (desktop-stopped-scenario.mjs)
 const stoppedTest = process.env.DESKTOP_STOPPED === '1';
-const coop = !startupTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || reconcileGui || chessTest || notebookTest || a11yTest || mobileTest || filesTest || chaosTest || process.env.DESKTOP_COOP === '1');
+// A visitor without an account forks an earlier moment privately, and goes back (desktop-private-fork-scenario.mjs)
+const forkTest = process.env.DESKTOP_FORK === '1';
+const coop = !startupTest && !forkTest && !anonTest && !moderationTest && !stoppedTest && (lifeTest || directTest || dungeon || shellTest || piTest || reconcileGui || chessTest || notebookTest || a11yTest || mobileTest || filesTest || chaosTest || process.env.DESKTOP_COOP === '1');
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const require = createRequire(import.meta.url);
 const execute = promisify(execFile);
@@ -318,7 +321,7 @@ globalThis.fetch=async(...args)=>{
     const node = async args => JSON.parse(await run(process.execPath, ['--import', setupPreload, ...args]));
     await step('workspace init', RUN_MS, () => node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']));
     const page = await step('create the desktop page', RUN_MS, () => node([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']));
-    await step('init the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || moderationTest || stoppedTest ? 'write-anonymous' : 'write']));
+    await step('init the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || forkTest || moderationTest || stoppedTest ? 'write-anonymous' : 'write']));
     await step('deploy the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'deploy', 'desktop']));
     const record = await jsonFile(join(app, '.tendriller/pages', page.id, 'page.json'));
     const claim = await fetch(record.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` }, signal: AbortSignal.timeout(60_000) });
@@ -342,6 +345,7 @@ const scenarioName = /** @type {[string | boolean | undefined, string][]} */ ([
   [directTest, 'Direct desktop previews, durable edits and reconnect'],
   [startupTest, 'Desktop private startup, verified handoff and unavailable workspace'],
   [anonTest, 'Desktop anonymous collaboration, links, Invite and closing'],
+  [forkTest, 'Desktop private fork: an earlier moment, private work, back to shared, on a desktop and a phone'],
   [moderationTest, 'Desktop moderation: who can do what, terminals for members, kick, ban with undo, and unban'],
   [stoppedTest, 'Desktop stopped at a command: who sees it, who may take it back, and everyone goes on'],
   [dungeon, 'Shared dungeon'],
@@ -436,6 +440,26 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
     if (anonTest) {
       mark('anonymous collaboration');
       await checkAnonymous(browser, w, contexts, logs);
+      assertHealthy();
+      return;
+    }
+    if (forkTest) {
+      const shots = process.env.DESKTOP_FORK_SHOTS;
+      const [desktop, phone, other] = await Promise.all([['desktop', { viewport: { width: 1280, height: 860 } }], ['phone', PHONE], ['other', { viewport: { width: 1280, height: 860 } }]].map(async ([name, size]) => {
+        const ctx = await browser.newContext(/** @type {import('@playwright/test').BrowserContextOptions} */ (size));
+        contexts.push(ctx);
+        const tab = await ctx.newPage();
+        tab.on('crash', () => logs.push(`[${name}:pageerror] renderer crashed`));
+        tab.on('pageerror', e => logs.push(`[${name}:pageerror] ${e.message}`));
+        tab.on('console', m => { if (m.type() === 'error') logs.push(`[${name}:console] ${m.text()}`); });
+        await tab.goto(w.publicUrl);
+        await tab.waitForFunction(() => document.documentElement.dataset.osMode === 'shared', null, { timeout: 90_000 });
+        return tab;
+      }));
+      for (const [name, a] of Object.entries({ desktop, phone })) {
+        await checkPrivateFork({ a, b: other, mark: stage => mark(`${name}: ${stage}`), shot: async stage => { if (shots) await a.screenshot({ path: join(shots, `${name}-${stage}.png`) }); } })
+          .catch(async error => { if (shots) await a.screenshot({ path: join(shots, `${name}-failed.png`) }).catch(() => {}); throw error; });
+      }
       assertHealthy();
       return;
     }

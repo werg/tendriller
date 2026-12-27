@@ -15,7 +15,7 @@ import { resolveDesktopDomain } from './domain-id.mjs';
 // scrubs; the moments list loads when the timeline opens. Until the pinned Chronolog reads the
 // past, the Desktop shows what each window kept of that moment and says files need a newer one.
 
-import { createMachineTimeline, guardSession, momentText, retainedAt } from './machine-timeline.mjs';
+import { createMachineTimeline, guardSession, momentText, retainedAt, viewingPastError } from './machine-timeline.mjs';
 import { copyDeepLink, deepLinkNotice, deepLinkUrl, replaceDeepLink, resolveDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { announce, badge, button, openDialog, panel, toast } from './desktop-design.mjs';
 import { desktopShortcuts } from './desktop-keys.mjs';
@@ -57,16 +57,15 @@ const failureOf = (/** @type {unknown} */ error) => /** @type {Failure} */ (erro
 /** @typedef {import('@tendriller/kit/helpers/deep-link').DeepLink} DeepLink */
 
 const loadTimeline = () => import('@chronolog/wasm-os/timeline');
-const loadFork = () => import('@chronolog/wasm-os/fork');
 const PREVIEW_BYTES = 16 * 1024;
 const SCREEN_CHARS = 4000;
 
 const STYLE = `
-#tt-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-2);padding:var(--os-space-2) max(var(--os-space-3), var(--tray-reserve, 12px)) var(--os-space-2) var(--os-space-3);
+#tt-bar{display:flex;flex-wrap:wrap;align-items:center;gap:var(--os-space-1) var(--os-space-2);padding:var(--os-space-1) var(--os-space-3);
   background:var(--os-surface);border-top:1px solid var(--os-line);color:var(--os-ink);font:var(--os-text-sm)/1.3 var(--os-font-sans)}
 #tt-bar[hidden]{display:none}
-#tt-bar .tt-range{flex:1 1 220px;min-width:160px;accent-color:var(--os-warn);width:100%}
-#tt-bar .tt-track-wrap{flex:1 1 220px;min-width:160px;display:grid;gap:2px}
+#tt-bar .tt-range{flex:1 1 auto;min-width:0;margin:0;accent-color:var(--os-warn);width:100%}
+#tt-bar .tt-track-wrap{flex:1 1 auto;min-width:90px;display:grid;gap:0}
 #tt-bar .tt-markers{position:relative;height:10px;width:100%}
 #tt-bar .tt-dot{position:absolute;top:1px;width:8px;height:8px;padding:0;border:0;border-radius:99px;transform:translateX(-50%);cursor:pointer;opacity:.85;background:var(--os-info,#38bdf8)}
 #tt-bar .tt-dot[data-tone=self]{background:var(--os-accent,#6ed39f)}
@@ -77,8 +76,10 @@ const STYLE = `
 .tt-diff-add{background:rgba(110,211,159,.14);color:var(--os-ok,#6ed39f);padding:0 4px}
 .tt-diff-del{background:rgba(240,123,77,.14);color:var(--os-danger,#f07b4d);padding:0 4px}
 .tt-diff-ctx{padding:0 4px;opacity:.78}
-#tt-bar output{flex:1 1 100%;order:9;color:var(--os-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-@media (min-width:760px){#tt-bar output{flex:0 1 38%;order:0}}
+#tt-bar output{flex:1 1 0;min-width:0;color:var(--os-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#tt-bar .tt-row{display:flex;align-items:center;gap:var(--os-space-1);flex:1 1 100%;min-width:0}
+@media (min-width:900px){#tt-bar .tt-row{flex:1 1 0}#tt-bar .tt-head{order:1;flex:0 1 46%}}
+#computer-chassis:has(> #tt-bar:not([hidden])){grid-template-rows:calc(var(--sb-h) + env(safe-area-inset-top,0px)) minmax(0,1fr) auto calc(var(--tb-h) + env(safe-area-inset-bottom,0px))}
 .tt-viewing-past #desktop{filter:saturate(.35) opacity(.25)}
 .tt-viewing-past #shell-layout{outline:3px solid var(--os-warn);outline-offset:-3px}
 #tt-past{position:absolute;inset:0;z-index:calc(var(--os-z-bar) - 1);display:flex;flex-direction:column;gap:var(--os-space-3);
@@ -142,6 +143,7 @@ const PAST_REFUSED = {
   TIME_TRAVEL_UNKNOWN_FACT: 'This moment is not in this computer\'s history on this device.',
 };
 const stamp = (/** @type {number} */ ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).replace(':', '.');
+const clock = (/** @type {number} */ ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const depth = (/** @type {string} */ path) => path.split('/').length - 2;
 const parentOf = (/** @type {string} */ path) => path.slice(0, path.lastIndexOf('/')) || '/';
 
@@ -150,7 +152,13 @@ const parentOf = (/** @type {string} */ path) => path.slice(0, path.lastIndexOf(
  * it refuses every shared write while an earlier moment is shown. `attach(deps)` mounts the
  * timeline once the workspace is open. Until then links wait.
  */
-export function createTimeTravel({ doc = globalThis.document } = {}) {
+/**
+ * `fork({ at, label })` opens a private fork and answers whether it did (private-fork.mjs);
+ * `blocked()` is why the shared computer cannot be written to besides an earlier moment being shown
+ * (null: it can); `leaveFork()` goes back to it.
+ * @param {{ doc?: Document, fork?: (options: { at: import('./machine-forks.mjs').Moment, label: string }) => Promise<boolean>, blocked?: () => Error | null, leaveFork?: () => unknown }} [options]
+ */
+export function createTimeTravel({ doc = globalThis.document, fork = async () => false, blocked = () => null, leaveFork = () => {} } = {}) {
   /** @type {Timeline} unset until the bar first opens */
   let timeline;
   /** @type {TimeTravelDeps} set by `attach` */
@@ -165,7 +173,8 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     listeners.get(name)?.add(fn);
     return () => listeners.get(name)?.delete(fn);
   };
-  const gate = { canWrite: () => !timeline || timeline.canWrite() };
+  let closes = 0; // How often the history bar was put away
+  const gate = { canWrite: () => !blocked() && (!timeline || timeline.canWrite()) };
   // What the past view shows besides the moment, kept in the address while it is shown
   let focus = /** @type {{ file: string | null, window: string | null }} */ ({ file: null, window: null });
   let ownsAddress = false;
@@ -173,10 +182,11 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   let ui;
   /** @type {Map<string, string>} display names by member */
   let names = new Map();
-  // Forks of the whole computer: each a shared branch of the page's log, recorded in the window
-  // manager (`recordFork`) so its link opens for anyone who can read the page. The shelf holds
-  // the ones open in this tab (machine-forks.mjs).
-  const shelf = createForkShelf({ fork: ({ at, label }) => newFork({ at, label }), onChange: () => void refreshForks() });
+  // Forks others can open, recorded in the window manager (`recordFork`): each a log of its own beside
+  // the page's. A host keeps one log for a page, so the Desktop makes private forks only
+  // (private-fork.mjs) and still opens the recorded ones it finds. The shelf holds those open in this
+  // tab (machine-forks.mjs).
+  const shelf = createForkShelf({ fork: /** @type {() => ForkHandle} */ (() => { throw Error('A recorded fork is opened, not made.'); }), onChange: () => void refreshForks() });
   const wmUpdate = (/** @type {string} */ command, /** @type {Record<string, unknown>} */ args) => ({ topic: 'wm', command, input: { command, arguments: args } });
   /** @type {Record<string, string | undefined>} */
   const FORK_REFUSED = {
@@ -192,21 +202,6 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       .submit({ domain: resolveDesktopDomain(deps.session), operationId, updates: [wmUpdate(command, args)] });
     const done = await op.materialized();
     if (done.outcome !== 'accepted') throw Object.assign(Error(FORK_REFUSED[done.rejectionCode ?? ''] ?? `Refused: ${done.rejectionCode ?? 'unknown reason'}`), { code: done.rejectionCode });
-  }
-  /** @returns {Promise<ForkHandle>} */
-  async function newFork(/** @type {{ at: import('./machine-forks.mjs').Moment, label: string }} */ { at, label }) {
-    const { forkComputer } = await loadFork();
-    const handle = await forkComputer(osSession(), { domain: resolveDesktopDomain(deps.session), shared: true, follow: false, ...(at ? { at } : {}) });
-    const { genesis } = handle.branch;
-    const logId = /** @type {string} */ (handle.branch.logId); // a shared branch has one
-    const id = 'fork-' + logId.slice(0, 16);
-    try {
-      await submitWm('recordFork', { id, name: label, branch: logId, genesis: JSON.stringify(genesis), ...(at ? { moment: at.factId } : {}) }, 'fork.' + logId);
-    } catch (error) {
-      await handle.discard();
-      throw error;
-    }
-    return Object.assign(handle, { id });
   }
   // Open a recorded fork in this tab: join its branch once
   const joinFork = (/** @type {ForkRecord} */ record) => shelf.make({ id: record.id, label: record.name, at: record.moment ? { factId: record.moment } : null, open: async () => {
@@ -271,6 +266,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   /** Open the timeline bar and load its moments (lazy: nothing loads before this). */
   async function open() {
     if (!deps) return;
+    if (blocked()) { toast('History shows the shared computer. Go back to it first.', { action: { text: 'Go back', onClick: () => leaveFork() } }); return; }
     const shown = ensureTimeline();
     ui.showBar(true);
     void refreshForks();
@@ -340,8 +336,21 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     playBtn.setAttribute('aria-pressed', 'false');
     const now = button('Now', { variant: 'primary', size: 'sm', title: 'Back to the present', onClick: () => { stopPlay(); timeline?.backToNow(); } });
     now.dataset.action = 'tt-now';
-    const close = button('×', { variant: 'ghost', size: 'sm', label: 'Close history', onClick: () => { stopPlay(); timeline?.backToNow(); showBar(false); } });
-    const bar = el(doc, 'section', { id: 'tt-bar', hidden: true, 'aria-label': 'History of this computer' }, badge('History', 'warn', { dot: false }), back, playBtn, trackWrap, fwd, now, output, close);
+    const closeBar = () => { closes++; stopPlay(); timeline?.backToNow(); showBar(false); };
+    const close = button('Close', { variant: 'secondary', size: 'sm', title: 'Back to now, and put the history bar away (Escape)', onClick: closeBar });
+    close.dataset.action = 'tt-close';
+    const forkNow = button('Fork', { variant: 'ghost', size: 'sm', title: 'Open a private copy of this computer as it is now', onClick: () => void makeFork() });
+    forkNow.dataset.action = 'tt-fork-now';
+    const bar = el(doc, 'section', { id: 'tt-bar', hidden: true, 'aria-label': 'History of this computer' },
+      el(doc, 'div', { className: 'tt-row tt-head' }, badge('History', 'warn', { dot: false }), output, forkNow, now, close),
+      el(doc, 'div', { className: 'tt-row' }, back, playBtn, trackWrap, fwd));
+    // Escape goes back to now, and from now puts the bar away
+    bar.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (timeline?.state.mode === 'past') { stopPlay(); timeline.backToNow(); } else closeBar();
+    });
     if (taskbar?.parentNode) taskbar.parentNode.insertBefore(bar, taskbar); else chassis.append(bar);
 
     // Scrubbing shows the moment's text at once and opens the machine there when the thumb rests
@@ -440,9 +449,9 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       const banner = el(doc, 'div', { className: 'tt-banner' },
         badge('Earlier moment', 'warn', { title: 'Nothing you do here changes the present' }),
         el(doc, 'strong', {}, momentText(moment, { who })),
-        button('Back to now', { variant: 'primary', onClick: () => timeline.backToNow() }),
+        button('Back to now', { variant: 'primary', title: 'Close history and go back to the present', onClick: closeBar }),
         button('Compare with now', { disabled: !state.past, title: state.past ? 'What changed since this moment' : 'Needs a newer Chronolog', onClick: () => void showCompare(state) }),
-        button('Fork from here', { variant: 'shared', disabled: !canFork, title: canFork ? 'Open a copy of the whole computer as it was here' : unanswered ? 'A step here was never run on this device, so it cannot be forked from here' : 'Forking an earlier moment needs a newer Chronolog',
+        button('Fork from here', { variant: 'shared', disabled: !canFork, title: canFork ? 'Open a private copy of the whole computer as it was here. Only you see it' : unanswered ? 'A step here was never run on this device, so it cannot be forked from here' : 'Forking an earlier moment needs a newer Chronolog',
           onClick: () => void forkHere(state) }),
         button('Copy link', { title: 'A link that opens this moment', onClick: () => void copyLink({ at: moment.id }, 'this moment') }));
       banner.querySelectorAll('button').forEach(b => { if (b.textContent === 'Back to now') b.dataset.action = 'tt-back-to-now'; if (b.textContent === 'Fork from here') b.dataset.action = 'tt-fork'; });
@@ -539,14 +548,15 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       void compareMachines(then, presentSide(), { title: 'Changed since then' });
     }
 
-    // The Forks button in the History bar: the forks of this computer made in this tab
+    // The recorded forks of this computer, when it has any
     const forksBtn = button('Forks', { variant: 'ghost', size: 'sm', title: 'Forks of this computer, and Compare', onClick: () => showForks() });
     forksBtn.dataset.action = 'tt-forks';
-    bar.insertBefore(forksBtn, close);
+    forksBtn.hidden = true;
+    now.before(forksBtn);
 
     return {
-      showBar, render,
-      renderForks(/** @type {ForkRecord[]} */ records, /** @type {ForkEntry[]} */ _open) { forksBtn.textContent = records.length ? `Forks (${records.length})` : 'Forks'; },
+      showBar, render, close: closeBar, stop: stopPlay,
+      renderForks(/** @type {ForkRecord[]} */ records, /** @type {ForkEntry[]} */ _open) { forksBtn.hidden = !records.length; forksBtn.textContent = `Forks (${records.length})`; },
       selectFile: /** @type {((path: string) => Promise<void>) | null} */ (null),
       highlightWindow(/** @type {string | null | undefined} */ id) {
         for (const node of pastLayer.querySelectorAll('.tt-win')) { const card = /** @type {HTMLElement} */ (node); card.dataset.highlight = String(card.dataset.window === id); }
@@ -767,24 +777,23 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     TIME_TRAVEL_NO_ACCESS: 'That moment includes a private part you cannot see.',
     TIME_TRAVEL_UNKNOWN_FACT: 'That moment is not in this computer\'s history.',
   };
-  async function makeFork(/** @type {{ at?: import('./machine-forks.mjs').Moment, label?: string | null }} */ { at = null, label = null } = {}) {
+  /** Fork privately at `at` (null: as it is now) and show the fork (private-fork.mjs). */
+  async function makeFork(/** @type {{ at?: import('./machine-forks.mjs').Moment, label?: string }} */ { at = null, label = `as it was at ${clock(Date.now())}` } = {}) {
     try {
-      const entry = await shelf.make({ at, label: label ?? `Fork ${stamp(Date.now())}` });
-      emit('forked', { moment: at?.factId ?? null, fork: entry.id });
-      const separate = deps.hasAccount?.() ? { text: 'Make it a separate page', onClick: () => deps.openForks?.() } : undefined;
-      toast(at ? `Forked the computer as it was at ${label?.replace(/^From /u, '') ?? 'that moment'}` : `Forked the computer: ${entry.label}`,
-        { tone: 'ok', ...(separate ? { action: separate } : {}) });
-      return entry;
+      if (!await fork({ at, label })) return false;
+      ui.stop();
+      timeline?.backToNow();
+      ui.showBar(false);
+      emit('forked', { moment: at?.factId ?? null });
+      return true;
     } catch (error) {
       const failure = failureOf(error);
       toast(FORK_AT_REFUSED[/** @type {keyof typeof FORK_AT_REFUSED} */ (failure.code)] ?? 'Could not fork: ' + failure.message, { tone: 'danger' });
-      return null;
+      return false;
     }
   }
 
-  function forkHere(/** @type {PastState} */ state) {
-    return makeFork({ at: { factId: state.selected.id }, label: `From ${stamp(state.selected.atMs ?? Date.now())}` });
-  }
+  const forkHere = (/** @type {PastState} */ state) => makeFork({ at: { factId: state.selected.id }, label: `as it was at ${clock(state.selected.atMs ?? Date.now())}` });
 
   async function discardFork(/** @type {string} */ id) {
     try {
@@ -813,8 +822,6 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   let forksDialog = null;
   function showForks() {
     const body = el(doc, 'div', { className: 'tt-dialog' });
-    const make = button('Fork this computer now', { variant: 'shared', title: 'A copy of the whole computer as it is now, that others can open', onClick: () => void makeFork() });
-    make.dataset.action = 'tt-fork-now';
     const dialog = openDialog({ title: 'Forks of this computer', body: [body] });
     const withOpen = (/** @type {ForkRecord} */ record, /** @type {(entry: ForkEntry) => unknown} */ run) => async () => {
       try { const entry = await joinFork(record); dialog.close('open'); run(entry); }
@@ -849,8 +856,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
           el(doc, 'div', { className: 'tt-actions' }, ...actions));
       });
       body.replaceChildren(
-        el(doc, 'p', { className: 'tt-note' }, 'A fork is a copy of the whole computer: files, windows and processes. Anyone who can see this page can open it from its link. It changes nothing here.'),
-        el(doc, 'div', { className: 'tt-actions' }, make),
+        el(doc, 'p', { className: 'tt-note' }, 'Copies of the whole computer that people here recorded. Anyone who can see this page can open one from its link. It changes nothing here. For a copy only you see, choose Fork in the history bar.'),
         ...making.map(f => el(doc, 'p', { className: 'tt-note', role: 'status', dataset: { fork: f.id } }, `Making ${f.label}…`)),
         ...(rows.length || making.length ? rows : [el(doc, 'p', { className: 'tt-note' }, 'No forks yet.')]));
     };
@@ -921,7 +927,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
 
   return {
     /** The session every other part of the page writes through. */
-    guard: /** @type {<S extends object>(session: S) => S} */ (session => guardSession(session, gate)),
+    guard: /** @type {<S extends object>(session: S) => S} */ (session => guardSession(session, gate, { refusal: () => blocked() ?? viewingPastError() })),
     get state() { return timeline?.state ?? null; },
     /** Hear `restored`, `forked` and `viewed` (a moment shown). */
     on,
@@ -943,6 +949,9 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
     copyLink,
     follow,
     open,
+    /** Compare private fork `handle` (private-fork.mjs) with the shared computer; `open(path)` opens a file of the fork. */
+    compareFork: (/** @type {{ label: string, branch: Machine }} */ handle, /** @type {{ open: (path: string) => unknown }} */ { open: openFile }) =>
+      compareMachines({ ...presentSide('shared'), opens: () => false }, { label: 'your fork', machine: handle.branch, open: item => (item.kind === 'file' ? openFile(item.id) : null), opens: kind => kind === 'file' }, { title: 'Shared and your fork' }),
     /**
      * Mount the timeline once the workspace is open. `deps`: `session` (the page session itself),
      * `windows()`, `procOf(win)`, `focusWindow(id)` → bool, `openFile(path)`, `openCell?(window,
@@ -954,11 +963,15 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
       ui = mountUi();
       const keys = desktopShortcuts();
       keys.register({ id: 'timeline.back', keys: ['Alt+Shift+['], label: 'One moment earlier', group: 'Time travel',
-        run: () => void open().then(() => timeline.step(-1)) });
+        run: () => {
+          const mine = closes;
+          // Loading the history takes a moment: closing the bar meanwhile cancels the step
+          void open().then(() => { if (mine === closes && !doc.getElementById('tt-bar')?.hidden) timeline?.step(-1); });
+        } });
       keys.register({ id: 'timeline.forward', keys: ['Alt+Shift+]'], label: 'One moment later', group: 'Time travel',
         when: () => timeline?.state.mode === 'past', run: () => void timeline.step(+1) });
       keys.register({ id: 'timeline.now', keys: ['Escape'], label: 'Back to now', group: 'Time travel', within: ui.layer,
-        run: () => timeline?.backToNow() });
+        run: () => ui.close() });
       registerRewindStep();
       // New moments join the bar while it is open (one load a second at most); a closed bar reads nothing
       /** @type {ReturnType<typeof setTimeout> | null} */
@@ -975,7 +988,7 @@ export function createTimeTravel({ doc = globalThis.document } = {}) {
   function registerRewindStep() {
     registerTourStep({
       id: 'rewind', order: 50, title: 'Rewind the whole computer',
-      body: 'The shared terminal makes ~/project. Delete it with rm -rf ~/project, then open Time travel (the history bar above the taskbar), drag back to before the delete, and choose Restore this folder or Fork from here.',
+      body: 'The shared terminal makes ~/project. Delete it with rm -rf ~/project, then open Time travel (the history bar above the taskbar), drag back to before the delete, and choose Restore this folder. Or choose Fork from here for a private copy from that moment: break anything, then go back to shared.',
       available: ctx => ctx.state?.().canWrite !== false && ctx.has?.('terminal') !== false,
       run: async ctx => {
         await ctx.runShared?.('mkdir -p ~/project && echo "hello from the past" > ~/project/notes.txt && ls ~/project');

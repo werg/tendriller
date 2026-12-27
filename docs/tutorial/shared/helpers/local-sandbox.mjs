@@ -207,14 +207,17 @@ function resolveLocalSandboxDomain(sessionOrApp, explicitDomain = null, { fallba
 
 /**
  * The page's end of the Worker's private workspace (`localSandboxExtensions`).
+ * `fork` names a private fork instead (`sandbox.fork` opened it): every request says which, so one
+ * meant for a fork never reaches the visitor's own workspace, nor the other way round.
  * @param {SandboxClient} session
  * @param {string | null} [domain]
+ * @param {{ fork?: string | null }} [options]
  */
-export function localProcessBranch(session, domain = null) {
+export function localProcessBranch(session, domain = null, { fork = null } = {}) {
   const resolvedDomain = resolveLocalSandboxDomain(session, domain, { fallback: null });
   /** @type {{ topic: string | undefined, token: string, procs: ProcMap } | null} */
   let baseline = null;
-  const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => session.extensions.call(name, [{ ...(resolvedDomain ? { domain: resolvedDomain } : {}), ...args }]);
+  const call = (/** @type {string} */ name, /** @type {Record<string, unknown>} */ args) => session.extensions.call(name, [{ ...(resolvedDomain ? { domain: resolvedDomain } : {}), ...(fork ? { fork } : {}), ...args }]);
   /** @param {string} name @param {SandboxSubmission} submission @returns {Promise<SandboxReply>} */
   async function request(name, submission) {
     const { signal, ...wireSubmission } = submission ?? {};
@@ -484,7 +487,7 @@ async function traced(trace, name, updates, run) {
 }
 
 /** @typedef {{ procs?: ProcMap, driveOutput?: unknown, staged?: unknown }} ProcState a process topic's state */
-/** @typedef {SandboxSubmission & { domain?: string | null, processBase?: string | null, abortToken?: string }} SandboxWireSubmission */
+/** @typedef {SandboxSubmission & { domain?: string | null, fork?: string | null, processBase?: string | null, abortToken?: string }} SandboxWireSubmission */
 /** @typedef {{ batchId: string, updates: readonly SandboxUpdate[], authorTimeMs?: number, operationId?: string, dependsOn?: readonly string[] }} SandboxBatch */
 /** @typedef {{ pid: string, kind: string, appName?: string, title?: string }} SharedWindow */
 
@@ -519,8 +522,15 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
   /** @type {Map<string, Promise<{ ok: boolean }>>} */
   const resets = new Map();
   const defaultDomain = () => resolveLocalSandboxDomain(app);
-  /** @param {string | null} [domain] @returns {Promise<LogBranch>} */
-  const get = domain => {
+  // Private forks of the page's computer at a moment, by id: scratch branches of this visit
+  /** @type {Map<string, Promise<LogBranch>>} */
+  const forks = new Map();
+  /** The visitor's workspace, or the private fork `fork`. @param {string | null} [domain] @param {string | null} [fork] @returns {Promise<LogBranch>} */
+  const get = (domain, fork = null) => {
+    if (fork !== null) {
+      // Never the visitor's own workspace instead: a fork this Worker does not hold is gone
+      return forks.get(fork) ?? Promise.reject(Object.assign(new Error('This private fork is no longer open.'), { code: 'SANDBOX_FORK_GONE' }));
+    }
     const resolved = resolveLocalSandboxDomain(app, domain);
     const reset = resets.get(resolved);
     if (reset) return reset.then(() => get(resolved));
@@ -567,9 +577,34 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     return bad ? String(bad.reason ?? bad.outcome ?? bad.status ?? 'rejected') : null;
   };
   const methods = {
-    /** @param {{ domain?: string | null, casRefs?: readonly unknown[] }} [options] */
-    'sandbox.warm': async ({ domain = null, casRefs = [] } = {}) => {
-      await get(domain);
+    /**
+     * Open private fork `fork`: the computer as it was at the write `at` (`{ factId }`), or as it is
+     * now. A scratch branch: it asks nothing of the host, sends nothing to anyone, follows nothing,
+     * and gives a visitor who may only read the page the rights of its owner over their own copy.
+     * @param {{ domain?: string | null, fork?: string, at?: { factId: string } | null }} [options]
+     */
+    'sandbox.fork': async ({ domain = null, fork = '', at = null } = {}) => {
+      if (!/^[A-Za-z0-9._-]{1,64}$/u.test(fork)) throw new Error('A private fork needs an id.');
+      const known = forks.get(fork);
+      const pending = known ?? traced(trace, 'sandbox:fork', null, () => app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: true, ...(at ? { at: { factId: at.factId } } : {}) }));
+      if (!known) {
+        forks.set(fork, pending);
+        pending.catch(() => forks.delete(fork));
+      }
+      await pending;
+      return { ok: true };
+    },
+    /** Close private fork `fork` and drop what it held. @param {{ fork?: string }} [options] */
+    'sandbox.forkClose': async ({ fork = '' } = {}) => {
+      const pending = forks.get(fork);
+      forks.delete(fork);
+      const branch = await pending;
+      if (branch) { processBases.delete(branch); await branch.close(); }
+      return { ok: true };
+    },
+    /** @param {{ domain?: string | null, fork?: string | null, casRefs?: readonly unknown[] }} [options] */
+    'sandbox.warm': async ({ domain = null, fork = null, casRefs = [] } = {}) => {
+      await get(domain, fork);
       if (Array.isArray(casRefs) && casRefs.length && typeof app.cas?.get === 'function') {
         const hashes = new Set();
         for (const ref of casRefs) {
@@ -590,9 +625,9 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       return { ok: true };
     },
     /** @param {SandboxWireSubmission} [options] */
-    'sandbox.submit': async ({ domain = null, updates = [], operationId, authorTimeMs, assumes, expects, from, processBase, abortToken } = {}) => {
+    'sandbox.submit': async ({ domain = null, fork = null, updates = [], operationId, authorTimeMs, assumes, expects, from, processBase, abortToken } = {}) => {
       return traced(trace, 'sandbox:submit', updates, () => withAbort(abortToken, async signal => {
-        const branch = await get(domain);
+        const branch = await get(domain, fork);
         const result = await branch.submit({
           updates: scratchpadUpdates(updates),
           ...(operationId !== undefined ? { operationId } : {}),
@@ -615,7 +650,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       }));
     },
     /** @param {SandboxWireSubmission & { mode?: 'private' | 'shared' }} [options] */
-    'sandbox.simulate': async ({ domain = null, mode = 'private', updates = [], operationId, assumes, expects, selectProcess, processBase, abortToken } = {}) => {
+    'sandbox.simulate': async ({ domain = null, fork = null, mode = 'private', updates = [], operationId, assumes, expects, selectProcess, processBase, abortToken } = {}) => {
       return traced(trace, 'sandbox:simulate', updates, () => withAbort(abortToken, async signal => {
         // The process planner checks every outcome (including `applies`).
         // Other processes and topic states can stay in the worker.
@@ -635,7 +670,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         };
         const cond = expects !== undefined ? { expects } : assumes !== undefined ? { expects: assumes } : {};
         if (mode === 'private') {
-          const branch = await get(domain);
+          const branch = await get(domain, fork);
           const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), ...cond, ...(signal ? { signal } : {}) }));
           if (processBase === undefined || !selectProcess?.topic) return result;
           const { procs, ...effects } = /** @type {NonNullable<NonNullable<SandboxReply['states']>[string]>} */ (result.states?.[selectProcess.topic]);
@@ -662,10 +697,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
      * or the private scratchpad branch in a single Worker RPC, without writing any log fact.
      * On the 1-batch shared fast path with an authorable identity, uses `app.simulate` so
      * Chronolog caches the exact Wasm derivation answer for the upcoming debounced commit.
-     * @param {{ domain?: string | null, mode?: 'private' | 'shared', pid?: string, topic?: string, batches?: readonly SandboxBatch[] }} [options]
+     * @param {{ domain?: string | null, fork?: string | null, mode?: 'private' | 'shared', pid?: string, topic?: string, batches?: readonly SandboxBatch[] }} [options]
      */
-    'sandbox.previewProvisional': async ({ domain = null, mode = 'shared', pid, topic = 'procs', batches = [] } = {}) => {
-      const local = mode === 'private' ? await get(domain) : null;
+    'sandbox.previewProvisional': async ({ domain = null, fork = null, mode = 'shared', pid, topic = 'procs', batches = [] } = {}) => {
+      const local = mode === 'private' ? await get(domain, fork) : null;
       const source = local ?? app;
       const readProc = async (/** @type {Pick<LogBranch, 'query'>} */ target) => /** @type {ProcRecord | null} */ (await target.query(topic, { query: 'get', arguments: { pid } }));
       if (!Array.isArray(batches) || !batches.length) return { proc: await readProc(source), batchResults: [] };
@@ -714,10 +749,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     },
     /**
      * Probe the exact cumulative batch with a single continuation quantum.
-     * @param {{ domain?: string | null, mode?: 'private' | 'shared', pid?: string, topic?: string, opUpdates?: readonly (readonly SandboxUpdate[])[], authorTimeMs?: number, dependencies?: readonly (readonly number[] | undefined)[] }} [options]
+     * @param {{ domain?: string | null, fork?: string | null, mode?: 'private' | 'shared', pid?: string, topic?: string, opUpdates?: readonly (readonly SandboxUpdate[])[], authorTimeMs?: number, dependencies?: readonly (readonly number[] | undefined)[] }} [options]
      */
-    'sandbox.resolveConflict': async ({ domain = null, mode = 'shared', pid, topic = 'procs', opUpdates = [], dependencies = [] } = {}) => {
-      const probe = mode === 'private' ? await get(domain) :
+    'sandbox.resolveConflict': async ({ domain = null, fork = null, mode = 'shared', pid, topic = 'procs', opUpdates = [], dependencies = [] } = {}) => {
+      const probe = mode === 'private' ? await get(domain, fork) :
         await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: !await canAuthorShared([topic]) });
       /** @type {number[]} */
       const acceptedIndices = [];
@@ -757,13 +792,13 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         if (mode !== 'private') await probe.close();
       }
     },
-    /** @param {{ domain?: string | null, topic?: string, input?: unknown }} [options] */
-    'sandbox.query': async ({ domain = null, topic = '', input } = {}) => (await get(domain)).query(topic, input),
-    /** @param {{ domain?: string | null, topic?: string }} [options] */
-    'sandbox.topicState': async ({ domain = null, topic = '' } = {}) => (await get(domain)).topicState?.(topic) ?? null,
-    /** @param {{ domain?: string | null, hash?: string, maxBytes?: number }} [options] */
-    'sandbox.content': async ({ domain = null, hash = '', maxBytes = 4 * 1024 * 1024 } = {}) => {
-      const branch = await get(domain);
+    /** @param {{ domain?: string | null, fork?: string | null, topic?: string, input?: unknown }} [options] */
+    'sandbox.query': async ({ domain = null, fork = null, topic = '', input } = {}) => (await get(domain, fork)).query(topic, input),
+    /** @param {{ domain?: string | null, fork?: string | null, topic?: string }} [options] */
+    'sandbox.topicState': async ({ domain = null, fork = null, topic = '' } = {}) => (await get(domain, fork)).topicState?.(topic) ?? null,
+    /** @param {{ domain?: string | null, fork?: string | null, hash?: string, maxBytes?: number }} [options] */
+    'sandbox.content': async ({ domain = null, fork = null, hash = '', maxBytes = 4 * 1024 * 1024 } = {}) => {
+      const branch = await get(domain, fork);
       const nodes = await branch.exportCas?.([hash], { maxBytes: maxBytes + 1024 * 1024, allowPrivate: true })
         .catch((/** @type {unknown} */ error) => { if (!/^(?:BRANCH_EXPORT|CONTENT)_MISSING:/u.test(String(/** @type {Error | undefined} */ (error)?.message))) throw error; });
       if (!nodes) return null;
@@ -772,9 +807,9 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       await cas.putManyVerified(nodes);
       return readBlobDag(cas, hash, 'any', { maxBytes });
     },
-    /** @param {{ domain?: string | null }} [options] */
-    'sandbox.info': async ({ domain = null } = {}) => {
-      const branch = await get(domain);
+    /** @param {{ domain?: string | null, fork?: string | null }} [options] */
+    'sandbox.info': async ({ domain = null, fork = null } = {}) => {
+      const branch = await get(domain, fork);
       return {
         persisted: Boolean(branch.persisted),
         persistId: branch.persistId ?? null,
@@ -878,6 +913,8 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     async close() {
       for (const controller of aborts.values()) controller.abort();
       await Promise.all(resets.values());
+      await Promise.all([...forks.values()].map(pending => pending.then(branch => branch.close(), () => {})));
+      forks.clear();
       await Promise.all([...sandboxes.keys()].map(closeDomain));
     },
   };
