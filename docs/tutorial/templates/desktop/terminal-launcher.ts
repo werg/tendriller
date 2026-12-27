@@ -225,7 +225,6 @@ export async function launchSharedTerminalJob({
     const done = await submitJob({
       domain: resolveDesktopDomain(session),
       operationId: `job.tpl.${win.id}.${pid}`,
-      attest: true,
       updates: forkUpdates,
       ...(signal ? { signal } : {}),
     });
@@ -247,7 +246,6 @@ export async function launchSharedTerminalJob({
   const done = await submitJob({
     domain: resolveDesktopDomain(session),
     operationId: `job.${win.id}.${pid}`,
-    attest: true,
     updates,
     ...(signal ? { signal } : {}),
   });

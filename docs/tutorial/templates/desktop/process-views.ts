@@ -178,7 +178,7 @@ export function desktopProcessViews({
     // The record names the write that last typed into a program: which of them were typed here
     // decides who answers its queries (terminal-who.ts)
     const submit = async ({ updates, ...options }: ProcessSubmission) => {
-      const result = await jobFor(win).submitBatch(updates, { ...options, attest: true });
+      const result = await jobFor(win).submitBatch(updates, options);
       const { operationId } = options as { operationId?: string };
       if (!win.isLocal && operationId) {
         const operation = await Promise.resolve(session.operations.get(operationId)).catch(() => null);
@@ -600,7 +600,7 @@ export function desktopProcessViews({
         const topic = win.procTopic;
         const updates = [{ topic, command, input: { command, arguments: args } }];
         if (win.isLocal) await jobFor(win).submitBatch(updates, options);
-        else await check(await session.submit({ domain: resolveDesktopDomain(session), ...options, updates, attest: true }));
+        else await check(await session.submit({ domain: resolveDesktopDomain(session), ...options, updates }));
         if (command === 'completeVirtualHttp' && !destroyed) await refreshFor(win);
       },
     }) : null;

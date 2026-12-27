@@ -266,7 +266,7 @@ export interface NotebookKernelsOptions {
   programs: () => Record<string, unknown> | null | undefined;
   read: (mode: Mode, pid: string) => Promise<{ proc?: KernelProc | null }>;
   simulate: (mode: Mode, submission: { updates: KernelUpdate[]; selectProcess: { topic: string; pid: unknown } } & SubmitOptions) => Promise<Preview>;
-  submit: (mode: Mode, updates: KernelUpdate[], options: SubmitOptions & { attest: true }) => unknown;
+  submit: (mode: Mode, updates: KernelUpdate[], options: SubmitOptions) => unknown;
   permissions?: () => Promise<{ compute?: unknown; fork?: unknown } | null | undefined>;
   topic?: string;
   topicFor?: (mode: Mode, pid: unknown) => string;
@@ -781,7 +781,7 @@ export function notebookKernels({
         // Interrupt: nothing was signed, so the kernel keeps its last checkpoint.
         if (signal?.aborted) throw interrupted();
         try {
-          await submit(mode, all, { ...options, attest: true, ...abortable });
+          await submit(mode, all, { ...options, ...abortable });
         } catch (cause) {
           const error = cause as Partial<KernelError> | null | undefined;
           if (signal?.aborted && (cause === signal.reason || error?.name === 'AbortError')) throw interrupted();

@@ -157,7 +157,7 @@ export function createProcessTimers({
           continue;
         }
         active.throwIfAborted();
-        const op = await live.submit({ ...submission, from: preview, target: 'log', attest: true,
+        const op = await live.submit({ ...submission, from: preview, target: 'log',
           ...(own || lastEntry === undefined ? {} : { expects: [{ topic: 'vfs', entry: lastEntry }], operationId: `${operationId}.${String(lastEntry).slice(0, 12)}` }) });
         await live.sync();
         // Folded here at its authored place; the fence makes a step that lost a race a no-op.

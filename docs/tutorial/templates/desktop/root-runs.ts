@@ -142,8 +142,7 @@ export function desktopRootRuns({ session, os, domain, osTopic, me }: DesktopRoo
     const view = await session.readView();
     try { return await view.query(topic, input); } finally { await view.release?.(); }
   };
-  // The one who submits a run shows its result to the others (`attest`), as the terminal does
-  const submit = (submission: Parameters<Session['submit']>[0]) => session.submit({ ...submission, attest: true });
+  const submit = (submission: Parameters<Session['submit']>[0]) => session.submit(submission);
   const load = () => (loading ??= Promise.all([import('@chronolog/wasm-os/root-run'), import('./desktop-design.ts'), import('./friendly-failures.ts')])
     .then(([{ runApproved }, { toast }, { friendlyError }]) => followRootRequests({
       me: () => ({ ...me(), device: (session as { id?: string }).id ?? session.publicKeyHex }),

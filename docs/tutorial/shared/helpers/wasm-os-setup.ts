@@ -433,7 +433,6 @@ export async function installWasiToolPackage(
     domain: resolvedDomain,
     content: [parseCasRef(ref)],
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
-    attest: true,
     updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref, ...(description ? { description } : {}) } }],
   } as OsSubmission);
   await op.materialized();
@@ -722,7 +721,7 @@ async function prepareWasmOsTopic(
     const packages = updates.filter(u => u.command === 'installPackage').map(u => parseCasRef((u.input as PackageInput).ref));
     const content = [...new Set([...packages, ...(extra.content ?? [])])];
     const op = await app.submit({
-      domain, ...(content.length ? { content } : {}), operationId: `sandbox.setup.${name}.${globalThis.crypto.randomUUID()}`, attest: true, updates: commands,
+      domain, ...(content.length ? { content } : {}), operationId: `sandbox.setup.${name}.${globalThis.crypto.randomUUID()}`, updates: commands,
     } as OsSubmission);
     const done = await traceSpan('sandbox:setup-materialized', () => op.materialized());
     if (done.outcome !== 'accepted') {

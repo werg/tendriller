@@ -24,7 +24,7 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
     genesis,
     syncIntervalMs: 0,
     store: new MemoryBytesStore(),
-    derive: { policy: { mode: 'execute' }, attest: false },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
@@ -41,7 +41,7 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   const builder = resolveWasmArtifact('tendril-build.wasm');
   await installSandboxBuilder(app, { topic: 'os/dev', wasmBytes: await readFile(builder) });
   await installTendrillerSdkPackage(app, { topic: 'os/dev' });
-  const run = (cmd: string) => runOnOs(app, { name: 'dev', cmd, ephemeral: 'never', attest: false });
+  const run = (cmd: string) => runOnOs(app, { name: 'dev', cmd, ephemeral: 'never' });
   const staged = await run("mkdir -p /mnt/app; echo 'document.title = 42' > /mnt/app/page.mjs; chronolog preview /mnt/app --branch review");
   assert.equal(staged.result?.exitCode, 0, JSON.stringify(staged.result ?? staged.code));
   assert.match(staged.result.stdout, /~review\//u);

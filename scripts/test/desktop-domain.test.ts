@@ -203,7 +203,7 @@ const newFixture = async (t: TestContext, options: Record<string, unknown> = {})
   });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: DerivePolicy = { mode: 'execute' }): Promise<LogApplicationSession> {
     const app = await LogApplicationSession.open({
-      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: 'own' },
+      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }), ...options,
     });
     t.after(() => app.close());
@@ -651,7 +651,7 @@ test("derivation deciders: writers by default; guests decide only by the page's 
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: 'own' },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
@@ -958,6 +958,7 @@ test('a writer runs its own pinned steps and fresh and trusting readers recover 
     assert.equal((await read(participant)).points.length, i);
   }
   // The steps show at once on the participant; the owner sees them once they reach it
+  await participant.session.publishAttestations(); // now, not once it is quiet: a device below takes claims only
   await participant.sync();
   await owner.sync();
   assert.equal((await read(owner)).points.length, 3);

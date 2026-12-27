@@ -40,7 +40,7 @@ test('local computer operations on real owner', async (t) => {
     identity,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: false },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();

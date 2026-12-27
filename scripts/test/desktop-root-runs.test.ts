@@ -150,7 +150,7 @@ test('a refused request installs nothing, and a vote cannot be gone around', { t
   assert.deepEqual(asker.shown, []);
   // A shell that asks for no vote is refused by the OS itself
   const os = createOsBridge(member, { domain: 'os', topic: 'os/desktop' });
-  const forced = await os.run("CHRONOLOG_NEEDS_VOTE='[]' pkg add figlet", { cwd: '/mnt', attest: true });
+  const forced = await os.run("CHRONOLOG_NEEDS_VOTE='[]' pkg add figlet", { cwd: '/mnt' });
   assert.deepEqual([forced.ok, forced.reason], [false, 'os:admin_only']);
   assert.equal((await asker.packages()).figlet?.ref, held);
 });

@@ -367,7 +367,7 @@ function act(label: string, run: () => Promise<string | void>, refresh: Refresh)
 }
 
 async function submit(session: ModerationContext['session'], updates: ReturnType<typeof processAccessUpdate>[] | ReturnType<typeof kickUpdates>['kick'], operationId: string) {
-  const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, updates, attest: true });
+  const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, updates });
   const done = await op.materialized();
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? 'refused'), { code: done.rejectionCode });
 }

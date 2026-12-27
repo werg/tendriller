@@ -83,7 +83,7 @@ test("a Desktop's OS from the image root binds programs that fit their descripto
   const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
   const app = await LogApplicationSession.open({
     genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: 'own' }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    derive: { policy: { mode: 'execute' } }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
   });
   try {
     await app.sync();
@@ -147,7 +147,6 @@ test("a Desktop's OS from the image root binds programs that fit their descripto
         assert.ok(c);
         const fence = { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId };
         const done = await step(`${argv[0]} slice ${i}`, async () => (await app.submit({
-          attest: true,
           updates: [{ topic: procTopic, command: 'step', input: { command: 'step', arguments: { pid, fence } } }],
         })).materialized());
         assert.equal(done.outcome, 'accepted', done.rejectionCode ?? undefined);
@@ -202,7 +201,7 @@ test("the Desktop agent's OS upgrade in a workspace without the image names the 
   const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['sudo'] }] });
   const app = await LogApplicationSession.open({
     genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: 'own' }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    derive: { policy: { mode: 'execute' } }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
   });
   const directory = ownedTempDir('desktop-no-image-');
   const saved = process.env.TENDRIL_SANDBOX_ROOT;
@@ -279,7 +278,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   });
   const app = await LogApplicationSession.open({
     genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: 'own' }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    derive: { policy: { mode: 'execute' } }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
   });
   try {
     if (encrypted) app.session.setGroupKey(group, key);

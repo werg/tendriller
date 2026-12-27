@@ -176,7 +176,6 @@ async function runCommandJob(
         // The kit's updates.
         updates: spec.updates as LogSubmission['updates'],
         domain: 'os',
-        attest: true,
       });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw jobError(done.rejectionCode ?? 'Job refused.');
@@ -331,7 +330,7 @@ async function runCommandJob(
           const { submission: prepared } = await prepare(buildProcUpdates(pid, ops, { topic: procTopic }), basis ?? proc);
           signal?.throwIfAborted();
           const operationId = prepared.operationId as string;
-          const submission = { ...prepared, operationId, domain: 'os', attest: true };
+          const submission = { ...prepared, operationId, domain: 'os' };
           const done = Promise.resolve().then(async () => {
             const op = await session.submit(submission);
             const receipt = await op.materialized();

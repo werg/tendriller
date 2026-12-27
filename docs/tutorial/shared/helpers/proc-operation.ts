@@ -413,7 +413,7 @@ export async function submitProcessWindow(
   { domain = 'app' }: { domain?: string } = {},
 ) {
   const open = { topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: window } };
-  const ref = await session.submit({ domain, operationId, updates: [proc, open], attest: true });
+  const ref = await session.submit({ domain, operationId, updates: [proc, open] });
   // A session's handle answers by `materialized`; a branch's answer is itself the outcome
   const result = (await (ref as { materialized: () => Promise<unknown> }).materialized()) as SettledWrite;
   if (result.outcome !== 'accepted' || result.conflictRecorded) {

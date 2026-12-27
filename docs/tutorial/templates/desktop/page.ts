@@ -771,7 +771,7 @@ const boot = async () => {
   async function submitShared(updates: DesktopUpdate[], { expected = null }: { expected?: ((code: string) => unknown) | null } = {}) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
-      const op = await session.submit({ domain: resolveDesktopDomain(session), operationId: crypto.randomUUID(), updates, attest: true }, { expected });
+      const op = await session.submit({ domain: resolveDesktopDomain(session), operationId: crypto.randomUUID(), updates }, { expected });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op, fallback: 'Shared update refused.' });
       await live.refresh();

@@ -27,7 +27,6 @@ const memoryStorage = (): MemoryStorage => {
 const PYPI = 'https://pypi.org';
 
 interface FakeSubmission {
-  attest?: boolean;
   domain?: string;
   updates: Array<{
     input: {
@@ -188,7 +187,6 @@ test('a real gateway releases this owner’s approved request once, never anothe
   assert.equal(asked[0].pid, 'mine');
   assert.equal(session.submitted.length, 1);
   const [delivery] = session.submitted[0].updates;
-  assert.equal(session.submitted[0].attest, true);
   assert.equal(session.submitted[0].domain, 'app');
   assert.equal(delivery.input.arguments.pid, 'mine');
   assert.equal(delivery.input.arguments.data.approval, 'origin');
@@ -307,7 +305,7 @@ for (const isPrivate of [true, false]) {
       ...(isPrivate ? { initialGroups: [groupEpoch(group, key)] } : {}),
       domains: [{ domain: 'app', isDefaultDomain: true, privacy: { content: isPrivate ? { group } : 'public' }, topics: ['vfs', 'os/desktop', 'procs'] }],
     });
-    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: 'own' } });
+    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' } } });
     t.after(() => app.close());
     if (isPrivate) app.session.setGroupKey(group, key);
     await app.sync();

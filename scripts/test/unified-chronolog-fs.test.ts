@@ -44,7 +44,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: 'own' },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
@@ -396,7 +396,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: false },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   app.session.setGroupKey(groupId, epochKey);

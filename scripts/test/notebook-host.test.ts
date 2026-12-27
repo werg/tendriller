@@ -86,7 +86,6 @@ interface FakeSubmitLogEntry {
   options: {
     operationId?: string;
     authorTimeMs?: number;
-    attest?: boolean;
     assumes?: { topic: string; lastOpId: string }[];
     selectProcess?: unknown;
     signal?: AbortSignal;
@@ -264,7 +263,6 @@ test('a run previews and signs one operation with the same id and time, placed r
   assert.equal(last.options.selectProcess, undefined);
   assert.equal(last.options.operationId, preview.operationId, 'the signed run is the previewed run');
   assert.equal(last.options.authorTimeMs, preview.authorTimeMs);
-  assert.equal(last.options.attest, true);
   assert.equal(last.options.assumes, undefined, 'no topic-wide assumption');
   assert.equal(last.updates[0].command, 'deliver');
   assert.equal(last.updates[0].input.arguments.inputAfter, 'op-' + (desk.log.submitted.length - 1), 'right after the first run');

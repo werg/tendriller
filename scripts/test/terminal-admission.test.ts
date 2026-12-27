@@ -43,7 +43,7 @@ async function room(t: TestContext) {
   const genesis = await createLog(host, { creator: owner, finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
     domains: fake(pageLogDomains(fake({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }))) });
   const open = async (identity = createLogIdentity(), store = new MemoryBytesStore()) => {
-    const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: 'own' },
+    const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' } },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
     t.after(() => app.close().catch(() => {}));
     // A new or reopened device reads the page right after: wait for its checkpoint's data (Chronolog f233630c).
@@ -89,7 +89,7 @@ async function typeInWindow(app: TestApp, pid: string, text: string) {
   const outbox = createProcOutbox({ storage: webStorage(), key: `process-input:${pid}`, scope: app.applicationId, author: app.publicKeyHex, pid,
     lookup: operationId => app.operations.get(operationId), retry: operationId => app.operations.retry(operationId),
     submit: async submission => {
-      const done = await (await app.submit({ ...submission })).materialized();
+      const done = await (await app.submit(submission)).materialized();
       if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? 'rejected'), { outcome: done.outcome });
       return done;
     } });

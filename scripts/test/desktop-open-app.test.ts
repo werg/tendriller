@@ -40,7 +40,7 @@ async function desktop(t: TestContext): Promise<LogApplicationSession> {
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false,
-    derive: { policy: { mode: 'execute' }, attest: 'own' }, builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+    derive: { policy: { mode: 'execute' } }, builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
   });
   t.after(() => app.close());
   await app.sync();

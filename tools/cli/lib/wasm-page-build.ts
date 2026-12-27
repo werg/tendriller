@@ -65,7 +65,7 @@ async function startBuilder(root: string | undefined, workspaceRoot: string | un
     jetRegistry: ((process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0')
       ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined)
       : undefined) as unknown as Parameters<typeof PeerLogApplicationSession.open>[0]['jetRegistry'],
-    syncIntervalMs: 0, derive: { policy: { mode: 'execute' }, attest: false } });
+    syncIntervalMs: 0, derive: { policy: { mode: 'execute' } } });
   try {
     await app.sync();
     const imports = await seedStandardModules(app.cas);

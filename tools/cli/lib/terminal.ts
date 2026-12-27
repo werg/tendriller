@@ -178,7 +178,7 @@ export async function runLine(
     },
   };
   try {
-    const run = await runOnOs(adapter, { ...options, ...(asksForRoot(options.cmd, options.argv) ? { env: { ...ROOT_VOTE_ENV } } : {}), name: 'desktop', writes: ['mail', 'sudo'], operationId, ephemeral: 'never', attest: true });
+    const run = await runOnOs(adapter, { ...options, ...(asksForRoot(options.cmd, options.argv) ? { env: { ...ROOT_VOTE_ENV } } : {}), name: 'desktop', writes: ['mail', 'sudo'], operationId, ephemeral: 'never' });
     if (!Number.isInteger(run.result?.exitCode)) throw Error(run.code ?? 'Missing OS result.');
     const result = run.result as NonNullable<typeof run.result>;
     tracking?.onResult?.(result);

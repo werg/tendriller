@@ -62,8 +62,7 @@ const session = {
   publicKeyHex: 'a'.repeat(64),
   query: queryFn,
   async simulate(): Promise<{ states: Record<string, unknown> }> { return { states: {} }; },
-  async submit({ updates, attest }: { updates: SubmitUpdate[]; attest: boolean }): Promise<{ materialized: () => Promise<{ outcome: string; rejectionCode?: string }> }> {
-    if (attest !== true) throw new Error('desktop process inputs are attested');
+  async submit({ updates }: { updates: SubmitUpdate[] }): Promise<{ materialized: () => Promise<{ outcome: string; rejectionCode?: string }> }> {
     for (const { input } of updates) {
       const { pid, kind, data, fence } = input.arguments;
       const proc = procs[pid];

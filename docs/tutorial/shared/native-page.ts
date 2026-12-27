@@ -213,7 +213,7 @@ export async function openNativePage<D extends Definition | undefined = undefine
       ...(settlement ? { settlement } : {}),
       builtins: agentBuiltins(), runLane: agentRunLane(), deferInitialBindings, deferHandover, builders, compute, checkpoints, syncIntervalMs, prefetch,
       jetRegistry: compute === 'audit' ? null : await nativeJets(),
-      // `'submitters'` when submitters run and attest their own machine commands (see `pageDerive`)
+      // `'submitters'` when the others take a submitter's word for what its commands came to (see `pageDerive`)
       ...(derive !== undefined ? { derive } : {}),
       ...(sealed && kept ? { forkSeed: () => openForkSeed({ ...sealed, ct: hexToBytes(sealed.ct) }, identity, kept.context) } : {}),
       signal: context.signal,

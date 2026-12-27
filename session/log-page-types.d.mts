@@ -80,7 +80,7 @@ export interface PageTopicBinding {
 export type PageTopics = Readonly<Record<string, PageTopicBinding>>;
 
 type DeriveOptions = NonNullable<OpenLogApplicationOptions['derive']>;
-/** Whom a device believes about derivations: a mode by name, or Chronolog's own `{ policy, attest? }`. */
+/** Whom a device believes about derivations: a mode by name, or Chronolog's own `{ policy }`. */
 export type PageDeriveSetting = 'execute' | 'submitters' | DeriveOptions | null | undefined;
 /** Where a device runs derivations, and its check of process proofs. */
 export type PageRunSetting = Pick<DeriveOptions, 'runLane' | 'processProofs'>;
@@ -101,7 +101,7 @@ export interface OpenLogPageOptions {
   /** Public logs only. Seeds the builders topic when first bound by an administrator. */
   readonly builders?: { readonly builders: readonly string[]; readonly threshold?: number;
     readonly verifiers?: readonly string[]; readonly auditors?: readonly string[]; readonly requireAudit?: boolean };
-  readonly compute?: 'worker' | 'audit';
+  readonly compute?: 'audit';
   /** The device's heavy-builtin runtime (`createBuiltinRuntime`); default: the session's own. */
   readonly builtins?: OpenLogApplicationOptions['builtins'];
   /** Where this device runs reducer programs (a browser or Node WASI run lane); default: the session's own. */

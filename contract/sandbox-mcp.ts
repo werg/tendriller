@@ -254,7 +254,6 @@ export async function dispatchSandboxMcpTool(
   const p = isPlainObject(params) ? params : {};
   const str = <K extends string>(key: K): { [P in K]?: string } =>
     (typeof p[key] === 'string' ? ({ [key]: p[key] } as { [P in K]?: string }) : {});
-  const attest: { attest?: boolean } = typeof p.attest === 'boolean' ? { attest: p.attest } : {};
 
   if (name === 'sandbox_take_back_command') {
     if (typeof p.factId !== 'string') throw Object.assign(new Error('sandbox_take_back_command requires factId.'), { code: 'invalid_arguments' });
@@ -278,7 +277,6 @@ export async function dispatchSandboxMcpTool(
       ...(Array.isArray(p.writes) ? { writes: p.writes } : {}),
       preview: p.preview !== false,
       ...str('ephemeral'),
-      ...attest,
     });
   }
 
@@ -292,7 +290,6 @@ export async function dispatchSandboxMcpTool(
       ...str('stdin'),
       preview: p.preview === true,
       ...str('ephemeral'),
-      ...attest,
       ...str('operationId'),
     });
   }

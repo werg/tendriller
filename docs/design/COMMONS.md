@@ -56,9 +56,9 @@ reducer over the log-backed machine state, with three latency optimizations:
    `/home/<other>`) also fail fast locally.
 2. **Shared-computer fast path.** A command that modifies shared state is signed and sent before
    it runs here, so nobody waits for the submitter's tab to compute. Concurrent commands sort by
-   their signed `(authorTime, factId)`. With `attest: true` a signed claim of what the command came
-   to follows in an entry of its own, and a tab that trusts the submitter takes it instead of
-   running the command again.
+   their signed `(authorTime, factId)`. Where somebody needs it, Chronolog
+   writes a signed claim of what the command came to, and a tab that trusts the submitter takes it
+   instead of running the command again.
 3. **Local ephemeral branches ("try locally").** `session.branch({ domain: 'os' })` keeps `/tmp`,
    working state and drive writes in this tab without touching the shared log. `Publish` promotes
    the pending entries to the shared log (reusing the derivations computed locally), `Reset`

@@ -34,7 +34,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: 'own' },
+    derive: { policy: { mode: 'execute' } },
     jetRegistry: new JetRegistry({ auditSampleRate: 0.05 }),
   });
   try {
@@ -134,7 +134,6 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
       topic: 'os/commons',
       cmd: 'printf "unclaimed-ok" > /mnt/unclaimed.txt && cat /mnt/unclaimed.txt',
       preview: false,
-      attest: false,
     });
     assert.equal(unclaimed.accepted, true);
     assert.equal(unclaimed.ephemeral, false);

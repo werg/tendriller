@@ -334,7 +334,6 @@ export async function pageEnv(
     const op = await session.submit({
       domain: resolvedDomain,
       operationId: attemptId,
-      attest: true,
       updates: diff.updates,
       content: sent.map(ref => ref.slice('cas:sha256-'.length)),
     });

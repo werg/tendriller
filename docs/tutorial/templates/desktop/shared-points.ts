@@ -127,7 +127,6 @@ export async function writeChunked({
     : wm;
   const op = await session.submit({
     operationId,
-    attest: true,
     updates: [{ topic: 'wm', command: wmWithRef.command, input: wmWithRef }],
     ...(node && { content: [node] }),
     ...(preview && { preview: { ...preview, topic: 'wm' } }),

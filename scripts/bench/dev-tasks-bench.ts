@@ -158,7 +158,7 @@ async function bootSandbox() {
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
-    derive: { policy: { mode: 'execute' }, attest: 'own' },
+    derive: { policy: { mode: 'execute' } },
   });
   await app.sync();
   const imports = await seedStandardModules(app.cas);
@@ -215,7 +215,6 @@ async function runWasiNpm(
   // Spawn npm install <pkgSpec>
   const spawnOp = await app.submit({
     operationId: `spawn.${pid}`,
-    attest: true,
     updates: [{
       topic: 'procs',
       command: 'spawn',
@@ -299,7 +298,7 @@ async function runWasiNpm(
           },
         },
       }];
-      const op = await app.submit({ operationId: `http.${pid}.${i}`, attest: true, updates });
+      const op = await app.submit({ operationId: `http.${pid}.${i}`, updates });
       const mat = await op.materialized();
       if (mat.outcome !== 'accepted') throw new Error(`http deliver failed: ${mat.rejectionCode}`);
       await app.sync();
@@ -314,7 +313,7 @@ async function runWasiNpm(
         command: 'step',
         input: { command: 'step', arguments: { pid } },
       }];
-      const op = await app.submit({ operationId: `step.${pid}.${i}`, attest: true, updates });
+      const op = await app.submit({ operationId: `step.${pid}.${i}`, updates });
       const mat = await op.materialized();
       if (mat.outcome !== 'accepted') throw new Error(`step failed: ${mat.rejectionCode}`);
       await app.sync();

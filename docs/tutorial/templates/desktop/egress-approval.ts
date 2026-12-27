@@ -270,7 +270,7 @@ export function mountEgress({
         owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', domain, journal,
         // A long answer is kept apart from its receipt, under the same key as the processes: open on a public page only
         contentOptions: { domain },
-        watchFiles: !family, submitOptions: { attest: true }, programOf: programLabel, onError, onReceipt, ...gatewayOptions,
+        watchFiles: !family, programOf: programLabel, onError, onReceipt, ...gatewayOptions,
       });
       gateways.set(key, gateway);
       gateway.start();

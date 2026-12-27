@@ -500,7 +500,6 @@ export function createFileExplorer(container: HTMLElement, {
           : { sql: stmts[0] ?? sql, params: [] };
         const op = await session.submit({
           domain: resolveDesktopDomain(session),
-          attest: true,
           updates: [{ topic: 'db', command: 'exec', input }],
         });
         const done = await op.materialized();

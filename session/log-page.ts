@@ -239,16 +239,16 @@ export function pageRunOptions(derive: DeriveOptions | null | undefined, { runLa
  * Whom a page device believes about derivations (machine runs, `chronolog:derive`), as
  * `LogApplicationSession.open({ derive })` takes it:
  * - `'execute'` (and when unset): it runs every derivation itself.
- * - `'submitters'`: the device that submits a command runs it and signs the result; every device
+ * - `'submitters'`: the device that submits a command runs it, and signs the result where others need it; every device
  *   takes a result some signer claimed, and runs it itself when none did or two disagree (a
  *   dispute). A false claim only stands when a command's own submitter lies about it, so it reaches
  *   no further than what that person may write anyway: the topics' own rules still check every
  *   write. Nothing has to stay on: no device runs commands for others.
- * Anything else is passed on as Chronolog's own `{ policy, attest? }`.
+ * Anything else is passed on as Chronolog's own `{ policy }`.
  */
 export function pageDerive(derive: PageDeriveSetting): DeriveOptions | null {
   if (derive === undefined || derive === null || derive === 'execute') return null;
-  if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, attest: 'own' };
+  if (derive === 'submitters') return { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 } };
   if (typeof derive === 'object' && derive.policy && typeof derive.policy.mode === 'string') return derive;
   throw Object.assign(Error(`derive must be 'execute', 'submitters' or { policy }, not ${JSON.stringify(derive)}`), { code: 'PAGE_LOG_DERIVE_INVALID' });
 }
@@ -775,10 +775,9 @@ export async function openLogPage({
   deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }: OpenLogPageOptions): Promise<OpenedLogPage> {
   // Whom this device believes about machine runs (`chronolog:derive`)
-  // An opt-in worker executes locally and publishes its own deferred claims.
   // An auditor recomputes without trusting a checkpoint or native accelerator.
-  if (compute !== undefined && (givenDerive !== undefined || !['worker', 'audit'].includes(compute)))
-    throw Object.assign(Error('Choose compute worker or audit, or an explicit derive policy.'), { code: 'PAGE_COMPUTE_INVALID' });
+  if (compute !== undefined && (givenDerive !== undefined || compute !== 'audit'))
+    throw Object.assign(Error('Choose compute audit or an explicit derive policy.'), { code: 'PAGE_COMPUTE_INVALID' });
   const isBuilderKey = (key: unknown): key is string => typeof key === 'string' && /^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/u.test(key);
   const normalizeBuilderKeys = (keys: readonly string[] | undefined) => keys?.map(k => principalOfSubject(deviceSubjectOf(k)));
   if (builders !== undefined && (!Array.isArray(builders?.builders) || !builders.builders.length ||
@@ -796,7 +795,7 @@ export async function openLogPage({
     ...(builders.auditors !== undefined ? { auditors: normalizeBuilderKeys(builders.auditors) } : {}),
   };
   const policy: DeriveOptions | null = compute === undefined ? pageDerive(givenDerive) :
-    { policy: { mode: 'execute' }, attest: compute === 'worker' ? 'all' : false };
+    { policy: { mode: 'execute' } };
   const derive = pageRunOptions(policy, { runLane, processProofs });
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};

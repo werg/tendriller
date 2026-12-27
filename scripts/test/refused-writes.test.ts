@@ -23,7 +23,6 @@ type TestUpdate = DesktopUpdate & {
 };
 type TestSubmission = DesktopSubmission & {
   domain?: string;
-  attest?: boolean;
   updates: TestUpdate[];
 };
 interface RefusalRecord {
@@ -55,7 +54,6 @@ const update = (topic: string, command: string, args: Args & Record<string, unkn
 const forkSubmission: TestSubmission = {
   domain: 'os',
   operationId: 'proc.fork.pi-fabc',
-  attest: true,
   updates: [
     update('proc-tree/pi', 'fork', { pid: 'pi', childPid: 'pi-fabc' }),
     update('wm', 'openWindow', { id: 'win-pi-fabc', pid: 'pi-fabc', title: 'pi · fork' }),

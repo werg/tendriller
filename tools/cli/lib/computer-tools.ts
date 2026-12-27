@@ -60,7 +60,7 @@ export interface StagedResult {
 /** An in-memory fork of one log domain. */
 export interface Fork {
   pending: readonly { factId: string }[];
-  publish(options: { attest: boolean }): Promise<readonly { operationId?: string; id?: string }[]>;
+  publish(): Promise<readonly { operationId?: string; id?: string }[]>;
   close(): Promise<unknown>;
   query(topic: string, input: object): Promise<unknown>;
   submit(request: RunWrite): Promise<StagedResult>;
@@ -77,7 +77,6 @@ export interface ComputerSession {
     updates: RunWrite['updates'];
     operationId?: string;
     authorTimeMs?: number;
-    attest?: boolean;
     content?: readonly string[];
     target?: 'family' | 'log';
   }): Promise<{ materialized(): Promise<unknown> }>;
@@ -254,7 +253,7 @@ async function promote(session: ComputerSession, forks: Forks, id: string, entry
   // Retiring the handle prevents a blind second publish of the same command sequence.
   let operations: readonly { operationId?: string; id?: string }[];
   try {
-    operations = await log.publish({ attest: true });
+    operations = await log.publish();
   } catch (error) {
     throw fail('branch_publish_uncertain', 'Some writes may have landed. Inspect parent state before retrying. ' + (error as Error).message);
   } finally {
@@ -312,7 +311,7 @@ async function run(
   }
   signal?.throwIfAborted();
   if (!entry && preview === false) {
-    const write = { operationId: operationId as string, updates, attest: true };
+    const write = { operationId: operationId as string, updates };
     const sync = () => session.sync().then(() => true, () => false);
     if (key === 'page_branch_run') {
       // A command that installs packages goes out again with them, under an ID made from this one

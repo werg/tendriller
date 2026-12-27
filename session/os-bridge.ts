@@ -772,7 +772,6 @@ export function createOsBridge(
       mode = 'auto',
       branch = null,
       json = false,
-      attest = true,
       authorTimeMs = undefined,
       operationId = 'os.run.' + crypto.randomUUID(),
       consume = null,
@@ -786,7 +785,7 @@ export function createOsBridge(
     }: OsRunOptions = {},
   ): Promise<OsRunResult> => {
     if (journal && (consume || mode !== 'commit')) throw Error('A journal requires a standalone commit.');
-    if (consume && (mode !== 'commit' || attest !== true)) throw Error('A derived consumer requires an attested commit.');
+    if (consume && (mode !== 'commit')) throw Error('A derived consumer requires a commit.');
     if (!['auto', 'ephemeral', 'commit'].includes(mode)) throw new Error(`Unknown OS run mode: ${mode}`);
 
     const fullEnv = { ...(asksForRoot(String(cmd)) ? ROOT_VOTE_ENV : {}), ...(env && typeof env === 'object' ? env : {}) };
@@ -975,7 +974,6 @@ export function createOsBridge(
         try {
           op = await raceAbort(session.submit({
             ...next,
-            attest,
             ...(signal ? { signal } : {}),
           }));
           const settled = (sent: OsOperation) => raceAbort(sent.materialized(signal ? { signal } : {}));
@@ -1049,12 +1047,11 @@ export function createOsBridge(
   };
 
   /** Resumable Asyncify WASI `proc-tree` job controls.
-   * A write goes out before it runs. By default (`attest: true`) a signed claim of what it came to
-   * follows, so that peers need not run interactive inputs (`deliver`, `resize`, `signal`) again. */
+   * A write goes out before it runs. When a signed claim of what it came to follows is Chronolog's to say. */
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   const procSubmit = async (
     updates: readonly ProcUpdate[],
-    { attest = true, operationId = null, expects = undefined, from = undefined, signal = undefined }: ProcSubmitOptions = {},
+    { operationId = null, expects = undefined, from = undefined, signal = undefined }: ProcSubmitOptions = {},
   ): Promise<OsWriteOutcome> => {
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
     const done = await track(id, async () => {
@@ -1069,7 +1066,7 @@ export function createOsBridge(
       // Tried again under its id, a write that was sent answers as it did
       const sent = operationId === null ? null : await session.operations?.get(operationId);
       if (sent) return sent;
-      return session.submit({ ...submission, attest });
+      return session.submit(submission);
     });
     if (done.outcome !== 'accepted') {
       const placeholder = (code: string): boolean =>
@@ -1100,7 +1097,6 @@ export function createOsBridge(
       args = [],
       argv = null,
       env = {},
-      attest = true,
     }: ProcSpawn): Promise<string> {
       const resolvedArgv = Array.isArray(argv) && argv.length > 0 ? argv : (args.length > 0 ? [pid, ...args] : []);
       await procSubmit([{
@@ -1121,12 +1117,12 @@ export function createOsBridge(
             wasi: true,
           },
         },
-      }], { attest });
+      }]);
       return pid;
     },
     deliver: (
       pid: string,
-      { kind = 'message', data, step = true, attest = true, operationId = null }: ProcMessage & Pick<ProcSubmitOptions, 'attest' | 'operationId'> = {},
+      { kind = 'message', data, step = true, operationId = null }: ProcMessage & Pick<ProcSubmitOptions, 'operationId'> = {},
     ) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'deliver',
@@ -1134,11 +1130,11 @@ export function createOsBridge(
         command: 'deliver',
         arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step },
       },
-    }], { attest, operationId }),
+    }], { operationId }),
     deliverBatch: (
       pid: string,
       items: readonly ProcMessage[],
-      { attest = true, operationId = null }: Pick<ProcSubmitOptions, 'attest' | 'operationId'> = {},
+      { operationId = null }: Pick<ProcSubmitOptions, 'operationId'> = {},
     ) => procSubmit(
       items.map(({ kind = 'message', data, step = true }) => ({
         topic: procTopicFor(pid),
@@ -1148,41 +1144,40 @@ export function createOsBridge(
           arguments: { pid, kind, data: typeof data === 'string' ? data : JSON.stringify(data), step },
         },
       })),
-      { attest, operationId },
+      { operationId },
     ),
     submitBatch: (updates: readonly ProcUpdate[], opts: ProcSubmitOptions = {}) => procSubmit(updates, opts),
-    step: (pid: string, { attest = true }: Pick<ProcSubmitOptions, 'attest'> = {}) => procSubmit([{
+    step: (pid: string) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'step',
       input: { command: 'step', arguments: { pid } },
-    }], { attest }),
+    }]),
     resize: (
       pid: string,
       cols: number,
       rows: number,
-      { step = true, attest = true }: { readonly step?: boolean } & Pick<ProcSubmitOptions, 'attest'> = {},
+      { step = true }: { readonly step?: boolean } = {},
     ) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'resize',
       input: { command: 'resize', arguments: { pid, cols, rows, step } },
-    }], { attest }),
+    }]),
     signal: (
       pid: string,
       sig = 'SIGINT',
-      { step = true, attest = true }: { readonly step?: boolean } & Pick<ProcSubmitOptions, 'attest'> = {},
+      { step = true }: { readonly step?: boolean } = {},
     ) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: sig, step } },
-    }], { attest }),
+    }]),
     fork: (
       pid: string,
       childPid: string,
       {
         fromStep,
         fromCheckpointRoot,
-        attest = true,
-      }: { readonly fromStep?: number; readonly fromCheckpointRoot?: string } & Pick<ProcSubmitOptions, 'attest'> = {},
+      }: { readonly fromStep?: number; readonly fromCheckpointRoot?: string } = {},
     ) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'fork',
@@ -1195,12 +1190,12 @@ export function createOsBridge(
           ...(fromCheckpointRoot !== undefined ? { fromCheckpointRoot } : {}),
         },
       },
-    }], { attest }),
-    kill: (pid: string, { attest = true }: Pick<ProcSubmitOptions, 'attest'> = {}) => procSubmit([{
+    }]),
+    kill: (pid: string) => procSubmit([{
       topic: procTopicFor(pid),
       command: 'signal',
       input: { command: 'signal', arguments: { pid, signal: 'SIGKILL' } },
-    }], { attest }),
+    }]),
   };
 
   /**

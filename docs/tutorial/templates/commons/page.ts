@@ -228,7 +228,7 @@ async function boot() {
     if (!localBranch || localBranch.pending.length === 0 || localBusy) return;
     localBusy = true; render();
     try {
-      const ops = await localBranch.publish({ attest: true });
+      const ops = await localBranch.publish();
       const refused: string[] = [];
       for (const op of ops) {
         const done = await op.materialized();
@@ -617,7 +617,6 @@ async function boot() {
         ...write,
         operationId: trial?.operationId ?? operationId,
         ...(trial ? { from: trial } : {}),
-        attest: true,
       });
       run.operationId = done.operationId;
       if (done.outcome !== 'accepted') run.error = explain({ code: String(done.rejectionCode ?? 'refused').split(': ')[0], message: done.rejectionCode });

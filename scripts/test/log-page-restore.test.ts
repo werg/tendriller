@@ -261,7 +261,7 @@ const finalBuilders = async (host: ReturnType<typeof pageHost>, app: LogApplicat
   }
 };
 
-test('public pages can seed a builder quorum, audit and re-open as deferred workers', async t => {
+test('public pages can seed a builder quorum, audit and re-open', async t => {
   const host = pageHost(), store = new MemoryBytesStore();
   const identities = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
   const keys = identities.map(id => id.id);
@@ -269,7 +269,7 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
   const opts = { base: BASE, settlement: { quietMs: 3_000, intervalMs: 20 }, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins: createBuiltinRuntime(), syncIntervalMs: 0 };
   await assert.rejects(openLogPage({ ...opts, builders }), { code: 'PAGE_COMPUTE_PRIVATE' });
   await assert.rejects(openLogPage({ ...opts, builders: { ...builders, builders: [keys[0], keys[0]] } }), { code: 'PAGE_BUILDERS_INVALID' });
-  await assert.rejects(openLogPage({ ...opts, compute: 'worker', derive: 'submitters' }), { code: 'PAGE_COMPUTE_INVALID' });
+  await assert.rejects(openLogPage({ ...opts, compute: 'audit', derive: 'submitters' }), { code: 'PAGE_COMPUTE_INVALID' });
   assert.equal(host.logId, null);
   const { app } = await openLogPage({ ...opts, privateLog: false, builders, compute: 'audit' });
   try {
@@ -303,11 +303,11 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
     const change = await app.submit({ updates: [{ topic: '$builders', input: { action: 'configure', quorum: 3 } }] });
     assert.equal((await change.finalized()).outcome, 'accepted');
   } finally { await app.close(); }
-  const worker = await openLogPage({ ...opts, compute: 'worker' });
+  const reopened = await openLogPage(opts);
   try {
-    assert.equal(worker.app.jetDiagnostics().auditMode, false);
-    assert.equal((await worker.app.query('$builders', {}) as { quorum: number }).quorum, 3);
-  } finally { await worker.app.close(); }
+    assert.equal(reopened.app.jetDiagnostics().auditMode, false);
+    assert.equal((await reopened.app.query('$builders', {}) as { quorum: number }).quorum, 3);
+  } finally { await reopened.app.close(); }
 });
 
 test('governed publication checks bytes, independent audits and the latest sanctions before signing', async t => {

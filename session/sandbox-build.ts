@@ -346,7 +346,6 @@ export async function installSandboxBuilder(
     domain,
     content: [pkgRef.slice('cas:sha256-'.length)],
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
-    attest: true,
     updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkgRef } }],
   });
   const done = await op.materialized();
@@ -587,7 +586,6 @@ export async function installTendrillerSdkPackage(
     domain,
     content: [pkg.ref.slice('cas:sha256-'.length)],
     operationId: `pkg.${pkgName}.${globalThis.crypto.randomUUID()}`,
-    attest: true,
     updates: [{ topic, command: 'installPackage', input: { name: pkgName, ref: pkg.ref } }],
   });
   const done = await op.materialized();

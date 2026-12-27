@@ -368,7 +368,6 @@ export async function invokeLogTool(session: SandboxSession, {
   writes = [],
   preview = true,
   ephemeral = 'auto',
-  attest = true,
   operationId = undefined,
 }: InvokeLogToolOptions): Promise<LogToolRun> {
   const resolvedDomain = resolveSandboxDomain(session, domain, topic);
@@ -452,7 +451,6 @@ export async function invokeLogTool(session: SandboxSession, {
       domain: resolvedDomain,
       operationId: sim.operationId ?? opId,
       ...(sim.operationId && sim.authorTimeMs !== undefined ? { from: { authorTimeMs: sim.authorTimeMs, operationId: sim.operationId } } : {}),
-      attest,
     });
     const accepted = done.outcome === 'accepted';
     return {
@@ -467,7 +465,7 @@ export async function invokeLogTool(session: SandboxSession, {
     };
   }
 
-  const submission = { domain: resolvedDomain, operationId: opId, updates, attest };
+  const submission = { domain: resolvedDomain, operationId: opId, updates };
   const done = isOsOrVm && command === 'run' ? await writeRun(session, submission)
     : { operationId: opId, record: null, ...await (await session.submit(submission)).materialized() };
   await session.sync?.();
@@ -537,7 +535,7 @@ export async function execOsCmd(
     };
   }
   const session = (target as SandboxSession);
-  const { outcome, rejectionCode, record } = await writeRun(session, { domain, operationId: opId, attest: true, updates });
+  const { outcome, rejectionCode, record } = await writeRun(session, { domain, operationId: opId, updates });
   await session.sync?.();
   return {
     accepted: outcome === 'accepted',
@@ -563,7 +561,7 @@ async function stageSourceFiles(
       const res = await (target as SandboxBranch).submit({ operationId: opId, ...(content?.length ? { content } : {}), updates });
       if (!res?.accepted) throw refusedStage(refusalReason(res?.outcomes));
     } else {
-      const op = await (target as SandboxSession).submit({ domain, operationId: opId, attest: true, ...(content?.length ? { content } : {}), updates });
+      const op = await (target as SandboxSession).submit({ domain, operationId: opId, ...(content?.length ? { content } : {}), updates });
       const done = await op.materialized();
       if (done?.outcome !== 'accepted') throw refusedStage(done?.rejectionCode);
     }
@@ -1241,7 +1239,6 @@ export async function execOsSandbox(session: SandboxSession | SandboxBranch, {
   stdin,
   preview = false,
   ephemeral = 'auto',
-  attest,
   operationId,
 }: Omit<InvokeLogToolOptions, 'topic' | 'command' | 'input' | 'writes'> & { topic?: string | null } = {}) {
   const osTopic = await resolveOsTopic(session, topic);
@@ -1255,7 +1252,6 @@ export async function execOsSandbox(session: SandboxSession | SandboxBranch, {
     ...(typeof stdin === 'string' ? { stdin } : {}),
     preview,
     ephemeral,
-    ...(attest !== undefined ? { attest } : {}),
     ...(typeof operationId === 'string' ? { operationId } : {}),
   });
   const res = out.result ?? {};
@@ -1321,7 +1317,6 @@ export async function editVfsFile(session: SandboxWriter, {
   const op = await session.submit({
     domain: resolvedDomain,
     operationId: opId,
-    attest: true,
     updates: [{
       topic: drive,
       command: 'writeFile',
@@ -1529,7 +1524,7 @@ export async function pageFsOp(session: SandboxSession, {
     const guard = version !== undefined ? { expectedVersion: version, onConflict: 'reject' } : {};
     updates.push({ topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: vfsPath, base64: encodeBase64Bytes(bytes), ...guard } } });
     const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-write.${globalThis.crypto.randomUUID()}`;
-    const sub = await session.submit({ domain: resolvedDomain, operationId: opId, attest: true, updates });
+    const sub = await session.submit({ domain: resolvedDomain, operationId: opId, updates });
     const done = await sub.materialized();
     if (typeof session.sync === 'function') await session.sync();
     if (done.outcome !== 'accepted') throw Object.assign(new Error(`VFS write refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'write_refused' });
@@ -1540,7 +1535,7 @@ export async function pageFsOp(session: SandboxSession, {
     if (vfsPath === '/') throw Object.assign(new Error('Cannot delete drive root /.'), { code: 'invalid_path' });
     const opId = typeof operationId === 'string' && operationId ? operationId : `vfs-rm.${globalThis.crypto.randomUUID()}`;
     const sub = await session.submit({
-      domain: resolvedDomain, operationId: opId, attest: true,
+      domain: resolvedDomain, operationId: opId,
       updates: [{ topic: drive, command: 'delete', input: { command: 'delete', arguments: { path: vfsPath, recursive: recursive === true } } }],
     });
     const done = await sub.materialized();
@@ -1801,7 +1796,7 @@ export async function forkAndTestSandbox(session: SandboxSession, {
       if (conflicts.length === 0) {
         if (publishUpdates.length === 0) published = true;
         else {
-          const op = await session.submit({ domain: resolvedDomain, operationId: `fork-publish.${globalThis.crypto.randomUUID()}`, attest: true, updates: publishUpdates });
+          const op = await session.submit({ domain: resolvedDomain, operationId: `fork-publish.${globalThis.crypto.randomUUID()}`, updates: publishUpdates });
           const done = await op.materialized();
           if (typeof session.sync === 'function') await session.sync();
           published = done.outcome === 'accepted';
@@ -1826,7 +1821,7 @@ export async function forkAndTestSandbox(session: SandboxSession, {
         ...(parent !== '/' ? [{ topic: drive, command: 'mkdir', input: { command: 'mkdir', arguments: { path: parent, parents: true } } }] : []),
         { topic: drive, command: 'writeFile', input: { command: 'writeFile', arguments: { path: targetPath, base64: encodeBase64Bytes(UTF8_ENCODER.encode(JSON.stringify(record, null, 2) + '\n')) } } },
       ];
-      const op = await session.submit({ domain: resolvedDomain, operationId: `fork-propose.${globalThis.crypto.randomUUID()}`, attest: true, updates: propUpdates });
+      const op = await session.submit({ domain: resolvedDomain, operationId: `fork-propose.${globalThis.crypto.randomUUID()}`, updates: propUpdates });
       const done = await op.materialized();
       if (typeof session.sync === 'function') await session.sync();
       if (done.outcome === 'accepted') savedProposalPath = targetPath;
@@ -2040,7 +2035,7 @@ export async function notebookSandboxOp(session: SandboxSession, {
     if (Number.isSafeInteger(proc.step)) args.fromStep = proc.step;
     if (typeof proc.checkpointRoot === 'string') args.fromCheckpointRoot = proc.checkpointRoot;
     const submission = await session.submit({
-      domain: resolvedDomain, operationId: `nb-fork.${globalThis.crypto.randomUUID()}`, attest: true,
+      domain: resolvedDomain, operationId: `nb-fork.${globalThis.crypto.randomUUID()}`,
       updates: [{ topic, command: 'fork', input: { command: 'fork', arguments: args } }],
     });
     const done = await submission.materialized();
@@ -2057,7 +2052,6 @@ export async function notebookSandboxOp(session: SandboxSession, {
       const sub = await session.submit({
         domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
-        attest: true,
       });
       const done = await sub.materialized();
       if (typeof session.sync === 'function') await session.sync();
@@ -2078,7 +2072,6 @@ export async function notebookSandboxOp(session: SandboxSession, {
     const sub = await session.submit({
       domain: resolvedDomain, operationId: `nb-run.${globalThis.crypto.randomUUID()}`,
       updates: [{ topic, command: 'deliver', input: { command: 'deliver', arguments: deliverArgs } }],
-      attest: true,
     });
     const done = await sub.materialized();
     if (typeof session.sync === 'function') await session.sync();
@@ -2089,7 +2082,6 @@ export async function notebookSandboxOp(session: SandboxSession, {
       const stepSub = await session.submit({
         domain: resolvedDomain, operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
-        attest: true,
       });
       const stepDone = await stepSub.materialized();
       if (typeof session.sync === 'function') await session.sync();
@@ -2223,7 +2215,6 @@ export async function desktopOpenApp(session: SandboxWriter, {
   const sub = await session.submit({
     domain: resolvedDomain,
     operationId: opId,
-    attest: true,
     updates: [{ topic: wmTopic, command: 'openWindow', input: { command: 'openWindow', arguments: args } }],
   });
   const done = await sub.materialized();
@@ -2500,7 +2491,6 @@ export async function desktopDrawExcalidraw(session: SandboxWriter, {
   const sub = await session.submit({
     domain: resolvedDomain,
     operationId: opId,
-    attest: true,
     updates: [{
       topic: wmTopic,
       command: 'saveGui',
@@ -2643,7 +2633,7 @@ export async function desktopInstallApp(session: SandboxWriter, {
     },
   });
   const opId = typeof operationId === 'string' && operationId ? operationId : `pkg-gui.${globalThis.crypto.randomUUID()}`;
-  const sub = await session.submit({ domain: resolveSandboxDomain(session, domain, wmTopic), operationId: opId, attest: true, updates });
+  const sub = await session.submit({ domain: resolveSandboxDomain(session, domain, wmTopic), operationId: opId, updates });
   const done = await sub.materialized();
   if (typeof session.sync === 'function') await session.sync();
   if (done.outcome !== 'accepted') {

@@ -262,7 +262,7 @@ async function fixture(t: TestContext, bindings: typeof topics = topics) {
   });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: DerivePolicy = { mode: 'execute' }): Promise<OpenSession> {
     const app = await LogApplicationSession.open({
-      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: 'own' },
+      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy },
       builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
     });
     t.after(() => app.close());

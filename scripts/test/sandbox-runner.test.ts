@@ -36,7 +36,7 @@ async function openLog(t: TestContext, domains: CreateLogDomains) {
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
-    derive: { policy: { mode: 'execute' }, attest: 'own' },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();

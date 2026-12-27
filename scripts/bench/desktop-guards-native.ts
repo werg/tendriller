@@ -30,7 +30,7 @@ export async function guards(options: TerminalJobOptions): Promise<{ pid: string
   const receipts: GuardReceipt[] = [];
   async function submit(name: string, updates: unknown[], refusal?: string): Promise<void> {
     const operationId = id + '.' + run + '.' + name;
-    const op = await s.submit({ domain: 'os', operationId, authorTimeMs: Date.now(), attest: true, updates });
+    const op = await s.submit({ domain: 'os', operationId, authorTimeMs: Date.now(), updates });
     const result = await op.materialized();
     receipts.push({ operationId, outcome: result.outcome, reason: result.rejectionCode });
     assert.equal(result.outcome, refusal ? 'rejected' : 'accepted', JSON.stringify(receipts));

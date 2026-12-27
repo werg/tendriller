@@ -71,7 +71,7 @@ export async function submitDerivedCommand(
     input: { command, arguments: args },
   }));
   // `domain` is not part of `LogSubmission`'s type; a variable passes it as before
-  const submission = { domain, operationId, attest: true, updates };
+  const submission = { domain, operationId, updates };
   const op = await session.submit(submission);
   const result = await op.materialized() as SettledWrite;
   if (result.outcome !== 'accepted' || result.conflictRecorded) {

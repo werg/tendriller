@@ -109,7 +109,7 @@ async function makeLog(
       syncIntervalMs: 0,
       builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
       // (a replica below runs nothing itself, so even a run that is cheaper to repeat than to send is claimed)
-      derive: { policy, attest: 'own', claimAnySize: true },
+      derive: { policy },
     });
     t.after(() => app.close());
     await app.sync();
@@ -266,7 +266,7 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
     author: app.id,
     lookup: async () => { throw Error('owner disconnected'); },
     async submit(submission) {
-      await app.submit({ ...submission, attest: true });
+      await app.submit(submission);
       throw Error('reply was lost');
     },
   });
@@ -495,8 +495,9 @@ test('Pi Agent atomically stages its real Wasm session save and replay preserves
   assert.deepEqual(task.intent.submission.updates.map(update => update.command), ['deliver']);
   const before = await app.query('vfs', { query: 'stat', arguments: { path: '/shared/.pi/session.jsonl' } });
   assert.equal(before, null);
-  const ref = await app.submit({ ...task.intent.submission, attest: true });
+  const ref = await app.submit(task.intent.submission);
   const outcome = await ref.materialized();
+  await app.session.publishAttestations(); // now, not once it is quiet: a replica here takes claims only
   await app.sync();
   assert.equal(outcome.outcome, 'accepted', outcome.rejectionCode ?? undefined);
   const preview = (simulations.at(-1)!.states as { procs: Procs }).procs.procs[pid] as unknown as Record<string, unknown>;
@@ -774,7 +775,7 @@ async function sharedTerminal(
   let ctrl!: ReturnType<typeof createController>;
   const journal = outbox(app, webStorage(), async submission => {
     submitted.push(submission.operationId!);
-    const ref = await app.submit({ ...submission, attest: true });
+    const ref = await app.submit(submission);
     authored.push(Number((await ref.inspect()).authorTimestampMs));
     const done = await ref.materialized();
     if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? undefined), { outcome: done.outcome });
@@ -817,7 +818,6 @@ async function sharedTerminal(
   const peerWrite = async (target: string, data: string, options: Record<string, unknown> = {}) => {
     const ref = await peer.submit({
       operationId: `peer.${target}.${++peerWrites}`,
-      attest: true,
       ...options,
       updates: [{ topic: 'procs', command: 'deliver', input: { command: 'deliver', arguments: { pid: target, data, step: true } } }],
     });
@@ -1117,7 +1117,7 @@ test('the pill hides only once typed input is durable here: a reopen from the st
   let ctrl!: ReturnType<typeof createController>;
   const journal = outbox(app, webStorage(), async submission => {
     await gate;
-    return (await app.submit({ ...submission, attest: true })).materialized();
+    return (await app.submit(submission)).materialized();
   }, event => ctrl.onOperationSettled(event));
   ctrl = createController({
     pid,
@@ -1244,7 +1244,7 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   await assert.rejects(offline.send(task), /Process receipt is pending/);
   const recovered = outbox(app, storage, async saved => {
     assert.deepEqual(saved, submission);
-    return (await app.submit({ ...saved, attest: true })).materialized();
+    return (await app.submit(saved)).materialized();
   });
   await recovered.recover({ resend: true });
   assert.equal((await readBasis()).proc.exitCode, 0);

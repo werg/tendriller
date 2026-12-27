@@ -183,7 +183,7 @@ test('mountPreviewIframe runs a staged build in an opaque-origin sandbox, never 
 });
 
 for (const writeTarget of ['log', 'family'] as const) {
-  test(`createOsBridge auto mode runs real Wasm once and attests a ${writeTarget}-targeted mutation`, async t => {
+  test(`createOsBridge auto mode runs real Wasm once and sends a ${writeTarget}-targeted mutation`, async t => {
     const { createLog, createLogIdentity, LogApplicationSession, LogService } = await import('@chronolog/peer-session/log-service');
     const { MemoryBytesStore } = await import('@chronolog/peer-session/kernel');
     const { createOs, claimOsAccount, bindOsServices } = await import('@chronolog/wasm-os');
@@ -238,6 +238,7 @@ for (const writeTarget of ['log', 'family'] as const) {
     const claimNotes = (entry: { notes?: readonly { relation: string; value?: unknown }[] }) =>
       (entry.notes ?? []).filter(note => note.relation === 'claim');
     assert.equal(claimNotes(command).length, 0, 'the write went out before its run: the claim is an entry of its own');
+    await app.session.publishAttestations(); // now, not once it is quiet
     await app.sync();
     const pulled = await host.pullAfter(genesis.logId, 'os', '');
     const claims = pulled.entries.map(entry => (entry.entry ? readEntry(decodeEntry(entry.entry)) : null)).filter((fact): fact is NonNullable<typeof fact> => fact !== null && claimNotes(fact).length > 0);
@@ -989,7 +990,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     identity,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: 'own' },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
@@ -1058,7 +1059,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
       identity,
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
-      derive: { policy: { mode: 'execute' }, attest: false },
+      derive: { policy: { mode: 'execute' } },
     });
     t.after(() => cold.close());
     await cold.sync();

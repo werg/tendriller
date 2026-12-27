@@ -234,7 +234,7 @@ test('End-to-end Chronolog OS: in-log node:test runner and speculative machine f
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
     builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
-    derive: { policy: { mode: 'execute' }, attest: 'own' },
+    derive: { policy: { mode: 'execute' } },
   });
   try {
     await app.sync();

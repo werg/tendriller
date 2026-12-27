@@ -92,7 +92,7 @@ async function openDesktop(t: TestContext, program = 'awk') {
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     prefetch: false,
-    derive: { policy: { mode: 'execute' }, attest: 'own' },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();

@@ -245,7 +245,7 @@ async function createBenchSession() {
     store: new MemoryBytesStore(),
     ...(jetRegistry ? { jetRegistry } : {}),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: 'own' },
+    derive: { policy: { mode: 'execute' } },
   });
   await session.sync();
   const imports = await seedStandardModules(session.cas);
@@ -275,7 +275,6 @@ async function createBenchSession() {
   const dirs = new Set(['/shared', '/shared/app', '/shared/apps', '/shared/apps/wordstats-c', '/shared/builds', '/shared/src', '/shared/src/cstats']);
   const op = await session.submit({
     operationId: `bench-seed.${crypto.randomUUID()}`,
-    attest: true,
     updates: [
       ...[...dirs].map((path) => ({ topic: 'vfs', command: 'mkdir', input: { command: 'mkdir', arguments: { path, parents: true } } })),
       ...seedUpdates.map(({ path, text }) => ({ topic: 'vfs', command: 'writeFile', input: { command: 'writeFile', arguments: { path, text } } })),

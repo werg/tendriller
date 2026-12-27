@@ -111,10 +111,9 @@ export interface OsRunOptions {
   readonly branch?: Pick<OsBranch, 'query' | 'submit'> | null;
   /** Parse the output as JSON (`json` of the result). */
   readonly json?: boolean;
-  readonly attest?: LogSubmission['attest'];
   readonly authorTimeMs?: number;
   readonly operationId?: string;
-  /** A command in the same write that takes the run's output; `mode: 'commit'` with `attest` only. */
+  /** A command in the same write that takes the run's output; `mode: 'commit'` only. */
   readonly consume?: { readonly topic: string; readonly command: string; readonly args?: unknown } | null;
   /** A journal stream the run is recorded in; `mode: 'commit'` only. */
   readonly journal?: { readonly topic: string; readonly stream: string } | null;
@@ -166,7 +165,7 @@ export interface OsRunResult {
   readonly usage?: unknown;
 }
 
-export interface ProcSubmitOptions extends Pick<LogSubmission, 'attest'> {
+export interface ProcSubmitOptions {
   readonly expects?: readonly { readonly topic: string; readonly entry: string | null }[];
   readonly from?: unknown;
   readonly operationId?: string | null;
@@ -185,5 +184,4 @@ export interface ProcSpawn {
   readonly args?: readonly string[];
   readonly argv?: readonly string[] | null;
   readonly env?: Readonly<Record<string, string>>;
-  readonly attest?: LogSubmission['attest'];
 }

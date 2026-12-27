@@ -268,7 +268,6 @@ export interface InvokeLogToolOptions {
   preview?: boolean;
   /** `auto` and `smart` run a command that looks read-only without writing it to the log. */
   ephemeral?: string;
-  attest?: boolean;
   operationId?: string;
 }
 /** What `invokeLogTool` did. `result` is the program's for an OS or VM topic's `run`. */

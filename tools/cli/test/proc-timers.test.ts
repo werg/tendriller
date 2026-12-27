@@ -185,7 +185,7 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
     { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs'] },
   ] });
   const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,
-    store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' }, attest: 'own' } });
+    store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' } } });
   t.after(() => app.close());
   await app.sync();
   const imports = await seedStandardModules(app.cas);

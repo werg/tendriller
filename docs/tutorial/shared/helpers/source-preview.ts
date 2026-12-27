@@ -597,7 +597,6 @@ async function dispatchResidentVirtualPort(
       command: 'deliver',
       input: { command: 'deliver', arguments: { pid, kind: 'stdin', data: line, step: true } },
     }],
-    attest: true,
   } as OsSubmission);
   const mat = await op.materialized();
   if (mat?.outcome !== 'accepted') {

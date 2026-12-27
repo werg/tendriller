@@ -164,7 +164,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: false },
+    derive: { policy: { mode: 'execute' } },
     jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
   }), { extensions: {
     async call(name: string, args: readonly unknown[] = []): Promise<unknown> {

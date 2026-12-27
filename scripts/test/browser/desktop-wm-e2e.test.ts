@@ -287,7 +287,7 @@ async function world(directory: string): Promise<WorldState> {
         window.fixtureWrite=(path,text)=>os.file(path).writeText(text);
         window.fixtureKey = session.publicKeyHex;
         // A command recorded without this device trying it first
-        window.fixtureRecord=async cmd=>{const op=await session.submit({domain:resolveDesktopDomain(session),operationId:'fixture.'+crypto.randomUUID(),attest:false,
+        window.fixtureRecord=async cmd=>{const op=await session.submit({domain:resolveDesktopDomain(session),operationId:'fixture.'+crypto.randomUUID(),
           updates:[{topic:'os/desktop',command:'run',input:{command:{cmd,cwd:'/mnt/shared'}}}]});
           return op.materialized().then(done=>done.outcome,error=>error.code)};
         window.fixtureProgress = async () => ({canWrite:canWrite(),...await session.extensions.call('fixture.progress',[])});
