@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { stripTypeScriptTypes } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { chromium, type Page } from '@playwright/test';
 import { parseSuggestionReply } from '../../../docs/tutorial/shared/ui/design.ts';
+import { rewriteRelativeToMjs } from '../../lib/package-types.ts';
 import type { Fake } from '../helpers/fake.ts';
 
 /** The page runtime's stand-in: any member left out, each one given typed as the runtime's. */
@@ -39,8 +41,14 @@ test('gallery: sheets, collection, suggestions in Chromium', { timeout: 120_000 
       return;
     }
     try {
+      if (path.endsWith('.mjs')) {
+        const source = await readFile(new URL('.' + path.replace(/\.mjs$/u, '.ts'), root), 'utf8');
+        response.setHeader('Content-Type', 'text/javascript');
+        response.end(rewriteRelativeToMjs(stripTypeScriptTypes(source)));
+        return;
+      }
       const body = await readFile(new URL('.' + path, root));
-      response.setHeader('Content-Type', path.endsWith('.mjs') ? 'text/javascript' : 'text/html');
+      response.setHeader('Content-Type', 'text/html');
       response.end(body);
     } catch {
       response.writeHead(404);

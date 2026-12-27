@@ -91,7 +91,7 @@ test.before(async () => {
   }
   await mkdir(join(directory, 'world'));
   world = await prepareWorld({ root, directory: join(directory, 'world'), port: PORT, pages: [], log: (message: string) => console.log(message) });
-  const setup = async (...args: string[]) => JSON.parse(await world!.node([join(world!.app, 'setup.mjs'), ...args])) as { id: string };
+  const setup = async (...args: string[]) => JSON.parse(await world!.node([join(world!.app, 'setup.ts'), ...args])) as { id: string };
   const page = await setup('new', 'places', '--template', 'notes', '--name', 'Places', '--icon', '📝');
   const source = join(world.app, 'pages/places');
   const manifest = JSON.parse(await readFile(join(source, 'tendril.json'), 'utf8')) as Record<string, unknown>;

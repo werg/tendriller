@@ -101,11 +101,11 @@ test.before(async () => {
   const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
   const node = async (args: string[]) => JSON.parse(await run(process.execPath, ['--import', preload, ...args])) as Record<string, unknown>;
   await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'refused']);
-  const page = (await node([join(app, 'setup.mjs'), 'new', 'plain', '--template', 'notes', '--name', 'Plain notes', '--icon', '📝'])) as { id: string };
+  const page = (await node([join(app, 'setup.ts'), 'new', 'plain', '--template', 'notes', '--name', 'Plain notes', '--icon', '📝'])) as { id: string };
   await writeFile(join(app, 'pages/plain/page.mjs'), PAGE);
   await writeFile(join(app, 'pages/plain/index.html'), HTML);
-  await node([join(app, 'setup.mjs'), 'init', 'plain', '--browser-first']);
-  await node([join(app, 'setup.mjs'), 'deploy', 'plain']);
+  await node([join(app, 'setup.ts'), 'init', 'plain', '--browser-first']);
+  await node([join(app, 'setup.ts'), 'deploy', 'plain']);
   pageUrl = (JSON.parse(await readFile(join(app, '.tendriller/pages', page.id, 'page.json'), 'utf8')) as { page_url: string }).page_url;
   browser = await chromium.launch(fixtureBrowserOptions({ certificatePin: await localCertificatePin(PORT), port: PORT }));
 }, { timeout: 600_000 });

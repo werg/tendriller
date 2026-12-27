@@ -89,7 +89,7 @@ export async function prepareSqlTutorial(consumer?: string) {
     const tools = await load('node_modules/@tendriller/tools/lib/workspace.mjs');
 
     await tools.initWorkspace(workspaceRoot, { service: SERVICE, owner: OWNER, handle: 'sql-tutorial' });
-    const starter = await load('setup.mjs');
+    const starter = await load('setup.ts');
     const created = await starter.createPage(SLUG, { template: 'inventory', name: 'Shared inventory' });
     const recordPath = join(workspaceRoot, '.tendriller/pages', created.id, 'page.json');
     const saved = JSON.parse(await readFile(recordPath, 'utf8'));

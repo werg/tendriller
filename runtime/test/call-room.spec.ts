@@ -10,7 +10,7 @@ test.beforeAll(async () => {
   const bundle = await build({
     stdin: {
       contents: `
-        export { mountCallRoom, renderTabTakeoverBanner } from './docs/tutorial/shared/ui/call-room.mjs';
+        export { mountCallRoom, renderTabTakeoverBanner } from './docs/tutorial/shared/ui/call-room.ts';
         export { openWebRtcConnection } from '@chronolog/peer-session/webrtc';
       `,
       resolveDir: new URL("../..", import.meta.url).pathname,
@@ -21,7 +21,7 @@ test.beforeAll(async () => {
     platform: "browser",
     target: "es2022",
     alias: {
-      "@tendriller/core/authority": new URL("../../contract/authority.mjs", import.meta.url).pathname,
+      "@tendriller/core/authority": new URL("../../contract/authority.ts", import.meta.url).pathname,
     },
     write: false,
   });

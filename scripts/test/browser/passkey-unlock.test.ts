@@ -99,9 +99,9 @@ async function world(directory: string): Promise<PasskeyWorld> {
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = async (args: string[]) => JSON.parse(await run(process.execPath, ['--import', preload, ...args])) as Record<string, unknown>;
     await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'passkey']);
-    const page = (await node([join(app, 'setup.mjs'), 'new', 'notes', '--template', 'notes', '--name', 'Passkey notes', '--icon', '🔑'])) as { id: string };
-    await node([join(app, 'setup.mjs'), 'init', 'notes', '--browser-first']);
-    await node([join(app, 'setup.mjs'), 'deploy', 'notes']);
+    const page = (await node([join(app, 'setup.ts'), 'new', 'notes', '--template', 'notes', '--name', 'Passkey notes', '--icon', '🔑'])) as { id: string };
+    await node([join(app, 'setup.ts'), 'init', 'notes', '--browser-first']);
+    await node([join(app, 'setup.ts'), 'deploy', 'notes']);
     const record = await jsonFile<{ page_url: string }>(join(app, '.tendriller/pages', page.id, 'page.json'));
     return { host, app, preload, cli, pageUrl: record.page_url, pageId: page.id };
   } catch (error) {

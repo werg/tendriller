@@ -453,7 +453,7 @@ test('a later rejection of the original operation surfaces in Needs attention an
   const item = page.locator(`#outbox li[data-operation-id="${id}"]`);
   await item.waitFor();
   assert.equal(await item.getAttribute('data-state'), 'rejected');
-  assert.match((await item.textContent()) ?? '', /Another edit landed first \(STALE\)/);
+  assert.match((await item.textContent()) ?? '', /Someone else changed this item first/);
   await page.waitForFunction(() => document.querySelector('#count')?.textContent?.startsWith('0 notes'));
   assert.deepEqual((await page.evaluate(() => (window as StarterSubmissionWindow).fixture.calls)).map(call => call.retry ?? call.name), ['putNote']);
   // Re-saving is the person's explicit choice: their words return to the editor, nothing is signed yet.

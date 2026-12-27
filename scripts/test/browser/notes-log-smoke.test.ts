@@ -94,9 +94,9 @@ async function world(directory: string): Promise<SmokeWorld> {
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = async (args: string[]) => JSON.parse(await run(process.execPath, ['--import', preload, ...args])) as Record<string, unknown>;
     await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'notes-smoke']);
-    const page = (await node([join(app, 'setup.mjs'), 'new', 'notes', '--template', 'notes', '--name', 'Smoke notes', '--icon', '📝'])) as { id: string };
-    await node([join(app, 'setup.mjs'), 'init', 'notes', '--browser-first']);
-    await node([join(app, 'setup.mjs'), 'deploy', 'notes']);
+    const page = (await node([join(app, 'setup.ts'), 'new', 'notes', '--template', 'notes', '--name', 'Smoke notes', '--icon', '📝'])) as { id: string };
+    await node([join(app, 'setup.ts'), 'init', 'notes', '--browser-first']);
+    await node([join(app, 'setup.ts'), 'deploy', 'notes']);
     const record = await jsonFile<{ page_url: string }>(join(app, '.tendriller/pages', page.id, 'page.json'));
     return { host, app, preload, cli, node, pageUrl: record.page_url, pageId: page.id };
   } catch (error) {
@@ -229,7 +229,7 @@ test('the agent program joins the page log as its agent account and its note rea
     await tab.locator('#notes li', { hasText: 'From the agent program' }).waitFor({ timeout: 90_000 });
     // Deploying again, now that the page has a log: the release is a fact on the log, published
     // through the running agent program, and the host serves it
-    const deployed = (await w.node([join(w.app, 'setup.mjs'), 'deploy', 'notes'])) as { treeRoot?: string; bootstrap?: unknown };
+    const deployed = (await w.node([join(w.app, 'setup.ts'), 'deploy', 'notes'])) as { treeRoot?: string; bootstrap?: unknown };
     assert.match(deployed.treeRoot ?? '', /^(?:cas|tree):sha256-[0-9a-f]{64}$/u, JSON.stringify(deployed));
     assert.equal(deployed.bootstrap, undefined, 'published on the log, not as a bootstrap release');
     // The page may already be reloading into the new release itself (runtime/src/updates.ts)

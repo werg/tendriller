@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripTypeScriptTypes } from 'node:module';
+import { rewriteRelativeToMjs } from '../../lib/package-types.ts';
 import { build } from '../../lib/esbuild.ts';
 import { chromium } from '@playwright/test';
 import type { PrivateAppApi } from '../../../docs/tutorial/shared/helpers/private-app-loader.ts';
@@ -58,7 +59,7 @@ test.after(() => browser.close());
 
 // The private loader and the helpers it imports, as a page serves them
 const helper = async (name: string): Promise<string> =>
-  stripTypeScriptTypes(await readFile(new URL(`../../../docs/tutorial/shared/helpers/${name}`, import.meta.url), 'utf8'));
+  rewriteRelativeToMjs(stripTypeScriptTypes(await readFile(new URL(`../../../docs/tutorial/shared/helpers/${name}`, import.meta.url), 'utf8')));
 const loaderScripts = async (): Promise<Record<string, string>> => ({
   '/loader.mjs': await helper('private-app-loader.ts'),
   '/approval-words.mjs': await helper('approval-words.ts'),

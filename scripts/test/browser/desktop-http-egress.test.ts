@@ -11,6 +11,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { stripTypeScriptTypes } from 'node:module';
+import { rewriteRelativeToMjs } from '../../lib/package-types.ts';
 import type { AddressInfo } from 'node:net';
 import { chromium } from '@playwright/test';
 import { localhostCertificate, spkiPin } from '../../harness/h2-front.ts';
@@ -107,7 +108,7 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
       else if (/^\/peer-session\/[A-Za-z0-9/_.-]+\.mjs$/u.test(path) && !path.includes('..')) file = new URL(path.slice('/peer-session/'.length), peerSession);
       if (!file) { missing.push(path); response.writeHead(404); response.end(); return; }
       response.setHeader('Content-Type', 'text/javascript');
-      response.end(file.pathname.endsWith('.ts') ? stripTypeScriptTypes(await readFile(file, 'utf8')) : await readFile(file));
+      response.end(file.pathname.endsWith('.ts') ? rewriteRelativeToMjs(stripTypeScriptTypes(await readFile(file, 'utf8'))) : await readFile(file));
     } catch (error) {
       response.writeHead(500); response.end(error instanceof Error ? error.message : String(error));
     }

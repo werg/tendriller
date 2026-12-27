@@ -1338,8 +1338,15 @@ async function eventsFixture(t: { onTestFinished(fn: () => unknown): void }) {
   const say = (args: object = {}) => write('agent/message', 'agentMessage', { channel: 'chat', to: [], text: 'secret question', ...args });
   /** Let the page's alarm do what is due `ms` from now. Its events, without the challenges. */
   const events = async (ms = 2_000) => {
-    // The commit tells the page's object of the write after it has answered
-    await new Promise(resolve => setTimeout(resolve, 150));
+    // The commit tells the page's object of the write after it has answered; wait briefly for any pending due row
+    const deadline = Date.now() + 1_500;
+    let settled = false;
+    while (Date.now() < deadline) {
+      const due = await inDO(f.page.id, d => d.db.one('SELECT 1 AS ok FROM mcp_event_subscriptions WHERE due IS NOT NULL LIMIT 1'));
+      if (due) { settled = true; break; }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (!settled) await new Promise(resolve => setTimeout(resolve, 100));
     await advance(f.page.id, ms);
     await runAlarm(f.page.id);
     return received.filter(hook => hook.body.type !== 'verification');

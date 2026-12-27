@@ -242,7 +242,7 @@ export async function prepareWorld({
         account,
         dir,
         tendril: async (args) => JSON.parse(await nodeIn([cli, ...args])) as Record<string, unknown>,
-        setup: async (args) => JSON.parse(await nodeIn([join(dir, 'setup.mjs'), ...args])) as Record<string, unknown>,
+        setup: async (args) => JSON.parse(await nodeIn([join(dir, 'setup.ts'), ...args])) as Record<string, unknown>,
       };
       log(`bench: register workspace agent${account === 0 ? '' : ` of account ${account}`}`);
       await ws.tendril([

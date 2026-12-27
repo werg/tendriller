@@ -236,8 +236,8 @@ async function world(directory: string): Promise<WorldState> {
     await cp(join(root, 'docs/tutorial/templates/desktop'), join(app, 'templates/desktop'), { recursive: true });
     {
       // These controls are limited to the disposable browser fixture.
-      const page = join(app,'templates/desktop/page.mjs');
-      const worker = join(app,'templates/desktop/worker-extensions.mjs');
+      const page = join(app,'templates/desktop/page.ts');
+      const worker = join(app,'templates/desktop/worker-extensions.ts');
       const methods = 'methods: {';
       const code = await readFile(worker,'utf8');
       assert.ok(code.includes(methods));
@@ -349,8 +349,8 @@ async function world(directory: string): Promise<WorldState> {
       }
       await writeFile(page,fixture);
     }
-    const setupText = await readFile(join(app, 'setup.mjs'), 'utf8');
-    await writeFile(join(app, 'setup.mjs'), setupText.replace('console.error(`${error.code??error.name}: ${error.message}`)', 'console.error(error?.stack ?? error)'));
+    const setupText = await readFile(join(app, 'setup.ts'), 'utf8');
+    await writeFile(join(app, 'setup.ts'), setupText.replace('console.error(`${error.code??error.name}: ${error.message}`)', 'console.error(error?.stack ?? error)'));
     const pack = async (name: string): Promise<string> => {
       const result = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', directory, dirname(require.resolve(`${name}/package.json`))])) as { filename: string }[];
       return join(directory, result[0].filename);
@@ -383,9 +383,9 @@ globalThis.fetch=async(...args)=>{
     const node = async <T = Record<string, unknown>>(args: string[]): Promise<T> =>
       JSON.parse(await run(process.execPath, ['--import', setupPreload, ...args])) as T;
     await step('workspace init', RUN_MS, () => node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'desktop-pilot']));
-    const page = await step('create the desktop page', RUN_MS, () => node<{ id: string }>([join(app, 'setup.mjs'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']));
-    await step('init the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'desktop', '--access', anonTest || forkTest || moderationTest || stoppedTest ? 'write-anonymous' : 'write']));
-    await step('deploy the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'deploy', 'desktop']));
+    const page = await step('create the desktop page', RUN_MS, () => node<{ id: string }>([join(app, 'setup.ts'), 'new', 'desktop', '--template', 'desktop', '--name', 'Chronolog Desktop', '--icon', '🖥️']));
+    await step('init the page', RUN_MS, () => node([join(app, 'setup.ts'), 'init', 'desktop', '--access', anonTest || forkTest || moderationTest || stoppedTest ? 'write-anonymous' : 'write']));
+    await step('deploy the page', RUN_MS, () => node([join(app, 'setup.ts'), 'deploy', 'desktop']));
     const record = await jsonFile<{ open_url: string; page_url: string }>(join(app, '.tendriller/pages', page.id, 'page.json'));
     const claim = await fetch(record.open_url, { redirect: 'manual', headers: { Cookie: `__Host-tendriller=${FIXTURE_OWNER.token}` }, signal: AbortSignal.timeout(60_000) });
     if (claim.status !== 303) {

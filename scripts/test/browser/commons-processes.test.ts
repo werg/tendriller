@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { chromium } from '@playwright/test';
+import { build } from '../../lib/esbuild.ts';
 
 interface ProcessRow {
   pid: string;
@@ -24,7 +25,11 @@ test('Commons shows live process summaries and preserves the selected PID across
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 360, height: 640 } });
   const dir = new URL('../../../docs/tutorial/templates/commons/', import.meta.url);
-  const [html, js] = await Promise.all(['index.html', 'processes.mjs'].map(file => readFile(new URL(file, dir), 'utf8')));
+  const [html, bundled] = await Promise.all([
+    readFile(new URL('index.html', dir), 'utf8'),
+    build({ entryPoints: [new URL('processes.ts', dir).pathname], bundle: true, format: 'esm', platform: 'browser', write: false }),
+  ]);
+  const js = bundled.outputFiles[0]!.text;
   await page.route('https://commons.example/**', route => route.fulfill(route.request().url().endsWith('/processes.mjs')
     ? { contentType: 'text/javascript', body: js }
     : { contentType: 'text/html', body: html.replace(/<script[^>]*src="\.\/page.mjs"[^>]*><\/script>/u, '') }));

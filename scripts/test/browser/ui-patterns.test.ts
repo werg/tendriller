@@ -5,6 +5,7 @@ import { createServer } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { chromium } from '@playwright/test';
+import { rewriteRelativeToMjs } from '../../lib/package-types.ts';
 import type { ListRecord } from '../../../docs/tutorial/shared/ui/patterns.ts';
 import type * as PatternsModule from '../../../docs/tutorial/shared/ui/patterns.ts';
 
@@ -50,7 +51,7 @@ test('domain patterns support search, deep links, keyboard, review, undo and hon
     const fileUrl = new URL(rel, root);
     if (rel.endsWith('.ts')) {
       response.setHeader('Content-Type', 'text/javascript');
-      response.end(stripTypeScriptTypes(await readFile(fileUrl, 'utf8')));
+      response.end(rewriteRelativeToMjs(stripTypeScriptTypes(await readFile(fileUrl, 'utf8'))));
       return;
     }
     response.setHeader('Content-Type', path.endsWith('.mjs') ? 'text/javascript' : 'text/html');

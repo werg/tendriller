@@ -152,8 +152,8 @@ async function bundleApp(app: AppSpec): Promise<string> {
     stdin: {
       resolveDir: fileURLToPath(desktop),
       contents: `
-      import { sharedGui } from './shared-gui.mjs';
-      import { appSaves } from './app-saves.mjs';
+      import { sharedGui } from './shared-gui.ts';
+      import { appSaves } from './app-saves.ts';
       const app = ${JSON.stringify(app)};
       const tabId = new URL(location.href).searchParams.get('tab');
       const project = 'reconciliation-test';
@@ -231,7 +231,7 @@ async function bundleApp(app: AppSpec): Promise<string> {
       name: 'source-kit',
       setup(builder) {
         builder.onResolve({ filter: /^@tendriller\/kit\/helpers\/(gui-runtime|gui-reconcile|operation)$/ }, args => ({
-          path: fileURLToPath(new URL(args.path.split('/').pop() + '.mjs', helpers)),
+          path: fileURLToPath(new URL(args.path.split('/').pop() + '.ts', helpers)),
         }));
       },
     }],
@@ -437,9 +437,9 @@ test('every bundled puzzle restores its own save', { timeout: 140000 }, async t 
     stdin: {
       resolveDir: fileURLToPath(desktop),
       contents: `
-    import {builtin,createAppFrame} from './app-frame.mjs';
+    import {builtin,createAppFrame} from './app-frame.ts';
     const stage=document.querySelector('main');
-    import {catalog} from './gui-catalog.mjs';
+    import {catalog} from './gui-catalog.ts';
     async function roundtrip(app,save){
       const ready=Promise.withResolvers();
       const view=createAppFrame(stage,app,crypto.randomUUID(),'/',{
@@ -589,7 +589,7 @@ test('two browsers share a dungeon at idle turns without manual saves', { timeou
 
 test('foreground terminal preserves cursor-addressed Nano edits and the save question across resize', async t => {
   const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL('xterm-terminal.mjs', helpers))],
+    entryPoints: [fileURLToPath(new URL('xterm-terminal.ts', helpers))],
     bundle: true,
     write: false,
     globalName: 'Widgets',
@@ -645,7 +645,7 @@ test('foreground terminal preserves cursor-addressed Nano edits and the save que
 
 test('shared Nano keeps its recorded grid and fits two pane sizes without sending resize input', async t => {
   const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL('xterm-terminal.mjs', helpers))],
+    entryPoints: [fileURLToPath(new URL('xterm-terminal.ts', helpers))],
     bundle: true,
     write: false,
     globalName: 'Widgets',
@@ -817,7 +817,7 @@ test('Python holds a locally echoed line across resize and history until Enter o
   const { outputFiles } = await build({
     stdin: {
       resolveDir: fileURLToPath(desktop),
-      contents: "export {desktopProcessViews} from './process-views.mjs'; export {mountProcessScrubber} from './scrubber.mjs';",
+      contents: "export {desktopProcessViews} from './process-views.ts'; export {mountProcessScrubber} from './scrubber.ts';",
     },
     bundle: true,
     write: false,
@@ -827,7 +827,7 @@ test('Python holds a locally echoed line across resize and history until Enter o
       name: 'source-kit',
       setup(builder) {
         builder.onResolve({ filter: /^@tendriller\/kit\/helpers\// }, args => ({
-          path: fileURLToPath(new URL(args.path.split('/').pop() + '.mjs', helpers)),
+          path: fileURLToPath(new URL(args.path.split('/').pop() + '.ts', helpers)),
         }));
       },
     }],
@@ -934,7 +934,7 @@ test('Python holds a locally echoed line across resize and history until Enter o
 
 test('what is typed while a command runs waits for it: later commands run in order, Ctrl+C drops them, and a program gets what was typed for it', async t => {
   const { outputFiles } = await build({
-    entryPoints: [fileURLToPath(new URL('xterm-terminal.mjs', helpers))],
+    entryPoints: [fileURLToPath(new URL('xterm-terminal.ts', helpers))],
     bundle: true,
     write: false,
     globalName: 'Widgets',

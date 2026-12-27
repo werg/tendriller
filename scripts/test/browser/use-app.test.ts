@@ -78,9 +78,9 @@ test.before(async () => {
   cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
   node = async (args: string[]) => JSON.parse(await run(process.execPath, ['--import', preload, ...args])) as Record<string, unknown>;
   await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'use-app']);
-  const page = (await node([join(app, 'setup.mjs'), 'new', 'notes', '--template', 'notes', '--name', 'Public notes', '--icon', '📝'])) as { id: string };
-  await node([join(app, 'setup.mjs'), 'init', 'notes', '--access', 'read']);
-  await node([join(app, 'setup.mjs'), 'deploy', 'notes']);
+  const page = (await node([join(app, 'setup.ts'), 'new', 'notes', '--template', 'notes', '--name', 'Public notes', '--icon', '📝'])) as { id: string };
+  await node([join(app, 'setup.ts'), 'init', 'notes', '--access', 'read']);
+  await node([join(app, 'setup.ts'), 'deploy', 'notes']);
   pushed = (await node([cli, 'source', 'push', 'notes', '--snapshot', 'pages/notes', '--message', 'Notes'])) as { commitSha: string };
   const record = JSON.parse(await readFile(join(app, '.tendriller/pages', page.id, 'page.json'), 'utf8')) as { bare_url?: string; page_url: string };
   notes = record.bare_url ?? record.page_url;
@@ -144,8 +144,8 @@ test("a public page's link makes a private page that starts its source over that
 
 test('`tendril source upstreams` adds, checks, updates and removes an upstream', { timeout: 600_000 }, async () => {
   const upstreams = (...args: string[]) => node([cli, 'source', 'upstreams', 'mine', ...args]);
-  await node([join(app, 'setup.mjs'), 'new', 'mine', '--template', 'notes', '--name', 'Mine', '--agent-handle', 'use-app-mine']);
-  await node([join(app, 'setup.mjs'), 'init', 'mine']);
+  await node([join(app, 'setup.ts'), 'new', 'mine', '--template', 'notes', '--name', 'Mine', '--agent-handle', 'use-app-mine']);
+  await node([join(app, 'setup.ts'), 'init', 'mine']);
   const added = (await upstreams('add', notes, '--as', 'notes-kit', '--update', 'auto')) as { upstream: { pin: string } };
   assert.equal(added.upstream.pin, pushed.commitSha);
   const manifest = async () => JSON.parse(await readFile(join(app, 'pages/mine/tendril.json'), 'utf8')) as { upstream?: UpstreamEntry[] };

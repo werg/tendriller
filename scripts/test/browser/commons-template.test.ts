@@ -127,8 +127,8 @@ async function world(directory: string): Promise<WorldState> {
     });
     // Copy the live commons template from this repository checkout into the unpacked workspace.
     await cp(join(root, 'docs/tutorial/templates/commons'), join(app, 'templates/commons'), { recursive: true });
-    const setupText = await readFile(join(app, 'setup.mjs'), 'utf8');
-    await writeFile(join(app, 'setup.mjs'), setupText.replace('console.error(`${error.code??error.name}: ${error.message}`)', 'console.error(error?.stack ?? error)'));
+    const setupText = await readFile(join(app, 'setup.ts'), 'utf8');
+    await writeFile(join(app, 'setup.ts'), setupText.replace('console.error(`${error.code??error.name}: ${error.message}`)', 'console.error(error?.stack ?? error)'));
     const pack = async (name: string): Promise<string> => {
       const result = JSON.parse(await run('npm', ['pack', '--ignore-scripts', '--offline', '--json', '--pack-destination', directory, dirname(require.resolve(`${name}/package.json`))])) as { filename: string }[];
       return join(directory, result[0].filename);
@@ -144,9 +144,9 @@ async function world(directory: string): Promise<WorldState> {
     const node = async <T = Record<string, unknown>>(args: string[]): Promise<T> =>
       JSON.parse(await run(process.execPath, ['--import', preload, ...args])) as T;
     await step('workspace init', RUN_MS, () => node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'commons-pilot']));
-    const page = await step('create the commons page', RUN_MS, () => node<{ id: string }>([join(app, 'setup.mjs'), 'new', 'commons', '--template', 'commons', '--name', 'Town Square', '--icon', '🏡']));
-    await step('init the page (access write)', RUN_MS, () => node([join(app, 'setup.mjs'), 'init', 'commons', '--access', 'write']));
-    await step('deploy the page', RUN_MS, () => node([join(app, 'setup.mjs'), 'deploy', 'commons']));
+    const page = await step('create the commons page', RUN_MS, () => node<{ id: string }>([join(app, 'setup.ts'), 'new', 'commons', '--template', 'commons', '--name', 'Town Square', '--icon', '🏡']));
+    await step('init the page (access write)', RUN_MS, () => node([join(app, 'setup.ts'), 'init', 'commons', '--access', 'write']));
+    await step('deploy the page', RUN_MS, () => node([join(app, 'setup.ts'), 'deploy', 'commons']));
     const record = await jsonFile<{ page_url: string }>(join(app, '.tendriller/pages', page.id, 'page.json'));
     const publicUrl = new URL('/', record.page_url).href;
     return { host, app, preload, cli, node, pageUrl: record.page_url, publicUrl, pageId: page.id };

@@ -6,7 +6,6 @@
 // shared by its tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
 import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
-import zkSeatWasmUrl from '@chronolog/peer-session/zk-seat.wasm';
 import { createBrowserWasiRunLane, isReducerWorkerScope, preloadMLDSA65 } from '@chronolog/peer-session/worker';
 import {
   IndexedDbBytesStore,
@@ -693,11 +692,12 @@ export function servePageWorker({
               let zkSeatReady: Promise<void> | null = null;
               const ensureZkSeatWasm = () => {
                 zkSeatReady ??= (async () => {
-                  const href = new URL(zkSeatWasmUrl as unknown as string, self.location.href).href;
-                  const [bytes, { installZkSeatWasm }] = await Promise.all([
-                    fetch(href).then(r => { if (!r.ok) throw new Error(`zk-seat.wasm fetch failed (${r.status})`); return r.arrayBuffer(); }),
+                  const [{ default: zkSeatWasmUrl }, { installZkSeatWasm }] = await Promise.all([
+                    import('@chronolog/peer-session/zk-seat.wasm'),
                     import('@chronolog/peer-session/zk-seat'),
                   ]);
+                  const href = new URL(zkSeatWasmUrl as unknown as string, self.location.href).href;
+                  const bytes = await fetch(href).then(r => { if (!r.ok) throw new Error(`zk-seat.wasm fetch failed (${r.status})`); return r.arrayBuffer(); });
                   const mod = await WebAssembly.compile(bytes);
                   installZkSeatWasm(mod);
                 })().catch(error => { zkSeatReady = null; throw error; });

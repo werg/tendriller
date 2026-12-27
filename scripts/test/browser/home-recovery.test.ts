@@ -13,7 +13,7 @@ interface RecoveryWindow extends Window {
 test('Home recovery makes account storage explicit and keeps a saved code usable', async t => {
   const bundle = await build({
     stdin: {
-      contents: "export * from './helpers/home-recovery.ts'; export { adoptDesign } from './ui/design.mjs';",
+      contents: "export * from './helpers/home-recovery.ts'; export { adoptDesign } from './ui/design.ts';",
       resolveDir: new URL('../../../docs/tutorial/shared', import.meta.url).pathname,
     },
     bundle: true,

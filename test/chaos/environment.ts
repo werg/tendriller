@@ -225,7 +225,7 @@ export async function prepareGolden({
     const cli = join(app, 'node_modules/@tendriller/tools/bin/tendril.mjs');
     const node = (args: string[]) => run(process.execPath, ['--import', preload, ...args], { cwd: app });
     const tendril = async (args: string[]) => JSON.parse(await node([cli, ...args]));
-    const setup = async (args: string[]) => JSON.parse(await node([join(app, 'setup.mjs'), ...args]));
+    const setup = async (args: string[]) => JSON.parse(await node([join(app, 'setup.ts'), ...args]));
 
     log('chaos setup: register the workspace agent');
     await tendril(['workspace', 'init', '--service', SERVICE, '--owner', FIXTURE_OWNER.email, '--handle', 'chaos']);

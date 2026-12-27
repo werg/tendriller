@@ -463,7 +463,7 @@ try {
       toolsProof,
       archives,
       version,
-      contract: String(CONTRACT_VERSION),
+      contract: CONTRACT_VERSION,
       profile: selectedProfile,
     });
     kit = { archive, release, composition, record, profile: selectedProfile };
