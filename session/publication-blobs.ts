@@ -114,21 +114,14 @@ function checkFile(file: PublicationFileDescriptor): void {
   }
 }
 
-/**
- * Run `fn` over `items` with at most `concurrency` in flight, preserving order.
- * @template T, R
- * @param {readonly T[]} items
- * @param {number} concurrency
- * @param {(item: T, index: number) => Promise<R>} fn
- * @returns {Promise<R[]>}
- */
-async function mapBounded(items, concurrency, fn) {
-  const results = new Array(items.length);
+/** Run `fn` over `items` with at most `concurrency` in flight, preserving order. */
+async function mapBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T, index: number) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length);
   let next = 0;
-  const worker = async () => {
+  const worker = async (): Promise<void> => {
     while (next < items.length) {
       const idx = next++;
-      results[idx] = await fn(items[idx], idx);
+      results[idx] = await fn(items[idx]!, idx);
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));

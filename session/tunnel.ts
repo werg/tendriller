@@ -576,7 +576,7 @@ function resolveTunnelPeers(session: TunnelSession, explicit: TunnelPeers | null
   };
   const adapted: TunnelPeers = Object.freeze({
     peers: snapshot,
-    onPeer(listener) {
+    onPeer(listener: (event: { readonly type: 'connected' | 'disconnected'; readonly peer: TunnelPeerHandle }) => void) {
       if (typeof raw.onChange !== 'function') return () => {};
       const active = new Map(snapshot().map(h => [h, h]));
       return raw.onChange(() => {

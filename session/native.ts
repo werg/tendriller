@@ -1039,7 +1039,7 @@ export async function attachNativeSession<Session extends NativeAttachedSession 
       ensureRtcWatch();
       return [...rtcPeers.values()].map(p => p.handle);
     },
-    onPeer(listener) {
+    onPeer(listener: (event: { readonly type: 'connected' | 'disconnected'; readonly peer: TunnelPeerHandle }) => void) {
       ensureRtcWatch();
       rtcPeerListeners.add(listener);
       return () => { rtcPeerListeners.delete(listener); };

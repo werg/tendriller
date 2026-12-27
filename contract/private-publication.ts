@@ -857,11 +857,6 @@ export async function setPrivateDefaultBranch(
 export const isPrivatePage = (app: LogApplicationSession): boolean =>
   privateDomains(app).some(d => d.key === 'default');
 
-/** Resolve `app.content.store()` on Chronolog 0.7+. @param {LogApplicationSession} app */
-async function contentStoreOf(app) {
-  return await app.content.store();
-}
-
 /**
  * Seal `release` (a record of `group`'s releases) for this device to open later, when its log no
  * longer names it (a device started from a checkpoint holds no older command, and the releases
