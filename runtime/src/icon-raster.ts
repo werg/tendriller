@@ -64,9 +64,14 @@ export function rasterizeHomeScreenIcon(cfg: TendrilConfig, ready?: { onReady?(f
   };
   const scheduleIdle = () => {
     if (started) return;
-    const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback;
-    if (typeof ric === "function") ric(start, { timeout: 2000 });
-    else setTimeout(start, 250);
+    // Wait briefly after ready/dataRendered so the 3-PNG base64 upload never races cold boot finishes.
+    const queue = () => {
+      if (started) return;
+      const ric = (globalThis as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback;
+      if (typeof ric === "function") ric(start, { timeout: 2000 });
+      else setTimeout(start, 250);
+    };
+    setTimeout(queue, 4_000);
   };
   // Defer icon rasterization & upload until after the page (and any encrypted app) finishes
   // booting so three base64 PNG uploads never compete with critical Worker/WASM downloads on

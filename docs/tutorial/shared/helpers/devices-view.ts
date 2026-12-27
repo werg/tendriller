@@ -977,8 +977,11 @@ export function mountDevices({
         let parsed: URL;
         try { parsed = new URL(rawUrl.trim()); } catch { note.textContent = 'Enter the address of your Home, starting with https://.'; return; }
         try {
+          const fallbackPageId = typeof (globalThis as { __TENDRIL__?: { id?: unknown } }).__TENDRIL__?.id === 'string'
+            ? (globalThis as { __TENDRIL__?: { id?: string } }).__TENDRIL__!.id
+            : undefined;
           const connection = requestHomeUnlock(session, parsed.href, {
-            pageId: knownHome?.pageId,
+            pageId: knownHome?.pageId ?? fallbackPageId,
             logId: state?.logId,
             onState: (phase) => {
               const messages: Readonly<Record<string, string>> = {

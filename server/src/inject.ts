@@ -26,13 +26,15 @@ const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `if(pl)fetch(pl,{credentials:"same-origin",cache:"no-store"}).then(function(r){return r.ok?r.json():null}).then(` +
     `function(d){try{w.postMessage({protocol:"tendriller/prestart",type:"page-log",url:pl,data:d})}catch(e){}},` +
     `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"page-log",url:pl,data:null})}catch(e){}});` +
-  `ws.forEach(function(u){fetch(u,{mode:"no-cors",credentials:"include",priority:/sqlite-cas\\.wasm$/i.test(u)?"low":"auto"}).then(function(r){` +
+  `var startW=function(u){fetch(u,{mode:"no-cors",credentials:"include",priority:/sqlite-cas\\.wasm$/i.test(u)?"low":"auto"}).then(function(r){` +
     `if(!r.ok)throw 0;var ct=r.headers.get("Content-Type")||"";` +
     `return typeof WebAssembly.compileStreaming==="function"&&/^application\\/wasm\\b/i.test(ct)` +
       `?WebAssembly.compileStreaming(r):r.arrayBuffer().then(function(a){return WebAssembly.compile(a)})` +
   `}).then(` +
     `function(m){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:m})}catch(e){}},` +
-    `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:null})}catch(e){}})});` +
+    `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:null})}catch(e){}})};` +
+  `var late=[];ws.forEach(function(u){if(/sqlite-cas\\.wasm$/i.test(u))late.push(u);else startW(u)});` +
+  `if(late.length){var go=function(){late.forEach(startW)};if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",go,{once:true});else go()}` +
   `window.__TENDRIL_PRESTART__={w:w,wh:wh,buf:buf,fail:function(){return fail},off:function(){w.removeEventListener("message",onM);w.removeEventListener("error",onE)}}` +
   `}catch(e){}})()</script>`;
 

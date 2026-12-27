@@ -78,9 +78,10 @@ describe('boot hints', () => {
       return { preloaded, planned };
     };
     expect(await wasm()).toEqual({ preloaded: ['quickjs-ng'], planned: ['quickjs-ng.wasm'] });
-    // What the log's boot scan records once a program imports SQL
+    // What the log's boot scan records once a program imports SQL: planned for prestart after
+    // DOMContentLoaded, not in head Link preload (keeps tendril.js / kit-private-shell uncontested).
     await inDO(h.id, t => t.db.set('log_builtins', { key: 'notes=x', builtins: ['chronolog:sqlite'] }));
-    expect(await wasm()).toEqual({ preloaded: ['quickjs-ng', 'sqlite-cas'], planned: ['quickjs-ng.wasm', 'sqlite-cas.wasm'] });
+    expect(await wasm()).toEqual({ preloaded: ['quickjs-ng'], planned: ['quickjs-ng.wasm', 'sqlite-cas.wasm'] });
   });
 
   it('serves a published .wasm file as application/wasm with immutable caching, pinned or not', async () => {

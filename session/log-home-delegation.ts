@@ -460,21 +460,21 @@ export function approvalRole(
 }
 
 /** Refresh this log's view of source `alias`. */
-async function followDelegation(app: LogApplicationSession, alias: FollowedAlias, _source: LogServiceApi) {
+async function followDelegation(app: LogApplicationSession, alias: FollowedAlias, _source: LogServiceApi, { sync = true }: { readonly sync?: boolean } = {}) {
   const d = delegationOf(app, alias);
   if (!d || !app.isMember?.()) return null;
   const before = d.cutTimeMs;
-  await app.sync().catch(() => {});
+  if (sync) await app.sync().catch(() => {});
   const after = delegationOf(app, alias)?.cutTimeMs ?? before;
   return { cutTimeMs: after, moved: after > before };
 }
 
 /** Refresh this page's Home source (`source`: `homeDelegationSource`). */
-export function followHomeDelegation(app: LogApplicationSession, source: LogServiceApi) {
-  return followDelegation(app, HOME_DELEGATION_ALIAS, source);
+export function followHomeDelegation(app: LogApplicationSession, source: LogServiceApi, options?: { readonly sync?: boolean }) {
+  return followDelegation(app, HOME_DELEGATION_ALIAS, source, options);
 }
 
 /** Refresh this log's roster source (`source`: `rosterDelegationSource`). */
-export function followRosterDelegation(app: LogApplicationSession, source: LogServiceApi) {
-  return followDelegation(app, ROSTER_DELEGATION_ALIAS, source);
+export function followRosterDelegation(app: LogApplicationSession, source: LogServiceApi, options?: { readonly sync?: boolean }) {
+  return followDelegation(app, ROSTER_DELEGATION_ALIAS, source, options);
 }
