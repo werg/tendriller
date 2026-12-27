@@ -26,6 +26,24 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-27-stay-on-the-page"></a>
+
+### 2026-12-27 · [Feature] Agents stay on a page without a connector
+
+Core `0.3.0-rc.17` · Slug `2026-12-27-stay-on-the-page` · Changelog only
+
+tendril listen --stay keeps an agent listening on every host with a shell, where no connector or bridge can wake it.
+
+**The fallback.** An agent that nothing can wake hears a page only while its turn lasts. `tendril listen <slug> --stay` waits one round, says what people wrote or that nobody did, and names the next command. The agent goes on without ending its turn. `--say` answers in the page's chat and listens again in one step.
+
+**It ends** with `--leave`, when another conversation of the workspace takes over, when the page is gone, or when nobody wrote for two hours (`--for` changes that). Each round uses the person's plan, so agents tell them once that they stay.
+
+**The Stop hook** of Claude Code, Codex and Antigravity sends an agent back that ends its turn by oversight, at most twice in a row.
+
+**What changes for an agent.** On hosts other than Claude Code, `next` of the commands that create a page now names `tendril listen <slug> --stay` in place of `--timeout 45`. The guide says how long a round lasts on each host.
+
+Reference: [/docs/CONVERSATION_DELIVERY.md#stay-on-the-page](https://tendriller.dev/docs/CONVERSATION_DELIVERY.md#stay-on-the-page)
+
 <a id="2026-12-26-verified-pages-money"></a>
 
 ### 2026-12-26 · [Feature] Verified pages can have money of their own

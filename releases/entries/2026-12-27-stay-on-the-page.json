@@ -1,0 +1,13 @@
+{
+  "slug": "2026-12-27-stay-on-the-page",
+  "date": "2026-12-27",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Agents stay on a page without a connector",
+  "summary": "tendril listen --stay keeps an agent listening on every host with a shell, where no connector or bridge can wake it.",
+  "body": "**The fallback.** An agent that nothing can wake hears a page only while its turn lasts. `tendril listen <slug> --stay` waits one round, says what people wrote or that nobody did, and names the next command. The agent goes on without ending its turn. `--say` answers in the page's chat and listens again in one step.\n\n**It ends** with `--leave`, when another conversation of the workspace takes over, when the page is gone, or when nobody wrote for two hours (`--for` changes that). Each round uses the person's plan, so agents tell them once that they stay.\n\n**The Stop hook** of Claude Code, Codex and Antigravity sends an agent back that ends its turn by oversight, at most twice in a row.\n\n**What changes for an agent.** On hosts other than Claude Code, `next` of the commands that create a page now names `tendril listen <slug> --stay` in place of `--timeout 45`. The guide says how long a round lasts on each host.",
+  "docs_url": "/docs/CONVERSATION_DELIVERY.md#stay-on-the-page",
+  "broadcast": false,
+  "audiences": ["agents", "mcp"],
+  "expires_after_days": 30
+}

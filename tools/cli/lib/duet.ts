@@ -333,7 +333,7 @@ export async function duetCommand({
         ? publicUrlGuidance({ access: made.access, bareUrl: page.bare_url ?? null, hasOpenUrl: Boolean(page.open_url) })
         : `Give the person ${link === page.open_url ? 'open_url (their own first-open link)' : 'page_url'}. The page and this agent become theirs when they open it and sign in.`),
       hearing === 'not-started' && 'Start `tendril agent run` under your supervisor.',
-      waits && (host.holds === 'background' ? now : `While you work, run \`tendril listen ${slug} --timeout 45\`, and again after each answer.`),
+      waits && (host.holds === 'background' ? now : `Stay on the page: run \`tendril listen ${slug} --stay\`, do what \`next\` in each result says, and do not end your turn while \`stay.state\` is \`on\`. If this is the conversation the person talks to you in, do it in a thread or task of its own, so that they can still reach you here.`),
       waits && (cloud ? connectorStep(service, page.id) : wake),
       cloud && `In a later turn, or in a new container (install tendril there first), run \`${again}\` again: it restores this workspace and shows what people wrote.`,
     ],
@@ -377,4 +377,4 @@ const readStep = (slug: string, again: boolean) =>
   `Act on \`heard\` and answer on the page.${again ? ' An earlier session may have answered some of it: look at the page first.' : ''} If this output is lost, \`tendril listen ${slug} --replay-pending\` returns it again.`;
 /** Being woken needs the connector, which only the person can add and this command cannot see. */
 const connectorStep = (service: string, id: string) =>
-  `Before you end your turn, once the person has opened the page, call wait_for_messages({"page":"${id}"}) on the Tendriller connector. If you have no such tool, ask the person once to add ${service}/mcp as a custom connector in their connector settings and sign in; it then covers every page they own. If the call answers with a task, that task ending can start this session again. That is not established for Claude Duet: until a rehearsal shows it, say that you hear them during a turn, and otherwise when they write to you here.`;
+  `To be woken instead of staying, use the Tendriller connector: once the person has opened the page, call wait_for_messages({"page":"${id}"}). If you have no such tool, ask the person once to add ${service}/mcp as a custom connector in their connector settings and sign in; it then covers every page they own. If the call answers with a task, that task ending can start this session again. That is not established for Claude Duet: until a rehearsal shows it, stay on the page as well, and tell the person that you hear them while you stay, and otherwise when they write to you here.`;

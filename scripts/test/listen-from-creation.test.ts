@@ -162,7 +162,7 @@ test('an agent hears its page from creation, through the service when its networ
     { state: 'open', confirmed: true, since: 'before-publication', log: 'service-route', idleWake: 'not-established' },
   );
   assert.equal(created.listening.agent?.mode, 'on-demand');
-  assert.match(created.next, /^Run `tendril listen notes --timeout 45` now/u);
+  assert.match(created.next, /^Run `tendril listen notes --stay` now/u);
   assert.ok(((await servedVersion('notes')) ?? 0) > 0, 'and then it is served');
   assert.equal((await ok<ListenResult>(['listen', 'notes', '--timeout', '0'])).heard.length, 0, 'the agent’s own creation is not a person writing');
 
@@ -217,6 +217,20 @@ test('an agent hears its page from creation, through the service when its networ
   assert.deepEqual(heard(await ok<ListenResult>(['listen', 'notes', '--timeout', '30', '--replay-pending'])), ['still there?'], 'a lost output is returned again');
   assert.deepEqual(heard(await ok<ListenResult>(['listen', 'notes', '--timeout', '0'])), []);
 
+  // Where nothing wakes the agent it stays on the page, round after round
+  type Round = ListenResult & { repeated?: boolean; stay: { state: string; reason?: string; round?: number } };
+  const stay = (...more: string[]) => ok<Round>(['listen', 'notes', '--stay', '--agent-session', 'staying', ...more]);
+  const staying = stay('--timeout', '60');
+  await write('do you stay?');
+  const round = await staying;
+  assert.deepEqual([heard(round), round.stay.state, round.stay.round], [['do you stay?'], 'on', 2]);
+  const lost = await stay('--round', '1', '--timeout', '30');
+  assert.deepEqual([heard(lost), lost.repeated], [['do you stay?'], true], 'a round whose output was lost');
+  const empty = await stay('--round', '2', '--timeout', '2');
+  assert.deepEqual([heard(empty), empty.timedOut, empty.stay.round], [[], true, 3]);
+  const left = await ok<Round>(['listen', 'notes', '--leave', '--agent-session', 'staying']);
+  assert.deepEqual([left.stay.state, left.stay.reason], ['ended', 'left']);
+
   // An agent program that was cut off starts again with the next command, and opens the page it knew
   const daemon = await jsonFile<{ pid: number }>(join(app, '.tendriller/agent/daemon.json'));
   process.kill(daemon.pid, 'SIGKILL');
@@ -235,7 +249,7 @@ test('an agent hears its page from creation, through the service when its networ
   const first = await starter<CreatedPageResult>(['init', 'steps']);
   const again = await starter<CreatedPageResult>(['init', 'steps']);
   assert.deepEqual([first.listening.state, first.listening.confirmed, first.resumed], ['open', true, undefined]);
-  assert.match(first.next, /^Run `tendril listen steps --timeout 45` now/u);
+  assert.match(first.next, /^Run `tendril listen steps --stay` now/u);
   assert.deepEqual([again.resumed, again.creator, again.listening.confirmed], [true, first.creator, true]);
   await starter(['deploy', 'steps']);
   await starter(['new', 'leaflet', '--template', 'notes', '--name', 'Leaflet', '--agent-handle', 'leaflet-maker', '--passive']);
