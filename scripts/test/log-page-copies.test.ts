@@ -280,7 +280,7 @@ test('a new page that bound its releases topic with its own topics publishes its
   await background;
   const bindings = await initialReleaseBindings(app);
   assert.deepEqual(bindings.map(b => [b.domain, b.topic]), [['app', releasesTopic('app')]]);
-  assert.ok((await app.session.bindTopics(bindings)).every(res => res.ok));
+  assert.ok((await app.session.bindTopics(bindings)).every((res: { ok: boolean }) => res.ok));
   assert.deepEqual(await initialReleaseBindings(app), [], 'nothing to bind once it is');
   const publish = privateReleaseExtensions(app).methods['privatePub.publish'];
   const files = Array.from({ length: 9 }, (_, i) => ({ path: `part-${i}.mjs`, bytes: new TextEncoder().encode(`export default ${i};`) }));
