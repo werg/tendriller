@@ -282,7 +282,7 @@ async function benchGroupsAndEncryptedReleases() {
   const groups = { team: { members: ['owner', 'account:acct:collab'], topics: ['team'] } };
   const imports = { ...notesImports, 'app/team': notesImports['app/notes'] };
   const topics = { ...notesTopics, team: { module: 'app/team', initialState: [] } };
-  const open = async acct => {
+  const open = async (acct: string) => {
     const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(acct) });
     await page.background;
     return page;

@@ -513,6 +513,7 @@ test('Live-LogService Tunnel Direct WebRTC DataChannel fast path: zero-relay lar
 test('Tunnel direct DataChannel: async connecting->open reuses one stream across 10 concurrent requests, and IPC attachNativeSession bridges owner.rtc end-to-end', { timeout: 120_000 }, async t => {
   const { tempDir } = await import('./helpers/temp-dir.ts');
   const { createNativeAttachmentKey, createNativeSessionSupervisor, attachNativeSession } = await import('../../session/native.ts');
+  type NativeOwnerSession = import('../../session/native.ts').NativeSessionOwner['session'];
 
   const httpServer = createServer((req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -590,7 +591,7 @@ test('Tunnel direct DataChannel: async connecting->open reuses one stream across
     profileId: 'tunnel-ipc-profile',
     bindings: [{ id: 'cli-tunnel', token, policy: { capabilities: ['signals', 'queries', 'commands'] } }],
     openOwner: () => ({
-      session: { ...ownerSession, applicationId: appId } as unknown as Parameters<typeof createNativeSessionSupervisor>[0]['openOwner'] extends (...args: never[]) => infer R ? Awaited<R>['session'] : never,
+      session: { ...ownerSession, applicationId: appId } as unknown as NativeOwnerSession,
       rtc: replayingPeersA,
       attach: () => () => {},
       close: async () => {},
