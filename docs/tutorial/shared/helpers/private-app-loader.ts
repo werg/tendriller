@@ -100,11 +100,15 @@ async function mountInServiceWorker(
   // that arrived meanwhile instead of needlessly choosing the Blob fallback.
   const sw = (typeof navigator !== 'undefined' && navigator.serviceWorker?.controller) || await controller;
   if (!sw) return false;
-  const files = [...filesMap.entries()].map(([path, entry]) => ({
-    path,
-    bytes: patch && /\.m?js$/u.test(path) ? new TextEncoder().encode(patch(path, new TextDecoder().decode(entry.bytes))) : entry.bytes,
-    type: entry.type,
-  }));
+  const files = [...filesMap.entries()].map(([path, entry]) => {
+    let bytes = entry.bytes;
+    if (patch && /\.m?js$/u.test(path)) {
+      const source = new TextDecoder().decode(entry.bytes);
+      const patched = patch(path, source);
+      if (patched !== source) bytes = new TextEncoder().encode(patched);
+    }
+    return { path, bytes, type: entry.type };
+  });
   return new Promise<boolean>(resolve => {
     const channel = new MessageChannel();
     const timer = setTimeout(() => resolve(false), 1000);
@@ -995,10 +999,24 @@ export async function bootPrivateApp({
     const defaultBranchTarget = resolveEncryptedBranch({ publicationsByGroup, ...idCtx })?.branch ?? null;
     window.addEventListener('hashchange', () => {
       const next = parseFragmentBranch();
-      const target = next ? (available.some(b => b.branch === next) ? next : null) : defaultBranchTarget;
-      if (target && target !== branch) {
-        location.reload();
+      if (!next) {
+        if (defaultBranchTarget && defaultBranchTarget !== branch) location.reload();
+        return;
       }
+      if (next === branch) return;
+      if (available.some(b => b.branch === next)) {
+        location.reload();
+        return;
+      }
+      // Re-check live releases so confidential branches published or synced after boot switch without a manual refresh.
+      void readPrivateList(session).then(latest => {
+        const refreshed = resolveEncryptedBranch({
+          publicationsByGroup: latest.publicationsByGroup,
+          ...resolveIdentityContext(session, latest, idCtx),
+          fragmentBranch: next,
+        });
+        if (refreshed?.branch === next && parseFragmentBranch() === next) location.reload();
+      }).catch(() => {});
     });
   }
 

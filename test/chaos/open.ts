@@ -35,7 +35,7 @@ async function openVisitor(world: ChaosWorld, runtime: ChaosRuntime, { profile, 
     throw Error(`The open page did not let an anonymous visitor write (HTTP ${response?.status() ?? '?'}, ${page.url()}): ${body} ${JSON.stringify(await readTabState(page).then(({ html: _h, ...state }) => state).catch((error: Error) => error.message)).slice(0, 300)}`);
   }
   const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
-  if (/^[a-f0-9]{3904}$/.test(key)) runtime.knownDevices.add(key);
+  if (/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/.test(key)) runtime.knownDevices.add(key);
   sample(runtime, 'open.visitReady', Date.now() - started);
   return { device: key || null, ms: Date.now() - started };
 }

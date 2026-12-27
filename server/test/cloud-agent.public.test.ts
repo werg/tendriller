@@ -1,141 +1,480 @@
-import { env } from 'cloudflare:workers';
-import { describe, expect, it, vi } from 'vitest';
-import { connectLogService, createLog, createLogIdentity, LogApplicationSession, MemoryBytesStore } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
-import { CLOUD_AGENT_MODEL, parseCloudAgentResult, reserveCloudAgentRequest } from '../src/cloud-agent';
-import { applyPlanToAccount } from '../src/billing/entitlements';
-import { sha256Hex } from '../src/ids';
-import { create, inDO, req } from './helpers';
+/**
+ * End-to-end integration tests for account-owned cross-tendril Cloud Agents
+ * powered by `@earendil-works/pi-durable`, encrypted BYOK keys, Workers AI
+ * modern tool-calling models (`@cf/openai/gpt-oss-120b`), cross-tendril
+ * Chronolog tools, quotas, trigger policies, and public demo replacement.
+ */
+import { env } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
+import { describe, expect, it, vi } from "vitest";
+import {
+  connectLogService,
+  createLog,
+  createLogIdentity,
+  LogApplicationSession,
+  MemoryBytesStore,
+} from "@chronolog/peer-session/log-service";
+import { QuickJsSandbox } from "@chronolog/peer-session/kernel";
+import quickJsWasm from "@jitl/quickjs-ng-wasmfile-release-sync/wasm";
+import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
+import type { CloudAgent } from "../src/cloud-agents/durable-agent";
+import {
+  createAccountCredentialStore,
+  deleteAccountLlmKey,
+  listAccountLlmKeys,
+  saveAccountLlmKey,
+} from "../src/cloud-agents/keys";
+import { parseWorkersAiResponse } from "../src/cloud-agents/models";
+import {
+  attachCloudAgentToPage,
+  createCloudAgent,
+  deleteCloudAgent,
+  detachCloudAgentFromPage,
+  getCloudAgentHistory,
+  invokeAccountCloudAgent,
+  listCloudAgents,
+  resetCloudAgentConversation,
+  updateCloudAgent,
+} from "../src/cloud-agents/service";
+import { DEFAULT_WORKERS_AI_MODEL, type CloudAgentRecord } from "../src/cloud-agents/types";
+import { sha256Hex } from "../src/ids";
+import { createOwnerPage } from "../src/owner-pages";
+import { route } from "../src/router";
+import { BASE, create, inDO, req } from "./helpers";
 
 const newId = () => crypto.randomUUID();
 const errorCode = async (response: Response) => (await response.json<{ error: { code: string } }>()).error.code;
-const completion = (data: unknown) => ({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(data), tool_calls: [] } }] });
 
-describe('@cloud coding', () => {
-  it('accepts only a bounded answer and one safe proposed basename', () => {
-    const requestId = newId();
-    const sample = { answer: 'Review the draft.', file: { name: 'cycle.mjs', content: 'export const n = 1;' } };
-    expect(parseCloudAgentResult(completion(sample), requestId)).toEqual({ requestId, model: CLOUD_AGENT_MODEL, ...sample });
-    for (const bad of [
-      { ...sample, command: 'publish' }, { answer: '✦'.repeat(501) },
-      { ...sample, file: { ...sample.file, name: '../cycle.mjs' } },
-      { ...sample, file: { ...sample.file, name: 'cycle.mjs\n' } },
-      { ...sample, file: { ...sample.file, content: '\n'.repeat(10_000) } },
-      { ...sample, file: { ...sample.file, content: '\0' } },
-      { ...sample, file: { ...sample.file, name: 'client.sh' } },
-    ]) expect(() => parseCloudAgentResult(completion(bad), requestId)).toThrow();
-    expect(() => parseCloudAgentResult({ choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [{}] } }] }, requestId)).toThrow();
+async function makeAccount(plan: "free" | "pro" | "team" = "pro") {
+  const id = newId();
+  const email = `${id.slice(0, 8)}@example.test`;
+  await env.ACCOUNTS.prepare("INSERT INTO accounts(id, created_at, email) VALUES (?, ?, ?)").bind(id, Date.now(), email).run();
+  await applyPlanToAccount(env, id, plan);
+  return { id, email };
+}
+
+describe("Cloud Agents (pi-durable)", () => {
+  it("encrypts BYOK provider keys at rest, validates SSRF-safe base URLs, and unseals into CredentialStore", async () => {
+    const acct = await makeAccount("pro");
+    const saved = await saveAccountLlmKey(env, acct.id, {
+      provider: "anthropic",
+      apiKey: "sk-ant-api03-supersecretvalue1234",
+      label: "Prod Claude",
+    });
+    expect(saved.provider).toBe("anthropic");
+    expect(saved.key_hint).toBe("sk-ant-…1234");
+    expect(saved.key_hint).not.toContain("supersecret");
+
+    // Stored column in D1 must not contain plaintext key
+    const rawRow = await env.ACCOUNTS.prepare(
+      "SELECT sealed_key FROM account_llm_keys WHERE account_id = ? AND provider = ?",
+    ).bind(acct.id, "anthropic").first<{ sealed_key: string }>();
+    expect(rawRow?.sealed_key).toBeTruthy();
+    expect(rawRow!.sealed_key).not.toContain("supersecret");
+
+    // Listing never exposes plaintext
+    const list = await listAccountLlmKeys(env, acct.id);
+    expect(list).toHaveLength(1);
+    expect(list[0]!.key_hint).toBe("sk-ant-…1234");
+
+    // CredentialStore unseals strictly in RAM
+    const store = createAccountCredentialStore(env, acct.id);
+    const cred = await store.read("anthropic");
+    expect(cred).toEqual({ type: "api_key", key: "sk-ant-api03-supersecretvalue1234" });
+
+    // SSRF guard blocks localhost & private IP base URLs
+    for (const badUrl of [
+      "http://api.openai.com/v1",
+      "https://localhost:8080/v1",
+      "https://127.0.0.1/v1",
+      "https://169.254.169.254/latest",
+      "https://10.0.0.1/v1",
+    ]) {
+      await expect(saveAccountLlmKey(env, acct.id, {
+        provider: "openai-compatible",
+        apiKey: "sk-custom-1234567890",
+        baseUrl: badUrl,
+      })).rejects.toMatchObject({ status: 400 });
+    }
+
+    // Valid custom OpenAI-compatible HTTPS URL succeeds
+    const custom = await saveAccountLlmKey(env, acct.id, {
+      provider: "openai-compatible",
+      apiKey: "sk-custom-9876543210",
+      baseUrl: "https://api.together.xyz/v1",
+    });
+    expect(custom.base_url).toBe("https://api.together.xyz/v1");
+
+    expect(await deleteAccountLlmKey(env, acct.id, "anthropic")).toBe(true);
+    expect(await store.read("anthropic")).toBeUndefined();
   });
 
-  it('atomically deduplicates and bounds account and shared page reservations', async () => {
-    const db = env.ACCOUNTS;
-    const a = newId(), target = newId(), duplicate = newId(), now = Date.now() - 86400000;
-    const hash = 'a'.repeat(64);
-    const claim = (account: string, page: string, id = newId()) => reserveCloudAgentRequest(db, account, page, id, hash, 8, now);
-    const complete = (page: string) => db.prepare("UPDATE cloud_agent_requests SET status='failed' WHERE page_id=? AND status='pending'").bind(page).run();
-    expect((await Promise.all(Array.from({ length: 10 }, () => claim(a, target, duplicate)))).filter(Boolean)).toHaveLength(1);
-    expect(await claim(a, newId())).toBe(false);
-    await complete(target);
-    expect(await claim(a, target, duplicate)).toBe(false);
-    for (let i = 1; i < 8; i++) {
-      const page = newId();
-      expect(await claim(a, page)).toBe(true);
-      await complete(page);
-    }
-    expect(await claim(a, newId())).toBe(false);
-    // Separate page and service budgets from the account test above.
-    await db.prepare("DELETE FROM cloud_agent_requests WHERE account_id=?").bind(a).run();
-    const page = newId();
-    for (let batch = 0; batch < 8; batch++) {
-      expect((await Promise.all(Array.from({ length: 6 }, () => claim(newId(), page)))).filter(Boolean)).toHaveLength(3);
-      await complete(page);
-    }
-    expect(await claim(newId(), page)).toBe(false);
-    expect(await claim(newId(), newId())).toBe(false);
+  it("parses modern Workers AI OpenAI-compatible tool calls and reasoning responses cleanly", () => {
+    const parsed = parseWorkersAiResponse({
+      id: "resp_1",
+      choices: [{
+        finish_reason: "tool_calls",
+        message: {
+          content: "<think>Checking attached tendrils</think>Let me inspect your workspace.",
+          tool_calls: [{
+            id: "call_1",
+            type: "function",
+            function: { name: "list_attached_tendrils", arguments: "{}" },
+          }],
+        },
+      }],
+      usage: { prompt_tokens: 120, completion_tokens: 45 },
+    });
+    expect(parsed.stopReason).toBe("toolUse");
+    expect(parsed.thinking).toBe("Checking attached tendrils");
+    expect(parsed.text).toBe("Let me inspect your workspace.");
+    expect(parsed.toolCalls).toHaveLength(1);
+    expect(parsed.toolCalls[0]).toMatchObject({ id: "call_1", name: "list_attached_tendrils", arguments: {} });
+    expect(parsed.usage).toMatchObject({ input: 120, output: 45, totalTokens: 165 });
   });
 
-  it('requires page authorization, direct address and entitlement, and replays only the requester’s result', { timeout: 55_000 }, async () => {
+  it("enforces Free/Pro/Team agent caps, handle validation, CRUD, and cross-tendril attachments", async () => {
+    const freeAcct = await makeAccount("free");
+    await expect(createCloudAgent(env, freeAcct.id, { handle: "atlas" })).rejects.toMatchObject({
+      status: 402,
+      code: "quota_exceeded",
+    });
+
+    const proAcct = await makeAccount("pro");
+    // Reserved handles rejected
+    await expect(createCloudAgent(env, proAcct.id, { handle: "agent" })).rejects.toMatchObject({
+      status: 400,
+      code: "reserved_handle",
+    });
+
+    const a1 = await createCloudAgent(env, proAcct.id, {
+      handle: "atlas",
+      bio: "Workspace architect",
+      provider: "workers-ai",
+      modelId: DEFAULT_WORKERS_AI_MODEL,
+      dailyTurnCap: 25,
+    });
+    expect(a1.handle).toBe("atlas");
+    expect(a1.model_id).toBe(DEFAULT_WORKERS_AI_MODEL);
+    expect(a1.public_key.length).toBeGreaterThan(100);
+
+    // Duplicate handle rejected
+    await expect(createCloudAgent(env, proAcct.id, { handle: "atlas" })).rejects.toMatchObject({
+      status: 409,
+      code: "handle_taken",
+    });
+
+    const a2 = await createCloudAgent(env, proAcct.id, { handle: "reviewer", provider: "anthropic", modelId: "claude-sonnet-4-6" });
+    const a3 = await createCloudAgent(env, proAcct.id, { handle: "ops", provider: "workers-ai", modelId: "@cf/qwen/qwen3-30b-a3b-fp8" });
+    expect(a2.is_byok).toBe(true);
+    expect(a3.model_id).toBe("@cf/qwen/qwen3-30b-a3b-fp8");
+
+    // 4th agent exceeds Pro cap (3)
+    await expect(createCloudAgent(env, proAcct.id, { handle: "fourth" })).rejects.toMatchObject({
+      status: 403,
+      code: "quota_exceeded",
+    });
+
+    // Update model & instructions
+    const updated = await updateCloudAgent(env, proAcct.id, a1.id, {
+      modelId: "@cf/zai-org/glm-4.7-flash",
+      instructions: "Always verify with SQL first.",
+    });
+    expect(updated.model_id).toBe("@cf/zai-org/glm-4.7-flash");
+    expect(updated.instructions).toBe("Always verify with SQL first.");
+
+    // Delete frees a slot
+    expect(await deleteCloudAgent(env, proAcct.id, a3.id)).toBe(true);
+    expect(await listCloudAgents(env, proAcct.id)).toHaveLength(2);
+  });
+
+  it("executes multi-step tool-calling turns via pi-durable CloudAgent DO across attached tendrils, persists history, and enforces quotas", { timeout: 60_000 }, async () => {
+    const h1 = await create();
+    await applyPlanToAccount(env, h1.account!, "pro");
+    const h2 = await createOwnerPage(env, h1.account!, { name: "Second Tendril" });
+
+    // Initialize h1's Chronolog log so describe_application reads live log state
+    const base1 = h1.page_url.endsWith("/") ? h1.page_url : `${h1.page_url}/`;
+    const host1 = connectLogService(`${base1}_tendril/log`, { fetch: (input, init) => req(input, init) });
+    const owner = createLogIdentity();
+    const genesis1 = await createLog(host1, {
+      creator: owner,
+      creatorAccountId: h1.account!,
+      domains: [{ domain: "site", privacy: { content: "public" }, isDefaultDomain: true, topics: ["notes"] }],
+    });
+    const app1 = await LogApplicationSession.open({
+      genesis: genesis1,
+      identity: owner,
+      host: host1,
+      store: new MemoryBytesStore(),
+      syncIntervalMs: 0,
+      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
+    });
+    await app1.sync();
+
+    try {
+      const agent = await createCloudAgent(env, h1.account!, {
+        handle: "pilot",
+        bio: "Cross-tendril engineer",
+        provider: "workers-ai",
+        modelId: DEFAULT_WORKERS_AI_MODEL,
+        dailyTurnCap: 2,
+      });
+
+      await attachCloudAgentToPage(env, h1.account!, agent.id, {
+        pageId: h1.id,
+        triggerPolicy: "owner_only",
+        capabilities: { read: true, write: true, os: true, source: true, desktop: true, publish: false, createPages: false },
+      });
+      await attachCloudAgentToPage(env, h1.account!, agent.id, {
+        pageId: h2.id,
+        triggerPolicy: "members",
+        capabilities: { read: true, write: false, os: true, source: true, desktop: false, publish: false, createPages: false },
+      });
+
+      const rawAgent = await env.ACCOUNTS.prepare("SELECT * FROM cloud_agents WHERE id = ?").bind(agent.id).first<CloudAgentRecord>();
+      expect(rawAgent).toBeTruthy();
+
+      // Mock Workers AI: turn 1 calls list_attached_tendrils + describe_application, then responds
+      let callCount = 0;
+      const aiMock = vi.fn(async (_model: string, input: Record<string, unknown>) => {
+        callCount++;
+        const msgs = (input.messages as Array<{ role: string; content?: string }>) ?? [];
+        const hasToolResult = msgs.some(m => m.role === "tool");
+        if (!hasToolResult && callCount === 1) {
+          return {
+            choices: [{
+              finish_reason: "tool_calls",
+              message: {
+                content: "",
+                tool_calls: [
+                  { id: "tc_1", type: "function", function: { name: "list_attached_tendrils", arguments: "{}" } },
+                  { id: "tc_2", type: "function", function: { name: "describe_application", arguments: JSON.stringify({ pageId: h1.id }) } },
+                ],
+              },
+            }],
+            usage: { prompt_tokens: 200, completion_tokens: 40 },
+          };
+        }
+        const toolResults = msgs.filter(m => m.role === "tool").map(m => m.content ?? "").join("\n");
+        return {
+          choices: [{
+            finish_reason: "stop",
+            message: {
+              content: toolResults.includes(h2.id)
+                ? `Verified both tendrils: ${h1.id} and ${h2.id}.`
+                : `Completed turn ${callCount}.`,
+            },
+          }],
+          usage: { prompt_tokens: 300, completion_tokens: 30 },
+        };
+      });
+
+      // Inject AI mock directly into the CloudAgent Durable Object instance
+      const agentStub = env.CLOUD_AGENT!.get(env.CLOUD_AGENT!.idFromName(agent.id));
+      await runInDurableObject(agentStub as DurableObjectStub<CloudAgent>, instance => {
+        instance.env = { ...instance.env, AI: { run: aiMock } };
+      });
+
+      // Check GET _tendril/agents/cloud reflects the attached @pilot agent
+      const origin1 = new URL(base1).origin;
+      const cloudUrl = `${base1}_tendril/agents/cloud`;
+      const avail = await (await req(cloudUrl)).json<{ available: boolean; agents: Array<{ handle: string; model: string }> }>();
+      expect(avail.available).toBe(true);
+      expect(avail.agents).toHaveLength(1);
+      expect(avail.agents[0]).toMatchObject({ handle: "pilot", model: DEFAULT_WORKERS_AI_MODEL });
+
+      // Invoke @pilot directly via page endpoint (`POST _tendril/agents/cloud/pilot`)
+      const reqId1 = newId();
+      const postRes = await req(`${cloudUrl}/pilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin1 },
+        body: JSON.stringify({ requestId: reqId1, text: "@pilot Inspect both attached tendrils." }),
+      });
+      expect(postRes.status, await postRes.clone().text()).toBe(200);
+      const turn1 = await postRes.json<{
+        ok: boolean;
+        reply: string;
+        toolCalls: Array<{ name: string }>;
+        modelId: string;
+        usage: { totalTokens: number };
+      }>();
+      expect(turn1.ok).toBe(true);
+      expect(turn1.modelId).toBe(DEFAULT_WORKERS_AI_MODEL);
+      expect(turn1.toolCalls.map(t => t.name)).toEqual(["list_attached_tendrils", "describe_application"]);
+      expect(turn1.reply).toContain(h1.id);
+      expect(turn1.reply).toContain(h2.id);
+      expect(turn1.usage.totalTokens).toBeGreaterThan(0);
+
+      // Idempotent replay with same requestId returns cached result without re-invoking AI
+      const callsAfterTurn1 = aiMock.mock.calls.length;
+      const replayRes = await req(`${cloudUrl}/pilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin1 },
+        body: JSON.stringify({ requestId: reqId1, text: "@pilot Inspect both attached tendrils." }),
+      });
+      expect(replayRes.status).toBe(200);
+      expect(aiMock.mock.calls.length).toBe(callsAfterTurn1);
+
+      // Conflicting prompt with same requestId -> 409 request_conflict
+      const conflictRes = await req(`${cloudUrl}/pilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin1 },
+        body: JSON.stringify({ requestId: reqId1, text: "@pilot Different prompt!" }),
+      });
+      expect(await errorCode(conflictRes)).toBe("request_conflict");
+
+      // Monthly hosted turn usage metered in usage_periods
+      const entAfter1 = await getAccountEntitlements(env, h1.account!);
+      expect(entAfter1.usage.cloudAgentTurns).toBe(1);
+
+      // Durable history persisted inside CloudAgent DO SQLite
+      const history = await getCloudAgentHistory(env, h1.account!, agent.id, h1.id, "main", 20) as {
+        conversationId: string;
+        entries: Array<{ role: string }>;
+      };
+      expect(history.conversationId).toBeTruthy();
+      expect(history.entries.some(e => e.role === "user")).toBe(true);
+      expect(history.entries.some(e => e.role === "assistant")).toBe(true);
+      expect(history.entries.some(e => e.role === "toolResult")).toBe(true);
+
+      // Turn 2 succeeds (reaches dailyTurnCap = 2)
+      const turn2 = await invokeAccountCloudAgent(env, rawAgent!, {
+        pageId: h1.id,
+        room: "main",
+        prompt: "Second turn check.",
+      });
+      expect(turn2.ok).toBe(true);
+
+      // Turn 3 exceeds dailyTurnCap = 2 -> 429 daily_turn_cap_exceeded
+      await expect(invokeAccountCloudAgent(env, rawAgent!, {
+        pageId: h1.id,
+        room: "main",
+        prompt: "Third turn should hit daily cap.",
+      })).rejects.toMatchObject({ status: 429, code: "daily_turn_cap_exceeded" });
+
+      // Reset conversation works cleanly
+      const resetRes = await resetCloudAgentConversation(env, h1.account!, agent.id, h1.id, "main") as { ok: boolean; reset: boolean };
+      expect(resetRes.ok).toBe(true);
+      expect(resetRes.reset).toBe(true);
+
+      // Trigger policy owner_only blocks another signed-in visitor on h1 (even when h1 is open-write)
+      await app1.setOpenRole("writer");
+      const visitor = newId();
+      const visitorSecret = newId();
+      const visitorHash = await sha256Hex(visitorSecret);
+      await env.ACCOUNTS.prepare("INSERT INTO accounts(id, created_at, email) VALUES (?, ?, ?)").bind(visitor, Date.now(), `${visitor}@example.test`).run();
+      await inDO(h1.id, t => t.db.run(
+        "INSERT INTO page_sessions(hash, account_id, role, expires_at) VALUES (?, ?, ?, ?)",
+        visitorHash, visitor, "guest", t.now() + 60_000,
+      ));
+      const visitorHeaders = { Cookie: `__Host-tendril=${visitorSecret}`, Origin: origin1 };
+      const denied = await req(`${cloudUrl}/pilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...visitorHeaders },
+        body: JSON.stringify({ requestId: newId(), text: "@pilot Hello?" }),
+      });
+      expect(denied.status).toBe(403);
+
+      // Paranoid mode disables Cloud Agents on the page completely
+      await app1.setAdmissionMode("approval");
+      const paranoidAvail = await (await req(cloudUrl)).json<{ available: boolean; reason: string }>();
+      expect(paranoidAvail).toMatchObject({ available: false, reason: "paranoid_mode" });
+      const paranoidPost = await req(`${cloudUrl}/pilot`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin1 },
+        body: JSON.stringify({ requestId: newId(), text: "@pilot Still there?" }),
+      });
+      expect(await errorCode(paranoidPost)).toBe("paranoid_mode");
+
+      // Detach works
+      expect(await detachCloudAgentFromPage(env, h1.account!, agent.id, h2.id)).toBe(true);
+
+      // Dashboard HTML and account REST API render cleanly for signed-in Pro account
+      const cookie = h1.session!;
+      const dashRes = await route(new Request(`${BASE}/dashboard/cloud-agents`, {
+        headers: { Cookie: cookie },
+      }), env);
+      expect(dashRes.status).toBe(200);
+      const html = await dashRes.text();
+      expect(html).toContain("Cloud Agents");
+      expect(html).toContain("@pilot");
+      expect(html).toContain("Encrypted BYOK Provider Keys");
+
+      const apiListRes = await route(new Request(`${BASE}/api/account/cloud-agents`, {
+        headers: { Cookie: cookie },
+      }), env);
+      expect(apiListRes.status).toBe(200);
+      const apiList = await apiListRes.json<{ agents: Array<{ handle: string }>; defaultModel: string }>();
+      expect(apiList.defaultModel).toBe(DEFAULT_WORKERS_AI_MODEL);
+      expect(apiList.agents.some(a => a.handle === "pilot")).toBe(true);
+    } finally {
+      await app1.close();
+    }
+  });
+
+  it("routes public demo pages through pi-durable CloudAgent DO on modern @cf/openai/gpt-oss-120b instead of legacy Qwen2.5", { timeout: 60_000 }, async () => {
     const h = await create();
-    const base = h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`;
+    const base = h.page_url.endsWith("/") ? h.page_url : `${h.page_url}/`;
     const origin = new URL(base).origin;
-    const cloud = `${base}_tendril/agents/cloud`;
+    const cloudUrl = `${base}_tendril/agents/cloud`;
     const host = connectLogService(`${base}_tendril/log`, { fetch: (input, init) => req(input, init) });
     const owner = createLogIdentity();
-    const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!,
-      domains: [{ domain: 'site', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }],
+    const genesis = await createLog(host, {
+      creator: owner,
+      creatorAccountId: h.account!,
+      domains: [{ domain: "site", privacy: { content: "public" }, isDefaultDomain: true, topics: ["notes"] }],
     });
-    const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(),
-      syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
-    const ai = vi.fn(async () => ({response: JSON.stringify({ answer: 'Review this file.', file: { name: 'hello.mjs', content: 'export const welcome = "Hello";' } })}));
-    const setEnv = (sponsored = false, trial = false) => inDO(h.id, t => {
-      t.env = { ...t.env, AI: { run: ai }, CLOUD_AGENT_PAGE_IDS: h.id,
-        CLOUD_AGENT_TRIAL_PAGE_IDS: trial ? h.id : undefined,
-        CLOUD_AGENT_SPONSORED_PAGE_IDS: sponsored ? h.id : undefined };
+    const app = await LogApplicationSession.open({
+      genesis,
+      identity: owner,
+      host,
+      store: new MemoryBytesStore(),
+      syncIntervalMs: 0,
+      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
     });
-    const send = (body: { requestId: string; text: string }, headers: Record<string, string> = {}) =>
-      req(cloud, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin, ...headers }, body: JSON.stringify(body) });
+    const demoAi = vi.fn(async (model: string) => ({
+      choices: [{ finish_reason: "stop", message: { content: `Demo reply from ${model}` } }],
+      usage: { prompt_tokens: 50, completion_tokens: 15 },
+    }));
     try {
       await app.sync();
-      await app.setOpenRole('writer');
-      expect(await (await req(cloud)).json()).toMatchObject({ available: false, reason: 'disabled' });
-      await setEnv(true);
-      expect(await (await req(cloud)).json()).toMatchObject({ available: false, reason: 'premium_required' });
-      await setEnv(false, true);
-      expect(await (await req(cloud)).json()).toMatchObject({available:true, accountDailyLimit:3, sponsored:true, model:'@cf/qwen/qwen2.5-coder-32b-instruct'});
-      expect(await (await req(cloud, { anonymous:true })).json()).toMatchObject({available:false});
-      await setEnv();
-      expect(await (await req(cloud)).json()).toMatchObject({available:false, reason:'premium_required'});
-      await applyPlanToAccount(env, h.account!, 'pro');
-      await setEnv();
-      expect(await (await req(cloud)).json()).toMatchObject({ available: true, model: CLOUD_AGENT_MODEL, accountDailyLimit: 8, pageDailyLimit: 24 });
-      expect((await req(cloud, { anonymous: true })).status).toBe(200);
-      expect(await (await req(cloud, { anonymous: true })).json()).toMatchObject({ available: false, reason: 'participant_required' });
-      expect(await errorCode(await send({ requestId: newId(), text: 'I mentioned @cloud in a sentence' }))).toBe('invalid_request');
-      const input = { requestId: newId(), text: '@cloud Propose a hello module.' };
-      expect(await errorCode(await send(input, { Origin: 'https://other.example' }))).toBe('bad_origin');
-      expect(ai).not.toHaveBeenCalled();
-      const pending = { requestId: newId(), text: '@cloud Please propose the draft.' };
-      const digest = await sha256Hex('Please propose the draft.');
-      expect(await reserveCloudAgentRequest(env.ACCOUNTS, h.account!, h.id, pending.requestId, digest, 8, Date.now())).toBe(true);
-      expect(await errorCode(await send(pending))).toBe('request_pending');
-      expect(ai).not.toHaveBeenCalled();
-      await env.ACCOUNTS.prepare("UPDATE cloud_agent_requests SET status='failed' WHERE request_id=?").bind(pending.requestId).run();
-      const submitted = await send(input);
-      expect(submitted.status, await submitted.clone().text()).toBe(200);
-      const result = await submitted.json();
-      expect(result).toMatchObject({ requestId: input.requestId, model: CLOUD_AGENT_MODEL, file: { name: 'hello.mjs' } });
-      expect(await (await send(input)).json()).toEqual(result);
-      expect(await (await req(`${cloud}?requestId=${input.requestId}`)).json()).toEqual(result);
-      expect(await errorCode(await send({ ...input, text: '@cloud Propose different text.' }))).toBe('request_conflict');
-      expect(ai).toHaveBeenCalledTimes(1);
-      expect(ai).toHaveBeenCalledWith(CLOUD_AGENT_MODEL, expect.objectContaining({
-        messages: [{ role: 'system', content: expect.any(String) }, { role: 'user', content: 'Propose a hello module.' }],
-        max_tokens: 1200, stream: false, response_format: { type: 'json_object' },
-      }), expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      await app.setOpenRole("writer");
+      await inDO(h.id, t => {
+        t.env = {
+          ...t.env,
+          AI: { run: demoAi },
+          CLOUD_AGENT_PAGE_IDS: h.id,
+          CLOUD_AGENT_TRIAL_PAGE_IDS: h.id,
+        };
+      });
+      const demoAgentId = `demo_${h.id}_${h.account!}`;
+      const demoStub = env.CLOUD_AGENT!.get(env.CLOUD_AGENT!.idFromName(demoAgentId));
+      await runInDurableObject(demoStub as DurableObjectStub<CloudAgent>, instance => {
+        instance.env = { ...instance.env, AI: { run: demoAi } };
+      });
 
-      const visitor = newId(), secret = newId();
-      const hash = await sha256Hex(secret);
-      await env.ACCOUNTS.prepare('INSERT INTO accounts(id,created_at,email) VALUES(?,?,?)').bind(visitor, Date.now(), `${visitor}@example.test`).run();
-      await inDO(h.id, t => t.db.run('INSERT INTO page_sessions(hash,account_id,role,expires_at) VALUES(?,?,?,?)', hash, visitor, 'guest', t.now() + 60_000));
-      const heads = { Cookie: `__Host-tendril=${secret}`, Origin: origin };
-      expect(await (await req(cloud, { headers: heads })).json()).toMatchObject({ available: false, reason: 'premium_required' });
-      await setEnv(true);
-      expect(await (await req(cloud, { headers: heads })).json()).toMatchObject({ available: true, sponsored: true });
-      expect(await errorCode(await req(`${cloud}?requestId=${input.requestId}`, { headers: heads }))).toBe('request_not_found');
-      const sponsored = await send({ requestId: newId(), text: '@cloud Propose a second file.' }, heads);
-      expect(sponsored.status, await sponsored.clone().text()).toBe(200);
-      expect(ai).toHaveBeenCalledTimes(2);
-      const failed = { requestId: newId(), text: '@cloud Propose a file that cannot be returned.' };
-      ai.mockRejectedValueOnce(new Error('provider connection interrupted'));
-      expect(await errorCode(await send(failed))).toBe('provider_failed');
-      expect(await errorCode(await send(failed))).toBe('provider_failed');
-      expect(ai).toHaveBeenCalledTimes(3);
-      await app.setOpenRole('reader');
-      expect(await (await req(cloud, { headers: heads })).json()).toMatchObject({ available: false, reason: 'participant_required' });
-      await app.setAdmissionMode('approval');
-      expect(await (await req(cloud)).json()).toMatchObject({ available: false, reason: 'public_page_required' });
-      expect(ai).toHaveBeenCalledTimes(3);
-    } finally { await app.close(); }
+      const avail = await (await req(cloudUrl)).json<{ available: boolean; model: string; accountDailyLimit: number; sponsored: boolean }>();
+      expect(avail).toMatchObject({
+        available: true,
+        model: DEFAULT_WORKERS_AI_MODEL,
+        accountDailyLimit: 3,
+        sponsored: true,
+      });
+
+      const res = await req(cloudUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: origin },
+        body: JSON.stringify({ requestId: newId(), text: "@cloud Say hello from the modern model." }),
+      });
+      expect(res.status, await res.clone().text()).toBe(200);
+      const body = await res.json<{ ok: boolean; model: string; answer: string }>();
+      expect(body.ok).toBe(true);
+      expect(body.model).toBe(DEFAULT_WORKERS_AI_MODEL);
+      expect(body.answer).toContain(DEFAULT_WORKERS_AI_MODEL);
+      expect(demoAi).toHaveBeenCalledWith(DEFAULT_WORKERS_AI_MODEL, expect.any(Object), expect.any(Object));
+    } finally {
+      await app.close();
+    }
   });
 });

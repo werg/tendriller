@@ -13,11 +13,18 @@ const invalid = (
   (error: Thrown) => error.code === 'macho_signature_invalid' && pattern.test(error.message),
 );
 
-test('a valid ad-hoc Mach-O signature verifies: every 4 KiB page, the special slots, the executable segment', () => {
+test('a valid ad-hoc Mach-O signature verifies: every 4 KiB page (and 16 KiB on arm64), the special slots, the executable segment', () => {
   for (const cpu of ['arm64', 'x64'] as const) {
     const facts = verifyAdhocMachoSignature(adhocMachO({ cpu, text: 'NODE_SEA_FUSE' }), { cpu });
     assert.equal(facts.identifier, 'dev.tendriller.tendril'); assert.equal(facts.pages, 5);
   }
+  // Apple Silicon `codesign` hashes 16 KiB pages on arm64 executables; x64 stays 4 KiB only.
+  const arm16k = adhocMachO({ cpu: 'arm64', text: 'NODE_SEA_FUSE', pageLog2: 14 });
+  const facts16k = verifyAdhocMachoSignature(arm16k, { cpu: 'arm64' });
+  assert.equal(facts16k.identifier, 'dev.tendriller.tendril'); assert.equal(facts16k.pages, 2);
+  const tampered16k = Buffer.from(arm16k); tampered16k[17000] ^= 1;
+  invalid(tampered16k, /does not match its signed hash/, { cpu: 'arm64' });
+  invalid(adhocMachO({ cpu: 'x64', text: 'NODE_SEA_FUSE', pageLog2: 14 }), /4 KiB pages/, { cpu: 'x64' });
 });
 
 test('a changed byte in any covered page, or a signature for another CPU, is refused', () => {
@@ -32,7 +39,7 @@ test('a signature that is not ad hoc, is of an old CodeDirectory version, or who
   invalid(adhocMachO({ flags: 0 }), /not ad hoc/);
   invalid(adhocMachO({ version: 0x20100 }), /predates/);
   invalid(adhocMachO({ mutate: { directory: directory => { directory[37] = 1; } } }), /SHA-256/);
-  invalid(adhocMachO({ mutate: { directory: directory => { directory[39] = 13; } } }), /4 KiB pages/);
+  invalid(adhocMachO({ mutate: { directory: directory => { directory[39] = 13; } } }), /4 KiB or 16 KiB pages/);
   // hashOffset - 2 * 32 is the requirements slot: corrupt it.
   invalid(adhocMachO({ mutate: { directory: directory => { const hashOffset = directory.readUInt32BE(16); directory[hashOffset - 64] ^= 1; } } }), /special slot 2/);
   invalid(adhocMachO({ mutate: { directory: directory => { directory.writeBigUInt64BE(0n, 80); } } }), /executable segment/);

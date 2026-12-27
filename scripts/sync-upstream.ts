@@ -25,6 +25,7 @@ const LOCK_PATH = join(ROOT, 'package-lock.json');
 const NPM_PACKAGES = new Set([
   '@chronolog/peer-session',
   '@chronolog/pack',
+  '@chronolog/browser',
   '@chronolog/wasm-os',
   '@chronolog/wasm-os-tools',
   '@chronolog/wasm-os-apps',
@@ -33,6 +34,7 @@ const NPM_PACKAGES = new Set([
 const { values } = parseArgs({
   options: {
     chronolog: { type: 'string' },
+    browser: { type: 'string' },
     os: { type: 'string' },
     tools: { type: 'string' },
     apps: { type: 'string' },
@@ -74,12 +76,13 @@ if (values.chronolog) {
   npmPins.set('@chronolog/peer-session', values.chronolog);
   npmPins.set('@chronolog/pack', values.chronolog);
 }
+if (values.browser) npmPins.set('@chronolog/browser', values.browser);
 if (values.os) npmPins.set('@chronolog/wasm-os', values.os);
 if (values.tools) npmPins.set('@chronolog/wasm-os-tools', values.tools);
 if (values.apps) npmPins.set('@chronolog/wasm-os-apps', values.apps);
 
 if (npmPins.size === 0 && !values['os-release']) {
-  console.error('Usage: node scripts/sync-upstream.ts [--chronolog <ver>] [--os <ver>] [--tools <ver>] [--apps <ver>] [--os-release <tag>] [--wait-seconds 180] [--no-install]');
+  console.error('Usage: node scripts/sync-upstream.ts [--chronolog <ver>] [--browser <ver>] [--os <ver>] [--tools <ver>] [--apps <ver>] [--os-release <tag>] [--wait-seconds 180] [--no-install]');
   process.exit(1);
 }
 
@@ -117,11 +120,11 @@ if (values['os-release']) {
     }
     const ghUrl = asset.browser_download_url;
     const expectedSha = typeof asset.digest === 'string' && asset.digest.startsWith('sha256:') ? asset.digest.slice(7) : null;
-    const tarRes = await fetchWithRetry(ghUrl, { retry404Ms: 10_000 });
-    const bytes = Buffer.from(await tarRes.arrayBuffer());
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    if (expectedSha && sha256 !== expectedSha) {
-      throw new Error(`SHA-256 mismatch for ${asset.name}: expected ${expectedSha}, got ${sha256}`);
+    let sha256 = expectedSha;
+    if (!sha256) {
+      const tarRes = await fetchWithRetry(ghUrl, { timeoutMs: 300_000, retry404Ms: 10_000 });
+      const bytes = Buffer.from(await tarRes.arrayBuffer());
+      sha256 = createHash('sha256').update(bytes).digest('hex');
     }
     byName.set(name, { name, file: asset.name, url: ghUrl, sha256 });
     pkg.devDependencies[name] = `file:test/artifacts/external/${asset.name}`;

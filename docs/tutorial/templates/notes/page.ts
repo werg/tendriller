@@ -1,9 +1,5 @@
 import { describeAdmissionStatus, observeAdmission } from '@tendriller/kit/connection';
-import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
-import { mountReviewedMedia } from '@tendriller/kit/media/panel';
-import { createSignalRequests } from '@tendriller/kit/helpers/signal-request';
 import { mountDiagnosticsPanel, registerLifecycleFlush } from '@tendriller/kit/helpers/diagnostics-panel';
-import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 import { createOperationView } from '@tendriller/kit/helpers/operation-view';
 import { createMediaUrlCache } from '@tendriller/kit/helpers/lazy-media';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
@@ -68,7 +64,7 @@ interface NotesSnapshot extends Snapshot {
 const $ = (selector: string) => pageElement(selector);
 adoptDesign(document);
 const diagnostics = mountDiagnosticsPanel($('#diagnostics-slot'), { appName: 'Shared notes' });
-let telemetry: ReturnType<typeof mountDevTelemetry> | undefined;
+let telemetry: ReturnType<typeof import('@tendriller/kit/helpers/dev-telemetry').mountDevTelemetry> | undefined;
 let unregisterFlush: ReturnType<typeof registerLifecycleFlush> | undefined;
 // A 5xx, a dropped connection or a truncated body retries by itself with a notice; only a 404 is final.
 const configuration = await loadPublicConfiguration({ url: new URL('./configuration.json', import.meta.url) }), profileId = browserProfileId(configuration.applicationId);
@@ -91,12 +87,14 @@ let attachment: Attachment | undefined;
 let session: Attachment['session'] | undefined;
 let live: ReturnType<typeof createLiveView> | undefined;
 let devices: ReturnType<typeof mountDevices> | undefined;
-let pageForks: ReturnType<typeof mountPageForks> | undefined;
+let pageForks: ReturnType<typeof import('@tendriller/kit/helpers/forks-view').mountPageForks> | undefined;
+let pageForksLoading: Promise<ReturnType<typeof import('@tendriller/kit/helpers/forks-view').mountPageForks> | undefined> | null = null;
 let stopAdmission: ReturnType<typeof observeAdmission> | undefined;
 let agent: ReturnType<typeof createAgentSuggestions> | undefined;
-let media: ReturnType<typeof mountReviewedMedia> | undefined;
+let media: ReturnType<typeof import('@tendriller/kit/media/panel').mountReviewedMedia> | undefined;
+let mediaLoading: Promise<ReturnType<typeof import('@tendriller/kit/media/panel').mountReviewedMedia> | undefined> | null = null;
 let mediaUrls: ReturnType<typeof createMediaUrlCache> | undefined;
-let appRequests: ReturnType<typeof createSignalRequests> | undefined;
+let appRequests: ReturnType<typeof import('@tendriller/kit/helpers/signal-request').createSignalRequests> | undefined;
 let me: ReturnType<typeof bindSessionIdentity> | null = null;
 let notes: Note[] = [];
 let lastSnapshot: NotesSnapshot | null = null;
@@ -325,6 +323,31 @@ const SYSTEM: Record<string, [title: string, subtitle: string]> = {
   forks: ['Versions & forks', 'Make your own copy of this page.'],
   diagnostics: ['Diagnostics', 'A snapshot of how this device is doing. Share it when asking for help.'],
 };
+function ensureForks() {
+  if (pageForks) return Promise.resolve(pageForks);
+  if (!session || shutDown) return Promise.resolve(undefined);
+  return (pageForksLoading ??= import('@tendriller/kit/helpers/forks-view').then(({ mountPageForks }) => {
+    if (shutDown || !session) return undefined;
+    pageForks = mountPageForks({ root: $('#forks'), session, configuration: /** @type {Parameters<typeof mountPageForks>[0]['configuration']} */ (configuration) });
+    return pageForks;
+  }).catch(() => { pageForksLoading = null; return undefined; }));
+}
+
+function ensureMedia() {
+  if (media) return Promise.resolve(media);
+  if (!session || shutDown) return Promise.resolve(undefined);
+  return (mediaLoading ??= import('@tendriller/kit/media/panel').then(({ mountReviewedMedia }) => {
+    if (shutDown || !session) return undefined;
+    media = mountReviewedMedia({
+      container: $('#media-panel'), session, runtime: window.tendril, inferenceParticipantKey: configuration.optionalAnalysisPeer,
+      getContext: () => live?.snapshot ? { revision: live.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },
+      blocked: !submission.snapshot.canSubmit, prepareCommit: prepareEvidence, commit: commitEvidence,
+      onVoiceDraft: text => { note.setValue([noteInput.value, text].filter(Boolean).join('\n')); retainEditor(); renderComposer(); attach.close(); toast('Added to your note'); },
+    });
+    return media;
+  }).catch(() => { mediaLoading = null; return undefined; }));
+}
+
 const system = mountSheet({
   path: '/system', title: id => SYSTEM[id]?.[0] ?? 'Not found',
   onClose(id) { if (id === 'devices') autoOpenedDevices = false; },
@@ -333,7 +356,7 @@ const system = mountSheet({
     if (!node) { body.append(emptyState({ icon: 'search', title: 'Nothing here', body: 'This link points to a part of the app that doesn’t exist.' })); return; }
     sheet.setSubtitle(SYSTEM[id]?.[1] ?? '');
     body.append(node);
-    if (id === 'forks') void pageForks?.refresh().catch(() => {});
+    if (id === 'forks') void ensureForks().then(mounted => mounted?.refresh()).catch(() => {});
     return () => $('#parking')?.append(node);
   },
 });
@@ -341,7 +364,8 @@ const attach = mountSheet({
   path: '/attach', title: id => (id === 'voice' ? 'Dictate a note' : 'Add a photo'),
   render(id, body, sheet) {
     const panel = $('#media-panel');
-    if (!media || !panel) { body.append(emptyState({ icon: 'clock', title: 'One moment', body: 'Your notebook is still opening. Try again in a second.' })); return; }
+    if (!session || !panel) { body.append(emptyState({ icon: 'clock', title: 'One moment', body: 'Your notebook is still opening. Try again in a second.' })); return; }
+    void ensureMedia();
     sheet.setSubtitle(id === 'voice' ? 'Speak, check the words, then add them to your note.' : 'Give it a caption so everyone knows what they’re looking at.');
     $('#media-photo').hidden = id === 'voice'; $('#media-voice').hidden = id !== 'voice';
     body.append(panel);
@@ -660,15 +684,11 @@ async function connect() {
     window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
     window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
     window.tendril.transport.install(session);
-    const mounted = mountDevTelemetry({ session, runtime: window.tendril });
-    telemetry = mounted;
-    unregisterFlush = registerLifecycleFlush(() => mounted.sendSnapshot());
     devices = mountDevices({
       root: $('#devices'), session, pageUrl: pageApiBase(configuration), storage, configuration,
       onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
       onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } },
     });
-    pageForks = mountPageForks({ root: $('#forks'), session, configuration: configuration as Parameters<typeof mountPageForks>[0]['configuration'] });
     mediaUrls = createMediaUrlCache(session);
     agent = createAgentSuggestions(session);
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });
@@ -680,16 +700,26 @@ async function connect() {
     const liveView = createLiveView(source, captured => readNotes(captured, shown + 1), { onError: showViewError });
     live = liveView;
     liveView.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); renderNotes(snapshot); });
-    media = mountReviewedMedia({ container: $('#media-panel'), session, runtime: window.tendril, inferenceParticipantKey: configuration.optionalAnalysisPeer,
-      getContext: () => liveView.snapshot ? { revision: liveView.snapshot.revision, collection: 'shared-notes' } : { viewCurrent: false },
-      blocked: !submission.snapshot.canSubmit, prepareCommit: prepareEvidence, commit: commitEvidence,
-      onVoiceDraft: text => { note.setValue([noteInput.value, text].filter(Boolean).join('\n')); retainEditor(); renderComposer(); attach.close(); toast('Added to your note'); } });
-    appRequests = createSignalRequests(session, { peer: configuration.optionalAnalysisPeer });
-    Object.assign(window, { appRequests }); // for the page's console and the network checks
     for (const id of Object.keys(intents)) watchIntent(id);
     renderOutbox(); detail.refresh();
     try { await liveView.ready({ timeoutMs: 30_000 }); } catch (error) { showViewError(error); }
     window.tendril.ready();
+    // Load secondary non-critical panels (dev telemetry, signal requests, reviewed media) after first paint & ready.
+    const activeSession = session;
+    void Promise.all([
+      import('@tendriller/kit/helpers/dev-telemetry').then(({ mountDevTelemetry }) => {
+        if (shutDown) return;
+        const mounted = mountDevTelemetry({ session: activeSession, runtime: window.tendril });
+        telemetry = mounted;
+        unregisterFlush = registerLifecycleFlush(() => mounted.sendSnapshot());
+      }).catch(() => {}),
+      import('@tendriller/kit/helpers/signal-request').then(({ createSignalRequests }) => {
+        if (shutDown) return;
+        appRequests = createSignalRequests(activeSession, { peer: configuration.optionalAnalysisPeer });
+        Object.assign(window, { appRequests }); // for the page's console and the network checks
+      }).catch(() => {}),
+      ensureMedia(),
+    ]);
   } catch (error) { openError = errorMessage(error) ?? null; renderConnection(); }
 }
 // Stale-while-revalidate first paint: this device's last snapshot (IndexedDB), before the Worker opens.
@@ -711,7 +741,7 @@ void connect();
 
 // Media is staged only after an explicit reviewed Save (or separately consented analysis).
 // Its exact semantic intent is retained before dispatch, like edits.
-type ReviewedPhoto = Parameters<NonNullable<Parameters<typeof mountReviewedMedia>[0]['prepareCommit']>>[0];
+type ReviewedPhoto = Parameters<NonNullable<Parameters<typeof import('@tendriller/kit/media/panel').mountReviewedMedia>[0]['prepareCommit']>>[0];
 /** What the person reviewed carries their caption. */
 const reviewedText = (reviewed: unknown) => (reviewed as { text?: string }).text;
 async function prepareEvidence({ candidate, reviewed, operationId, signal }: ReviewedPhoto) {

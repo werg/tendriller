@@ -2,7 +2,7 @@ import { createSigningIdentity, createWrapKeyPair, exportSigningIdentity } from 
 import { sealKeyEnvelope } from '../../contract/key-envelope.ts';
 // Executors and heal check of the hosted MCP actions (hosted-actions.ts). The harness mints its own
 // OAuth grant and access token in the isolated host (the synthetic client is configured with the
-// application scopes by openWorld), with the grant's wrap key sealed into the token's `wk`
+// application scopes by openWorld), with the grant's ML-KEM-768 wrap key sealed into the token's `wk`
 // claim exactly as the host's token endpoint does, then connects a fresh hosted identity to the
 // open page from an owner tab, as the page owner would.
 import { createHash, randomUUID, webcrypto } from 'node:crypto';
@@ -111,6 +111,7 @@ export const HOSTED_EXECUTORS: Record<string, ChaosExecutor> = {
   async 'mcp.connect'(world, runtime, params) {
     const { grantId, token, wrapPublic } = await mintGrant(world);
     const page = world.golden.open![params.slug];
+    // A fresh hosted ML-DSA-65 identity, its seed sealed to the grant's ML-KEM-768 wrap key.
     const identity = await createSigningIdentity();
     const exported = await exportSigningIdentity(identity);
     const seed = Buffer.from(exported.privateKey, 'hex'), pk = Buffer.from(exported.publicKey, 'hex');

@@ -3,14 +3,14 @@ import { engineSupport } from './engine-support.ts';
 import { resolveDesktopDomain } from './domain-id.ts';
 import { agentActivityWord, renderAgentPresenceBar, renderPresenceListEl } from './desktop-agent-presence.ts';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess } from './startup.ts';
-import { shouldUpdateMountedWindow } from './desktop-store.ts';
-import { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
-import { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.ts';
+import { shouldUpdateMountedWindow } from './window-update.ts';
+import type { createProcessPrefetcher as CreateProcessPrefetcher, createShellWarmer as CreateShellWarmer } from './terminal-launcher.ts';
 import { createProcsWindowMounter, createShellWindowMounter } from './shell-window.ts';
-import { createVmHubController } from './vm-hub-controller.ts';
+import type { createVmHubController as CreateVmHubController } from './vm-hub-controller.ts';
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { rebasePreference } from './rebase.ts';
-import { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
+import type { localProcessBranch as LocalProcessBranch } from '@tendriller/kit/helpers/local-sandbox';
+import type { mountProcessScrubber as MountProcessScrubber } from './scrubber.ts';
 import { processScheduler, wakeableHere } from '@tendriller/kit/helpers/process-scheduler';
 import { createSilenceWatch, silenceKey } from '@tendriller/kit/helpers/silent-steps';
 import { stepUpdate, submitPrivate } from './process-submit.ts';
@@ -27,10 +27,8 @@ import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 import { describeOsProgram, isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
-import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
 import { stepOutputReader } from '@chronolog/wasm-os/run-output';
 import { closeDesktopDock, mountDesktopDock } from './dock.ts';
-import { mountProcessScrubber } from './scrubber.ts';
 import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.ts';
 import { renderTasks } from './task-stacks.ts';
 import { programs } from '@tendriller/kit/helpers/terminal-who';
@@ -57,8 +55,6 @@ import { addWindowMenuItem, openMenu, refreshWindowMenus, windowCommands, window
 import { arrivalNotice, arrivalPlace, windowInUse } from './stage-arrivals.ts';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
 import { osUpdateAvailable, mountOsUpdate } from './os-update.ts';
-import { mountStoppedNotice } from './stopped-notice.ts';
-import { mountNameHome } from './name-prompt.ts';
 import { hostDock } from './page-options.ts';
 import { createLaunchQueue } from './launch-queue.ts';
 import { hasAccount, mayAuthor, showSignIn } from './visitor-access.ts';
@@ -206,7 +202,7 @@ export type DesktopSession = LogApplicationSession & {
 };
 
 /** The private, device-only branch. */
-export type DesktopBranch = ReturnType<typeof localProcessBranch>;
+export type DesktopBranch = ReturnType<typeof LocalProcessBranch>;
 /** The OS handle. */
 export type DesktopOs = ReturnType<typeof createOsBridge>;
 
@@ -515,7 +511,17 @@ const boot = async () => {
   let administrator = false;
   let welcomeCopy: Awaited<ReturnType<Awaited<ReturnType<typeof loadInlineCopy>>['mountInlineCopy']>> | null = null;
   let roomMeta: RoomMeta | null = null;
-  let vmHub: ReturnType<typeof createVmHubController> | null = null;
+  let vmHub: ReturnType<typeof CreateVmHubController> | null = null;
+  let slimProcessRecord!: Runtime['slimProcessRecord'];
+  let findWarmProcessTemplate!: Runtime['findWarmProcessTemplate'];
+  let localProcessBranch!: Runtime['localProcessBranch'];
+  let localVfsAdapter!: Runtime['localVfsAdapter'];
+  let createProcessPrefetcher!: Runtime['createProcessPrefetcher'];
+  let createShellWarmer!: Runtime['createShellWarmer'];
+  let createVmHubController!: Runtime['createVmHubController'];
+  let mountStoppedNotice!: Runtime['mountStoppedNotice'];
+  let mountNameHome!: Runtime['mountNameHome'];
+  let mountProcessScrubber!: Runtime['mountProcessScrubber'];
   let roomFullNotified = false;
   // An administrator sees when the log's OS is older than the image this page ships.
   let osUpdate = false;
@@ -725,8 +731,8 @@ const boot = async () => {
   let createDesktopSnapshotReader!: Runtime['createDesktopSnapshotReader'];
   let joinWindowGroup!: Runtime['joinWindowGroup'];
   let joinProcessGroup!: Runtime['joinProcessGroup'];
-  let shellWarmer: ReturnType<typeof createShellWarmer> | null = null;
-  let prefetchProcess: ReturnType<typeof createProcessPrefetcher> | null = null;
+  let shellWarmer: ReturnType<typeof CreateShellWarmer> | null = null;
+  let prefetchProcess: ReturnType<typeof CreateProcessPrefetcher> | null = null;
   let lastWelcomeVfsKey: string | null = null;
   const derive = (view: Parameters<ReturnType<Runtime['createDesktopSnapshotReader']>['read']>[0]) => {
     snapshotReader ??= createDesktopSnapshotReader({ osTopic: OS_TOPIC, draftCache, session, onError: backgroundError });
@@ -921,7 +927,7 @@ const boot = async () => {
 
   // A process window's history bar (scrubber.ts) stays hidden until its ⋯ menu's History opens
   // it, as in app windows (app-timeline.ts); it shows by itself while an earlier step is on screen.
-  const processHistories = new Map<string, ReturnType<typeof mountProcessScrubber>>();
+  const processHistories = new Map<string, ReturnType<typeof MountProcessScrubber>>();
   addWindowMenuItem(win => {
     const history = processHistories.get(win?.id);
     return history?.available
@@ -3166,7 +3172,12 @@ const boot = async () => {
 
   try {
     const [openedConfiguration, runtime] = await Promise.all([configurationReady, import('./desktop-session.ts')]);
-    ({ createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup } = runtime);
+    ({
+      createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup,
+      slimProcessRecord, findWarmProcessTemplate, localProcessBranch, localVfsAdapter,
+      createProcessPrefetcher, createShellWarmer, createVmHubController,
+      mountStoppedNotice, mountNameHome, mountProcessScrubber,
+    } = runtime);
     await untilLocalOpen();
     configuration = openedConfiguration;
     if (configuration.params?.demoMode === true) for (const link of document.querySelectorAll('[data-demo-only]')) link.hidden = false;

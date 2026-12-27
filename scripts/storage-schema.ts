@@ -27,7 +27,7 @@ export async function requiredStorageSchema(): Promise<number> {
  * Cloudflare and workerd find a page's stored data by its class name, so a new name starts every
  * page empty.
  */
-export const DURABLE_OBJECT_CLASSES = Object.freeze({ TENDRIL: 'Page', AGENT_HUB: 'AgentRoom' });
+export const DURABLE_OBJECT_CLASSES = Object.freeze({ TENDRIL: 'Page', AGENT_HUB: 'AgentRoom', CLOUD_AGENT: 'CloudAgent' });
 
 /** The part of a Worker's configuration that binds these classes and keeps each one's storage in SQLite. */
 export const durableObjectConfig = (): {

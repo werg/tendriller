@@ -17,6 +17,7 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   register_agent: 'Register a workspace agent',
   list_tendrils: 'List connected pages',
   list_pages: 'List all my pages',
+  create_page: 'Create a new page',
   archive_page: 'Archive a page',
   restore_page: 'Restore an archived page',
   pin_page: 'Pin or unpin a page',
@@ -131,6 +132,7 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
 export const MCP_NON_REPEATABLE_TOOLS: Set<string> = new Set([
   'report_feedback',
   'register_agent',
+  'create_page',
   'agent_message',
   'account_action_run',
   'connect_external_provider',

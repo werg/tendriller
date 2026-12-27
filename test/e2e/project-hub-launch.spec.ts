@@ -1,6 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
+import { WebSocketServer } from 'ws';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -107,9 +108,39 @@ test('the default preview bridge opens a local app in two isolated browser tabs'
     args: ['--ignore-certificate-errors', `--host-resolver-rules=${LOCAL_WORKER_HOST_RULES}`],
   });
   const context = await browser.newContext();
-  const localApp = createServer((req, res) => {
+  const bigChunk = 'TUNNEL_V2_STREAM_CHUNK_'.repeat(2200); // ~50 KiB multi-chunk v2 stream
+  const localApp = createServer(async (req, res) => {
+    if (req.url === '/api/echo' && req.method === 'POST') {
+      const parts: Buffer[] = [];
+      for await (const chunk of req) parts.push(Buffer.from(chunk));
+      const parsed = JSON.parse(Buffer.concat(parts).toString('utf8'));
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ echoed: parsed.hello, ok: true }));
+      return;
+    }
+    if (req.url === '/bundle.js') {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(bigChunk);
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-    res.end(req.url === '/next' ? '<h1>Second local page</h1>' : '<h1>Local preview check</h1><a href="/next">Next page</a>');
+    res.end(req.url === '/next'
+      ? '<h1>Second local page</h1>'
+      : `<h1>Local preview check</h1><a href="/next">Next page</a>
+         <div id="post-out">pending</div><div id="bundle-out">pending</div><div id="ws-out">pending</div>
+         <script>
+           fetch('/api/echo', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ hello: 'tunnel-e2e' }) })
+             .then(r => r.json()).then(d => { document.getElementById('post-out').textContent = d.echoed; });
+           fetch('/bundle.js').then(r => r.text()).then(t => { document.getElementById('bundle-out').textContent = String(t.length); });
+           const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+           const ws = new WebSocket(proto + '//' + location.host + '/hmr');
+           ws.onopen = () => ws.send('vite:hmr-ping');
+           ws.onmessage = ev => { document.getElementById('ws-out').textContent = String(ev.data); };
+         </script>`);
+  });
+  const wss = new WebSocketServer({ server: localApp, path: '/hmr' });
+  wss.on('connection', ws => {
+    ws.on('message', data => ws.send('hmr-pong:' + String(data)));
   });
   let tunnel: ReturnType<typeof spawn> | undefined;
   try {
@@ -158,12 +189,28 @@ test('the default preview bridge opens a local app in two isolated browser tabs'
     await app(first).getByRole('link', { name: 'Next page' }).click();
     await expect(app(first).getByRole('heading', { name: 'Second local page' })).toBeVisible();
     await expect(app(second).getByRole('heading', { name: 'Local preview check' })).toBeVisible();
+    // Verify POST JSON, 50 KiB multi-chunk v2 stream, and tunneled WebSocket/HMR in real Chromium!
+    await expect(app(second).locator('#post-out')).toHaveText('tunnel-e2e', { timeout: 25_000 });
+    await expect(app(second).locator('#bundle-out')).toHaveText(String(bigChunk.length), { timeout: 25_000 });
+    await expect(app(second).locator('#ws-out')).toHaveText('hmr-pong:vite:hmr-ping', { timeout: 25_000 });
+
+    // Publish a live Markdown plan on this real Project Hub and verify desktop + phone (390px) rendering.
+    const planFile = join(ws.dir, 'e2e-plan.md');
+    await writeFile(planFile, '# Tunnel Verification Plan\n\n- Streaming v2 chunks verified\n- Tunneled WebSocket HMR verified\n');
+    await ws.tendril('hub', 'plan', 'publish', planFile, '--slug', 'tunnel-plan', '--title', 'Tunnel Verification Plan');
+    await first.goto(pageUrl + '#/plans/tunnel-plan', { waitUntil: 'domcontentloaded' });
+    await expect(first.locator('body')).toContainText('Tunnel Verification Plan', { timeout: 30_000 });
+    await first.setViewportSize({ width: 390, height: 844 });
+    const hubOverflow = await first.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(hubOverflow).toBeLessThanOrEqual(4);
   } finally {
     if (tunnel && tunnel.exitCode === null && tunnel.signalCode === null) {
       const exited = once(tunnel, 'exit');
       tunnel.kill('SIGTERM');
       await Promise.race([exited, new Promise(resolve => setTimeout(resolve, 3000))]);
     }
+    for (const c of wss.clients) c.terminate();
+    wss.close();
     localApp.close();
     await browser.close();
     await ws.cleanup(ids);

@@ -64,7 +64,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
       billingUrl: `${BASE}/dashboard/billing`,
       pricingUrl: `${BASE}/pricing`,
       selfHostUrl: `${BASE}/self-host`,
-      quotas: expect.objectContaining({ activePages: 20, residents: 20, agents: 5, sfuEnabled: false }),
+      quotas: expect.objectContaining({ activePages: 20, residents: 20, agents: 5, sfuEnabled: true, customDomains: 0 }),
       usage: expect.objectContaining({ mcpCalls: 0, mediaBytes: 0 }),
     });
   });
@@ -395,7 +395,7 @@ describe("Pricing, self-host, and Polar.sh MoR billing", () => {
     expect(paygForm).toContain('name="payg_enabled" value="0"');
     expect(paygForm).not.toMatch(/<button\b[^>]*\bdisabled\b/);
     expect(html).toContain('value="pro"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block" disabled>Current plan · yearly</button>');
-    expect(html).toContain('value="team"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block">$320 / year');
+    expect(html).toContain('value="team"><input type="hidden" name="interval" value="year"><button type="submit" class="secondary block">$480 / year');
     expect(html.match(/Current plan ·/g)).toHaveLength(1);
     expect((await setPreference({ payg_enabled: true })).status).toBe(402);
 

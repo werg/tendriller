@@ -179,7 +179,7 @@ async function purge(t: Tendril, body: Record<string, unknown>): Promise<Respons
   evictLogServiceHost(t);
   await setNotaryPageState(t.env,t.tid,{logId:null,...(tombstone.log_id ? {lost:tombstone.log_id} : {})});
   invalidateNotaryPage(t.tid);
-  await t.env.ACCOUNTS.prepare(`UPDATE tendrils SET reserved = 0, host_data_deleted_at = ?, host_bytes = ? WHERE id = ?`)
+  await t.env.ACCOUNTS.prepare(`UPDATE tendrils SET reserved = 0, log_bytes = 0, host_data_deleted_at = ?, host_bytes = ? WHERE id = ?`)
     .bind(tombstone.host_data_deleted_at, bytes, t.tid).run();
   notifyGrantedAgents(t, 'page-lifecycle', { lifecycle: 'host_data_deleted' });
   return json({ id: t.tid, lifecycle: 'host_data_deleted', tombstone });

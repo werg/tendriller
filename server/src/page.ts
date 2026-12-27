@@ -44,7 +44,8 @@ import { requestTiming } from "./server-timing";
 import { clearPageSessionCookieHeader } from "./accounts/local-auth";
 import { archivedError, autoRestore, hostDataDeleted, isArchived, noteActivity } from "./page-archive";
 import { ephemeralExpiry } from "./lifetime";
-import { handleCloudAgent } from './cloud-agent';
+import { handlePageCloudAgent, listAttachedCloudAgentsForPage } from './cloud-agents/service';
+import { getAccountPageAiConfig, handlePageAi } from './page-ai/service';
 import { endSignInKey, settleSignInLink } from './central-access';
 
 /**
@@ -91,7 +92,10 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   const effectiveKey = bare ? undefined : key;
   const base = req.headers.get("x-tendril-base") ?? "/";
   const rest = decodeURIComponent(req.headers.get("x-tendril-rest") ?? "");
-  const cloudAgent = rest === '_tendril/agents/cloud';
+  const cloudAgentMatch = /^_tendril\/agents\/cloud(?:\/([a-z][a-z0-9_-]{1,31}))?$/u.exec(rest);
+  const cloudAgent = Boolean(cloudAgentMatch);
+  const pageAiMatch = /^_tendril\/ai(?:\/([a-z]{3,16}))?$/u.exec(rest);
+  const pageAi = Boolean(pageAiMatch);
   // Before PSL acceptance sibling tendrils are same-site. Check the actual
   // browser origin for every mutation and WebSocket upgrade; cookies alone
   // cannot distinguish a hostile sibling origin.
@@ -116,7 +120,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   const link = bare ? t.mainLink() : await t.linkForKey(key);
   if (!link) return denyLocal();
   let access: Awaited<ReturnType<typeof authenticateLocalPage>>;
-  try { access = await authenticateLocalPage(t, req, link, { bare, keepPublicSession: cloudAgent }); }
+  try { access = await authenticateLocalPage(t, req, link, { bare, keepPublicSession: cloudAgent || pageAi }); }
   catch (error) {
     if (error instanceof HttpError && error.status === 401) return denyLocal();
     throw error;
@@ -142,9 +146,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   );
   const signOut = rest === "_tendril/auth/logout" && req.method === "POST";
   if (writes && !signOut && !(upgrade && rest === "_tendril/publication-ready")) await requireWritesOpen(t.env);
-  // Guest suspension does not necessarily invalidate this object's SQL.
-  const active = principal.role !== "guest" || !principal.accountId || await accountActive(t, principal.accountId);
-  if (!active || !currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(t.db.get("disabled", false) ? 403 : 401);
+  // checkPagePolicy above already verified visitor_active (suspended_at / deleting_at) in the same joined D1 read.
+  if (!currentPrincipal(t, principal, effectiveKey)) return pageAccessDenied(t.db.get("disabled", false) ? 403 : 401);
   // Same-origin escape hatch from any Tendril page to the service's Home & Account recovery screen.
   if (rest === "_tendril/recovery" && (req.method === "GET" || req.method === "HEAD")) {
     const rawReason = url.searchParams.get("reason") ?? "";
@@ -233,7 +236,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
 
   const sub = rest.slice("_tendril/".length);
   const m = req.method;
-  if (cloudAgent) return handleCloudAgent(t, req, url, principal, effectiveKey);
+  if (cloudAgent) return handlePageCloudAgent(t, req, url, principal, effectiveKey, cloudAgentMatch?.[1] ?? null);
+  if (pageAi) return handlePageAi(t, req, url, principal, effectiveKey, pageAiMatch?.[1] ?? null);
   if (sub === 'home-connection' && m === 'GET') {
     const headers = {'Cache-Control':'private, no-store'};
     if (principal.kind !== 'page' || principal.role !== 'owner' || !principal.accountId ||
@@ -416,12 +420,15 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const accountIds = [...new Set([ownerAccountId, principal.accountId, ...approvedGuests.map(g => g.account_id)].filter((v): v is string => Boolean(v)))];
     const emailByAccount = new Map<string, string | null>();
     if (t.env.ACCOUNTS && accountIds.length > 0) {
-      await Promise.all(accountIds.map(async id => {
+      for (let i = 0; i < accountIds.length; i += 90) {
+        const chunk = accountIds.slice(i, i + 90);
         try {
-          const row = await t.env.ACCOUNTS.prepare("SELECT email FROM accounts WHERE id = ?").bind(id).first<{ email: string | null }>();
-          emailByAccount.set(id, row?.email ?? null);
-        } catch { emailByAccount.set(id, null); }
-      }));
+          const rows = await t.env.ACCOUNTS.prepare(
+            `SELECT id, email FROM accounts WHERE id IN (${chunk.map(() => "?").join(",")})`,
+          ).bind(...chunk).all<{ id: string; email: string | null }>();
+          for (const row of rows.results) emailByAccount.set(row.id, row.email ?? null);
+        } catch { /* fall back to missing email */ }
+      }
     }
     const usedHandles = new Set<string>(roster.agents.map(a => a.handle.toLowerCase()));
     const allocHandle = (email: string | null | undefined, fallback: string) => {
@@ -467,8 +474,32 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const allowMemberAgents = t.db.get<boolean>("allow_member_agents", true);
     const canInviteAgent = isOwner || (allowMemberAgents && principal.kind === "page" && !!principal.accountId && allows(principal, "page.write"));
     const origin = publicBase(t.env);
+    const [attachedCloudAgents, pageAiSummary] = await Promise.all([
+      listAttachedCloudAgentsForPage(t.env, t.tid).catch(() => []),
+      ownerAccountId ? getAccountPageAiConfig(t.env, ownerAccountId, t.tid).catch(() => null) : Promise.resolve(null),
+    ]);
     return json({
       ...roster,
+      cloud_agents: attachedCloudAgents.map(item => ({
+        id: item.agent.id,
+        handle: item.agent.handle,
+        bio: item.agent.bio,
+        provider: item.agent.provider,
+        model: item.agent.model_id,
+        trigger_policy: item.attachment.trigger_policy,
+        capabilities: item.capabilities,
+      })),
+      page_ai: pageAiSummary && pageAiSummary.enabled
+        ? {
+            enabled: true,
+            provider: pageAiSummary.provider,
+            is_byok: pageAiSummary.is_byok,
+            caller_policy: pageAiSummary.caller_policy,
+            tasks: pageAiSummary.tasks,
+            daily_unit_cap: pageAiSummary.daily_unit_cap,
+            units_used_today: pageAiSummary.units_used_today,
+          }
+        : { enabled: false },
       can_manage: isOwner,
       can_invite_agent: canInviteAgent,
       allow_member_agents: allowMemberAgents,
@@ -477,6 +508,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
       page_url: t.barePageUrl(),
       origin,
       dashboard: `${origin}/dashboard#agents`,
+      cloud_agents_dashboard: `${origin}/dashboard/cloud-agents`,
       connections: `${origin}/connections`,
       platforms: `${origin}/agents`,
       viewer,
@@ -631,9 +663,18 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
   if (sub === "guests" && m === "GET") {
     if (!await canManagePage(t, principal)) throw new HttpError(403, "forbidden");
     const pending = t.db.all<{ account_id: string; link_id: string; created_at: number }>("SELECT account_id, link_id, created_at FROM guest_accounts WHERE approved = 0 ORDER BY created_at");
-    const guests = await Promise.all(pending.map(async (row) => ({ ...row,
-      email: (await t.env.ACCOUNTS?.prepare("SELECT email FROM accounts WHERE id = ?").bind(row.account_id).first<{ email: string | null }>())?.email ?? null,
-    })));
+    const emailByAccount = new Map<string, string | null>();
+    const ids = [...new Set(pending.map(row => row.account_id))];
+    if (t.env.ACCOUNTS && ids.length > 0) {
+      for (let i = 0; i < ids.length; i += 90) {
+        const chunk = ids.slice(i, i + 90);
+        const rows = await t.env.ACCOUNTS.prepare(
+          `SELECT id, email FROM accounts WHERE id IN (${chunk.map(() => "?").join(",")})`,
+        ).bind(...chunk).all<{ id: string; email: string | null }>();
+        for (const row of rows.results) emailByAccount.set(row.id, row.email ?? null);
+      }
+    }
+    const guests = pending.map(row => ({ ...row, email: emailByAccount.get(row.account_id) ?? null }));
     return json({ guests });
   }
   const approveGuest = /^guests\/([^/]+)\/([^/]+)\/approve$/.exec(sub);

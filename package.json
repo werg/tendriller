@@ -71,10 +71,12 @@
     "programs:check": "node scripts/compile-program-sources.ts --check",
     "fetch:desktop-assets": "node scripts/fetch-desktop-assets.ts",
     "bump:chronolog": "node scripts/bump-chronolog.ts",
-    "sync:upstream": "node scripts/sync-upstream.ts"
+    "sync:upstream": "node scripts/sync-upstream.ts",
+    "test:e2e:sql": "npm run build && node scripts/private-tmp.ts playwright test --config test/e2e/browser-sql-opening.playwright.config.ts",
+    "bench:tunnel": "node scripts/private-tmp.ts node scripts/bench/tunnel.ts --assert"
   },
   "devDependencies": {
-    "@chronolog/browser": "file:test/artifacts/chronolog-browser-0.1.1.tgz",
+    "@chronolog/browser": "0.1.1",
     "@chronolog/pack": "0.7.2",
     "@chronolog/peer-session": "0.7.2",
     "@chronolog/wasm-os": "0.16.0",
@@ -106,6 +108,7 @@
     "wrangler": "^4.161.0"
   },
   "dependencies": {
+    "@earendil-works/pi-durable": "^1.12.0",
     "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
     "@noble/hashes": "2.4.0",
     "@simplewebauthn/server": "14.2.1",

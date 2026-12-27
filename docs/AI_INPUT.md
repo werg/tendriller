@@ -1,5 +1,7 @@
 # Capture evidence, review AI suggestions, and commit deliberately
 
+> **Choosing an AI compute path:** This guide covers **free local peer inference** (`servePeerInference`, running on your own machine). For always-on hosted or BYOK model compute inside a page (`/_tendril/ai/*` — `chat`, `chatStream`, `json`, `decide`, `image`, `embed`, `transcribe`) or durable cross-tendril `pi-durable` Cloud Agents, see [AI Compute, Cloud Agents & BYOK](AI_COMPUTE.md). The same reviewed-input discipline applies across all three layers.
+
 Use the **Review a photo** panel in the live Shared Notes application to choose a photo,
 optionally ask an authorized native peer for a suggestion, edit the result, and
 submit one declared `addEvidence` command. The application stays useful with a

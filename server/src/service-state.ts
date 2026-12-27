@@ -4,6 +4,7 @@ import { ACCOUNT_STORAGE_LIMIT, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from "./limi
 import { serviceIdentity } from './service-identity';
 import { hostAttestationKey, loadHostAttestationIdentity } from './host-attestation';
 import { broadcastSummary } from './broadcasts';
+import { TtlCache } from './isolate-cache';
 import ipaddr from "ipaddr.js";
 
 export type ServiceMode = "open" | "creation_paused" | "read_only";
@@ -42,14 +43,21 @@ export async function accountLimits(env: Env, accountId?: string | null): Promis
   }
 }
 
-export function invalidateServiceMode(): void {}
+const SERVICE_MODE_TTL_MS = 5_000;
+const serviceModeCache = new TtlCache<ServiceMode>(SERVICE_MODE_TTL_MS, 0, 16);
+
+export function invalidateServiceMode(): void {
+  serviceModeCache.clear();
+}
 
 export async function serviceMode(env: Env): Promise<ServiceMode> {
-  const row = await env.ACCOUNTS.prepare("SELECT mode FROM service_state WHERE id = 1").first<{ mode: ServiceMode }>();
-  if (!row || !["open", "creation_paused", "read_only"].includes(row.mode)) {
-    throw new HttpError(503, "unavailable", "Service state is not initialized");
-  }
-  return row.mode;
+  return serviceModeCache.get("mode", async () => {
+    const row = await env.ACCOUNTS.prepare("SELECT mode FROM service_state WHERE id = 1").first<{ mode: ServiceMode }>();
+    if (!row || !["open", "creation_paused", "read_only"].includes(row.mode)) {
+      throw new HttpError(503, "unavailable", "Service state is not initialized");
+    }
+    return row.mode;
+  }, env.ACCOUNTS);
 }
 
 /**

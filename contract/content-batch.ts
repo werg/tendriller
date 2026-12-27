@@ -23,11 +23,12 @@ export type ContentBatchOptions =
   | { readonly visibility: 'private'; readonly group?: string; readonly deduplicate: true };
 
 export type ContentRef = Awaited<ReturnType<LogContent['put']>>;
+export type ContentBatchStore = { put(bytes: Uint8Array, options: object): Promise<ContentRef> };
 
 /** What a batch needs of a log application session. */
 export interface ContentBatchApplication {
   readonly content: {
-    store(): Promise<{ put(bytes: Uint8Array, options: object): Promise<ContentRef> }>;
+    readonly store: ContentBatchStore | (() => Promise<ContentBatchStore>);
     put(bytes: Uint8Array, options: object): Promise<unknown>;
   };
   readonly session: { publishContent(roots: readonly string[]): Promise<unknown> };
@@ -66,7 +67,8 @@ export async function putContentBatch(
   }
   const refs: (ContentRef | string)[] = [];
   const stored: string[] = [];
-  const store = await app.content.store();
+  const rawStore = app.content.store;
+  const store: ContentBatchStore = typeof rawStore === 'function' ? await rawStore.call(app.content) : rawStore;
   for (const { bytes, mediaType, names } of items) {
     const ref = await store.put(bytes, { ...options, mediaType });
     stored.push(rootOf(ref));

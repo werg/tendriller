@@ -65,33 +65,34 @@ const SLOW_SOURCE = `export default {
 const SLOW_TAB_MS = 5_000, SLOW_AGENT_MS = 10_000;
 
 /**
- * Install the slow topic on a page once. Application reducers on private logs live in encrypted
- * `chronolog.reducers.default` with inline module source (`updatePrivateReducers`), so every peer
- * — even without a direct P2P link to the agent — materializes the module immediately.
+ * Install the slow topic on a page once through the owner's `log.bind` extension (storing the
+ * module as public log content and binding the `slow` topic in the page's default domain).
  */
 async function installSlowReducer(world: ChaosWorld, runtime: ChaosRuntime, model: Model, params: { slug: string; profile: string; tab: string }): Promise<void> {
   const slug = params.slug;
   world.slowReducers ??= new Set();
   if (world.slowReducers.has(slug)) return;
-  const { computeCasHash } = await import('@chronolog/peer-session/kernel');
-  const casUri = `cas:sha256-${computeCasHash(new TextEncoder().encode(SLOW_SOURCE), [])}`;
-  const input = {
-    imports: { '@chaos/slow': casUri },
-    topics: { slow: { module: '@chaos/slow', fuel: { mode: 'metered', max: SLOW_FUEL } } },
-    modules: { [casUri]: SLOW_SOURCE },
-  };
-  const bind = (page: Page) => page.evaluate(async ({ input, operationId }) => {
-    const backend = window.tendril.application.backend;
-    const operation = await backend.submit({ operationId, updates: [{ topic: 'chronolog.reducers.default', input }] });
-    const outcome = await operation.materialized();
-    return { outcome: outcome?.outcome ?? null, rejectionCode: outcome?.rejectionCode ?? null };
-  }, { input, operationId: `chaos-${slug}-slow-topic-${Date.now()}` });
+  const bind = (page: Page) => page.evaluate(async ({ source }) => {
+    const win = window as unknown as { __chaosSession?: { extensions?: { call?: (name: string, args: unknown[]) => Promise<unknown> } } };
+    const ext = (win.__chaosSession ?? (window.tendril?.application?.backend as { extensions?: { call?: (name: string, args: unknown[]) => Promise<unknown> } } | undefined))?.extensions;
+    if (typeof ext?.call !== 'function') return { ok: false, error: 'NO_EXTENSIONS' };
+    try {
+      const bound = await ext.call('log.bind', [{
+        sources: { '@chaos/slow': source },
+        topics: { slow: { module: '@chaos/slow' } },
+      }]) as { topics?: Record<string, unknown> } | null | undefined;
+      return { ok: true, topics: Object.keys(bound?.topics ?? {}) };
+    } catch (error) {
+      const err = error as { code?: unknown; message?: unknown } | null;
+      return { ok: false, error: String(err?.code || err?.message || error) };
+    }
+  }, { source: SLOW_SOURCE });
   // The submitting tab when it is an owner device (administrators by default), else the harness owner.
   const profile = model.profiles.find(item => item.id === params.profile);
   const admin = (profile?.account ?? 'owner') === 'owner' ? { profile: params.profile, tab: params.tab } : null;
   let bound = await withAdminTab(world, runtime, admin, slug, bind);
-  if (bound.outcome !== 'accepted' && admin) bound = await withAdminTab(world, runtime, null, slug, bind);
-  if (bound.outcome !== 'accepted') throw Error(`Binding the slow topic on ${slug} was not accepted: ${JSON.stringify(bound)}`);
+  if (!bound.ok && admin) bound = await withAdminTab(world, runtime, null, slug, bind);
+  if (!bound.ok) throw Error(`Binding the slow topic on ${slug} was not accepted: ${JSON.stringify(bound)}`);
   world.slowReducers.add(slug);
 }
 
@@ -243,9 +244,11 @@ export async function waitReady(page: Page, timeoutMs = 60_000): Promise<void> {
   if (!result.ok) throw Error(`Tab not ready: ${JSON.stringify(result.value)}`);
 }
 
+const DEVICE_ID = /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/;
+
 export async function recordDevice(runtime: ChaosRuntime, page: Page, profileId: string, slug: string): Promise<string> {
   const key = await page.locator('#public-key').inputValue({ timeout: 5_000 }).catch(() => '');
-  if (/^[a-f0-9]{3904}$/.test(key)) {
+  if (DEVICE_ID.test(key)) {
     runtime.knownDevices.add(key);
     runtime.deviceOf.set(`${profileId}/${slug}`, key);
   }
@@ -278,7 +281,7 @@ async function openSlug(world: ChaosWorld, runtime: ChaosRuntime, page: Page, pr
   await gotoLikeAPerson(runtime, page, entryUrl(world, runtime, profileId, slug));
   const known = runtime.deviceOf.has(`${profileId}/${slug}`);
   if (!known) {
-    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => typeof value === 'string' && /^[a-f0-9]{3904}$/.test(value), { timeoutMs: 30_000 });
+    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => typeof value === 'string' && DEVICE_ID.test(value), { timeoutMs: 30_000 });
     if (!key.ok) throw Error('Browser device key did not appear');
     const authorized = await poll(() => readyState(page), value => !('error' in value) && AUTHOR_READY.test(value.connection ?? ''), { timeoutMs: 5_000 });
     if (!authorized.ok) await admitFromOnlineMember(world, runtime, page, slug);
@@ -321,7 +324,7 @@ export async function openTabOn(world: ChaosWorld, runtime: ChaosRuntime, profil
 
 async function openPending(world: ChaosWorld, runtime: ChaosRuntime, page: Page, profileId: string, slug: string, url = entryUrl(world, runtime, profileId, slug)): Promise<string> {
   await gotoLikeAPerson(runtime, page, url);
-  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => typeof value === 'string' && /^[a-f0-9]{3904}$/.test(value), { timeoutMs: 30_000 });
+  const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => typeof value === 'string' && DEVICE_ID.test(value), { timeoutMs: 30_000 });
   if (!key.ok || typeof key.value !== 'string') return '';
   const id = `${profileId}/${slug}`;
   if (!runtime.pendingOf.get(id) && !runtime.deviceOf.get(id)) runtime.pendingOf.set(id, key.value);
@@ -334,7 +337,7 @@ async function openRefused(_world: ChaosWorld, runtime: ChaosRuntime, page: Page
   const loaded = await page.evaluate(() => Boolean(window.tendril?.application)).catch(() => false);
   const text = (await page.locator('body').innerText({ timeout: 5_000 }).catch(() => '')).replace(/\s+/g, ' ').slice(0, 200);
   const key = await page.locator('#public-key').inputValue({ timeout: 1_000 }).catch(() => '');
-  if (/^[a-f0-9]{3904}$/.test(key)) runtime.strangerDevices.add(key);
+  if (DEVICE_ID.test(key)) runtime.strangerDevices.add(key);
   return { loaded, status: response?.status?.() ?? null, text };
 }
 

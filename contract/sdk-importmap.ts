@@ -143,6 +143,7 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['kit-forks-view', '@tendriller/kit/helpers/forks-view', 'kit', 'helpers/forks-view'],
   ['kit-diagnostics-panel', '@tendriller/kit/helpers/diagnostics-panel', 'kit', 'helpers/diagnostics-panel'],
   ['kit-router', '@tendriller/kit/helpers/router', 'kit', 'helpers/router'],
+  ['kit-ai', '@tendriller/kit/helpers/ai', 'kit', 'helpers/ai'],
   ['kit-branch-view', '@tendriller/kit/helpers/branch-view', 'kit', 'helpers/branch-view'],
   ['kit-branch-diff', '@tendriller/kit/helpers/branch-diff', 'kit', 'helpers/branch-diff'],
   ['kit-customize-panel', '@tendriller/kit/helpers/customize-panel', 'kit', 'helpers/customize-panel'],

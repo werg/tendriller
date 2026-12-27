@@ -249,9 +249,10 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
   });
   assert.equal(simulations.length, 1);
   // It goes out as it was tried, and names that trial, so that nothing runs again
-  const { from, ...asked } = task.intent.submission as typeof task.intent.submission & { from?: { operationId?: string } };
+  const { from, ...asked } = task.intent.submission as typeof task.intent.submission & { from?: { operationId?: string; authorTimeMs?: number } };
   assert.deepEqual(simulations.at(-1), asked);
-  assert.equal(from?.operationId, 'proc.enter');
+  assert.equal(from?.operationId, task.intent.submission.operationId);
+  assert.equal(Number.isSafeInteger(from?.authorTimeMs), true);
   assert.deepEqual(task.intent.submission.updates.map(({ topic, command }) => [topic, command]), [['procs', 'deliver']]);
   // Typed input is an append and assumes no topic's last write (Chronolog bc14fd9c, TerminalInput.tla)
   assert.deepEqual(task.intent.submission.expects, []);

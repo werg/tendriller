@@ -857,6 +857,11 @@ export async function setPrivateDefaultBranch(
 export const isPrivatePage = (app: LogApplicationSession): boolean =>
   privateDomains(app).some(d => d.key === 'default');
 
+/** Resolve `app.content.store()` on Chronolog 0.7+. @param {LogApplicationSession} app */
+async function contentStoreOf(app) {
+  return await app.content.store();
+}
+
 /**
  * Seal `release` (a record of `group`'s releases) for this device to open later, when its log no
  * longer names it (a device started from a checkpoint holds no older command, and the releases
@@ -872,9 +877,10 @@ export async function sealRememberedRelease(
   if (target.public || !readsDomain(app, target)) throw fail('private_release_group_not_held', 'This device does not hold the group’s key.');
   const record = knownRelease(app, release);
   const bytes = new TextEncoder().encode(JSON.stringify(record));
-  const ref = await (await app.content.store()).put(bytes, { visibility: 'private', deduplicate: true, durability: 'peer-only', mediaType: 'application/json',
+  const store = await app.content.store();
+  const ref = await store.put(bytes, { visibility: 'private', deduplicate: true, durability: 'peer-only', mediaType: 'application/json',
     ...(target.key === 'default' || target.group === null ? {} : { group: target.group }) });
-  await (await app.content.store()).pin(ref);
+  await store.pin(ref);
   return JSON.parse(JSON.stringify(ref)) as ContentRef;
 }
 
@@ -884,7 +890,8 @@ export async function openRememberedRelease(
   { ref }: { readonly ref?: ContentRef } = {},
 ): Promise<PrivateRelease | null> {
   try {
-    const bytes = await (await app.content.store()).get(ref as ContentRef, { localOnly: true });
+    const store = await app.content.store();
+    const bytes = await store.get(ref as ContentRef, { localOnly: true });
     return bytes instanceof Uint8Array ? knownRelease(app, JSON.parse(new TextDecoder().decode(bytes)) as PrivateRelease) : null;
   } catch { return null; }
 }

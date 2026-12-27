@@ -44,7 +44,7 @@ async function waitLobby(page: Page, timeoutMs = 90_000): Promise<void> {
 
 async function recordCallDevice(runtime: ChaosRuntime, page: Page, profileId: string, slug: string): Promise<string | null> {
   const key = await poll(() => page.evaluate(() => (window.tendril?.application?.backend as { identity?: { publicKey?: string } } | undefined)?.identity?.publicKey ?? null),
-    value => typeof value === 'string' && /^[a-f0-9]{3904}$/.test(value), { timeoutMs: 20_000 });
+    value => typeof value === 'string' && /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/.test(value), { timeoutMs: 20_000 });
   if (key.ok && typeof key.value === 'string') runtime.callDevices!.set(`${profileId}/${slug}`, key.value);
   return key.ok && typeof key.value === 'string' ? key.value : null;
 }
@@ -217,8 +217,9 @@ export const MEDIA_EXECUTORS: Record<string, ChaosExecutor> = {
     runtime.entryUrl.set(id, invite.link);
     const started = Date.now();
     await gotoLikeAPerson(runtime, page, invite.link);
-    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => typeof value === 'string' && /^[a-f0-9]{3904}$/.test(value), { timeoutMs: 30_000 });
+    const key = await poll(() => page.locator('#public-key').inputValue({ timeout: 2_000 }), value => typeof value === 'string' && /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/.test(value), { timeoutMs: 30_000 });
     const deviceKey = key.ok && typeof key.value === 'string' ? key.value : null;
+    // Admitted as a reader: in the member list, and the tab renders the page's live snapshot.
     const member = deviceKey ? await poll(() => world.tendril<{ members?: Array<{ publicKey?: string; writer?: boolean; administrator?: boolean }> }>(['page', 'devices', params.slug], { timeoutMs: 30_000 }),
       state => state !== null && !('error' in state) && (state.members ?? []).some(item => item.publicKey === deviceKey), { timeoutMs: 90_000, intervalMs: 2_000 }) : { ok: false, value: null };
     const rendered = await poll(() => page.evaluate(() => document.getElementById('count')?.textContent ?? ''), text => typeof text === 'string' && /local snapshot [0-9a-f]{12}/.test(text), { timeoutMs: 60_000 });

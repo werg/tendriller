@@ -240,9 +240,9 @@ export async function lifecycleUsage(env: Env, accountId: string): Promise<Lifec
         COALESCE(SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), 0) AS active,
         COALESCE(SUM(CASE WHEN state = 'archived' THEN 1 ELSE 0 END), 0) AS archived,
         COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS deleted,
-        COALESCE(SUM(CASE WHEN state = 'active' THEN reserved ELSE 0 END), 0) AS active_bytes,
-        COALESCE(SUM(CASE WHEN state = 'archived' THEN reserved ELSE 0 END), 0) AS archived_bytes,
-        COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NULL AND reserved > 0 THEN 1 ELSE 0 END), 0) AS archived_host_pages
+        COALESCE(SUM(CASE WHEN state = 'active' THEN reserved + log_bytes ELSE 0 END), 0) AS active_bytes,
+        COALESCE(SUM(CASE WHEN state = 'archived' THEN reserved + log_bytes ELSE 0 END), 0) AS archived_bytes,
+        COALESCE(SUM(CASE WHEN state = 'archived' AND host_data_deleted_at IS NULL AND (reserved + log_bytes) > 0 THEN 1 ELSE 0 END), 0) AS archived_host_pages
       FROM tendrils WHERE owner_account = ?`).bind(accountId).first<{
         total: number; active: number; archived: number; deleted: number;
         active_bytes: number; archived_bytes: number; archived_host_pages: number;
@@ -469,7 +469,7 @@ export async function runQuotaCheck(env: Env, accountId: string, { now = Date.no
   ]);
   let used = account?.reserved ?? 0;
   if (limits.storage !== null && account?.auto_delete_archived === 1 && used + needBytes > limits.storage) {
-    const oldest = await env.ACCOUNTS.prepare(`SELECT id, reserved FROM tendrils WHERE owner_account = ? AND state = 'archived'
+    const oldest = await env.ACCOUNTS.prepare(`SELECT id, (reserved + log_bytes) AS reserved FROM tendrils WHERE owner_account = ? AND state = 'archived'
         AND host_data_deleted_at IS NULL AND pinned = 0
         AND NOT EXISTS (SELECT 1 FROM home_tendrils h WHERE h.tendril_id = tendrils.id)
       AND NOT EXISTS (SELECT 1 FROM teams tm WHERE tm.home_tendril_id = tendrils.id)
@@ -519,9 +519,9 @@ export async function freeArchivedHostData(
   accountId: string,
   by: string,
 ): Promise<{ freedCount: number; freedBytes: number; results: BulkResult[] }> {
-  const rows = await env.ACCOUNTS.prepare(`SELECT id, reserved FROM tendrils
-    WHERE owner_account = ? AND state = 'archived' AND host_data_deleted_at IS NULL AND reserved > 0
-    ORDER BY reserved DESC, id ASC LIMIT ?`).bind(accountId, PAGE_LIST_MAX).all<{ id: string; reserved: number }>();
+  const rows = await env.ACCOUNTS.prepare(`SELECT id, (reserved + log_bytes) AS reserved FROM tendrils
+    WHERE owner_account = ? AND state = 'archived' AND host_data_deleted_at IS NULL AND (reserved + log_bytes) > 0
+    ORDER BY (reserved + log_bytes) DESC, id ASC LIMIT ?`).bind(accountId, PAGE_LIST_MAX).all<{ id: string; reserved: number }>();
   const results: BulkResult[] = [];
   let freedCount = 0;
   let freedBytes = 0;

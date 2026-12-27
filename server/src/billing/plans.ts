@@ -30,8 +30,16 @@ export interface PlanQuotas {
   mcpPages: number | null;
   /** Monthly hosted MCP calls included (null = unlimited). Waiting for messages is not a call. */
   mcpCallsPerMonth: number | null;
-  /** Included manually addressed coding requests per UTC day on opted-in public pages. */
+  /** Configurable durable Cloud Agents per account (0 = none, null = unlimited). */
+  cloudAgents: number | null;
+  /** Whether BYOK frontier LLM keys (Anthropic, OpenAI, Google, OpenRouter, custom) are included. */
+  cloudAgentByok: boolean;
+  /** Included hosted Workers AI turns per month across all Cloud Agents (null = unlimited; BYOK turns do not draw on this). */
+  cloudAgentHostedTurnsPerMonth: number | null;
+  /** Included manually addressed coding requests per UTC day on opted-in public demo pages. */
   cloudAgentDailyRequests: number;
+  /** PAYG rate: cents per 100 hosted Cloud Agent turns over included allowance. */
+  paygCloudTurnsCentsPer100: number;
   /** Per-page encrypted mcp_store byte limit (null = unlimited). */
   mcpStoreBytes: number | null;
   /** QuickJS-NG sandbox CPU timeout for hosted MCP calls. */
@@ -54,8 +62,10 @@ export interface PlanQuotas {
   hostBrokeredOAuth: boolean;
   /** Whether Team OAuth tie-ins (GitHub Org/Team & Google Workspace group admission, automatic offboarding, and shared page-custody OAuth connections — Issue #136) are included. */
   teamOrgOAuth: boolean;
-  /** Whether custom page domains (*.yourteam.com) are included. */
+  /** Whether custom page domains (app.yourteam.com) are included (derived from customDomains !== 0). */
   customDomain: boolean;
+  /** Custom page domains per account (0 = not included, null = unlimited). */
+  customDomains: number | null;
   /** Named page subdomains (<name>.<PAGE_BASE_DOMAIN>) per account (0 = not included, null = unlimited). */
   customSubdomains: number | null;
 }
@@ -82,51 +92,60 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       doDailyRowsWritten: 200_000,
       activePages: 20,
       residents: 20,
-      storageBytes: 1 * GB,
-      pageStorageBytes: 100 * MB,
+      storageBytes: 2 * GB,
+      pageStorageBytes: 200 * MB,
       agents: 5,
       guestsPerPage: 10,
       versionRetention: DEFAULT_VERSION_RETENTION,
-      mcpPages: 10,
+      mcpPages: 5,
       mcpCallsPerMonth: 10_000,
+      cloudAgents: 0,
+      cloudAgentByok: false,
+      cloudAgentHostedTurnsPerMonth: 0,
       cloudAgentDailyRequests: 0,
-      mcpStoreBytes: 50 * MB,
-      mcpSandboxTimeoutMs: 50,
-      mediaBytesPerMonth: 2 * GB, // 2 GB/mo TURN trial (~45 hrs audio or ~2 hrs 1:1 720p)
-      sfuEnabled: false,
-      sfuMaxPeers: 0,
-      sfuMaxHeight: 0,
+      paygCloudTurnsCentsPer100: 0,
+      mcpStoreBytes: 100 * MB,
+      mcpSandboxTimeoutMs: 1_000,
+      mediaBytesPerMonth: 2 * GB, // 2 GB/mo TURN + 4-peer SFU preview trial
+      sfuEnabled: true,
+      sfuMaxPeers: 4,
+      sfuMaxHeight: 480,
       paygAllowed: false,
       paygMediaCentsPerGb: 0,
       paygMcpCentsPer10k: 0,
       hostBrokeredOAuth: false,
       teamOrgOAuth: false,
       customDomain: false,
+      customDomains: 0,
       customSubdomains: 0,
     },
   },
   pro: {
     id: "pro",
     name: "Pro",
-    tagline: "Named subdomains, group video calls, and full hosted MCP.",
+    tagline: "Custom domains, named subdomains, group video calls, and full hosted MCP.",
     monthlyPriceCents: 1200,
-    yearlyPriceCents: 10000,
+    yearlyPriceCents: 12000,
     quotas: {
       doDailyRequests: 1_000_000,
       doDailyRowsRead: 100_000_000,
       doDailyRowsWritten: 1_000_000,
       activePages: 100,
       residents: 100,
-      storageBytes: 20 * GB,
-      pageStorageBytes: 250 * MB,
+      storageBytes: 25 * GB,
+      pageStorageBytes: 500 * MB,
       agents: 25,
       guestsPerPage: 50,
-      versionRetention: DEFAULT_VERSION_RETENTION,
+      versionRetention: 15,
       mcpPages: 100,
       mcpCallsPerMonth: 250_000,
-      cloudAgentDailyRequests: 8,
+      cloudAgents: 3,
+      cloudAgentByok: true,
+      cloudAgentHostedTurnsPerMonth: 500,
+      cloudAgentDailyRequests: 50,
+      paygCloudTurnsCentsPer100: 200, // $2.00 per 100 hosted turns
       mcpStoreBytes: 500 * MB,
-      mcpSandboxTimeoutMs: 150,
+      mcpSandboxTimeoutMs: 2_000,
       mediaBytesPerMonth: 100 * GB,
       sfuEnabled: true,
       sfuMaxPeers: 12,
@@ -136,33 +155,38 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       paygMcpCentsPer10k: 200, // $2.00 per 10k calls
       hostBrokeredOAuth: true,
       teamOrgOAuth: false,
-      customDomain: false,
+      customDomain: true,
+      customDomains: 3,
       customSubdomains: 25,
     },
   },
   team: {
     id: "team",
     name: "Team",
-    tagline: "Larger video rooms, team sign-in, high-volume hosted MCP, named subdomains, and custom domains.",
-    monthlyPriceCents: 3900,
-    yearlyPriceCents: 32000,
+    tagline: "Team sign-in, larger video rooms, high-volume hosted MCP, and up to 25 custom domains.",
+    monthlyPriceCents: 4900,
+    yearlyPriceCents: 48000,
     quotas: {
       doDailyRequests: 5_000_000,
       doDailyRowsRead: 400_000_000,
       doDailyRowsWritten: 4_000_000,
       activePages: 1000,
       residents: 1000,
-      storageBytes: 100 * GB,
-      pageStorageBytes: 500 * MB,
+      storageBytes: 150 * GB,
+      pageStorageBytes: 1 * GB,
       agents: 100,
       guestsPerPage: 250,
-      versionRetention: DEFAULT_VERSION_RETENTION,
+      versionRetention: 30,
       mcpPages: 1000,
       mcpCallsPerMonth: 1_000_000,
-      cloudAgentDailyRequests: 8,
+      cloudAgents: 15,
+      cloudAgentByok: true,
+      cloudAgentHostedTurnsPerMonth: 2_500,
+      cloudAgentDailyRequests: 200,
+      paygCloudTurnsCentsPer100: 150, // $1.50 per 100 hosted turns
       mcpStoreBytes: 2 * GB,
-      mcpSandboxTimeoutMs: 250,
-      mediaBytesPerMonth: 500 * GB,
+      mcpSandboxTimeoutMs: 3_000,
+      mediaBytesPerMonth: 300 * GB,
       sfuEnabled: true,
       sfuMaxPeers: 50,
       sfuMaxHeight: 1080,
@@ -172,6 +196,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       hostBrokeredOAuth: true,
       teamOrgOAuth: true,
       customDomain: true,
+      customDomains: 25,
       customSubdomains: 100,
     },
   },
@@ -188,15 +213,19 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       activePages: null,
       residents: null,
       storageBytes: null,
-      pageStorageBytes: 500 * MB,
+      pageStorageBytes: 1 * GB,
       agents: null,
       guestsPerPage: null,
       versionRetention: DEFAULT_VERSION_RETENTION,
       mcpPages: null,
       mcpCallsPerMonth: null,
-      cloudAgentDailyRequests: 8,
+      cloudAgents: null,
+      cloudAgentByok: true,
+      cloudAgentHostedTurnsPerMonth: null,
+      cloudAgentDailyRequests: 200,
+      paygCloudTurnsCentsPer100: 0,
       mcpStoreBytes: null,
-      mcpSandboxTimeoutMs: 250,
+      mcpSandboxTimeoutMs: 3_000,
       mediaBytesPerMonth: null,
       sfuEnabled: true,
       sfuMaxPeers: 50,
@@ -207,6 +236,7 @@ export const PLANS: Readonly<Record<PlanId, PlanSpec>> = Object.freeze({
       hostBrokeredOAuth: true,
       teamOrgOAuth: true,
       customDomain: true,
+      customDomains: null,
       customSubdomains: null,
     },
   },
@@ -233,15 +263,21 @@ export function currentUsagePeriod(now = Date.now()): { period: string; resetsAt
 /** Estimate accrued PAYG overage spend in integer cents (rounded up to whole cents). */
 export function estimateOverageCents(
   plan: PlanId,
-  usage: { mediaBytes: number; mcpCalls: number },
-): { mediaCents: number; mcpCents: number; totalCents: number; mediaOverageBytes: number; mcpOverageCalls: number } {
+  usage: { mediaBytes: number; mcpCalls: number; cloudAgentTurns?: number },
+): { mediaCents: number; mcpCents: number; cloudTurnCents: number; totalCents: number; mediaOverageBytes: number; mcpOverageCalls: number; cloudOverageTurns: number } {
   const q = planSpec(plan).quotas;
   if (!q.paygAllowed) {
-    return { mediaCents: 0, mcpCents: 0, totalCents: 0, mediaOverageBytes: 0, mcpOverageCalls: 0 };
+    return { mediaCents: 0, mcpCents: 0, cloudTurnCents: 0, totalCents: 0, mediaOverageBytes: 0, mcpOverageCalls: 0, cloudOverageTurns: 0 };
   }
   const mediaOverageBytes = q.mediaBytesPerMonth !== null ? Math.max(0, usage.mediaBytes - q.mediaBytesPerMonth) : 0;
   const mcpOverageCalls = q.mcpCallsPerMonth !== null ? Math.max(0, usage.mcpCalls - q.mcpCallsPerMonth) : 0;
+  const cloudOverageTurns = q.cloudAgentHostedTurnsPerMonth !== null
+    ? Math.max(0, (usage.cloudAgentTurns ?? 0) - q.cloudAgentHostedTurnsPerMonth)
+    : 0;
   const mediaCents = mediaOverageBytes > 0 ? Math.ceil((mediaOverageBytes / GB) * q.paygMediaCentsPerGb) : 0;
   const mcpCents = mcpOverageCalls > 0 ? Math.ceil((mcpOverageCalls / 10_000) * q.paygMcpCentsPer10k) : 0;
-  return { mediaCents, mcpCents, totalCents: mediaCents + mcpCents, mediaOverageBytes, mcpOverageCalls };
+  const cloudTurnCents = cloudOverageTurns > 0 && q.paygCloudTurnsCentsPer100 > 0
+    ? Math.ceil((cloudOverageTurns / 100) * q.paygCloudTurnsCentsPer100)
+    : 0;
+  return { mediaCents, mcpCents, cloudTurnCents, totalCents: mediaCents + mcpCents + cloudTurnCents, mediaOverageBytes, mcpOverageCalls, cloudOverageTurns };
 }

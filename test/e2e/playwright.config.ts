@@ -16,6 +16,7 @@ export default defineConfig({
     "oauth-mcp.spec.ts",
     "agentic-and-multiuser-live.spec.ts",
     "project-hub-launch.spec.ts",
+    "tunnel-bridge.spec.ts",
     "declared-groups-and-privacy.spec.ts",
     "opens-in-every-browser.spec.ts",
     "verified-page.spec.ts",

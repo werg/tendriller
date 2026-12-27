@@ -1,6 +1,6 @@
 import { defineCommand, defineQuery } from '@chronolog/peer-session/browser';
 import type { ApplicationInputSchema } from '@chronolog/peer-session/browser';
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { principalOf } from '@chronolog/peer-session/canonical';
 import type { PagePresence } from '@tendriller/core/presence';
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import { pinApplicationInterface } from './pinned-interface.ts';
@@ -64,8 +64,8 @@ export function sameAuthor(a: unknown, b: unknown): boolean {
   const na = normalizeAuthorHex(a), nb = normalizeAuthorHex(b);
   if (!na || !nb) return false;
   if (na === nb) return true;
-  const pidA = na.length === 3904 ? principalOfSubject(deviceSubjectOf(na)) : na;
-  const pidB = nb.length === 3904 ? principalOfSubject(deviceSubjectOf(nb)) : nb;
+  const pidA = na.length === 3904 ? principalOf(na) : na;
+  const pidB = nb.length === 3904 ? principalOf(nb) : nb;
   return pidA === pidB;
 }
 
@@ -587,7 +587,7 @@ export function unconfirmedChatDelivery(
     || now - ageAnchor < 10_000 || messageDelivery(message, feed) !== 'delivered') return false;
   return !(roster?.agents ?? []).some(agent => {
     const key = normalizeAuthorHex(agent.public_key);
-    const pid = key?.length === 3904 ? principalOfSubject(deviceSubjectOf(key)) : key;
+    const pid = key?.length === 3904 ? principalOf(key) : key;
     const worker = (pid ? liveMap?.[pid] : null) ?? (key ? liveMap?.[key] : null);
     return worker?.enrolled === true && worker.chatReceiverActive === true
       && shouldAgentRespond(message, { selfPublicKey: pid ?? key, selfHandle: agent.handle, roster });

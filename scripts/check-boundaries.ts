@@ -72,6 +72,7 @@ const hostedMcpImports = new Set([
   'server/src/mcp-log-session.ts',
   'server/src/log-definition.ts',
   'server/src/steward.ts',
+  'server/src/cloud-agents/keys.ts',
 ]);
 const portableAuthority = new Set([
   '@chronolog/peer-session/signing',
@@ -92,6 +93,8 @@ const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/p
 const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
 const isPortableOsModule = (input: string): boolean => /^node_modules\/@chronolog\/wasm-os\/(?:src|dist)\/(?:[^/]+\/)*[^/]+\.m?js$/.test(input);
 const isPortablePeerSessionArtifact = (input: string): boolean => /^node_modules\/@chronolog\/peer-session\/(?:(?:canonical|index|kernel|log-service|mirror|rules|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65|state-tree)\.wasm)$/.test(input);
+// Anthropic's official JS SDK places its client-side tool-runner helpers under `lib/tools/` and `tools/`.
+const isAnthropicSdkTools = (input: string): boolean => /^node_modules\/@anthropic-ai\/sdk\/(?:lib\/)?tools\//.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) {
   for (const path of walk(join(root, directory))) {
     if (!/\.(ts|mjs|mts)$/.test(path)) continue;
@@ -153,7 +156,7 @@ while (sharingHelpers.length) {
 const engine = JSON.parse(readFileSync(join(root, 'dist/engine/inputs.json'), 'utf8')) as string[];
 for (const input of engine) assert.ok(!/^session\//.test(input), `Worker includes participant-owner code ${input}`);
 for (const input of engine) assert.ok(!/rich-doc\.wasm/.test(input), `Worker must never include client-only rich-doc.wasm: ${input}`);
-for (const input of engine) assert.ok((isPortablePeerSessionArtifact(input) || isPortableOsModule(input) || !application.test(input)) && !tooling.test(input), `Worker includes application/tool dependency ${input}`);
+for (const input of engine) assert.ok((isPortablePeerSessionArtifact(input) || isPortableOsModule(input) || !application.test(input)) && (isAnthropicSdkTools(input) || !tooling.test(input)), `Worker includes application/tool dependency ${input}`);
 const engineWasmAssetsPath = join(root, 'dist/engine/wasm-assets.json');
 if (existsSync(engineWasmAssetsPath)) {
   for (const asset of JSON.parse(readFileSync(engineWasmAssetsPath, 'utf8')) as string[]) {
@@ -161,7 +164,8 @@ if (existsSync(engineWasmAssetsPath)) {
   }
 }
 const workerSource = readFileSync(join(root, 'dist/engine/worker.mjs'), 'utf8');
-for (const match of workerSource.matchAll(/(?:from\s*|import\s*\()\s*["'](node:[^"']+)/g)) {
+// Ignore backtick-quoted documentation text inside SDK error strings (e.g. "set `globalThis.File` to `import('node:buffer').File`").
+for (const match of workerSource.matchAll(/(?<!`)\b(?:from\s*|import\s*\()\s*["'](node:[^"']+)/g)) {
   assert.fail(`Unexpected native Worker dependency ${match[1]}`);
 }
 assert.ok(engine.some(input => /^node_modules\/@chronolog\/peer-session\/signing\.mjs$/.test(input)), 'The deployed engine must sign with the public Chronolog session package');

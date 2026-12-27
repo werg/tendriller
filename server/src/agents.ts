@@ -567,6 +567,7 @@ async function agentSelf(env: Env, agent: GrantedAgent) {
               teamOrgOAuth: ent.quotas.teamOrgOAuth,
               customSubdomains: ent.quotas.customSubdomains,
               customDomain: ent.quotas.customDomain,
+              customDomains: ent.quotas.customDomains,
             },
             usage: {
               period: ent.usage.period,

@@ -11,7 +11,7 @@ export const ASSISTANT_GUIDES = Object.freeze({
   wasm_os: '/docs/WASM_OS_INTEGRATION.md', page_forks: '/docs/PAGE_FORKS.md',
   verified_pages: '/docs/VERIFIED_PAGES.md', project_hub: '/docs/PROJECT_HUB.md', session_pages: '/docs/SESSION_PAGES.md',
   live_tunnels: '/docs/LIVE_TUNNELS.md', self_hosted_source: '/docs/SELF_HOSTED_SOURCE.md',
-  namlu: '/docs/NAMLU.md', information_sharing: '/docs/INFORMATION_SHARING.md',
+  namlu: '/docs/NAMLU.md', information_sharing: '/docs/INFORMATION_SHARING.md', ai_compute: '/docs/AI_COMPUTE.md',
 });
 
 // Build substitutes the exact checkout into both packed SDK and host.
@@ -101,6 +101,7 @@ export function onboardingDescriptor(base: string, { templateCatalogUrl = DEFAUL
       changelog: url(ASSISTANT_GUIDES.changelog),
       wasm_os: url(ASSISTANT_GUIDES.wasm_os),
       page_forks: url(ASSISTANT_GUIDES.page_forks),
+      ai_compute: url(ASSISTANT_GUIDES.ai_compute),
     },
     interfaces: {
       service_descriptor: url('/api/service'),
@@ -114,6 +115,7 @@ export function onboardingDescriptor(base: string, { templateCatalogUrl = DEFAUL
       pricing_markdown: url('/pricing.md'),
       self_host: url('/self-host'),
       billing: url('/dashboard/billing'),
+      cloud_agents: url('/dashboard/cloud-agents'),
       oauth_providers: url('/api/oauth/providers'),
       register_agent: { method: 'POST', url: url('/api/agents'), required: ['owner', 'handle', 'publicKey', 'wrapKey'] },
       join_agent: { method: 'POST', url: url('/api/agents/join'), required: ['code', 'handle', 'publicKey', 'wrapKey'] },

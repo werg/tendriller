@@ -7,26 +7,29 @@ import { liveTabs, type Model } from './model.ts';
 import type { Rng } from './prng.ts';
 
 export const UNIFIED_INVARIANTS = Object.freeze({
-  'log-proof-valid': 'Every `/_tendril/log/*` capabilities & 1-RTT boot check returns valid persistent host metadata and an intact 64-hex `authorityRoot`.',
-  'epoch-rewrap-enforced': 'Rotating a group epoch via `rotateGroupEpoch` causes an offline writer to automatically rewrap queued stale-epoch ops and converge with online members.',
-  'branch-switch-clean': 'Switching a live tab through a confidential `#~<branch>/` route and back preserves page state with zero unhandled page errors.',
+  'log-proof-valid': 'Every `/_tendril/log/*` capabilities & info check returns valid persistent worker metadata, a 3904-hex ML-DSA-65 notary key, and zero own-write refusals on live tabs.',
+  'epoch-rewrap-enforced': 'Rotating a group epoch via `rotateGroupEpoch` causes an offline writer to automatically rewrap queued stale-epoch ops and converge with online members while isolating uninvited/removed principals.',
+  'branch-switch-clean': 'Switching a live tab through a confidential `#~<branch>/` route and back preserves page state, live note list, and unsent draft with zero unhandled page errors.',
 });
 
 export function checkLogProof({
   slug,
   capOk,
   rootValid,
+  refusedWrites = 0,
   error,
 }: {
   slug: string;
   capOk?: unknown;
   rootValid?: unknown;
+  refusedWrites?: number;
   error?: unknown;
 }): Violation[] {
   const out: Violation[] = [];
   if (error) return [{ invariant: 'log-proof-valid', slug, error }];
-  if (!capOk) out.push({ invariant: 'log-proof-valid', slug, detail: '/_tendril/log/capabilities missing persistent worker tier' });
+  if (!capOk) out.push({ invariant: 'log-proof-valid', slug, detail: '/_tendril/log/capabilities or /info missing persistent worker metadata' });
   if (rootValid === false) out.push({ invariant: 'log-proof-valid', slug, detail: 'invalid authorityRoot from /_tendril/log/boot' });
+  if (refusedWrites > 0) out.push({ invariant: 'log-proof-valid', slug, detail: `live tab recorded ${refusedWrites} own-write refusals` });
   return out;
 }
 
@@ -34,17 +37,20 @@ export function checkEpochRewrap({
   slug,
   rewrapped,
   converged,
+  isolated,
   error,
 }: {
   slug: string;
   rewrapped?: number;
   converged?: unknown;
+  isolated?: unknown;
   error?: unknown;
 }): Violation[] {
   const out: Violation[] = [];
   if (error) return [{ invariant: 'epoch-rewrap-enforced', slug, error }];
   if (!(typeof rewrapped === 'number' && rewrapped >= 1)) out.push({ invariant: 'epoch-rewrap-enforced', slug, detail: `expected auto-rewrap >= 1, got ${String(rewrapped)}` });
   if (!converged) out.push({ invariant: 'epoch-rewrap-enforced', slug, detail: 'sessions failed to converge after epoch rotation' });
+  if (isolated === false) out.push({ invariant: 'epoch-rewrap-enforced', slug, detail: 'uninvited or revoked peer decrypted post-rotation group epoch' });
   return out;
 }
 
@@ -53,15 +59,21 @@ export function checkBranchSwitch({
   tab,
   errors,
   restoredHash,
+  preservedDraft,
+  preservedCount,
 }: {
   slug: string;
   tab: string;
   errors?: unknown[];
   restoredHash?: boolean;
+  preservedDraft?: boolean;
+  preservedCount?: boolean;
 }): Violation[] {
   const out: Violation[] = [];
   if (errors?.length) out.push({ invariant: 'branch-switch-clean', slug, tab, detail: 'unhandled page error during #~branch switch', errors });
   if (restoredHash === false) out.push({ invariant: 'branch-switch-clean', slug, tab, detail: 'failed to restore hash route after #~branch switch' });
+  if (preservedDraft === false) out.push({ invariant: 'branch-switch-clean', slug, tab, detail: 'unsent draft lost during #~branch switch' });
+  if (preservedCount === false) out.push({ invariant: 'branch-switch-clean', slug, tab, detail: 'rendered notes dropped during #~branch switch' });
   return out;
 }
 

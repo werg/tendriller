@@ -1316,8 +1316,11 @@ export async function openLogPage({
     const linkLater = (info: PageLogInfo): void => {
       linkRetry ??= (async () => {
         let central = info.centralAccess?.untilLinked === true;
-        for (let tries = 0; tries < 200 && !closed(); tries++) {
-          await new Promise(resolve => setTimeout(resolve, 3_000));
+        // Exponential backoff (3 s -> 6 s -> 12 s -> 24 s -> 48 s -> 60 s cap) instead of 200 fixed 3 s polls.
+        const maxAttempts = 20;
+        for (let tries = 0; tries < maxAttempts && !closed(); tries++) {
+          const delayMs = Math.min(60_000, 3_000 * (2 ** Math.min(tries, 5)));
+          await new Promise(resolve => setTimeout(resolve, delayMs));
           if (closed()) break;
           const waits = await linkWaits(info).catch(() => false);
           if (central && app.keyrings({ scope: 'home' }).length) await step('central-access', async () => { central = await keepCentral(info); });

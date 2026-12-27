@@ -33,17 +33,25 @@ export type R2TransactStats = ObjectStoreTransactStats;
 const prefixOf = (tid: string) => `t/${tid}/`;
 const bucketOf = (env: Env) => env.FILES as unknown as ObjectStorageBucket;
 
-function r2StoreOptions(onStats?: (stats: R2TransactStats) => void): ObjectLogOptions {
+export interface R2StoreCallOptions {
+  readonly onStats?: (stats: R2TransactStats) => void;
+  /** Plan-aware byte ceiling for this page's log (`null` = unlimited, `undefined` = default cap). */
+  readonly maxBytes?: number | null;
+}
+
+function r2StoreOptions(opts?: ((stats: R2TransactStats) => void) | R2StoreCallOptions): ObjectLogOptions {
+  const call = typeof opts === 'function' ? { onStats: opts } : opts;
+  const maxBytes = call?.maxBytes === undefined ? ACCOUNT_STORAGE_LIMIT : call.maxBytes;
   return {
-    maxBytes: ACCOUNT_STORAGE_LIMIT,
+    ...(maxBytes !== null ? { maxBytes } : {}),
     onStorageLimit: () => new HttpError(413, 'quota', 'Page log storage limit reached'),
     onContention: () => new HttpError(503, 'notary_busy', 'Concurrent log writes; retry'),
-    ...(onStats ? { onStats } : {}),
+    ...(call?.onStats ? { onStats: call.onStats } : {}),
   };
 }
 
-function objectLog(env: Env, tid: string, onStats?: (stats: R2TransactStats) => void): ObjectLog {
-  return new ObjectLog(bucketOf(env), prefixOf(tid), r2StoreOptions(onStats));
+function objectLog(env: Env, tid: string, opts?: ((stats: R2TransactStats) => void) | R2StoreCallOptions): ObjectLog {
+  return new ObjectLog(bucketOf(env), prefixOf(tid), r2StoreOptions(opts));
 }
 
 /** The last key under each prefix, read from one snapshot. */
@@ -56,14 +64,14 @@ export async function transact<T>(
   env: Env,
   tid: string,
   fn: (s: ObjectLogSnapshot) => Promise<T>,
-  onStats?: (stats: R2TransactStats) => void,
+  opts?: ((stats: R2TransactStats) => void) | R2StoreCallOptions,
 ) {
-  return objectLog(env, tid, onStats).transact(fn);
+  return objectLog(env, tid, opts).transact(fn);
 }
 
 /** Independent callers use the same transaction protocol as the hosted service. */
-export function createPureR2LogStore(env: Env, tid: string): BytesStore {
-  return objectLog(env, tid).store;
+export function createPureR2LogStore(env: Env, tid: string, maxBytes?: number | null): BytesStore {
+  return objectLog(env, tid, maxBytes === undefined ? undefined : { maxBytes }).store;
 }
 
 /** Request-scoped read-only snapshot store (e.g. zero-copy public parent lineage CAS read-through). */

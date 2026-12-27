@@ -22,6 +22,7 @@ const part1Suites: string[][] = [
 const previewSuite: string[] = ["tools/preview/test/preview.playwright.config.ts"];
 const part2Suites: string[][] = [
   ["test/e2e/playwright.config.ts"],
+  ["test/e2e/browser-sql-opening.playwright.config.ts"],
 ];
 const suites = part === "1" ? [...part1Suites, previewSuite] : part === "2" ? part2Suites : [...part1Suites, ...part2Suites, previewSuite];
 

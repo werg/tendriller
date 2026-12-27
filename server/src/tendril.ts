@@ -2,6 +2,7 @@ import { brand, configureBrand } from "./brand";
 import { teamReleaseRequest, renewReleases } from './team-releases';
 import { pageSummary, persistPageSummary, SUMMARY_METADATA, summaryTableVersion } from './page-summary-cache';
 import { WS_FRAME_REQUESTS, recordDoUsage } from './do-quotas';
+import { isPublicBudget } from './capacity';
 import { releaseAnonymousCreation } from './creation-gate';
 import { reconcilePageSessionRevocation } from './page-session-revocation';
 import { cleanupPageCustomDomain } from './custom-domains';
@@ -19,7 +20,7 @@ import runtimeRelease from './runtime-release.json';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
-import { mcpRequest } from './mcp-participant';
+import { cloudAgentToolRequest, mcpRequest } from './mcp-participant';
 import { endEventSubscriptions, nextEventDeadline, runPageEvents } from './mcp-events';
 import { acceptWaitSocket, isWaitSocket, WAIT_HEADER } from './mcp-wait-hold';
 import { bootstrapStewardPage } from './steward';
@@ -287,7 +288,10 @@ export class Tendril extends DurableObject<Env> {
       // Listening is free (mcp-wait-hold.ts): the few rows it read go with the next request's
       if (wait) return { rowsRead, rowsWritten };
       this.billedReads = this.db.rowsRead; this.billedWrites = this.db.rowsWritten;
-      void recordDoUsage(this, owner ?? this.db.get<string | null>('owner_account', null),
+      const chargedTarget = principal && isPublicBudget(principal)
+        ? principal
+        : (owner ?? this.db.get<string | null>('owner_account', null));
+      void recordDoUsage(this, chargedTarget,
         { requests: ephemeralWs ? WS_FRAME_REQUESTS : 1, rowsRead: deltaRead, rowsWritten: deltaWritten });
       return { rowsRead, rowsWritten };
     };
@@ -392,8 +396,21 @@ export class Tendril extends DurableObject<Env> {
         await this.destroy();
         return new Response(null, { status: 204 });
       }
+      // Internal / asset routes that never depend on projected notary state skip the R2 manifest read.
+      if (['/log/check-link', '/log/anchor-due', '/log/guest-upload'].includes(url.pathname)) return await handleNotaryControl(this, req, url.pathname);
+      if (kind === "upstream" && url.pathname === "/upstream/notify" && req.method === "POST") {
+        return await handleUpstreamNotify(this, req);
+      }
+      if (kind === "fork-status" && req.method === "POST") return json(handleForkStatusUpdate(this, await readJson(req, 16 * 1024)));
+      if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
+        if (this.db.get<boolean>("disabled", false)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+        const parts = url.pathname.split("/");
+        const tag = decodeURIComponent(parts[2] ?? "");
+        const file = decodeURIComponent(parts[3] ?? "");
+        return await serveIconBlob(this, tag, file, req.method === "HEAD");
+      }
       await refreshNotaryProjection(this);
-      if (['/log/check-link','/log/check-session','/log/sync-authority','/log/anchor-due','/log/guest-upload'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
+      if (['/log/check-session','/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
       }
@@ -407,18 +424,11 @@ export class Tendril extends DurableObject<Env> {
       if (kind === "home-delegation") return await handleHomeDelegationInternal(this, req, url);
       // A trusted contact's Home reaching this Personal Home's log (home-guardians.ts)
       if (kind === "home-guardian") return await handleGuardianInternal(this, req, url);
-      if (kind === "upstream" && url.pathname === "/upstream/notify" && req.method === "POST") {
-        return await handleUpstreamNotify(this, req);
+      // Internal DO-to-DO Cloud Agent tool bridge (cloud-agents/extension.ts -> mcp-participant.ts)
+      if (kind === "cloud-agent" && url.pathname === "/cloud-agent/tool" && req.method === "POST") {
+        return await cloudAgentToolRequest(this, req);
       }
       if (kind === "remix-source" && req.method === "GET") return await this.remixSource(req);
-      if (kind === "fork-status" && req.method === "POST") return json(handleForkStatusUpdate(this, await readJson(req, 16 * 1024)));
-      if (kind === "icon-blob" && (req.method === "GET" || req.method === "HEAD")) {
-        if (this.db.get<boolean>("disabled", false)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
-        const parts = url.pathname.split("/");
-        const tag = decodeURIComponent(parts[2] ?? "");
-        const file = decodeURIComponent(parts[3] ?? "");
-        return await serveIconBlob(this, tag, file, req.method === "HEAD");
-      }
       // Client traffic in read debt waits (429 + Retry-After) before it reads anything more.
       // Never block hub stream cleanup (`/hub/stream/close`) or we leak subscriber rows.
       if (READ_METERED_KINDS.has(kind) && url.pathname !== "/hub/stream/close") {

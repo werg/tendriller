@@ -472,6 +472,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect((await api.submitEntries(genesis.logId, { domain: 'authority', items: [removal] }))[0]?.ok).toBe(true);
     let id = 6, seq = 3;
     await vi.waitFor(async () => {
+      if (sender.closed() !== null) return;
       const relay = id++;
       sender.socket.send(encodeLogWire({ relay, args: [genesis.logId, signalFrame(genesis.logId, member, seq++), null] }));
       await vi.waitFor(() => expect(sender.frames.some(f => f.relayed === relay) || sender.closed() !== null).toBe(true), { timeout: 2_000, interval: 20 });

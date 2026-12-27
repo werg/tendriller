@@ -27,6 +27,8 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `agentPipe`
 - **`@tendriller/kit/helpers/agent-requests`**
   `AGENT_PIPE_REDUCER_SOURCE`, `AGENT_REACTIONS`, `DELIVERY_LABELS`, `agentBusCommands`, `agentBusQueries`, `agentBusTopics`, `agentEventTopics`, `agentProgramQueries`, `agentRequestCommands`, `agentRequestQueries`, `agentRequestTopics`, `announceAgentPresence`, `askItems`, `askPeople`, `deliveryPromise`, `evaluateFailover`, `messageDelivery`, `normalizeAuthorHex`, `normalizePublicKeyHex`, `openAsks`, `parseAddressing`, `readAgentFeed`, `roomHushed`, `sameAuthor`, `shouldAgentRespond`, `streamAgentReply`, `unconfirmedChatDelivery`, `verifiedAgentHandle`, `watchAgentStreams`, `watchAgentsPresence`
+- **`@tendriller/kit/helpers/ai`** Browser-side client helper for opt-in stateless Page AI Compute (`/_tendril/ai/*`).
+  `createPageAi`
 - **`@tendriller/kit/helpers/boot-fetch`** Boot downloads that must survive a flaky first visit.
   `bootRetryDelay`, `createBootNotice`, `fetchBootJson`, `fetchBootJsonOnce`, `fetchBootResponse`, `loadPublicConfiguration`, `pageRequestCache`, `pageRequestUrl`, `startPageLookup`, `transientBootError`
 - **`@tendriller/kit/helpers/branch-diff`** Interactive SQL + UI Time-Travel & Branch Diffing helper (`@tendriller/kit/helpers/branch-diff`).
@@ -204,7 +206,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/window-group`** A shared window's live group and per-process topic-affinity binding, backed by Chronolog's generalized `createTopicGroup` and `createOrderedSignalLane` (`@chronolog/peer-session/browser`).
   `DEFAULT_RELAY_MIN_INTERVAL_MS`, `createOrderedLane`, `joinProcessGroup`, `joinSimulationGroup`, `joinWindowGroup`, `processGroupRoot`, `windowGroupTopic`
 - **`@tendriller/kit/helpers/xterm-terminal`** Web-only terminal emulator built on `@xterm/xterm` + `@xterm/addon-fit`.
-  `createTerminalWidget`, `createXtermTerminal`
+  `createTerminalWidget`, `createXtermTerminal`, `extractOpenUrls`
 - **`@tendriller/kit/media/call-room`** WebRTC video/audio + custom binary data streaming + on-device per-person transcription for a call on a Tendriller page.
   `MESH_VIDEO_SENDERS`, `adaptiveVideoConstraints`, `createDirectTransport`, `createMediaRoom`
 - **`@tendriller/kit/media/camera`** Page-owned camera acquisition.

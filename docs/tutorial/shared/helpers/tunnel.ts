@@ -12,7 +12,7 @@ import {
   sanitizeTunnelPath,
   watchTunnels,
 } from '@tendriller/core/tunnel';
-import type { TunnelDescriptor, TunnelSession } from '@tendriller/core/tunnel';
+import type { TunnelDescriptor, TunnelPeers, TunnelSession } from '@tendriller/core/tunnel';
 
 export {
   TUNNEL_ANNOUNCE_TOPIC,
@@ -94,6 +94,7 @@ export interface PreviewReport {
 export interface PreviewOptions {
   tunnel?: PreviewTunnel | null;
   tunnels?: readonly PreviewTunnel[] | null;
+  peers?: TunnelPeers | null;
   previewOrigin?: string | null;
   initialPath?: string;
   mode?: 'bridge' | 'direct';
@@ -104,7 +105,6 @@ export interface PreviewOptions {
   onNavigate?: ((path: string) => unknown) | null;
   onSnapshotFallback?: (() => unknown) | null;
 }
-
 /**
  * What the preview origin's bridge page sends; the fields beside `t` depend on it.
  */
@@ -134,6 +134,7 @@ export function mountTunnelPreview(
   {
     tunnel = null,
     tunnels = [],
+    peers = null,
     previewOrigin = null,
     initialPath = '/',
     mode = 'bridge',
@@ -265,7 +266,7 @@ export function mountTunnelPreview(
       return;
     }
     const st = client?.stats?.();
-    const lane = 'E2EE';
+    const lane = st?.transport === 'webrtc' ? 'P2P · E2EE' : 'E2EE';
     const lat = st?.latencyMs ? ` · ${st.latencyMs}ms` : '';
     const hostLabel = currentTunnel.hostname ? `${currentTunnel.hostname}:` : 'localhost:';
     statusPill.textContent = `Live · ${hostLabel}${currentTunnel.port ?? '?'} · ${lane}${lat}`;
@@ -463,6 +464,7 @@ export function mountTunnelPreview(
       tunnelId: currentTunnel.tunnelId,
       peer: currentTunnel.peer || null,
       relayKey: currentTunnel.relayKey ?? null,
+      ...(peers ? { peers } : {}),
     });
     bridgeNonce = crypto.randomUUID().replace(/-/g, '');
 

@@ -25,11 +25,17 @@ import {
 import {
   admitPrincipal,
   connectLogService,
+  createBuiltinRuntime,
   createLog,
   createLogIdentity,
+  MemoryBytesStore,
   rotateGroupEpoch,
 } from '@chronolog/peer-session/log-service';
+import { privateReleaseExtensions } from '../../contract/private-publication.ts';
+import { groupExtensions } from '../../session/log-admission.ts';
 import { createTestLogServiceServer } from '../../test/log-service.ts';
+import { pageLogHost } from '../test/page-log-fixture.ts';
+import { BASE, handKeys, imports as notesImports, openLogPage, pageHost, topics as notesTopics } from '../test/helpers/log-page-host.ts';
 
 interface LatencyStats {
   n: number;
@@ -174,8 +180,6 @@ async function benchNodeLogService() {
       reconcileTimes.push(performance.now() - t0);
     }
 
-    const exportProofMs = 0;
-
     // Epoch rotation + proof verification
     const tRot0 = performance.now();
     const key2 = generateEpochKey();
@@ -202,7 +206,6 @@ async function benchNodeLogService() {
       signedSync: stats(submitTimes),
       pullAfter: stats(pullTimes),
       reconcileUnsequenced: stats(reconcileTimes),
-      exportProofMs,
       rotateEpochMs,
     };
   } finally {
@@ -210,8 +213,132 @@ async function benchNodeLogService() {
   }
 }
 
+const RLS_BENCH_REDUCER = `
+import { openDb } from 'chronolog:sqlite';
+import { applyRls } from 'chronolog/rls';
+export default {
+  reduce(state, tx, ctx) {
+    const input = tx.payload || {};
+    const cur = state || { dbRoot: null, initialized: false };
+    if (input.action === 'migrate') {
+      const db = openDb(cur.dbRoot);
+      db.exec(\`
+        CREATE TABLE IF NOT EXISTS docs (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, owner TEXT NOT NULL);
+        CREATE VIRTUAL TABLE IF NOT EXISTS docs_fts USING fts5(id, body);
+      \`, [], { mode: 'admin' });
+      applyRls(db, { docs: { insert: 'NEW.owner = actor()', update: 'OLD.owner = actor()', delete: 'OLD.owner = actor()' } });
+      return { ok: true, state: { dbRoot: db.commit(), initialized: true } };
+    }
+    if (!cur.initialized) return { ok: false, code: 'not_initialized' };
+    const db = openDb(cur.dbRoot);
+    db.exec('INSERT OR REPLACE INTO docs(id, body, owner) VALUES (?, ?, actor())', [input.id, input.body]);
+    db.exec('DELETE FROM docs_fts WHERE id = ?', [input.id], { mode: 'admin' });
+    db.exec('INSERT INTO docs_fts(id, body) VALUES (?, ?)', [input.id, input.body], { mode: 'admin' });
+    return { ok: true, state: { ...cur, dbRoot: db.commit() } };
+  },
+  query(state, req) {
+    if (!state?.dbRoot) return [];
+    const db = openDb(state.dbRoot);
+    if (req?.match) return db.query('SELECT id FROM docs_fts WHERE docs_fts MATCH ? ORDER BY id', [req.match]).rows.map(([id]) => id);
+    return db.query('SELECT count(*) FROM docs').rows[0]?.[0] ?? 0;
+  },
+};
+`;
+
+async function benchSqlRlsAndFts() {
+  const host = pageLogHost();
+  try {
+    const owner = await host.open({
+      account: 'acct:owner',
+      imports: { 'app/rls': RLS_BENCH_REDUCER },
+      topics: { rls: { module: 'app/rls' } },
+    });
+    await (await owner.app.submit({ updates: [{ topic: 'rls', input: { action: 'migrate' } }] })).materialized();
+    const writeTimes = [];
+    for (let i = 0; i < iters; i++) {
+      const t0 = performance.now();
+      const op = await owner.app.submit({ updates: [{ topic: 'rls', input: { id: `doc-${i}`, body: `chronolog sqlite cas fts5 rls benchmark document ${i}` } }] });
+      const res = await op.materialized();
+      writeTimes.push(performance.now() - t0);
+      if (res.outcome !== 'accepted') throw new Error(`SQL RLS bench write rejected: ${res.rejectionCode}`);
+    }
+    const queryTimes = [];
+    for (let i = 0; i < iters; i++) {
+      const t0 = performance.now();
+      const hits = await owner.app.query('rls', { match: 'sqlite' });
+      queryTimes.push(performance.now() - t0);
+      if (hits.length !== iters) throw new Error(`Expected ${iters} FTS5 hits, got ${hits.length}`);
+    }
+    return { sqlRlsWrite: stats(writeTimes), sqlFtsQuery: stats(queryTimes) };
+  } finally {
+    host.close();
+  }
+}
+
+async function benchGroupsAndEncryptedReleases() {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  host.claim('acct:owner');
+  const groups = { team: { members: ['owner', 'account:acct:collab'], topics: ['team'] } };
+  const imports = { ...notesImports, 'app/team': notesImports['app/notes'] };
+  const topics = { ...notesTopics, team: { module: 'app/team', initialState: [] } };
+  const open = async acct => {
+    const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(acct) });
+    await page.background;
+    return page;
+  };
+  const owner = await open('acct:owner');
+  const collab = await open('acct:collab');
+  try {
+    await handKeys(owner);
+    await handKeys(collab);
+    const teamGroup = owner.app.groupOfTopic('team');
+    const ownerPriv = /** @type {Record<string, (...a: unknown[]) => Promise<any>>} */ (/** @type {unknown} */ (privateReleaseExtensions(owner.app).methods));
+    const collabPriv = /** @type {Record<string, (...a: unknown[]) => Promise<any>>} */ (/** @type {unknown} */ (privateReleaseExtensions(collab.app).methods));
+    const bundleBytes = new TextEncoder().encode('export const app = "' + 'x'.repeat(16_000) + '";');
+
+    const tPub0 = performance.now();
+    await ownerPriv['privatePub.publish']({
+      group: teamGroup,
+      branch: 'bench-branch',
+      entry: 'app.html',
+      files: [
+        { path: 'app.html', bytes: new TextEncoder().encode('<main>Bench</main>'), type: 'text/html' },
+        { path: 'app.mjs', bytes: bundleBytes, type: 'text/javascript' },
+      ],
+    });
+    const privateReleasePublishMs = Math.round((performance.now() - tPub0) * 100) / 100;
+
+    const tRoute0 = performance.now();
+    await ownerPriv['privatePub.route']({ target: 'account:acct:collab', branch: 'bench-branch', group: teamGroup });
+    const privateReleaseRouteMs = Math.round((performance.now() - tRoute0) * 100) / 100;
+
+    await handKeys(owner);
+    await handKeys(collab);
+    const listed = await collabPriv['privatePub.list']();
+    const rel = listed?.publicationsByGroup?.[teamGroup]?.branches?.['bench-branch']?.current;
+    if (!rel) throw new Error('Collab did not receive encrypted branch release');
+
+    const tOpen0 = performance.now();
+    await collabPriv['privatePub.open']({ release: rel });
+    const privateReleaseOpenMs = Math.round((performance.now() - tOpen0) * 100) / 100;
+
+    const ownerGroups = /** @type {Record<string, (...a: unknown[]) => Promise<any>>} */ (/** @type {unknown} */ (groupExtensions(owner.app).methods));
+    const tRev0 = performance.now();
+    await ownerGroups['groups.member'](teamGroup, 'account:acct:collab', { remove: true });
+    const declaredGroupRevokeMs = Math.round((performance.now() - tRev0) * 100) / 100;
+
+    return { privateReleasePublishMs, privateReleaseRouteMs, privateReleaseOpenMs, declaredGroupRevokeMs };
+  } finally {
+    await owner.app.close();
+    await collab.app.close();
+  }
+}
+
 const startedAt = new Date().toISOString();
 const nodeService = await benchNodeLogService();
+const sqlRls = await benchSqlRlsAndFts();
+const groupsAndReleases = await benchGroupsAndEncryptedReleases();
 const mem = process.memoryUsage();
 const ruMaxRssMiB = (process.resourceUsage?.().maxRSS ?? 0) / 1024;
 const rssMiB = mem.rss / (1024 * 1024);
@@ -225,8 +352,12 @@ const budgets = {
   signedSyncP95Ms: 250,
   pullAfterP95Ms: 100,
   reconcileP95Ms: 150,
-  exportProofMs: 300,
   rotateEpochMs: 500,
+  sqlRlsWriteP95Ms: 250,
+  sqlFtsQueryP95Ms: 80,
+  privateReleasePublishMs: 1500,
+  privateReleaseOpenMs: 500,
+  declaredGroupRevokeMs: 1000,
   peakRssMiB: 768,
 };
 
@@ -235,11 +366,15 @@ if (nodeService.boot1Rtt.p95Ms > budgets.boot1RttP95Ms) violations.push(`boot1Rt
 if (nodeService.signedSync.p95Ms > budgets.signedSyncP95Ms) violations.push(`signedSync.p95Ms=${nodeService.signedSync.p95Ms} > ${budgets.signedSyncP95Ms}`);
 if (nodeService.pullAfter.p95Ms > budgets.pullAfterP95Ms) violations.push(`pullAfter.p95Ms=${nodeService.pullAfter.p95Ms} > ${budgets.pullAfterP95Ms}`);
 if (nodeService.reconcileUnsequenced.p95Ms > budgets.reconcileP95Ms) violations.push(`reconcileUnsequenced.p95Ms=${nodeService.reconcileUnsequenced.p95Ms} > ${budgets.reconcileP95Ms}`);
-if (nodeService.exportProofMs > budgets.exportProofMs) violations.push(`exportProofMs=${nodeService.exportProofMs} > ${budgets.exportProofMs}`);
 if (nodeService.rotateEpochMs > budgets.rotateEpochMs) violations.push(`rotateEpochMs=${nodeService.rotateEpochMs} > ${budgets.rotateEpochMs}`);
+if (sqlRls.sqlRlsWrite.p95Ms > budgets.sqlRlsWriteP95Ms) violations.push(`sqlRlsWrite.p95Ms=${sqlRls.sqlRlsWrite.p95Ms} > ${budgets.sqlRlsWriteP95Ms}`);
+if (sqlRls.sqlFtsQuery.p95Ms > budgets.sqlFtsQueryP95Ms) violations.push(`sqlFtsQuery.p95Ms=${sqlRls.sqlFtsQuery.p95Ms} > ${budgets.sqlFtsQueryP95Ms}`);
+if (groupsAndReleases.privateReleasePublishMs > budgets.privateReleasePublishMs) violations.push(`privateReleasePublishMs=${groupsAndReleases.privateReleasePublishMs} > ${budgets.privateReleasePublishMs}`);
+if (groupsAndReleases.privateReleaseOpenMs > budgets.privateReleaseOpenMs) violations.push(`privateReleaseOpenMs=${groupsAndReleases.privateReleaseOpenMs} > ${budgets.privateReleaseOpenMs}`);
+if (groupsAndReleases.declaredGroupRevokeMs > budgets.declaredGroupRevokeMs) violations.push(`declaredGroupRevokeMs=${groupsAndReleases.declaredGroupRevokeMs} > ${budgets.declaredGroupRevokeMs}`);
 if (memory.peakRssMiB > budgets.peakRssMiB) violations.push(`peakRssMiB=${memory.peakRssMiB} > ${budgets.peakRssMiB}`);
 
-const report = { format: 'tendriller-log-service-bench/v1', startedAt, ok: violations.length === 0, nodeService, memory, budgets, violations };
+const report = { format: 'tendriller-log-service-bench/v2', startedAt, ok: violations.length === 0, nodeService, sqlRls, groupsAndReleases, memory, budgets, violations };
 console.log(JSON.stringify(report, null, 2));
 
 if (values.out) {

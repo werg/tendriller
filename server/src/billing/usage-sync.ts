@@ -12,6 +12,7 @@ import { currentUsagePeriod, estimateOverageCents, GB, isPlanId, planSpec, type 
 const MB = 1024 * 1024;
 const MEDIA_REPORT_CHUNK_MB = 100; // 0.1 GB granularity so users aren't rounded up by whole GBs
 const MCP_REPORT_CHUNK_CALLS = 1000;
+const AI_REPORT_CHUNK_UNITS = 25; // 25-unit granularity ($0.50 on Pro, $0.375 on Team)
 const EXPIRED_SUBSCRIPTION = `((status = 'past_due' AND grace_until IS NOT NULL AND grace_until <= ?)
   OR (status = 'canceled' AND (period_end IS NULL OR period_end <= ?)))`;
 
@@ -59,8 +60,9 @@ export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Prom
       const rows = await env.ACCOUNTS.prepare(`SELECT u.account_id,
         MAX(0, u.mcp_calls - u.complimentary_mcp_calls) AS mcp_calls,
         MAX(0, u.media_bytes - u.complimentary_media_bytes) AS media_bytes,
-        u.reported_media_overage_mb, u.reported_mcp_overage_calls,
-        a.plan, a.payg_enabled, a.payg_spend_cap_cents, a.media_bytes_cap, a.mcp_call_cap
+        MAX(0, u.cloud_agent_turns - u.complimentary_cloud_agent_turns) AS cloud_agent_turns,
+        u.reported_media_overage_mb, u.reported_mcp_overage_calls, u.reported_cloud_agent_overage_turns,
+        a.plan, a.payg_enabled, a.payg_spend_cap_cents, a.media_bytes_cap, a.mcp_call_cap, a.cloud_agent_turn_cap
         FROM usage_periods u
         JOIN accounts a ON a.id = u.account_id
         WHERE u.period = ? AND a.payg_enabled = 1 AND a.plan IN ('pro', 'team') AND u.account_id > ?
@@ -69,17 +71,20 @@ export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Prom
           account_id: string;
           mcp_calls: number;
           media_bytes: number;
+          cloud_agent_turns: number;
           reported_media_overage_mb: number;
           reported_mcp_overage_calls: number;
+          reported_cloud_agent_overage_turns: number;
           plan: string;
           payg_enabled: number;
           payg_spend_cap_cents: number | null;
           media_bytes_cap: number | null;
           mcp_call_cap: number | null;
+          cloud_agent_turn_cap: number | null;
         }>();
 
       const events: PolarUsageEvent[] = [];
-      const updates: Array<{ accountId: string; addMediaMb: number; addMcpCalls: number }> = [];
+      const updates: Array<{ accountId: string; addMediaMb: number; addMcpCalls: number; addAiUnits: number }> = [];
 
       for (const r of rows.results) {
         if (!isPlanId(r.plan)) continue;
@@ -89,9 +94,14 @@ export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Prom
 
         const mediaIncluded = r.media_bytes_cap ?? q.mediaBytesPerMonth ?? 0;
         const mcpIncluded = r.mcp_call_cap ?? q.mcpCallsPerMonth ?? 0;
+        const aiIncluded = r.cloud_agent_turn_cap ?? q.cloudAgentHostedTurnsPerMonth ?? 0;
 
         // Respect spend cap if user did not disable it (`payg_spend_cap_cents !== null`).
-        const est = estimateOverageCents(plan, { mediaBytes: r.media_bytes, mcpCalls: r.mcp_calls });
+        const est = estimateOverageCents(plan, {
+          mediaBytes: r.media_bytes,
+          mcpCalls: r.mcp_calls,
+          cloudAgentTurns: r.cloud_agent_turns,
+        });
         const cappedRatio =
           r.payg_spend_cap_cents !== null && est.totalCents > r.payg_spend_cap_cents && est.totalCents > 0
             ? r.payg_spend_cap_cents / est.totalCents
@@ -109,6 +119,13 @@ export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Prom
         const unreportedMcp = billableMcp - r.reported_mcp_overage_calls;
         const mcpChunkCalls = unreportedMcp >= MCP_REPORT_CHUNK_CALLS
           ? Math.floor(unreportedMcp / MCP_REPORT_CHUNK_CALLS) * MCP_REPORT_CHUNK_CALLS
+          : 0;
+
+        const rawAiOverage = Math.max(0, r.cloud_agent_turns - aiIncluded);
+        const billableAi = Math.floor(rawAiOverage * cappedRatio);
+        const unreportedAi = billableAi - r.reported_cloud_agent_overage_turns;
+        const aiChunkUnits = unreportedAi >= AI_REPORT_CHUNK_UNITS
+          ? Math.floor(unreportedAi / AI_REPORT_CHUNK_UNITS) * AI_REPORT_CHUNK_UNITS
           : 0;
 
         if (mediaChunkMb > 0) {
@@ -142,22 +159,37 @@ export async function reconcileBillingAndUsage(env: Env, now = Date.now()): Prom
             },
           });
         }
-        if (mediaChunkMb > 0 || mcpChunkCalls > 0) {
-          updates.push({ accountId: r.account_id, addMediaMb: mediaChunkMb, addMcpCalls: mcpChunkCalls });
+        if (aiChunkUnits > 0) {
+          const newTotalAi = r.reported_cloud_agent_overage_turns + aiChunkUnits;
+          events.push({
+            name: meters.cloud_ai_units,
+            external_customer_id: r.account_id,
+            external_id: `tendriller:${period}:ai:${r.account_id}:${newTotalAi}`,
+            timestamp: new Date(now).toISOString(),
+            metadata: {
+              period,
+              plan,
+              units: aiChunkUnits,
+              unit_cents_per_100: q.paygCloudTurnsCentsPer100,
+            },
+          });
+        }
+        if (mediaChunkMb > 0 || mcpChunkCalls > 0 || aiChunkUnits > 0) {
+          updates.push({ accountId: r.account_id, addMediaMb: mediaChunkMb, addMcpCalls: mcpChunkCalls, addAiUnits: aiChunkUnits });
         }
       }
 
       if (events.length > 0) {
         await ingestPolarUsageEvents(env, events);
         flushedEvents += events.length;
-        for (const u of updates) {
-          await env.ACCOUNTS.prepare(`UPDATE usage_periods
+        const stmts = updates.map(u => env.ACCOUNTS.prepare(`UPDATE usage_periods
             SET reported_media_overage_mb = reported_media_overage_mb + ?,
                 reported_mcp_overage_calls = reported_mcp_overage_calls + ?,
+                reported_cloud_agent_overage_turns = reported_cloud_agent_overage_turns + ?,
                 updated_at = ?
             WHERE account_id = ? AND period = ?`)
-            .bind(u.addMediaMb, u.addMcpCalls, now, u.accountId, period).run();
-        }
+          .bind(u.addMediaMb, u.addMcpCalls, u.addAiUnits, now, u.accountId, period));
+        if (stmts.length > 0) await env.ACCOUNTS.batch(stmts);
       }
       if (rows.results.length < 100) break;
       after = rows.results.at(-1)!.account_id;

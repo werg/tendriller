@@ -316,7 +316,7 @@ export async function prepareGolden({
       await chooseSeparateAccess(tab);
       await waitFor(() => tab.getByRole('button', { name: 'Join call' }).isVisible(), Boolean, 90_000, `owner browser call lobby on ${page.slug}`);
       page.ownerDeviceId = await waitFor(() => tab.evaluate(() => (window.tendril?.application?.backend as { identity?: { publicKey?: string } } | undefined)?.identity?.publicKey ?? null),
-        value => /^[a-f0-9]{3904}$/.test(String(value ?? '')), 30_000, `owner device key on ${page.slug}`) ?? undefined;
+        value => /^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/.test(String(value ?? '')), 30_000, `owner device key on ${page.slug}`) ?? undefined;
     }
 
     const events: Array<Record<string, unknown>> = [];
@@ -558,6 +558,20 @@ export async function launchProfile(
         if (mode === 'relay') throw new Error('QUALIFICATION_RTC_UNAVAILABLE');
         super(...args); win.__firstAppRtcPeers.push(this);
       }
+    };
+    // Capture the page session installed on window.tendril.transport.install for chaos probes
+    // (`log.bind` for `--preset slow`, `log.perfCounters` for `--preset unified`).
+    const define = Object.defineProperty;
+    Object.defineProperty = function <T>(target: T, key: PropertyKey, descriptor: PropertyDescriptor & ThisType<unknown>): T {
+      if (target === (window as unknown) && key === 'tendril' && descriptor?.value?.transport?.install) {
+        Object.defineProperty = define;
+        const api = descriptor.value as { transport: { install(session: unknown): unknown } };
+        const transport = api.transport;
+        const wrapped = Object.freeze({ ...transport, install(session: unknown) { (window as unknown as { __chaosSession?: unknown }).__chaosSession = session; return transport.install(session); } });
+        const copy = Object.create(Object.getPrototypeOf(api), { ...Object.getOwnPropertyDescriptors(api), transport: { value: wrapped, enumerable: true } });
+        descriptor = { ...descriptor, value: Object.freeze(copy) };
+      }
+      return define.call(Object, target, key, descriptor) as T;
     };
   }, { mode: world.transport });
   if (signedIn) {

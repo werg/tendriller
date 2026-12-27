@@ -80,6 +80,29 @@ it('flushes daily account and global deltas and rejects the next over-quota requ
   expect(ns.get).not.toHaveBeenCalled();
 });
 
+it('isolates anonymous public-page DO usage from the owner account quota', async () => {
+  const pub = await create();
+  const priv = await create();
+  await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account = ? WHERE id = ?').bind(pub.account!, priv.id).run();
+  const publicDaily = Math.floor(PLANS.free.quotas.doDailyRequests! / 2);
+  await inDO(pub.id, async t => {
+    await recordDoUsage({ env: t.env, ctx: t.ctx }, `public:${pub.id}`, { requests: publicDaily, rowsRead: 100, rowsWritten: 10 });
+  });
+  clearIsolateCaches();
+  const ns = noWake();
+  // Anonymous request to the viral public page is blocked with scope=page
+  const anonHit = await route(new Request(pub.page_url + '_tendril/info'), { ...env, TENDRIL: ns } as unknown as Env);
+  expect(anonHit.status).toBe(429);
+  expect(await anonHit.json()).toMatchObject({ error: { code: 'do_daily_quota_exceeded', scope: 'page', limit: publicDaily } });
+  expect(ns.get).not.toHaveBeenCalled();
+  // Owner's other private page is completely unaffected
+  const otherPage = await route(new Request(priv.page_url + '_tendril/info'), env);
+  expect(otherPage.status).not.toBe(429);
+  // Authenticated owner request to the public page itself is also unaffected
+  const authed = await route(new Request(pub.page_url + '_tendril/info', { headers: { Authorization: `Bearer ${pub.token}` } }), env);
+  expect(authed.status).not.toBe(429);
+});
+
 it('counts small usage by sampling: few rows, and the right total', async () => {
   const h = await create(), account = crypto.randomUUID();
   // An even spread of draws stands in for chance: what is written adds up to what was used

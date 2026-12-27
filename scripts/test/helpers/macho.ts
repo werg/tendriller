@@ -21,6 +21,7 @@ export interface AdhocMachOOptions {
   identifier?: string;
   flags?: number;
   version?: number;
+  pageLog2?: number;
   mutate?: MachOMutate;
 }
 
@@ -30,8 +31,10 @@ export function adhocMachO({
   identifier = 'dev.tendriller.tendril',
   flags = 0x2,
   version = 0x20400,
+  pageLog2 = 12,
   mutate = {},
 }: AdhocMachOOptions = {}): Buffer {
+  const pageSize = 1 << pageLog2;
   const textSize = 16384;
   const linkeditData = 4096;
   const commandBytes = 72 + 72 + 16;
@@ -44,7 +47,7 @@ export function adhocMachO({
   const dataoff = textSize + linkeditData;
   const requirements = Buffer.concat([be32(0xfade0c01), be32(12), be32(0)]);
   const cms = Buffer.concat([be32(0xfade0b01), be32(8)]);
-  const pages = Math.ceil(dataoff / 4096);
+  const pages = Math.ceil(dataoff / pageSize);
   const special = 2;
   const ident = Buffer.from(identifier + '\0');
   const hashOffset = 88 + ident.length + special * 32;
@@ -89,7 +92,7 @@ export function adhocMachO({
   directory.writeUInt32BE(dataoff, 32);
   directory[36] = 32;
   directory[37] = 2;
-  directory[39] = 12;
+  directory[39] = pageLog2;
   directory.writeBigUInt64BE(BigInt(0), 56);
   directory.writeBigUInt64BE(BigInt(0), 64);
   directory.writeBigUInt64BE(BigInt(textSize), 72);
@@ -97,7 +100,7 @@ export function adhocMachO({
   ident.copy(directory, 88);
   sha(requirements).copy(directory, hashOffset - 2 * 32);   // special slot 2; slot 1 (Info.plist) stays zero
   for (let page = 0; page < pages; page++) {
-    sha(body.subarray(page * 4096, Math.min((page + 1) * 4096, dataoff))).copy(directory, hashOffset + page * 32);
+    sha(body.subarray(page * pageSize, Math.min((page + 1) * pageSize, dataoff))).copy(directory, hashOffset + page * 32);
   }
   mutate.directory?.(directory);
   const first = 12 + 3 * 8;

@@ -93,10 +93,12 @@ export async function sharedOsImage(
   let local: Awaited<ReturnType<typeof os.osImageRoot>> | null = null;
   // A managed local fixture already filled its own release's image. Ancestor
   // node_modules must not cause another image to be installed in the page.
+  // When uploading is disabled (`upload: false`) and the host holds no complete image yet,
+  // skip staging the ~871 MB Nixpkgs image only to discard it.
   // Put the local image into a scratch store first so a host that already holds it (or receives it via
   // uploadSharedImage) never causes app.cas to retain or re-upload 24,000+ shared image nodes.
   const scratch = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  if (!preferHost) {
+  if (!preferHost && (upload || images.some(image => image.state === 'complete'))) {
     try { local = await os.osImageRoot(scratch); }
     catch (error) { if (!String((error as Error)?.message).startsWith('PREINSTALLED_IMAGE_MISSING')) throw error; }
   }

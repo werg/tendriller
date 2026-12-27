@@ -684,12 +684,12 @@ export function servicePage(title: string, body: string, script = "", status = 2
   return new Response(html, { status, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "same-origin", "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'${brandImgSrc()}${options?.remoteImages ? " https:" : ""}; connect-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'` } });
 }
 
-export type AccountSection = "pages" | "billing" | "domains" | "connections";
-/** Account sub-navigation shared by the dashboard, plan & usage, domains and connections pages. */
+export type AccountSection = "pages" | "billing" | "domains" | "cloud-agents" | "connections";
+/** Account sub-navigation shared by the dashboard, plan & usage, domains, cloud agents and connections pages. */
 export function accountNav(active: AccountSection): string {
   const item = (key: AccountSection, href: string, ico: string, label: string) =>
     `<a href="${href}"${key === active ? ' aria-current="page"' : ""}>${icon(ico)}${label}</a>`;
-  return `<nav class="subnav" aria-label="Account">${item("pages", "/home", "home", "My Home")}${item("billing", "/dashboard/billing", "sliders", "Plan &amp; usage")}${item("domains", "/dashboard/domains", "globe", "Domains")}${item("connections", "/connections", "key", "Connections")}<form class="subnav-end" method="post" action="/auth/logout"><button type="submit">${icon("logout")}Sign out</button></form></nav>`;
+  return `<nav class="subnav" aria-label="Account">${item("pages", "/home", "home", "My Home")}${item("billing", "/dashboard/billing", "sliders", "Plan &amp; usage")}${item("cloud-agents", "/dashboard/cloud-agents", "sparkles", "Cloud Agents")}${item("domains", "/dashboard/domains", "globe", "Domains")}${item("connections", "/connections", "key", "Connections")}<form class="subnav-end" method="post" action="/auth/logout"><button type="submit">${icon("logout")}Sign out</button></form></nav>`;
 }
 
 const ERROR_COPY: Record<number, { title: string; lead: string }> = {

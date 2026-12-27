@@ -498,6 +498,9 @@ jobs:
       - name: Bench unified Log Service, SQLite-CAS clean fork & memory ceiling
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run bench:log-service -- --assert --out .results/performance/log-service.json
+      - name: Bench E2EE live local tunnel (signal relay v2 + direct DataChannel fast path)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: npm run bench:tunnel -- --out .results/performance/tunnel.json
       - name: Bench Project Hub scale & FTS5 gate
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: npm run bench:hub

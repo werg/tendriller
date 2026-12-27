@@ -25,7 +25,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { unbase64url } from './mcp-crypto';
 import type { UpstreamContext } from '../../contract/source-upstreams.ts';
 import { withHostedUpstreams } from './source-upstreams';
-import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withHostedLogSession } from './mcp-log-session';
+import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, missingFileApproval, rawAccessAllowed, validComputerInput, writtenFiles } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.ts';
 import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.ts';
@@ -498,7 +498,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         catch (error) { throw new HttpError(409, 'definition_invalid', error instanceof Error ? error.message : String(error)); }
       }
       try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
-    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes) });
+    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs });
   };
 
   if (method === 'agents_list') {
@@ -801,7 +801,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
           // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
           dryRunReducer: async (path: string, code: string) => {
-            const sandbox = hostedReducerSandbox();
+            const sandbox = hostedReducerSandbox(ent.quotas.mcpSandboxTimeoutMs);
             try {
               const dry = await checkReducerModule({ specifier: `@app/${path}`, source: code, sandbox });
               if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
@@ -1037,5 +1037,345 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     }
 
     throw new HttpError(404, 'method_not_found');
+  });
+}
+
+interface CloudAgentToolRequestBody {
+  agentId: string;
+  handle: string;
+  bio?: string;
+  publicKey: string;
+  signingSeedHex: string;
+  wrapSeedHex: string;
+  ephemeralGuest?: boolean;
+  watchdogMs?: number;
+  capabilities: {
+    read?: boolean;
+    write?: boolean;
+    os?: boolean;
+    source?: boolean;
+    desktop?: boolean;
+    publish?: boolean;
+  };
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+const CLOUD_METHOD_ALIASES: Readonly<Record<string, { method: string; defaultOp?: string }>> = {
+  page_fs_read: { method: 'page_fs', defaultOp: 'read' },
+  page_fs_write: { method: 'page_fs', defaultOp: 'write' },
+  page_notebook_read: { method: 'page_notebook', defaultOp: 'read' },
+  page_env_read: { method: 'page_env' },
+  page_env_write: { method: 'page_env' },
+};
+
+/**
+ * Internal DO-to-DO bridge (`POST https://tendril.internal/cloud-agent/tool`) called by a
+ * `CloudAgent` Durable Object to execute Chronolog, OS, SQL, Source, Desktop, or Chat tools
+ * directly inside this page's Durable Object with zero external OAuth round-trip.
+ */
+export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<Response> {
+  await refuseParanoidPage(t);
+  const body = await readJson(req, REQUEST_LIMIT) as Partial<CloudAgentToolRequestBody>;
+  if (
+    typeof body.agentId !== 'string' || !body.agentId ||
+    typeof body.handle !== 'string' || !body.handle ||
+    typeof body.publicKey !== 'string' || !body.publicKey ||
+    typeof body.signingSeedHex !== 'string' || !body.signingSeedHex ||
+    typeof body.wrapSeedHex !== 'string' || !body.wrapSeedHex ||
+    typeof body.method !== 'string' || !body.method
+  ) {
+    throw new HttpError(400, 'invalid_cloud_tool_request', 'Missing required cloud agent tool fields.');
+  }
+
+  const caps = {
+    read: body.capabilities?.read !== false,
+    write: body.capabilities?.write === true,
+    os: body.capabilities?.os !== false,
+    source: body.capabilities?.source !== false,
+    desktop: body.capabilities?.desktop !== false,
+    publish: body.capabilities?.publish === true,
+  };
+  const mcpCaps: McpCapabilities = { read: caps.read, write: caps.write, queries: null, commands: null };
+  const alias = CLOUD_METHOD_ALIASES[body.method];
+  const method = alias ? alias.method : body.method;
+  const rawParams = isPlainObject(body.params) ? { ...body.params } : {};
+  if (alias?.defaultOp && rawParams.op === undefined) rawParams.op = alias.defaultOp;
+
+  const definition = pageDefinition(t) as unknown as ApplicationDefinition | null;
+  const applicationId = selectedApplication(t)?.id ?? t.tid;
+  const watchdogMs = typeof body.watchdogMs === 'number' && body.watchdogMs > 0 ? body.watchdogMs : 2_000;
+
+  const runLog = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>) =>
+    withCloudAgentLogSession(t, {
+      agentId: body.agentId!,
+      signingSeedHex: body.signingSeedHex!,
+      wrapSeedHex: body.wrapSeedHex!,
+      publicKey: body.publicKey!,
+      ephemeralGuest: body.ephemeralGuest === true,
+    }, (app, store) => work({
+      app,
+      bound: definition ? bindApplicationSession(app, definition) as unknown as Bound : null,
+      store,
+    }), {
+      watchdogMs,
+      storeRoom: async () => {},
+    });
+
+  if (method === 'agents_list') {
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    const roster = pageAgents(t);
+    return json({ value: { pageId: t.tid, applicationId, self: `cloud:${body.agentId}`, selfHandle: body.handle, ...roster } });
+  }
+
+  if (method === 'describe_application') {
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    let topics: Record<string, unknown> = {};
+    let discoveredTools: Array<Record<string, unknown>> = [];
+    const sqlSchemas: Record<string, unknown> = {};
+    let membership: { memberCount: number; role: string | null; canRead: boolean } | null = null;
+    if (pageLogId(t) !== null) {
+      const inspected = await t.serializeMcp(() => runLog(async ({ app }) => {
+        const bound = boundTopics(app);
+        for (const topic of Object.keys(bound)) {
+          const schema = await sqlSchema(app, topic);
+          if (schema) {
+            sqlSchemas[topic] = {
+              schemaVersion: schema.schemaVersion ?? 0,
+              allowUserDdl: schema.allowUserDdl !== false,
+              tables: schema.tables ?? [],
+              policies: schema.policies ?? {},
+            };
+          }
+        }
+        const tools = await discoverLogTools(app).catch(() => []);
+        const members = app.members();
+        return {
+          topics: bound,
+          tools,
+          membership: {
+            memberCount: members.length,
+            role: members.find(m => m.principalHex === app.id)?.role ?? null,
+            canRead: app.can('read'),
+          },
+        };
+      })).catch(() => null);
+      if (inspected) {
+        topics = inspected.topics;
+        discoveredTools = inspected.tools;
+        membership = inspected.membership;
+      }
+    }
+    const describe = (entries: Record<string, { description?: string; input?: unknown }> | undefined) =>
+      Object.keys(entries ?? {}).sort().map(name => ({ name, description: entries![name]!.description ?? '', input: entries![name]!.input ?? {} }));
+    return json({
+      value: {
+        pageId: t.tid,
+        name: t.db.get<string>('name', '') || t.tid,
+        applicationId,
+        topics,
+        tools: discoveredTools,
+        sqlSchemas,
+        ...(membership ? { membership } : {}),
+        queries: describe(definition?.queries as never),
+        commands: caps.write ? describe(definition?.commands as never) : [],
+        capabilities: caps,
+      },
+    });
+  }
+
+  if (method === 'announce_presence') {
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    const parsed = parsePresenceArgs(rawParams, body.handle);
+    await t.serializeMcp(() => runLog(async ({ app }) => {
+      await publishAgentPresence(app, parsed);
+    }));
+    return json({ value: { announced: true, ...parsed } });
+  }
+
+  if (method === 'agent_message') {
+    await requireWritesOpen(t.env);
+    if (!caps.write) throw new HttpError(403, 'write_not_permitted', 'This cloud agent does not have write permission on this tendril.');
+    const channel = rawParams.channel === 'agents' ? 'agents' : 'chat';
+    const operationId = typeof rawParams.operationId === 'string' && rawParams.operationId.trim()
+      ? string(rawParams.operationId, 512)
+      : crypto.randomUUID();
+    const posted = await t.serializeMcp(() => runLog(async ({ app, bound }) => {
+      if (!bound || !Object.hasOwn(definition?.commands ?? {}, 'agentMessage')) {
+        throw new HttpError(404, 'command_not_found', 'This page does not define an agentMessage chat command.');
+      }
+      const input = {
+        channel,
+        to: Array.isArray(rawParams.to) ? rawParams.to : [],
+        text: string(rawParams.text, 8000),
+        ...(rawParams.data !== undefined ? { data: rawParams.data } : {}),
+        ...(isPlainObject(rawParams.inReplyTo) ? { inReplyTo: rawParams.inReplyTo } : {}),
+        hopCount: typeof rawParams.hopCount === 'number' ? rawParams.hopCount : 0,
+        expectReply: rawParams.expectReply === true,
+        ...(rawParams.replyToUser === true ? { replyToUser: true } : {}),
+      };
+      let op: LogOperation;
+      try { op = await bound.command('agentMessage', input as never, { operationId }); }
+      catch (err) { throw mapApplicationError(err, 'command', 'agentMessage'); }
+      const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
+      const inspected = await op.inspect();
+      return { operationId, opId: op.id, handle: body.handle, stored: inspected.stored, materialized };
+    }));
+    notifyPageLogWrite(t);
+    return json({ value: posted });
+  }
+
+  const source = sourceTool(method);
+  if (source) {
+    if (!caps.source) throw new HttpError(403, 'source_not_permitted', 'This cloud agent does not have source repository permission on this tendril.');
+    const write = source.scope === 'write';
+    if (write) {
+      await requireWritesOpen(t.env);
+      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+    } else if (!caps.read) {
+      throw new HttpError(403, 'read_not_permitted');
+    }
+    if ((method === 'source_default_branch' || method === 'source_branch_policy' || method === 'source_route') && !caps.publish) {
+      throw new HttpError(403, 'publish_not_permitted', 'Changing published branch routing requires publish permission.');
+    }
+    return t.serializeMcp(() => runLog(async ({ app }) => {
+      try {
+        const runTool = (upstreams?: UpstreamContext) => runSourceTool(
+          method,
+          createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]),
+          rawParams,
+          {
+            ...(upstreams ? { upstreams } : {}),
+            author: { name: body.handle!, email: `${body.handle}@tendriller.cloud`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
+            dryRunReducer: async (path: string, code: string) => {
+              const sandbox = hostedReducerSandbox(watchdogMs);
+              try {
+                const dry = await checkReducerModule({ specifier: `@app/${path}`, source: code, sandbox });
+                if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
+              } finally { sandbox.dispose(); }
+            },
+          },
+        );
+        return json({ value: method.startsWith('source_upstream') ? await withHostedUpstreams(t.env, t.ctx, runTool) : await runTool() });
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        const code = (error as { code?: unknown }).code;
+        throw new HttpError(409, typeof code === 'string' && /^[a-z][a-z0-9_:]{0,63}$/u.test(code) ? code : 'source_failed', error instanceof Error ? error.message : String(error));
+      }
+    }));
+  }
+
+  return t.serializeMcp(async () => {
+    if (isSandboxMcpTool(method)) {
+      const isDesktop = method.startsWith('desktop_');
+      if (isDesktop && !caps.desktop) throw new HttpError(403, 'desktop_not_permitted', 'Desktop tools are not enabled for this agent on this tendril.');
+      if (!isDesktop && !caps.os) throw new HttpError(403, 'os_not_permitted', 'Chronolog OS tools are not enabled for this agent on this tendril.');
+      const access = sandboxMcpToolAccess(method, rawParams);
+      const isRead = access === 'read';
+      if (!isRead) {
+        await requireWritesOpen(t.env);
+        if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+      } else if (!caps.read) {
+        throw new HttpError(403, 'read_not_permitted');
+      }
+      return runLog(async ({ app }) => {
+        const out = await dispatchSandboxMcpTool(app, method, rawParams, {
+          deviceKey: body.publicKey!,
+          envKit: async () => hostedPageEnvKit(t.env),
+        });
+        if (!isRead) notifyPageLogWrite(t);
+        return json({ value: { pageId: t.tid, ...out } });
+      });
+    }
+
+    if (method === 'query_sql' || method === 'list_conflicts') {
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      const requested = typeof rawParams.topic === 'string' && rawParams.topic.trim() ? rawParams.topic.trim() : null;
+      const input = method === 'query_sql'
+        ? { query: 'sql', arguments: { sql: string(rawParams.sql, 8192), params: Array.isArray(rawParams.params) ? rawParams.params : [], format: rawParams.format === 'rows' ? 'rows' : 'objects' } }
+        : { query: 'conflicts', arguments: { unresolvedOnly: rawParams.unresolvedOnly !== false } };
+      return runLog(async ({ app }) => {
+        const topic = await sqlTopic(app, requested);
+        const value = await app.query(topic, input);
+        return json({ value: { topic, revision: app.revision, value } });
+      });
+    }
+
+    if (method === 'read_application_events') {
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      const topics = Array.isArray(rawParams.topics) ? rawParams.topics.slice(0, 24).map(v => string(v, 128)) : undefined;
+      const limit = rawParams.limit === undefined ? 50 : Math.min(256, Math.max(1, Math.floor(Number(rawParams.limit)) || 1));
+      const cursor = typeof rawParams.cursor === 'string' && rawParams.cursor ? string(rawParams.cursor, 262_144) : undefined;
+      return runLog(async ({ app }) => {
+        const page = await readHistoryEvents(app, { ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) });
+        return json({ value: { revision: app.revision, commands: page.commands, next: page.next, more: page.more } });
+      });
+    }
+
+    if (method === 'inspect_application_operation') {
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      const operationId = string(rawParams.operationId, 512);
+      return runLog(async ({ app }) => {
+        const op = await app.operations.get(operationId);
+        return json({ value: { operationId, operation: op ? await op.inspect() : null } });
+      });
+    }
+
+    const computer = hostedComputerTools.find(tool => tool.name === method);
+    if (method === 'query_application' || method === 'agent_feed' || computer?.kind === 'query') {
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      const queryName = computer ? computerRoute(computer, definition, mcpCaps, rawParams)
+        : method === 'agent_feed' ? 'agentFeed' : string(rawParams.query, 128);
+      if (!queryName) throw new HttpError(404, 'query_not_found');
+      return runLog(async ({ bound }) => {
+        if (!bound || !Object.hasOwn(definition?.queries ?? {}, queryName)) {
+          throw new HttpError(404, 'query_not_found', `Unknown query "${queryName}".`);
+        }
+        try {
+          const rawIn = isPlainObject(rawParams.input) ? rawParams.input : {};
+          const queryInput = computer
+            ? (computer.topicKind === 'vfs' ? { ...rawIn, ...(computer.operation === 'readRange' && !rawIn.encoding ? { encoding: 'utf8' } : {}) } : {})
+            : (rawParams.input ?? null);
+          const result = await bound.query(queryName, queryInput as never) as { revision: unknown; value: unknown };
+          return json({ value: { revision: result.revision, value: result.value } });
+        } catch (err) {
+          throw mapApplicationError(err, 'query', queryName);
+        }
+      });
+    }
+
+    if (method === 'call_application_command' || computer?.kind === 'command') {
+      await requireWritesOpen(t.env);
+      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+      const commandName = computer ? computerRoute(computer, definition, mcpCaps, rawParams) : string(rawParams.command, 128);
+      if (!commandName) throw new HttpError(404, 'command_not_found');
+      const operationId = typeof rawParams.operationId === 'string' && rawParams.operationId.trim()
+        ? string(rawParams.operationId, 512)
+        : crypto.randomUUID();
+      return runLog(async ({ bound }) => {
+        if (!bound || !Object.hasOwn(definition?.commands ?? {}, commandName)) {
+          throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
+        }
+        let op: LogOperation;
+        try { op = await bound.command(commandName, (rawParams.input ?? null) as never, { operationId }); }
+        catch (err) { throw mapApplicationError(err, 'command', commandName); }
+        const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
+        const inspected = await op.inspect();
+        notifyPageLogWrite(t);
+        return json({
+          value: {
+            operationId,
+            opId: op.id,
+            handle: body.handle,
+            stored: inspected.stored,
+            materialized,
+            pending: inspected.pending,
+            finalized: inspected.finalized,
+          },
+        });
+      });
+    }
+
+    throw new HttpError(404, 'method_not_found', `Unknown cloud agent tool "${method}".`);
   });
 }

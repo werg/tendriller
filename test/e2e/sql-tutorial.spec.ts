@@ -141,15 +141,36 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
       await closeSheet(page);
       await stock(page, 8, 2);
     });
+    await test.step('offline SQLite-CAS authoring converges on reconnect and renders cleanly at phone width (390px)', async () => {
+      await context.setOffline(true);
+      await page.locator('#move').click();
+      await page.locator('#from').fill('source');
+      await page.locator('#to').fill('destination');
+      await page.locator('#units').fill('1');
+      await page.locator('#review-balances').click();
+      await page.getByRole('button', { name: 'Move 1 unit' }).click();
+      await expect(page.locator('#result')).toContainText('Stored locally: true', { timeout: 30_000 });
+      await expect(page.locator('#result')).toContainText('Materialized locally: accepted', { timeout: 30_000 });
+      await stock(page, 7, 3);
+      await context.setOffline(false);
+      await expect.poll(async () => {
+        const snapshot = await native.query('inventory', null);
+        return { stock: snapshot.value.stock, receipts: snapshot.value.transfers.length };
+      }, { timeout: 30_000 }).toEqual({ stock: [{ id: 'destination', units: 3 }, { id: 'source', units: 7 }], receipts: 4 });
+      await page.setViewportSize({ width: 390, height: 844 });
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow).toBeLessThanOrEqual(4);
+      await page.setViewportSize({ width: 1280, height: 800 });
+    });
     await test.step('reopened native SQLite-CAS device reproduces exact state and receipts', async () => {
       await expect.poll(async () => {
         const { value } = await native.query('inventory', null);
         return { receipts: value.transfers.length, uncertain: value.transfers.filter((row: InventoryTransfer) => row.id === 'sql-ui-uncertain-receipt').length };
-      }, { timeout: 15_000 }).toEqual({ receipts: 3, uncertain: 1 });
+      }, { timeout: 15_000 }).toEqual({ receipts: 4, uncertain: 1 });
       await page.reload();
       await expect(page.locator('#initialize')).toBeEnabled({ timeout: 60_000 });
       await expect(page.locator('#public-key')).toHaveValue(browserKey);
-      await stock(page, 8, 2);
+      await stock(page, 7, 3);
       await publishedGraph(page, app);
       const beforeReopen = await native.query('inventory', null);
       await page.close(); await app.stop();
@@ -158,8 +179,8 @@ test('actual SQL inventory page: signed publication, browser-first initializatio
       expect(native.identity.publicKey).toBe(app.nativePublicKey);
       const replayed = await native.query('inventory', null);
       expect(replayed.value).toEqual(beforeReopen.value);
-      expect(replayed.value.stock).toEqual([{ id: 'destination', units: 2 }, { id: 'source', units: 8 }]);
-      expect(replayed.value.transfers).toHaveLength(3);
+      expect(replayed.value.stock).toEqual([{ id: 'destination', units: 3 }, { id: 'source', units: 7 }]);
+      expect(replayed.value.transfers).toHaveLength(4);
       expect(replayed.value.transfers.filter((row: InventoryTransfer) => row.id === 'sql-ui-uncertain-receipt')).toHaveLength(1);
     });
   } finally {

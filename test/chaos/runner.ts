@@ -1,5 +1,6 @@
 // Executes a chaos plan (generated from a seed, or replayed from a log) against
 // an opened world, checking safety after every action and liveness at heals.
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { ACTIONS, applyEntry, paramsStillValid, type ChaosAction } from './actions.ts';
 import { createModel, liveTabs, requiredNotes, parkedNotes, allNotes, revokedTabs, pendingTabs, callTabs, joinedParticipants, profileById } from './model.ts';
 import {
@@ -100,13 +101,21 @@ export async function runChaos({
   });
   const runtime = createRuntime();
   Object.assign(runtime, { callDevices: new Map(), callKeys: new Map(), callEntry: new Map(), callRemovals: [], departures: [], viewers: new Set() });
+  const principalOf = (key: string | undefined): string | undefined =>
+    typeof key === 'string' && key.length === 3904 ? principalOfSubject(deviceSubjectOf(key)) : key;
+  const addKnown = (key: string | undefined): void => {
+    if (!key) return;
+    runtime.knownDevices.add(key);
+    const principal = principalOf(key);
+    if (principal) runtime.knownDevices.add(principal);
+  };
   for (const page of [...Object.values(world.golden.media ?? {}), ...Object.values(world.golden.open ?? {})] as Array<{ nativeDeviceId: string; ownerDeviceId?: string }>) {
-    runtime.knownDevices.add(page.nativeDeviceId);
-    if (page.ownerDeviceId) runtime.knownDevices.add(page.ownerDeviceId);
+    addKnown(page.nativeDeviceId);
+    addKnown(page.ownerDeviceId);
   }
   for (const page of Object.values(world.golden.pages) as Array<{ nativeDeviceId: string; ownerDeviceId?: string }>) {
-    runtime.knownDevices.add(page.nativeDeviceId);
-    if (page.ownerDeviceId) runtime.knownDevices.add(page.ownerDeviceId);
+    addKnown(page.nativeDeviceId);
+    addKnown(page.ownerDeviceId);
   }
   const tracker = createAppliedTracker();
   const entries: ChaosRunEntry[] = [];
@@ -126,7 +135,7 @@ export async function runChaos({
   const expectedMap = () => {
     const map = new Map<string, { slug?: string; text?: string; author?: string }>();
     for (const note of allNotes(model)) {
-      const author = note.origin === 'native' ? world.golden.pages[note.slug].nativeDeviceId : runtime.deviceOf.get(`${note.profile}/${note.slug}`);
+      const author = note.origin === 'native' ? principalOf(world.golden.pages[note.slug].nativeDeviceId) : principalOf(runtime.deviceOf.get(`${note.profile}/${note.slug}`));
       map.set(note.token, { slug: note.slug, text: note.text, author });
     }
     return map;
