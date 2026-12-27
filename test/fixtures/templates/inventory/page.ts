@@ -55,7 +55,7 @@ interface InventorySnapshot {
 interface PendingIntent {
   operationId: string;
   command: string;
-  input: Record<string, unknown>;
+  input: Record<string, unknown> | null;
   authorTimestampMs?: string;
 }
 
@@ -458,7 +458,7 @@ function renderOutbox(): void {
   outboxList.replaceChildren(...entries.map(([id, a]) => {
     const intent = intents[id];
     const retry = el('button.ds-btn.sm', { type: 'button', dataset: { retry: id }, disabled: !sub().canSubmit, onclick: () => void command(intent.command, intent.input, intent) }, icon('refresh'), 'Try again');
-    const fix = intent.command === 'transfer' ? el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { save('move', { from: intent.input.from, to: intent.input.to, units: String(intent.input.units) }); forget(id); move.open(String(intent.input.from)); } }, icon('edit'), 'Review') : null;
+    const fix = intent.command === 'transfer' ? el('button.ds-btn.secondary.sm', { type: 'button', onclick: () => { save('move', { from: intent.input?.from, to: intent.input?.to, units: String(intent.input?.units) }); forget(id); move.open(String(intent.input?.from)); } }, icon('edit'), 'Review') : null;
     const dismiss = el('button.ds-btn.ghost.sm', { type: 'button', dataset: { dismiss: id }, 'aria-label': 'Dismiss', onclick: () => forget(id) }, icon('close'));
     return el('li', { dataset: { operationId: id, state: a.kind } }, el('span.what', describe(intent)), el('span.why', a.text), el('span.acts', a.kind === 'unsent' ? retry : fix ?? retry, dismiss));
   }));
@@ -513,7 +513,7 @@ async function command(name: string, input: Record<string, unknown> | null, inte
     if (!intent) {
       const authorTime = ($('#author-time') as HTMLInputElement | null)?.value;
       if (authorTime && !/^(?:0|[1-9][0-9]{0,18})$/.test(authorTime)) throw Error('Author time must be a whole number of milliseconds');
-      intent = { operationId: crypto.randomUUID(), command: name, input: input ?? {}, ...(authorTime ? { authorTimestampMs: authorTime } : {}) };
+      intent = { operationId: crypto.randomUUID(), command: name, input, ...(authorTime ? { authorTimestampMs: authorTime } : {}) };
       intents[intent.operationId] = intent;
       for (const old of Object.keys(intents).slice(0, -MAX_INTENTS)) if (!attention[old]) delete intents[old];
       save('intents', intents);

@@ -167,10 +167,11 @@ export async function installStateSignalObservers(): Promise<void> {
  * `qualificationSources` are serialized `async owned => ({ actions, close })`
  * factories. `owned` is { session, slug }.
  */
-export function qualificationPageSource({ evidenceBase64, networkQualification = false, qualificationSources = [] }: {
+export function qualificationPageSource({ evidenceBase64, networkQualification = false, qualificationSources = [], domainFile = 'domain.mjs' }: {
   evidenceBase64: string;
   networkQualification?: boolean;
   qualificationSources?: string[];
+  domainFile?: string;
 }): string {
   return `// Private first-app qualification page module, written by the test harness.
 import assert from 'node:assert/strict';
@@ -180,7 +181,7 @@ import { createInterface } from 'node:readline';
 import {openNativePage} from '@tendriller/kit/native-page';
 import { servePeerInference } from '@tendriller/kit/media/inference-service';
 import { serveSignalRequests } from '@tendriller/kit/helpers/signal-request';
-import { definition } from './domain.mjs';
+import { definition } from './${domainFile}';
 
 export { definition };
 const expectedEvidence = new Uint8Array(Buffer.from(${JSON.stringify(evidenceBase64)}, 'base64'));

@@ -391,11 +391,27 @@ export function homeRemovalExtensions(
       return openSeal(logId, stored).catch(error => { if (link) return hexToBytes(link.secret); throw error; });
     };
     const read: { store: MemoryBytesStore; genesis: Awaited<ReturnType<LogServiceApi['genesisOf']>> | null } = { store: new MemoryBytesStore(), genesis: null };
+    const unauthorized = (err: unknown) =>
+      /PULL_UNAUTHORIZED|REQUEST_UNAUTHORIZED|AUTHORITY_UNAUTHORIZED/u.test(`${codeOf(err)}:${String((err as { message?: unknown } | null)?.message ?? err)}`);
     /** Act as the page's Home keyring. */
     const asHome = async <T>(secret: Uint8Array, run: (page: LogApplicationSession) => Promise<T>): Promise<T> => {
-      const { page, close } = await openAs(pageId, logId, await homeKeyringIdentity(secret, logId), read);
+      const identity = await homeKeyringIdentity(secret, logId);
+      let opened: Awaited<ReturnType<typeof openAs>>;
       try {
-        await page.sync();
+        opened = await openAs(pageId, logId, identity, read);
+      } catch (error) {
+        wipe(identity);
+        if (unauthorized(error)) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
+        throw error;
+      }
+      const { page, close } = opened;
+      try {
+        try {
+          await page.sync();
+        } catch (error) {
+          if (unauthorized(error)) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
+          throw error;
+        }
         if (!page.isMember()) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
         const answer = await run(page);
         // This session goes with its keys: the keyring must find those it made for the page

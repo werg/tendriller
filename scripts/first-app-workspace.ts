@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -40,10 +41,12 @@ export async function prepareWorkspaceQualification({ app, slug, feedback, netwo
   network?: boolean | string;
 }): Promise<void> {
   const directory = join(app, 'pages', slug);
+  const domainFile = existsSync(join(directory, 'domain.ts')) ? 'domain.ts' : 'domain.mjs';
   await writeFile(join(directory, 'agent.mjs'), qualificationPageSource({
     evidenceBase64: EVIDENCE_PNG.toString('base64'),
     networkQualification: Boolean(network),
     qualificationSources: feedback ? [createSignalQualification.toString()] : [],
+    domainFile,
   }));
 }
 

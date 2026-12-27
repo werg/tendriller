@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile, type ExecFileOptions } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -164,14 +165,15 @@ test('Published Branch Views serve distinct UIs over one live Chronolog state wi
   const supHtml = origHtml.replace(/<title>[\s\S]*?<\/title>/u, '<title>Supervisor Executive View</title>');
   assert.notEqual(supHtml, origHtml, 'Supervisor source must have its own application title');
   await writeFile(join(workDir, 'index.html'), supHtml);
-  const origPage = await readFile(join(workDir, 'page.mjs'), 'utf8');
+  const pageFile = existsSync(join(workDir, 'page.ts')) ? 'page.ts' : 'page.mjs';
+  const origPage = await readFile(join(workDir, pageFile), 'utf8');
   const supPage = `import { mountBranchSwitcher, sessionBranch } from '@tendriller/kit/helpers/branch-view';\n` + origPage +
     `\nconst __main = document.querySelector('.ds-main');\n` +
     `if (!__main) throw new Error('Notes application shell is missing');\n` +
     `const __sw = document.createElement('div'); __sw.id = 'branch-switcher'; __main.prepend(__sw);\n` +
     `mountBranchSwitcher(__sw, { label: 'Branch' });\n` +
     `window.__SUPERVISOR_BRANCH__ = sessionBranch();\n`;
-  await writeFile(join(workDir, 'page.mjs'), supPage);
+  await writeFile(join(workDir, pageFile), supPage);
   await worldState.run('git', ['add', '-A'], { cwd: workDir, env: gitEnv });
   await worldState.run('git', ['commit', '-q', '-m', 'Add supervisor branch UI'], { cwd: workDir, env: gitEnv });
   await worldState.run('git', ['push', '-q', 'origin', 'supervisor'], { cwd: workDir, env: gitEnv });

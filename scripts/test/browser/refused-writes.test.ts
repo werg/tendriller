@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -102,7 +103,8 @@ test.before(async () => {
   const node = async (args: string[]) => JSON.parse(await run(process.execPath, ['--import', preload, ...args])) as Record<string, unknown>;
   await node([cli, 'workspace', 'init', '--service', host.service, '--owner', FIXTURE_OWNER.email, '--handle', 'refused']);
   const page = (await node([join(app, 'setup.ts'), 'new', 'plain', '--template', 'notes', '--name', 'Plain notes', '--icon', '📝'])) as { id: string };
-  await writeFile(join(app, 'pages/plain/page.mjs'), PAGE);
+  const pageFile = existsSync(join(app, 'pages/plain/page.ts')) ? 'page.ts' : 'page.mjs';
+  await writeFile(join(app, 'pages/plain', pageFile), PAGE);
   await writeFile(join(app, 'pages/plain/index.html'), HTML);
   await node([join(app, 'setup.ts'), 'init', 'plain', '--browser-first']);
   await node([join(app, 'setup.ts'), 'deploy', 'plain']);

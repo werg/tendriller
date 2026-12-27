@@ -134,6 +134,7 @@ async function main(): Promise<void> {
     "--local-protocol", "https", "--persist-to", state, "--var", `PUBLIC_BASE:${LOCAL_WORKER_SERVICE}`,
     "--var", "PAGE_BASE_DOMAIN:pages.localhost",
     "--var", "LOCAL_DEV_AUTH:1",
+    "--var", "CREATION_IP_DAILY_LIMIT:1000",
     "--var", "GITHUB_CLIENT_ID:e2e-github", "--var", "GITHUB_CLIENT_SECRET:e2e-placeholder",
     "--var", "GOOGLE_CLIENT_ID:e2e-google", "--var", "GOOGLE_CLIENT_SECRET:e2e-placeholder",
     "--var", `HOST_ATTESTATION_KEY:${JSON.stringify(createAttestationKey())}`,

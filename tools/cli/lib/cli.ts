@@ -1519,7 +1519,8 @@ async function workspaceCommand(
         const { pathToFileURL } = await import('node:url');
         ensureKitPackageResolution(workspace.root);
         const source = await pageSource(workspace.root, slug);
-        const domain = await import(pathToFileURL(join(source.directory, 'domain.mjs')).href);
+        const domainFile = existsSync(join(source.directory, 'domain.ts')) ? 'domain.ts' : 'domain.mjs';
+        const domain = await import(pathToFileURL(join(source.directory, domainFile)).href);
         return declaresConversation(domain.definition);
       })().catch(() => null);
       if (page && declared !== null) {
