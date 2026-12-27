@@ -246,6 +246,139 @@ async function readRequests(store: BytesStore): Promise<Record<string, { fingerp
   try { return Object.assign(Object.create(null), JSON.parse(new TextDecoder().decode(raw))); } catch { return Object.create(null); }
 }
 
+/** Commands of the page after `params.cursor`, for an agent to read. */
+async function readEvents(app: LogApplicationSession, params: Record<string, unknown>) {
+  const topics = Array.isArray(params.topics) ? params.topics.slice(0, 24).map(v => string(v, 128)) : undefined;
+  const limit = params.limit === undefined ? 50 : Math.min(256, Math.max(1, Math.floor(Number(params.limit)) || 1));
+  // The cursor remembers the not-yet-final commands it delivered (contract/history-events.mjs)
+  const cursor = typeof params.cursor === 'string' && params.cursor ? string(params.cursor, 262_144) : undefined;
+  // Commands as they happen, in authored order: the final ones, then, once the reader has caught
+  // up, the ones not final yet as this device folds them (`final: false`). An agent sees a write
+  // as soon as the page does, never waiting for finality, and once: it comes again only if its
+  // outcome changes (`revised`), if it settles with another outcome (`final`, `revised`), or if
+  // it leaves the log without settling (`refused`). The opId is the same each time.
+  let page;
+  try { page = await readHistoryEvents(app, { ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
+  catch (error) {
+    if ((error as { code?: unknown }).code === 'HISTORY_CURSOR_INVALID') throw new HttpError(400, 'cursor_invalid', 'Pass the cursor a previous read_application_events returned.');
+    throw error;
+  }
+  type Part = { topic: string; command?: string; input?: unknown; outcome?: string; reason?: string };
+  const listed = page.commands.map(c => ({ ...c, parts: c.parts as readonly Part[] }));
+  type Event = { opId: string; partIndex: number | null; author: string | null; authorTimeMs: number | null; topic: string | null; command: string | null; input: unknown; outcome: string; final: boolean; revised?: true; refused?: true; reason?: string };
+  const events = listed.flatMap((c): Event[] => c.refused ? [{ opId: c.factId, partIndex: null, author: null, authorTimeMs: null, topic: null, command: null, input: null, outcome: 'refused', final: false, refused: true }] : c.parts.map((part, partIndex): Event => {
+    // An application command is invoked as `{ command, arguments }`: show what its caller sent
+    const invoked = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
+      && typeof (part.input as { command?: unknown }).command === 'string' && Object.hasOwn(part.input, 'arguments')
+      ? part.input as { command: string; arguments: unknown } : null;
+    return {
+      opId: c.factId,
+      partIndex,
+      author: c.authorHex ?? null,
+      authorTimeMs: c.authorTimeMs ?? null,
+      topic: part.topic,
+      command: invoked?.command ?? part.command ?? null,
+      input: invoked ? invoked.arguments ?? null : part.input ?? null,
+      outcome: part.outcome ?? 'pending',
+      final: c.final,
+      ...(c.revised ? { revised: true as const } : {}),
+      ...(part.reason ? { reason: part.reason } : {}),
+    };
+  }));
+  return { revision: app.revision, value: { events, cursor: page.next, more: page.more } };
+}
+
+/** `query_sql` or `list_conflicts` on the topic the call names, or the page's only SQL topic. */
+async function runSql(app: LogApplicationSession, method: string, params: Record<string, unknown>) {
+  const input = method === 'query_sql'
+    ? { query: 'sql', arguments: { sql: string(params.sql, 8192), params: Array.isArray(params.params) ? params.params : [], format: params.format === 'rows' ? 'rows' : 'objects' } }
+    : { query: 'conflicts', arguments: { unresolvedOnly: params.unresolvedOnly !== false } };
+  const topic = await sqlTopic(app, typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null);
+  try {
+    const value = await app.query(topic, input);
+    return { topic, revision: app.revision, value };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (method === 'query_sql' && /not authorized|authorization denied|readonly/i.test(msg)) {
+      throw new HttpError(403, 'sql_read_only', 'query_sql only permits read-only SQL queries.');
+    }
+    throw new HttpError(400, method === 'query_sql' ? 'sql_query_failed' : 'conflicts_query_failed', msg);
+  }
+}
+
+/** A query the page declares, by name or through one of the computer's shortcuts. */
+async function runQuery(bound: Bound | null, definition: ApplicationDefinition | null, name: string, computer: (typeof hostedComputerTools)[number] | undefined, params: Record<string, unknown>) {
+  if (!bound || !Object.hasOwn(definition?.queries ?? {}, name)) throw new HttpError(404, 'query_not_found', `Unknown query "${name}".`);
+  try {
+    const rawIn = isPlainObject(params.input) ? params.input : {};
+    const input = computer
+      ? (computer.topicKind === 'vfs'
+          ? { ...rawIn, ...(computer.operation === 'readRange' && !rawIn.encoding ? { encoding: 'utf8' } : {}) }
+          : {})
+      : (params.input ?? null);
+    if (computer?.topicKind === 'vfs' && !validComputerInput(computer, input)) throw new HttpError(400, 'invalid_arguments');
+    const result = await bound.query(name, input as never) as { revision: unknown; value: unknown };
+    return { revision: result.revision, value: result.value };
+  } catch (err) { throw mapApplicationError(err, 'query', name); }
+}
+
+/** A tool for the page's files, desktop and packages. What it refuses (no such file, text to replace not found) reaches the agent in its words. */
+async function runSandbox(t: Tendril, app: LogApplicationSession, method: string, args: Record<string, unknown>, deviceKey: string | null) {
+  try {
+    return await dispatchSandboxMcpTool(app, method, args, { deviceKey, envKit: async () => hostedPageEnvKit(t.env) });
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    if (error instanceof HttpError || isStopError(error) || !(error instanceof Error) || typeof code !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/u.test(code)) throw error;
+    throw new HttpError(code.endsWith('not_found') ? 404 : 409, code, error.message);
+  }
+}
+
+/** A tool of the page's own source repository; commits carry `author`. */
+async function runSource(t: Tendril, app: LogApplicationSession, method: string, args: Record<string, unknown>, author: { name: string; email: string }, watchdogMs: number) {
+  try {
+    const runTool = (upstreams?: UpstreamContext) => runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
+      ...(upstreams ? { upstreams } : {}),
+      author: { ...author, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
+      // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
+      dryRunReducer: async (path: string, code: string) => {
+        const sandbox = hostedReducerSandbox(watchdogMs);
+        try {
+          const dry = await checkReducerModule({ specifier: `@app/${path}`, source: code, sandbox });
+          if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
+        } finally { sandbox.dispose(); }
+      },
+    });
+    return method.startsWith('source_upstream') ? await withHostedUpstreams(t.env, t.ctx, runTool) : await runTool();
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    const code = (error as { code?: unknown }).code;
+    throw new HttpError(409, typeof code === 'string' && /^[a-z][a-z0-9_:]{0,63}$/u.test(code) ? code : 'source_failed', error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** The recipients of a chat message as the page's log names them: `*`, or a key, which a handle stands for. */
+function recipientKeys(t: Tendril, to: unknown): string[] {
+  const toHex = (raw: string): string => {
+    if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
+    const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
+    const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
+    if (bin.length !== 1952) throw new HttpError(400, 'invalid_agent_key', 'Agent public key is not a valid 1952-byte ML-DSA-65 key.');
+    let out = '';
+    for (let i = 0; i < bin.length; i++) out += bin.charCodeAt(i).toString(16).padStart(2, '0');
+    return out;
+  };
+  return (Array.isArray(to) ? to : []).map((target: unknown) => {
+    if (target === '*') return '*';
+    const raw = string(target, 3904);
+    if (/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/iu.test(raw)) return raw.toLowerCase();
+    if (/^[A-Za-z0-9+/_-]{2603}=?$/u.test(raw)) return toHex(raw);
+    const handle = raw.replace(/^@+/, '').toLowerCase();
+    const hit = pageAgents(t).agents.find(a => a.handle === handle);
+    if (!hit) throw new HttpError(404, 'unknown_agent_handle', `No agent @${handle} on this page.`);
+    return toHex(hit.public_key);
+  });
+}
+
 async function settleWithin(op: LogOperation, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -685,29 +818,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       if (!bound || !Object.hasOwn(definition?.commands ?? {}, 'agentMessage')) {
         throw new HttpError(404, 'command_not_found', 'Unknown command "agentMessage".');
       }
-      const roster = pageAgents(t);
-      const toHex = (raw: string): string => {
-        if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
-        const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
-        const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
-        if (bin.length !== 1952) throw new HttpError(400, 'invalid_agent_key', 'Agent public key is not a valid 1952-byte ML-DSA-65 key.');
-        let out = '';
-        for (let i = 0; i < bin.length; i++) out += bin.charCodeAt(i).toString(16).padStart(2, '0');
-        return out;
-      };
-      const to = (Array.isArray(params.to) ? params.to : []).map((target: unknown) => {
-        if (target === '*') return '*';
-        const raw = string(target, 3904);
-        if (/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/iu.test(raw)) return raw.toLowerCase();
-        if (/^[A-Za-z0-9+/_-]{2603}=?$/u.test(raw)) return toHex(raw);
-        const handle = raw.replace(/^@+/, '').toLowerCase();
-        const hit = roster.agents.find(a => a.handle === handle);
-        if (!hit) throw new HttpError(404, 'unknown_agent_handle', `No agent @${handle} on this page.`);
-        return toHex(hit.public_key);
-      });
       const input = {
         channel,
-        to,
+        to: recipientKeys(t, params.to),
         text: string(params.text, 8000),
         ...(params.data !== undefined ? { data: params.data } : {}),
         ...(Array.isArray(params.attachments) ? { attachments: params.attachments } : {}),
@@ -794,27 +907,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     meterCall();
     const { applicationId: _applicationId, ...args } = params;
     const handle = conn.handle || 'mcp';
-    return t.serializeMcp(() => hosted(async ({ app }) => {
-      try {
-        const runTool = (upstreams?: UpstreamContext) => runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
-          ...(upstreams ? { upstreams } : {}),
-          author: { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
-          // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
-          dryRunReducer: async (path: string, code: string) => {
-            const sandbox = hostedReducerSandbox(ent.quotas.mcpSandboxTimeoutMs);
-            try {
-              const dry = await checkReducerModule({ specifier: `@app/${path}`, source: code, sandbox });
-              if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
-            } finally { sandbox.dispose(); }
-          },
-        });
-        return json({ value: method.startsWith('source_upstream') ? await withHostedUpstreams(t.env, t.ctx, runTool) : await runTool() });
-      } catch (error) {
-        if (error instanceof HttpError) throw error;
-        const code = (error as { code?: unknown }).code;
-        throw new HttpError(409, typeof code === 'string' && /^[a-z][a-z0-9_:]{0,63}$/u.test(code) ? code : 'source_failed', error instanceof Error ? error.message : String(error));
-      }
-    }));
+    return t.serializeMcp(() => hosted(async ({ app }) => json({ value: await runSource(t, app, method, args,
+      { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local` }, ent.quotas.mcpSandboxTimeoutMs) })));
   }
 
   return t.serializeMcp(async () => {
@@ -823,46 +917,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
       requireRawAccess('read');
       meterCall();
-      const topics = Array.isArray(params.topics) ? params.topics.slice(0, 24).map(v => string(v, 128)) : undefined;
-      const limit = params.limit === undefined ? 50 : Math.min(256, Math.max(1, Math.floor(Number(params.limit)) || 1));
-      // The cursor remembers the not-yet-final commands it delivered (contract/history-events.mjs)
-      const cursor = typeof params.cursor === 'string' && params.cursor ? string(params.cursor, 262_144) : undefined;
-      return hosted(async ({ app }) => {
-        // Commands as they happen, in authored order: the final ones, then, once the reader has caught
-        // up, the ones not final yet as this device folds them (`final: false`). An agent sees a write
-        // as soon as the page does, never waiting for finality, and once: it comes again only if its
-        // outcome changes (`revised`), if it settles with another outcome (`final`, `revised`), or if
-        // it leaves the log without settling (`refused`). The opId is the same each time.
-        let page;
-        try { page = await readHistoryEvents(app, { ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
-        catch (error) {
-          if ((error as { code?: unknown }).code === 'HISTORY_CURSOR_INVALID') throw new HttpError(400, 'cursor_invalid', 'Pass the cursor a previous read_application_events returned.');
-          throw error;
-        }
-        type Part = { topic: string; command?: string; input?: unknown; outcome?: string; reason?: string };
-        const listed = page.commands.map(c => ({ ...c, parts: c.parts as readonly Part[] }));
-        type Event = { opId: string; partIndex: number | null; author: string | null; authorTimeMs: number | null; topic: string | null; command: string | null; input: unknown; outcome: string; final: boolean; revised?: true; refused?: true; reason?: string };
-        const events = listed.flatMap((c): Event[] => c.refused ? [{ opId: c.factId, partIndex: null, author: null, authorTimeMs: null, topic: null, command: null, input: null, outcome: 'refused', final: false, refused: true }] : c.parts.map((part, partIndex): Event => {
-          // An application command is invoked as `{ command, arguments }`: show what its caller sent
-          const invoked = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
-            && typeof (part.input as { command?: unknown }).command === 'string' && Object.hasOwn(part.input, 'arguments')
-            ? part.input as { command: string; arguments: unknown } : null;
-          return {
-            opId: c.factId,
-            partIndex,
-            author: c.authorHex ?? null,
-            authorTimeMs: c.authorTimeMs ?? null,
-            topic: part.topic,
-            command: invoked?.command ?? part.command ?? null,
-            input: invoked ? invoked.arguments ?? null : part.input ?? null,
-            outcome: part.outcome ?? 'pending',
-            final: c.final,
-            ...(c.revised ? { revised: true as const } : {}),
-            ...(part.reason ? { reason: part.reason } : {}),
-          };
-        }));
-        return json({ value: { revision: app.revision, value: { events, cursor: page.next, more: page.more } } });
-      });
+      return hosted(async ({ app }) => json({ value: await readEvents(app, params) }));
     }
 
     if (method === 'inspect_application_operation') {
@@ -885,9 +940,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       meterCall();
       if (method === 'page_tool_run') string(params.topic, 128);
       return hosted(async ({ app }) => {
-        const out = await dispatchSandboxMcpTool(app, method, params, {
-          deviceKey: conn.public_key ?? null, envKit: async () => hostedPageEnvKit(t.env),
-        });
+        const out = await runSandbox(t, app, method, params, conn.public_key ?? null);
         const behind = readsBehind(app);
         return json({ value: { applicationId, ...out, ...(behind === null ? {} : { behind }) } });
       });
@@ -898,23 +951,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
       requireRawAccess('read');
       meterCall();
-      const requested = typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null;
-      const input = method === 'query_sql'
-        ? { query: 'sql', arguments: { sql: string(params.sql, 8192), params: Array.isArray(params.params) ? params.params : [], format: params.format === 'rows' ? 'rows' : 'objects' } }
-        : { query: 'conflicts', arguments: { unresolvedOnly: params.unresolvedOnly !== false } };
-      return hosted(async ({ app }) => {
-        const topic = await sqlTopic(app, requested);
-        try {
-          const value = await app.query(topic, input);
-          return json({ value: { topic, revision: app.revision, value } });
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          if (method === 'query_sql' && /not authorized|authorization denied|readonly/i.test(msg)) {
-            throw new HttpError(403, 'sql_read_only', 'query_sql only permits read-only SQL queries.');
-          }
-          throw new HttpError(400, method === 'query_sql' ? 'sql_query_failed' : 'conflicts_query_failed', msg);
-        }
-      });
+      return hosted(async ({ app }) => json({ value: await runSql(app, method, params) }));
     }
 
     if (method === 'query_application' || method === 'agent_feed' || computer?.kind === 'query') {
@@ -926,24 +963,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       if (!queryName || (method === 'query_application' && caps.queries && !caps.queries.includes(queryName))) {
         throw new HttpError(403, 'operation_not_approved');
       }
-      return hosted(async ({ bound }) => {
-        if (!bound || !Object.hasOwn(definition?.queries ?? {}, queryName)) throw new HttpError(404, 'query_not_found', `Unknown query "${queryName}".`);
-        try {
-          const rawIn = isPlainObject(params.input) ? params.input : {};
-          const queryInput = computer
-            ? (computer.topicKind === 'vfs'
-                ? { ...rawIn, ...(computer.operation === 'readRange' && !rawIn.encoding ? { encoding: 'utf8' } : {}) }
-                : {})
-            : (params.input ?? null);
-          if (computer?.topicKind === 'vfs' && !validComputerInput(computer, queryInput)) {
-            throw new HttpError(400, 'invalid_arguments');
-          }
-          const result = await bound.query(queryName, queryInput as never) as { revision: unknown; value: unknown };
-          return json({ value: { revision: result.revision, value: result.value } });
-        } catch (err) {
-          throw mapApplicationError(err, 'query', queryName);
-        }
-      });
+      return hosted(async ({ bound }) => json({ value: await runQuery(bound, definition, queryName, computer, params) }));
     }
 
     if (method === 'call_application_command' || computer?.kind === 'command') {
@@ -1061,14 +1081,6 @@ interface CloudAgentToolRequestBody {
   params?: Record<string, unknown>;
 }
 
-const CLOUD_METHOD_ALIASES: Readonly<Record<string, { method: string; defaultOp?: string }>> = {
-  page_fs_read: { method: 'page_fs', defaultOp: 'read' },
-  page_fs_write: { method: 'page_fs', defaultOp: 'write' },
-  page_notebook_read: { method: 'page_notebook', defaultOp: 'read' },
-  page_env_read: { method: 'page_env' },
-  page_env_write: { method: 'page_env' },
-};
-
 /**
  * Internal DO-to-DO bridge (`POST https://tendril.internal/cloud-agent/tool`) called by a
  * `CloudAgent` Durable Object to execute Chronolog, OS, SQL, Source, Desktop, or Chat tools
@@ -1097,10 +1109,8 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
     publish: body.capabilities?.publish === true,
   };
   const mcpCaps: McpCapabilities = { read: caps.read, write: caps.write, queries: null, commands: null };
-  const alias = CLOUD_METHOD_ALIASES[body.method];
-  const method = alias ? alias.method : body.method;
-  const rawParams = isPlainObject(body.params) ? { ...body.params } : {};
-  if (alias?.defaultOp && rawParams.op === undefined) rawParams.op = alias.defaultOp;
+  const method = body.method;
+  const rawParams = isPlainObject(body.params) ? body.params : {};
 
   const definition = pageDefinition(t) as unknown as ApplicationDefinition | null;
   const applicationId = selectedApplication(t)?.id ?? t.tid;
@@ -1113,11 +1123,10 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
       wrapSeedHex: body.wrapSeedHex!,
       publicKey: body.publicKey!,
       ephemeralGuest: body.ephemeralGuest === true,
-    }, (app, store) => work({
-      app,
-      bound: definition ? bindApplicationSession(app, definition) as unknown as Bound : null,
-      store,
-    }), {
+    }, async (app, store) => {
+      const bound = definition ? bindApplicationSession(app, definition) as unknown as Bound : null;
+      try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
+    }, {
       watchdogMs,
       storeRoom: async () => {},
     });
@@ -1206,7 +1215,7 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
       }
       const input = {
         channel,
-        to: Array.isArray(rawParams.to) ? rawParams.to : [],
+        to: recipientKeys(t, rawParams.to),
         text: string(rawParams.text, 8000),
         ...(rawParams.data !== undefined ? { data: rawParams.data } : {}),
         ...(isPlainObject(rawParams.inReplyTo) ? { inReplyTo: rawParams.inReplyTo } : {}),
@@ -1225,6 +1234,7 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
     return json({ value: posted });
   }
 
+  if (PROGRAM_TOOLS.has(method)) throw programToolError(method);
   const source = sourceTool(method);
   if (source) {
     if (!caps.source) throw new HttpError(403, 'source_not_permitted', 'This cloud agent does not have source repository permission on this tendril.');
@@ -1238,31 +1248,8 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
     if ((method === 'source_default_branch' || method === 'source_branch_policy' || method === 'source_route') && !caps.publish) {
       throw new HttpError(403, 'publish_not_permitted', 'Changing published branch routing requires publish permission.');
     }
-    return t.serializeMcp(() => runLog(async ({ app }) => {
-      try {
-        const runTool = (upstreams?: UpstreamContext) => runSourceTool(
-          method,
-          createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]),
-          rawParams,
-          {
-            ...(upstreams ? { upstreams } : {}),
-            author: { name: body.handle!, email: `${body.handle}@tendriller.cloud`, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
-            dryRunReducer: async (path: string, code: string) => {
-              const sandbox = hostedReducerSandbox(watchdogMs);
-              try {
-                const dry = await checkReducerModule({ specifier: `@app/${path}`, source: code, sandbox });
-                if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
-              } finally { sandbox.dispose(); }
-            },
-          },
-        );
-        return json({ value: method.startsWith('source_upstream') ? await withHostedUpstreams(t.env, t.ctx, runTool) : await runTool() });
-      } catch (error) {
-        if (error instanceof HttpError) throw error;
-        const code = (error as { code?: unknown }).code;
-        throw new HttpError(409, typeof code === 'string' && /^[a-z][a-z0-9_:]{0,63}$/u.test(code) ? code : 'source_failed', error instanceof Error ? error.message : String(error));
-      }
-    }));
+    return t.serializeMcp(() => runLog(async ({ app }) => json({ value: await runSource(t, app, method, rawParams,
+      { name: body.handle!, email: `${body.handle}@tendriller.cloud` }, watchdogMs) })));
   }
 
   return t.serializeMcp(async () => {
@@ -1279,10 +1266,7 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
         throw new HttpError(403, 'read_not_permitted');
       }
       return runLog(async ({ app }) => {
-        const out = await dispatchSandboxMcpTool(app, method, rawParams, {
-          deviceKey: body.publicKey!,
-          envKit: async () => hostedPageEnvKit(t.env),
-        });
+        const out = await runSandbox(t, app, method, rawParams, body.publicKey!);
         if (!isRead) notifyPageLogWrite(t);
         return json({ value: { pageId: t.tid, ...out } });
       });
@@ -1290,26 +1274,12 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
 
     if (method === 'query_sql' || method === 'list_conflicts') {
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      const requested = typeof rawParams.topic === 'string' && rawParams.topic.trim() ? rawParams.topic.trim() : null;
-      const input = method === 'query_sql'
-        ? { query: 'sql', arguments: { sql: string(rawParams.sql, 8192), params: Array.isArray(rawParams.params) ? rawParams.params : [], format: rawParams.format === 'rows' ? 'rows' : 'objects' } }
-        : { query: 'conflicts', arguments: { unresolvedOnly: rawParams.unresolvedOnly !== false } };
-      return runLog(async ({ app }) => {
-        const topic = await sqlTopic(app, requested);
-        const value = await app.query(topic, input);
-        return json({ value: { topic, revision: app.revision, value } });
-      });
+      return runLog(async ({ app }) => json({ value: await runSql(app, method, rawParams) }));
     }
 
     if (method === 'read_application_events') {
       if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      const topics = Array.isArray(rawParams.topics) ? rawParams.topics.slice(0, 24).map(v => string(v, 128)) : undefined;
-      const limit = rawParams.limit === undefined ? 50 : Math.min(256, Math.max(1, Math.floor(Number(rawParams.limit)) || 1));
-      const cursor = typeof rawParams.cursor === 'string' && rawParams.cursor ? string(rawParams.cursor, 262_144) : undefined;
-      return runLog(async ({ app }) => {
-        const page = await readHistoryEvents(app, { ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) });
-        return json({ value: { revision: app.revision, commands: page.commands, next: page.next, more: page.more } });
-      });
+      return runLog(async ({ app }) => json({ value: await readEvents(app, rawParams) }));
     }
 
     if (method === 'inspect_application_operation') {
@@ -1327,21 +1297,7 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
       const queryName = computer ? computerRoute(computer, definition, mcpCaps, rawParams)
         : method === 'agent_feed' ? 'agentFeed' : string(rawParams.query, 128);
       if (!queryName) throw new HttpError(404, 'query_not_found');
-      return runLog(async ({ bound }) => {
-        if (!bound || !Object.hasOwn(definition?.queries ?? {}, queryName)) {
-          throw new HttpError(404, 'query_not_found', `Unknown query "${queryName}".`);
-        }
-        try {
-          const rawIn = isPlainObject(rawParams.input) ? rawParams.input : {};
-          const queryInput = computer
-            ? (computer.topicKind === 'vfs' ? { ...rawIn, ...(computer.operation === 'readRange' && !rawIn.encoding ? { encoding: 'utf8' } : {}) } : {})
-            : (rawParams.input ?? null);
-          const result = await bound.query(queryName, queryInput as never) as { revision: unknown; value: unknown };
-          return json({ value: { revision: result.revision, value: result.value } });
-        } catch (err) {
-          throw mapApplicationError(err, 'query', queryName);
-        }
-      });
+      return runLog(async ({ bound }) => json({ value: await runQuery(bound, definition, queryName, computer, rawParams) }));
     }
 
     if (method === 'call_application_command' || computer?.kind === 'command') {

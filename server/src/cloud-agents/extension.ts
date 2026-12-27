@@ -2,12 +2,15 @@
  * `@earendil-works/pi-durable` Tendriller extension for account-owned Cloud Agents.
  *
  * Exposes the full Chronolog + Tendriller surface across every tendril attached
- * to the agent: Chronolog OS terminal/filesystem/tests/notebooks/packages,
+ * to the agent: Chronolog OS files, notebooks and packages,
  * Desktop inspection & automation, SQL queries, Git source repos, application
  * commands/queries, Room Chat, cross-tendril listing, page creation, and
  * external OAuth connections.
  */
 import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
+import { PROGRAM_TOOLS, PUBLIC_SANDBOX_TOOLS } from "../../../contract/page-mcp.ts";
+import { DEVBOX_MCP_TOOL_SPECS } from "../../../contract/sandbox-mcp.ts";
+import { sourceTool, sourceToolDescriptors } from "../../../contract/source-tools.ts";
 import type { Env } from "../env";
 import { HttpError } from "../http";
 import { createOwnerPage } from "../owner-pages";
@@ -38,6 +41,28 @@ export interface CloudAgentToolContext {
   readonly room: string;
   readonly attachments: readonly CloudAgentAttachmentTarget[];
 }
+
+interface SharedTool {
+  readonly name: string;
+  readonly description: string;
+  readonly properties: Readonly<Record<string, unknown>>;
+  readonly required: readonly string[];
+  readonly readOnly: boolean;
+}
+
+/** The source tools offered to a Cloud Agent; the others change what the page serves or builds on. */
+const SOURCE_TOOLS: ReadonlySet<string> = new Set([
+  "source_refs", "source_tree", "source_read", "source_log", "source_diff", "source_commit", "source_branches", "source_publication",
+]);
+
+/** The tools every agent of a server has, less those that run a program of the page: a Worker runs none (mcp-programs.ts). */
+const SHARED_TOOLS: readonly SharedTool[] = [
+  ...PUBLIC_SANDBOX_TOOLS.map(({ name, description, inputSchema, annotations }) =>
+    ({ name, description, properties: inputSchema.properties, required: inputSchema.required, readOnly: annotations.readOnlyHint })),
+  ...DEVBOX_MCP_TOOL_SPECS.filter(({ name }) => name === "page_env_read" || name === "page_env_write"),
+  ...sourceToolDescriptors({}).filter(({ name }) => SOURCE_TOOLS.has(name)).map(({ name, description, inputSchema }) =>
+    ({ name, description, properties: inputSchema.properties, required: inputSchema.required ?? [], readOnly: sourceTool(name)?.scope !== "write" })),
+].filter(({ name }) => !PROGRAM_TOOLS.has(name));
 
 const MAX_TOOL_TEXT_BYTES = 32_768;
 
@@ -268,237 +293,22 @@ export function createTendrillerExtension(ctx: CloudAgentToolContext): Extension
       "safe",
     ),
 
-    // ── Chronolog OS: terminal, filesystem, tests, notebooks, packages ──
-    pageTool(
-      "page_os_exec",
-      "Run a shell command inside the tendril's Chronolog OS Wasm Linux sandbox (e.g. ls, cat, node, python, git, builds, scripts).",
-      "page_os_exec",
-      {
-        command: { type: "string", description: "Shell command to execute inside Chronolog OS." },
-        cwd: { type: "string", description: "Working directory (e.g. '/src' or '/shared')." },
-        preview: { type: "boolean", description: "When true, simulate in an isolated fork without committing writes." },
-        timeoutMs: { type: "integer", minimum: 100, maximum: 60000 },
-      },
-      ["command"],
-      "unsafe",
-    ),
-    pageTool(
-      "page_fs_read",
-      "Read files, list directories, glob paths, or grep text inside the tendril's Chronolog OS filesystem (/src, /shared, etc.).",
-      "page_fs_read",
-      {
-        op: { type: "string", enum: ["read", "list", "glob", "grep", "stat"], description: "Filesystem read operation (default 'read')." },
-        path: { type: "string", description: "File or directory path." },
-        pattern: { type: "string", description: "Glob or grep pattern." },
-        startLine: { type: "integer" },
-        endLine: { type: "integer" },
-      },
-      [],
-      "safe",
-    ),
-    pageTool(
-      "page_fs_write",
-      "Write, edit, delete, or create directories on the tendril's Chronolog OS filesystem.",
-      "page_fs_write",
-      {
-        op: { type: "string", enum: ["write", "edit", "delete", "mkdir"], description: "Filesystem write operation (default 'write')." },
-        path: { type: "string", description: "Target path." },
-        text: { type: "string", description: "Full file content for op='write'." },
-        oldText: { type: "string", description: "Exact target text for op='edit'." },
-        newText: { type: "string", description: "Replacement text for op='edit'." },
-        preview: { type: "boolean" },
-      },
-      ["path"],
-      "unsafe",
-    ),
-    pageTool(
-      "page_fork_and_test",
-      "Speculatively fork the tendril's Chronolog OS, apply file edits, run shell commands/tests, and return the result without touching main state unless committed.",
-      "page_fork_and_test",
-      {
-        edits: { type: "array", items: { type: "object" }, description: "File edits to apply on the speculative fork." },
-        command: { type: "string", description: "Test or build shell command to run in the fork." },
-        cwd: { type: "string" },
-      },
-      [],
-      "safe",
-    ),
-    pageTool(
-      "page_test",
-      "Run deterministic in-log tests and typechecks (JS, typecheck, Python, or C) inside an isolated branch.",
-      "page_test",
-      {
-        kind: { type: "string", enum: ["auto", "js", "typecheck", "python", "c"] },
-        pageDir: { type: "string" },
-        preview: { type: "boolean" },
-      },
-      [],
-      "safe",
-    ),
-    pageTool(
-      "page_notebook_read",
-      "Read cells and outputs from a tendril's Chronolog notebook.",
-      "page_notebook_read",
-      {
-        path: { type: "string" },
-      },
-      [],
-      "safe",
-    ),
-    pageTool(
-      "page_notebook",
-      "Create, edit, or execute cells in a tendril's Chronolog notebook.",
-      "page_notebook",
-      {
-        op: { type: "string", enum: ["read", "run", "add", "edit", "delete"] },
-        path: { type: "string" },
-        cellId: { type: "string" },
-        code: { type: "string" },
-        language: { type: "string" },
-      },
-      ["op"],
-      "unsafe",
-    ),
-    pageTool(
-      "page_env_read",
-      "List or search Nixpkgs / Wasm packages installed in the tendril's Chronolog OS environment.",
-      "page_env_read",
-      {
-        search: { type: "string", description: "Search term for available packages; omit to list installed." },
-      },
-      [],
-      "safe",
-    ),
-    pageTool(
-      "page_env_write",
-      "Install or remove packages in the tendril's Chronolog OS environment (e.g. add: ['nixpkgs:jq']).",
-      "page_env_write",
-      {
-        add: { type: "array", items: { type: "string" } },
-        remove: { type: "array", items: { type: "string" } },
-        preview: { type: "boolean" },
-      },
-      [],
-      "unsafe",
-    ),
+    // The page's files, notebooks, packages and Desktop, and its source: named and described once
+    // for every agent that comes through a server (contract/page-mcp.ts, contract/source-tools.ts)
+    ...SHARED_TOOLS.map(tool => pageTool(tool.name, tool.description, tool.name, tool.properties, tool.required, tool.readOnly ? "safe" : "unsafe")),
     pageTool(
       "page_tool_run",
-      "Run a custom tool topic registered on the tendril.",
+      "Run a custom tool topic registered on the tendril. Simulates by default; pass preview: false to write.",
       "page_tool_run",
       {
         topic: { type: "string" },
         command: { type: "string" },
         input: {},
+        preview: { type: "boolean", default: true },
       },
       ["topic"],
       "unsafe",
     ),
-
-    // ── Desktop ──
-    pageTool(
-      "desktop_snapshot",
-      "Inspect open windows, layout, and state on a tendril's Desktop.",
-      "desktop_snapshot",
-      {},
-      [],
-      "safe",
-    ),
-    pageTool(
-      "desktop_open_app",
-      "Open an application window on a tendril's Desktop.",
-      "desktop_open_app",
-      {
-        app: { type: "string", description: "App name (e.g. terminal, files, editor, excalidraw, notebook)." },
-        title: { type: "string" },
-        props: { type: "object" },
-      },
-      ["app"],
-      "unsafe",
-    ),
-    pageTool(
-      "desktop_draw_excalidraw",
-      "Add or update diagram elements on a tendril's shared Excalidraw canvas.",
-      "desktop_draw_excalidraw",
-      {
-        elements: { type: "array", items: { type: "object" } },
-        replace: { type: "boolean" },
-      },
-      ["elements"],
-      "unsafe",
-    ),
-    pageTool(
-      "desktop_notebook_run",
-      "Execute code inside a Desktop notebook window and return its output.",
-      "desktop_notebook_run",
-      {
-        code: { type: "string" },
-        language: { type: "string" },
-      },
-      ["code"],
-      "unsafe",
-    ),
-
-    // ── Self-hosted Git source repository ──
-    pageTool("source_refs", "List Git branches and tags in a tendril's self-hosted source repo.", "source_refs", {}, [], "safe"),
-    pageTool(
-      "source_tree",
-      "List files in a tendril's self-hosted Git source repository.",
-      "source_tree",
-      { ref: { type: "string", description: "Branch, tag, or commit SHA (default main)." }, path: { type: "string" } },
-      [],
-      "safe",
-    ),
-    pageTool(
-      "source_read",
-      "Read a file from a tendril's self-hosted Git source repository.",
-      "source_read",
-      { path: { type: "string" }, ref: { type: "string" } },
-      ["path"],
-      "safe",
-    ),
-    pageTool(
-      "source_log",
-      "Read commit history from a tendril's self-hosted Git source repository.",
-      "source_log",
-      { ref: { type: "string" }, limit: { type: "integer", minimum: 1, maximum: 50 } },
-      [],
-      "safe",
-    ),
-    pageTool(
-      "source_diff",
-      "Compare two refs or commits in a tendril's self-hosted Git source repository.",
-      "source_diff",
-      { base: { type: "string" }, head: { type: "string" } },
-      ["base", "head"],
-      "safe",
-    ),
-    pageTool(
-      "source_commit",
-      "Commit file changes to a branch in a tendril's self-hosted Git source repository.",
-      "source_commit",
-      {
-        branch: { type: "string", description: "Target branch (e.g. 'main' or a feature branch)." },
-        message: { type: "string", description: "Commit message." },
-        files: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              path: { type: "string" },
-              content: { type: "string" },
-              delete: { type: "boolean" },
-            },
-            required: ["path"],
-          },
-        },
-        dryRunReducerPath: { type: "string" },
-      },
-      ["branch", "message", "files"],
-      "unsafe",
-    ),
-    pageTool("source_check", "Validate and typecheck a tendril's self-hosted source repository.", "source_check", { ref: { type: "string" } }, [], "safe"),
-    pageTool("source_branches", "List published branch views and participant routing on a tendril.", "source_branches", {}, [], "safe"),
-    pageTool("source_publication", "Inspect the current published release metadata for a tendril branch.", "source_publication", { branch: { type: "string" } }, [], "safe"),
   ];
 
   if (canCreatePages && ctx.accountId) {
@@ -581,9 +391,9 @@ export function createTendrillerExtension(ctx: CloudAgentToolContext): Extension
       }),
       "",
       "Guidelines:",
-      "- Use describe_application, query_sql, page_fs_read, page_os_exec, source_tree, and desktop_snapshot to inspect real state before guessing.",
+      "- Use describe_application, query_sql, page_fs_read, source_tree, and desktop_snapshot to inspect real state before guessing.",
       "- You can work across ANY attached tendril by passing its pageId parameter.",
-      "- Prefer page_fork_and_test or preview: true before mutating production files or code.",
+      "- You cannot run a page's programs (shell, Python, builds): say so, and ask someone on the page to run them.",
       "- Be concise, accurate, and cite exact files, SQL rows, or command results you observed.",
     ].filter(Boolean);
     return lines.join("\n");
