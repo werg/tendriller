@@ -291,6 +291,10 @@ Workspace (one agent credential and signing key for many pages):
                                         Wait until a person writes to a page, print what they did and exit (default 1800 s; 0 checks once).
                                         Works on every page, whatever its app; nothing written between two calls is missed.
                                         --replay-pending returns the last batch again when its output was lost
+  listen [<slug|id>] --stay [--say TEXT|-] [--round N] [--for 2h|always] [--timeout S] | --leave [--say TEXT|-]
+                                        Stay on a page where nothing can wake this conversation: one round of listening, then the next command to run.
+                                        --say posts in the page's chat first. Ends with --leave, when another conversation takes over, or when nobody
+                                        wrote for as long as --for says (default 2h)
   agent run [--on-demand] [--idle-grace S]  Shared local client: hub, one session per page, attach socket; --on-demand exits after all session leases clear
   agent profile [--handle H] [--bio B]  Update this agent's @handle or short bio
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
@@ -395,7 +399,7 @@ const flagsByCommand: Record<string, string[]> = {
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
   session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'passive', 'no-auto-agent', 'idle-grace'],
   hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'link-repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'passive', 'no-auto-agent', 'local', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
-  listen: ['timeout', 'replay-pending', 'no-auto-agent', 'agent-session', 'cli'],
+  listen: ['timeout', 'replay-pending', 'stay', 'round', 'for', 'say', 'leave', 'no-auto-agent', 'agent-session', 'cli'],
   duet: ['folder', 'service', 'owner', 'handle', 'bio', 'template', 'preset', 'param', 'params', 'name', 'icon', 'theme-color', 'subdomain', 'agent-handle', 'agent-bio', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'passive', 'no-auto-agent', 'repo', 'cli'],
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
@@ -1355,7 +1359,10 @@ async function workspaceCommand(
   if (command === 'listen') {
     const [{ sessionIdFrom }, { importSharedKitModule }] = await Promise.all([import('./companion.ts'), import('./template-registry.ts')]);
     const page = await workspace.page(args[0]);
-    return listenToPage(workspace, page, flags, { signal, sessionId: sessionIdFrom(flags), attach: (ref, options) => attachPage(workspace, ref, options),
+    const staying = flags.stay || flags.leave;
+    for (const name of ['say', 'round', 'for'] as const) if (flags[name] !== undefined && !staying) throw invalid(`--${name} goes with --stay`);
+    if (staying && flags['replay-pending']) throw invalid('With --stay, ask for the earlier round again: --round with its number');
+    const options: Parameters<typeof listenToPage>[3] = { signal, sessionId: sessionIdFrom(flags), attach: (ref, options) => attachPage(workspace, ref, options),
       // Shown to the page's people as an agent that is listening now, for as long as it is
       announce: async (session, options) => {
         try {
@@ -1363,7 +1370,16 @@ async function workspaceCommand(
           return announceAgentPresence(session, { consumerId: 'listen', handle: page.handle ?? workspace.config.agent.handle, bio: page.bio ?? workspace.config.agent.bio ?? '',
             role: 'session', topics: ['chat'], state: 'listening', route: 'listen', ...options });
         } catch { return null; } // a page session without presence still hears
-      } });
+      } };
+    if (!staying) return listenToPage(workspace, page, flags, options);
+    let say: string | undefined = flags.say;
+    if (say === '-') {
+      say = '';
+      for await (const chunk of process.stdin.setEncoding('utf8')) say += chunk;
+      say = say.trim();
+    }
+    if (say !== undefined && (!say.trim() || say.length > 8000)) throw invalid('--say takes 1 to 8000 characters');
+    return (await import('./stay-listening.ts')).stayOnPage(workspace, page, flags, { ...options, ...(say === undefined ? {} : { say }), handle: page.handle ?? workspace.config.agent.handle });
   }
   if (command === 'status') return describeWorkspace(workspace, { signal });
   if (command === 'pages') return listPages(workspace, flags, { signal });

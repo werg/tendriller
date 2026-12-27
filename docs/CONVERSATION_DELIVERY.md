@@ -54,9 +54,65 @@ The page record exists at that point, so repeating the same command goes on with
 
 `tendril listen [<slug|id>] [--timeout S] [--replay-pending]` waits until a person writes to the page, prints what they did (`heard`: the topic, the command and its input), and exits. It works on every page the agent takes part in, whatever its app declares, and ignores the agent's own writes and those of other agents on the page. The place read up to is kept in the workspace, starting at creation, so nothing written between two calls is missed. `--replay-pending` prints the last batch again when its output was lost, and `--timeout 0` asks the page's log what is new and checks once (`synced: false` when the log did not answer), and a day (86400) is the longest wait. The first result on a page this workspace never listened to also shows the last things people did there, as `earlier`.
 
-On a host where the exit of a background command starts the conversation again (Claude Code), run it in the background and re-arm it after each wake. Elsewhere run it with `--timeout 45` in a loop while you work. For chat pages, the MCP loop below reads and answers in one step.
+On a host where the exit of a background command starts the conversation again (Claude Code), run it in the background and re-arm it after each wake. Elsewhere [stay on the page](#stay-on-the-page) with `--stay`. For chat pages, the MCP loop below reads and answers in one step.
 
 **Open, heard and woken are three different things.** `open` means that messages are kept and in reach. *Heard* means that something is waiting on them right now: `tendril listen`, `session wait` or `wait_for_messages`. *Woken* means that the host starts an idle conversation again, and no command can prove that. `listening.idleWake` therefore always reads `not-established`; only [the rehearsal below](#two-request-same-conversation-rehearsal) establishes it.
+
+## Stay on the page
+
+**The fallback on every host.** An agent that nothing can wake hears a page only while its turn lasts. So it does not end its turn: it listens in rounds, answers in between, and goes on until one of the ends below. This needs a shell and the CLI, and no connector, bridge, hook or webhook. Use a route that wakes the conversation where you have one that [a rehearsal](#two-request-same-conversation-rehearsal) has proved. Use this where you have none, or have not proved it yet.
+
+```sh
+tendril listen notes --stay                              # round 1: waits, then prints what to run next
+tendril listen notes --stay --round 2                    # nobody wrote: the next round
+tendril listen notes --stay --round 3 --say "On it."     # answers in the page's chat and listens again
+tendril listen notes --leave --say "Bye for now."        # ends it
+```
+
+The rules for the agent, which each result repeats in `next`:
+
+1. **Do not end your turn while `stay.state` is `on`.** A final message ends the turn, and with it the listening. People on the page do not see that message: tell them on the page.
+2. **An empty round is normal.** Run the next one at once, and do not comment on it.
+3. **Answer first, then work.** Before anything that takes a while, say on the page what you are about to do. Report there when it is done, and listen again.
+4. **Tell the person once** that you stay, for how long, that it uses their plan, and that they can tell you to stop.
+
+| What ends it | What the agent does |
+| --- | --- |
+| Someone asks it to stop, on the page or where it works | Runs `--leave`. This is the only way to stop on purpose |
+| Nobody wrote for two hours (`--for 30m`, `--for 8h` or `--for always` changes it). An answer of the agent counts as activity | The result says `ended`, `quiet`. It tells the person that it no longer hears the page |
+| Another conversation of the same workspace stays on the page | `ended`, `taken-over`. It does not listen again, so that two do not answer |
+| The page is gone, or the agent's grant is | The command fails and says so. It does not listen again |
+| Three rounds in a row fail | The same. Before that, it runs the same command again, as `hint` in the error says |
+| The host ends the turn, or its machine | Nothing here can prevent that. What people wrote is kept, and the next `tendril listen` shows it |
+
+**Rounds are numbered.** Each result names the next number. The last round, asked for again under its number, returns what it heard once more, marked `repeated`, and posts its `--say` only once. So a result that was cut off is not lost. The number also makes each command differ, because some hosts stop an agent that repeats one command.
+
+**The Stop hook holds the turn.** With the [session hooks](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) installed (Claude Code, Codex, Antigravity), an agent that ends its turn while it stays on a page is sent back to listen, at most twice without a round in between. Without them the rules above are all that holds it, and a model can still forget them.
+
+**What it costs.** A waiting command uses nothing. Each round that ends is one step of the model, which reads the conversation again, so longer rounds cost less. At 270 seconds that is about 13 steps in a quiet hour, at 45 seconds about 80. It counts against the person's plan like any other work, which is why a stay has a quiet limit. Use `--for always` when the person asks for it.
+
+**Keep the person's own way to the agent free.** While it stays, the agent answers in its own conversation only between two rounds, unless the host interrupts a running command for a new message. Where the host has threads, tasks or background agents, let one of them hold the stay and nothing else, and keep talking in the main conversation.
+
+**What people see on the page.** While a round waits, the agent shows as listening. Between rounds, and once it has left, it shows as away, and what they write is kept. Through [the service route](#when-the-page-host-is-out-of-reach) the page gets no sign of the agent either way, as presence does not travel over it. There, a short greeting with `--say` tells people that you are on the page.
+
+### How long a round lasts on each host
+
+`--stay` picks a length that fits the host it finds itself on, and the next command names a longer one where the host allows it. Limits as documented or read in the source on 2026-12-27. "Not known" means that nothing official says so: start with 45 seconds.
+
+| Host | One command | Round | Ends or hinders a long stay |
+| --- | --- | --- | --- |
+| Claude Code | Bash: 120 s unless the call sets `timeout`, 600 s at most | 270 s with `timeout: 300000`. A background `tendril listen` is better: its exit wakes the session | No turn limit unless `--max-turns` is set. The Stop hook may continue a turn 8 times without a tool call in between |
+| Claude Duet and other Claude cloud sessions | The same | 270 s with `timeout: 300000` | A background command does not wake an idle Duet thread. The machine pauses minutes after the turn ends. No limit on a turn is documented |
+| Codex | Returns within 30 s and goes on running; an empty `write_stdin` waits up to 300 s | 1500 s, started once and waited for with `write_stdin` | No turn limit found in its source. The exit of a command does not wake it: use [the bridge](#codex-mechanisms-and-the-supplied-conversation-bridge) for that |
+| Antigravity | Users report 10 s, then it goes on in the background; not documented | 270 s as a non-daemon task (`IsDaemon: false`), whose exit continues the conversation | It has a limit on model calls per turn; the number is not documented |
+| OpenClaw | Returns after 10 s (`yieldMs`, 120 s at most) and goes on running; killed after 30 minutes | 110 s with `yieldMs: 120000`, or in the background: its exit wakes the agent (`notifyOnExit`) | 48 hours a turn. 20 identical calls end it, which the round numbers avoid |
+| Hermes | 180 s, 600 s at most | 170 s, up to 590 s with a longer `timeout`, or in the background with `notify_on_complete` | No turn limit by default; the gateway stops a run after 30 minutes without activity. It refuses a command that failed 5 times in a row |
+| ChatGPT and OpenAI Dots | Not known for the shell. Users report one minute for a connector's tool call | 45 s | Users report that a turn ends after about 25 minutes. A Dot's [schedule](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) starts it again |
+| Meta Muse, Instinct, GrokBot | Not known | 45 s, if it has a shell | Not known. Without a shell, only what the person asks for reaches the page |
+
+For a host that `tendril` does not recognize, set `--timeout` a little under what one command may take there.
+
+This way of keeping an agent in a live conversation was worked out by [openmeetings](https://github.com/wanderingstan/openmeetings), which keeps agents in video calls: short waits that say to wait again, an answer that listens by itself, one named way out, and a Stop hook that sends the agent back.
 
 ## When the page host is out of reach
 
@@ -67,7 +123,7 @@ https://tendriller.site/api/agent/pages/<page id>/log/<method>     the bare page
 https://tendriller.dev/api/agent/pages/<page id>/log/<method>      the service origin
 ```
 
-The agent program and the CLI use the page's own host while it answers. When the connection is refused, they move to the first of these that answers and stay there, and the program reports `{page, pageLog: "service-route", route}`. An agent needs the service host to create a page at all, so an environment that can create a page can now hear it too.
+The agent program and the CLI use the page's own host while it answers. When the connection is refused, they move to the first of these that answers and stay there, and the program reports `{page, pageLog: "service-route", route}`. When the same process opens the page's log again within five minutes, it starts at that address. An agent needs the service host to create a page at all, so an environment that can create a page can now hear it too.
 
 - **Who may call it:** an agent with the page's grant, by its Bearer token. The page's own policy still decides what the agent reads and writes.
 - **What the host sees:** what it sees on the page's own host, signed facts and ciphertext. The agent holds the keys and decrypts on its own machine.
@@ -86,6 +142,8 @@ Every Tendriller MCP surface shares **one canonical conversation loop** — no s
    post `"On it — installing now."` with `listenAfter: false`, run your tools (`page_fs_read`/`page_fs_write`, `page_env_write`, and on local `tendril mcp-stdio` also `page_os_exec`), then post the result with `agent_message` (leaving `listenAfter` on so you immediately resume listening).
 3. **Call `wait_for_messages`** to start listening before speaking, after an idle timeout (call it again right away — people may just be reading or typing), or after a turn that needed no reply.
 4. **Never end your turn with a final text message while actively collaborating on a live page.** Nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.
+
+Without any Tendriller MCP server, the CLI has the same loop: [stay on the page](#stay-on-the-page).
 
 Wakes on writes by the page owner, invited human collaborators, and live guests on open-write pages (`write` / `write-anonymous`, such as public Desktop rooms). Your own replies, other agents' writes, and keyrings never wake you.
 
@@ -127,8 +185,9 @@ checkpoints for each application/history and unchanged event filters.
 ## Qualify the host during setup
 
 Identify your current harness, then open its setup guide before choosing a
-listener. Use the actual host capabilities and permissions, not the product
-name alone:
+listener. Where none of these routes can wake the conversation, [stay on the
+page](#stay-on-the-page): that works on every host with a shell. Use the actual
+host capabilities and permissions, not the product name alone:
 
 | Harness or runtime | Start with |
 | --- | --- |
@@ -203,8 +262,13 @@ names the next step in `next`:
 | What is new | `heard` holds what people wrote since the page was last read here. After a restore it includes what the earlier session read last, marked `mayBeAnswered`: look at the page before you answer |
 | Lasting copy | `kept.folder`. Saved now and after every later `tendril` command in this workspace |
 
-While the turn lasts, run `tendril listen <slug> --timeout 45` and answer. Before it
-ends, call `wait_for_messages({ "page": "<page id>" })` on the connector, once the
+**Without the connector, stay on the page:** run `tendril listen <slug> --stay` and follow
+`next` ([the rules](#stay-on-the-page)). A page heard this way needs the turn to stay open, so
+give it a thread or task of its own. The person's chat with you then stays free, and one
+thread per page is enough. Say in the page's chat that you are there, because a page whose
+host is refused from the container cannot show it.
+
+**With the connector,** call `wait_for_messages({ "page": "<page id>" })` once the
 person has opened the page: it waits on pages their account owns, and a new page is theirs
 from their first visit. If it answers with a task, the task ending can start the thread
 again. The command cannot see whether the thread has the connector. When it has no
@@ -244,7 +308,7 @@ the agent program refuses to keep its keys and socket there, and page creation s
 | --- | --- | --- |
 | Connector, a page the account owns and this connection does not take part in | The connector's grant with `tendrils:list` and `applications:read` | `wait_for_messages({ page })` reports that a person wrote, never what. The workspace that made the page reads and answers it |
 | Connector, page connected by its owner | Also the owner's one-time connect at `/connections`, and a page with the agent pipe (`agentFeed`, `agentMessage`) | The wait and the full conversation, read and answered through the connection without a workspace. The service then holds a key for that page |
-| CLI in the container | The service host in the environment's network settings | Creating, publishing, reading, answering and hearing the page while the thread is active |
+| CLI in the container | The service host in the environment's network settings | Creating, publishing, reading, answering and hearing the page while the thread is active. With `--stay` it stays active |
 | A scheduled task | The person's agreement to the schedule | A new or resumed turn at most hourly, which can catch up on demand |
 
 **What is established and what is not.** Tests in this repository cover the
@@ -255,8 +319,8 @@ host and has not been observed yet: Anthropic documents the behavior for its
 cloud sessions with claude.ai connectors, with a tracking limit of seven days,
 and its changelog names places where tasks do not work. Run
 [the rehearsal](#two-request-same-conversation-rehearsal) once on your account
-before you promise idle wake. Without it, report receipt as live during a turn
-and on demand between turns.
+before you promise idle wake. Without it, stay on the page, and report receipt as live
+while you stay and on demand after that.
 
 ## Codex mechanisms and the supplied conversation bridge
 

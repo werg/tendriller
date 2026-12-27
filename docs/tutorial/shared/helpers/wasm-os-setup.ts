@@ -977,9 +977,10 @@ export async function provisionDeclarativeSandbox(
   const { jobDescriptors, osTopic } = os;
   const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
   const files = Array.isArray(spec.seed) ? spec.seed : [];
-  const batchSeed = dirs.length && files.length && typeof app.submit === 'function';
-  // A page-supplied drive can join the OS fact when no seed operation
-  // reads it before binding. Preserve its configured policy and imports.
+  const batchSeed = dirs.length + files.length > 0 && typeof app.submit === 'function';
+  // The drive can join the OS fact when no seed operation reads it before binding (the seed goes in
+  // with the packages) and the OS can tell the drive's domain: a page-supplied one, or the standard
+  // one where the log was created with a place for it. Preserve a page's configured policy and imports.
   const topicKey = (t: string | readonly string[]): string => (typeof t === 'string' ? t : (t[0] ?? ''));
   const pending = () => binds.filter(b => !bindings()?.has(topicKey(b.params.topic)));
   const bindRemaining = async (): Promise<void> => {
@@ -991,7 +992,8 @@ export async function provisionDeclarativeSandbox(
       if (bound.ok === false && entry) throw new Error(`${entry.code}:${entry.params.topic}:${bound.code ?? 'refused'}`);
     }
   };
-  const defer = binds.length > 0 && (bindings()?.has(drive) || (pageDrive && batchSeed)) && !bindings()?.has(osTopic(name));
+  const drivePlaced = pageDrive || app.session.domainOfTopic?.(drive) === domain;
+  const defer = binds.length > 0 && (bindings()?.has(drive) || (batchSeed && drivePlaced)) && !bindings()?.has(osTopic(name));
   if (!defer) await bindRemaining();
 
   // 3. Seed starter directories and files on the VFS drive.

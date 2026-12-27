@@ -13,7 +13,7 @@ import { deviceLogIdentity } from '../../session/log-page.ts';
 import { forkExtensions, openForkSeed, type FamilyPlace, type ForkPrepareRequest } from '../../session/log-forks.ts';
 import { openPublicLog } from '../../session/log-public-reader.ts';
 import { admissionExtensions, type AccessLevel } from '../../session/log-admission.ts';
-import { privateReleaseExtensions, releasesTopic, type OpenedPrivateRelease, type PrivateRelease } from '../../session/private-publication.ts';
+import { initialReleaseBindings, privateReleaseExtensions, releasesTopic, type OpenedPrivateRelease, type PrivateRelease } from '../../session/private-publication.ts';
 import { branchExtensions } from '../../session/publication.ts';
 import { rollbackToRelease } from '../../session/upstream.ts';
 import type { PageSession } from '../../session/page-session.ts';
@@ -266,6 +266,31 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
   await guest.app.close();
   await child.app.close();
   await parent.app.close();
+});
+
+test('a new page that bound its releases topic with its own topics publishes its app in one upload and one write', { timeout: 180_000 }, async t => {
+  const host = pageHost(), owned = host.fetchAs('acct:owner');
+  const calls: string[] = [];
+  const fetch: typeof globalThis.fetch = (url, init) => {
+    calls.push(new URL(url instanceof Request ? url.url : url).pathname.split('/').at(-1) ?? '');
+    return owned(url, init);
+  };
+  const { app, background } = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins: createBuiltinRuntime(), syncIntervalMs: 0, fetch });
+  t.after(() => app.close());
+  await background;
+  const bindings = await initialReleaseBindings(app);
+  assert.deepEqual(bindings.map(b => [b.domain, b.topic]), [['app', releasesTopic('app')]]);
+  assert.ok((await app.session.bindTopics(bindings)).every((res: { ok: boolean }) => res.ok));
+  assert.deepEqual(await initialReleaseBindings(app), [], 'nothing to bind once it is');
+  const publish = privateReleaseExtensions(app).methods['privatePub.publish'];
+  const files = Array.from({ length: 9 }, (_, i) => ({ path: `part-${i}.mjs`, bytes: new TextEncoder().encode(`export default ${i};`) }));
+  calls.length = 0;
+  const published = await publish({ files, entry: 'part-0.mjs' });
+  assert.equal(published.revision, 1);
+  assert.equal(calls.filter(method => method === 'putContent').length, 1, calls.join(' '));
+  assert.equal(calls.filter(method => method.startsWith('submitEntr')).length, 1, calls.join(' '));
+  const opened = await privateReleaseExtensions(app).methods['privatePub.open']({ release: app.topic(releasesTopic('app')).branches.main.current }) as OpenedPrivateRelease;
+  assert.deepEqual(opened.files.map(f => new TextDecoder().decode(f.bytes)).sort(), files.map(f => new TextDecoder().decode(f.bytes)));
 });
 
 test('private releases: the owner seals the app as the page group\'s content; members open it, a declared group\'s release stays with its members', { timeout: 180_000 }, async () => {
