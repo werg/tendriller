@@ -102,21 +102,8 @@ export function osEntry(manifest: OsManifest): ReleaseEntry {
   };
 }
 
-export const packages = [
-  'peer-session',
-  'pack',
-  'protocol',
-  'crypto',
-  'records',
-  'prolly',
-  'datalog',
-  'kernel',
-  'chronolog-db',
-  'materializer',
-  'derivations',
-] as const;
-
-export const nameOf = (id: string): string => (id === 'chronolog-db' ? id : '@chronolog/' + id);
+/** Chronolog's packages by name. Which ones a version has, its release says itself. */
+const NPM_NAME = /^(?:@chronolog\/([a-z][a-z0-9-]*)|(chronolog-db))$/u;
 
 export function npmEntries({ source_commit: commitSha, version, artifacts }: NpmManifest): ReleaseEntry[] {
   if (
@@ -125,14 +112,17 @@ export function npmEntries({ source_commit: commitSha, version, artifacts }: Npm
     typeof version !== 'string' ||
     !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/u.test(version) ||
     !Array.isArray(artifacts) ||
-    artifacts.length !== packages.length
+    new Set(artifacts.map(a => a?.name)).size !== artifacts.length ||
+    !artifacts.some(a => a?.name === '@chronolog/peer-session')
   ) {
     throw Error('Invalid Chronolog package set');
   }
-  return packages.map((id, i) => {
-    const { name, sha256 } = artifacts[i] ?? ({} as Partial<NpmManifest['artifacts'][number]>);
-    if (name !== nameOf(id) || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(sha256)) {
-      throw Error('Invalid Chronolog package ' + id);
+  return artifacts.map(artifact => {
+    const { name, sha256 } = artifact ?? ({} as Partial<NpmManifest['artifacts'][number]>);
+    const [, scoped, plain] = (typeof name === 'string' && NPM_NAME.exec(name)) || [];
+    const id = scoped ?? plain;
+    if (name === undefined || id === undefined || typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/u.test(sha256)) {
+      throw Error('Invalid Chronolog package ' + String(name));
     }
     return {
       key: 'shell/' + name.replace('@chronolog/', 'chronolog-') + '/npm',
