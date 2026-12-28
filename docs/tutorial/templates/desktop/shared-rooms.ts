@@ -288,8 +288,14 @@ export function mountSharedRooms({
     inviteResultEl.hidden = true;
 
     form.append(nameRow, descRow, visField, actions, createProgressEl);
-    async function launchRoom({ name, description, visibility }: { name: string; description: string; visibility: 'open' | 'closed' }) {
+    // A launch that did not finish is taken up again, not made twice: the same request names the same
+    // Shared VM (server/src/page-forks.ts), and the starting copy is sent to it again
+    let unfinished: { entered: string; name: string; requestId: string } | null = null;
+    async function launchRoom({ entered, name, description, visibility }: { entered: string; name: string; description: string; visibility: 'open' | 'closed' }) {
       const style = currentStyle?.() ?? undefined;
+      if (unfinished?.entered !== entered) unfinished = { entered, name, requestId: `room-${crypto.randomUUID()}` };
+      name = unfinished.name;
+      const { requestId } = unfinished;
       createBtn.disabled = true;
       createStatusEl.textContent = 'Allocating Shared VM…';
       createProgressEl.hidden = false;
@@ -306,7 +312,7 @@ export function mountSharedRooms({
       }, 1000);
       try {
         const result = await createSharedFork({
-          requestId: `room-${crypto.randomUUID()}`,
+          requestId,
           name,
           ...(description ? { description } : {}),
           mode: 'closed',
@@ -322,6 +328,7 @@ export function mountSharedRooms({
           participantCap: DEFAULT_CAP,
           ...(style ? { style } : {}),
         });
+        unfinished = null;
         clearInterval(progressTimer);
         const shareUrl = visibility === 'closed'
           ? (result.invite_url ?? result.page_url)
@@ -367,7 +374,7 @@ export function mountSharedRooms({
           const urlBox = document.createElement('code');
           urlBox.textContent = failure.roomUrl;
           const hint = document.createElement('small');
-          hint.textContent = 'Keep this tab open and click Launch again, or copy the link above after setup finishes.';
+          hint.textContent = 'Keep this tab open and click Launch Shared VM again, or copy the link above after setup finishes.';
           const row = document.createElement('div');
           row.className = 'sr-invite-btns';
           const copyBtn = document.createElement('button');
@@ -390,7 +397,9 @@ export function mountSharedRooms({
       const name = nameInput.value.trim() || pickInstantName();
       const description = descInput.value.trim();
       const visibility = visClosedRadio.checked ? 'closed' : 'open';
-      void launchRoom({ name, description, visibility });
+      // What the person entered, which a second click leaves as it was (an empty name is picked anew)
+      const entered = JSON.stringify([nameInput.value.trim(), description, visibility]);
+      void launchRoom({ entered, name, description, visibility });
     });
 
     createSec.append(createTitle, form);
