@@ -12,7 +12,7 @@ import { createLocalLlmServer, llmSummary, type LlmStatus } from '@tendriller/ki
 import { createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect } from '@tendriller/kit/helpers/virtual-http-effects';
 import type { WindowGroup } from '@tendriller/kit/helpers/window-group';
 import { stepUpdate, stopUpdate } from './process-submit.ts';
-import { draftRow, processDraft, type DraftSession, type InputStatus, type ProcessDraft, type ShownProcess, type WindowStatus } from './process-draft.ts';
+import { draftRow, interrupting, processDraft, type DraftSession, type InputStatus, type ProcessDraft, type ShownProcess, type WindowStatus } from './process-draft.ts';
 import { friendlyError, procFailureReason } from './friendly-failures.ts';
 import { nanoExit, editorExit } from './nano-exit.ts';
 import { editorGrid, terminalInputPolicy, viewInputPolicy } from './interaction-policy.ts';
@@ -423,7 +423,9 @@ export function desktopProcessViews({
       if (scrubbed().historical || (!win.isLocal && !canWrite())) return;
       if (pendingExit || exitChoice?.input(data)) return;
       term.feedbackRawInput?.(data);
-      deliverInput(data);
+      // Held until Done, a Ctrl-C reaches nobody yet
+      if (data === '\x03' && !staged) interrupting(draft, coprocessor, () => deliverInput(data));
+      else deliverInput(data);
     };
     // What the program does outside its terminal. Its name is its command, which it does not choose.
     const programName = () => (procOf(win)?.argv?.[0] ?? win.appName ?? 'program').split('/').pop() || 'program';
@@ -467,7 +469,7 @@ export function desktopProcessViews({
         if (scrubbed().historical || (!win.isLocal && !canWrite())) return;
         thisTabInteracted = true;
         if (isPiAgent && draft.open.length > 0) return draft.discard();
-        draft.act({ kind: 'signal', signal: 'SIGINT' }, { now: true });
+        interrupting(draft, staged ? null : coprocessor, () => draft.act({ kind: 'signal', signal: 'SIGINT' }, { now: true }));
       },
       onResize: ({ cols, rows }: { cols: number; rows: number }) => {
         const cur = draft.shown?.tty;

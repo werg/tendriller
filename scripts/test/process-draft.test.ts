@@ -9,10 +9,11 @@ import {
 } from '@chronolog/peer-session/kernel';
 import { readContinuationFile, type ContinuationManifest } from '@chronolog/wasm-os/continuation-file';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
-import type { ProcRecord } from '@chronolog/wasm-os/shapes';
+import { createProcessCoprocessor } from '@chronolog/wasm-os/proc-coprocessor';
+import type { CommandUpdate, ProcRecord } from '@chronolog/wasm-os/shapes';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.ts';
 import { shouldRebaseLineInput } from '@chronolog/wasm-os/proc-interactions';
-import { processDraft, type InputStatus, type ProcessDraft, type ProcessDraftOptions } from '../../docs/tutorial/templates/desktop/process-draft.ts';
+import { interrupting, processDraft, type InputStatus, type ProcessDraft, type ProcessDraftOptions } from '../../docs/tutorial/templates/desktop/process-draft.ts';
 
 const pid = 'pi', topic = 'proc-tree/pi';
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -342,3 +343,41 @@ for (const mode of ['execute', 'claims-only'] as const) {
     assert.deepEqual(await file(other), await file(ada));
   });
 }
+
+test('a Ctrl-C ends the step that runs here, is written while nothing runs, and the program goes on', { timeout: 20_000 }, async t => {
+  const proc = { pid, incarnation: 1, step: 1, status: 'yielded', checkpointRoot: 'c1', stdout: '', tty: { raw: true, echo: false } } as unknown as ProcRecord;
+  const happened: string[] = [];
+  let steps = 0;
+  const stepper = createProcessCoprocessor({
+    pid,
+    getProc: () => proc,
+    async stepProc(_pid, _proc, signal) {
+      const step = ++steps;
+      happened.push(`step ${step}`);
+      // A step that would run for long: only being stopped ends it
+      await new Promise((_resolve, reject) => signal.addEventListener('abort', () => {
+        happened.push(`step ${step} stopped`);
+        reject(Object.assign(new Error('stopped'), { name: 'AbortError' }));
+      }, { once: true }));
+      return { stepped: true, yielded: true, proc };
+    },
+    onError: error => assert.fail(String(error)),
+  });
+  const draft = processDraft({
+    pid, topic, session: null, staged: false,
+    writeLocal: async (updates: readonly CommandUpdate[]) => {
+      await pause(20);
+      happened.push(`written ${JSON.stringify((updates[0]?.input as { arguments: { data?: string } }).arguments.data)}`);
+    },
+    preview: async () => ({ proc: null, code: null }),
+    procOf: () => proc,
+    onShown() {},
+    onStatus() {},
+  });
+  t.after(() => { stepper.stop(); draft.destroy(); });
+  stepper.start();
+  await until('a step runs', () => steps === 1);
+  interrupting(draft, stepper, () => draft.act({ kind: 'text', data: '\x03' }, { now: true }));
+  await until('the program goes on', () => steps === 2);
+  assert.deepEqual(happened, ['step 1', 'step 1 stopped', 'written "\\u0003"', 'step 2']);
+});

@@ -222,6 +222,19 @@ export function processDraft({
 }
 export type ProcessDraft = ReturnType<typeof processDraft>;
 
+/**
+ * A Ctrl-C ends the step that `stepper` is running here, of which nothing is left, so that the program gets the key at
+ * once and not after the step. The stepper goes on when what `send` did is written.
+ */
+export function interrupting(draft: Pick<ProcessDraft, 'settled'>, stepper: { interrupt(send: () => Promise<unknown>): Promise<void> } | null, send: () => void): void {
+  if (!stepper) return send();
+  void stepper.interrupt(async () => {
+    send();
+    // What wasn't taken is said by the window's row
+    await draft.settled().catch(() => {});
+  });
+}
+
 /** The row of a window that holds input back, or whose input was refused: Done, Discard, and the text to copy. */
 export function draftRow(body: HTMLElement, { onDone, onDiscard, onDismiss }: { onDone: () => unknown; onDiscard: () => unknown; onDismiss: () => unknown }) {
   const bar = document.createElement('div');
