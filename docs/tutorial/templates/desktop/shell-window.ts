@@ -75,6 +75,21 @@ export function describeRunningJob(proc: ProcRecord | null | undefined, { pid = 
 
 const NON_INTERACTIVE_JOB_PROGS = new Set(['npm', 'pip', 'pip3', 'curl', 'wget', 'git-https', 'pytest', 'cargo']);
 
+/** What this terminal takes besides the shell's own commands, and shell words that are no program of anybody's. */
+const TERMINAL_COMMANDS = ['py', 'python', 'python3', 'js', 'jq', 'sqlite3', 'rg', 'fd', 'tree-sitter', 'wasm-tools', 'wcc', 'oxc', 'ast',
+  'pkg', 'pip', 'cargo', 'serve', 'browser', 'open', 'xdg-open', 'clear', 'fg', 'test', '[', ':', 'exit'];
+
+/**
+ * The commands that are the OS's and this page's, for `classifyEffectCommand`: on an image whose shell is a job, a name
+ * that is none of them is a program somebody installed for themselves, and runs on the terminal.
+ */
+export function knownShellCommands(snapshot: { os?: { packages?: Readonly<Record<string, unknown>> } | null; jobs?: readonly string[] | null; wm?: { apps?: Readonly<Record<string, unknown>> } | null }): Set<string> {
+  return new Set([
+    ...SHELL_BUILTINS, ...TERMINAL_COMMANDS,
+    ...Object.keys(snapshot.os?.packages ?? {}), ...(snapshot.jobs ?? []), ...Object.keys(snapshot.wm?.apps ?? {}),
+  ]);
+}
+
 /**
  * `sqlite3` and `sqlite3 <file>` open its prompt. With SQL or options it answers once, through the
  * command that also writes `/db`, so it runs as an ordinary command.
@@ -344,7 +359,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         try {
           const availableJobs = snapshot.jobs ?? [];
           const effect: Pick<ReturnType<DesktopContext['classifyEffectCommand']>, 'mode' | 'program' | 'argv'> & { effects: readonly string[]; terminal?: true } = classifyEffectCommand
-            ? sqliteOnce(classifyEffectCommand(cmd, availableJobs))
+            ? sqliteOnce(classifyEffectCommand(cmd, availableJobs, { commands: knownShellCommands(snapshot) }))
             : (() => {
               const a = foregroundArgv(cmd);
               const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;

@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLaunchQueue } from '../../docs/tutorial/templates/desktop/launch-queue.ts';
-import { answerBlock } from '../../docs/tutorial/templates/desktop/shell-window.ts';
+import { answerBlock, knownShellCommands } from '../../docs/tutorial/templates/desktop/shell-window.ts';
+import { classifyEffectCommand } from '@chronolog/wasm-os/effect-jobs';
 import { miniDocument, withDocument } from './helpers/mini-dom.ts';
 import { fake } from './helpers/fake.ts';
 import type { NameState } from '../../docs/tutorial/templates/desktop/name-prompt.ts';
@@ -274,4 +275,19 @@ test('a failed command keeps its output plain and puts only its errors in red', 
   assert.deepEqual(answerBlock({ accepted: true, stdout: '', stderr: 'no\n' }), { text: '', errorText: 'no\n' });
   assert.deepEqual(answerBlock({ accepted: true, stdout: '', stderr: '' }), { text: '(ok)', errorText: '' });
   assert.deepEqual(answerBlock({ accepted: false, stdout: 'x', reason: 'quota' }), { text: 'quota', error: true });
+});
+
+test('a program somebody installed for themselves runs on the terminal; the OS’s and the page’s commands run as before', () => {
+  const snapshot = { jobs: ['sh', 'nano'], os: { packages: { figlet: {} } }, wm: { apps: { snake: {} } } };
+  const commands = knownShellCommands(snapshot);
+  const classify = (line: string, jobs = snapshot.jobs) => classifyEffectCommand(line, jobs, { commands });
+  const own = classify('mytool --version');
+  assert.equal(own.mode, 'job');
+  assert.deepEqual(own.argv, ['sh', '-c', 'mytool --version']);
+  assert.equal(classify('cd /mnt/shared && mytool | grep x').mode, 'job');
+  for (const line of ['ls -la', 'cargo fetch', 'serve --port 3000', 'figlet hi', 'snake', 'py -c "print(1)"', 'test -f a && echo yes']) {
+    assert.equal(classify(line).mode, 'oneshot', line);
+  }
+  // Without a shell that is a job there is nothing to run it in
+  assert.equal(classify('mytool --version', ['nano']).mode, 'oneshot');
 });
