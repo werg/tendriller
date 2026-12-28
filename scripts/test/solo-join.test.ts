@@ -28,10 +28,12 @@ const topics = { book: { module: 'app/book', initialState: [] as BookEntry[] } }
 /**
  * Log-service requests a visitor's device makes from opening the page until its first write is
  * accepted on the device (the write reaches the host afterwards, from the outbox). The page
- * response carries the genesis. A guest needs `boot` alone: the app's programs come from
- * the code the device runs. A signed-in joiner also asks to be admitted and pulls three times.
+ * response carries the genesis. A guest waits for `boot` alone: the app's programs come from
+ * the code the device runs. Its write goes out at once (`submitEntries`), with what is new asked
+ * for behind it (`newsSince`, `pullAfter`); nothing waits for these. A signed-in joiner also asks
+ * to be admitted and pulls three times.
  */
-const SOLO_JOIN_LOG_REQUESTS = { guest: 1, joined: 5 } as const;
+const SOLO_JOIN_LOG_REQUESTS = { guest: 4, joined: 5 } as const;
 
 type PageHost = ReturnType<typeof pageLogHost>;
 
