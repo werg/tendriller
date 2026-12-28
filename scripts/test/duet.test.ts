@@ -87,6 +87,8 @@ test('one command sets up a page in a cloud session, and takes it up again in th
     const child = spawn(process.execPath, ['--import', preload, cli, ...args], {
       cwd: home,
       stdio: ['ignore', 'pipe', 'pipe'],
+      // A command that never ends fails the step that ran it, with its output, not the whole file much later
+      timeout: 120_000, killSignal: 'SIGKILL',
       env: { ...clean, HOME: home, TENDRIL_NO_AUTO_AGENT: '0', CLAUDE_CODE_REMOTE: 'true', CLAUDE_CODE_SESSION_ID: name },
     });
     let stdout = '', stderr = '';
