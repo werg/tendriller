@@ -60,7 +60,7 @@ test('one default browser SDK covers the starter page and Worker imports without
     const dir = join(repo, 'docs/tutorial/templates', name);
     const paths = ['index.html', 'page.ts', 'domain.ts'];
     if (name === 'commons') paths.push('processes.ts');
-    if (name === 'notes') paths.push('evidence.ts');
+    if (name === 'notes') paths.push('evidence.ts', 'reader.ts');
     const pageFiles = new Map(await Promise.all(paths.map(async (path): Promise<[string, Buffer]> => ['page/' + path, await readFile(join(dir, path))])));
     const built = await buildRuntimePage({ runtime: sdk, params: { ...params, entry: 'page.ts', workerEntry: null }, files: pageFiles, esbuild });
     for (const path of ['page.mjs', 'worker.mjs']) {

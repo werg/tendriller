@@ -48,6 +48,7 @@ export const TUTORIAL_FILES = Object.freeze([
   'templates/notes/evidence.ts',
   'templates/notes/index.html',
   'templates/notes/page.ts',
+  'templates/notes/reader.ts',
   'templates/notes/template.json',
   'templates/notes/tendril.json',
   'templates/project-hub/domain.ts',
