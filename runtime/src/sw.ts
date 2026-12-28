@@ -265,6 +265,76 @@ async function savePublication(publication: PublicationManifest, selection?: num
   await writeRegistry(meta);
 }
 
+/** An import of another module by its path, as a build writes it; group 1 marks one made on first use. */
+const SDK_IMPORT_RE = /(?:\bfrom|\bimport)\s*(\(\s*)?["']((?:\.{1,2}\/|\/_tendril\/sdk\/)[A-Za-z0-9_./-]+\.mjs)["']/g;
+
+/** The page's own URL of an SDK module, wherever `reference` names it; undefined for anything else. */
+function sdkURL(reference: string, from = SCOPE): string | undefined {
+  const path = SDK_PATH_RE.exec(new URL(reference, from).pathname)?.[1];
+  return path === undefined ? undefined : absolute("/_tendril/sdk/" + path);
+}
+
+/**
+ * Saves the SDK modules `roots` name with all they import, on first use too. A module that
+ * another imports outright has to be there; a root or a first-use import that is not is skipped.
+ */
+async function saveSdk(roots: Iterable<string>): Promise<void> {
+  const cache = await openCache(SDK_CACHE);
+  const seen = new Set<string>(), required = new Set<string>(), failed = new Set<string>();
+  let next = [...new Set(roots)];
+  while (next.length) {
+    const wave = next.filter(url => !seen.has(url));
+    for (const url of wave) seen.add(url);
+    next = [];
+    await bounded(wave.map(url => async () => {
+      // A chunk is named by its content; an entry module changes with the platform release
+      let response = url.startsWith(absolute("/_tendril/sdk/chunks/")) ? await cache.match(url) : undefined;
+      if (!response) {
+        response = await fetch(url, { signal: saving.signal });
+        if (!response.ok || noStore(response)) { failed.add(url); return; }
+        await cache.put(url, response.clone());
+      }
+      for (const [, firstUse, reference] of (await response.text()).matchAll(SDK_IMPORT_RE)) {
+        const target = sdkURL(reference!, url);
+        if (!target) continue;
+        if (!firstUse) required.add(target);
+        next.push(target);
+      }
+    }));
+  }
+  const missing = [...failed].filter(url => required.has(url));
+  if (missing.length) throw new Error("Platform files are not saved: " + missing.slice(0, 5).join(", "));
+}
+
+/**
+ * What saving for offline adds to a saved release: the SDK modules and runtime files its boot takes
+ * from the platform. The first load of a page takes them from the shared static origin, before this
+ * worker controls it, so nothing else puts them on this device under the URLs an offline boot asks.
+ * `loaded` is what the asking document has loaded of them.
+ */
+async function savePlatform(publication: PublicationManifest, loaded: string[]): Promise<void> {
+  const cache = await openCache(cacheName(publication.id));
+  const runtimeBase = absolute(publication.runtime.base);
+  const runtime = await (await cache.match(absolute("manifest.json", runtimeBase)))!.json() as { assets: PublicationAsset[] };
+  const used = new Set(loaded.map(url => SHARED_RUNTIME_PATH_RE.exec(new URL(url, SCOPE).pathname))
+    .flatMap(match => match && match[1] === publication.runtime.id ? [match[2]] : []));
+  await bounded(runtime.assets.filter(asset => used.has(asset.path))
+    .map(asset => () => saveAsset(cache, absolute(encodePublicationPath(asset.path), runtimeBase), asset, publication)));
+  const roots = loaded.flatMap(url => sdkURL(url) ?? []);
+  // The page Worker's imports are in no document's list: take them from the release's own modules
+  for (const asset of publication.assets) {
+    if (!/javascript/i.test(asset.type)) continue;
+    const url = absolute(encodePublicationPath(asset.path), absolute(publication.base));
+    const saved = await cache.match(url);
+    if (!saved) continue;
+    for (const [, , reference] of (await saved.text()).matchAll(SDK_IMPORT_RE)) {
+      const target = sdkURL(reference!, url);
+      if (target) roots.push(target);
+    }
+  }
+  await saveSdk(roots);
+}
+
 /** Saves the selected release (and other visited branches'); false when the host did not answer with one. */
 async function update(): Promise<boolean> {
   const selection = ++selectionRequest;
@@ -845,6 +915,7 @@ sw.addEventListener("message", event => {
     reply("error", { code: "invalid_publication", message: "A client and valid publication manifest are required." });
     return;
   }
+  const loaded = Array.isArray(data.offline?.loaded) ? (data.offline.loaded as unknown[]).filter((url): url is string => typeof url === "string") : null;
   event.waitUntil(queued(async () => {
     const meta = await readRegistry();
     meta.clients[client.id] = data.publication.id;
@@ -856,6 +927,8 @@ sw.addEventListener("message", event => {
     }
     await savePublication(data.publication, undefined, clientBranch, false);
     await cleanup();
+    // Outside the queue: a navigation never waits behind these downloads
+  }).then(() => loaded ? savePlatform(data.publication, loaded) : undefined).then(() => {
     // Cache entries can become visible before their complete-graph metadata is
     // committed. Only this acknowledgement establishes offline readiness.
     reply("ready");

@@ -87,6 +87,7 @@ interface SwEvent {
 interface SwMessageData {
   t: string;
   publication?: SwPublication;
+  offline?: { loaded: string[] };
 }
 interface SwMessageReply {
   t?: string;
@@ -655,4 +656,44 @@ test('the runtime on the shared static origin answers offline from the page\'s o
   // Only what the page kept: anything else is the network's to answer
   await assert.rejects(sw.request(shared + 'never-saved.js'), /offline/);
   await assert.rejects(sw.request(`https://static.example/_tendril/runtime/${'f'.repeat(64)}/tendril.js`), /offline/);
+});
+
+test('saving for offline keeps the SDK modules and engines a first load took from the shared origin', async () => {
+  const a = release('1'), net = network(a), sw = await worker(net), replies: SwMessageReply[] = [];
+  const sdk = (path: string): string => `https://page.example/_tendril/sdk/${path}`;
+  const shared = (path: string): string => `https://static.page.example/_tendril/${path}`;
+  const serve = (url: string, body: string, status = 200): void => { net.resources.set(url, () => new Response(body, { status })); };
+  // What the document loads, and the page Worker's own module, which no document lists
+  serve(sdk('kit-shell.mjs'), 'import{a}from"./chunks/a.mjs";export*from"./chunks/b.mjs";');
+  serve(sdk('chunks/a.mjs'), 'export const a=()=>import("./chunks-of/later.mjs");const s=\'import("./gone.mjs")\';');
+  serve(sdk('chunks/b.mjs'), 'export const b=1;');
+  serve(sdk('chunks/chunks-of/later.mjs'), 'export const later=1;');
+  serve(sdk('chunks/gone.mjs'), 'not found', 404);
+  serve(sdk('kit-page-worker.mjs'), 'import"./chunks/w.mjs";');
+  serve(sdk('chunks/w.mjs'), 'export const w=1;');
+  const body = 'import{servePageWorker}from"/_tendril/sdk/kit-page-worker.mjs";servePageWorker();';
+  a.publication.assets.push({ path: 'worker.mjs', sha256: sha(body), type: 'text/javascript' });
+  serve(a.publication.base + 'worker.mjs', body);
+  const engine = 'engine bytes', runtime = a.publication.runtime;
+  net.resources.set(runtime.base + 'manifest.json', () => json({ id: runtime.id, version: runtime.version, resources: [], assets: [
+    { path: 'tendril.js', preload: true, sha256: sha('runtime-1'), type: 'text/javascript' },
+    { path: 'wasm/engine.wasm', preload: false, sha256: sha(engine), type: 'application/wasm' },
+  ] }));
+  serve(runtime.base + 'wasm/engine.wasm', engine);
+  const loaded = [sdk('kit-shell.mjs'), shared('sdk/chunks/a.mjs'), shared(`runtime/${runtime.id}/wasm/engine.wasm`)];
+  sw.clients.set('a', scope); // the asking tab is open
+  await sw.message('a', { t: 'publication', publication: a.publication, offline: { loaded } }, replies);
+  assert.deepEqual(replies, [{ t: 'publication', id: '1', status: 'ready' }]);
+  net.online = false;
+  const restarted = await worker(net, sw.stores, sw.clients);
+  for (const path of ['kit-shell.mjs', 'chunks/a.mjs', 'chunks/b.mjs', 'chunks/chunks-of/later.mjs', 'kit-page-worker.mjs', 'chunks/w.mjs'])
+    assert.equal((await restarted.request(sdk(path))).status, 200, path);
+  assert.equal(await (await restarted.request(shared(`runtime/${runtime.id}/wasm/engine.wasm`))).text(), engine);
+  // A module another one imports outright has to be there, or the page is not saved
+  net.online = true;
+  replies.length = 0;
+  serve(sdk('kit-shell.mjs'), 'import"./chunks/gone.mjs";');
+  await restarted.message('a', { t: 'publication', publication: a.publication, offline: { loaded: [sdk('kit-shell.mjs')] } }, replies);
+  assert.equal(replies[0]?.status, 'error');
+  assert.match(replies[0]?.error?.message ?? '', /chunks\/gone\.mjs/);
 });

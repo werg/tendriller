@@ -24,7 +24,7 @@ export async function savePublicationOffline(base: string, publication?: Publica
   return new Promise((resolve, reject) => {
     const channel = new MessageChannel();
     const finish = () => { clearTimeout(timer); channel.port1.close(); channel.port2.close(); };
-    timer = setTimeout(() => { finish(); reject(failure("offline_timeout", "Saving the publication timed out")); }, 30000);
+    timer = setTimeout(() => { finish(); reject(failure("offline_timeout", "Saving the publication timed out")); }, 120_000);
     channel.port1.onmessage = event => {
       const message = event.data;
       if (message?.t !== "publication" || message.id !== publication.id) return;
@@ -32,7 +32,9 @@ export async function savePublicationOffline(base: string, publication?: Publica
       if (message.status === "ready") resolve({ id: publication.id, status: "ready" });
       else reject(failure(message.error?.code || "publication_save_failed", message.error?.message || "Could not save this publication"));
     };
-    try { registration.active!.postMessage({ t: "publication", publication }, [channel.port2]); }
+    // What this document took from the platform (SDK modules, runtime files): offline needs those too
+    const loaded = performance.getEntriesByType("resource").map(entry => entry.name).filter(name => /\/_tendril\/(?:sdk|runtime)\//.test(name));
+    try { registration.active!.postMessage({ t: "publication", publication, offline: { loaded } }, [channel.port2]); }
     catch (error) { finish(); reject(error); }
   });
 }
