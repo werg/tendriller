@@ -145,7 +145,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
     bundle: true,
     write: false,
     format: 'esm',
-    entryPoints: [fileURLToPath(new URL('task-stacks.mjs', dir))],
+    entryPoints: [fileURLToPath(new URL('task-stacks.ts', dir))],
   });
   const tasks = 'data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64');
   const browser = await chromium.launch();
@@ -208,9 +208,13 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
 
 test('a window\'s ⋯ menu shows once an item applies, runs items from the keyboard and returns focus', async t => {
   const dir = new URL('../../../docs/tutorial/templates/desktop/', import.meta.url);
-  const moduleUrl = (source: string): string => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
-  const design = moduleUrl(await readFile(new URL('desktop-design.mjs', dir), 'utf8'));
-  const menu = moduleUrl((await readFile(new URL('window-menu.mjs', dir), 'utf8')).replace('./desktop-design.mjs', design));
+  const { outputFiles } = await build({
+    bundle: true,
+    write: false,
+    format: 'esm',
+    entryPoints: [fileURLToPath(new URL('window-menu.ts', dir))],
+  });
+  const menu = 'data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64');
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -394,7 +398,7 @@ test('Files opens text from one snapshot and queues only the last requested save
     await page.locator('.cm-content').click();
     for (const c of 'abc') {
       await page.keyboard.type(c);
-      await page.keyboard.press('Control+s');
+      await page.keyboard.press('ControlOrMeta+s');
     }
     assert.deepEqual(await page.evaluate(() => (window as FilesWindow).writes), [['a', 1]]);
     await page.evaluate(() => (window as FilesWindow).release());

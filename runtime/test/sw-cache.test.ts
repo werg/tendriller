@@ -623,3 +623,25 @@ test('publication_refresh bypasses stale-while-revalidate when reload navigation
   assert.equal((await complete()).includes('1'), false);
   assert.match(await (await sw.request('', 'new-tab', true)).text(), /<h1>2<\/h1>/, 'a pruned release is no longer served stale');
 });
+
+test('shared /_tendril/sdk/ entries refresh online and serve offline while immutable chunks hit cache first', async () => {
+  const a = release('1'), net = network(a), sw = await worker(net);
+  const entryUrl = new URL('/_tendril/sdk/core-browser-owner.mjs', scope).href;
+  const chunkUrl = new URL('/_tendril/sdk/chunks/shared-ABC123.mjs', scope).href;
+  let entryVersion = 1, chunkLoads = 0;
+  net.resources.set(entryUrl, () => new Response(`export const v = ${entryVersion};`, { headers: { 'Content-Type': 'text/javascript', 'Cache-Control': 'public, max-age=300' } }));
+  net.resources.set(chunkUrl, () => {
+    chunkLoads++;
+    return new Response(`export const c = ${chunkLoads};`, { headers: { 'Content-Type': 'text/javascript', 'Cache-Control': 'public, max-age=31536000, immutable' } });
+  });
+  const callSdk = (path: string) => sw.request(new URL(path, scope).href);
+  assert.equal(await (await callSdk('/_tendril/sdk/core-browser-owner.mjs')).text(), 'export const v = 1;');
+  entryVersion = 2;
+  assert.equal(await (await callSdk('/_tendril/sdk/core-browser-owner.mjs')).text(), 'export const v = 2;');
+  assert.equal(await (await callSdk('/_tendril/sdk/chunks/shared-ABC123.mjs')).text(), 'export const c = 1;');
+  assert.equal(await (await callSdk('/_tendril/sdk/chunks/shared-ABC123.mjs')).text(), 'export const c = 1;');
+  assert.equal(chunkLoads, 1);
+  net.online = false;
+  assert.equal(await (await callSdk('/_tendril/sdk/core-browser-owner.mjs')).text(), 'export const v = 2;');
+  assert.equal(await (await callSdk('/_tendril/sdk/chunks/shared-ABC123.mjs')).text(), 'export const c = 1;');
+});

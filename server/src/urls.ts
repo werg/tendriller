@@ -63,19 +63,35 @@ export function pageOriginForHost(env: Env, host: string): string {
 }
 
 /**
- * Shared immutable static origin (`https://static.<PAGE_BASE_DOMAIN>`) under the same top-level
- * site (eTLD+1) as standard page subdomains so browsers share cached immutable runtime, SDK, and
- * WASM assets across Personal Home and every Tendril page without duplicate downloads.
- * Returns null on custom domains, preview sandboxes, or when `PAGE_BASE_DOMAIN` is unset/service.
+ * Shared immutable static hostname (`static<PAGE_HOST_SUFFIX>.<PAGE_BASE_DOMAIN>`) under the same
+ * top-level site (eTLD+1) as standard page subdomains so browsers share cached immutable runtime,
+ * SDK, and WASM assets across Personal Home and every Tendril page without duplicate downloads.
+ * Honors `PAGE_HOST_SUFFIX` so staging and branch previews stay isolated on their own routed host.
+ * Returns null on custom domains, malformed suffixes, or when `PAGE_BASE_DOMAIN` is unset/service.
  */
-export function sharedStaticOrigin(env: Env, reqUrl: URL): string | null {
+export function sharedStaticHost(env: Env): string | null {
   const pagesDomain = (env.PAGE_BASE_DOMAIN || "").toLowerCase();
   if (!pagesDomain) return null;
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
   if (pagesDomain === serviceHost) return null;
+  const suffix = pageHostSuffix(env);
+  if (suffix === null) return null;
+  return `static${suffix}.${pagesDomain}`;
+}
+
+/**
+ * Shared immutable static origin (`https://static<PAGE_HOST_SUFFIX>.<PAGE_BASE_DOMAIN>`).
+ * Returns null on custom domains, preview sandboxes, or when `PAGE_BASE_DOMAIN` is unset/service.
+ */
+export function sharedStaticOrigin(env: Env, reqUrl: URL): string | null {
+  const staticHost = sharedStaticHost(env);
+  if (!staticHost) return null;
+  const pagesDomain = (env.PAGE_BASE_DOMAIN || "").toLowerCase();
+  const suffix = pageHostSuffix(env) ?? "";
   const host = reqUrl.hostname.toLowerCase();
-  if (!host.endsWith("." + pagesDomain) || host === `static.${pagesDomain}` || host.startsWith("preview-")) return null;
-  return `${reqUrl.protocol}//static.${pagesDomain}${reqUrl.port ? `:${reqUrl.port}` : ""}`;
+  const expectedTail = suffix ? `${suffix}.${pagesDomain}` : `.${pagesDomain}`;
+  if (!host.endsWith(expectedTail) || host === staticHost || host.startsWith("preview-")) return null;
+  return `${reqUrl.protocol}//${staticHost}${reqUrl.port ? `:${reqUrl.port}` : ""}`;
 }
 
 /** Absolute page URL `P` for a page key (using named subdomain when supplied). */

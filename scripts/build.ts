@@ -198,7 +198,7 @@ export async function buildPublicArtifacts() {
   writeJson(join(assets, 'resources.json'), { features: RUNTIME_FEATURES, resources });
   // What a page's boot loads of the runtime, by the build's own graph from what the host injects
   // into every page and the Service Worker: the Service Worker saves these with each release
-  const boot = runtimeBootClosure(bootGraph, ['tendril.js', 'sw.js']);
+  const boot = runtimeBootClosure(bootGraph, ['tendril.js', 'utility.mjs', 'sw.js']);
   const entries = filesUnder(assets).map(path => {
     const data = readFileSync(path);
     const rel = relative(assets, path).replaceAll('\\', '/');
@@ -229,6 +229,8 @@ export async function buildPublicArtifacts() {
       '/_tendril/runtime/*',
       '  Cache-Control: public, max-age=31536000, immutable',
       '  X-Content-Type-Options: nosniff',
+      '  Access-Control-Allow-Origin: *',
+      '  Cross-Origin-Resource-Policy: cross-origin',
       '  Strict-Transport-Security: max-age=63072000; includeSubDomains; preload',
       '  X-Robots-Tag: noindex, nofollow',
       '/_tendril/brand/*',

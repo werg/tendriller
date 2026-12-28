@@ -328,13 +328,16 @@ test.describe('mobile home-screen setup', () => {
     await expect(page.getByText('Choose Add to Home Screen.')).toBeVisible();
     // A different page on this fixture origin has an independent suggestion preference.
     await open(page, mock.create()); await page.locator('main').tap();
+    await expect(page.getByRole('button', { name: 'Page options', exact: true })).toBeAttached();
     await page.clock.fastForward(12_000); await expect(suggestion).toBeVisible();
   });
 
   test('native installation from a suggestion gives a visible result and never prompts twice', async ({ page }) => {
     await page.clock.install(); await open(page, mock.create());
     await offerInstallation(page, 'dismissed');
-    await page.locator('main').tap(); await page.clock.fastForward(12_000);
+    await page.locator('main').tap();
+    await expect(page.getByRole('button', { name: 'Page options', exact: true })).toBeAttached();
+    await page.clock.fastForward(12_000);
     const suggestion = page.getByRole('complementary', { name: 'Home screen suggestion' });
     await suggestion.getByRole('button', { name: 'Add to Home Screen', exact: true }).click();
     await expect(suggestion).toBeHidden();

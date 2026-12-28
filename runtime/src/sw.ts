@@ -863,6 +863,31 @@ sw.addEventListener("message", event => {
     code: "publication_save_failed", message: error instanceof Error ? error.message : String(error),
   })));
 });
+const SDK_CACHE = "tendril-sdk-v1";
+const SDK_PATH_RE = /^\/_tendril\/sdk\/([A-Za-z0-9_./-]+)$/;
+
+async function sdkAsset(request: Request, sdkPath: string): Promise<Response> {
+  const cache = await openCache(SDK_CACHE);
+  const immutable = sdkPath.startsWith("chunks/");
+  if (immutable) {
+    const hit = await cache.match(request.url);
+    if (hit && !noStore(hit)) return hit;
+  }
+  try {
+    const fetched = await fetchRetrying(request);
+    if (!fetched.ok) return fetched;
+    const response = fetched.redirected
+      ? new Response(fetched.body, { status: fetched.status, statusText: fetched.statusText, headers: fetched.headers })
+      : fetched;
+    if (!noStore(response)) await cache.put(request.url, response.clone()).catch(() => {});
+    return response;
+  } catch (error) {
+    const hit = await cache.match(request.url);
+    if (hit && !noStore(hit)) return hit;
+    throw error;
+  }
+}
+
 sw.addEventListener("fetch", event => {
   const request = event.request;
   const url = new URL(request.url);
@@ -874,6 +899,11 @@ sw.addEventListener("fetch", event => {
     return;
   }
   if (request.method !== "GET" || request.headers.has("range")) return;
+  const sdkMatch = !url.search && !url.hash ? SDK_PATH_RE.exec(url.pathname) : null;
+  if (sdkMatch && sdkMatch[1] && !sdkMatch[1].split("/").some(part => !part || part === "." || part === "..")) {
+    event.respondWith(sdkAsset(request, sdkMatch[1]));
+    return;
+  }
   const privMatch = !url.search && !url.hash && url.href.startsWith(SCOPE) ? PRIVATE_MOUNT_RE.exec(url.pathname) : null;
   if (privMatch) {
     const releaseId = privMatch[1]!;

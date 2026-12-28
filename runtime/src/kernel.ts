@@ -11,7 +11,7 @@ import { buildFacetUrl, mountFacets } from "./facets";
 import { createCore } from "./core";
 import { describeCapabilities, observeCapabilities } from "./capabilities";
 import { installSensorWrappers } from "./sensors";
-import { runtimeAsset } from "./assets";
+import { importRuntimeAsset, runtimeAsset } from "./assets";
 import { savePublicationOffline } from "./publication";
 import { createInstallation } from "./installation";
 import { clearRemovedMarker, createDevice, SIGN_IN_PARAM } from "./device";
@@ -321,8 +321,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       return runtimeAsset(cfg, path);
     },
     loadVoice() {
-      const url = runtimeAsset(cfg, "voice.mjs");
-      return import(/* @vite-ignore */ url);
+      return importRuntimeAsset(cfg, "voice.mjs");
     },
     sensors: {
       status: () => tracker.status(),

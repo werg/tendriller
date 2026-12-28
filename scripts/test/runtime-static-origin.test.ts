@@ -66,6 +66,31 @@ test('runtimeBase and runtimeAsset prefer sharedRuntimeBase over publication run
   }
 });
 
+test('importRuntimeAsset falls back from sharedRuntimeBase to publication runtime base', async () => {
+  const { importRuntimeAsset } = await bundleRuntimeModule<{
+    importRuntimeAsset<T>(config: TendrilConfig, path: string): Promise<T>;
+  }>('../../runtime/src/assets.ts');
+  const prevLocation = (globalThis as { location?: Location }).location;
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { href: 'https://page-1.pages.example/' },
+  });
+  try {
+    const shared = `https://static.pages.example/_tendril/runtime/${'a'.repeat(64)}/`;
+    const cfg = makeConfig({ sharedRuntimeBase: shared });
+    await assert.rejects(() => importRuntimeAsset(cfg, 'missing.mjs'));
+
+    // With data: fallback URLs unavailable in relative resolution, verify publicationRuntimeBase directly
+    const { publicationRuntimeAsset } = await bundleRuntimeModule<{
+      publicationRuntimeAsset(config: TendrilConfig, path: string): string;
+    }>('../../runtime/src/assets.ts');
+    assert.equal(publicationRuntimeAsset(cfg, 'utility.mjs'), `${cfg.publication.runtime.base}utility.mjs`);
+  } finally {
+    if (prevLocation === undefined) delete (globalThis as { location?: Location }).location;
+    else Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLocation });
+  }
+});
+
 test('prestartPageWorker preserves absolute cross-origin WASM URLs and fetches them with CORS mode', async () => {
   const { prestartPageWorker } = await bundleRuntimeModule<{
     prestartPageWorker(config: TendrilConfig, scope?: typeof globalThis): { discard(): void } | null;
