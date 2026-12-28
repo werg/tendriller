@@ -26,18 +26,6 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
-<a id="2026-12-28-namlu-money-code"></a>
-
-### 2026-12-28 · [Breaking] Namlu money: the code comes from the Namlu service
-
-Core `0.3.0-rc.17` · Slug `2026-12-28-namlu-money-code` · Changelog only
-
-openSpaces takes no session any more, and @tendriller/kit/helpers/namlu-money and namlu-money-worker are gone. connection.money(source) works as before.
-
-A page imports the code that pays from the Namlu service it names, when it first uses money. That code runs in the page, so the page's author trusts the service with the page. Verified pages can't use it.
-
-Reference: [/docs/NAMLU.md](https://tendriller.dev/docs/NAMLU.md)
-
 <a id="2026-12-27-stay-on-the-page"></a>
 
 ### 2026-12-27 · [Feature] Agents stay on a page without a connector

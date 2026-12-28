@@ -21,6 +21,9 @@ export const REVIEW_FIXTURE_FILES: Array<[string, string]> = [
   ['native-page.mjs', 'docs/tutorial/shared/native-page.ts'],
   ['support/page-worker.mjs', 'docs/tutorial/shared/helpers/page-worker.ts'],
   // page-worker.mjs serves the page's lazy counters and on-demand Worker work beside itself
+  // page-worker.mjs reaches the tab's half of money on a ledger, which is vendored
+  ['support/namlu-money.mjs', 'docs/tutorial/shared/helpers/namlu-money.ts'],
+  ['vendor/namlu-money/page.js', 'docs/tutorial/shared/vendor/namlu-money/page.js'],
   ['support/lazy-counters.mjs', 'docs/tutorial/shared/helpers/lazy-counters.ts'],
   ['support/demand-worker.mjs', 'docs/tutorial/shared/helpers/demand-worker.ts'],
   ['support/demand.mjs', 'docs/tutorial/shared/helpers/demand.ts'],

@@ -77,11 +77,11 @@ in the helper's type declarations.
 
 ### Money
 
-A Namlu service may have a currency, kept on a ledger. The page then has a key of its own and pays
-with it:
+A Namlu service may have a currency, kept on a ledger. The page then has a key of its own, in its
+Worker, and pays with it. Pass the page's session, so that the helper reaches that Worker:
 
 ```js
-const { spaces, connection } = openSpaces({ url: 'https://namlu.example', sources });
+const { spaces, connection } = openSpaces({ url: 'https://namlu.example', sources, session });
 const ku = connection.money('trips');            // the person's money in that Space
 
 await ku.balance();
@@ -109,18 +109,8 @@ const held = await ku.hold({ to: '@ana', amount: 100, until: checkOut, for: book
   have there, or the id its rows carry.
 - `disconnect()` deletes the page's keys on this device.
 
-#### Whose code this is
-
-The code that pays is not part of Tendriller. When a page first uses money, it imports it from the
-Namlu service that the page names (`code` in its `/.well-known/namlu.json`), and only from there.
-**It runs in the page**, with everything the page may do and see, so **whoever writes the page trusts
-that Namlu service with their page**. It starts a Worker of its own, which holds the keys and a copy
-of the ledger; about 2 MB of script loads once and is then kept by the browser.
-
-Pages whose content policy allows no script from elsewhere, verified pages among them, can't use
-money. When the code can't be had, money calls fail with `money_code_missing` (the service names
-none), `money_code_refused` (it is not the service's own https address), `money_code_unavailable`
-or, when its Worker stopped, `worker_failed`.
+The Worker part is about 600 kB and loads when a page first uses money. Pages with a Worker of
+their own mount `moneyWorker` from `@tendriller/kit/helpers/namlu-money-worker`.
 
 Namlu limits what a page asks: a statement gets 15 seconds and may not `BEGIN`, `COMMIT`,
 `ROLLBACK` or set `statement_timeout` (use `transaction([...])`), a connection has at most 16

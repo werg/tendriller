@@ -34,6 +34,7 @@ import { pageApiBase } from './page-api.ts';
 import { countingFetch, lazyCounters } from './lazy-counters.ts';
 import { demandExtensions } from './demand-worker.ts';
 import { savesData } from './demand.ts';
+import { MONEY_ACCESS } from './namlu-money.ts';
 import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.ts';
 import type { PageConfiguration } from './boot-fetch.ts';
 
@@ -396,6 +397,26 @@ function lazyLocalSandbox({ app, names }: Pick<Parameters<typeof import('./local
   };
 }
 
+/** Money on a ledger (`namlu.money`): its keys and copy of the ledger stay in this Worker. Loaded when it is first used. */
+function lazyMoney(options: import('../vendor/namlu-money/worker.js').MoneyWorkerOptions) {
+  let instance: Promise<import('../vendor/namlu-money/worker.js').MoneyWorker> | null = null;
+  const open = () => instance ??= importOptionalHelper<typeof import('./namlu-money-worker.ts')>('kit-namlu-money-worker.mjs', './namlu-money-worker.ts')
+    .then(({ moneyWorker }) => moneyWorker(options))
+    .catch(error => { instance = null; throw error; });
+  return {
+    methods: Object.fromEntries(Object.keys(MONEY_ACCESS).map(name => [
+      name,
+      async (...args: unknown[]) => {
+        const fn = ((await open()).methods as Record<string, ((...args: unknown[]) => unknown) | undefined>)[name];
+        if (typeof fn !== 'function') throw new Error(`Money method unavailable: ${name}`);
+        return fn(...args);
+      },
+    ])),
+    access: MONEY_ACCESS,
+    async close(): Promise<void> { await (await instance)?.close(); },
+  };
+}
+
 /** Always-available lazy `os.*` methods (zero bytes downloaded until first call). */
 function lazyOsTools(app: App, cfg: OsToolsConfig | null = null) {
   type OsBrowser = typeof import('@chronolog/wasm-os/browser');
@@ -662,6 +683,7 @@ export function servePageWorker({
               if (registered?.access) Object.assign(access, registered.access);
               if (typeof registered?.close === 'function') dynamicClosers.push(registered.close);
             };
+            attachRegistered(lazyMoney({ sandbox, builtins }));
             // Declarative Home extensions (`worker: { home: true }` in tendril.json or `home: true` option)
             let home: ReturnType<typeof import('@tendriller/core/log-home').homeExtensions> | null = null;
             if (effHome) {

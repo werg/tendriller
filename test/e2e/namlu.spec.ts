@@ -16,7 +16,12 @@ import { listen, namluServer } from "../../scripts/test/helpers/namlu-server.ts"
 const PAGE = (service: string) => `<!doctype html><meta charset="utf-8"><button>Connect</button><button>Allow</button><output></output>
 <script type="module">
   import { openSpaces } from '/helpers/namlu.mjs';
-  const { spaces: { trips }, connection } = openSpaces({ url: '${service}', sources: { trips: { space: 'trips', rights: 'write', why: 'Who has booked what' } } });
+  const call = async (name, args) => {
+    const { value, error } = await (await fetch('${service}/worker', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, args }) })).json();
+    if (error) throw Object.assign(new Error(error.message), error);
+    return value;
+  };
+  const { spaces: { trips }, connection } = openSpaces({ url: '${service}', sources: { trips: { space: 'trips', rights: 'write', why: 'Who has booked what' } }, session: { extensions: { call } } });
   const out = document.querySelector('output');
   document.querySelector('button').onclick = async () => {
     try {
@@ -58,7 +63,7 @@ const PAYER = (service: string) => `<!doctype html><meta charset="utf-8"><button
     if (error) throw Object.assign(new Error(error.message), error);
     return value;
   };
-  const { spaces: { trips }, connection } = openSpaces({ url: '${service}', sources: { trips: { space: 'trips', why: 'Who has booked what' } } });
+  const { spaces: { trips }, connection } = openSpaces({ url: '${service}', sources: { trips: { space: 'trips', why: 'Who has booked what' } }, session: { extensions: { call } } });
   const out = document.querySelector('output'), says = asked => asked.then(text => { out.textContent = text; }, error => { out.textContent = 'error ' + error.code; });
   const [connect, pay] = document.querySelectorAll('button');
   connect.onclick = () => says(trips.join().then(() => 'connected'));
@@ -72,7 +77,7 @@ async function pageServer(service: string) {
     if (url.pathname === NAMLU_CALLBACK_PATH) {
       const response = await namluCallback(new Request(url, { method: req.method }));
       res.writeHead(response.status, Object.fromEntries(response.headers)).end(await response.text());
-    } else if (/^\/helpers\/[\w/-]+\.m?js$/u.test(url.pathname)) {
+    } else if (/^\/(helpers|vendor)\/[\w/-]+\.m?js$/u.test(url.pathname)) {
       const tsPath = url.pathname.endsWith(".mjs") ? `${url.pathname.slice(0, -4)}.ts` : null;
       const tsUrl = tsPath ? new URL(`../../docs/tutorial/shared${tsPath}`, import.meta.url) : null;
       const body = tsUrl && existsSync(tsUrl)
@@ -133,7 +138,7 @@ test("a click before the later parts are there opens the window at once, and doe
   const namlu = fakeNamlu();
   const service = await namluServer(namlu);
   const app = await pageServer(service.origin);
-  const parts = /\/(?:helpers\/namlu-(?:window|purse)\.mjs|money\/1\/page\.js)$/u;
+  const parts = /\/helpers\/namlu-(window|purse|money)\.mjs$/u;
   let away = Promise.withResolvers<void>(), asked = 0;
   await page.route(parts, async route => { asked++; await away.promise; await route.continue(); });
   const windows: unknown[] = [];

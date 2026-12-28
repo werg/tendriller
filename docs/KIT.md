@@ -111,6 +111,10 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `mountNameLine`, `nameLineText`
 - **`@tendriller/kit/helpers/namlu`** Shared Postgres databases ("Spaces") on Namlu, from a page.
   `NamluError`, `openSpaces`, `statement`
+- **`@tendriller/kit/helpers/namlu-money`** The tab's half of money on a ledger, as Namlu builds it (../vendor/namlu-money).
+  `MONEY_ACCESS`, `MoneyError`, `forgetMoney`, `holdReference`, `money`, `pageMoney`
+- **`@tendriller/kit/helpers/namlu-money-worker`** The Worker's half.
+  `keyIn`, `moneyWorker`
 - **`@tendriller/kit/helpers/namlu-space`** A Space on Namlu as a session a live view can follow (`createLiveView`, like a page's own log), and the change stream behind it.
   `NamluError`, `createSpaces`, `parseJson`, `statement`
 - **`@tendriller/kit/helpers/network-status`** How this page is connected, in plain words, from what the session actually reports.

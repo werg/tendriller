@@ -1,8 +1,7 @@
 /**
  * A Namlu service in memory, following the pages protocol (discovery, PKCE connect, rotating
  * refresh tokens with a grace period, query, change stream, page, rules, agents), and browsers to
- * drive the page client against it. It serves a small module at `code`, as Namlu serves the one
- * that pays; `moneyWorker` stands for that module's Worker.
+ * drive the page client against it. `session` stands for a page's Worker with its money.
  */
 import { createHash, createPublicKey, randomUUID, verify } from 'node:crypto';
 
@@ -153,11 +152,7 @@ export interface FakeNamlu {
   dropStreams(): void;
   count(path: string): number;
   fetch(input: string | URL, init?: NamluFetchInit): Promise<Response>;
-  /** Where discovery says the code for money is. */
-  code: string;
-  /** While set, that code can't be had. */
-  codeDown: boolean;
-  moneyWorker(name: string, args?: unknown[]): Promise<unknown>;
+  session: { extensions: { call(name: string, args?: unknown[]): Promise<unknown> } };
   extraRows(statement: NamluStatementInput): unknown[];
   token(body: Record<string, string>): Response;
   agents(url: URL, method: string, body: Record<string, string> | undefined): Response;
@@ -169,63 +164,8 @@ export interface FakeNamlu {
 const json = (status: number, body: unknown): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
-type MoneyState = Record<string, unknown> & { id: string; question?: string };
-
-/**
- * The module at `code`: of what Namlu's does, only what the tests use. It is served as this function's
- * source, so it can use nothing from outside itself.
- */
-function moneyModule(call: (name: string, args: unknown[]) => Promise<any>) {
-  return {
-    pageMoney({ whose, token }: { whose(): Promise<object>; token(rejected?: string): Promise<string> }) {
-      let given: string | undefined;
-      const ask = async (name: string, ...args: unknown[]): Promise<any> => {
-        const which = await whose();
-        for (let tries = 0; ; tries++) {
-          try { return await call(name, [{ ...which, ...(given ? { token: given } : {}) }, ...args]); }
-          catch (error) {
-            if ((error as { code?: unknown }).code !== 'token_needed' || tries === 2) throw error;
-            given = await token(given);
-          }
-        }
-      };
-      const payment = (state: MoneyState | null): unknown => state && { ...state, refresh: async () => payment(await ask('money.payment', state.id)) };
-      const hold = (state: MoneyState | null): unknown => state && {
-        ...state,
-        refresh: async () => hold(await ask('money.findHold', state.id, state.question)),
-        capture: async (amount: number) => hold(await ask('money.capture', state.id, amount)),
-        release: async () => hold(await ask('money.release', state.id)),
-      };
-      const reference = async (what: string) => [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`namlu/hold-reference/v1\n${what}`)))]
-        .map(byte => byte.toString(16).padStart(2, '0')).join('');
-      return {
-        balance: () => ask('money.balance'),
-        pay: async ({ to, ...rest }: { to: string }) => payment(await ask('money.pay', { id: crypto.randomUUID(), ...rest, to: /^[0-9a-f]{64}$/u.test(to) ? to : await ask('money.resolve', to) })),
-        payment: async (id: string) => payment(await ask('money.payment', id)),
-        findHold: async (id: string) => hold(await ask('money.findHold', id)),
-        holds: async (filter?: { for: string; open?: boolean }) => (await ask('money.holds', filter && await reference(filter.for), filter?.open)).map(hold),
-        offer: (terms: object) => ask('money.offer', terms),
-      };
-    },
-    forgetMoney: async (connection: string) => { await call('money.forget', [connection]); },
-  };
-}
-
-/** In Node the Worker is this object; in a browser it is behind `/worker` of the server that served the module. */
-const moduleSource = (id: string): string => `const call = globalThis[Symbol.for('${id}')] ?? (async (name, args) => {
-  const { value, error } = await (await fetch(new URL('/worker', import.meta.url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, args }) })).json();
-  if (error) throw Object.assign(new Error(error.message), error);
-  return value;
-});
-export const { pageMoney, forgetMoney } = (${moneyModule})(call);
-`;
-
 export function fakeNamlu(): FakeNamlu {
-  const id = `fake-namlu:${randomUUID()}`;
-  const code = `${SERVICE}/money/1/page.js`;
   const server: FakeNamlu = {
-    code,
-    codeDown: false,
     spaces: [{ id: TRIPS, name: 'Trips', app: 'trips' }, { id: HOME, name: 'Home' }],
     /** What the person allowed, by the page's names; those in `without` they leave out. */
     granted: {},
@@ -241,7 +181,7 @@ export function fakeNamlu(): FakeNamlu {
     rows: { [TRIPS]: [{ id: 1 }], [HOME]: [] },
     tables: ['trips.bookings'],
     connection: 'connection-1',
-    money: [{ name: 'ku', ledger: { logId: 'f'.repeat(64), domain: 'ledger' }, unit: 'e'.repeat(64), decimals: 0, service: 'https://logs.test', code }],
+    money: [{ name: 'ku', ledger: { logId: 'f'.repeat(64), domain: 'ledger' }, unit: 'e'.repeat(64), decimals: 0, service: 'https://logs.test' }],
     allowance: 0,
     worker: [],
     holds: new Map(),
@@ -304,9 +244,6 @@ export function fakeNamlu(): FakeNamlu {
       }
       if (server.pageFiles.has(url.href)) return json(200, server.pageFiles.get(url.href));
       if (url.origin !== SERVICE && url.origin !== server.gateway) return server.elsewhere?.() ?? json(404, { error: 'not_found' });
-      if (url.href === server.code) {
-        return server.codeDown ? json(503, { error: 'unavailable' }) : new Response(moduleSource(id), { headers: { 'content-type': 'text/javascript' } });
-      }
       if (url.pathname === '/oauth/token') return server.token((body ?? {}) as Record<string, string>);
       if (url.pathname === '/catalog/components') {
         const q = url.searchParams.get('q') ?? '';
@@ -353,45 +290,49 @@ export function fakeNamlu(): FakeNamlu {
       return json(404, { error: 'not_found' });
     },
 
-    /** What the Worker of the module answers: it asks Namlu, with the tab's token, and says when it needs one. */
-    async moneyWorker(name: string, args: unknown[] = []) {
-      server.worker.push({ name, args });
-      if (name === 'money.forget') return undefined;
-      const [whose, given] = args as [{ token: string }, Record<string, unknown> | undefined];
-      if (!server.access.has(whose.token)) throw Object.assign(new Error('a token is needed'), { code: 'token_needed' });
-      const put = (id: string, state: NamluPayment): NamluPayment => {
-        if (!server.payments.has(id)) server.payments.set(id, state);
-        return server.payments.get(id)!;
-      };
-      const waiting = (id: string): NamluPayment => ({ status: 'approval', approveUrl: `${SERVICE}/approve/m_${id}` });
-      if (name === 'money.offer') {
-        if (given?.again && server.payments.get('offer')?.status !== 'approval') server.payments.delete('offer');
-        const { status, approveUrl } = put('offer', waiting('offer'));
-        return { status: status === 'accepted' ? 'signed' : status, ...(status === 'approval' ? { approveUrl } : {}) };
-      }
-      if (name === 'money.pay') {
-        const id = String(given?.id ?? '');
-        const to = String(given?.to ?? '');
-        const amount = Number(given?.amount ?? 0);
-        return put(id, { id, from: null, to, amount, ...(amount <= server.allowance ? { status: 'accepted' } : waiting(id)) });
-      }
-      if (name === 'money.holds') {
-        const ref = typeof given === 'string' ? given : undefined;
-        return [...server.holds.values()].filter(hold => ref ? hold.reference === ref && (hold.open || !args[2]) : hold.open);
-      }
-      if (name === 'money.capture' || name === 'money.release') {
-        const amount = name === 'money.capture' ? Number(args[2]) : 0;
-        const question = `keep-${amount}`;
-        return { ...server.holds.get(String(given)), ...put(question, waiting(question)), question };
-      }
-      if (name === 'money.findHold') {
-        const hold = server.holds.get(String(given));
-        const asked = server.payments.get(String(args[2]));
-        return hold && { ...hold, ...(asked ? { ...asked, open: asked.status !== 'accepted', question: args[2] } : {}) };
-      }
-      if (name === 'money.payment') return server.payments.get(String(given)) ?? null;
-      if (name === 'money.resolve') return 'a'.repeat(64);
-      throw new Error(`no ${name} here`);
+    /** What the page's Worker answers for `namlu.money`: it asks Namlu, with the tab's token, and says when it needs one. */
+    session: {
+      extensions: {
+        async call(name: string, args: unknown[] = []) {
+          server.worker.push({ name, args });
+          if (name === 'money.forget') return undefined;
+          const [whose, given] = args as [{ token: string }, Record<string, unknown> | undefined];
+          if (!server.access.has(whose.token)) throw Object.assign(new Error('a token is needed'), { code: 'token_needed' });
+          const put = (id: string, state: NamluPayment): NamluPayment => {
+            if (!server.payments.has(id)) server.payments.set(id, state);
+            return server.payments.get(id)!;
+          };
+          const waiting = (id: string): NamluPayment => ({ status: 'approval', approveUrl: `${SERVICE}/approve/m_${id}` });
+          if (name === 'money.offer') {
+            if (given?.again && server.payments.get('offer')?.status !== 'approval') server.payments.delete('offer');
+            const { status, approveUrl } = put('offer', waiting('offer'));
+            return { status: status === 'accepted' ? 'signed' : status, ...(status === 'approval' ? { approveUrl } : {}) };
+          }
+          if (name === 'money.pay') {
+            const id = String(given?.id ?? '');
+            const to = String(given?.to ?? '');
+            const amount = Number(given?.amount ?? 0);
+            return put(id, { id, from: null, to, amount, ...(amount <= server.allowance ? { status: 'accepted' } : waiting(id)) });
+          }
+          if (name === 'money.holds') {
+            const ref = typeof given === 'string' ? given : undefined;
+            return [...server.holds.values()].filter(hold => ref ? hold.reference === ref && (hold.open || !args[2]) : hold.open);
+          }
+          if (name === 'money.capture' || name === 'money.release') {
+            const amount = name === 'money.capture' ? Number(args[2]) : 0;
+            const question = `keep-${amount}`;
+            return { ...server.holds.get(String(given)), ...put(question, waiting(question)), question };
+          }
+          if (name === 'money.findHold') {
+            const hold = server.holds.get(String(given));
+            const asked = server.payments.get(String(args[2]));
+            return hold && { ...hold, ...(asked ? { ...asked, open: asked.status !== 'accepted', question: args[2] } : {}) };
+          }
+          if (name === 'money.payment') return server.payments.get(String(given)) ?? null;
+          if (name === 'money.resolve') return 'a'.repeat(64);
+          throw new Error(`no ${name} here`);
+        },
+      },
     },
 
     /** The statements `extras` sends, against rows owned under `OWNER`. */
@@ -554,7 +495,6 @@ export function fakeNamlu(): FakeNamlu {
       return callback.toString();
     },
   };
-  Reflect.set(globalThis, Symbol.for(id), (name: string, args: unknown[]) => server.moneyWorker(name, args));
   return server;
 }
 
@@ -618,7 +558,6 @@ export interface FakeTab {
     storage: MemoryStorage;
     session: MemoryStorage;
     location: { origin: string; href: string; assign(url: string): void };
-    load(address: string): Promise<unknown>;
     open(): FakePopup | null;
     BroadcastChannel: new (name: string) => { name: string; onmessage: ((event: { data: unknown }) => void) | null; postMessage(data: unknown): void; close(): void };
     locks?: { request<T>(name: string, work: () => Promise<T>): Promise<T> };
@@ -700,11 +639,6 @@ export function fakeBrowser(server: FakeNamlu, { origin = 'https://page.test', l
           fetch: (input: string | URL, init?: NamluFetchInit) => tab.online ? server.fetch(input, init) : Promise.reject(new TypeError('offline')),
           storage,
           session,
-          load: async (address: string) => {
-            const response = await tab.platform.fetch(address);
-            if (!response.ok) throw new TypeError(`${address} answered ${response.status}`);
-            return import(`data:text/javascript,${encodeURIComponent(await response.text())}`);
-          },
           location: { origin, href, assign: (url: string) => { assigned.push(url); } },
           open: () => {
             if (tab.blocked) return null;
