@@ -557,7 +557,11 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
         t.env.ACCOUNTS = new Proxy(accounts, { get(db, key) {
           const value = Reflect.get(db, key, db);
           if (key !== 'prepare') return typeof value === 'function' ? value.bind(db) : value;
-          return (sql: string) => { if (sql.includes('FROM premium_grants g')) admitted = true; return db.prepare(sql); };
+          return (sql: string) => {
+            // The call's own lookup: the page's background work (version retention) looks grants up too
+            if (sql.includes('FROM premium_grants g') && new Error().stack!.includes('at mcpRequest ')) admitted = true;
+            return db.prepare(sql);
+          };
         } });
       });
       const result = await mcpCall(f.settings, issued.access_token, name, {
