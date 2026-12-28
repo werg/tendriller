@@ -1,6 +1,29 @@
 import type { LogOperationInspection } from '@chronolog/peer-session';
 import type { PageSession } from '@tendriller/core/page-session';
-import { operationStatus } from './operation.ts';
+
+// Local copy of the operation status classifier so ordinary pages (`notes`, etc.) using
+// `createOperationView` do not statically pull `@chronolog/wasm-os/operation` and its
+// ~17 KB br friendly-errors bundle on cold open.
+function operationStatus(
+  task: { scope: string; id: string; author?: string; opId?: string },
+  inspection: null | {
+    applicationId: string;
+    operationId: string;
+    author?: string;
+    opId?: string;
+    materialized: null | { outcome: 'accepted' | 'rejected'; conflictRecorded?: boolean };
+    excluded: boolean;
+    finalized: boolean;
+  },
+) {
+  if (!inspection || task.scope !== inspection.applicationId || task.id !== inspection.operationId) return 'unknown' as const;
+  if ((task.author !== undefined && task.author !== inspection.author) || (task.opId !== undefined && task.opId !== inspection.opId)) return 'unknown' as const;
+  if (inspection.excluded) return 'excluded' as const;
+  if (!inspection.materialized) return 'pending' as const;
+  if (!inspection.finalized) return 'provisional' as const;
+  if (inspection.materialized.conflictRecorded) return 'conflicted' as const;
+  return inspection.materialized.outcome;
+}
 
 interface ReadQueue {
   active: number;

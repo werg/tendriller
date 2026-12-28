@@ -760,14 +760,15 @@ export async function handleStatelessLogRoute(
       }
     }
     const tTotal = performance.now() - tStart;
-    const timedHeaders = new Headers(answer.headers);
     const r2Parts = r2
       ? `, mget;dur=${(r2 as R2TransactStats).mgetMs.toFixed(1)}, lget;dur=${(r2 as R2TransactStats).lgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).lgetN}", bget;dur=${(r2 as R2TransactStats).bgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).bgetN}", sput;dur=${(r2 as R2TransactStats).sputMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).sputN}", mput;dur=${(r2 as R2TransactStats).mputMs.toFixed(1)};desc="t=${(r2 as R2TransactStats).tries}"`
       : '';
+    const timedHeaders = new Headers(answer.headers);
     timedHeaders.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}${r2Parts}, total;dur=${tTotal.toFixed(1)}`);
     return withHeaders(answer, timedHeaders);
   };
-  return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load, index.open_readers ? index.log_id : null) : load();
+  const gz = /\bgzip\b/iu.test(req.headers.get('Accept-Encoding') ?? '');
+  return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load, index.open_readers ? index.log_id : null, gz) : load();
 }
 
 /** What D1 says of the page after an authority change, under the mark that names the change. */

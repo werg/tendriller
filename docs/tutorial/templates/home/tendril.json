@@ -4,7 +4,9 @@
   "title": "{{title}}",
   "sandbox": false,
   "worker": {
-    "home": true
+    "home": true,
+    "prefetch": false,
+    "idlePrefetch": false
   },
   "groups": {
     "access": {

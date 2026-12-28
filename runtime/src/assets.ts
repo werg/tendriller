@@ -6,6 +6,7 @@ const script = typeof document !== "undefined" ? document.currentScript as HTMLS
 const entry = script?.src;
 export function runtimeBase(config: TendrilConfig): string {
   const page = new URL(config.base, location.href);
+  if (config.sharedRuntimeBase) return new URL(config.sharedRuntimeBase, page).href;
   return config.publication
     ? new URL(config.publication.runtime.base, page).href
     : new URL(".", entry || page).href;

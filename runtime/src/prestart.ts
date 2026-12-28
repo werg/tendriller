@@ -29,8 +29,10 @@ export const PRESTART_PROTOCOL = "tendriller/prestart";
 export const ADOPTION_WINDOW_MS = 60_000;
 
 async function compileFromDocument(url: string): Promise<WebAssembly.Module> {
-  // The page's own files, asked for as the document preloads them (server/src/boot-hints.ts `bootLinks`)
-  const response = await fetch(url, { mode: "no-cors", credentials: "include" });
+  // The page's own files, asked for as the document preloads them (server/src/boot-hints.ts `bootLinks`).
+  // Cross-origin shared static assets (`static.<domain>`) require CORS mode so the response is readable.
+  const crossOrigin = new URL(url, location.href).origin !== location.origin;
+  const response = await fetch(url, { mode: crossOrigin ? "cors" : "no-cors", credentials: crossOrigin ? "same-origin" : "include" });
   if (!response.ok) throw new Error(`WASM ${url}: ${response.status}`);
   // Streaming needs the exact media type; the host serves every published .wasm with it.
   if (typeof WebAssembly.compileStreaming === "function" && /^application\/wasm\b/i.test(response.headers.get("Content-Type") ?? "")) {
@@ -78,7 +80,7 @@ export function prestartPageWorker(cfg: TendrilConfig, scope: typeof globalThis 
   try {
     base = new URL(publication.base, location.href);
     workerHref = new URL(encodePublicationPath(boot.worker), base).href;
-    wasm = (boot.wasm ?? []).map(path => path.startsWith("/") ? new URL(path, location.href).href : new URL(encodePublicationPath(path), base).href);
+    wasm = (boot.wasm ?? []).map(path => /^https?:\/\//i.test(path) ? path : path.startsWith("/") ? new URL(path, location.href).href : new URL(encodePublicationPath(path), base).href);
   } catch {
     try { early?.off(); early?.w.terminate(); } catch { /* ignore */ }
     return null;

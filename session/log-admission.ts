@@ -17,8 +17,6 @@ import { declaredGroups, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGro
 import type { KeyGroupGrant, KeyGroupPolicy } from './log-groups.ts';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.ts';
 import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, nameInvitedAccounts, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.ts';
-import { sourceExtensions } from './log-source.ts';
-import { upstreamExtensions } from './log-upstreams.ts';
 import type { UpstreamReach } from './log-upstreams.ts';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.ts';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite, takeKeyringBack } from './log-invite-keyring.ts';
@@ -28,7 +26,7 @@ import { approvalRole, homeListsAccount } from './log-home-delegation.ts';
 import { letBackIn, letDeviceBackIn, mayBan, needsOwner, otherPeople, removeAccount, removeDevice, removedAccounts, removePerson, requireOutranks, setPersonRole } from './log-removal.ts';
 import { takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.ts';
 import type { MadeGrant, MadeInvite } from './log-made-by.ts';
-import { recoveryExtensions } from './log-recovery.ts';
+import type { recoveryExtensions } from './log-recovery.ts';
 import { nameExtensions } from './log-names.ts';
 import type { PageNames } from './log-names.ts';
 import { refusalExtensions } from './log-refusals.ts';
@@ -1088,8 +1086,21 @@ export function admissionExtensions(
         if (!app.isMember()) throw refused('KEYRING_NOT_MEMBER', 'Sign in on this device first: passkey unlock opens the page keys for a device of your account.');
         const gained = await app.unlockWith(keyring);
         if (gained === 0 && needsKeys(app)) throw refused('KEYRING_KEYS_MISSING', 'This passkey holds no page key yet; an administrator device will add it on its next visit.');
-        if (!app.can('admit')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
         if (gained > 0) await app.caughtUp();
+        if (!app.can('admit')) {
+          // Confirm the device with the keyring in the background once keys are installed and
+          // caught up, so the encrypted UI decrypts and mounts immediately without waiting on an
+          // extra submitEntries round-trip.
+          const copy = {
+            ...keyring,
+            signingSeed: Uint8Array.from(keyring.signingSeed),
+            wrapSecretKey: Uint8Array.from(keyring.wrapSecretKey),
+          };
+          void app.confirmDevice(app.id, { with: copy }).catch(() => {}).finally(() => {
+            copy.signingSeed.fill(0);
+            copy.wrapSecretKey.fill(0);
+          });
+        }
         return { unlocked: true, keys: gained, state: await state() };
       } finally { keyring.signingSeed.fill(0); keyring.wrapSecretKey.fill(0); }
     },
@@ -1222,10 +1233,36 @@ export function pageOwnerExtensions(
   const governance = governanceExtensions(app);
   const bindings = bindingExtensions(app);
   const groups = groupExtensions(app);
-  const source = sourceExtensions(app);
-  const upstreams = upstreamExtensions(app, reach);
+  const lazyExt = <T extends { readonly methods: Record<string, (...args: never[]) => unknown> }>(
+    access: OwnerAccess,
+    load: () => Promise<T>,
+  ): { readonly methods: T['methods']; readonly access: OwnerAccess } => {
+    let loaded: Promise<T> | null = null;
+    const ensure = () => (loaded ??= load());
+    const methods = Object.fromEntries(Object.keys(access).map(name => [
+      name,
+      async (...args: unknown[]) => {
+        const mod = await ensure();
+        const fn = Reflect.get(mod.methods, name) as ((...callArgs: unknown[]) => unknown) | undefined;
+        if (typeof fn !== 'function') throw new Error(`Owner method unavailable: ${name}`);
+        return fn(...args);
+      },
+    ])) as T['methods'];
+    return { methods, access };
+  };
+  const source = lazyExt<ReturnType<typeof import('./log-source.ts').sourceExtensions>>(
+    { 'source.meta': 'read', 'source.tree': 'read', 'source.init': 'write', 'source.put': 'write', 'source.seal': 'write', 'list.put': 'write', 'list.read': 'read' },
+    () => import('./log-source.ts').then(({ sourceExtensions }) => sourceExtensions(app)),
+  );
+  const upstreams = lazyExt<ReturnType<typeof import('./log-upstreams.ts').upstreamExtensions>>(
+    { 'upstreams.list': 'read', 'upstreams.files': 'read', 'upstreams.add': 'write', 'upstreams.update': 'write', 'upstreams.remove': 'write', 'upstreams.start': 'write' },
+    () => import('./log-upstreams.ts').then(({ upstreamExtensions }) => upstreamExtensions(app, reach)),
+  );
   const content = contentExtensions(app);
-  const recovery = recoveryExtensions(app, { signIn });
+  const recovery = lazyExt<ReturnType<typeof import('./log-recovery.ts').recoveryExtensions>>(
+    { 'recovery.status': 'read', 'recovery.setup': 'write', 'recovery.clear': 'write', 'recovery.request': 'write', 'recovery.numbers': 'read', 'recovery.approve': 'write', 'recovery.cancel': 'write', 'recovery.complete': 'write' },
+    () => import('./log-recovery.ts').then(({ recoveryExtensions: makeRecovery }) => makeRecovery(app, { signIn })),
+  );
   const refusals = refusalExtensions(app);
   const shown = shownExtensions(app);
   const stops = stopExtensions(app);

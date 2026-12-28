@@ -32,7 +32,6 @@ import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEAD
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.ts';
 import { declaredGroups, groupPolicyAssertions, logGroupPolicy } from './log-groups.ts';
 import type { GroupDeclaration, KeyGroupPolicy } from './log-groups.ts';
-import { forkOrigin, keepFollowPlace, layoutSettings, publicAccessAssertions, seedForkLog } from './log-forks.ts';
 import type { ForkSeed } from './log-forks.ts';
 import { firstHomeKeyring, linkPageToHome } from './log-home-keyring.ts';
 import type { HomeSeal, HomeSealRef, HomeSealRoute } from './log-home-keyring.ts';
@@ -905,10 +904,11 @@ export async function openLogPage({
     if (page.role !== 'owner' && page.mayCreate !== true) throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
     // A copy of another page (session/log-forks.ts): its data arrives before the log exists
     seed = forkSeed ? await forkSeed({ identity }) : null;
+    const forksMod = (seed || page.room?.transitory === true) ? await import('./log-forks.ts') : null;
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
     // A copy of a private page opened by its shell, which knows no topics: the parent's layout
     const layout = seed?.layout && Object.keys(topics ?? {}).length === 0
-      ? layoutSettings(seed.layout, { group, privateLog, newGroup: () => bytesHex(crypto.getRandomValues(new Uint8Array(32))) }) : null;
+      ? forksMod!.layoutSettings(seed.layout, { group, privateLog, newGroup: () => bytesHex(crypto.getRandomValues(new Uint8Array(32))) }) : null;
     const groupIds = Object.fromEntries(Object.keys(groups).map(label => [label, bytesHex(crypto.getRandomValues(new Uint8Array(32)))]));
     // What the page grants from its start besides its owner's grant: any account the host attests
     // (its own sign-ins, `trustedIssuers`) writes. A declared group's readers by role are named
@@ -992,14 +992,14 @@ export async function openLogPage({
     ).map(([topic, set]) => [topic,
       topic !== ROOT && set.limits && !set.order && set.readers === undefined ? { ...set, order: pageSettlement(page, settlement) } : set]));
     const initialPublicAccess = seed?.publicAccess
-      ? publicAccessAssertions({
+      ? forksMod!.publicAccessAssertions({
           openRead: seed.publicAccess.openRead === true,
           anyoneWrites: seed.publicAccess.anyoneWrites === true,
           open: publicParts({ settings }),
           includeDeciderGrant: false,
         })
       : page.room?.transitory === true
-        ? publicAccessAssertions({ openRead: true, anyoneWrites: true, open: publicParts({ settings }), includeDeciderGrant: false })
+        ? forksMod!.publicAccessAssertions({ openRead: true, anyoneWrites: true, open: publicParts({ settings }), includeDeciderGrant: false })
         : [];
     const initialAuthority: AuthorityAssertion[] = [
       ...policies.flatMap(p => groupPolicyAssertions(p.group, p.policy)),
@@ -1029,12 +1029,12 @@ export async function openLogPage({
       settings,
       trustedIssuers: [page.issuerPublicKeyHex],
       grants,
-      ...(seed ? { origin: await forkOrigin(seed) } : {}),
+      ...(seed ? { origin: await forksMod!.forkOrigin(seed) } : {}),
     });
     if (keys.length) await store.put(`${PAGE_GROUP_KEY}/${genesis.logId}`, textEncoder.encode(encodeLogWire(keys)));
     createdKeys = keys;
     // Where the parent stood when it was copied: a copy that follows takes what came after
-    if (seed?.familyPlace) await keepFollowPlace(store, genesis.logId, seed.familyPlace);
+    if (seed?.familyPlace) await forksMod!.keepFollowPlace(store, genesis.logId, seed.familyPlace);
     created = true;
   }
   if (!genesis) throw Object.assign(Error('Page log genesis could not be loaded'), { code: 'PAGE_LOG_MISSING' });
@@ -1214,8 +1214,9 @@ export async function openLogPage({
     const hasPageTopics = Object.keys(topics ?? {}).length > 0;
     const forkTargetBindings = seed && hasPageTopics && app.can('bind')
       ? await pageTopicBindings(app, { cas: app.cas, imports, topics }) : null;
-    const seeding = app.can('bind')
-      ? await seedForkLog(app, store, seed, { contentImports, bindLayout: !hasPageTopics, targetBindings: forkTargetBindings }) : null;
+    const pendingForkSeed = seed !== null || (app.can('bind') && Boolean(await store.get(`tendriller/fork-seed/${genesis.logId}`)));
+    const seeding = pendingForkSeed && app.can('bind')
+      ? await (await import('./log-forks.ts')).seedForkLog(app, store, seed, { contentImports, bindLayout: !hasPageTopics, targetBindings: forkTargetBindings }) : null;
     // A fresh template can submit these bindings with its OS. Copies need
     // their seed layout first. A retry opens an existing log and binds normally.
     const initialBindings = deferInitialBindings && created && !seed && !builders && app.can('bind')
@@ -1226,7 +1227,8 @@ export async function openLogPage({
     // clean room) still needs open guest reads & writes on its public domains (normally already in
     // `initialAuthority` at genesis; this batched fallback covers resumed opens).
     if (created && !seed && page.room?.transitory === true && app.can?.('admin')) {
-      const needed = publicAccessAssertions({
+      const { publicAccessAssertions: pubAssertions } = await import('./log-forks.ts');
+      const needed = pubAssertions({
         openRead: app.openRole === null,
         anyoneWrites: true,
         open: publicParts(app.genesis),
