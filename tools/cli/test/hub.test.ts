@@ -229,7 +229,7 @@ test('capWorktreesForSync keeps a sync within the Hub limits, the current checko
     ({ path: `/home/dev/.cache/release/${name}`, branch: `feat/${name}`, headSha: 'a'.repeat(40), dirty: false, ahead: 0, behind: 0, orphaned: false, ...extra });
   const clean = Array.from({ length: 150 }, (_, i) => at(`clean-${String(i).padStart(3, '0')}`));
   const all = [...clean, at('dirty', { dirty: true, orphaned: true }), at('owned', { ownerSessionId: 's1', ownerHandle: 'peer' }), at('zz-current')];
-  const max = projectHubCommands.syncWorktrees.input.properties.worktreesJson.maxLength;
+  const max = (projectHubCommands.syncWorktrees.input as unknown as { readonly properties: { readonly worktreesJson: { readonly maxLength: number } } }).properties.worktreesJson.maxLength;
   assert.ok(Buffer.byteLength(JSON.stringify(all)) > max, 'uncapped, this report is refused');
 
   const capped = capWorktreesForSync(all, '/home/dev/.cache/release/zz-current');
