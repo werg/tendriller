@@ -763,10 +763,11 @@ export async function openLogPage({
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
   const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
-  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox) => LogApplicationSession.open({
+  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox, deferSync = false) => LogApplicationSession.open({
     genesis: targetGenesis, identity: targetIdentity, host, store,
     ...(casMaxCacheBytes !== undefined && Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
     ...(anonCold ? { bootAuthenticated: false } : {}),
+    ...(deferSync ? { deferSync: true } : {}),
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',
     // The peer mesh: facts and signed signals between members over direct links, the log service
@@ -1047,6 +1048,10 @@ export async function openLogPage({
   }
   const anonymousColdBoot = !created && !restoring && seed === null && !page.accountId && !page.invite
     && identity.id !== genesis.creator && kept?.genesis?.logId !== genesis.logId;
+  // A cold signed-in open of a private log waits with its first sync until `app.join()` has admitted
+  // this device: before that the service refuses `boot`, and the open would spend two requests on it.
+  const deferColdPrivateJoin = !created && !restoring && !offlineGenesis && seed === null && Boolean(page.accountId) && !page.invite
+    && identity.id !== genesis.creator && kept?.genesis?.logId !== genesis.logId && !somePublic(genesis);
   let app: LogApplicationSession;
   if (warming?.logId === genesis.logId) {
     app = await warming.opening;
@@ -1055,7 +1060,7 @@ export async function openLogPage({
   } else {
     await dropWarm();
     await programs;
-    app = await openSessionInstance(genesis, identity, anonymousColdBoot, givenSandbox);
+    app = await openSessionInstance(genesis, identity, anonymousColdBoot, givenSandbox, deferColdPrivateJoin);
   }
   stopWhenGone(app);
   try {
