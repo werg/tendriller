@@ -8,7 +8,8 @@
 // and writers, also by organization rules and open roles, are let in by one administrator: a quorum
 // gates capabilities, and that needs only `admit`. `governed(app, change)`
 // runs a change and turns a quorum's refusal into that proposal, so every caller (a page's devices
-// view, Home acting on a page) works the same either way.
+// view, Home acting on a page) works the same either way. A page may let each person replace their
+// own key, like for like, without the others (`renewOwnKeyrings`; Chronolog's AUTHORITY_MODEL.md §2.8).
 import { isQuorumRequired } from './log-primitives.ts';
 import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
 import { registersOf } from './log-grants.ts';
@@ -29,6 +30,8 @@ export interface QuorumInput {
   threshold?: number | string;
   roles?: readonly string[];
   accounts?: readonly string[];
+  /** Each person replaces their own key, like for like, without the other approvers. */
+  renewOwnKeyrings?: boolean;
 }
 
 const refused = (code: string, message: string) => Object.assign(Error(message), { code });
@@ -95,7 +98,7 @@ export function describeAssertion(a: AuthorityAssertion, { name = key => short(k
     case 'branch_policy': return `Change who reads branch ${a.branch}`;
     case 'withdraw': return 'Take back a command this page stopped at';
     case 'route': return `Route ${a.key} to ${a.branch ?? 'the default branch'}`;
-    case 'quorum': return a.quorum ? `Require ${Array.isArray(a.quorum.need) ? `${a.quorum.need[0]}/${a.quorum.need[1]}` : a.quorum.need} approvals for access changes` : 'Let each owner device change access alone';
+    case 'quorum': return a.quorum ? `Require ${Array.isArray(a.quorum.need) ? `${a.quorum.need[0]}/${a.quorum.need[1]}` : a.quorum.need} approvals for access changes${a.quorum.renewOwnKeyrings ? ', and let each person replace their own key without the others' : ''}` : 'Let each owner device change access alone';
     // (group_member on grp:approvers: who approves under a quorum chosen by account, above)
     case 'seal': return `Seal ${a.action ?? 'a setting'} for good`;
     case 'source': {
@@ -124,15 +127,16 @@ const HOLDERS_OF_ROLE = { owner: 'holders:govern', admin: 'holders:admit' };
  * `grp:approvers`). `GATED` changes wait for it. Returns `{ quorum, members }`:
  * `members`, the accounts `grp:approvers` must hold (null: the quorum counts by role).
  */
-export function quorumConfig({ threshold, roles = ['owner'], accounts = [] }: QuorumInput = {}): { quorum: GatedQuorum; members: string[] | null } {
+export function quorumConfig({ threshold, roles = ['owner'], accounts = [], renewOwnKeyrings = false }: QuorumInput = {}): { quorum: GatedQuorum; members: string[] | null } {
   const n = Number(threshold);
   if (!Number.isSafeInteger(n) || n < 1) throw refused('QUORUM_THRESHOLD_INVALID', 'Choose how many approvals an access change needs (at least 1).');
   const named = [...new Set(accounts)].sort();
   if (named.length > 0 && roles.length > 0) throw refused('QUORUM_APPROVERS_ONE_KIND', 'Choose approvers by role or by account, not both.');
-  if (named.length > 0) return { quorum: { gated: GATED, need: n, approvers: APPROVERS_GROUP }, members: named };
+  const renewing = renewOwnKeyrings === true ? { renewOwnKeyrings: true as const } : {};
+  if (named.length > 0) return { quorum: { gated: GATED, need: n, approvers: APPROVERS_GROUP, ...renewing }, members: named };
   const byRole = roles.includes('admin') ? HOLDERS_OF_ROLE.admin : roles.includes('owner') ? HOLDERS_OF_ROLE.owner : null;
   if (byRole === null) throw refused('QUORUM_APPROVERS_REQUIRED', 'Choose who approves access changes.');
-  return { quorum: { gated: GATED, need: n, approvers: byRole }, members: null };
+  return { quorum: { gated: GATED, need: n, approvers: byRole, ...renewing }, members: null };
 }
 
 /** Why a quorum more people would have to confirm than there are was refused, in words; any other error as it is. */
@@ -175,11 +179,12 @@ export function governanceExtensions(app: LogApplicationSession) {
     const quorum = app.quorum;
     if (!quorum) return null;
     const threshold = typeof quorum.need === 'number' ? quorum.need : 1;
+    const renewing = quorum.renewOwnKeyrings ? { renewOwnKeyrings: true } : {};
     if (quorum.approvers === APPROVERS_GROUP) {
       const members = [...(registersOf(app)?.groupMembers.values() ?? [])].filter(m => m.group === APPROVERS_GROUP && m.member.startsWith('acct:'));
-      return { threshold, roles: [], accounts: members.map(m => m.member.slice('acct:'.length)).sort() };
+      return { threshold, roles: [], accounts: members.map(m => m.member.slice('acct:'.length)).sort(), ...renewing };
     }
-    return { threshold, roles: [quorum.approvers === HOLDERS_OF_ROLE.admin ? 'admin' : 'owner'], accounts: [] };
+    return { threshold, roles: [quorum.approvers === HOLDERS_OF_ROLE.admin ? 'admin' : 'owner'], accounts: [], ...renewing };
   };
   const state = () => ({
     quorum: app.quorum ?? null,

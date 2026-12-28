@@ -1027,7 +1027,12 @@ export function homeExtensions(
     const outcome = await governed(page, () => syncCentralAccess(page, null));
     if (!outcome.applied) throw refused('HOME_PAGE_PROPOSED', 'The other approvers of this page must agree first.');
     const sealed = homeSealRoute(requirePages(), pageId);
-    const secret = await renewHomeKeyring(page, { homeInbox, seal: sealed });
+    const inbox = await homeInboxId(homeInbox);
+    // (a replacement that waits for approvers stays kept as it is)
+    const keep = proposed()[logId] ? undefined : async (made: string | null) => {
+      await (await app.write('access', 'proposed', { command: 'proposed', arguments: { logId, secret: made, ...(made === null ? {} : { inbox, asked: false }) } })).materialized();
+    };
+    const secret = await renewHomeKeyring(page, { homeInbox, seal: sealed, ...(keep ? { keep } : {}) });
     // Home acts as the new keyring from here on, and keeps its secret where it kept the old one
     const seal = await sealed();
     const now = secret ?? (seal ? await openSeal(logId, seal) : null);

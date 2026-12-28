@@ -313,6 +313,15 @@ organization Home's setup and in **Approvals for access changes**, where pending
 approved or withdrawn. While a quorum is set, a gated change (from a page, or from Home on a page)
 becomes a proposal (`governed`).
 
+A quorum may also say that each person replaces their own key without the others
+(`renewOwnKeyrings`, off by default; choosing and changing it takes the quorum). Then Home gives a
+page a new `keyring:home` in one entry that takes the old one back: after a removal, or from a device
+of the page whose Home has a new inbox key. The new key can do no more than the old one, and counts
+as the same one person. Home's private directory keeps the new secret before the entry is made
+(`proposed`), so a Home that is closed midway finishes it (`session/log-home-relink.mjs`). Whoever
+holds a confirmed device of the person, or the old key, can do the same, and their key stays until it
+is replaced or removed.
+
 ## Trust
 
 The host could name a key of its own as the inbox key. In the default mode it already vouches for
@@ -352,7 +361,8 @@ an id, or with one that does not fit, is asked about, and nothing counts as done
    leaves in the same way whatever happens.
 
 Where several people approve on Home, the device and the code go once the others have confirmed, and no new
-key is made before.
+key is made before. On a page where several approve, the old `keyring:home` goes at once and the new one
+waits for them, unless the page lets each replace their own key (Governance, above).
 
 A page that approves every device is left to the person, with the way there. The record in Home's
 private directory (`removals`) outlives a closed Home: the next opening goes on by itself, and what

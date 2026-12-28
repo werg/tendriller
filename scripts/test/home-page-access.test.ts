@@ -346,6 +346,14 @@ test('a quorum for owners is extended to administrators by setting it again', { 
   const after = await mine['governance.state']();
   assert.equal(after.coversAdministrators, true);
   assert.deepEqual(after.settings, before.settings);
+  // Letting each replace their own key is part of what is set, and said; left out, it is off
+  const own = { ...present(after.settings), renewOwnKeyrings: true };
+  const { proposed } = await mine['governance.setQuorum'](own);
+  assert.equal(present(proposed).applied, true);
+  const renewing = await mine['governance.state']();
+  assert.deepEqual([renewing.quorum?.renewOwnKeyrings, renewing.settings], [true, own]);
+  await mine['governance.setQuorum'](before.settings);
+  assert.equal((await mine['governance.state']()).quorum?.renewOwnKeyrings, undefined);
   await owner.app.close();
 });
 
