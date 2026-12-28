@@ -450,7 +450,7 @@ async function withPageWorker(
   { head }: { readonly head: boolean },
 ): Promise<SandboxSourceFiles | null> {
   let files: SandboxSourceFiles | null = sourceFiles && Object.keys(sourceFiles).length ? sourceFiles : null;
-  const log = session as Partial<SourceSession>;
+  const log = session as unknown as Partial<SourceSession>;
   if (!files) {
     if (!head || typeof log.extensions?.call !== 'function' || typeof log.content?.get !== 'function') return sourceFiles;
     const { createSourceRepo } = await import('./source.ts');
