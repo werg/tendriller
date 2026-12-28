@@ -99,7 +99,9 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
 
       // And code of the platform's, in whoever's hands, gets no more from the Worker than what the app offers
       const wrote = await page.evaluate(async () => {
-        const { openBrowserOwner } = await import(`${location.origin}/_tendril/sdk/core-browser-owner.mjs`), { browserProfileId } = await import(`${location.origin}/_tendril/sdk/kit-browser-profile.mjs`);
+        // `?own`: this origin's copy. Without it the host sends a shared module to the static origin,
+        // where this page's policy runs nothing
+        const { openBrowserOwner } = await import(`${location.origin}/_tendril/sdk/core-browser-owner.mjs?own`), { browserProfileId } = await import(`${location.origin}/_tendril/sdk/kit-browser-profile.mjs?own`);
         const configuration = await (await fetch(new URL('./configuration.json', document.baseURI))).json();
         const { session } = await openBrowserOwner({ configuration, applicationId: configuration.applicationId, profileId: browserProfileId(configuration.applicationId),
           workerUrl: new URL('/_tendril/sdk/kit-verified-worker.mjs', location.origin) });

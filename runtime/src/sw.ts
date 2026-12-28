@@ -266,7 +266,7 @@ async function savePublication(publication: PublicationManifest, selection?: num
 }
 
 /** An import of another module by its path, as a build writes it; group 1 marks one made on first use. */
-const SDK_IMPORT_RE = /(?:\bfrom|\bimport)\s*(\(\s*)?["']((?:\.{1,2}\/|\/_tendril\/sdk\/)[A-Za-z0-9_./-]+\.mjs)["']/g;
+const SDK_IMPORT_RE = /(?:\bfrom|\bimport)\s*(\(\s*)?["']((?:\.{1,2}\/|\/_tendril\/sdk\/)[A-Za-z0-9_./-]+\.mjs)(?:\?own)?["']/g;
 
 /** The page's own URL of an SDK module, wherever `reference` names it; undefined for anything else. */
 function sdkURL(reference: string, from = SCOPE): string | undefined {
@@ -940,10 +940,10 @@ const SDK_CACHE = "tendril-sdk-v1";
 const SDK_PATH_RE = /^\/_tendril\/sdk\/([A-Za-z0-9_./-]+)$/;
 
 async function sdkAsset(request: Request, sdkPath: string): Promise<Response> {
-  const cache = await openCache(SDK_CACHE);
+  const cache = await openCache(SDK_CACHE), key = absolute("/_tendril/sdk/" + sdkPath);
   const immutable = sdkPath.startsWith("chunks/");
   if (immutable) {
-    const hit = await cache.match(request.url);
+    const hit = await cache.match(key);
     if (hit && !noStore(hit)) return hit;
   }
   try {
@@ -952,10 +952,10 @@ async function sdkAsset(request: Request, sdkPath: string): Promise<Response> {
     const response = fetched.redirected
       ? new Response(fetched.body, { status: fetched.status, statusText: fetched.statusText, headers: fetched.headers })
       : fetched;
-    if (!noStore(response)) await cache.put(request.url, response.clone()).catch(() => {});
+    if (!noStore(response)) await cache.put(key, response.clone()).catch(() => {});
     return response;
   } catch (error) {
-    const hit = await cache.match(request.url);
+    const hit = await cache.match(key);
     if (hit && !noStore(hit)) return hit;
     throw error;
   }
@@ -990,7 +990,8 @@ sw.addEventListener("fetch", event => {
     return;
   }
   if (request.method !== "GET" || request.headers.has("range")) return;
-  const sdkMatch = !url.search && !url.hash ? SDK_PATH_RE.exec(url.pathname) : null;
+  // `?own` asks the host for this origin's copy of a shared module (router.ts): the same file
+  const sdkMatch = (!url.search || url.search === "?own") && !url.hash ? SDK_PATH_RE.exec(url.pathname) : null;
   if (sdkMatch && sdkMatch[1] && !sdkMatch[1].split("/").some(part => !part || part === "." || part === "..")) {
     event.respondWith(sdkAsset(request, sdkMatch[1]));
     return;

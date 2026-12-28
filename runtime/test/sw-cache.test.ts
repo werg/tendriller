@@ -670,6 +670,8 @@ test('saving for offline keeps the SDK modules and engines a first load took fro
   serve(sdk('chunks/chunks-of/later.mjs'), 'export const later=1;');
   serve(sdk('chunks/gone.mjs'), 'not found', 404);
   serve(sdk('kit-page-worker.mjs'), 'import"./chunks/w.mjs";');
+  serve(sdk('kit-verified-worker.mjs'), 'import{w}from"./kit-own.mjs?own";');
+  serve(sdk('kit-own.mjs'), 'export const w=2;');
   serve(sdk('chunks/w.mjs'), 'export const w=1;');
   const body = 'import{servePageWorker}from"/_tendril/sdk/kit-page-worker.mjs";servePageWorker();';
   a.publication.assets.push({ path: 'worker.mjs', sha256: sha(body), type: 'text/javascript' });
@@ -680,7 +682,7 @@ test('saving for offline keeps the SDK modules and engines a first load took fro
     { path: 'wasm/engine.wasm', preload: false, sha256: sha(engine), type: 'application/wasm' },
   ] }));
   serve(runtime.base + 'wasm/engine.wasm', engine);
-  const loaded = [sdk('kit-shell.mjs'), shared('sdk/chunks/a.mjs'), shared(`runtime/${runtime.id}/wasm/engine.wasm`)];
+  const loaded = [sdk('kit-shell.mjs'), sdk('kit-verified-worker.mjs'), shared('sdk/chunks/a.mjs'), shared(`runtime/${runtime.id}/wasm/engine.wasm`)];
   sw.clients.set('a', scope); // the asking tab is open
   await sw.message('a', { t: 'publication', publication: a.publication, offline: { loaded } }, replies);
   assert.deepEqual(replies, [{ t: 'publication', id: '1', status: 'ready' }]);
@@ -689,6 +691,7 @@ test('saving for offline keeps the SDK modules and engines a first load took fro
   for (const path of ['kit-shell.mjs', 'chunks/a.mjs', 'chunks/b.mjs', 'chunks/chunks-of/later.mjs', 'kit-page-worker.mjs', 'chunks/w.mjs'])
     assert.equal((await restarted.request(sdk(path))).status, 200, path);
   assert.equal(await (await restarted.request(shared(`runtime/${runtime.id}/wasm/engine.wasm`))).text(), engine);
+  assert.equal(await (await restarted.request(sdk('kit-own.mjs?own'))).text(), 'export const w=2;');
   // A module another one imports outright has to be there, or the page is not saved
   net.online = true;
   replies.length = 0;

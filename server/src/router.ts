@@ -112,11 +112,12 @@ async function forward(env: Env, id: string, kind: string, req: Request, url: UR
 
 /**
  * A module fetch that may be redirected to another origin. A worker's own script may not (its fetch
- * is `same-origin`); what that worker then imports may.
+ * is `same-origin`); what that worker then imports may, unless its URL has a query (`?own`): a
+ * verified page's policy runs only this origin's copy (verified-page.ts).
  */
 function crossOriginModuleFetch(req: Request): boolean {
   const dest = req.headers.get("Sec-Fetch-Dest");
-  return (dest === "script" || dest === "worker") && req.headers.get("Sec-Fetch-Mode") !== "same-origin";
+  return (dest === "script" || dest === "worker") && req.headers.get("Sec-Fetch-Mode") !== "same-origin" && !new URL(req.url).search;
 }
 
 /** A top-level document navigation (Fetch Metadata); anything else keeps the plain redirect. */

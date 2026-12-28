@@ -1182,7 +1182,9 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
               {
                 name: 'external-page-worker',
                 setup(b) {
-                  b.onResolve({ filter: /^\.\/page-worker\.(?:ts|mjs)$/ }, () => ({ path: './kit-page-worker.mjs', external: true }));
+                  // `?own`: this origin's copy, which is all a verified page's policy runs; the host
+                  // sends other imports of a shared module to the static origin (server/src/router.ts)
+                  b.onResolve({ filter: /^\.\/page-worker\.(?:ts|mjs)$/ }, () => ({ path: './kit-page-worker.mjs?own', external: true }));
                 },
               },
               ...sdkCommon.plugins,

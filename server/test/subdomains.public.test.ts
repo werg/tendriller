@@ -586,6 +586,10 @@ it("never sends the script a worker starts from to the shared origin", async () 
   // What a page asks its own origin for, and by which kind of fetch
   const asked = (dest: string, mode: string) => route(new Request(`https://${id}--p-9a9a9a9a9a9a.tendriller.dev/_tendril/sdk/core-browser-owner.mjs`,
     { headers: { "Sec-Fetch-Dest": dest, "Sec-Fetch-Mode": mode } }), staging);
+  // What a verified page's worker imports: its policy runs only this origin's copy
+  const own = await route(new Request(`https://${id}--p-9a9a9a9a9a9a.tendriller.dev/_tendril/sdk/core-browser-owner.mjs?own`,
+    { headers: { "Sec-Fetch-Dest": "worker", "Sec-Fetch-Mode": "cors" } }), staging);
+  expect(own.status).toBe(200);
   // `new Worker(url, { type: "module" })`: no redirect to another origin is followed
   expect((await asked("worker", "same-origin")).status).toBe(200);
   // A module script and a worker's import cross origins with CORS
