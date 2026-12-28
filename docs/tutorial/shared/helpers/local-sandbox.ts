@@ -269,6 +269,7 @@ export function localProcessBranch(session: SandboxClient, { fork = null }: { fo
 
   // Keep the tab’s delta baseline in reply order across writes and resets.
   let writes: Promise<unknown> = Promise.resolve();
+  const query = (topic: string, input: unknown) => writes.then(() => call('sandbox.query', { topic, input }));
   return {
     submit(submission: SandboxSubmission) {
       const result = writes.then(() => request('sandbox.submit', submission));
@@ -276,7 +277,9 @@ export function localProcessBranch(session: SandboxClient, { fork = null }: { fo
       return result;
     },
     simulate: (submission: SandboxSubmission) => writes.then(() => request('sandbox.simulate', submission)),
-    query: (topic: string, input: unknown) => writes.then(() => call('sandbox.query', { topic, input })),
+    query,
+    /** As a session's: which topics there are and what they answer. An OS run reads first what it may write. */
+    readView: () => writes.then(async () => ({ topics: await call('sandbox.topics', {}) as string[], query, release() {} })),
     topicState: (topic: string) => writes.then(() => call('sandbox.topicState', { topic })),
     /** The branch's own content (what its processes stored), as a session's `content`: null for what it does not hold. */
     content: {
@@ -681,6 +684,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     },
     'sandbox.query': async ({ fork = null, topic = '', input }: { fork?: string | null; topic?: string; input?: unknown } = {}) =>
       (await get(fork)).query(topic, input),
+    'sandbox.topics': async ({ fork = null }: { fork?: string | null } = {}) => {
+      const view = await (await get(fork)).readView();
+      try { return [...view.topics]; } finally { view.release(); }
+    },
     'sandbox.topicState': async ({ fork = null, topic = '' }: { fork?: string | null; topic?: string } = {}) =>
       (await get(fork)).topic(topic) ?? null,
     'sandbox.content': async ({ fork = null, hash = '', maxBytes = 4 * 1024 * 1024 }: { fork?: string | null; hash?: string; maxBytes?: number } = {}) => {

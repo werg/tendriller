@@ -365,7 +365,7 @@ const workerRunLane = () => (runLane ??= createBrowserWasiRunLane());
 
 const LAZY_SANDBOX_METHODS = Object.freeze([
   'sandbox.warm', 'sandbox.abort', 'sandbox.submit', 'sandbox.simulate',
-  'sandbox.query',
+  'sandbox.query', 'sandbox.topics',
   'sandbox.topicState', 'sandbox.content', 'sandbox.info', 'sandbox.reset', 'sandbox.shareDesktopProcess',
   'sandbox.fork', 'sandbox.forkClose',
 ]);
