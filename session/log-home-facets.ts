@@ -5,7 +5,7 @@
 //      group, so what keeps `s_lasting` from a `'daily_delegated'` device is that it is sealed to the
 //      `vault_prover` devices alone, and that only one of those changes who they are (`app/home-facets`).
 //   2. `access/facets` lives in Home's `access` key group (`agents: false`), readable by all owner Home devices.
-//      It caches the verified zero-leak `PublicSeatsBundle`, device security tiers, facets, device×facet grants,
+//      It holds device security tiers, facets, device×facet grants,
 //      derived per-(facet, place, season) public keys, and ML-KEM-768 HPKE-sealed seasonal `DelegatedFacetBundle`s.
 //   3. All raw secrets (`s_changing`, `s_lasting`, device master seed derived via HKDF from `identity.signingSeed`,
 //      derived ML-DSA-65 facet keys, STARK proving, and HPKE open/seal) remain strictly inside Worker RAM.
@@ -22,13 +22,11 @@ import {
   memberChanging,
   memberLasting,
   openForDevice,
-  openZkSeatWitnessFromPublicSeats,
   rotateVaultChangingSecret,
   rotateVaultLastingSecret,
   sealForDevice,
   signNamedSignIn,
   signZkPseudonymSignIn,
-  verifyRollPoint,
 } from '@chronolog/peer-session/home-identity';
 import type {
   DelegatedFacetBundle,
@@ -125,16 +123,7 @@ export interface StoredDeviceFacetKey {
   updatedAtMs: number;
 }
 
-export interface StoredRollCache {
-  origin: string;
-  rollLogId: string;
-  signerPublicKeyHex: string;
-  lastSyncedAtMs: number;
-  publicSeatsBundle: PublicSeatsBundle | null;
-}
-
 export interface StoredHomeFacetsState {
-  roll: StoredRollCache | null;
   devices: Record<string, StoredFacetDevice>;
   facets: Record<string, StoredFacet>;
   grants: Record<string, StoredFacetGrant>;
@@ -145,7 +134,6 @@ export interface StoredHomeFacetsState {
 
 export interface HomeFacetsOptions {
   identity: LogPrincipalIdentity;
-  fetch?: typeof globalThis.fetch;
   ensureZkSeatWasm?: (() => Promise<void>) | null;
   deviceLabel?: string;
 }
@@ -158,14 +146,6 @@ const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
 const refused = (code: string, message: string): Error & { code: string } => Object.assign(new Error(message), { code });
 const randomHex32 = (): string => bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
-
-function safeOrigin(raw: string): string | null {
-  let url: URL;
-  try { url = new URL(raw); } catch { return null; }
-  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url.username || url.password || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))) return null;
-  return url.origin;
-}
 
 /**
  * What a device shows of its own keys, and what every other device shows of its entry in the list: 20 hex digits
@@ -221,7 +201,6 @@ async function deriveDeviceMasterSeed(signingSeed: Uint8Array, logId: string): P
 function readFacetsState(raw: unknown): StoredHomeFacetsState {
   const s = raw as Partial<StoredHomeFacetsState> | null | undefined;
   return {
-    roll: s?.roll ?? null,
     devices: s?.devices ?? {},
     facets: s?.facets ?? {},
     grants: s?.grants ?? {},
@@ -297,7 +276,7 @@ function buildHomeIdentity(homeLogId: string, vault: StoredHomeVault, state: Sto
  */
 export function homeFacetsExtensions(
   app: LogApplicationSession,
-  { identity, fetch: fetcher = globalThis.fetch, ensureZkSeatWasm = null, deviceLabel = 'Home device' }: HomeFacetsOptions,
+  { identity, ensureZkSeatWasm = null, deviceLabel = 'Home device' }: HomeFacetsOptions,
 ) {
   let selfDevicePromise: Promise<DeviceIdentity> | null = null;
   let resolvedSelfDevice: DeviceIdentity | null = null;
@@ -646,16 +625,6 @@ export function homeFacetsExtensions(
         lastingGeneration: vault.lastingGeneration,
       } : null,
       guardianRecoveryCoversVault,
-      roll: state.roll ? {
-        origin: state.roll.origin,
-        rollLogId: state.roll.rollLogId,
-        signerPublicKeyHex: state.roll.signerPublicKeyHex,
-        lastSyncedAtMs: state.roll.lastSyncedAtMs,
-        epoch: state.roll.publicSeatsBundle?.point?.epoch ?? null,
-        seatsCount: state.roll.publicSeatsBundle?.point?.seatsCount ?? null,
-        seatsRootHex: state.roll.publicSeatsBundle?.point?.seatsRootHex ?? null,
-        hasPublicSeatsBundle: Boolean(state.roll.publicSeatsBundle),
-      } : null,
       devices: await Promise.all(Object.values(state.devices).map(async d => ({ ...d, checkCode: await deviceCheckCode(d) }))),
       facets: Object.values(state.facets),
       grants: Object.values(state.grants),
@@ -684,7 +653,6 @@ export function homeFacetsExtensions(
   }
 
   async function initVault(input: {
-    rollOrigin?: string;
     rollLogId: string;
     seat: number;
     accountId: string;
@@ -773,20 +741,6 @@ export function homeFacetsExtensions(
       role: 'prover',
       caps: FULL_FACET_CAPS,
     });
-
-    if (input.rollOrigin) {
-      const origin = safeOrigin(input.rollOrigin);
-      if (!origin) throw refused('ROLL_ORIGIN_INVALID', 'Roll origin must use https:// (or loopback http://).');
-      if (!cur.roll) {
-        await writeTopic(app, 'access/facets', 'sync_roll', {
-          origin,
-          rollLogId,
-          signerPublicKeyHex: '',
-          lastSyncedAtMs: now,
-          publicSeatsBundle: null,
-        });
-      }
-    }
 
     const changingBytes = hexToBytes(changingSecretHex);
     const lastingBytes = hexToBytes(lastingSecretHex);
@@ -1028,85 +982,7 @@ export function homeFacetsExtensions(
   }
 
   /**
-   * Fetch and cryptographically verify the Roll service's zero-leak `PublicSeatsBundle` + ML-DSA-65 signed `RollPoint`
-   * (or verify pre-fetched objects for offline/test mode) and cache it inside `access/facets`.
-   */
-  async function syncRoll(input: {
-    rollOrigin?: string;
-    publicSeatsBundle?: PublicSeatsBundle;
-    rollInfo?: { readonly rollLogId?: string; readonly signerPublicKeyHex?: string; readonly origin?: string };
-  } = {}) {
-    const cur = readFacets();
-    const vault = await readVault();
-    const rawOrigin = input.rollOrigin ?? input.rollInfo?.origin ?? cur.roll?.origin ?? '';
-    const origin = rawOrigin ? safeOrigin(rawOrigin) : '';
-    if (rawOrigin && !origin) throw refused('ROLL_ORIGIN_INVALID', 'Roll origin must use https:// (or loopback http://).');
-
-    let rollInfo: { readonly rollLogId?: string; readonly signerPublicKeyHex?: string; readonly origin?: string } | null = input.rollInfo ?? null;
-    if (!rollInfo && origin && !input.publicSeatsBundle) {
-      const infoRes = await fetcher(`${origin}/.well-known/namlu-roll.json`, { cache: 'no-store' });
-      if (!infoRes.ok) throw refused('ROLL_INFO_FETCH_FAILED', `Failed to fetch Membership Roll metadata (${infoRes.status}).`);
-      rollInfo = await infoRes.json() as { rollLogId?: string; signerPublicKeyHex?: string };
-    }
-
-    let bundle = input.publicSeatsBundle ?? null;
-    if (!bundle) {
-      if (!origin) throw refused('ROLL_ORIGIN_REQUIRED', 'Provide rollOrigin or publicSeatsBundle to sync the Membership Roll.');
-      const seatsRes = await fetcher(`${origin}/roll/public-seats`, { cache: 'no-store' });
-      if (!seatsRes.ok) throw refused('ROLL_SEATS_FETCH_FAILED', `Failed to fetch public seats bundle (${seatsRes.status}).`);
-      bundle = await seatsRes.json() as PublicSeatsBundle;
-    }
-
-    if (!bundle || bundle.version !== 1 || !bundle.point || !Array.isArray(bundle.seats)) {
-      throw refused('ROLL_BUNDLE_INVALID', 'Invalid PublicSeatsBundle format.');
-    }
-
-    const expectedRollLogId = cur.roll?.rollLogId ?? vault?.rollLogId ?? rollInfo?.rollLogId ?? bundle.point.rollLogId;
-    if (bundle.point.rollLogId !== expectedRollLogId) {
-      throw refused('ROLL_ID_MISMATCH', `Roll log ID mismatch: expected ${expectedRollLogId}, got ${bundle.point.rollLogId}.`);
-    }
-    const pinnedSigner = cur.roll?.signerPublicKeyHex || '';
-    const trustedSigner = pinnedSigner || rollInfo?.signerPublicKeyHex || bundle.point.signerPublicKeyHex;
-    if (!HEX_PUB.test(trustedSigner)) {
-      throw refused('ROLL_SIGNER_INVALID', 'Invalid Membership Roll ML-DSA-65 signer public key.');
-    }
-    if (pinnedSigner && rollInfo?.signerPublicKeyHex && rollInfo.signerPublicKeyHex !== pinnedSigner) {
-      throw refused('ROLL_SIGNER_MISMATCH', 'Membership Roll signer public key differs from the pinned signer.');
-    }
-    if (cur.roll?.publicSeatsBundle?.point?.epoch !== undefined && bundle.point.epoch < cur.roll.publicSeatsBundle.point.epoch) {
-      throw refused('ROLL_EPOCH_ROLLBACK', `Membership Roll epoch regressed (${bundle.point.epoch} < ${cur.roll.publicSeatsBundle.point.epoch}).`);
-    }
-    if (!verifyRollPoint(bundle.point, trustedSigner)) {
-      throw refused('ROLL_SIGNATURE_INVALID', 'Membership Roll RollPoint ML-DSA-65 signature verification failed.');
-    }
-    // Verify the Merkle tree root byte-for-byte against the signed RollPoint.
-    if (bundle.seats.length > 0) {
-      const checkSeat = vault && bundle.seats.some(s => s.seat === vault.seat) ? vault.seat : bundle.seats[0].seat;
-      openZkSeatWitnessFromPublicSeats(bundle, checkSeat, trustedSigner);
-    }
-
-    const lastSyncedAtMs = nowMs();
-    await writeTopic(app, 'access/facets', 'sync_roll', {
-      origin: origin || '',
-      rollLogId: bundle.point.rollLogId,
-      signerPublicKeyHex: trustedSigner,
-      lastSyncedAtMs,
-      publicSeatsBundle: bundle,
-    });
-
-    return {
-      origin: origin || '',
-      rollLogId: bundle.point.rollLogId,
-      signerPublicKeyHex: trustedSigner,
-      epoch: bundle.point.epoch,
-      seatsCount: bundle.point.seatsCount,
-      seatsRootHex: bundle.point.seatsRootHex,
-      lastSyncedAtMs,
-    };
-  }
-
-  /**
-   * Vault Prover ONLY: derive Plonky3 STARK credentials 100% locally from the cached `PublicSeatsBundle`,
+   * Vault Prover ONLY: derive Plonky3 STARK credentials 100% locally from the given `PublicSeatsBundle`,
    * seal each `DelegatedFacetBundle` via ML-KEM-768 HPKE to the target device's wrap public key, and write
    * them to `access/facets`.
    */
@@ -1127,9 +1003,9 @@ export function homeFacetsExtensions(
     if (!facet || facet.kind !== 'zk_pseudonym') {
       throw refused('FACET_NOT_ZK', `Facet ${input.facetId} is not a zk_pseudonym facet.`);
     }
-    const bundle = input.publicSeatsBundle ?? cur.roll?.publicSeatsBundle ?? null;
-    if (!bundle) throw refused('ROLL_NOT_SYNCED', 'Sync the Membership Roll public seats bundle before minting seasonal delegations.');
-    const trustedSigner = cur.roll?.signerPublicKeyHex || bundle.point.signerPublicKeyHex;
+    const bundle = input.publicSeatsBundle;
+    if (!bundle) throw refused('ROLL_BUNDLE_REQUIRED', 'Minting seasonal delegations takes the Membership Roll public seats bundle.');
+    const trustedSigner = bundle.point.signerPublicKeyHex;
 
     await prepareZkRuntime();
     const self = await getSelfDevice();
@@ -1265,9 +1141,9 @@ export function homeFacetsExtensions(
   }): Promise<ZkDeviceRevocationProof> {
     const vault = await requireVaultState();
     const cur = readFacets();
-    const bundle = input.publicSeatsBundle ?? cur.roll?.publicSeatsBundle ?? null;
-    if (!bundle) throw refused('ROLL_NOT_SYNCED', 'Sync the Membership Roll public seats bundle before generating revocation proofs.');
-    const trustedSigner = cur.roll?.signerPublicKeyHex || bundle.point.signerPublicKeyHex;
+    const bundle = input.publicSeatsBundle;
+    if (!bundle) throw refused('ROLL_BUNDLE_REQUIRED', 'A revocation proof takes the Membership Roll public seats bundle.');
+    const trustedSigner = bundle.point.signerPublicKeyHex;
     await prepareZkRuntime();
     const home = buildHomeIdentity(app.logId, vault, cur);
     const secrets = importHomeVaultState(vault);
@@ -1347,7 +1223,7 @@ export function homeFacetsExtensions(
       const bundle = input.publicSeatsBundle ?? null;
       if (bundle && input.place && input.seasonEndMs !== undefined) {
         const postState = readFacets();
-        const trustedSigner = postState.roll?.signerPublicKeyHex || bundle.point.signerPublicKeyHex;
+        const trustedSigner = bundle.point.signerPublicKeyHex;
         const targetFacets = input.facetIds
           ? [...input.facetIds]
           : Object.values(postState.facets).filter(f => f.kind === 'zk_pseudonym').map(f => f.facetId);
@@ -1507,9 +1383,9 @@ export function homeFacetsExtensions(
     // Path 1: Vault Prover with direct proving role
     if ((await holdsVault()) && device.tier === 'vault_prover' && grant.role === 'prover') {
       const vault = await requireVaultState();
-      const bundle = input.publicSeatsBundle ?? cur.roll?.publicSeatsBundle ?? null;
-      if (!bundle) throw refused('ROLL_NOT_SYNCED', 'Sync the Membership Roll public seats bundle before signing in.');
-      const trustedSigner = challenge.trustedRollSignerPublicKeyHex || cur.roll?.signerPublicKeyHex || bundle.point.signerPublicKeyHex;
+      const bundle = input.publicSeatsBundle;
+      if (!bundle) throw refused('ROLL_BUNDLE_REQUIRED', 'Signing in with a pseudonym takes the Membership Roll public seats bundle, which Home has no way to get.');
+      const trustedSigner = challenge.trustedRollSignerPublicKeyHex || bundle.point.signerPublicKeyHex;
       const effSeason = input.season ?? defaultSeason(now);
       const effSeasonEndMs = input.seasonEndMs ?? (now + WEEK_MS);
       await prepareZkRuntime();
@@ -1593,7 +1469,6 @@ export function homeFacetsExtensions(
       'homeFacets.setDeviceFacet': setDeviceFacet,
       'homeFacets.setVaultHolder': setVaultHolder,
       'homeFacets.prepareDelegationKey': prepareDelegationKey,
-      'homeFacets.syncRoll': syncRoll,
       'homeFacets.mintSeasonalDelegations': mintSeasonalDelegations,
       'homeFacets.createDeviceRevocationProof': createDeviceRevocationProof,
       'homeFacets.rotateChangingSecret': rotateChangingSecret,
@@ -1609,7 +1484,6 @@ export function homeFacetsExtensions(
       'homeFacets.setDeviceFacet': 'write',
       'homeFacets.setVaultHolder': 'write',
       'homeFacets.prepareDelegationKey': 'write',
-      'homeFacets.syncRoll': 'write',
       'homeFacets.mintSeasonalDelegations': 'write',
       'homeFacets.createDeviceRevocationProof': 'read',
       'homeFacets.rotateChangingSecret': 'write',

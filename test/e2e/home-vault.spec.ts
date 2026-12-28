@@ -27,7 +27,7 @@ async function device(browser: Browser, email: string, width: number): Promise<P
 }
 async function openTab(page: Page): Promise<void> {
   await page.getByRole('tab', { name: 'Facets & Sign-in' }).click({ timeout: 60_000 });
-  await expect(page.getByText('Membership Roll & Vault Standing')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText('Vault', { exact: true })).toBeVisible({ timeout: 60_000 });
 }
 /** Comes back to the tab until `seen` holds: what another device wrote arrives with a sync. */
 const comesTo = (page: Page, seen: () => Promise<void>) => expect(async () => {

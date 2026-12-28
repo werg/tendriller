@@ -42,6 +42,7 @@ Gone:
 - Sign in with Namlu (`NAMLU_ISSUER_URL`, `NAMLU_CLIENT_ID`). An account whose only sign-in is Namlu keeps its data; while it is still signed in it can link GitHub or Google, and after that it can't sign in.
 - The redirect address `/_tendril/namlu/callback` on page hosts, so a page published before can't connect to Namlu any more.
 - Home's window for linking a Home from a Namlu account page, and `homeFacets.enrollmentBundle`.
+- `homeFacets.syncRoll` and Home's **Sync Roll** button. Only Namlu served a Membership Roll, so Home can't make passes for pseudonyms any more, and a pseudonym with no pass can't sign in.
 
 Home's vault and Sign in with Home stay.
 

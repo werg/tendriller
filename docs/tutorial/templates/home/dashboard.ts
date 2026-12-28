@@ -1797,7 +1797,7 @@ async function refreshFacetsPanel() {
     facetsWrap.replaceChildren(
       el('section.ds-card',
         el('div.ds-section-head', el('strong', 'Facets & Sign-in')),
-        el('p.ds-muted', { style: 'margin:0' }, 'Open your Personal Home on an admitted device to view your Membership Roll standing, pseudonyms, and device capabilities.'),
+        el('p.ds-muted', { style: 'margin:0' }, 'Open your Personal Home on an admitted device to view your pseudonyms and device capabilities.'),
       ),
     );
     return;
@@ -1820,16 +1820,11 @@ async function refreshFacetsPanel() {
   const isVaultProver = current.tier === 'vault_prover' && current.holdsVault;
   const activeDevices = current.devices.filter(d => !d.revokedAtMs);
 
-  // 1. Membership Roll standing & guardian vault-backup badge card
-  const rollOriginInput = el('input.ds-input', {
-    type: 'url',
-    placeholder: 'https://roll.example',
-    value: current.roll?.origin ?? '',
-  }) as HTMLInputElement;
+  // 1. Vault and guardian vault-backup badge card
   const rollLogIdInput = el('input.ds-input', {
     type: 'text',
     placeholder: 'Membership Roll log ID',
-    value: current.vault?.rollLogId ?? current.roll?.rollLogId ?? '',
+    value: current.vault?.rollLogId ?? '',
   }) as HTMLInputElement;
   const seatInput = el('input.ds-input', {
     type: 'number',
@@ -1842,54 +1837,10 @@ async function refreshFacetsPanel() {
     placeholder: 'Optional handle (without @)',
     value: current.vault?.handle ?? '',
   }) as HTMLInputElement;
-  const syncPlaceInput = el('input.ds-input', {
-    type: 'text',
-    placeholder: 'Place to refresh passes for (optional, e.g. space:...)',
-  }) as HTMLInputElement;
-
-  const requestKey = (request: { deviceId: string; facetId: string; place: string }) => JSON.stringify([request.deviceId, request.facetId, request.place]);
-  const shownRequests = new Set(current.passRequests.map(requestKey));
-
-  const syncBtn: HTMLButtonElement = el('button.ds-btn.sm', {
-    type: 'button',
-    onclick: async () => {
-      syncBtn.disabled = true;
-      try {
-        const origin = rollOriginInput.value.trim();
-        await homeCall('homeFacets.syncRoll', origin ? { rollOrigin: origin } : {});
-        const place = syncPlaceInput.value.trim();
-        let made = 0;
-        if (isVaultProver && current.vaultInitialized) {
-          const { season, passRequests } = await homeCall('homeFacets.status') as HomeFacetsStatus;
-          const seasonEndMs = Date.now() + 7 * 86_400_000;
-          const wanted = new Map<string, { facetId: string; place: string; targetDeviceIds?: string[] }>();
-          // Only what stood on this card when the button was pressed; a request that came since waits for the next press.
-          for (const { facetId, place: at, deviceId } of passRequests.filter(r => shownRequests.has(requestKey(r)))) {
-            const key = JSON.stringify([facetId, at]);
-            const one = wanted.get(key) ?? { facetId, place: at, targetDeviceIds: [] };
-            one.targetDeviceIds?.push(deviceId);
-            wanted.set(key, one);
-          }
-          if (place) for (const { facetId } of current.facets.filter(f => f.kind === 'zk_pseudonym')) wanted.set(JSON.stringify([facetId, place]), { facetId, place });
-          for (const one of wanted.values()) {
-            const { minted } = await homeCall('homeFacets.mintSeasonalDelegations', { ...one, season, seasonEndMs }) as { minted: unknown[] };
-            made += minted.length;
-          }
-        }
-        toast(made ? `Membership Roll synced. ${made === 1 ? '1 pass' : `${made} passes`} made.` : 'Membership Roll synced.');
-        await refreshFacetsPanel();
-      } catch (error) {
-        toast(messageOf(error) || 'Could not sync Membership Roll.', { tone: 'danger' });
-      } finally {
-        syncBtn.disabled = false;
-      }
-    },
-  }, icon('sparkles'), el('span', 'Sync Roll & Refresh Seasonal Passes')) as HTMLButtonElement;
-
   const standingCard = el('section.ds-card',
     el('div.ds-section-head',
       el('div', { style: 'display:flex;align-items:center;gap:.45rem;flex-wrap:wrap' },
-        el('strong', 'Membership Roll & Vault Standing'),
+        el('strong', 'Vault'),
         isVaultProver
           ? badge('Holds the vault', 'ok')
           : current.canInitVault
@@ -1902,20 +1853,19 @@ async function refreshFacetsPanel() {
     ),
     el('p.ds-muted', { style: 'margin:0' },
       current.vault
-        ? `Seat #${current.vault.seat}${current.vault.handle ? ` · @${current.vault.handle}` : ''} · Lasting generation #${current.vault.lastingGeneration}${current.roll?.epoch !== null && current.roll?.epoch !== undefined ? ` · Roll epoch ${current.roll.epoch} (${current.roll.seatsCount ?? 0} seats)` : ''}`
+        ? `Seat #${current.vault.seat}${current.vault.handle ? ` · @${current.vault.handle}` : ''} · Lasting generation #${current.vault.lastingGeneration}`
         : current.canInitVault
-          ? 'Initialize your encrypted Membership Roll vault to mint zero-knowledge pseudonym passes for your daily devices.'
-          : 'This device never gets the secrets behind your pseudonyms. A device that holds the vault gives it passes, or lets it hold the vault too.'),
+          ? 'Start a vault to keep the secrets behind your pseudonyms apart from your daily devices.'
+          : 'This device never gets the secrets behind your pseudonyms. A device that holds the vault can let it hold the vault too.'),
     ...(current.canInitVault
       ? [el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.5rem' },
-          rollOriginInput, rollLogIdInput, seatInput, handleInput),
+          rollLogIdInput, seatInput, handleInput),
         el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
           el('button.ds-btn.cta.sm', {
             type: 'button',
             onclick: async () => {
               try {
                 await homeCall('homeFacets.initVault', {
-                  rollOrigin: rollOriginInput.value.trim() || undefined,
                   rollLogId: rollLogIdInput.value.trim(),
                   seat: Number(seatInput.value) || 0,
                   accountId: accountOverview?.account?.id || 'acct_home',
@@ -1928,16 +1878,7 @@ async function refreshFacetsPanel() {
               }
             },
           }, icon('shield'), el('span', 'Initialize Vault')))]
-      : [el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
-          rollOriginInput,
-          syncPlaceInput,
-          syncBtn),
-        ...(isVaultProver && current.passRequests.length
-          ? [el('ul', { 'aria-label': 'Devices that ask for a pass', style: 'margin:0;padding-left:1.1rem;font-size:.86rem' },
-              ...current.passRequests.map(r => el('li',
-                el('strong', current.devices.find(d => d.deviceId === r.deviceId)?.label ?? r.deviceId),
-                ` asks for a pass to ${r.place} as “${current.facets.find(f => f.facetId === r.facetId)?.label ?? r.facetId}”.`)))]
-          : [])]),
+      : []),
   );
 
   // 2. Device × Facet capability matrix card
@@ -2119,7 +2060,7 @@ async function refreshFacetsPanel() {
     el('div.ds-section-head',
       el('div', { style: 'display:flex;align-items:center;gap:.45rem' },
         el('strong', 'What each device may sign in as'),
-        whatsThis('Which of your names and pseudonyms each device can use, and what it may do with them. A daily device works with passes and never has the secrets.'),
+        whatsThis('Which of your names and pseudonyms each device can use, and what it may do with them. A daily device never has the secrets.'),
       ),
     ),
     ...(ownEntry?.revokedAtMs ? [el('p.ds-muted', { style: 'margin:0' }, 'This device was removed from the list.')] : []),
@@ -2140,7 +2081,7 @@ async function refreshFacetsPanel() {
     onclick: async () => {
       const removeDeviceId = targetDeviceSelect.value || undefined;
       if (!(await confirmInPlace(lostDailyBtn, {
-        message: 'Make a new secret, so that the lost device’s passes end? Your pseudonyms stay the same.',
+        message: 'Make a new secret, so that whatever the lost device was given ends? Your pseudonyms stay the same.',
         confirmLabel: 'New secret, same pseudonyms',
         cancelLabel: 'Cancel',
       }))) return;
@@ -2161,14 +2102,14 @@ async function refreshFacetsPanel() {
     onclick: async () => {
       const removeDeviceId = targetDeviceSelect.value || undefined;
       if (!(await confirmInPlace(emergencyVaultBtn, {
-        message: 'Make both secrets new? All passes end, and from now on places see you under new pseudonyms.',
+        message: 'Make both secrets new? From now on places see you under new pseudonyms.',
         confirmLabel: 'New secrets, new pseudonyms',
         cancelLabel: 'Cancel',
       }))) return;
       try {
         const rotated = (await homeCall('homeFacets.rotateLastingSecret', { ...(removeDeviceId ? { removeDeviceId } : {}) })) as { newChangingDigestHex?: string; newLastingDigestHex?: string };
         const digestNote = rotated?.newLastingDigestHex ? ` Publish new lasting digest ${rotated.newLastingDigestHex.slice(0, 12)}… to your Membership Roll (/roll/rotate-lasting).` : '';
-        toast(`Both secrets are new. Give your daily devices new passes.${digestNote}`, { duration: 9000 });
+        toast(`Both secrets are new.${digestNote}`, { duration: 9000 });
         await refreshFacetsPanel();
       } catch (error) {
         toast(messageOf(error) || 'Could not make new secrets.', { tone: 'danger' });
@@ -2179,7 +2120,7 @@ async function refreshFacetsPanel() {
   const recoveryCard = el('section.ds-card',
     el('div.ds-section-head', el('strong', 'If you lost a device')),
     el('p.ds-muted', { style: 'margin:0' },
-      'A lost daily device costs you only its passes, and your pseudonyms stay. After losing a device that held the vault, you need new secrets, and with them come new pseudonyms.'),
+      'A lost daily device costs you no pseudonyms. After losing a device that held the vault, you need new secrets, and with them come new pseudonyms.'),
     el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' }, targetDeviceSelect),
     el('div', { style: 'display:flex;gap:.6rem;flex-wrap:wrap' }, lostDailyBtn, emergencyVaultBtn),
   );

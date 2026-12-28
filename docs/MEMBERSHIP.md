@@ -148,10 +148,10 @@ Home can keep a vault apart from the owner's daily devices: the two secrets behi
 - **Who decides.** Only a device that holds the vault changes who holds it, what a listed device may do, and the passes (`VAULT_ACCESS_REQUIRED`, or `vault_prover_required` from the log's program). An administrator does while no holder reads Home. Any other device can only list itself and its own keys.
 - **Taking it away.** **Take vault away** reseals the vault without that device. The device may have kept what it read: for one you no longer trust, use the emergency rotation, which makes new secrets and therefore new pseudonyms. The last holder can't be taken away (`LAST_VAULT_HOLDER`): let another device hold the vault first.
 
-A site can ask this Home to sign its owner in (`chronolog/home-signin/v1`, `requestHomeSignIn` from `@tendriller/core/home-signin`). Home opens a window where the owner picks the identity. It answers with a pseudonym: on a device that holds the vault and has synced the Membership Roll at once, and on a daily device once that has a pass for the place.
+A site can ask this Home to sign its owner in (`chronolog/home-signin/v1`, `requestHomeSignIn` from `@tendriller/core/home-signin`). Home opens a window where the owner picks the identity.
 
-- **Passes.** A daily device without one shows **Ask for a pass** in that window. **Facets & Sign-in** on a device that holds the vault then lists which device asks for which place, and **Sync Roll & Refresh Seasonal Passes** makes those passes. The window goes on by itself when the pass arrives. A pass lasts seven days, for one device, one pseudonym (which the device must have been given) and one place.
-- **By name.** The window can't sign in by name: the Membership Roll's service gives that proof (`POST /roll/named-proof`) only to somebody who is signed in there.
+- **By name** takes a seat proof that the site sends with its request.
+- **By pseudonym** takes a pass for the device and the place. Home has no Membership Roll to make passes from, so there is none to be had in Home; `homeFacets.mintSeasonalDelegations` and `homeFacets.answerChallenge` take the Roll's public seats bundle from whoever calls them.
 
 ## Encrypted attachments
 

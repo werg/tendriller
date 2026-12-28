@@ -375,7 +375,6 @@ const hexPub = /^[0-9a-f]{3904}$/;
 const hexSig = /^[0-9a-f]{6618}$/;
 const hexWrap = /^[0-9a-f]{2368}$/;
 const idRe = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
-const originRe = /^(?:https:\\/\\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?|http:\\/\\/(?:localhost|127\\.0\\.0\\.1):\\d{1,5})$/i;
 const MAX_DEVICES = 128, MAX_FACETS = 128, MAX_GRANTS = 1024, MAX_DELEGATIONS = 2048, MAX_KEYS = 2048;
 const ID_HEAD_HEX = '6368726f6e6f6c6f672f7072696e636970616c2f763282696d6c2d6473612d36355907a0';
 
@@ -412,7 +411,7 @@ function normCaps(raw) {
 }
 
 function emptyState() {
-  return { roll: null, devices: {}, facets: {}, grants: {}, delegations: {}, deviceKeys: {}, recoveryKeyrings: [] };
+  return { devices: {}, facets: {}, grants: {}, delegations: {}, deviceKeys: {}, recoveryKeyrings: [] };
 }
 
 const applicationProgram = {
@@ -423,7 +422,6 @@ const applicationProgram = {
     const now = Number(tx.authorTimestampMs);
     const cur = state && typeof state === 'object'
       ? {
-          roll: state.roll ?? null,
           devices: state.devices ?? {},
           facets: state.facets ?? {},
           grants: state.grants ?? {},
@@ -444,26 +442,6 @@ const applicationProgram = {
         return { ok: false, code: 'invalid_recovery_keyrings' };
       }
       return { ok: true, state: { ...cur, recoveryKeyrings: [...new Set(keyrings)].sort() } };
-    }
-
-    if (command === 'sync_roll') {
-      if (!input || typeof input !== 'object') return { ok: false, code: 'invalid_roll' };
-      const origin = typeof input.origin === 'string' ? input.origin.trim() : '';
-      const rollLogId = typeof input.rollLogId === 'string' ? input.rollLogId.trim() : '';
-      const signerPublicKeyHex = typeof input.signerPublicKeyHex === 'string' ? input.signerPublicKeyHex : '';
-      if ((origin && !originRe.test(origin)) || !rollLogId || rollLogId.length > 128) return { ok: false, code: 'invalid_roll' };
-      if (signerPublicKeyHex && !hexPub.test(signerPublicKeyHex)) return { ok: false, code: 'invalid_roll_signer' };
-      const known = cur.roll;
-      if (!manages && known && (known.rollLogId !== rollLogId || (known.signerPublicKeyHex && known.signerPublicKeyHex !== signerPublicKeyHex))) return proverRequired;
-      const lastSyncedAtMs = typeof input.lastSyncedAtMs === 'number' && Number.isFinite(input.lastSyncedAtMs) ? input.lastSyncedAtMs : now;
-      const publicSeatsBundle = input.publicSeatsBundle ?? null;
-      return {
-        ok: true,
-        state: {
-          ...cur,
-          roll: { origin, rollLogId, signerPublicKeyHex, lastSyncedAtMs, publicSeatsBundle },
-        },
-      };
     }
 
     if (command === 'register_device') {
@@ -693,22 +671,7 @@ const applicationProgram = {
   query(state, request, ctx) {
     if (request?.query !== 'state') return ctx.reject('UNKNOWN_QUERY');
     const cur = state && typeof state === 'object' ? state : emptyState();
-    const includeSeats = request.arguments?.includeSeats === true;
-    const roll = cur.roll
-      ? {
-          origin: cur.roll.origin,
-          rollLogId: cur.roll.rollLogId,
-          signerPublicKeyHex: cur.roll.signerPublicKeyHex,
-          lastSyncedAtMs: cur.roll.lastSyncedAtMs,
-          publicSeatsBundle: includeSeats
-            ? cur.roll.publicSeatsBundle
-            : cur.roll.publicSeatsBundle
-              ? { version: cur.roll.publicSeatsBundle.version, point: cur.roll.publicSeatsBundle.point, seatsCount: cur.roll.publicSeatsBundle.seats?.length ?? 0 }
-              : null,
-        }
-      : null;
     return {
-      roll,
       devices: cur.devices ?? {},
       facets: cur.facets ?? {},
       grants: cur.grants ?? {},
@@ -757,16 +720,7 @@ export interface HomeVaultSummary {
   recipientIds: string[];
 }
 
-export interface HomeFacetsRollSummary {
-  origin: string;
-  rollLogId: string;
-  signerPublicKeyHex: string;
-  lastSyncedAtMs: number;
-  publicSeatsBundle: Record<string, unknown> | null;
-}
-
 export interface HomeFacetsState {
-  roll: HomeFacetsRollSummary | null;
   devices: Record<string, Record<string, unknown>>;
   facets: Record<string, Record<string, unknown>>;
   grants: Record<string, Record<string, unknown>>;
@@ -809,7 +763,7 @@ const homeVaultSummaryInput = {
 } as const satisfies ApplicationInputSchema;
 
 const homeFacetsStateInput = {
-  anyOf: [{ type: 'null' }, { type: 'object', properties: { includeSeats: { type: 'boolean' } } }],
+  anyOf: [{ type: 'null' }, { type: 'object', properties: {} }],
 } as const satisfies ApplicationInputSchema;
 
 const homeDirectoryInput = {
@@ -921,73 +875,6 @@ export const definition = defineApplication({
       description: 'Clear encrypted Membership Roll secrets from the vault key group.',
       topic: 'vault', command: 'clear',
       input: { type: 'object', properties: {} },
-    }),
-    syncHomeRoll: defineCommand({
-      description: 'Store verified zero-leak Membership Roll public seats bundle and metadata.',
-      topic: 'access/facets', command: 'sync_roll',
-      input: {
-        type: 'object',
-        properties: {
-          origin: { type: 'string', maxLength: 256 },
-          rollLogId: { type: 'string', maxLength: 128 },
-          signerPublicKeyHex: { type: 'string', maxLength: 3904 },
-          lastSyncedAtMs: { type: 'number' },
-          publicSeatsBundle: {
-            anyOf: [
-              { type: 'null' },
-              {
-                type: 'object',
-                properties: {
-                  version: { type: 'integer', minimum: 1, maximum: 1 },
-                  point: {
-                    type: 'object',
-                    properties: {
-                      version: { type: 'integer', minimum: 1, maximum: 1 },
-                      rollLogId: { type: 'string', maxLength: 128 },
-                      epoch: { type: 'integer', minimum: 0 },
-                      placeMs: { type: 'number' },
-                      atMs: { type: 'number' },
-                      authorityRootHex: homeAccessId,
-                      seatsRootHex: homeAccessId,
-                      seatsDepth: { type: 'integer', minimum: 0 },
-                      seatsCount: { type: 'integer', minimum: 0 },
-                      signerPublicKeyHex: { type: 'string', maxLength: 3904 },
-                      signatureHex: { type: 'string', maxLength: 8192 },
-                    },
-                    required: ['version', 'rollLogId', 'epoch', 'placeMs', 'atMs', 'authorityRootHex', 'seatsRootHex', 'seatsDepth', 'seatsCount', 'signerPublicKeyHex', 'signatureHex'],
-                  },
-                  seats: {
-                    type: 'array',
-                    maxItems: 65536,
-                    items: {
-                      type: 'object',
-                      properties: {
-                        seat: { type: 'integer', minimum: 0 },
-                        record64Hex: { type: 'string', pattern: '^[0-9a-f]{128}$' },
-                        unnamed: {
-                          type: 'object',
-                          properties: {
-                            whoHex: homeAccessId,
-                            cohorts: { type: 'string', maxLength: 64 },
-                            ending: { type: 'string', maxLength: 64 },
-                            end: { type: 'integer', minimum: 0 },
-                            secretSince: { type: 'integer', minimum: 0 },
-                            memberSince: { type: 'integer', minimum: 0 },
-                          },
-                          required: ['whoHex', 'cohorts', 'ending', 'end', 'secretSince', 'memberSince'],
-                        },
-                      },
-                      required: ['seat', 'record64Hex', 'unnamed'],
-                    },
-                  },
-                },
-                required: ['version', 'point', 'seats'],
-              },
-            ],
-          },
-        },
-        required: ['rollLogId'],
-      },
     }),
     registerFacetDevice: defineCommand({
       description: 'Register a Home device and its security tier (vault_prover or daily_delegated).',

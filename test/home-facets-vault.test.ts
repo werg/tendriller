@@ -158,7 +158,6 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
   t.after(() => roll.release());
 
   const initRes = await vaultProver.methods['homeFacets.initVault']({
-    rollOrigin: 'https://roll.test',
     rollLogId: roll.rollLogId,
     seat: 0,
     accountId: ACCOUNT_ID,
@@ -180,15 +179,6 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
     standing: true,
     atMs: clock.now,
   });
-
-  // Sync zero-leak PublicSeatsBundle into access/facets
-  const synced = await vaultProver.methods['homeFacets.syncRoll']({
-    rollOrigin: 'https://roll.test',
-    rollInfo: { rollLogId: roll.rollLogId, signerPublicKeyHex: roll.signerPublicKeyHex },
-    publicSeatsBundle: roll.exportPublicSeatsBundle(),
-  });
-  assert.equal(synced.seatsCount, 1);
-  assert.equal(synced.rollLogId, roll.rollLogId);
 
   // Ensure raw secrets NEVER appear in homeFacets.status() or homeVaultSummary query
   const proverStatus = await vaultProver.methods['homeFacets.status']();
@@ -300,6 +290,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
 
   // Vault Prover mints HPKE-sealed seasonal ZK credential 100% locally from PublicSeatsBundle
   const minted = await vaultProver.methods['homeFacets.mintSeasonalDelegations']({
+    publicSeatsBundle: roll.exportPublicSeatsBundle(),
     facetId: 'private-0',
     place,
     season,
@@ -347,6 +338,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
   assert.deepEqual((await seen()).passRequests, [{ deviceId: dailyPreStatus.deviceId, facetId: 'private-0', place: otherPlace, season: asked.season }]);
   assert.equal((await seen()).season, asked.season);
   assert.equal((await vaultProver.methods['homeFacets.mintSeasonalDelegations']({
+    publicSeatsBundle: roll.exportPublicSeatsBundle(),
     facetId: 'private-0', place: otherPlace, season: asked.season, seasonEndMs, targetDeviceIds: [dailyPreStatus.deviceId], validAtMs: clock.now,
   })).minted.length, 1);
   assert.deepEqual((await seen()).passRequests, []);
@@ -360,6 +352,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
     nowMs: clock.now,
   });
   const proverAssertion = await vaultProver.methods['homeFacets.answerChallenge']({
+    publicSeatsBundle: roll.exportPublicSeatsBundle(),
     challenge: challengeProver,
     facetId: 'private-0',
     season,
@@ -385,16 +378,12 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
   assert.equal(rotChanging.lastingGeneration, 1, 'rotating s_changing keeps lastingGeneration unchanged');
   assert.equal(rotChanging.revokedDeviceId, dailyPreStatus.deviceId);
 
-  // Commit new changingDigest on the Roll and sync updated PublicSeatsBundle
+  // Commit new changingDigest on the Roll
   roll.rotateChangingSecret(0, hexToBytes(rotChanging.newChangingDigestHex), undefined, clock.now);
-  await vaultProver.methods['homeFacets.syncRoll']({
-    rollOrigin: 'https://roll.test',
-    rollInfo: { rollLogId: roll.rollLogId, signerPublicKeyHex: roll.signerPublicKeyHex },
-    publicSeatsBundle: roll.exportPublicSeatsBundle(),
-  });
 
   // Emit anonymous mid-season per-device revocation proof targeting the daily device's facet key
   const revocationProof = await vaultProver.methods['homeFacets.createDeviceRevocationProof']({
+    publicSeatsBundle: roll.exportPublicSeatsBundle(),
     facetId: 'private-0',
     place,
     seasonEndMs,
@@ -420,6 +409,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
     nowMs: clock.now,
   });
   const afterChangingAssertion = await vaultProver.methods['homeFacets.answerChallenge']({
+    publicSeatsBundle: roll.exportPublicSeatsBundle(),
     challenge: challengeAfterChanging,
     facetId: 'private-0',
     season,
@@ -445,11 +435,6 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
     undefined,
     clock.now,
   );
-  await vaultProver.methods['homeFacets.syncRoll']({
-    rollOrigin: 'https://roll.test',
-    rollInfo: { rollLogId: roll.rollLogId, signerPublicKeyHex: roll.signerPublicKeyHex },
-    publicSeatsBundle: roll.exportPublicSeatsBundle(),
-  });
 
   const challengeAfterLasting = createSignInChallenge({
     place,
@@ -459,6 +444,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
     nowMs: clock.now,
   });
   const afterLastingAssertion = await vaultProver.methods['homeFacets.answerChallenge']({
+    publicSeatsBundle: roll.exportPublicSeatsBundle(),
     challenge: challengeAfterLasting,
     facetId: 'private-0',
     season,
@@ -525,6 +511,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
     nowMs: clock.now,
   });
   const recoveredAssertion = await lostDevice.methods['homeFacets.answerChallenge']({
+    publicSeatsBundle: roll.exportPublicSeatsBundle(),
     challenge: challengeRecovered,
     facetId: 'private-0',
     season,

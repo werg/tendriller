@@ -215,7 +215,6 @@ export interface HomeExtensionsOptions {
   hostKeys?: HostKeysRoute | null;
   roster?: LogServiceApi | null;
   guardians?: HomeGuardianRoutes | null;
-  fetch?: typeof globalThis.fetch;
   ensureZkSeatWasm?: (() => Promise<void>) | null;
   /** Makes the sandbox of a page's log that Home opens (closing that log disposes it: never Home's own); default the runtime's own. */
   sandbox?: () => NonNullable<OpenLogApplicationOptions['sandbox']>;
@@ -435,7 +434,6 @@ export function homeExtensions(
     hostKeys = null,
     roster: rosterSource = null,
     guardians: guardianRoute = null,
-    fetch: fetchFn,
     ensureZkSeatWasm = null,
     sandbox,
     ready = Promise.resolve(),
@@ -1034,7 +1032,7 @@ export function homeExtensions(
     forget: pageId => { void sessions.get(pageId)?.then(p => p.close()).catch(() => {}); sessions.delete(pageId); },
   });
   const contacts = homeGuardianExtensions(app, { links, accessHolder, route: guardianRoute, sandbox });
-  const facets = homeFacetsExtensions(app, { identity, ...(fetchFn ? { fetch: fetchFn } : {}), ensureZkSeatWasm });
+  const facets = homeFacetsExtensions(app, { identity, ensureZkSeatWasm });
 
   /** Take back this person's recovery codes but `except`; returns how many left (each removal rotates the page keys). */
   const removeRecoveryKeyrings = async (except: string | null = null): Promise<number> => {

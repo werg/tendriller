@@ -58,8 +58,8 @@ function formatCapsSummary(caps: object | null | undefined): string {
 /**
  * Personal Home popup arrival for `chronolog/home-signin/v1` (`#signin-with-home=...`).
  * Presents an explicit Facet Picker showing the relying party origin, requested place,
- * this device's security tier (`Vault Prover` vs `Daily Delegated`), Named & authorized
- * Keyless ZK Pseudonym facets, and an inline create-pseudonym shortcut on Vault Prover devices.
+ * this device's security tier (`Vault Prover` vs `Daily Delegated`) and the Named & authorized
+ * Keyless ZK Pseudonym facets.
  */
 export async function signinArrival(request: HomeSignInRequest): Promise<void> {
   adoptDesign(document);
@@ -93,7 +93,6 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
       return await new Promise<Record<string, unknown>>((resolveAssertion, rejectAssertion) => {
         let selectedFacetId: string | null = null;
         let busy = false;
-        let settled = false;
         const labelInput = el('input.ds-input', {
           type: 'text',
           maxLength: 64,
@@ -101,7 +100,6 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
           value: displayLabel ?? '',
         });
 
-        let again: ReturnType<typeof setTimeout> | undefined = undefined;
         const renderPicker = async (): Promise<void> => {
           const st = (await call('homeFacets.status')) as HomeFacetsStatus;
           const now = Date.now();
@@ -122,11 +120,18 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
             .filter(f => activeGrants.has(f.facetId))
             .filter(f => (f.kind === 'named' ? allowNamed : allowZk));
 
+          const namedProof = challenge.namedProof && typeof challenge.namedProof === 'object'
+            ? (challenge.namedProof as { rollPoint?: unknown; seatProof?: unknown })
+            : null;
+          const hasNamedProof = Boolean(namedProof?.rollPoint && namedProof?.seatProof);
+          // A pseudonym takes a pass for the place: Home has no Membership Roll to prove a seat from
+          const isReady = (facet: { facetId: string; kind: string }) => facet.kind === 'named' ? hasNamedProof : delegationsForPlace.has(facet.facetId);
+
           if (!selectedFacetId || !eligible.some(f => f.facetId === selectedFacetId)) {
             const preferred = preferredFacetKind
               ? eligible.find(f => f.kind === preferredFacetKind)
               : null;
-            selectedFacetId = (preferred ?? eligible.find(f => f.kind === 'zk_pseudonym') ?? eligible[0])?.facetId ?? null;
+            selectedFacetId = (preferred ?? eligible.find(isReady) ?? eligible[0])?.facetId ?? null;
           }
 
           status.textContent = `${origin} is asking you to sign in to ${place}.`;
@@ -147,21 +152,11 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
                 'p.ds-muted',
                 { style: 'margin:0' },
                 isVaultProver
-                  ? 'No authorized facets match this site yet. Initialize your Home vault or create a private pseudonym below.'
+                  ? 'No authorized facets match this site yet.'
                   : 'No authorized facets are delegated to this daily device yet. Give it one from a device that holds the vault.',
               ),
             );
           }
-
-          const namedProof = challenge.namedProof && typeof challenge.namedProof === 'object'
-            ? (challenge.namedProof as { rollPoint?: unknown; seatProof?: unknown })
-            : null;
-          const hasNamedProof = Boolean(namedProof?.rollPoint && namedProof?.seatProof);
-          const isReady = (facet: { facetId: string; kind: string }) => facet.kind === 'named'
-            ? hasNamedProof
-            : ((isVaultProver && activeGrants.get(facet.facetId)?.role === 'prover') || delegationsForPlace.has(facet.facetId));
-          const hasAsked = (facet: { facetId: string }) =>
-            (st.passRequests ?? []).some(r => r.deviceId === st.deviceId && r.facetId === facet.facetId && r.place === place);
 
           for (const facet of eligible) {
             const grant = activeGrants.get(facet.facetId);
@@ -195,84 +190,13 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
               ),
               el('span.ds-muted', { style: 'font-size:.82rem' }, formatCapsSummary(grant?.caps)),
               ...(ready ? [] : [el('span.ds-muted', { style: 'font-size:.78rem' }, facet.kind === 'named'
-                ? 'Named sign-in requires a Membership Roll seat proof (/roll/named-proof). Choose a ZK Pseudonym facet instead.'
-                : hasAsked(facet)
-                  ? 'Asked. Open Home on a device that holds the vault and press “Sync Roll & Refresh Seasonal Passes”.'
-                  : 'This device needs a pass for this place first.')]),
+                ? 'This site sent no seat proof, so it can’t be signed in to by name.'
+                : 'This device has no pass for this place, and Home can’t make one.')]),
             );
             facetList.append(cardBtn);
           }
 
-          // Inline "Create new private pseudonym" shortcut on Vault Prover devices
-          const createBox = el('div');
-          if (isVaultProver && allowZk && st.vaultInitialized) {
-            const newNameInput = el('input.ds-input', {
-              type: 'text',
-              maxLength: 64,
-              placeholder: 'New private pseudonym label (e.g. Neighborhood)',
-            });
-            const createBtn: HTMLButtonElement = el(
-              'button.ds-btn.secondary.sm',
-              {
-                type: 'button',
-                disabled: busy,
-                onclick: async () => {
-                  const label = newNameInput.value.trim();
-                  if (!label) return;
-                  createBtn.disabled = true;
-                  try {
-                    const slug = `private-${Date.now().toString(36)}`;
-                    await call('homeFacets.createFacet', { facetId: slug, label, kind: 'zk_pseudonym' });
-                    selectedFacetId = slug;
-                    await renderPicker();
-                  } catch (err) {
-                    status.textContent = errorMessageOf(err) || 'Could not create pseudonym.';
-                  } finally {
-                    createBtn.disabled = false;
-                  }
-                },
-              },
-              icon('plus'),
-              el('span', 'Create'),
-            );
-            createBox.append(
-              el(
-                'details',
-                { style: 'border-top:1px solid var(--ds-border, #e5e7eb);padding-top:.65rem' },
-                el('summary', { style: 'cursor:pointer;font-size:.86rem;font-weight:600' }, 'Create new private pseudonym'),
-                el('div', { style: 'display:flex;gap:.45rem;margin-top:.5rem' }, newNameInput, createBtn),
-              ),
-            );
-          }
-
           const selectedFacet = eligible.find(f => f.facetId === selectedFacetId) ?? null;
-          const needsPass = selectedFacet?.kind === 'zk_pseudonym' && !isReady(selectedFacet);
-          const askBtn: HTMLButtonElement = el(
-            'button.ds-btn.cta',
-            {
-              type: 'button',
-              disabled: busy || !selectedFacet || hasAsked(selectedFacet),
-              onclick: async () => {
-                if (!selectedFacet || busy) return;
-                askBtn.disabled = true;
-                try {
-                  await call('homeFacets.prepareDelegationKey', { facetId: selectedFacet.facetId, place });
-                  await renderPicker();
-                } catch (err) {
-                  askBtn.disabled = false;
-                  status.textContent = errorMessageOf(err) || 'Could not ask for a pass.';
-                }
-              },
-            },
-            icon('shield'),
-            el('span', selectedFacet && hasAsked(selectedFacet) ? 'Waiting for the pass…' : 'Ask for a pass'),
-          );
-          clearTimeout(again);
-          // The pass comes with the next sync; the window shows it by itself.
-          if (needsPass && selectedFacet && hasAsked(selectedFacet) && !settled) {
-            again = setTimeout(() => { if (!busy) void renderPicker().catch(() => {}); }, 2000);
-          }
-
           const approveBtn: HTMLButtonElement = el(
             'button.ds-btn.cta',
             {
@@ -293,7 +217,6 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
                     ...(selectedFacet.kind === 'named' && challenge.namedProof ? { namedProof: challenge.namedProof } : {}),
                     ...(selectedFacet.kind === 'zk_pseudonym' && labelInput.value.trim() ? { displayLabel: labelInput.value.trim() } : {}),
                   })) as Record<string, unknown>;
-                  settled = true;
                   resolveAssertion(assertion);
                 } catch (err) {
                   busy = false;
@@ -310,8 +233,6 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
             type: 'button',
             disabled: busy,
             onclick: () => {
-              settled = true;
-              clearTimeout(again);
               rejectAssertion(Object.assign(Error('Sign-in cancelled.'), { code: 'HOME_USER_CANCELLED' }));
             },
           }, 'Cancel');
@@ -332,8 +253,7 @@ export async function signinArrival(request: HomeSignInRequest): Promise<void> {
                   labelInput,
                 )]
               : []),
-            createBox,
-            el('div', { style: 'display:flex;gap:.5rem;justify-content:flex-end;margin-top:.25rem' }, cancelBtn, needsPass ? askBtn : approveBtn),
+            el('div', { style: 'display:flex;gap:.5rem;justify-content:flex-end;margin-top:.25rem' }, cancelBtn, approveBtn),
           );
         };
 
