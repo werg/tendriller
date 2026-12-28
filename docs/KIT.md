@@ -190,7 +190,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/wasm-builder`**
   `BUILD_RECEIPT_FORMAT`, `DERIVATION_FORMAT`, `STARTER_BUILD_APPS`, `canonicalJson`, `compileAppInSandbox`, `createDerivationDescriptor`, `executableBytes`, `publishCompiledRoomApp`, `sha256Hex`, `stageOutputs`, `stripWasmCustomSections`, `validateCompiledWasmAbi`
 - **`@tendriller/kit/helpers/window-group`** A shared window's live group and per-process topic-affinity binding, backed by Chronolog's generalized `createTopicGroup` and `createOrderedSignalLane` (`@chronolog/peer-session/browser`).
-  `DEFAULT_RELAY_MIN_INTERVAL_MS`, `createOrderedLane`, `joinProcessGroup`, `joinSimulationGroup`, `joinWindowGroup`, `processGroupRoot`, `windowGroupTopic`
+  `DEFAULT_RELAY_MIN_INTERVAL_MS`, `createOrderedLane`, `joinProcessGroup`, `joinWindowGroup`, `processGroupRoot`, `windowGroupTopic`
 - **`@tendriller/kit/helpers/workspace-mode`** Unified mode classification, boot stage labels, and failure copy shared across Tendriller apps.
   `describeBootFailure`, `formatOpeningStage`, `isPrivateFirstDemoConfig`, `isSharedRoomConfig`, `isTransitoryRoomConfig`, `openingPrefixForConfig`, `resolveWorkspaceMode`, `roomVisibilityOf`, `shouldDeferInitialLaunch`
 - **`@tendriller/kit/helpers/xterm-terminal`** Web-only terminal emulator built on `@xterm/xterm` + `@xterm/addon-fit`.
