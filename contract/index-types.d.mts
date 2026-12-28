@@ -225,6 +225,8 @@ export type RuntimeConfiguration = {
    * pages and this page is not paranoid: what the page trades (the runtime shows a notice).
    */
   paranoia?: ParanoiaNotice;
+  /** Optional shared static runtime base (`https://static.<PAGE_BASE_DOMAIN>/_tendril/runtime/<id>/`). */
+  sharedRuntimeBase?: string;
   /** The host's own name and its word for a page, when it is not called Tendriller. */
   brand?: { readonly name: string; readonly page: string };
 } & (

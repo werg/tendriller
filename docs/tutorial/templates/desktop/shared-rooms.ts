@@ -133,7 +133,7 @@ export function mountSharedRooms({
 
     const intro = document.createElement('p');
     intro.className = 'sr-intro';
-    intro.textContent = 'Work in one VM with up to 10 people, live. Your private VM stays as it is.';
+    intro.textContent = 'Work in one live VM with up to 10 people (public or invite-only link). Your personal browser desktop stays separate.';
 
     // --- Optional: Current Shared VM quick peer actions ---
     let currentCard: HTMLDivElement | null = null;
@@ -147,9 +147,13 @@ export function mountSharedRooms({
       const copy = document.createElement('div');
       copy.className = 'sr-current-copy';
       const titleEl = document.createElement('strong');
-      titleEl.textContent = 'You are in a live Shared VM';
+      titleEl.textContent = meta?.visibility === 'closed'
+        ? 'You are in an Invite-only Shared VM'
+        : 'You are in a Public Shared VM';
       const hintEl = document.createElement('small');
-      hintEl.textContent = 'Invite friends or open a 2nd browser tab to test real-time P2P sync & multiplayer.';
+      hintEl.textContent = meta?.visibility === 'closed'
+        ? 'Unlisted — only people with the invite link can join. Open a 2nd tab to test live sync.'
+        : 'Listed publicly — invite friends or open a 2nd tab to test live P2P sync & multiplayer.';
       copy.append(titleEl, hintEl);
       const btns = document.createElement('div');
       btns.className = 'sr-current-btns';
@@ -257,8 +261,8 @@ export function mountSharedRooms({
       wrap.append(inp, txt);
       return { wrap, inp };
     };
-    const openOpt = makeRadio('open', 'Anyone', 'Listed here', true);
-    const closedOpt = makeRadio('closed', 'People with the link', 'Not listed', false);
+    const openOpt = makeRadio('open', 'Public Shared VM', 'Anyone can join · listed here', true);
+    const closedOpt = makeRadio('closed', 'Invite-only Shared VM', 'People with the link · not listed', false);
     visClosedRadio = closedOpt.inp;
     visField.append(visLegend, openOpt.wrap, closedOpt.wrap);
 
@@ -327,8 +331,8 @@ export function mountSharedRooms({
         inviteResultEl.replaceChildren();
         const heading = document.createElement('strong');
         heading.textContent = visibility === 'closed'
-          ? `${name} · Invite link (keep secret):`
-          : `${name} · Live Shared VM ready:`;
+          ? `${name} · Invite-only Shared VM ready (keep link secret):`
+          : `${name} · Public Shared VM ready:`;
         const urlBox = document.createElement('code');
         urlBox.textContent = shareUrl;
         const row = document.createElement('div');
@@ -353,7 +357,27 @@ export function mountSharedRooms({
         inviteResultEl.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
         void refreshList();
       } catch (err) {
-        createStatusEl.textContent = (err as { message?: string } | null | undefined)?.message ?? 'Could not launch Shared VM.';
+        const failure = err as { message?: string; code?: string; roomUrl?: string } | null | undefined;
+        createStatusEl.textContent = failure?.message ?? 'Could not launch Shared VM.';
+        if (failure?.roomUrl) {
+          inviteResultEl.hidden = false;
+          inviteResultEl.replaceChildren();
+          const heading = document.createElement('strong');
+          heading.textContent = 'The Shared VM was created, but sending its starting copy did not finish:';
+          const urlBox = document.createElement('code');
+          urlBox.textContent = failure.roomUrl;
+          const hint = document.createElement('small');
+          hint.textContent = 'Keep this tab open and click Launch again, or copy the link above after setup finishes.';
+          const row = document.createElement('div');
+          row.className = 'sr-invite-btns';
+          const copyBtn = document.createElement('button');
+          copyBtn.type = 'button';
+          copyBtn.className = 'os-btn sm';
+          copyBtn.textContent = 'Copy link';
+          copyBtn.onclick = () => void copyWithFeedback(copyBtn, failure.roomUrl as string);
+          row.append(copyBtn);
+          inviteResultEl.append(heading, urlBox, hint, row);
+        }
       } finally {
         clearInterval(progressTimer);
         roomActivity?.done();
@@ -380,7 +404,7 @@ export function mountSharedRooms({
         const back = document.createElement('a');
         back.className = 'os-btn sm';
         back.href = meta.parentOrigin;
-        back.textContent = '← Return to my Private VM';
+        back.textContent = '← Return to Personal desktop';
         foot.append(back);
         panel.append(head, body, foot);
       } else {

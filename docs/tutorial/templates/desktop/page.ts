@@ -59,6 +59,10 @@ import { osUpdateAvailable, mountOsUpdate } from './os-update.ts';
 import { hostDock } from './page-options.ts';
 import { createLaunchQueue } from './launch-queue.ts';
 import { hasAccount, mayAuthor, showSignIn } from './visitor-access.ts';
+import {
+  describeBootFailure, formatOpeningStage, isPrivateFirstDemoConfig, isSharedRoomConfig,
+  isTransitoryRoomConfig, openingPrefixForConfig, resolveWorkspaceMode, shouldDeferInitialLaunch,
+} from '@tendriller/kit/helpers/workspace-mode';
 import { desktopBuildClaims } from './build-note.ts';
 import { focusesInput, mountTouchWm, tileDropSide } from './touch-wm.ts';
 import { mountKeyBar } from './key-bar.ts';
@@ -497,8 +501,26 @@ const boot = async () => {
   function showOpening(next = opening) {
     opening = next;
     const queued = startup.size ? ` · ${startup.size} queued` : '';
-    status.textContent = 'Private desktop · ' + opening + queued;
+    const prefix = openingPrefixForConfig(configuration, roomMeta);
+    status.textContent = `${prefix} · ${opening}${queued}`;
     if (!workspaceReady && !failed) bootActivity.update(opening + queued);
+  }
+  function showBootError(error: unknown) {
+    const info = describeBootFailure(error);
+    const box = $('boot-error');
+    if (!box) return;
+    $('boot-error-title').textContent = info.title;
+    $('boot-error-body').textContent = info.next;
+    const codeEl = $('boot-error-code');
+    if (codeEl) {
+      codeEl.textContent = info.code ? `Code: ${info.code}` : '';
+      codeEl.hidden = !info.code;
+    }
+    const retryBtn = $('boot-error-retry');
+    if (retryBtn) retryBtn.onclick = () => location.reload();
+    const dismissBtn = $('boot-error-dismiss');
+    if (dismissBtn) dismissBtn.onclick = () => { box.hidden = true; };
+    box.hidden = false;
   }
   function queueLaunch(event: Event) {
     const button = (event.target as Element).closest?.('button');
@@ -549,23 +571,28 @@ const boot = async () => {
     mail: [],
     sudo: [],
   };
-  const isTransitoryRoom = () => Boolean(
-    configuration?.transitoryRoom === true
-    || configuration?.params?.transitoryRoom === true
-    || configuration?.params?.initialScope === 'shared',
-  );
-  const isPrivateFirstDemo = () => configuration?.params?.demoMode === true && !isTransitoryRoom();
+  let accessSettled = false;
+  const isTransitoryRoom = () => isTransitoryRoomConfig(configuration, roomMeta);
+  const isSharedRoom = () => isSharedRoomConfig(configuration, roomMeta);
+  const isPrivateFirstDemo = () => isPrivateFirstDemoConfig(configuration, roomMeta);
   // An account and the right to write are different things (visitor-access.ts): an anonymous
   // collaborator in a Shared VM writes without an account, and a signed-in reader has one
   const accountHolder = () => hasAccount(names);
   const mayWrite = () => mayAuthor({ member, names, anonymousWrite });
   const canWrite = () => workspaceReady && mayWrite();
+  const currentMode = () => resolveWorkspaceMode({
+    configuration,
+    roomMeta,
+    workspaceReady,
+    canWrite: canWrite(),
+    administrator,
+    inPrivateFork: Boolean(herePlace()),
+    publicWorkspace,
+  });
   // A visitor without a name shows a name from its device key, like "Calm Otter 3f", on every visit
   const shortWho = () => (names?.name || names?.account)?.slice(0, 14) || guestName(names?.alias) || 'Visitor';
-  // The VM's scope, set from the page (renderStatus): in a Shared VM new windows open shared, in a
-  // private VM they stay in this browser. A launch may choose otherwise (launchPrivately: the Apps
-  // drawer's and palette's "Open privately"), and each window keeps the scope it opened with, shown
-  // by its title-bar badge. Queued pre-connect launches use the scope once the workspace opens.
+  // The VM's write scope, set from currentMode() (renderStatus): in a Shared VM new windows open shared,
+  // in a personal desktop (or read-only view) they stay in this browser.
   let vmScope = 'private';
   const sharedScope = () => canWrite() && vmScope === 'shared' && !herePlace();
   const isPrivateMode = () => !sharedScope();
@@ -1802,8 +1829,11 @@ const boot = async () => {
         const tool = ['connect-agent', 'file-explorer', 'live-preview', 'shared-browser', 'forks-gallery', 'procs', 'puzzles'].includes(win.kind);
         const badge = document.createElement('span');
         badge.className = `wm-badge ${win.isLocal ? 'local' : 'shared'}`;
-        badge.textContent = win.isLocal ? 'Private' : 'Shared';
-        const scopeTitle = win.isLocal ? 'Private · only you can see this window' : 'Shared · everyone in this Shared VM sees this window';
+        badge.textContent = win.isLocal ? 'Local' : 'Shared';
+        const modeInfo = currentMode();
+        const scopeTitle = win.isLocal
+          ? 'Local · saved in this browser only; nobody else sees this window'
+          : `Shared · everyone in this ${modeInfo.kind === 'shared-link' ? 'Invite-only Shared VM' : 'Public Shared VM'} sees this window`;
         badge.title = scopeTitle;
         badge.hidden = tool;
         // A shared window's live group: drafts, cursors and previews go to whoever else has it open
@@ -2181,7 +2211,7 @@ const boot = async () => {
         entry.maxBtn.setAttribute('aria-label', entry.maxBtn.title);
       }
       entry.titleSpan.textContent = displayTitle(win);
-      entry.el.setAttribute('aria-label', `${displayTitle(win)} · ${win.isLocal ? 'Private' : 'Shared'} window`);
+      entry.el.setAttribute('aria-label', `${displayTitle(win)} · ${win.isLocal ? 'Local' : 'Shared'} window`);
       renderFork(win);
       if (isNew || wasHidden !== shouldHide || wasFocused !== isFocused || shouldUpdateMountedWindow(win, topics, { osTopic: OS_TOPIC })) {
         entry.controller.update?.(win, { vfsLastOpId: snapshot.vfsLastOpId ?? null });
@@ -2234,31 +2264,29 @@ const boot = async () => {
   let drawerNoteShown = '';
   const syncScopeButtons = () => {
     renderPackages?.();
-    const isShared = vmScope === 'shared';
-    document.documentElement.dataset.osMode = isShared ? 'shared' : 'private';
+    const mode = currentMode();
+    document.documentElement.dataset.osMode = mode.dataOsMode;
+    document.documentElement.dataset.vmKind = mode.kind;
     const scopeNote = $('welcome-scope');
-    const note = isShared ? 'New windows open for everyone in this Shared VM. Right-click an app to open it privately.' :
-      'Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.';
-    if (scopeNote && scopeNote.textContent !== note) scopeNote.textContent = note;
+    if (scopeNote && scopeNote.textContent !== mode.welcomeScope) scopeNote.textContent = mode.welcomeScope;
+    const settingsCtx = $('settings-context-text');
+    if (settingsCtx && settingsCtx.textContent !== mode.settingsContext) settingsCtx.textContent = mode.settingsContext;
     const drawerNote = $('local-app-status');
     if (drawerNote) {
-      const nextDrawerNote = isShared
-        ? 'Apps open in this Shared VM. Right-click (or long-press) an app to open it privately in this browser.'
-        : '';
       // Written when the scope changes only: local-apps.ts reports results and errors in this line too
-      if (drawerNoteShown !== nextDrawerNote) drawerNote.textContent = drawerNoteShown = nextDrawerNote;
+      if (drawerNoteShown !== mode.drawerNote) drawerNote.textContent = drawerNoteShown = mode.drawerNote;
     }
     const nameLbl = $('instance-name-label');
-    if (nameLbl) nameLbl.textContent = isShared ? 'VM name' : 'Desktop name';
+    if (nameLbl) nameLbl.textContent = mode.nameLabel;
     const resetPrivateBtn = $('instance-reset-private');
-    if (resetPrivateBtn) resetPrivateBtn.hidden = isShared;
+    if (resetPrivateBtn) resetPrivateBtn.hidden = mode.kind !== 'personal';
     const visBtn = $('instance-vis-toggle');
-    if (visBtn) visBtn.hidden = !isShared || !isTransitoryRoom();
-    // Keeping a private desktop or a temporary Shared VM as an owned VM (vm-hub-controller.ts)
+    if (visBtn) visBtn.hidden = mode.vmScope !== 'shared' || !isTransitoryRoom();
+    // Keeping a personal desktop or a temporary Shared VM as an owned VM (vm-hub-controller.ts)
     const claimVmBtn = $('instance-claim-vm');
-    if (claimVmBtn) claimVmBtn.hidden = !(isPrivateMode() || isTransitoryRoom());
+    if (claimVmBtn) claimVmBtn.hidden = !(mode.kind === 'personal' || isTransitoryRoom());
     const sessionInvBtn = $('session-copy-invite');
-    if (sessionInvBtn) sessionInvBtn.hidden = !isShared || !roomMeta?.inviteUrl;
+    if (sessionInvBtn) sessionInvBtn.hidden = mode.dataOsMode !== 'shared' || !roomMeta?.inviteUrl;
   };
   // "Open privately", the launch-time scope choice. In a Shared VM a launcher opens shared; this opens
   // the same app in this browser instead. In a private VM every window is private already. Null for
@@ -2297,7 +2325,7 @@ const boot = async () => {
     const anchor = event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : button.getBoundingClientRect();
     closeLaunchMenu = openMenu(shared ? [
       { id: 'open-shared', text: running ? 'New window in this Shared VM' : 'Open in this Shared VM', run: () => launcher.click() },
-      { id: 'open-private', text: running ? 'New private window' : 'Open privately', run: () => launchPrivately(button) },
+      { id: 'open-private', text: running ? 'New local window (this browser)' : 'Open locally (this browser)', run: () => launchPrivately(button) },
     ] : [
       { id: 'open-new', text: `New ${name} window`, run: () => launcher.click() },
     ], { anchor, label: `Open ${name}`, returnFocus: button, onClose: () => { closeLaunchMenu = null; } });
@@ -2323,21 +2351,33 @@ const boot = async () => {
   function renderSessionChip() {
     const chip = $('sb-session');
     if (!chip) return;
-    const shared = sharedScope();
+    const mode = currentMode();
+    const shared = mode.dataOsMode === 'shared';
     const online = remotePeerCount + 1;
     const cap = roomMeta?.participantCap ?? (isTransitoryRoom() ? 10 : null);
-    const mode = shared ? 'shared' : 'private';
-    if (chip.dataset.mode !== mode) chip.dataset.mode = mode;
-    const label = sessionChipLabel(shared);
+    if (chip.dataset.mode !== mode.dataOsMode) chip.dataset.mode = mode.dataOsMode;
+    if (chip.dataset.vmKind !== mode.kind) chip.dataset.vmKind = mode.kind;
+    if (mode.readOnlyInShared) chip.dataset.readOnly = 'true';
+    else delete chip.dataset.readOnly;
+    const label = sessionChipLabel(mode.kind);
     if ($('sb-session-label').textContent !== label) $('sb-session-label').textContent = label;
+    const cueEl = chip.querySelector('.sb-session-share');
+    if (cueEl && cueEl.textContent !== mode.chipCue) cueEl.textContent = mode.chipCue;
     const net = networkDegraded ? 'warn' : '';
     if ((chip.dataset.net ?? '') !== net) { if (net) chip.dataset.net = net; else delete chip.dataset.net; }
     const here = shared ? `${online}${cap ? ` of ${cap}` : ''} here` : '';
     // The name starts with the words the chip shows (Label in Name, WCAG 2.5.3): see sessionChipName
-    chip.setAttribute('aria-label', sessionChipName({ shared, online, cap, degraded: networkDegraded?.label ?? '' }));
+    chip.setAttribute('aria-label', sessionChipName({
+      shared: mode.kind,
+      online,
+      cap,
+      readOnly: mode.readOnlyInShared,
+      degraded: networkDegraded?.label ?? '',
+    }));
+    const visText = mode.kind === 'shared-link' ? 'unlisted link' : 'listed publicly';
     chip.title = shared
-      ? `Shared VM · ${here}${networkDegraded ? ` · ${networkDegraded.label}` : ''}`
-      : 'Private VM · saved in this browser. Choose Share to launch or join a Shared VM.';
+      ? `${label} · ${visText} · ${here}${mode.readOnlyInShared ? ' · read-only (your edits stay local)' : ''}${networkDegraded ? ` · ${networkDegraded.label}` : ''}`
+      : 'Personal · saved in this browser only. Choose Share to launch a Public or Invite-only Shared VM.';
     const avatars = $('sb-session-avatars');
     if (avatars) {
       const humans = shared ? [{ label: shortWho(), device: myDeviceId() ?? 'me' }, ...people.filter(p => p.kind !== 'agent')] : [];
@@ -2359,11 +2399,11 @@ const boot = async () => {
       }
     }
     const popName = $('session-pop-name');
-    if (popName) popName.textContent = shared ? ($('title')?.textContent?.trim() || 'Shared VM') : 'Private VM';
+    if (popName) popName.textContent = mode.kind === 'personal' ? mode.popoverTitle : ($('title')?.textContent?.trim() || mode.popoverTitle);
     const popSub = $('session-pop-sub');
     if (popSub) popSub.textContent = shared
-      ? `Shared VM · ${here} · you are ${shortWho()}`
-      : 'Saved in this browser. Only you see it.';
+      ? `${label} · ${here} · ${mode.readOnlyInShared ? 'read-only here (your edits stay local)' : visText} · you are ${shortWho()}`
+      : 'Saved in this browser only. Nobody else sees it.';
     const p2pEl = $('sb-p2p');
     const p2pText = $('sb-p2p-text');
     if (p2pEl && p2pText) {
@@ -2405,15 +2445,7 @@ const boot = async () => {
     const sandboxPill = $('sandbox-pill');
     if (sandboxPill) sandboxPill.hidden = canWrite();
     // The scope first: the status below reads it (a stale 'private' hid Sign in on a Shared VM)
-    vmScope = !canWrite()
-      ? 'private'
-      : isTransitoryRoom()
-        ? 'shared'
-        // A private-first demo opens private windows for visitors; its administrators curate the
-        // shared windows and apps, so theirs open shared ("Open privately" is one right-click away).
-        : isPrivateFirstDemo() && !administrator
-          ? 'private'
-          : 'shared';
+    vmScope = currentMode().vmScope;
     syncScopeButtons();
     showHostDock(signed);
     syncRoomChat();
@@ -3007,7 +3039,7 @@ const boot = async () => {
       ...windowActions,
       cmd('history', 'Time travel · Rewind this computer', 'History', openTimeTravel),
       cmd('shield', 'What my browser did', 'Trust', () => $('sb-browser-work')?.click()),
-      ...herePlace() ? [cmd('rooms', vmScope === 'shared' ? 'Back to shared' : 'Back to my VM', 'Session', () => void showPlace(false).catch(reportError))] : [cmd('rooms', shared ? 'Shared VM · People, invite & connection' : 'Private VM · Share it', 'Session', () => openPopover('people-pop'))],
+      ...herePlace() ? [cmd('rooms', vmScope === 'shared' ? 'Back to shared' : 'Back to my VM', 'Session', () => void showPlace(false).catch(reportError))] : [cmd('rooms', shared ? `${currentMode().chipLabel} · People, invite & connection` : 'Personal · Share in a Shared VM', 'Session', () => openPopover('people-pop'))],
       shared && roomMeta?.inviteUrl ? cmd('link', 'Copy invite link', 'Shared VM', () => $('session-copy-invite')?.click()) : null,
       shared && together ? cmd('rooms', 'Invite people · QR code and link', 'Shared VM', () => together?.invite()) : null,
       shared ? cmd('chat', 'Chat with this Shared VM', 'Chat & voice', openChat) : null,
@@ -3288,6 +3320,9 @@ const boot = async () => {
     } = runtime);
     await untilLocalOpen();
     configuration = openedConfiguration;
+    syncScopeButtons();
+    renderSessionChip();
+    showOpening();
     if (configuration.params?.demoMode === true) for (const link of document.querySelectorAll('[data-demo-only]')) link.hidden = false;
     const key = /\/s\/([a-z0-9]+)\//.exec(location.pathname)?.[1] ?? null;
     signInUrl = configuration.serviceOrigin && configuration.pageId
@@ -3304,6 +3339,7 @@ const boot = async () => {
       applicationId: configuration.applicationId,
       configuration,
       timeoutMs: 90_000,
+      onProgress: ({ elapsedMs, stage }) => showOpening(formatOpeningStage(stage, elapsedMs, Boolean(configuration?.forkHandoff))),
       onRetry: ({delayMs}) => showOpening(`retry in ${Math.ceil(delayMs / 1000)}s`),
     });
     await untilLocalOpen();
@@ -3604,6 +3640,7 @@ const boot = async () => {
         me: () => ({ principals: [names?.account, myDeviceId()], administrator }) });
       await rootRuns.update(snapshot.sudo ?? [], snapshot.os?.packages ?? {});
     };
+    let lastSnapshotError = '';
     live = createLiveView({
       onChange: listener => session.onChange(listener),
       onStatus: listener => session.onStatus(st => {
@@ -3619,7 +3656,12 @@ const boot = async () => {
       pauseWhenHidden: true,
       onError(caught: unknown) {
         const err = caught as Error | undefined;
-        if (!workspaceReady && /(?:UNKNOWN_TOPIC|SESSION_TOPIC_NOT_QUERYABLE):/u.test(String(err?.message ?? err))) return;
+        const msg = String(err?.message ?? err);
+        lastSnapshotError = msg;
+        if (!workspaceReady && /(?:UNKNOWN_TOPIC|SESSION_TOPIC_NOT_QUERYABLE):/u.test(msg)) {
+          showOpening('waiting for workspace bindings');
+          return;
+        }
         console.error('Desktop snapshot failed', err);
         if (!workspaceReady) showOpening('workspace sync interrupted');
         else { const plain = friendlyError(err); status.textContent = plain ? plain.title : `Sync error: ${err?.message ?? err}`; }
@@ -3628,6 +3670,55 @@ const boot = async () => {
     let accessRefreshInFlight: Promise<unknown> | null = null;
     let accessRefreshPending = false;
     let announcedLabel: string | undefined;
+    const maybeRunInitialDesktopLaunch = () => {
+      if (!workspaceReady) return;
+      if (shouldDeferInitialLaunch({
+        accessSettled,
+        sharedConfig: isSharedRoom(),
+        privateFirstDemo: isPrivateFirstDemo(),
+      })) return;
+      // Restore a returning visitor's open personal windows once access settles so a live Shared VM
+      // never warms or restores personal windows by mistake.
+      if (isPrivateMode() && !isSharedRoom() && !herePlace()) forkSceneWarm.whenIdle();
+      if (isPrivateMode() && !isSharedRoom() && !herePlace() && !privateWorkspaceHydrated) {
+        privateWorkspaceHydrated = true;
+        if (!autoDemoStarted && localWindows.size === 0) {
+          const saved = loadSavedPrivateWindows();
+          if (saved.windows.length > 0) {
+            autoDemoStarted = true;
+            for (const item of saved.windows) {
+              if (item.kind === 'local-app') {
+                if (guiCatalog.some(a => a.id === item.appId)) void localApps.open(item.appId as string, item.pid ? { pid: item.pid } : {});
+              } else {
+                openLocalWorkspaceApp(item.id, item.title, item.kind);
+              }
+            }
+            if (saved.focusedId && localWindows.has(saved.focusedId)) {
+              localFocusedId = saved.focusedId;
+              syncWindows();
+            }
+          }
+        }
+      }
+      // The template's demoMode starts a clean desktop window for whoever arrives at an empty desktop
+      // and opportunistically warms the WASI shell & demo scene assets while idle.
+      if (configuration.params?.demoMode) {
+        // Only queue non-blocking CAS idle prefetch at boot (never run Wasm on the Worker
+        // until a terminal mounts so opening Notebook/Life/Files has 0 Worker contention).
+        scheduleShellWarm(null, { prefetchOnly: true });
+        scheduleDemoAssetPrefetch();
+        if (!autoDemoStarted && !herePlace() && localWindows.size === 0 && (!sharedScope() || (snapshot.wm?.list?.length ?? 0) === 0)) {
+          autoDemoStarted = true;
+          if (isSharedRoom()) {
+            if (sharedScope()) void openTerminal({ shared: true }).catch(reportError);
+          } else if (isPrivateMode()) {
+            void openTerminal({ shared: false }).catch(reportError);
+          } else {
+            startPrimaryScene();
+          }
+        }
+      }
+    };
     // Your name: one home in the session popover, and a short hint under the chip the first time
     const nameHome = $('session-name') ? mountNameHome({
       section: $('session-name'), line: $('session-name-line'), chip: $('sb-session'),
@@ -3717,22 +3808,21 @@ const boot = async () => {
             } catch {}
           });
         }
-        // Resolve scope (`private` vs `shared`) first so initial room meta, windows, and chat
-        // hydrate with the live Shared Room state on reload and cold latecomer joins.
+        // Resolve scope first so initial room meta, windows, and chat hydrate accurately on reload and cold joins.
         renderStatus();
-        if ((sharedScope() || isTransitoryRoom()) && snapshot.wm?.desktopMeta) {
+        if ((sharedScope() || isSharedRoom()) && snapshot.wm?.desktopMeta) {
           applyDesktopMeta(snapshot.wm.desktopMeta);
         }
         syncWindows(wasReady && !changedAuthority ? (snapshot.changedTopics ?? null) : null);
         syncRoomChat();
-        // Hydrate live room-meta (shared rooms) or persisted private customization once connected.
-        if (workspaceReady && !roomMeta && isTransitoryRoom()) {
+        // Hydrate live room-meta (all shared rooms so visibility & invite URL stay accurate) or local customization.
+        if (workspaceReady && !roomMeta && (isSharedRoom() || vmScope === 'shared')) {
           void fetchRoomMeta().then(meta => {
             if (meta && !snapshot.wm?.desktopMeta) {
               applyDesktopMeta({ name: meta.name, description: meta.description, style: meta.style });
             }
           });
-        } else if (workspaceReady && isPrivateMode() && !herePlace() && !loadCachedPrivateMeta()) {
+        } else if (workspaceReady && accessSettled && isPrivateMode() && !isSharedRoom() && !herePlace() && !loadCachedPrivateMeta()) {
           void ensureLocalSandboxBranch().topicState('wm').then(localWm => {
             const meta = localWm as { privateMeta?: unknown; desktopMeta?: unknown } | null | undefined;
             const restored = meta?.privateMeta ?? meta?.desktopMeta;
@@ -3742,43 +3832,7 @@ const boot = async () => {
             }
           }).catch(() => {});
         }
-        // Restore a returning visitor's open private workspace windows once after connect.
-        // The primary scene warms once the desktop is idle
-        if (workspaceReady && isPrivateMode() && !herePlace()) forkSceneWarm.whenIdle();
-        if (workspaceReady && isPrivateMode() && !herePlace() && !privateWorkspaceHydrated) {
-          privateWorkspaceHydrated = true;
-          if (!autoDemoStarted && localWindows.size === 0) {
-            const saved = loadSavedPrivateWindows();
-            if (saved.windows.length > 0) {
-              autoDemoStarted = true;
-              for (const item of saved.windows) {
-                if (item.kind === 'local-app') {
-                  if (guiCatalog.some(a => a.id === item.appId)) void localApps.open(item.appId as string, item.pid ? { pid: item.pid } : {});
-                } else {
-                  openLocalWorkspaceApp(item.id, item.title, item.kind);
-                }
-              }
-              if (saved.focusedId && localWindows.has(saved.focusedId)) {
-                localFocusedId = saved.focusedId;
-                syncWindows();
-              }
-            }
-          }
-        }
-        // The template's demoMode starts a clean desktop window for whoever arrives at an empty desktop
-        // and opportunistically warms the WASI shell & demo scene assets while idle.
-        if (configuration.params?.demoMode) {
-          // Only queue non-blocking CAS idle prefetch at boot (never run Wasm on the Worker
-          // until a terminal mounts so opening Notebook/Life/Files has 0 Worker contention).
-          scheduleShellWarm(null, { prefetchOnly: true });
-          scheduleDemoAssetPrefetch();
-          if (!autoDemoStarted && !herePlace() && localWindows.size === 0 && (!sharedScope() || (snapshot.wm?.list?.length ?? 0) === 0)) {
-            autoDemoStarted = true;
-            if (isPrivateMode()) void openTerminal({ shared: false }).catch(reportError);
-            else if (isTransitoryRoom()) void openTerminal({ shared: true }).catch(reportError);
-            else startPrimaryScene();
-          }
-        }
+        maybeRunInitialDesktopLaunch();
       }
     });
 
@@ -3847,7 +3901,9 @@ const boot = async () => {
         syncWindows();
         renderStatus();
         syncRoomChat();
+        accessSettled = true;
         accessReady();
+        maybeRunInitialDesktopLaunch();
         if (announcedLabel !== shortWho()) {
           announcedLabel = shortWho();
           announceSelf('online', { summary: 'in workspace' });
@@ -3858,6 +3914,11 @@ const boot = async () => {
           accessRefreshPending = false;
           return refreshAccess();
         }
+        if (!accessSettled) {
+          accessSettled = true;
+          accessReady();
+          maybeRunInitialDesktopLaunch();
+        }
       });
       return accessRefreshInFlight;
     }
@@ -3865,20 +3926,26 @@ const boot = async () => {
     void refreshAccess().catch(warnOn('Refreshing workspace access'));
     syncWindows();
     renderStatus();
-    await initialDesktopSnapshot(live, session);
+    await initialDesktopSnapshot(live, session, {
+      timeoutMs: 45_000,
+      onStatus: msg => showOpening(msg),
+      lastError: () => lastSnapshotError,
+    });
   } catch (error) {
     bootActivity.done();
     if (workspaceReady) { reportError(error); return; }
     failed = true;
     const discarded = startup.size;
     startup.clear();
+    const info = describeBootFailure(error);
     if ((error as OpenFailure)?.limit?.kind === 'hard-quota' || (error as OpenFailure)?.code === 'do_daily_quota_exceeded') {
       document.removeEventListener('click', queueLaunch, true);
-      showOpening('service quota reached · local private apps remain available');
+      showOpening('service quota reached · local personal apps remain available');
       reportError(error);
     } else {
-      showOpening(discarded ? 'workspace unavailable · queued launches cancelled' : 'workspace unavailable');
+      showOpening(discarded ? 'workspace unavailable · queued launches cancelled' : `workspace unavailable · ${info.title.replace(/\.$/u, '').toLowerCase()}`);
     }
+    showBootError(error);
     status.title = (error as OpenFailure)?.message ?? String(error);
   }
 };

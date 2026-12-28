@@ -307,6 +307,7 @@ export interface MountDevicesOptions {
   onAttention?: (() => unknown) | null;
   onAttentionEnd?: (() => unknown) | null;
   onHomeRecovery?: ((how?: { readonly newCode?: boolean }) => unknown) | null;
+  prefetchedHome?: Promise<Awaited<ReturnType<typeof pageHome>>>;
 }
 
 /**
@@ -324,6 +325,7 @@ export function mountDevices({
   onAttention = null,
   onAttentionEnd = null,
   onHomeRecovery = null,
+  prefetchedHome,
 }: MountDevicesOptions) {
   adoptDesign(document, { page: false });
   useStyle('dv-style', STYLE);
@@ -949,9 +951,9 @@ export function mountDevices({
     // (a device that never held one does not wait for `keysLate` when the host holds no central key;
     // one waiting for the next key after a change does).
     const waiting = (value.keysLate === true || (value.phase === 'admitted' && value.holdsNoKey === true && !value.centralAccess) || ['waiting-admission', 'removed'].includes(value.phase)) && hasHome;
-    if (waiting && knownHome === undefined && configuration?.page_url) {
+    if (waiting && knownHome === undefined && (prefetchedHome || configuration?.page_url)) {
       knownHome = null;
-      void pageHome(configuration).then((home) => { knownHome = home; if (home && state) { homeUnlockShown = null; renderHomeUnlock(state); } }, () => {});
+      void (prefetchedHome ?? pageHome(configuration)).then((home) => { knownHome = home; if (home && state) { homeUnlockShown = null; renderHomeUnlock(state); } }, () => {});
     }
     const savedHome = readSavedHomeUrl();
     // Home's keyring is on the log but the host does not hold its keys yet (the connection is still saving, or it failed)

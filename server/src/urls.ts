@@ -62,6 +62,22 @@ export function pageOriginForHost(env: Env, host: string): string {
   return `https://${cleanHost}`;
 }
 
+/**
+ * Shared immutable static origin (`https://static.<PAGE_BASE_DOMAIN>`) under the same top-level
+ * site (eTLD+1) as standard page subdomains so browsers share cached immutable runtime, SDK, and
+ * WASM assets across Personal Home and every Tendril page without duplicate downloads.
+ * Returns null on custom domains, preview sandboxes, or when `PAGE_BASE_DOMAIN` is unset/service.
+ */
+export function sharedStaticOrigin(env: Env, reqUrl: URL): string | null {
+  const pagesDomain = (env.PAGE_BASE_DOMAIN || "").toLowerCase();
+  if (!pagesDomain) return null;
+  const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
+  if (pagesDomain === serviceHost) return null;
+  const host = reqUrl.hostname.toLowerCase();
+  if (!host.endsWith("." + pagesDomain) || host === `static.${pagesDomain}` || host.startsWith("preview-")) return null;
+  return `${reqUrl.protocol}//static.${pagesDomain}${reqUrl.port ? `:${reqUrl.port}` : ""}`;
+}
+
 /** Absolute page URL `P` for a page key (using named subdomain when supplied). */
 export function pageUrl(env: Env, id: string, key: string, subdomain?: string | null): string {
   return `${pageOriginForLabel(env, subdomain || id)}/s/${key}/`;

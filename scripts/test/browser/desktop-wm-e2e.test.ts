@@ -697,7 +697,7 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
         return;
       }
       mark('0.4 Welcome and launchers ready');
-      await anon.locator('#sb-session[data-mode="private"]', { hasText: 'Private VM' }).waitFor({ timeout: 15_000 });
+      await anon.locator('#sb-session[data-mode="private"]', { hasText: 'Personal' }).waitFor({ timeout: 15_000 });
       await (await inWelcome(anon, '#launch-demo')).waitFor({ timeout: 15_000 });
       await anon.waitForFunction(() => (document.getElementById('open-pi') as HTMLButtonElement | null)?.disabled === false, null, { timeout: 60_000 });
       // The primary scene for a visitor who cannot write here: a private terminal runs the example

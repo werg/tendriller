@@ -158,6 +158,7 @@ interface PrivateBootGlobal {
       options: BrowserOwnerOptions<D>,
     ): BrowserOwnerAttachment<ApplicationDefinition> | null;
     readonly definition?: ApplicationDefinition;
+    loadDefinition?(): Promise<ApplicationDefinition | null | undefined>;
   };
 }
 
@@ -210,14 +211,49 @@ export async function openBrowserOwner<D extends ApplicationDefinition = Applica
     const handed = priv.takeOwner(options);
     if (handed && handed.session) {
       const def = options.definition ?? priv.definition ?? null;
-      if (!def) return handed as unknown as BrowserOwnerAttachment<D>;
-      const bound = bindApplicationSession(handed.session, def) as unknown as BrowserPageSession<D>;
+      if (def) {
+        const bound = bindApplicationSession(handed.session, def) as unknown as BrowserPageSession<D>;
+        return Object.freeze({
+          ...handed,
+          session: bound,
+          resume: async () => {
+            await handed.resume();
+            return bound;
+          },
+        });
+      }
+      // Encrypted private builds may defer importing `domain.mjs` until after first paint so
+      // `priv.definition` is registered asynchronously. Provide a single-flight lazy `command()`
+      // shim that resolves `priv.definition` / `priv.loadDefinition()` on first call (retrying if load fails).
+      let lazyBound: BrowserPageSession<D> | null = null;
+      let lazyBoundPromise: Promise<BrowserPageSession<D>> | null = null;
+      const resolveBound = async (): Promise<BrowserPageSession<D>> => {
+        if (lazyBound) return lazyBound;
+        lazyBoundPromise ??= (async () => {
+          const resolved = priv.definition ?? (typeof priv.loadDefinition === 'function' ? await priv.loadDefinition() : null);
+          if (!resolved) throw new Error('Application definition is not registered on this encrypted page.');
+          lazyBound = bindApplicationSession(handed.session, resolved) as unknown as BrowserPageSession<D>;
+          return lazyBound;
+        })().catch(err => {
+          lazyBoundPromise = null;
+          throw err;
+        });
+        return lazyBoundPromise;
+      };
+      const wrapped = Object.create(handed.session, {
+        command: {
+          configurable: true,
+          enumerable: true,
+          value: async (name: string, input?: unknown, opts?: LogCommandOptions) =>
+            (await resolveBound()).command(name as never, input as never, opts),
+        },
+      }) as BrowserPageSession<D>;
       return Object.freeze({
         ...handed,
-        session: bound,
+        session: wrapped,
         resume: async () => {
           await handed.resume();
-          return bound;
+          return lazyBound ?? wrapped;
         },
       });
     }

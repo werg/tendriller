@@ -26,6 +26,7 @@ import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { DEFAULT_BRANCH, branchesOf, canReadBranch, defaultBranchOf, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState, pageLogId } from "./log-service";
 import { knownPageBuiltins, pageBuiltins } from "./log-builtins";
+import { sharedStaticOrigin } from "./urls";
 import { adoptableSharedFiles, isServicePrincipal, pageFileKey, releaseSharedFile, sharedFileKey, sharedFilesStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFiles, type FilePrincipal, type SharedFile } from "./shared-files";
 
 function scanContent(body: ArrayBuffer): number {
@@ -964,7 +965,10 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   if (rawRuntimeBoot && rawRuntimeBoot.wasm.length === 0 && pageLogId(t) !== null && t.db.get("log_builtins", null) === null) {
     await pageBuiltins(t).catch(() => {});
   }
-  const sharedWasm = (name: string) => `/_tendril/runtime/${runtimeRelease.id}/wasm/${name}.wasm`;
+  const reqOrigin = req.headers.get("x-tendril-origin") ?? req.url;
+  const staticOrigin = !index!.verified && !paranoia ? sharedStaticOrigin(t.env, new URL(reqOrigin)) : null;
+  const sharedRuntimeBase = staticOrigin ? `${staticOrigin}/_tendril/runtime/${runtimeRelease.id}/` : undefined;
+  const sharedWasm = (name: string) => `${staticOrigin ?? ""}/_tendril/runtime/${runtimeRelease.id}/wasm/${name}.wasm`;
   // A page whose programs use SQL (its log's boot answer names it, log-builtins.ts) needs SQLite-CAS
   // before it can show anything. Asked for only when the log names it, it arrives last of all; asked
   // for with the document, it shares the line with the program files.
@@ -987,6 +991,7 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     iconRaster: rasterReq,
     ...(runtimeBootHints ? { boot: runtimeBootHints } : {}),
     ...(paranoia ? { paranoia } : {}),
+    ...(sharedRuntimeBase ? { sharedRuntimeBase } : {}),
   };
   if (paranoia) {
     // One viewer's own document: never stored by any cache, never memoized, never revalidated.
@@ -1008,7 +1013,9 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // and the build's boot hints (configuration, the entry module graph, and the WASM the runtime
   // compiles for the page Worker it starts). Worker dependencies can be prefetched for
   // the HTTP cache without creating a document preload.
-  const preloadLinks = [`<${pubManifest.runtime.base}tendril.js>; rel=preload; as=script`];
+  const preloadLinks = staticOrigin
+    ? [`<${staticOrigin}>; rel=preconnect; crossorigin`, `<${sharedRuntimeBase}tendril.js>; rel=preload; as=script; crossorigin="anonymous"`]
+    : [`<${pubManifest.runtime.base}tendril.js>; rel=preload; as=script`];
   let cssPreloads = 0;
   for (const asset of pubManifest.assets) {
     if (cssPreloads >= 2) break;
@@ -1018,12 +1025,15 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
     }
   }
   if (boot) preloadLinks.push(...bootLinks(boot, pubManifest.base));
-  if (boot?.modules.includes("shell.mjs")) preloadLinks.push("</_tendril/sdk/kit-private-shell.mjs>; rel=preload; as=script; crossorigin");
+  if (boot?.modules.includes("shell.mjs") && !staticOrigin) {
+    preloadLinks.push("</_tendril/sdk/kit-private-shell.mjs>; rel=preload; as=script; crossorigin");
+  }
   if (rawRuntimeBoot && rawRuntimeBoot.wasm.length === 0) {
     // Exclude sqlite-cas.wasm (~412 KB br) from head Link preloads so it never starves tendril.js,
     // kit-private-shell.mjs or quickjs-ng.wasm on constrained lines; EARLY_PRESTART_SCRIPT fetches
-    // it once DOMContentLoaded fires.
-    preloadLinks.push(...sharedRuntimeWasm.filter(path => !path.endsWith('/sqlite-cas.wasm')).map(path => `<${path}>; rel=preload; as=fetch`));
+    // it once eager WASM finishes (skipping it completely on fast Home unlock/setup hash routes).
+    const crossAttr = staticOrigin ? '; crossorigin="anonymous"' : "";
+    preloadLinks.push(...sharedRuntimeWasm.filter(path => !path.endsWith('/sqlite-cas.wasm')).map(path => `<${path}>; rel=preload; as=fetch${crossAttr}`));
   }
   headers.set("Link", preloadLinks.join(", "));
   if (!paranoia && etagMatches(req.headers.get("If-None-Match"), htmlTag)) return new Response(null, { status: 304, headers });

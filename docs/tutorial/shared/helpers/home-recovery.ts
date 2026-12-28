@@ -368,12 +368,10 @@ export async function openHomeRecoveryDialog(options: HomeRecoveryOptions): Prom
   let methods: RecoveryMethods | undefined;
   if (inboxOnly) {
     try {
-      methods = (await call('methods')) as RecoveryMethods;
-      if (methods.hosted) {
-        await call('openHosted', true);
-        return true;
-      }
-    } catch { /* Offer the user's other methods if account storage is unavailable. */ }
+      // Try hosted recovery directly in 1 RTT; server returns 404 when hosted backup is off.
+      await call('openHosted', true);
+      return true;
+    } catch { /* Offer the user's other methods if hosted account storage is unavailable. */ }
   }
   const dialog = el('dialog', { ariaLabel: opening ? 'Recover Home' : 'Home recovery' });
   const status = el('p.ds-muted', { role: 'status' });

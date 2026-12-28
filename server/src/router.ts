@@ -55,7 +55,7 @@ import { releaseChannelSource, serviceDescriptor } from "./descriptor";
 import { hostAttestationKey } from "./host-attestation";
 import { cliInstallScript, onboardingDescriptor, onboardingLinks } from "./onboarding";
 import { capabilityCatalog } from "./capability-catalog";
-import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, type PageRoute } from "./urls";
+import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, sharedStaticOrigin, type PageRoute } from "./urls";
 import { serviceReadiness } from "./service-state";
 import { PAGE_ACCESS_HEADER } from "./page";
 import { pinnedAssetResponse, resolvePinnedFile, type PinnedGrant } from "./files";
@@ -265,6 +265,30 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   const host = reqUrl.hostname.toLowerCase();
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
+  // Shared static origin (`static.<PAGE_BASE_DOMAIN>`): serves immutable runtime/SDK/WASM assets
+  // across Personal Home and all page subdomains with zero DO/DB lookup so browsers share one
+  // partitioned HTTP cache entry instead of redownloading ~1 MB per subdomain.
+  if (pagesDomain && pagesDomain !== serviceHost && host === `static.${pagesDomain}`) {
+    if (req.method === "GET" || req.method === "HEAD") {
+      const staticSdk = /^\/_tendril\/sdk\/([A-Za-z0-9_./-]+)$/.exec(reqUrl.pathname);
+      if (staticSdk && staticSdk[1] && !staticSdk[1].split("/").includes("..")) {
+        const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${staticSdk[1]}`, context);
+        if (res.ok) {
+          const out = new Response(res.body, res);
+          out.headers.set("Cache-Control", staticSdk[1].startsWith("chunks/") ? "public, max-age=31536000, immutable" : "public, max-age=300");
+          out.headers.set("Access-Control-Allow-Origin", "*");
+          out.headers.set("Cross-Origin-Resource-Policy", "cross-origin");
+          return out;
+        }
+        return res;
+      }
+      const staticRuntime = /^\/_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(reqUrl.pathname);
+      if (staticRuntime && staticRuntime[1] && staticRuntime[2] && !staticRuntime[2].split("/").includes("..")) {
+        return runtimeAsset(env, req, staticRuntime[1], staticRuntime[2], context);
+      }
+    }
+    return errorResponse(404, "not_found");
+  }
   // The bare pages-domain apex (and www) hosts no tendril of its own: send visitors to the service origin.
   // It answers one thing itself, the page-log calls of a granted agent (agent-log-route.ts).
   if (pagesDomain && pagesDomain !== serviceHost && (host === pagesDomain || host === `www.${pagesDomain}`)) {
@@ -398,6 +422,22 @@ async function routeInner(
   }
   if (publicRead && rootRuntime && rootRuntime[1] && rootRuntime[2]) return runtimeAsset(env, req, rootRuntime[1], rootRuntime[2], context);
   if (publicRead && rootSdk && rootSdk[1] && !rootSdk[1].split("/").includes("..")) {
+    const dest = req.headers.get("Sec-Fetch-Dest");
+    const sharedStatic = (dest === "script" || dest === "worker") && !rootSdk[1].startsWith("chunks/") && rootSdk[1].endsWith(".mjs") && !/^(?:kit-verified-|kit-approval-|chronolog-approval)/.test(rootSdk[1])
+      ? sharedStaticOrigin(env, url)
+      : null;
+    if (sharedStatic) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          Location: `${sharedStatic}/_tendril/sdk/${rootSdk[1]}`,
+          "Cache-Control": "public, max-age=300",
+          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Resource-Policy": "cross-origin",
+          Vary: "Sec-Fetch-Dest",
+        },
+      });
+    }
     const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${rootSdk[1]}`, context);
     if (res.ok) {
       const out = new Response(res.body, res);
@@ -565,6 +605,22 @@ async function routeInner(
       }
       if (runtime && runtime[1] && runtime[2] && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
       if (sdkAsset && sdkAsset[1] && !sdkAsset[1].split("/").includes("..")) {
+        const dest = req.headers.get("Sec-Fetch-Dest");
+        const sharedStatic = (dest === "script" || dest === "worker") && !sdkAsset[1].startsWith("chunks/") && sdkAsset[1].endsWith(".mjs") && !/^(?:kit-verified-|kit-approval-|chronolog-approval)/.test(sdkAsset[1])
+          ? sharedStaticOrigin(env, url)
+          : null;
+        if (sharedStatic) {
+          return new Response(null, {
+            status: 302,
+            headers: {
+              Location: `${sharedStatic}/_tendril/sdk/${sdkAsset[1]}`,
+              "Cache-Control": "public, max-age=300",
+              "Access-Control-Allow-Origin": "*",
+              "Cross-Origin-Resource-Policy": "cross-origin",
+              Vary: "Sec-Fetch-Dest",
+            },
+          });
+        }
         const res = await runtimeAsset(env, req, runtimeRelease.id, `sdk/${sdkAsset[1]}`, context);
         if (res.ok) {
           const out = new Response(res.body, res);

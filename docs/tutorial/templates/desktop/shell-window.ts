@@ -693,7 +693,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       text: win.banner
         ? win.banner
         : win.isLocal
-          ? '\x1b[36mPrivate terminal · runs in this browser, and nobody else sees it.\x1b[0m'
+          ? '\x1b[36mLocal terminal · saved in this browser only; nobody else sees it.\x1b[0m'
           : '\x1b[33mShared terminal · everyone on this page sees the commands, their output and the folder. What you type stays yours until you press Enter.\x1b[0m',
     });
 
@@ -1148,7 +1148,7 @@ export function createProcsWindowMounter(ctx: ProcsWindowContext) {
           const tr = document.createElement('tr');
           const shown = windows.find(w => w.pid === p.pid && w.procTopic === p.procTopic && w.isLocal === p.isLocal);
           for (const val of [
-            String(p.pid ?? ''), p.isLocal ? 'Private' : 'Shared', String(p.status ?? ''), String(p.step ?? 0),
+            String(p.pid ?? ''), p.isLocal ? 'Local' : 'Shared', String(p.status ?? ''), String(p.step ?? 0),
             String(p.waitReason ?? '—'), shown ? displayTitle(shown) : 'None',
           ]) {
             const td = document.createElement('td');

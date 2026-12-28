@@ -129,7 +129,7 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
       text.textContent = label;
       const detail = document.createElement('small');
       const state = win.id === focused ? 'Current' : minimized.has(win.id) ? 'Minimized' : visibleIds.has(win.id) ? 'On screen' : '';
-      detail.textContent = reconnecting ? 'Focus when connected' : [win.isLocal ? 'Private' : 'Shared',
+      detail.textContent = reconnecting ? 'Focus when connected' : [win.isLocal ? 'Local' : 'Shared',
         terminal ? running(win) ? win.appName || 'Running' : 'Shell' : '', state].filter(Boolean).join(' · ');
       text.append(detail);
       row.replaceChildren(createIcon(iconKey(win), label), text);
@@ -150,10 +150,10 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
     };
     const extra = [];
     if (terminal && !reconnecting) {
-      // In a Shared VM a terminal may still open privately: the scope is chosen per window, at launch
+      // In a Shared VM a terminal may still open locally: the scope is chosen per window, at launch
       const shared = sharedScope();
-      extra.push(newRow({ attribute: 'data-new-terminal', text: shared ? '+ New shared terminal' : '+ New private terminal', run: () => createTerminal(shared) }));
-      if (shared) extra.push(newRow({ attribute: 'data-new-private-terminal', text: '+ New private terminal', run: () => createTerminal(false) }));
+      extra.push(newRow({ attribute: 'data-new-terminal', text: shared ? '+ New shared terminal' : '+ New local terminal', run: () => createTerminal(shared) }));
+      if (shared) extra.push(newRow({ attribute: 'data-new-private-terminal', text: '+ New local terminal', run: () => createTerminal(false) }));
     } else if (more && !reconnecting) extra.push(newRow(more));
     const heading = terminal ? 'Switch terminal' : 'Switch window';
     const title = menu.querySelector('strong') ?? document.createElement('strong');
@@ -206,7 +206,7 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
     return {
       id: win.id, label, count: stacked ? group.length : 0, local: win.isLocal, active: isActive,
       staged: !isActive && visibleIds.has(win.id), stack: stacked ? win.kind ?? 'window' : null,
-      base: label + ' · ' + (stacked ? group.length + ' windows' : win.isLocal ? 'Private' : 'Shared'),
+      base: label + ' · ' + (stacked ? group.length + ' windows' : win.isLocal ? 'Local' : 'Shared'),
       minimized: minimized.has(win.id),
     };
   };
@@ -221,7 +221,7 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
   if (welcomePin) {
     // Its click is the pin's own (data-toggle-welcome): open or minimize
     if (welcomeState === 'open' || welcomeState === 'minimized') {
-      const base = 'Welcome · Private';
+      const base = 'Welcome · Local';
       rememberPin(welcomePin);
       paintTask(welcomePin, {
         id: 'welcome', label: 'Welcome', count: 0, local: true, active: welcomeVisible,

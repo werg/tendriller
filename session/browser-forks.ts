@@ -95,7 +95,7 @@ export function openForkHandoffReceiver(configuration?: Partial<BrowserForkConfi
     ) {
       return;
     }
-    if (event.data.type === 'package') channel.postMessage(event.data);
+    if (event.data.type === 'package' || event.data.type === 'error') channel.postMessage(event.data);
   };
   window.addEventListener('message', receive);
   channel.onmessage = ({ data }) => {
@@ -160,17 +160,38 @@ export function createBrowserPageForkProvider({
       throw error;
     }
     const targetOrigin = new URL(allocated.page_url).origin;
+    const roomUrl = allocated.visibility === 'closed'
+      ? (allocated.invite_url ?? allocated.page_url)
+      : (allocated.bare_url ?? allocated.page_url);
     const expected = { protocol: PROTOCOL, requestId: request.requestId, applicationId: allocated.application.id };
+    const attachRoomUrl = (error: unknown): unknown => {
+      if (error && typeof error === 'object') Object.assign(error, { roomUrl });
+      return error;
+    };
     return new Promise<BrowserForkResult>((resolve, reject) => {
       let settled = false;
       let preparing: Promise<{ readonly sealed: unknown }> | null = null;
+      const closedCheck = setInterval(() => {
+        try {
+          if (popup.closed) {
+            finish(failure('PAGE_FORK_TAB_CLOSED', 'The new Shared VM tab closed before setup finished. Keep it open and retry.'));
+          }
+        } catch { /* cross-origin probe failed; ignore */ }
+      }, 1_000);
       const finish = (error: unknown, value?: BrowserForkResult): void => {
         if (settled) return;
         settled = true;
         clearTimeout(deadline);
+        clearInterval(closedCheck);
         window.removeEventListener('message', receive);
-        if (error) reject(error);
+        if (error) reject(attachRoomUrl(error));
         else resolve(value as BrowserForkResult);
+      };
+      const notifyPopupError = (error: unknown): void => {
+        const err = error as { code?: unknown; message?: unknown } | null | undefined;
+        const code = typeof err?.code === 'string' && err.code ? err.code : 'PAGE_FORK_PREPARE_FAILED';
+        const message = typeof err?.message === 'string' && err.message ? err.message : 'The source page could not prepare the copy.';
+        try { popup.postMessage({ ...expected, type: 'error', code, message }, targetOrigin); } catch { /* popup gone */ }
       };
       const receive = async (event: MessageEvent): Promise<void> => {
         const data = event.data;
@@ -233,6 +254,7 @@ export function createBrowserPageForkProvider({
             });
           }
         } catch (error) {
+          notifyPopupError(error);
           finish(error);
         }
       };

@@ -186,7 +186,7 @@ test('Chronolog Desktop multi-browser Chromium E2E: cold-load budget, unified mo
     await connectPane.waitFor({ state: 'visible', timeout: 20_000 });
     const connectText = await connectPane.innerText();
     assert.match(connectText, /Connect an agent/u);
-    if (!/Move to a Shared VM/u.test(connectText)) {
+    if (!/Move to (?:a|an invite-only) Shared VM/u.test(connectText)) {
       assert.equal(await connectPane.getByRole('radio').count(), 0, 'Expected no per-agent picker');
       assert.equal(await connectPane.getByRole('button', { name: 'Copy prompt', exact: true }).isVisible(), true);
     }

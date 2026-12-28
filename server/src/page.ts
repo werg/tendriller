@@ -10,7 +10,7 @@ import { servePageFile, servedVersion, versionFiles, publicationManifest } from 
 import { errorResponse, HttpError, json, readBody, readJson } from "./http";
 import { emojiIconSvg, iconSvg, maskableEmojiIconSvg, maskableIconSvg } from "./inject";
 import { serviceDescriptor } from "./descriptor";
-import { AGENT_SCOPES, SPONSORED_AGENT_SCOPES, accountActive, isTransitoryRoom, agentScopes, allows, authenticateLocalPage, currentPrincipal, localAgentGrant, roleForAgentGrant, scopesForAgentRole, type PageAgentRole, type Principal } from "./access";
+import { AGENT_SCOPES, SPONSORED_AGENT_SCOPES, accountActive, isLinkGatedRoom, isTransitoryRoom, agentScopes, allows, authenticateLocalPage, currentPrincipal, localAgentGrant, roleForAgentGrant, scopesForAgentRole, type PageAgentRole, type Principal } from "./access";
 import { branchesOf, canReadBranch, defaultBranchOf, isLogAdministrator, resolveBranchDelivery } from "./branch-delivery";
 import { logBranchState, roomParticipantInfo, syncForkStatusToParent } from "./log-service";
 import { handleManagement } from "./management";
@@ -856,7 +856,7 @@ async function handleRoomMeta(t: Tendril, req: Request, principal: Principal): P
   const isOwner = allows(principal, "page.owner");
   const snapshot = () => {
     const { participants, participantCap } = roomParticipantInfo(t);
-    const visibility: RoomVisibility = t.db.get<string | null>("room_visibility", null) === "closed"
+    const visibility: RoomVisibility = isLinkGatedRoom(t)
       || !t.db.get<boolean>("open_readers", false)
       ? "closed"
       : "open";
@@ -923,7 +923,10 @@ async function handleRoomMeta(t: Tendril, req: Request, principal: Principal): P
     const sets: string[] = [];
     const binds: unknown[] = [];
     if (nameUpdated !== undefined) { sets.push("name = ?"); binds.push(nameUpdated); }
-    if (visibilityUpdated !== undefined) { sets.push("open_readers = ?"); binds.push(visibilityUpdated === "open" ? 1 : 0); }
+    if (visibilityUpdated !== undefined) {
+      sets.push("open_readers = ?", "summary_json = json_set(COALESCE(summary_json, '{}'), '$.room_visibility', ?)");
+      binds.push(visibilityUpdated === "open" ? 1 : 0, visibilityUpdated);
+    }
     binds.push(t.tid);
     await t.env.ACCOUNTS.prepare(`UPDATE tendrils SET ${sets.join(", ")} WHERE id = ?`).bind(...binds).run().catch(() => {});
   }

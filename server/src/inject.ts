@@ -17,24 +17,29 @@ const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `try{if(localStorage.getItem("tendril:local-removed")!==null&&!new URLSearchParams(location.search).has("_tendril_signin"))return}catch(e){}` +
   `var enc=function(s){return s.split("/").map(encodeURIComponent).join("/")};` +
   `var base=new URL(p.base,location.href),wh=new URL(enc(b.worker),base).href;` +
-  `var ws=(b.wasm||[]).map(function(x){return x.charAt(0)==="/"?new URL(x,location.href).href:new URL(enc(x),base).href});` +
+  `var ws=(b.wasm||[]).map(function(x){return /^https?:\\/\\//i.test(x)?x:x.charAt(0)==="/"?new URL(x,location.href).href:new URL(enc(x),base).href});` +
+  `var skipLate=/^#(?:unlock-page|access-setup|connect|signin)(?:[=?/&]|$)/i.test(location.hash||"");` +
+  `var late=[],eager=[];ws.forEach(function(u){if(/sqlite-cas\\.wasm$/i.test(u)){if(!skipLate)late.push(u)}else eager.push(u)});` +
+  `var planUrls=eager.concat(late);` +
   `var w=new Worker(wh,{type:"module",name:"tendriller-prestart"});` +
   `var buf=[],fail=false,onM=function(e){buf.push(e.data)},onE=function(){fail=true};` +
   `w.addEventListener("message",onM);w.addEventListener("error",onE);` +
   `var pl=null;try{if(c.base)pl=new URL("_tendril/log/page",new URL(c.base,location.href)).href}catch(e){}` +
-  `w.postMessage({protocol:"tendriller/prestart",type:"wasm-plan",urls:ws,pageLogUrl:pl});` +
+  `w.postMessage({protocol:"tendriller/prestart",type:"wasm-plan",urls:planUrls,pageLogUrl:pl});` +
   `if(pl)fetch(pl,{credentials:"same-origin",cache:"no-store"}).then(function(r){return r.ok?r.json():null}).then(` +
     `function(d){try{w.postMessage({protocol:"tendriller/prestart",type:"page-log",url:pl,data:d})}catch(e){}},` +
     `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"page-log",url:pl,data:null})}catch(e){}});` +
-  `var startW=function(u){fetch(u,{mode:"no-cors",credentials:"include",priority:/sqlite-cas\\.wasm$/i.test(u)?"low":"auto"}).then(function(r){` +
+  `var startW=function(u,done){var xorig=new URL(u).origin!==location.origin;` +
+    `fetch(u,{mode:xorig?"cors":"no-cors",credentials:xorig?"same-origin":"include",priority:/sqlite-cas\\.wasm$/i.test(u)?"low":"auto"}).then(function(r){` +
     `if(!r.ok)throw 0;var ct=r.headers.get("Content-Type")||"";` +
     `return typeof WebAssembly.compileStreaming==="function"&&/^application\\/wasm\\b/i.test(ct)` +
       `?WebAssembly.compileStreaming(r):r.arrayBuffer().then(function(a){return WebAssembly.compile(a)})` +
   `}).then(` +
     `function(m){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:m})}catch(e){}},` +
-    `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:null})}catch(e){}})};` +
-  `var late=[];ws.forEach(function(u){if(/sqlite-cas\\.wasm$/i.test(u))late.push(u);else startW(u)});` +
-  `if(late.length){var go=function(){late.forEach(startW)};if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",go,{once:true});else go()}` +
+    `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:null})}catch(e){}}).finally(function(){if(done)done()})};` +
+  `var startedLate=false,goLate=function(){if(startedLate||!late.length)return;startedLate=true;late.forEach(function(u){startW(u)})};` +
+  `var rem=eager.length;eager.forEach(function(u){startW(u,function(){if(--rem===0)goLate()})});` +
+  `if(eager.length===0&&late.length){if(document.readyState==="complete")goLate();else window.addEventListener("load",goLate,{once:true})}` +
   `window.__TENDRIL_PRESTART__={w:w,wh:wh,buf:buf,fail:function(){return fail},off:function(){w.removeEventListener("message",onM);w.removeEventListener("error",onE)}}` +
   `}catch(e){}})()</script>`;
 
@@ -86,6 +91,8 @@ export type InjectConfig = {
   boot?: import("../../contract/index.ts").RuntimeBootHints;
   /** The signed-in viewer's own paranoid notice (paranoid.ts `viewerParanoiaNotice`); never cached. */
   paranoia?: import("../../contract/index.ts").ParanoiaNotice;
+  /** Optional shared static runtime base (`https://static.<PAGE_BASE_DOMAIN>/_tendril/runtime/<id>/`). */
+  sharedRuntimeBase?: string;
 } & ({ publication: PublicationManifest; documentPath: string } | { publication?: null; documentPath: null });
 
 /** Escapes a JSON string for safe inclusion inside a <script> element. */
@@ -107,6 +114,8 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
   const directory = cfg.documentPath === null ? "" : cfg.documentPath.slice(0, cfg.documentPath.lastIndexOf("/") + 1);
   const documentBase = publication ? publication.base + directory.split("/").map(encodeURIComponent).join("/") : cfg.base;
   const runtimeBase = publication?.runtime.base ?? `/_tendril/runtime/${runtimeRelease.id}/`;
+  const scriptRuntimeBase = cfg.sharedRuntimeBase ?? runtimeBase;
+  const scriptCrossOrigin = cfg.sharedRuntimeBase ? ' crossorigin="anonymous"' : "";
   const conf = { id: cfg.id, base: cfg.base, version: cfg.version, documentPath: cfg.documentPath,
     application: cfg.application, ...(cfg.branch ? { branch: cfg.branch } : {}), ...(cfg.iconRaster ? { iconRaster: cfg.iconRaster } : {}),
     ...(cfg.broadcastKeys?.length ? { broadcastKeys: cfg.broadcastKeys } : {}),
@@ -116,6 +125,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
     ...(cfg.boot ? { boot: cfg.boot } : {}),
     ...(cfg.paranoia ? { paranoia: cfg.paranoia } : {}),
+    ...(cfg.sharedRuntimeBase ? { sharedRuntimeBase: cfg.sharedRuntimeBase } : {}),
     ...(pageBrand() ? { brand: pageBrand()! } : {}),
     features: { ...cfg.features, ...publication?.runtime.features }, ...(publication ? { publication } : {}) };
   return (
@@ -129,7 +139,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     // A runtime that fails to load (a transient 5xx on a flaky first visit) is retried with
     // backoff and a visible notice, never left stranded (runtime-retry.ts).
     RUNTIME_RETRY_SCRIPT +
-    `<script defer data-tendril-runtime src="${attr(runtimeBase)}tendril.js"></script>` +
+    `<script defer data-tendril-runtime${scriptCrossOrigin} src="${attr(scriptRuntimeBase)}tendril.js"></script>` +
     // After the runtime tag (already queued), ahead of every page script: a document opened
     // on a device whose page data was removed parses none of the page (see removal-gate.ts).
     REMOVAL_GATE_SCRIPT +

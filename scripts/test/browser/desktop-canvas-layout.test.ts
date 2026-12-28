@@ -203,7 +203,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
   assert.equal(await page.evaluate(() => (window as TaskbarWindow).created), true);
   // In a Shared VM the terminal stack also opens a private terminal: scope is chosen per window
   await page.locator('.tb-pinned [data-launch=open-local-shell]').click();
-  await expect(page.locator('[data-new-private-terminal]')).toHaveText('+ New private terminal');
+  await expect(page.locator('[data-new-private-terminal]')).toHaveText('+ New local terminal');
   await page.locator('[data-new-private-terminal]').click();
   assert.equal(await page.evaluate(() => (window as TaskbarWindow).created), false);
 });

@@ -569,7 +569,12 @@ export function servePageWorker({
               ...(effProcessProofs ? { processProofs: effProcessProofs === true ? {} : effProcessProofs } : {}),
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
-              ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration: configuration as ForkConfiguration, identity, signal: openSignal }) } : {}),
+              ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({
+                configuration: configuration as ForkConfiguration,
+                identity,
+                signal: openSignal,
+                onProgress: stage => { try { self.postMessage?.({ protocol: TAB_OWNER_PROTOCOL, type: 'status', stage }); } catch {} },
+              }) } : {}),
               // The peer mesh: links signed and signalled here, connected by the tab (none when
               // the tab has no WebRTC: `rtc: false` in the configuration it hands over)
               peers: configuration.rtc === false ? false : { endpoint: rtcEndpoint },

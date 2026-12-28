@@ -766,6 +766,8 @@ export interface PrivateAppApi {
   switchBranch(branch: string): void;
   readonly definition: unknown;
   registerDefinition(definition: unknown): void;
+  registerDefinitionLoader?(loader: () => Promise<unknown>): void;
+  loadDefinition?(): Promise<unknown>;
   registerObservations(observations: unknown): void;
   takeOwner(options?: { applicationId?: string }): BrowserOwnerAttachment | null;
 }
@@ -792,7 +794,7 @@ function preloadExternalImports(files: Map<string, LoadedReleaseFile>, absBaseUr
   const externalImport = /\b(?:from|import)\s*['"]([^'"]+)['"]/gu;
   const urls = new Set<string>();
   for (const [path, file] of files) {
-    if (!/\.m?js$/u.test(path)) continue;
+    if (!/\.m?js$/u.test(path) || path === 'domain.mjs') continue;
     const text = decoder.decode(file.bytes);
     externalImport.lastIndex = 0;
     let m: RegExpExecArray | null;
@@ -965,6 +967,7 @@ export async function bootPrivateApp({
     : null;
 
   let registeredDefinition: unknown = null;
+  let definitionLoader: (() => Promise<unknown>) | null = null;
   let ownerHandedOff = false;
 
   const switchBranch = (targetBranch: string) => {
@@ -993,6 +996,14 @@ export async function bootPrivateApp({
     switchBranch,
     get definition() { return registeredDefinition; },
     registerDefinition(def: unknown) { registeredDefinition = def; },
+    registerDefinitionLoader(loader: () => Promise<unknown>) { definitionLoader = loader; },
+    async loadDefinition() {
+      if (registeredDefinition) return registeredDefinition;
+      if (!definitionLoader) return null;
+      const loaded = await definitionLoader();
+      if (loaded && !registeredDefinition) registeredDefinition = loaded;
+      return registeredDefinition ?? loaded ?? null;
+    },
     registerObservations(obs: unknown) {
       if (obs && typeof obs === 'object') {
         void session.extensions?.call?.('observations.configure', [obs]).catch(() => {});

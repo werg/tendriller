@@ -233,7 +233,7 @@ export function connectLocalApps({ page, open, close, windows, focus, shared, op
     (button.querySelector('.app-name') as Element).textContent = spec.title;
     if (spec.seats) {
       button.classList.add('sim-launch');
-      button.title = 'Play solo in your Private VM, or multiplayer in a Shared VM.';
+      button.title = 'Play solo in this browser, or multiplayer in a Public or Invite-only Shared VM.';
     }
     button.onclick = () => launch(spec.id).catch(showError);
     button.hidden = button.disabled = false;

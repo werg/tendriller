@@ -772,8 +772,9 @@ export async function handleStatelessLogRoute(
 
 /** What D1 says of the page after an authority change, under the mark that names the change. */
 const authorityStatement = (env: Env, tid: string, after: AuthorityRegisters, mark: string) =>
-  env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers=?,open_writers=?,paranoid=?,authority_mark=? WHERE id=?')
-    .bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), +registersParanoid(after), mark, tid);
+  env.ACCOUNTS.prepare(
+    `UPDATE tendrils SET open_readers=CASE WHEN json_extract(summary_json, '$.room_visibility')='closed' THEN 0 ELSE ? END,open_writers=?,paranoid=?,authority_mark=? WHERE id=?`,
+  ).bind(+openReads(openRolesOf(after)), +openWrites(openRolesOf(after)), +registersParanoid(after), mark, tid);
 /** Who takes part, and who does through an organization, as an authority change left it. */
 const memberStatements = (env: Env, tid: string, genesis: DomainLogGenesis, before: AuthorityRegisters, after: AuthorityRegisters, now = Date.now()) => [
   ...participantStatements(env.ACCOUNTS, tid, memberAccountIds(genesis, before), memberAccountIds(genesis, after), now),

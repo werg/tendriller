@@ -37,7 +37,7 @@ import {
   type LogServiceMethod,
 } from '@chronolog/peer-session/log-service';
 import { knownPageBuiltins, pageBuiltins } from './log-builtins';
-import { accountActive, authenticateLocalPage, currentPrincipal, isTransitoryRoom, requireNotRemoved, type PagePrincipal, type Principal } from './access';
+import { accountActive, authenticateLocalPage, currentPrincipal, isLinkGatedRoom, isTransitoryRoom, requireNotRemoved, type PagePrincipal, type Principal } from './access';
 import { ephemeralExpiry } from './lifetime';
 import type { RoomStyle, RoomVisibility } from './owner-pages';
 import { HttpError, json, readJson } from './http';
@@ -520,7 +520,7 @@ export async function syncForkStatusToParent(
   // As the room's own metadata reports it (page.ts `handleRoomMeta`): a page nobody may read
   // anonymously is closed, whether or not it ever set a room visibility (an ordinary private copy)
   const visibility: RoomVisibility = overrides.visibility
-    ?? (tendril.db.get<string | null>('room_visibility', null) === 'closed' || !tendril.db.get<boolean>('open_readers', false) ? 'closed' : 'open');
+    ?? (isLinkGatedRoom(tendril) || !tendril.db.get<boolean>('open_readers', false) ? 'closed' : 'open');
   const { participants, participantCap } = roomParticipantInfo(tendril);
   const name = overrides.name ?? tendril.db.get<string>('name', 'Shared Room');
   const description = overrides.description !== undefined
@@ -1225,7 +1225,10 @@ export async function logBranchState(tendril: Tendril): Promise<LogBranchState |
  * the page's public assets and tells Home), equal to the log's open roles.
  */
 function noteOpenRoles(tendril: Tendril, openRoles: readonly string[]): void {
-  const readers = openReads(openRoles), writers = openWrites(openRoles);
+  // Link-gated rooms (`room_visibility === 'closed'`) keep @anyone reader on the log so /s/<key>/
+  // link holders can sync, while the host enforces the link gate via open_readers = false.
+  const readers = isLinkGatedRoom(tendril) ? false : openReads(openRoles);
+  const writers = openWrites(openRoles);
   if (tendril.db.get<boolean>('open_readers', false) === readers && tendril.db.get<boolean>('open_writers', false) === writers) return;
   tendril.db.set('open_readers', readers);
   tendril.db.set('open_writers', writers);
@@ -1800,7 +1803,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
         room: {
           participants: roomInfo.participants,
           participantCap: roomInfo.participantCap,
-          visibility: tendril.db.get<string | null>('room_visibility', null) === 'closed' ? 'closed' : 'open',
+          visibility: isLinkGatedRoom(tendril) ? 'closed' : 'open',
           transitory,
         },
       } : {}),

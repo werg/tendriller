@@ -114,7 +114,7 @@ export function createVmHubController(ctx: VmHubContext) {
     const roomMeta = getRoomMeta();
     const visBtn = $('instance-vis-toggle');
     if (visBtn && roomMeta) {
-      visBtn.textContent = roomMeta.visibility === 'closed' ? 'Visibility: Closed (Invite only)' : 'Visibility: Open (Public)';
+      visBtn.textContent = roomMeta.visibility === 'closed' ? 'Visibility: Invite-only (link)' : 'Visibility: Public (listed)';
     }
     const copyUrl = () => {
       const current = getRoomMeta();
@@ -220,7 +220,7 @@ export function createVmHubController(ctx: VmHubContext) {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         setRoomMeta(await res.json());
         updateRoomMetaControls();
-        toast(nextVis === 'open' ? 'Shared VM is now open and listed publicly' : 'Shared VM is now invite-only (private link)', { tone: 'ok' });
+        toast(nextVis === 'open' ? 'Shared VM is now Public (listed in Shared VMs)' : 'Shared VM is now Invite-only (unlisted; link required)', { tone: 'ok' });
       } catch (err) {
         toast((err as Error | undefined)?.message ?? 'Could not change Shared VM visibility', { tone: 'warn' });
       } finally {
@@ -232,10 +232,10 @@ export function createVmHubController(ctx: VmHubContext) {
   const resetPrivateBtn = $('instance-reset-private');
   if (resetPrivateBtn) {
     resetPrivateBtn.addEventListener('click', async () => {
-      if (!confirm('Reset your Private VM? This clears your local persisted files, terminal state, and customizations in this browser.')) return;
+      if (!confirm('Reset your Personal desktop? This clears your browser-local files, terminal state, and customizations.')) return;
       resetPrivateBtn.disabled = true;
       try {
-        await activity.track('Private VM', () => ensureLocalSandboxBranch().reset(), { detail: 'Resetting your private VM…' });
+        await activity.track('Personal desktop', () => ensureLocalSandboxBranch().reset(), { detail: 'Resetting your personal desktop…' });
         saveCachedPrivateMeta(null);
         clearSavedPrivateWindows();
         metaFormDirty = false;
@@ -247,7 +247,7 @@ export function createVmHubController(ctx: VmHubContext) {
         if ($('instance-name')) $('instance-name').value = title;
         if ($('instance-description')) $('instance-description').value = '';
         syncWindows();
-        toast('Private VM reset to a fresh state', { tone: 'ok' });
+        toast('Personal desktop reset to a fresh state', { tone: 'ok' });
       } catch (err) {
         toast((err as Error | undefined)?.message ?? 'Reset failed', { tone: 'warn' });
       } finally {
@@ -285,7 +285,8 @@ export function createVmHubController(ctx: VmHubContext) {
     } catch { /* silent background stats refresh */ }
   };
 
-  setTimeout(() => { void refreshSharedVmStats(); }, 900);
+  const saveData = Boolean((navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData);
+  if (!saveData) setTimeout(() => { void refreshSharedVmStats(); }, 3_500);
   // A returning tab asks again itself (below); this keeps a window left open from going stale
   setInterval(() => { void refreshSharedVmStats(); }, 5 * 60_000);
   document.addEventListener('visibilitychange', () => {
@@ -321,7 +322,7 @@ export function createVmHubController(ctx: VmHubContext) {
       visibility: 'closed',
       participantCap: 10,
       ...(style ? { style: style as ForkStyle } : {}), // normalized by appearance.mjs
-    }), { detail: 'Launching invite-only VM with your Private files…' });
+    }), { detail: 'Launching invite-only Shared VM with your local files…' });
   };
 
   const claimPermanentVm = async () => {

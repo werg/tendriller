@@ -204,6 +204,31 @@ it('creates anonymous open & closed transitory shared rooms, syncs room-meta to 
   expect([401, 403]).toContain((await req(`${closedOrigin}/_tendril/log/page`)).status);
   expect((await req(closedRoom.page_url)).status).toBe(200);
   expect((await req(`${closedRoom.page_url}_tendril/log/page`)).status).toBe(200);
+
+  // Regression: opening the closed room's log with @anyone: reader (so /s/<key>/ invite visitors can sync)
+  // must NOT overwrite open_readers to true in DO/D1 or expose the bare URL.
+  const closedRoomFull = closedRoom as { id: string; page_url: string; visibility: string };
+  const closedInviteHost = connectLogService(`${closedRoomFull.page_url}_tendril/log`, {
+    fetch: (input, init) => req(typeof input === 'string' ? input : String(input), {
+      ...init,
+      headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: closedOrigin },
+    }),
+  });
+  await createLog(closedInviteHost, {
+    creator: createLogIdentity(),
+    grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
+  });
+  const afterOpen = await inDO(closedRoomFull.id, t => ({
+    openReaders: t.db.get<boolean>('open_readers', false),
+    visibility: t.db.get<string | null>('room_visibility', null),
+  }));
+  expect(afterOpen).toEqual({ openReaders: false, visibility: 'closed' });
+  const d1Closed = await env.ACCOUNTS.prepare('SELECT open_readers FROM tendrils WHERE id = ?').bind(closedRoomFull.id).first<{ open_readers: number }>();
+  expect(d1Closed?.open_readers).toBe(0);
+  expect([401, 403]).toContain((await req(`${closedOrigin}/`)).status);
+  expect([401, 403]).toContain((await req(`${closedOrigin}/_tendril/log/page`)).status);
+  expect((await req(closedRoomFull.page_url)).status).toBe(200);
+  expect((await req(`${closedRoomFull.page_url}_tendril/log/page`)).status).toBe(200);
 });
 
 it('enforces a soft simultaneous participant cap with rejoin grace and syncs live counts to the parent', async () => {
