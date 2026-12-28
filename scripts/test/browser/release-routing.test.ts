@@ -185,12 +185,14 @@ test('a participant routed to supervisor can explicitly open main and reload it'
   const reads = await page.evaluate(async () => {
     const loaderUrl: string = '/loader.mjs';
     const { waitForEncryptedPublication } = await import(loaderUrl);
-    let notify: (() => void) | undefined;
+    // As a session does: every listener hears a change
+    const listeners = new Set<() => void>();
+    const notify = () => { for (const listener of listeners) listener(); };
     let first: ((value: unknown) => void) | undefined;
     let calls = 0;
     const listed = { default: { branches: { main: { current: { files: [] } } } } };
     const session = {
-      onChange(listener: () => void) { notify = listener; return () => {}; },
+      onChange(listener: () => void) { listeners.add(listener); return () => listeners.delete(listener); },
       extensions: {
         async call() {
           calls++;
@@ -200,7 +202,7 @@ test('a participant routed to supervisor can explicitly open main and reload it'
       },
     };
     const pending = waitForEncryptedPublication(session, { timeoutMs: 1000 });
-    notify?.();
+    notify();
     first?.({ publicationsByGroup: { default: { branches: {} } } });
     const found = await pending;
     return { calls, readable: Boolean(found?.default.branches.main) };
@@ -396,6 +398,49 @@ test('an open private page switches to a private release published after it, tho
   await page.locator('#note').press('Delete');
   await page.waitForFunction(() => (window as unknown as RoutingWindow).reloads === 1);
 });
+
+for (const when of ['before the boot', 'while the release opens', 'never'] as const) {
+  test(`a private release published ${when === 'never' ? 'never: opening reads the list once' : `${when} is noticed with no further change`}`, async t => {
+    const page = await browser.newPage();
+    t.after(() => page.close());
+    const scripts = { ...await loaderScripts() };
+    const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+      <main id="app"></main><script type="module">
+      import { bootPrivateApp, waitForEncryptedPublication } from './loader.mjs';
+      const when = ${JSON.stringify(when)};
+      window.lists = 0; window.announced = [];
+      window.tendril = { publication: { hold: () => () => {}, onBeforeReload: () => () => {}, privateRelease: newer => window.announced.push(newer) } };
+      const release = n => ({ entry: 'app.mjs', files: [], treeRoot: 'tree:sha256-' + String(n).repeat(64) });
+      // A notice reaches only who is subscribed when it is sent
+      let current = release(1); const listeners = new Set();
+      const publish = () => { current = release(2); for (const l of listeners) l({ kind: 'materialized', changedTopics: ['tendriller.releases'] }); };
+      const code = 'export function mount(root) { root.textContent = "Mounted"; }';
+      const session = { onChange(l) { listeners.add(l); return () => listeners.delete(l); }, extensions: { async call(method, [args] = []) {
+        if (method === 'privatePub.list') { window.lists++; return { publicationsByGroup: { default: { defaultBranch: 'main', branches: { main: { current } } } } }; }
+        if (method !== 'privatePub.open') return null;
+        if (when === 'while the release opens' && args.release.treeRoot === release(1).treeRoot) publish();
+        return { ...args.release, files: [{ path: 'app.mjs', bytes: new TextEncoder().encode(code), type: 'text/javascript' }], params: {}, css: [], lazy: [] };
+      } } };
+      // As the shell boots: it waits for a readable release, then boots from that list
+      const publicationsByGroup = await waitForEncryptedPublication(session);
+      if (when === 'before the boot') publish();
+      await bootPrivateApp({ session, publicationsByGroup });
+      window.booted = true;
+      </script>`;
+    await page.route('https://private-during.test/**', route => {
+      const script = scripts[new URL(route.request().url()).pathname];
+      return route.fulfill({ contentType: script ? 'text/javascript' : 'text/html', body: script ?? html });
+    });
+    await page.goto('https://private-during.test/');
+    await page.waitForFunction(() => Boolean((window as unknown as RoutingWindow).booted));
+    const seen = () => page.evaluate(() => {
+      const win = window as unknown as { lists: number; announced: boolean[] };
+      return { lists: win.lists, announced: win.announced };
+    });
+    if (when !== 'never') await page.waitForFunction(() => (window as unknown as { announced: boolean[] }).announced.includes(true), null, { timeout: 5_000 });
+    else assert.deepEqual(await seen(), { lists: 1, announced: [] });
+  });
+}
 
 test('a private page that missed two releases opens the newest, never the one between', async t => {
   const page = await browser.newPage();
