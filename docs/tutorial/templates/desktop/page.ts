@@ -1340,13 +1340,9 @@ const boot = async () => {
   mountRefusals({ log: refusals, dismiss: id => session.refusedWrites.dismiss(id), sendAgain: id => session.refusedWrites.sendAgain(id), button: $('sb-refused') as HTMLButtonElement, count: $('refused-count'), list: $('refused-list'), clear: $('refused-clear'), toast });
   const minimized = new Set<string>(); // off stage until focused again (Alt+Shift+H, desktop-a11y.ts)
   let privateWorkspaceHydrated = false;
-  const identityPublicKey = (identity: unknown): string | undefined =>
-    identity && typeof identity === 'object' && 'publicKey' in identity && typeof identity.publicKey === 'string'
-      ? identity.publicKey
-      : undefined;
   const partHere = (win: PageWindow) => partOfWindow(win, { opened: openedHere, inlineApps: INLINE_APP_IDS,
-    // A page session's identity is its hex.
-    me: [names?.account, session?.publicKeyHex, identityPublicKey(session?.identity)] });
+    // Owners and seats are principals (`myDeviceId`), never the device's signing key
+    me: [names?.account, myDeviceId()] });
   // What this visitor does with each window: shown (read its state), acting on it (run steps here),
   // Verify. A shown window holds a lease on its topic (demand.ts).
   // Its `verify` takes a target or none.
@@ -1438,7 +1434,7 @@ const boot = async () => {
     normalizeMountPath,
     nudgeEgress: () => {
       if (snapshot?.trees) egress?.setTrees?.(snapshot.trees);
-      const curOwner = names?.account || session?.publicKeyHex;
+      const curOwner = names?.account || myDeviceId();
       if (curOwner) egress?.setOwner?.(curOwner);
       return egress?.nudge?.() ?? { ready: false, activeCount: 0 };
     },
@@ -1987,7 +1983,7 @@ const boot = async () => {
           controller = partHere(win) ? (live() as unknown as WindowController) : (mountObservedWindow(body, win, {
             // An app is always updated with its window.
             live: live as unknown as () => Pane, isPart: partHere, previews: signedPictures,
-            who: id => keyName(id, { me: session?.publicKeyHex }),
+            who: id => keyName(id, { me: myDeviceId() }),
             sizeBytes: appManifestOf(win.appName ?? '')?.assetBytes ?? null,
             open: () => { openedHere.add(win.id); mounted.get(win.id)?.controller.start?.(); focusAnyWindow(win); },
           }) as unknown as WindowController);
@@ -3412,7 +3408,7 @@ const boot = async () => {
       who: () => shortWho(),
       // Comparison forks left running are found among this device's forks (notebook-host.ts).
       list: async mode => Object.fromEntries((mode === 'private' ? localProcesses(place) : sharedProcesses()).map(p => [p.pid, p])),
-      deviceKey: () => session?.publicKeyHex ?? null,
+      deviceKey: () => myDeviceId() ?? null,
       // Bytes of the Python image and packages a cold kernel start downloads (shown under the cell).
       onContentProgress: (_mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
       signals: (session.signals ?? null) as unknown as NotebookOptions['signals'],

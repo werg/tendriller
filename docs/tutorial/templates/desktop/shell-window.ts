@@ -786,8 +786,8 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       let lastProgressAt = Date.now();
       const myIds = () => {
         const activeSession = getSession?.();
-        // Both are hex; an identity's key may be typed as bytes elsewhere
-        return [activeSession?.publicKeyHex, activeSession?.identity?.publicKey].filter(Boolean) as string[];
+        // A process is owned by a principal (`identity.id`)
+        return [(activeSession?.identity as { id?: string } | undefined)?.id, activeSession?.publicKeyHex].filter(Boolean) as string[];
       };
       const progressSigOf = (proc: ProcRecord | null | undefined) => `${proc?.step ?? -1}:${proc?.status ?? ''}:${proc?.waitReason ?? ''}:${outputLength(proc)}:${proc?.httpRequest?.id ?? ''}`;
       const checkJobHealth = (proc: ProcRecord | null | undefined) => {
