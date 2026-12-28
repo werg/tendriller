@@ -9,11 +9,11 @@
 //
 // From Chronolog 0.4 on the ban alone does all of this, for every administrator: then the group goes
 // from here, with contract/removed-group.ts and server/src/removed-accounts.ts.
-import { authorityStateOf, capable, principalOfSubject, undominated } from '@chronolog/peer-session';
+import { capable, principalOfSubject } from '@chronolog/peer-session';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import type { LogApplicationSession } from './log-primitives.ts';
-import { OWNERS_GROUP, PAGE, accountRoleOf, accountSubject, liveGrants, registersOf, replaceGrantAssertions, strongestRole, submitAssertions } from './log-grants.ts';
+import { OWNERS_GROUP, PAGE, accountRoleOf, accountSubject, liveGrants, outranks, registersOf, replaceGrantAssertions, strongestRole, submitAssertions } from './log-grants.ts';
 import { PERSON_ACCOUNT, homeListsAccount } from './log-home-delegation.ts';
 import { REMOVED_GROUP } from '../contract/removed-group.ts';
 
@@ -46,10 +46,9 @@ export function requireOutranks(app: LogApplicationSession, subject: string, doi
       : null;
   const subjectId = accountId === null ? principalOfSubject(deviceSubjectOf(subject)) : null;
   const devices = app.members().filter(m => (accountId === null ? m.principalHex === subjectId : m.accountId === accountId));
-  const state = authorityStateOf(app.genesis, regs);
   const me = deviceSubjectOf(app.publicKeyHex);
   const at = Date.now();
-  if (![...(accountId === null ? [] : [accountSubject(accountId)]), ...devices.map(m => deviceSubjectOf(m.principalHex))].some(s => undominated(state, me, s, at) !== null)) return;
+  if (![...(accountId === null ? [] : [accountSubject(accountId)]), ...devices.map(m => deviceSubjectOf(m.principalHex))].some(s => outranks(app.genesis, regs, s, me, at))) return;
   const owner = devices.some(m => m.role === 'owner') || accountRoleOf(regs, accountId) === 'owner';
   throw refused('OUTRANKED', owner ? `Only an owner can ${doing} an owner.` : `This person can do more on this page than you, so only an owner can ${doing} them.`);
 }

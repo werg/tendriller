@@ -28,8 +28,6 @@ const {
   createLog,
   createLogIdentity,
   notaryPolicy,
-  createBuiltinRuntime,
-  machineProvider,
 } = await import('@chronolog/peer-session/log-service');
 const {
   seedStandardModules,
@@ -156,7 +154,6 @@ async function bootSandbox() {
     identity,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
     derive: { policy: { mode: 'execute' } },
   });
   await app.sync();

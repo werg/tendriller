@@ -4,7 +4,6 @@
 // produced by `app.show(...)`). This page verifies the log's signed root, signer steps from genesis,
 // vote signatures, and Merkle state-tree proofs using `@chronolog/peer-session/approval-window` (`checkedRows`).
 // Nothing is sent anywhere: this page is static, and the service never verifies on anyone's behalf.
-import { RECEIPT_VERIFIER_CAS_REF } from '@chronolog/peer-session/proofs';
 import { checkedRows } from '@chronolog/peer-session/approval-window';
 import { bytesToHex, decodeKernelCbor } from '@chronolog/peer-session';
 
@@ -83,4 +82,3 @@ $<HTMLInputElement>('#file').addEventListener('change', async () => {
   $<HTMLTextAreaElement>('#packet').value = await file.text();
   void verify($<HTMLTextAreaElement>('#packet').value);
 });
-$('#pinned').textContent = RECEIPT_VERIFIER_CAS_REF;

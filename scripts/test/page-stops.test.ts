@@ -19,9 +19,9 @@ import { pageSession } from '../../session/page-session.ts';
 import { friendlyError } from '../../docs/tutorial/templates/desktop/friendly-failures.ts';
 import { mountStoppedNotice, sentTime } from '../../docs/tutorial/templates/desktop/stopped-notice.ts';
 import { miniDocument } from './helpers/mini-dom.ts';
-import { blockReceiptVerifier, failingProofs, STOPPING_WASM } from './helpers/stopping-program.ts';
+import { blockProofVerifier, failingProofs, STOPPING_WASM } from './helpers/stopping-program.ts';
 
-blockReceiptVerifier();
+blockProofVerifier();
 
 const STOPS = 'check > /mnt/checked';
 

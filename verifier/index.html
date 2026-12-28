@@ -17,7 +17,7 @@ pre{overflow:auto;background:color-mix(in srgb,var(--ink) 5%,transparent);paddin
 </style></head>
 <body><main>
 <header><h1>Verify an observation</h1>
-<p class="muted">Check a result a Tendril shared: which log it came from, which signed facts it covers, and that its pinned programs (or a proof) produce exactly that result. Verification runs in this browser. Nothing you paste leaves it.</p></header>
+<p class="muted">Check a result a Tendril shared: which log it came from, and that the log's signers signed the state that holds it. Verification runs in this browser. Nothing you paste leaves it.</p></header>
 <section>
 <form id="form">
   <label for="packet">Certificate packet (a page's "Download certificate" file)</label>
@@ -29,7 +29,6 @@ pre{overflow:auto;background:color-mix(in srgb,var(--ink) 5%,transparent);paddin
 </form>
 </section>
 <section id="result" aria-live="polite"><p class="muted">No certificate checked yet.</p></section>
-<footer><small>Proofs are checked with the pinned sequence verifier <code id="pinned"></code>. Replay discloses the facts a certificate covers to whoever holds it.</small></footer>
 </main>
 <script type="module" src="./verifier.mjs"></script>
 </body></html>

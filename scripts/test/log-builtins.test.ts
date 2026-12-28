@@ -83,11 +83,11 @@ test('a prefetch nobody waits on shows nothing, a required load shows until read
   assert.deepEqual(watch.state(), []);
   assert.deepEqual(seen.map((view: readonly WaitedBuiltin[]) => view.map(v => v.phase)), [['fetching'], []]);
 
-  // The machine prefetches (`recent`), then a fold needs it: it shows from the use on
-  runtime.set('chronolog:machine', { phase: 'fetching', reason: 'recent' });
+  // It prefetches (`recent`), then a fold needs it: it shows from the use on
+  runtime.set('chronolog:sqlite', { phase: 'fetching', reason: 'recent' });
   assert.deepEqual(watch.state(), []);
-  runtime.use('chronolog:machine');
-  assert.equal(watch.state()[0].label, 'the Linux machine');
+  runtime.use('chronolog:sqlite');
+  assert.equal(watch.state()[0].phase, 'fetching');
   watch.close();
 });
 

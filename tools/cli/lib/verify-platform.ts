@@ -196,9 +196,6 @@ export async function loadLocalPlatformManifest(pathOrDir: string) {
 function diskPathForPlatformFile(buildDir: string, runtimeId: string, urlPath: string): string {
   const pub = join(buildDir, 'server/public');
   if (urlPath === '/verify/') return join(pub, 'verify/index.html');
-  if (urlPath === '/_tendril/receipt-verifier.wasm' || urlPath === '/_tendril/receipt-verifier-metered.wasm') {
-    return join(pub, 'verify/receipt-verifier.wasm');
-  }
   if (urlPath.startsWith('/_tendril/sdk/')) {
     return join(pub, '_tendril/runtime', runtimeId, 'sdk', urlPath.slice('/_tendril/sdk/'.length));
   }

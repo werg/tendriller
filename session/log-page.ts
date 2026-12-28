@@ -229,8 +229,8 @@ async function readJson(response: Response): Promise<unknown> {
 /**
  * How this device runs derivations, added to whom it believes (`pageDerive`): a run lane stops an
  * aborted one-shot run at once (`createBrowserWasiRunLane` in a Worker, `createNodeWasiRunLane` in
- * Node), and `processProofs` checks process proofs (its `loadVerifier` is called when a proof is
- * first checked, never at open).
+ * Node), and `processProofs` checks process proofs (the verifier loads with
+ * the first proof, never at open).
  */
 export function pageRunOptions(derive: DeriveOptions | null | undefined, { runLane, processProofs }: PageRunSetting = {}): DeriveOptions | null | undefined {
   if (!runLane && !processProofs) return derive;
@@ -721,13 +721,13 @@ export function lendSandbox<T extends ReducerSandbox>(sandbox: T): { readonly sa
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, jetRegistry, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
   deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }: OpenLogPageOptions): Promise<OpenedLogPage> {
   // Whom this device believes about machine runs (`chronolog:derive`)
-  // An auditor recomputes without trusting a checkpoint or native accelerator.
+  // An auditor recomputes, and trusts no checkpoint.
   if (compute !== undefined && (givenDerive !== undefined || compute !== 'audit'))
     throw Object.assign(Error('Choose compute audit or an explicit derive policy.'), { code: 'PAGE_COMPUTE_INVALID' });
   const isBuilderKey = (key: unknown): key is string => typeof key === 'string' && /^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/u.test(key);
@@ -782,10 +782,9 @@ export async function openLogPage({
     ...(residentTopics !== undefined && { residentTopics }),
     ...(idlePrefetch !== undefined ? { idlePrefetch } : {}),
     ...(sandbox ? { sandbox } : {}),
-    ...(jetRegistry !== undefined ? { jetRegistry } : {}),
     ...(derive ? { derive } : {}),
     ...(compute === 'audit'
-      ? { auditMode: true, checkpoints: { trust: 'none' as const, publishEvery: 0 } }
+      ? { checkpoints: { trust: 'none' as const, publishEvery: 0 } }
       : checkpoints
         ? { checkpoints: checkpoints.publishEvery === undefined && checkpoints.minIntervalMs === undefined ? { ...PAGE_CHECKPOINTS, ...checkpoints } : checkpoints }
         : { checkpoints: PAGE_CHECKPOINTS }),

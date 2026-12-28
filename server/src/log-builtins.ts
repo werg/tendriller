@@ -1,11 +1,9 @@
 // The heavy builtins a page's programs use, as the host announces them before the page's Worker
-// asks: Chronolog loads `chronolog:sqlite` (SQLite-CAS, ~1.3 MB of WASM) and `chronolog:machine`
-// lazily, the first time a program needs one. For a page whose own programs use SQL or run a
-// machine, the host names them in the log's boot answer
+// asks: Chronolog loads `chronolog:sqlite` (SQLite-CAS, ~1.3 MB of WASM) lazily, the first time a
+// program needs it. For a page whose own programs use SQL or run processes, the host names it in the log's boot answer
 // (`LogService({ prefetch })` -> `BootResponse.prefetch`), so the Worker can start loading
-// them beside the boot.
-// A page whose programs use neither never downloads them at boot; the device still loads them the
-// moment a binding needs one.
+// it beside the boot.
+// Any other page never downloads it at boot; the device still loads it the moment a binding needs it.
 //
 // The host reads what it can see: the log's bindings (authority registers, public on every page) and
 // the public module sources they import (page reducers are public content, also on private pages).
@@ -15,7 +13,7 @@ import type { Tendril } from './tendril';
 import { boundImageRoots, notePageImages, releasePageSharedRoots } from './shared-content';
 import { logServiceHost, pageLogId } from './log-service';
 
-export type ProvidedBuiltin = 'chronolog:sqlite' | 'chronolog:machine';
+export type ProvidedBuiltin = 'chronolog:sqlite';
 
 /** Specifiers whose import means a program uses SQLite-CAS (the standard modules built on it included). */
 const SQL_SPECIFIERS: ReadonlySet<string> = new Set(['chronolog:sqlite', 'chronolog/sql', 'chronolog/sqlite-helpers', 'chronolog/registry']);
@@ -38,7 +36,7 @@ export interface BindingLike {
   readonly programHash: string;
 }
 
-/** A binding that may run a machine: its config declares derivations (`config.derive.descriptors`). */
+/** A binding that may run processes: its config declares derivations (`config.derive.descriptors`). */
 function derives(binding: BindingLike): boolean {
   const derive = (binding.config as { derive?: { descriptors?: unknown } } | null | undefined)?.derive;
   return derive !== null && typeof derive === 'object' && derive.descriptors !== undefined && derive.descriptors !== null;
@@ -46,7 +44,7 @@ function derives(binding: BindingLike): boolean {
 
 /**
  * Which builtins the page's programs use: SQLite when a counted binding's module closure imports
- * SQL, the machine when one declares derivations (a machine run also needs SQLite's records).
+ * SQL or when it declares derivations (whose records are SQLite's).
  * `read(hash)` returns a module's public bytes, or null when the host does not hold them.
  */
 export async function bindingsBuiltins(bindings: Iterable<BindingLike>, read: (hash: string) => Promise<Uint8Array | null>): Promise<ProvidedBuiltin[]> {
@@ -55,7 +53,7 @@ export async function bindingsBuiltins(bindings: Iterable<BindingLike>, read: (h
   let scanned = 0;
   for (const binding of bindings) {
     if (binding.topic.startsWith('$') || SKIPPED_TOPICS.has(binding.topic)) continue;
-    if (derives(binding)) { found.add('chronolog:machine'); found.add('chronolog:sqlite'); }
+    if (derives(binding)) found.add('chronolog:sqlite');
     if (found.has('chronolog:sqlite')) continue;
     const resolve = (spec: string) => CAS_REF_RE.test(spec) ? spec : Object.hasOwn(binding.imports, spec) ? binding.imports[spec]! : undefined;
     const queue = [binding.module], seen = new Set<string>();

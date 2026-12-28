@@ -1,7 +1,6 @@
 // Heavy builtins a page's programs load on demand (`builtins.*` owner methods).
 //
-// Chronolog loads `chronolog:sqlite` (SQLite-CAS) and `chronolog:machine` (a machine's emulator and
-// images) the first time a program needs one, or earlier when a hint asks (`app.builtins`, a
+// Chronolog loads `chronolog:sqlite` (SQLite-CAS) the first time a program needs it, or earlier when a hint asks (`app.builtins`, a
 // `BuiltinRuntime`; docs/PERFORMANCE.md "Lazy builtins" in Chronolog). The tab shows a builtin only
 // while someone waits on it: a fold or read needed it (a `required` load), so the page's state stops
 // at that fact until it is ready. A prefetch nobody waits on (the log's declared bindings, the
@@ -12,18 +11,18 @@ import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
 
 export type { LogApplicationSession, OwnerAccess };
 export type BuiltinRuntime = LogApplicationSession['builtins'];
-/** One part of a builtin as Chronolog loads it: its code, or content it reads. */
+/** How far a builtin has loaded. */
 export type BuiltinLoadState = ReturnType<BuiltinRuntime['state']>[number];
 export type ProvidedBuiltin = BuiltinLoadState['builtin'];
 
 /** A builtin someone waits on, as the tab shows it. */
 export interface WaitedBuiltin {
   readonly builtin: string;
-  /** For people: "SQL", "the Linux machine". */
+  /** For people: "SQL". */
   readonly label: string;
   readonly phase: 'fetching' | 'compiling' | 'failed';
   readonly loadedBytes: number;
-  /** Null while any part's size is unknown. */
+  /** Null while the size is unknown. */
   readonly totalBytes: number | null;
   readonly error: string | null;
 }
@@ -36,37 +35,15 @@ export interface BuiltinsNotice {
 /** What the tab says while a builtin loads, in words a person reads. */
 const LABELS: Readonly<Record<string, string>> = Object.freeze({
   'chronolog:sqlite': 'SQL',
-  'chronolog:machine': 'the Linux machine',
 });
 
-/**
- * Builtins someone waits on, as the tab shows them: `{ builtin, label, phase, loadedBytes,
- * totalBytes, error }` with phase `fetching | compiling | failed`. Code and content of one builtin are
- * summed ("34 of 52 MB"); a content prefetch that was cancelled is not a failure.
- */
+/** Builtins someone waits on, as the tab shows them; one that is ready is not among them. */
 export function waitedBuiltins(states: readonly BuiltinLoadState[], waited: Iterable<string>): WaitedBuiltin[] {
-  const view: WaitedBuiltin[] = [];
-  for (const builtin of waited) {
-    const parts = states.filter(
-      (s) => s.builtin === builtin && !(s.kind === 'content' && s.phase === 'failed' && s.error === 'aborted'),
-    );
-    const failed = parts.find((s) => s.phase === 'failed');
-    const phase = failed
-      ? 'failed'
-      : parts.some((s) => s.phase === 'fetching')
-        ? 'fetching'
-        : parts.some((s) => s.phase === 'compiling')
-          ? 'compiling'
-          : 'ready';
-    if (phase === 'ready') continue;
-    const loadedBytes = parts.reduce((n, s) => n + s.loadedBytes, 0);
-    const totalBytes = parts.reduce<number | null>(
-      (n, s) => (n === null || s.totalBytes === null ? null : n + s.totalBytes),
-      0,
-    );
-    view.push(Object.freeze({ builtin, label: LABELS[builtin] ?? builtin, phase, loadedBytes, totalBytes, error: failed?.error ?? null }));
-  }
-  return view;
+  return [...waited].flatMap(builtin => {
+    const s = states.find(state => state.builtin === builtin);
+    if (s === undefined || s.phase === 'ready' || s.phase === 'idle') return [];
+    return [Object.freeze({ builtin, label: LABELS[builtin] ?? builtin, phase: s.phase, loadedBytes: s.loadedBytes, totalBytes: s.totalBytes, error: s.phase === 'failed' ? s.error : null })];
+  });
 }
 
 /**
@@ -83,7 +60,7 @@ export function watchWaitedBuiltins(
     const states = runtime.state();
     // A load an invocation needed (`required`); a prefetch an invocation joined shows as a use
     for (const s of states) {
-      if (s.kind === 'code' && s.reason === 'required' && s.phase !== 'ready' && s.phase !== 'idle') {
+      if (s.reason === 'required' && s.phase !== 'ready' && s.phase !== 'idle') {
         waited.add(s.builtin);
       }
     }

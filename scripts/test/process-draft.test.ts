@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
 import type { OpenLogApplicationOptions } from '@chronolog/peer-session';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, MemoryBytesStore, notaryPolicy } from '@chronolog/peer-session/log-service';
+import { createLog, createLogIdentity, LogApplicationSession, LogService, MemoryBytesStore, notaryPolicy } from '@chronolog/peer-session/log-service';
 import {
   putWasiProcV3Descriptor, putWasmContinuationProgram, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE,
 } from '@chronolog/peer-session/kernel';
@@ -37,8 +37,7 @@ async function room(t: TestContext, quietMs = 60_000) {
     for (const app of apps) await app.close();
   });
   const open = async (identity: typeof owner, policy: DerivePolicy = { mode: 'execute' }) => {
-    const app = await LogApplicationSession.open({ host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 20,
-      builtins: createBuiltinRuntime({ providers: [machineProvider()] }), derive: { policy } });
+    const app = await LogApplicationSession.open({ host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 20, derive: { policy } });
     apps.push(app);
     await app.sync();
     return app;

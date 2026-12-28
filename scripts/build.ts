@@ -737,8 +737,8 @@ export async function buildPublicArtifacts() {
 
 /**
  * Record the exact SHA-256 of every platform file the host serves (runtime assets, shared SDK
- * modules including the verified-page renderer/Worker/React/MUI, service worker, receipt
- * verifier, outsider verifier, optional resources, and fixed inline scripts). Signed into the
+ * modules including the verified-page renderer/Worker/React/MUI, service worker,
+ * outsider verifier, optional resources, and fixed inline scripts). Signed into the
  * Chronolog release log on release so CLI tools and browser extensions can verify served code.
  */
 export function buildPlatformCodeManifest(publicDir: string, runtimeId: string) {
@@ -766,9 +766,6 @@ export function buildPlatformCodeManifest(publicDir: string, runtimeId: string) 
     addFile(`/_tendril/sdk/${rel}`, full, 'both');
   }
   addFile('/_tendril/sw.js', join(publicDir, '_tendril/sw.js'), 'page');
-  const receiptVerifier = join(publicDir, 'verify/receipt-verifier.wasm');
-  addFile('/_tendril/receipt-verifier.wasm', receiptVerifier, 'page');
-  addFile('/_tendril/receipt-verifier-metered.wasm', receiptVerifier, 'page');
   const verifyDir = join(publicDir, 'verify');
   for (const full of filesUnder(verifyDir)) {
     const rel = relative(verifyDir, full).replaceAll('\\', '/');
@@ -821,9 +818,6 @@ export async function buildVerifierPage(publicDir: string): Promise<void> {
   });
   assertNoCompiler([target], root);
   copyFileSync(join(root, 'verifier/index.html'), join(target, 'index.html'));
-  // A stable name too: page Workers fetch it from their own host (`/_tendril/receipt-verifier.wasm`)
-  // when a proof first needs it, and check its pinned hash before use
-  copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/receipt-verifier-metered.wasm'), join(target, 'receipt-verifier.wasm'));
 }
 
 export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId: string): Promise<void> {
@@ -1255,7 +1249,6 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
     writeFileSync(workerEntryPath, readFileSync(workerEntryPath, 'utf8') + prewarmSnippet);
   }
   assertNoCompiler([sdkOut], root);
-  writeFileSync(join(sdkOut, 'chronolog-receipt-verifier.mjs'), 'export default "/_tendril/receipt-verifier.wasm";\n');
   const importmap = { imports: buildSdkImportmap('/_tendril/sdk') };
   writeJson(join(sdkOut, 'importmap.json'), importmap);
   // The files the host sends compressed (server/src/runtime-assets.ts, COMPRESSED_RUNTIME_FILE)

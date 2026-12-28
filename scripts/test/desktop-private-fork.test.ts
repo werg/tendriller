@@ -3,7 +3,7 @@
 // page and opens one only for its owner, which is why the shared fork this replaces was refused.
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.ts';
 import { localProcessBranch, localSandboxExtensions, type SandboxClient, type SandboxUpdate } from '../../docs/tutorial/shared/helpers/local-sandbox.ts';
@@ -32,7 +32,7 @@ async function fixture(t: TestContext) {
       syncIntervalMs: 0,
       prefetch: false,
       derive: { policy: { mode: 'execute' } },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
     });
     t.after(() => app.close());
     await app.sync();

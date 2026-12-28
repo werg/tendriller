@@ -4,7 +4,6 @@ import test from 'node:test';
 import {
   createLog,
   createLogIdentity,
-  JetRegistry,
   LogApplicationSession,
   LogService,
 } from '@chronolog/peer-session';
@@ -48,7 +47,6 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' } },
-    jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
   });
 
   try {

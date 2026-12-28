@@ -581,13 +581,6 @@ async function routeInner(
       if (brand) return asset(env, url, `/${rest}`, undefined, req);
     }
     const resource = /^_tendril\/assets\/([a-f0-9]{64})\/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,199})$/.exec(rest);
-    // The pinned receipt verifier, for page Workers that verify proofs: the session refuses any
-    // bytes but the pinned ones, so this host can withhold it, never substitute it
-    if ((rest === '_tendril/receipt-verifier.wasm' || rest === '_tendril/receipt-verifier-metered.wasm') && publicRead) {
-      const verifier = await asset(env, url, '/verify/receipt-verifier.wasm', { 'Content-Type': 'application/wasm', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'public, max-age=86400' }, req);
-      if (req.method === 'HEAD') { await verifier.body?.cancel(); return new Response(null, verifier); }
-      return verifier;
-    }
     if (rest === '_tendril/sw.js' && publicRead) {
       const sw = await asset(env, url, '/_tendril/sw.js', { 'Service-Worker-Allowed': page.base, 'Cache-Control': 'private, max-age=300' }, req);
       if (req.method === 'HEAD') { await sw.body?.cancel(); return new Response(null, sw); }
@@ -913,7 +906,7 @@ async function routeInner(
     return response;
   }
   // The outsider verifier (verifier/): static files that verify in the visitor's browser
-  if ((path === "/verify" || path === "/verify/" || /^\/verify\/[A-Za-z0-9_-]+\.(?:mjs|wasm)$/.test(path)) && publicRead) {
+  if ((path === "/verify" || path === "/verify/" || /^\/verify\/[A-Za-z0-9_-]+\.mjs$/.test(path)) && publicRead) {
     if (path === "/verify") return Response.redirect(new URL("/verify/", url.origin).href, 301);
     const file = path === "/verify/" ? "/verify/index.html" : path;
     const type = file.endsWith(".html") ? "text/html; charset=utf-8" : file.endsWith(".mjs") ? "text/javascript; charset=utf-8" : "application/wasm";

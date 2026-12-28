@@ -13,7 +13,6 @@ import {
   MemoryBytesStore,
   createBuiltinRuntime,
   createLogIdentity,
-  machineProvider,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import type { LogService } from '@chronolog/peer-session/log-service';
@@ -31,7 +30,7 @@ export const DESKTOP_ALWAYS_TOPICS = Object.freeze([
 
 export function createSharedBuiltins(): BuiltinRuntime {
   return createBuiltinRuntime({
-    providers: [sqliteProvider(), machineProvider()],
+    providers: [sqliteProvider()],
     prefetch: false,
   });
 }

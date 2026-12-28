@@ -469,10 +469,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     creatorAccountId: 'builder-test',
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
   });
-  const { nativeJets } = await import('../../docs/tutorial/shared/helpers/native-jets.ts');
-  const jetRegistry = await nativeJets();
   const app = await LogApplicationSession.open({
-    jetRegistry,
     genesis,
     host,
     identity,
@@ -603,15 +600,6 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     const output = result as { exitCode: number; rejected?: string; stdout: string };
     assert.equal(output.exitCode, 0, output.rejected);
     assert.deepEqual(Buffer.from(output.stdout, 'base64'), Buffer.from(mem.buffer, 0, inspected.length));
-  }
-  if (jetRegistry) {
-    const diagnostics = jetRegistry.diagnostics();
-    console.log('Build jets', JSON.stringify(diagnostics).slice(0, 480));
-    assert.deepEqual(diagnostics.divergences, []);
-    assert.ok(diagnostics.hits >= 3, 'two compiler commands must hit the jet after registration');
-    const rate = Number(process.env.CHRONOLOG_JET_AUDIT_RATE ?? 0);
-    if (rate === 0) assert.equal(diagnostics.audits, 0, 'trusted local jet avoids duplicate execution');
-    if (rate === 1) assert.ok(diagnostics.audits >= 2, 'strict mode compares both compiler commands');
   }
 });
 

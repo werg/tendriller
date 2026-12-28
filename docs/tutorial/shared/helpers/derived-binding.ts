@@ -136,7 +136,7 @@ export async function isolatedWasiCommand(
   return async (stdinBase64: string): Promise<WasiOutput> => {
     const { output, reads } = (await executeWasiProcV3({
       cas: app.cas, descriptor, partition: 'public', inputs: { stdinBase64 },
-      context: null, auditMode: true,
+      context: null,
     })) as unknown as { output: WasiOutput; reads: { pure: boolean } };
     if (output.exitCode !== 0 || !reads.pure || output.commands.length || Object.keys(output.writes).length)
       throw Error('Replay mismatch. Expected an isolated computation.');

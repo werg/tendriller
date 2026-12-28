@@ -3,7 +3,7 @@ import test, { type TestContext } from 'node:test';
 import { joinRequiredBy, planRemoval, removalNote, removalRefusal } from '@chronolog/wasm-os/converge';
 import { fake } from './helpers/fake.ts';
 import assert from 'node:assert/strict';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, MemoryBytesStore, notaryPolicy } from '@chronolog/peer-session/log-service';
+import { createLog, createLogIdentity, LogApplicationSession, LogService, MemoryBytesStore, notaryPolicy } from '@chronolog/peer-session/log-service';
 import { seedStandardModules } from '@chronolog/peer-session/kernel';
 import { createOs } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
@@ -35,7 +35,6 @@ async function openLog(t: TestContext, settings?: CreateLogSettings) {
     identity,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
     derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());

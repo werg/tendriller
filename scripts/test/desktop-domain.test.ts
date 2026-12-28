@@ -7,7 +7,7 @@ import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.ts';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.ts';
 import { bindPageTopics, contentImports, pageLogSettings } from '../../session/log-page.ts';
 import { setGrant } from '../../session/log-grants.ts';
-import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { bindOsServices } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
@@ -204,7 +204,7 @@ const newFixture = async (t: TestContext, options: Record<string, unknown> = {})
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: DerivePolicy = { mode: 'execute' }): Promise<LogApplicationSession> {
     const app = await LogApplicationSession.open({
       host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }), ...options,
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }), ...options,
     });
     t.after(() => app.close());
     await app.sync();
@@ -658,7 +658,7 @@ test("derivation deciders: writers by default; guests decide only by the page's 
   await app.sync();
   // As Chronolog's authorityGenesisOf
   const authGenesis = {
-    logId: genesis.logId, creator: genesis.creator, creatorAccountId: genesis.creatorAccountId, authorityRules: genesis.authorityRules,
+    logId: genesis.logId, creator: genesis.creator, creatorAccountId: genesis.creatorAccountId, rights: genesis.rights,
     roles: genesis.roles, grants: genesis.grants, signers: genesis.signers, trustedIssuers: genesis.trustedIssuers, maxAttestationSkewMs: genesis.maxAttestationSkewMs, settings: genesis.settings, interpreter: genesis.interpreter,
   };
   const decides = (hex: string) => canDecideDerivation(authGenesis, present(app.session.authority).latest().registers, hex);

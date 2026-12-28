@@ -4,7 +4,7 @@ import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import * as admission from '../../session/log-admission.ts';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { setGrant } from '../../session/log-grants.ts';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { desktopInitialTopics, imports, topics } from '../../docs/tutorial/templates/desktop/domain.ts';
@@ -263,7 +263,7 @@ async function fixture(t: TestContext, bindings: typeof topics = topics) {
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: DerivePolicy = { mode: 'execute' }): Promise<OpenSession> {
     const app = await LogApplicationSession.open({
       host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
     });
     t.after(() => app.close());
     await app.sync();

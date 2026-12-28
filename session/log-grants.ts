@@ -6,7 +6,7 @@
 
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
-import { principalOfSubject } from '@chronolog/peer-session';
+import { authorityStateOf, can, lacksOf, principalOfSubject } from '@chronolog/peer-session';
 import { ANYONE, PAGE, SIGNED_IN, accountSubject } from './log-primitives.ts';
 import type { AuthorityRegisters, LogApplicationSession } from './log-primitives.ts';
 
@@ -35,6 +35,12 @@ const strongestOf = (held: string | undefined, role: string): string => stronges
  * The registers this device folded (null before it holds the authority).
  */
 export const registersOf = (app: LogApplicationSession | null | undefined): AuthorityRegisters | null => app?.session?.authority?.latest().registers ?? null;
+
+/** Whether `subject` can do something on this log that `by` can't: then `by` neither removes nor vouches for them. */
+export function outranks(genesis: LogApplicationSession['genesis'], regs: AuthorityRegisters, subject: string, by: string, at: number): boolean {
+  const state = authorityStateOf(genesis, regs);
+  return lacksOf(state, subject, at, (cap, target) => can(state, by, cap, target, at)) !== null;
+}
 
 /**
  * Every grant in force (`{ subject, role, target, untilMs? }`).

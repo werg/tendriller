@@ -3,7 +3,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import { desktopDrawExcalidraw, desktopOpenApp } from '../../contract/sandbox-tools.ts';
@@ -40,7 +40,7 @@ async function desktop(t: TestContext): Promise<LogApplicationSession> {
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false,
-    derive: { policy: { mode: 'execute' } }, builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+    derive: { policy: { mode: 'execute' } }, builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
   });
   t.after(() => app.close());
   await app.sync();

@@ -54,9 +54,6 @@ function homeRelease(root: string, manifest: { source_commit: string; version: s
 export function platformFileDiskPath(root: string, runtimeId: string, urlPath: string): string {
   const pub = join(root, 'server/public');
   if (urlPath === '/verify/') return join(pub, 'verify/index.html');
-  if (urlPath === '/_tendril/receipt-verifier.wasm' || urlPath === '/_tendril/receipt-verifier-metered.wasm') {
-    return join(pub, 'verify/receipt-verifier.wasm');
-  }
   if (urlPath.startsWith('/_tendril/sdk/')) {
     return join(pub, '_tendril/runtime', runtimeId, 'sdk', urlPath.slice('/_tendril/sdk/'.length));
   }

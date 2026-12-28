@@ -202,9 +202,8 @@ export async function replicas({
   const MemoryBytesStore = logSvcMod.MemoryBytesStore as new () => unknown;
   const createBuiltinRuntime = logSvcMod.createBuiltinRuntime as (opts: { providers: unknown[] }) => unknown;
   const sqliteProvider = logSvcMod.sqliteProvider as () => unknown;
-  const machineProvider = logSvcMod.machineProvider as () => unknown;
 
-  const builtins = createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] });
+  const builtins = createBuiltinRuntime({ providers: [sqliteProvider()] });
   if (identities && identities.length !== count) throw Error('Missing reader identities');
   const rtc = identities
     ? ((await fixtureModule(root, '@chronolog/peer-session', 'webrtc-native')) as {

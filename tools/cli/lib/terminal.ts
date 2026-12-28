@@ -37,7 +37,7 @@ export async function openDesktopUrl(
   { signal, local, readOnly }: { signal?: AbortSignal; local?: string | boolean; readOnly?: boolean } = {},
 ) {
   const base = new URL(desktopUrl(url));
-  const [{ openLogPage }, { pageSession }, { MemoryBytesStore, createBuiltinRuntime, sqliteProvider, machineProvider }] = await Promise.all([
+  const [{ openLogPage }, { pageSession }, { MemoryBytesStore, createBuiltinRuntime, sqliteProvider }] = await Promise.all([
     import('@tendriller/core/log-page'),
     import('@tendriller/core/page-session'),
     import('@chronolog/peer-session/log-service'),
@@ -57,18 +57,12 @@ export async function openDesktopUrl(
   const close = async (): Promise<void> => {
     try { await app?.close(); } finally { await dispatcher?.close(); }
   };
-  // The kit's jets are typed against the Chronolog OS checkout's own install of peer-session.
-  let jetRegistry: OpenLogPageOptions['jetRegistry'];
-  if (process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0') {
-    jetRegistry = (await import('@tendriller/kit/helpers/native-jets').then(m => m.nativeJets()).catch(() => undefined)) as unknown as typeof jetRegistry;
-  }
   try {
     ({ app } = await openLogPage({
       base: base.href,
       signal,
       store: new MemoryBytesStore(),
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
-      ...(jetRegistry ? { jetRegistry } : {}),
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
       topicAffinity: { mode: 'focused', always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'agent/message', 'agent/chat'] },
       derive: 'submitters',
       prefetch: false,

@@ -34,7 +34,7 @@ export async function installStopping(w: StoppedWorld, agent: StoppedAgent): Pro
 
 /** No browser of this context loads the proof verifier. */
 export const withoutVerifier = async (ctx: BrowserContext): Promise<void> => {
-  await ctx.route(/\/_tendril\/.*(sequence-verifier|receipt-verifier(-metered|-wasm)?)\.(wasm|js)$/, route => route.abort());
+  await ctx.route(/\/_tendril\/.*wasm-native-checker/, route => route.abort());
 };
 
 const openNotice = async (tab: Page): Promise<Locator> => {

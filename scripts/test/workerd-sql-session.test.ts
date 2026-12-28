@@ -26,7 +26,7 @@ import './server/src/mldsa65.ts';
 import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import { LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, createLogServiceHandler, decodeLogValue, machineProvider, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, createLogServiceHandler, decodeLogValue, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage } from './session/log-page.ts';
 
 const REDUCER = \`
@@ -68,7 +68,7 @@ export default {
         return res;
       };
       // As hosted sessions do: SQLite-CAS from the statically injected module, loaded on first use
-      const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm }), machineProvider()], prefetch: false });
+      const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })], prefetch: false });
       const page = await openLogPage({
         base: 'https://page.test/', store: new MemoryBytesStore(), fetch, signals: false, syncIntervalMs: 0,
         imports: { 'app/inventory': REDUCER }, topics: { inventory: { module: 'app/inventory' } },

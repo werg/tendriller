@@ -58,7 +58,6 @@ test('in-log Oxc Wasm build works on BOTH public and encrypted private pages (in
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' } },
-    jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
   });
 
   try {
@@ -193,7 +192,6 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' } },
-    jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
   });
 
   try {

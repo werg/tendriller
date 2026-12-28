@@ -3,7 +3,6 @@
 import { createHash } from 'node:crypto';
 import { isBuiltin } from 'node:module';
 import { posix } from 'node:path';
-import type { LogApplicationSession as PeerLogApplicationSession } from '@chronolog/peer-session';
 import type { LogApplicationSession as LogServiceSession } from '@chronolog/peer-session/log-service';
 import { importWasmOsModule } from './wasm-os-runtime.ts';
 
@@ -59,10 +58,6 @@ async function startBuilder(root: string | undefined, workspaceRoot: string | un
   const identity = createLogIdentity();
   const genesis = await createLog(host, { creator: identity });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(),
-    // The kit's jets are typed against the Chronolog OS checkout's own install of peer-session
-    jetRegistry: ((process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0')
-      ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined)
-      : undefined) as unknown as Parameters<typeof PeerLogApplicationSession.open>[0]['jetRegistry'],
     syncIntervalMs: 0, derive: { policy: { mode: 'execute' } } });
   try {
     await app.sync();

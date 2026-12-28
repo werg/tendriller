@@ -8,7 +8,7 @@ import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { generateEpochKey, groupEpoch, createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
+import { generateEpochKey, groupEpoch, createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { contentInStore } from '@chronolog/peer-session/log-service';
 import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.ts';
@@ -83,7 +83,7 @@ test("a Desktop's OS from the image root binds programs that fit their descripto
   const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner',  });
   const app = await LogApplicationSession.open({
     genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' } }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    derive: { policy: { mode: 'execute' } },
   });
   try {
     await app.sync();
@@ -201,7 +201,7 @@ test("the Desktop agent's OS upgrade in a workspace without the image names the 
   const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner',  });
   const app = await LogApplicationSession.open({
     genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' } }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    derive: { policy: { mode: 'execute' } },
   });
   const directory = ownedTempDir('desktop-no-image-');
   const saved = process.env.TENDRIL_SANDBOX_ROOT;
@@ -278,7 +278,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   });
   const app = await LogApplicationSession.open({
     genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' } }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    derive: { policy: { mode: 'execute' } },
   });
   try {
     if (encrypted) app.session.setGroupKey(group, key);

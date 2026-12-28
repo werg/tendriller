@@ -273,7 +273,6 @@ test('public pages can seed a builder quorum, audit and re-open', async t => {
   assert.equal(host.logId, null);
   const { app } = await openLogPage({ ...opts, privateLog: false, builders, compute: 'audit' });
   try {
-    assert.equal(app.jetDiagnostics().auditMode, true);
     const policy = await app.query('$builders', {}) as { builders: string[]; threshold: number };
     assert.deepEqual(policy.builders, keys.slice().sort());
     assert.equal(policy.threshold, 2);
@@ -305,7 +304,6 @@ test('public pages can seed a builder quorum, audit and re-open', async t => {
   } finally { await app.close(); }
   const reopened = await openLogPage(opts);
   try {
-    assert.equal(reopened.app.jetDiagnostics().auditMode, false);
     assert.equal((await reopened.app.query('$builders', {}) as { quorum: number }).quorum, 3);
   } finally { await reopened.app.close(); }
 });

@@ -190,11 +190,6 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['wasm-os-typed-input', '@chronolog/wasm-os/typed-input', 'wasm-os', 'typed-input'],
 ]);
 
-/** Static synthetic modules generated alongside the bundled SDK chunks. */
-export const SHARED_SDK_STATIC_IMPORTS: Readonly<Record<string, string>> = Object.freeze({
-  '@chronolog/peer-session/receipt-verifier-metered.wasm': 'chronolog-receipt-verifier.mjs',
-});
-
 /** The names of `@tendriller/kit` itself (docs/tutorial/shared/index.mjs). All other helpers are imported from their own file. */
 export const KIT_MAIN_NAMES: readonly string[] = Object.freeze([
   'browserProfileId',
@@ -244,9 +239,6 @@ export function buildSdkImportmap(baseUrl = '/_tendril/sdk'): Record<string, str
       for (const alias of aliases) imports[alias] = `${b}/${bundleName}.mjs`;
     }
     imports[specifier] = `${b}/${bundleName}.mjs`;
-  }
-  for (const [specifier, file] of Object.entries(SHARED_SDK_STATIC_IMPORTS)) {
-    imports[specifier] = `${b}/${file}`;
   }
   return imports;
 }

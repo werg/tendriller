@@ -17,10 +17,8 @@ export const REVIEW_FIXTURE_FILES: Array<[string, string]> = [
   // admission, preparation, publication or workspace stack. The workspace itself comes from the installed @tendriller/tools archive.
   ['support/participant-lifecycle.mjs', 'docs/tutorial/shared/participant-lifecycle.ts'],
   ['support/native-page.mjs', 'docs/tutorial/shared/native-page.ts'],
-  ['support/helpers/native-jets.mjs', 'docs/tutorial/shared/helpers/native-jets.ts'],
   // page-data.mjs (in support/) reaches the native page one level up, as in the starter
   ['native-page.mjs', 'docs/tutorial/shared/native-page.ts'],
-  ['helpers/native-jets.mjs', 'docs/tutorial/shared/helpers/native-jets.ts'],
   ['support/page-worker.mjs', 'docs/tutorial/shared/helpers/page-worker.ts'],
   // page-worker.mjs serves the page's lazy counters and on-demand Worker work beside itself
   // page-worker.mjs reaches the tab's half of money on a ledger, which is vendored

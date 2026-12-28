@@ -1318,9 +1318,6 @@ async function answerFrame(
         const roster = await getRoster();
         const primary = roster.agents.find(a => a.id === roster.primary_agent_id || a.is_primary);
         const tools = await discoverLogTools(toolSession(session)).catch(() => []);
-        const jets = typeof session.jetDiagnostics === 'function'
-          ? await Promise.resolve(session.jetDiagnostics()).catch(() => null)
-          : null;
         return toolOk({
           page: args.page,
           applicationId: session.applicationId,
@@ -1335,7 +1332,6 @@ async function answerFrame(
           stopped: await summarizeStops(await session.stopped.list()),
           definition: await session.describe().catch(() => null),
           tools,
-          ...(jets !== null ? { jets } : {}),
         });
       }
       if (isComputerTool(name)) {

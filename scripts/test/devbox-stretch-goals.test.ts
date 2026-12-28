@@ -218,7 +218,7 @@ test('only running tests outside a preview needs write access', async () => {
 
 test('End-to-end Chronolog OS: in-log node:test runner and speculative machine fork compare', async () => {
   const {
-    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
+    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy,
   } = await import('@chronolog/peer-session/log-service');
   const { seedStandardModules } = await import('@chronolog/peer-session/kernel');
   const osMod = await import('@chronolog/wasm-os');
@@ -232,7 +232,6 @@ test('End-to-end Chronolog OS: in-log node:test runner and speculative machine f
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
     derive: { policy: { mode: 'execute' } },
   });
   try {

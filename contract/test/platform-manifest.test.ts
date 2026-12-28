@@ -29,7 +29,6 @@ function sampleManifest(overrides: Partial<Parameters<typeof buildPlatformManife
       [`/_tendril/runtime/${RUNTIME_ID}/tendril.js`]: { sha256: platformDigest('tendril'), size: 7, type: 'text/javascript' },
       '/_tendril/sdk/kit-verified-page.mjs': { sha256: platformDigest('verified-page'), size: 13, type: 'text/javascript' },
       '/_tendril/sw.js': { sha256: platformDigest('sw'), size: 2, type: 'text/javascript', origins: 'page' },
-      '/_tendril/receipt-verifier.wasm': { sha256: platformDigest('wasm'), size: 4, type: 'application/wasm', origins: 'page' },
       '/verify/': { sha256: platformDigest('<html>verify</html>'), size: 19, type: 'text/html; charset=utf-8', origins: 'service' },
     },
     optionalResources: {

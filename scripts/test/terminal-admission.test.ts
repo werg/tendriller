@@ -11,7 +11,7 @@ import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.ts';
 import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import { setGrant } from '../../session/log-grants.ts';
 import { processDraft, type ProcessDraftOptions } from '../../docs/tutorial/templates/desktop/process-draft.ts';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
@@ -38,7 +38,7 @@ async function room(t: TestContext) {
     settings: pageLogSettings(fake({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false })) });
   const open = async (identity = createLogIdentity(), store = new MemoryBytesStore()) => {
     const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' } },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }) });
     t.after(() => app.close().catch(() => {}));
     // A new or reopened device reads the page right after: wait for its checkpoint's data (Chronolog f233630c).
     await app.caughtUp();

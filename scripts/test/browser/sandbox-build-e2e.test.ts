@@ -24,7 +24,6 @@ import {
   createLog,
   createLogIdentity,
   generateMlKemKeyPair,
-  JetRegistry,
   LogApplicationSession,
   LogService,
 } from '@chronolog/peer-session';
@@ -81,7 +80,6 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
       derive: { policy: { mode: 'execute' } },
-      jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
     });
     let built: Awaited<ReturnType<typeof buildPageOnSandbox>>;
     try {

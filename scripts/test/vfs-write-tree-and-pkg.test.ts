@@ -114,7 +114,7 @@ test('installNpmPackage verifies SRI SHA-512 integrity, rejects tampered tarball
 
 test('os.writeFiles commits 220 flat files, overwrites existing dir without fuel exhaustion, and honors guarded large writes', async () => {
   const {
-    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
+    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy,
   } = await import('@chronolog/peer-session/log-service');
   const { seedStandardModules } = await import('@chronolog/peer-session/kernel');
   const { createOsBridge } = await import('../../session/os-bridge.ts');
@@ -128,7 +128,6 @@ test('os.writeFiles commits 220 flat files, overwrites existing dir without fuel
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
   });
   try {
     await app.sync();
@@ -174,7 +173,7 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
   // under the Desktop's maxFileBytes policy) and the list blob, so a branch that dropped `content`
   // refused every staged write with content:undeclared (the Desktop deploy's in-log build).
   const {
-    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
+    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy,
   } = await import('@chronolog/peer-session/log-service');
   const { seedStandardModules, putBlobDag, readBlobDag, contentListNodes } = await import('@chronolog/peer-session/kernel');
   registerVfsCasAdapter({ putBlobDag, readBlobDag, contentListNodes });
@@ -188,7 +187,6 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
   });
   try {
     await app.sync();

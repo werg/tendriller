@@ -9,13 +9,13 @@ import { registerHooks } from 'node:module';
 export const STOPPING_WASM = new Uint8Array(Buffer.from('AGFzbQEAAAABDQJgBX9/f39/AX9gAAACHAEOY2hyb25vbG9nX3Byb2MJemtfdmVyaWZ5AAADAgEBBQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKEgEQAEEAQQhBAEEIQcAAEAAaCw==', 'base64'));
 
 let hooked = false;
-/** Keep Chronolog's lazy receipt verifier chunk from loading in this Node process so `zk_verify` faults. */
-export function blockReceiptVerifier(): void {
+/** Keep Chronolog's lazy proof verifier chunk from loading in this Node process so `zk_verify` faults. */
+export function blockProofVerifier(): void {
   if (hooked) return;
   hooked = true;
   registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (specifier.includes('receipt-verifier-wasm')) throw new Error('INJECTED_FAILURE');
+      if (specifier.includes('wasm-native-checker-wasm')) throw new Error('INJECTED_FAILURE');
       return nextResolve(specifier, context);
     },
   });

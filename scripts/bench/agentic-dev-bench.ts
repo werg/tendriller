@@ -99,7 +99,6 @@ const {
 } = await import(pathToFileURL(join(ROOT, 'session/sandbox-build.ts')).href);
 
 const { STARTER_BUILD_APPS } = await import(pathToFileURL(join(ROOT, 'docs/tutorial/shared/helpers/wasm-builder.ts')).href);
-const { nativeJets } = await import(pathToFileURL(join(ROOT, 'docs/tutorial/shared/helpers/native-jets.ts')).href);
 const { createOsBridge } = await import(pathToFileURL(join(ROOT, 'session/os-bridge.ts')).href);
 
 // Collect real Desktop UI source files (all browser/worker .mjs, index.html, tendril.json, AGENTS.md, desktop-agent.json)
@@ -234,13 +233,11 @@ async function createBenchSession() {
     creator: identity,
     creatorAccountId: 'bench-admin',
   });
-  const jetRegistry = await nativeJets().catch(() => undefined);
   const session = await LogApplicationSession.open({
     genesis,
     identity,
     host,
     store: new MemoryBytesStore(),
-    ...(jetRegistry ? { jetRegistry } : {}),
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' } },
   });
@@ -298,7 +295,7 @@ const record = (r: { label: string; ms: number; rssMiB: number; rssDeltaMiB: num
 };
 
 console.log('=== Chronolog OS Agentic Dev Workflow Benchmark ===');
-console.log(`Node ${process.version} | wasm-os: ${wasmOsDir} | CHRONOLOG_JETS=${process.env.CHRONOLOG_JETS ?? 'default(on)'}`);
+console.log(`Node ${process.version} | wasm-os: ${wasmOsDir}`);
 
 const { session, boot } = await createBenchSession();
 record(boot);

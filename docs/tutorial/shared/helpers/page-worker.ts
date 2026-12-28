@@ -11,7 +11,6 @@ import {
   IndexedDbBytesStore,
   createBuiltinRuntime,
   fetchWasmModule,
-  machineProvider,
   notaryPolicy,
   perfCounters,
   sqliteProvider,
@@ -307,7 +306,7 @@ function prewarmSqliteIfHinted(): void {
  */
 let builtinRuntime: ReturnType<typeof createBuiltinRuntime> | null = null;
 const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
-  providers: [sqliteProvider({ load: loadSqliteWasm }), machineProvider()],
+  providers: [sqliteProvider({ load: loadSqliteWasm })],
   // No prefetch under data saver or on a 2G link (Chronolog's default reads only `saveData`)
   saveData: () => savesData(),
 }));
@@ -489,7 +488,7 @@ export interface ServePageWorkerOptions {
   idlePrefetch?: OpenLogPageOptions['idlePrefetch'];
   residentTopics?: OpenLogPageOptions['residentTopics'];
   topicAffinity?: OpenLogPageOptions['topicAffinity'];
-  processProofs?: OpenLogPageOptions['processProofs'] | true | { loadVerifier: () => Promise<unknown> };
+  processProofs?: OpenLogPageOptions['processProofs'] | true;
 }
 
 /**
@@ -498,7 +497,7 @@ export interface ServePageWorkerOptions {
  * programs load their builtins when they first run; the tab shows that while a fold waits on one.
  * Declarative options may be passed directly or via `configuration.worker` in `tendril.json`:
  * `derive`, `settlement` (`'os'` or function), `localSandbox` (`true` or factory), `osTools`,
- * `processProofs` (`true` or `{ loadVerifier }`), `prefetch`, `idlePrefetch`, `residentTopics`,
+ * `processProofs` (`true`, or Chronolog's options), `prefetch`, `idlePrefetch`, `residentTopics`,
  * and `topicAffinity`. Encrypted releases can also ship a `worker-extensions.mjs` module that
  * registers custom Worker methods inside the Worker after decryption.
  */
@@ -575,12 +574,6 @@ export function servePageWorker({
             // Counted, so `lazy.counters` can tell what this device fetched
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base, url, init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
             const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
-            // Chronolog 0.4.0 loads the receipt verifier itself when a run or proof needs it.
-            const resolvedProcessProofs = effProcessProofs === true
-              ? {}
-              : (typeof effProcessProofs === 'object' && effProcessProofs !== null && 'trustedJetImages' in effProcessProofs
-                  ? { trustedJetImages: effProcessProofs.trustedJetImages }
-                  : undefined);
             const opened = await span('worker:log-open', () => openLogPage({
               base, pageInfo, prefetch: effPrefetch, idlePrefetch: effIdlePrefetch, residentTopics: effResidentTopics, topicAffinity: effTopicAffinity,
               fetch: logFetch,
@@ -594,7 +587,7 @@ export function servePageWorker({
               builtins,
               ...(effDerive !== undefined ? { derive: effDerive } : {}),
               runLane: workerRunLane(),
-              ...(resolvedProcessProofs ? { processProofs: resolvedProcessProofs } : {}),
+              ...(effProcessProofs ? { processProofs: effProcessProofs === true ? {} : effProcessProofs } : {}),
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
               ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({ configuration: configuration as ForkConfiguration, identity, signal: openSignal }) } : {}),

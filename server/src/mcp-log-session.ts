@@ -14,7 +14,6 @@ import {
   MemoryBytesStore,
   createBuiltinRuntime,
   createLogIdentity,
-  machineProvider,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
@@ -74,7 +73,7 @@ async function enterHostedRun(t: Tendril, inputs: string): Promise<void> {
  */
 let hostedBuiltins: ReturnType<typeof createBuiltinRuntime> | undefined;
 const isolateBuiltins = () => (hostedBuiltins ??= createBuiltinRuntime({
-  providers: [sqliteProvider({ module: sqliteCasWasm }), machineProvider()],
+  providers: [sqliteProvider({ module: sqliteCasWasm })],
   // Nothing to prefetch in a request's isolate: a hosted call loads what its programs need
   prefetch: false,
 }));

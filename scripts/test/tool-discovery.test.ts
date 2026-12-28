@@ -3,7 +3,6 @@ import test from 'node:test';
 import {
   createLog,
   createLogIdentity,
-  JetRegistry,
   LogApplicationSession,
   LogService,
 } from '@chronolog/peer-session';
@@ -29,7 +28,6 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     derive: { policy: { mode: 'execute' } },
-    jetRegistry: new JetRegistry({ auditSampleRate: 0.05 }),
   });
   try {
     await app.sync();

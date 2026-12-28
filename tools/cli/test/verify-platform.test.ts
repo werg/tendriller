@@ -28,8 +28,6 @@ function makePlatform() {
     ['/_tendril/sdk/kit-verified-page.mjs', 'export const page = "verified";\n'],
     ['/_tendril/sdk/kit-verified-worker.mjs', 'export const worker = "verified";\n'],
     ['/_tendril/sw.js', 'self.addEventListener("fetch", () => {});\n'],
-    ['/_tendril/receipt-verifier.wasm', 'fake-verifier-wasm'],
-    ['/_tendril/receipt-verifier-metered.wasm', 'fake-verifier-wasm'],
     ['/verify/', '<!doctype html><title>Verify</title>\n'],
     ['/verify/verifier.mjs', 'export const verify = true;\n'],
   ]);
@@ -41,7 +39,7 @@ function makePlatform() {
         size: Buffer.byteLength(text),
         type: path.endsWith('.wasm') ? 'application/wasm' : path.endsWith('/') ? 'text/html; charset=utf-8' : 'text/javascript',
         ...(path.startsWith('/verify/') ? { origins: 'service' as const } : {}),
-        ...(path === '/_tendril/sw.js' || path.startsWith('/_tendril/receipt-verifier') ? { origins: 'page' as const } : {}),
+        ...(path === '/_tendril/sw.js' ? { origins: 'page' as const } : {}),
       },
     ]),
   );
@@ -179,7 +177,6 @@ test('tendril verify checks live service and verified page against the signed re
   await writeFile(join(buildDir, 'server/public/_tendril/sw.js'), body('/_tendril/sw.js'));
   await writeFile(join(buildDir, 'server/public/verify/index.html'), body('/verify/'));
   await writeFile(join(buildDir, 'server/public/verify/verifier.mjs'), body('/verify/verifier.mjs'));
-  await writeFile(join(buildDir, 'server/public/verify/receipt-verifier.wasm'), body('/_tendril/receipt-verifier.wasm'));
 
   const buildReport = await verifyPlatformCommand([], { ...flags, 'compare-build': buildDir }, { fetcher, env: {}, workspace });
   assert.equal(buildReport.ok, true);

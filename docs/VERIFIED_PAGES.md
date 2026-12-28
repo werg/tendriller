@@ -129,7 +129,7 @@ Every Tendriller release builds a canonical `platform-manifest.json` (`tendrille
 SHA-256 and byte length of every served platform file — `/_tendril/sdk/*` (the verified-page renderer
 `kit-verified-page.mjs`, the verified Worker `kit-verified-worker.mjs` carrying the Guard, React, Material UI, and
 shared chunks), `/_tendril/runtime/<id>/*`, `/_tendril/sw.js`,
-`/_tendril/receipt-verifier.wasm`, `/verify/*`, optional runtime resources, and the exact hashes of the fixed inline
+`/verify/*`, optional runtime resources, and the exact hashes of the fixed inline
 scripts injected by the host — along with the `sourceCommit`. That manifest's hash (`platformId`) and its public CAS
 blob are signed into the Chronolog release log under `shell/tendriller-platform/files`, and the host serves the same
 manifest at `/_tendril/platform-manifest.json` and reports `build.platformId` in `/api/readiness`.
