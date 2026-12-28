@@ -14,7 +14,7 @@ import {
 import type { BytesStore } from '@chronolog/peer-session/kernel';
 import type { Env } from './env';
 import { logServiceOriginRule } from './urls';
-import { HttpError } from './http';
+import { HttpError, withHeaders } from './http';
 import { transact, createPureR2LogStore, createReadOnlyR2LogStore, notaryLogBytes, type R2TransactStats } from './log-r2-store';
 import { cachedAccountEntitlements } from './billing/entitlements';
 import { PLANS } from './billing/plans';
@@ -330,7 +330,7 @@ import { json } from './http';
 import type { PageRoute } from './urls';
 import type { CacheContext } from './immutable-cache';
 import { LOG_SERVICE_READ_ONLY, logServiceCapabilities } from './log-service';
-import { invalidateLogBoot, readLogPull } from './log-edge';
+import { invalidateLogBoot, readLogAnswer, readLogPull } from './log-edge';
 import { admitPageTraffic } from './traffic-budget';
 import { requireWritesOpen } from './service-state';
 import { sha256Hex } from './ids';
@@ -765,7 +765,7 @@ export async function handleStatelessLogRoute(
       ? `, mget;dur=${(r2 as R2TransactStats).mgetMs.toFixed(1)}, lget;dur=${(r2 as R2TransactStats).lgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).lgetN}", bget;dur=${(r2 as R2TransactStats).bgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).bgetN}", sput;dur=${(r2 as R2TransactStats).sputMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).sputN}", mput;dur=${(r2 as R2TransactStats).mputMs.toFixed(1)};desc="t=${(r2 as R2TransactStats).tries}"`
       : '';
     timedHeaders.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}${r2Parts}, total;dur=${tTotal.toFixed(1)}`);
-    return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: timedHeaders });
+    return withHeaders(answer, timedHeaders);
   };
   return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load, index.open_readers ? index.log_id : null) : load();
 }
@@ -791,10 +791,13 @@ export async function mirrorObjectAuthority(env: Env, tid: string, genesis: Doma
 
 /** A join's answer (`{ result: { ok, entry, lockboxes } }`) with the lockboxes the page's object sealed the device (`sync`) added. */
 async function withJoinKeys(res: Response, sync: Response): Promise<Response> {
-  const sealed = (decodeLogValue(new Uint8Array(await sync.arrayBuffer())) as { lockboxes?: { group: string; epoch: number }[] }).lockboxes ?? [];
+  const sealed = (await readLogAnswer(sync) as { lockboxes?: { group: string; epoch: number }[] }).lockboxes ?? [];
   if (!sealed.length) return res;
-  const body = decodeLogValue(new Uint8Array(await res.arrayBuffer())) as { result: { lockboxes?: { group: string; epoch: number }[] } };
+  const body = await readLogAnswer(res) as { result: { lockboxes?: { group: string; epoch: number }[] } };
   const held = new Set((body.result.lockboxes ?? []).map(lb => `${lb.group}@${lb.epoch}`));
   const lockboxes = [...(body.result.lockboxes ?? []), ...sealed.filter(lb => !held.has(`${lb.group}@${lb.epoch}`))];
-  return new Response(encodeLogValue({ ...body, result: { ...body.result, lockboxes } }) as BodyInit, { status: res.status, headers: res.headers });
+  const headers = new Headers(res.headers);
+  headers.delete('Content-Encoding');
+  headers.delete('Content-Length');
+  return new Response(encodeLogValue({ ...body, result: { ...body.result, lockboxes } }) as BodyInit, { status: res.status, headers });
 }

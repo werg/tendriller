@@ -40,7 +40,7 @@ import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from ".
 import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
 import { approvalWindow } from "./approval-window";
 import { passkeyBroker } from "./passkey-broker";
-import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors } from "./http";
+import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors, withHeaders } from "./http";
 import { escapeHtml, landingPage } from "./inject";
 import { etagMatches } from "./immutable-cache";
 import { handlePublicCasChunk } from "./cas-cache";
@@ -543,7 +543,7 @@ async function routeInner(
         const headers = new Headers(res.headers);
         headers.set("Access-Control-Allow-Origin", originHeader);
         headers.append("Vary", "Origin");
-        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+        return withHeaders(res, headers);
       }
       return res;
     }

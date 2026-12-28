@@ -51,6 +51,18 @@ export function withCors(res: Response): Response {
   return out;
 }
 
+/**
+ * `res` with `headers` instead of its own. Made from the response itself, which keeps how its body is
+ * encoded: built from its parts, a body that is compressed already (the log service's answers) is
+ * compressed again, and no client can read it.
+ */
+export function withHeaders(res: Response, headers: Headers): Response {
+  const out = new Response(res.body, res);
+  for (const name of [...out.headers.keys()]) out.headers.delete(name);
+  for (const [name, value] of headers) out.headers.append(name, value);
+  return out;
+}
+
 /** Bounds total read time as well as bytes, including a client that stops mid-body. */
 export async function readBody(req: Request, max: number, timeoutMs = 120_000): Promise<ArrayBuffer> {
   if (!Number.isSafeInteger(max) || max < 0) throw new TypeError("Invalid body byte limit");

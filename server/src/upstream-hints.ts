@@ -12,7 +12,7 @@ import { allows, hasAgentScope, type Principal } from './access';
 import { pageLogId, pageLogParanoid, pageLogRegisters } from './log-service';
 import type { Env } from './env';
 import { servedVersion } from './files';
-import { HttpError, isPlainObject, json, readJson } from './http';
+import { HttpError, isPlainObject, json, readJson, withHeaders } from './http';
 import { assertSafeExternalUrl } from './oauth-outbound/providers';
 import { TENDRIL_ID_RE } from './ids';
 import { versionTreeRoot } from './release-tree';
@@ -40,7 +40,7 @@ export const PUBLIC_CORS_HEADERS: Readonly<Record<string, string>> = Object.free
 export function withPublicCors(res: Response): Response {
   const headers = new Headers(res.headers);
   for (const [k, v] of Object.entries(PUBLIC_CORS_HEADERS)) headers.set(k, v);
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  return withHeaders(res, headers);
 }
 
 interface UpstreamSubscriberRecord {

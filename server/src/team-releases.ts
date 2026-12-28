@@ -4,7 +4,7 @@ import { TeamLogs, readMethods } from './release-log';
 import { verifyWorkflow } from './release-github';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
-import { json, readJson, HttpError } from './http';
+import { json, readJson, HttpError, withHeaders } from './http';
 import { publicBase } from './urls';
 import { requireWritesOpen } from './service-state';
 
@@ -48,7 +48,7 @@ const PUBLIC_READ_CORS = {
 function withPublicCors(response: Response): Response {
   const next = new Headers(response.headers);
   next.set('Access-Control-Allow-Origin', '*');
-  return new Response(response.body, { status: response.status, statusText: response.statusText, headers: next });
+  return withHeaders(response, next);
 }
 /** Per isolate: a team id seen to name a team, for a minute (public reads are polled). An unknown
  * id is read again each time, so a team is served the moment it exists. */

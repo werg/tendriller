@@ -27,6 +27,8 @@ function confined(token: string) {
       asked.push(url.hostname);
       if (url.hostname !== 'tendriller.site' && url.hostname !== 'tendriller.dev') throw new TypeError('fetch failed');
       const headers = new Headers(init.headers); headers.set('Authorization', `Bearer ${token}`);
+      // As every real client asks: the log compresses a large answer, and it must arrive compressed once
+      headers.set('Accept-Encoding', 'gzip');
       const { cache: _cache, credentials: _credentials, ...rest } = init as RequestInit & { credentials?: string };
       return raw(url.href, { ...rest, headers });
     }) as typeof fetch,

@@ -1,4 +1,4 @@
-import { decodeCompactBlobQuery, decodeCompactContentQuery, encodeCompactBlobQuery, encodeCompactContentQuery, encodeLogWire } from '@chronolog/peer-session/log-service';
+import { decodeCompactBlobQuery, decodeCompactContentQuery, decodeLogValue, encodeCompactBlobQuery, encodeCompactContentQuery, encodeLogWire } from '@chronolog/peer-session/log-service';
 import type { CacheContext } from './immutable-cache';
 import { TtlCache } from './isolate-cache';
 import { sha256Hex } from './ids';
@@ -8,6 +8,19 @@ const PULL_CACHE = 'tendriller-notary-pulls-v1';
 // router validates each incoming link before this cache is consulted.
 function bootKey(base: string, pageId: string, logId: string): Request {
   return new Request(new URL(`/_tendril/_log-boots/v1/${encodeURIComponent(pageId)}/${encodeURIComponent(logId)}`, base));
+}
+
+/**
+ * What the log service answered, read here. It compresses a large answer itself: one made in this
+ * isolate is still compressed as it will be sent, one that came through a subrequest isn't. (A plain
+ * answer starts with its length, never with gzip's two bytes.)
+ */
+export async function readLogAnswer(res: Response): Promise<unknown> {
+  let bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    bytes = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  }
+  return decodeLogValue(bytes);
 }
 
 /** Share immutable content across open rooms only after validating the complete query. */
@@ -65,7 +78,8 @@ const maxFills = 512;
 const recent = new TtlCache<{ bytes: Uint8Array; headers: [string, string][] }>(5_000, 0, 128);
 function completed(id: string) {
   const hit = recent.peek(id);
-  return hit && new Response(hit.bytes.slice(), { headers: hit.headers });
+  // The bytes are as the service made them, compressed where its headers say so
+  return hit && new Response(hit.bytes.slice(), { headers: hit.headers, encodeBody: 'manual' });
 }
 
 async function remember(id: string, response: Response) {

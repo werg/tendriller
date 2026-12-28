@@ -14,6 +14,7 @@
 import type { Env } from './env';
 import { isLoopbackOrigin } from './accounts/local-auth';
 import { isBranchPreview, publicBase } from './urls';
+import { withHeaders } from './http';
 
 const AGENT_LOG_PATH = /^\/api\/agent\/pages\/[a-z2-7]{12}\/log\/[A-Za-z][A-Za-z-]{0,63}(?:\/[A-Za-z]{1,64})?$/u;
 /** The one path shape the bare pages domain answers; every other path there still redirects to the service origin. */
@@ -44,5 +45,5 @@ export function agentLogApexResponse(res: Response): Response {
   headers.set('Content-Security-Policy', "default-src 'none'; sandbox; frame-ancestors 'none'");
   headers.set('Cross-Origin-Resource-Policy', 'same-origin');
   headers.set('X-Content-Type-Options', 'nosniff');
-  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+  return withHeaders(res, headers);
 }

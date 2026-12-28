@@ -1,3 +1,4 @@
+import { readLogAnswer } from './log-edge';
 import { CHRONOLOG_PROTOCOL, admitKeyringAs, assertionOf, createAuthorityEntry, decodeEntry, principalOfSubject, readEntry } from './log-authority';
 import { NotarySignalRoom } from './notary-signals';
 import { HELD_DEVICES_MAX, mirrorObjectAuthority, openStatelessLogHost, type PageLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
@@ -1984,7 +1985,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
   if (res === null) throw new HttpError(404, 'not_found');
   if (method === 'giveCopy' && res.ok && restoring !== null && lastRestoreStep) await noteRestoredLog(tendril, restoring);
   if (method === 'deleteLog' && res.ok) {
-    const deleted = (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())) as { result?: { deletedLogId?: unknown } }).result?.deletedLogId;
+    const deleted = (await readLogAnswer(res.clone()) as { result?: { deletedLogId?: unknown } }).result?.deletedLogId;
     if (typeof deleted === 'string') { tendril.db.set(DELETED_LOG_KEY(deleted), true); tendril.db.set(LAST_DELETED_LOG_KEY, deleted); forgetCentralKey(tendril); }
     tendril.db.set(LOG_KEY, null);
     await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), null);
