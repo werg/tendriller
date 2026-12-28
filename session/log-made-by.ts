@@ -51,7 +51,7 @@ async function authorityEntries(app: App): Promise<Iterable<LogEntry>> {
   if (view.base === null || !host) return view.entries().values();
   const entries: LogEntry[] = [];
   for (let cursor = '', more = true; more;) {
-    const page = await host.pullAfter(app.logId, AUTHORITY_DOMAIN, cursor);
+    const page = await host.pullAfter(app.logId, AUTHORITY_DOMAIN, cursor, app.session.reader(AUTHORITY_DOMAIN));
     for (const raw of page.entries) {
       if (raw.entry instanceof Uint8Array) {
         try {

@@ -429,6 +429,19 @@ test('Home closed while it was on a page for a moment: the next opening takes th
   assert.deepEqual([await onPage(LAPTOP), await onPage(PHONE)], [false, true]);
 });
 
+test('what a device made is read on a private page from a device that started at a checkpoint', { timeout: 120_000 }, async () => {
+  const { page, devices } = await twoDevices(PHONE, { privateLog: true });
+  const laptop = devices[LAPTOP].app, phone = devices[PHONE].app;
+  const theirs = admissionExtensions(laptop, fake({})).methods as unknown as Record<string, (...args: unknown[]) => Promise<unknown>>;
+  await theirs['admission.invite']({ role: 'writer' });
+  await phone.sync();
+  await until(async () => { await phone.sync(); return (await phone.publishCheckpoint()).some(c => c.domain === 'authority'); }, 'a checkpoint of the authority');
+  const fresh = (await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true })).app;
+  await fresh.sync();
+  assert.notEqual(present(fresh.session.authority).base, null, 'it started at the checkpoint');
+  assert.deepEqual((await madeBy(fresh, [laptop.publicKeyHex])).invites.map(i => i.role), ['writer']);
+});
+
 test('taking a recovery code back names what it let in and what it gave to others, which stays until taken back too', { timeout: 120_000 }, async () => {
   const { homes, devices } = await twoDevices(PHONE);
   const { app } = devices[PHONE];

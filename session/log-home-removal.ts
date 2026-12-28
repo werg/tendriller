@@ -437,11 +437,6 @@ export function homeRemovalExtensions(
         // This session goes with its keys: the keyring must find those it made for the page
         await confirmMemberKeys(page, page.publicKeyHex);
         return answer;
-      } catch (error) {
-        // Another device may replace the keyring while this one acts as it: the host then answers it no more.
-        // (What the log refuses a member, AUTHORITY_UNAUTHORIZED, stays as it is.)
-        if (/(?:PULL|REQUEST)_UNAUTHORIZED/u.test(`${codeOf(error)}:${(error as { message?: unknown } | null)?.message}`)) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
-        throw error;
       } finally { await close(); }
     };
     const link = linkOf(logId);
