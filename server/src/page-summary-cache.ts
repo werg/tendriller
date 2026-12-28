@@ -37,6 +37,9 @@ export async function pageSummary(t: Tendril, cachedHintsOnly = false) {
     icon_url: iconUrl,
     ...(t.db.get<string | null>("parent_id", null) ? { parent_id: t.db.get<string | null>("parent_id", null) } : {}),
     ...(upstream ? { upstream } : {}),
+    // The index keeps this summary, and an authority change there goes by it: a link-gated room's
+    // log lets anyone read, its bare address must not (notary-log.ts)
+    ...(t.db.get<string | null>("room_visibility", null) ? { room_visibility: t.db.get<string | null>("room_visibility", null) } : {}),
     theme_color: t.db.get<string | null>("theme_color", null) ?? t.db.get<string | null>("authored_theme_color", null),
     version: t.db.get("current", 0), held: t.db.get("disabled", false),
     encrypted_release: Boolean(t.db.get("current", 0) > 0 && t.db.one("SELECT 1 AS x FROM version_files WHERE version = ? AND path = 'shell.mjs'", t.db.get("current", 0))),

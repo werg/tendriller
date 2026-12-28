@@ -43,6 +43,17 @@ describe('page summary visibility', () => {
     expect(home.get('sumvisprvaaa')).toMatchObject({ open_readers: false, visibility: 'private' });
   });
 
+  it('keeps a link-gated room marked closed in the index, which holds its public reads shut', async () => {
+    await seed('sumvisclsaaa', 'acct_sumvis_cls', 0, false);
+    await inDO('sumvisclsaaa', async t => {
+      t.db.set('room_visibility', 'closed');
+      await persistPageSummary(env, 'sumvisclsaaa', 'acct_sumvis_cls', await pageSummary(t, true));
+    });
+    const row = await env.ACCOUNTS.prepare("SELECT json_extract(summary_json, '$.room_visibility') AS room FROM tendrils WHERE id = ?")
+      .bind('sumvisclsaaa').first<{ room: string | null }>();
+    expect(row?.room).toBe('closed');
+  });
+
   it('does not show a page as open to write from a stale object copy after the log closed it', async () => {
     await seed('sumviswrtaaa', 'acct_sumvis_wrt', 1, true, true);
     expect(await indexRow('sumviswrtaaa')).toEqual({ open_readers: 1, open_writers: 0 });
