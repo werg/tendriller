@@ -728,7 +728,8 @@ function getOpenedCache(app: LogApplicationSession): Map<string, Promise<OpenedP
   return cache;
 }
 
-const PACK_MAX_ROOTS = 4;
+// Chronolog 0.7.2 caps `fetchContent` roots at 16 (`CONTENT_FETCH_LIMIT_EXCEEDED:roots`).
+const PACK_MAX_ROOTS = 16;
 
 /**
  * Batch-prefetch all missing CAS roots (manifests + linked ciphertext chunks) for `files` in

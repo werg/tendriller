@@ -1,7 +1,7 @@
 import { describeAdmissionStatus, observeAdmission } from '@tendriller/kit/connection';
-import { mountDiagnosticsPanel, registerLifecycleFlush } from '@tendriller/kit/helpers/diagnostics-panel';
+import type { mountDiagnosticsPanel, registerLifecycleFlush } from '@tendriller/kit/helpers/diagnostics-panel';
 import { createOperationView } from '@tendriller/kit/helpers/operation-view';
-import { createMediaUrlCache } from '@tendriller/kit/helpers/lazy-media';
+import type { createMediaUrlCache } from '@tendriller/kit/helpers/lazy-media';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import type { BrowserPageConfiguration } from '@tendriller/core/browser-owner';
 import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
@@ -20,8 +20,8 @@ import {
   emptyState, identityChip, setIdentityResolver, timeAgo, toast, confirmInPlace, whatsThis, badge, chip, el, icon,
 } from '@tendriller/kit/ui/design';
 import type { SuggestObject } from '@tendriller/kit/ui/design';
-import { createNotesReader } from './domain.ts';
-import type { Note } from './domain.ts';
+import { createNotesReader } from './reader.ts';
+import type { Note } from './reader.ts';
 import { preparePhotoSource } from './evidence.ts';
 import type { PhotoSource } from './evidence.ts';
 import { mountNameLine } from '@tendriller/kit/helpers/name-line';
@@ -63,7 +63,25 @@ interface NotesSnapshot extends Snapshot {
 
 const $ = (selector: string) => pageElement(selector);
 adoptDesign(document);
-const diagnostics = mountDiagnosticsPanel($('#diagnostics-slot'), { appName: 'Shared notes' });
+let diagnosticsPanel: ReturnType<typeof mountDiagnosticsPanel> | undefined;
+let diagnosticsLoading: Promise<ReturnType<typeof mountDiagnosticsPanel> | undefined> | null = null;
+const diagnosticsPatch: Record<string, unknown> = {};
+const diagnostics = {
+  update(patch: Record<string, unknown>) {
+    Object.assign(diagnosticsPatch, patch);
+    diagnosticsPanel?.update(patch);
+  },
+};
+function ensureDiagnostics() {
+  if (diagnosticsPanel) return Promise.resolve(diagnosticsPanel);
+  if (shutDown) return Promise.resolve(undefined);
+  return (diagnosticsLoading ??= import('@tendriller/kit/helpers/diagnostics-panel').then(({ mountDiagnosticsPanel: mount }) => {
+    if (shutDown) return undefined;
+    diagnosticsPanel = mount($('#diagnostics-slot'), { appName: 'Shared notes' });
+    if (Object.keys(diagnosticsPatch).length) diagnosticsPanel.update(diagnosticsPatch);
+    return diagnosticsPanel;
+  }).catch(() => { diagnosticsLoading = null; return undefined; }));
+}
 let telemetry: ReturnType<typeof import('@tendriller/kit/helpers/dev-telemetry').mountDevTelemetry> | undefined;
 let unregisterFlush: ReturnType<typeof registerLifecycleFlush> | undefined;
 // A 5xx, a dropped connection or a truncated body retries by itself with a notice; only a 404 is final.
@@ -95,6 +113,17 @@ let agent: ReturnType<typeof createAgentSuggestions> | undefined;
 let media: ReturnType<typeof import('@tendriller/kit/media/panel').mountReviewedMedia> | undefined;
 let mediaLoading: Promise<ReturnType<typeof import('@tendriller/kit/media/panel').mountReviewedMedia> | undefined> | null = null;
 let mediaUrls: ReturnType<typeof createMediaUrlCache> | undefined;
+let mediaUrlsLoading: Promise<ReturnType<typeof createMediaUrlCache> | undefined> | null = null;
+function ensureMediaUrls() {
+  if (mediaUrls) return Promise.resolve(mediaUrls);
+  if (!session || shutDown) return Promise.resolve(undefined);
+  const activeSession = session;
+  return (mediaUrlsLoading ??= import('@tendriller/kit/helpers/lazy-media').then(({ createMediaUrlCache: make }) => {
+    if (shutDown || !session || session !== activeSession) return undefined;
+    mediaUrls = make(activeSession);
+    return mediaUrls;
+  }).catch(() => { mediaUrlsLoading = null; return undefined; }));
+}
 let appRequests: ReturnType<typeof import('@tendriller/kit/helpers/signal-request').createSignalRequests> | undefined;
 let me: ReturnType<typeof bindSessionIdentity> | null = null;
 let notes: Note[] = [];
@@ -265,7 +294,7 @@ const detail = mountSheet({
       if (n.source) {
         const img = el('img', { alt: firstLine(n), style: 'width:100%;border-radius:14px;background:var(--ds-surface-2);min-height:8rem;object-fit:cover' });
         const frame = el('div.sheet-section', img);
-        image = mediaUrls?.resolve(n.source.reference).then(url => { if (url) img.src = url; else frame.remove(); }).catch(() => frame.replaceChildren(el('p.status-line', 'The photo hasn’t reached this device yet. It loads when someone who has it is online.')));
+        image = ensureMediaUrls().then(cache => cache?.resolve(n.source!.reference)).then(url => { if (url) img.src = url; else frame.remove(); }).catch(() => frame.replaceChildren(el('p.status-line', 'The photo hasn’t reached this device yet. It loads when someone who has it is online.')));
         body.append(frame);
       }
       // The first line is the sheet's title; the body is everything after it.
@@ -374,6 +403,7 @@ const system = mountSheet({
     body.append(node);
     if (id === 'devices') void ensureDevices();
     if (id === 'forks') void ensureForks().then(mounted => mounted?.refresh()).catch(() => {});
+    if (id === 'diagnostics') void ensureDiagnostics();
     return () => $('#parking')?.append(node);
   },
 });
@@ -713,9 +743,8 @@ async function connect() {
     window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
     window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
     window.tendril.transport.install(session);
-    // `devices-view` (198 KB / 62 KB br) stays off the cold-open critical path: it loads with the
-    // other panels after the first render, or at once when admission needs the person.
-    mediaUrls = createMediaUrlCache(session);
+    // `devices-view` (198 KB / 62 KB br), `diagnostics-panel`, and `lazy-media` stay off the
+    // cold-open critical path: loaded on demand or after the first render.
     agent = createAgentSuggestions(session);
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });
     for (const fn of agentListeners) fn();
@@ -730,14 +759,17 @@ async function connect() {
     renderOutbox(); detail.refresh();
     try { await liveView.ready({ timeoutMs: 30_000 }); } catch (error) { showViewError(error); }
     window.tendril.ready();
-    // Load secondary non-critical panels (dev telemetry, signal requests, reviewed media) after first paint & ready.
+    // Load secondary non-critical panels (dev telemetry, diagnostics, signal requests, reviewed media, devices) after first paint & ready.
     const activeSession = session;
     void Promise.all([
-      import('@tendriller/kit/helpers/dev-telemetry').then(({ mountDevTelemetry }) => {
+      Promise.all([
+        import('@tendriller/kit/helpers/dev-telemetry'),
+        import('@tendriller/kit/helpers/diagnostics-panel'),
+      ]).then(([{ mountDevTelemetry }, { registerLifecycleFlush: onFlush }]) => {
         if (shutDown) return;
         const mounted = mountDevTelemetry({ session: activeSession, runtime: window.tendril });
         telemetry = mounted;
-        unregisterFlush = registerLifecycleFlush(() => mounted.sendSnapshot());
+        unregisterFlush = onFlush(() => mounted.sendSnapshot());
       }).catch(() => {}),
       import('@tendriller/kit/helpers/signal-request').then(({ createSignalRequests }) => {
         if (shutDown) return;

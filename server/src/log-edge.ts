@@ -6,20 +6,21 @@ const PULL_CACHE = 'tendriller-notary-pulls-v1';
 
 // Only the two default anonymous boot requests share a response. The page
 // router validates each incoming link before this cache is consulted.
-function bootKey(base: string, pageId: string, logId: string): Request {
-  return new Request(new URL(`/_tendril/_log-boots/v1/${encodeURIComponent(pageId)}/${encodeURIComponent(logId)}`, base));
+function bootKey(base: string, pageId: string, logId: string, gz = false): Request {
+  return new Request(new URL(`/_tendril/_log-boots/${gz ? 'v1-gz' : 'v1'}/${encodeURIComponent(pageId)}/${encodeURIComponent(logId)}`, base));
 }
 
 /** Share immutable content across open rooms only after validating the complete query. */
-async function pullKey(base: string, pageId: string, pageKey: string, url: URL, accept: string, publicLogId: string | null): Promise<Request | null> {
+async function pullKey(base: string, pageId: string, pageKey: string, url: URL, accept: string, publicLogId: string | null, gz = false): Promise<Request | null> {
   const isContent = url.pathname.endsWith('/getContent');
   const isBlob = url.pathname.endsWith('/getBlob');
+  const enc = gz ? '-gz' : '';
   if (url.pathname.endsWith('/boot')) {
     if (!publicLogId) return null;
     const args = url.searchParams.get('a');
     const logId = publicLogId;
     if (args !== encodeLogWire([{ logId }]) && args !== encodeLogWire([{ logId, cursors: {} }])) return null;
-    return bootKey(base, pageId, logId);
+    return bootKey(base, pageId, logId, gz);
   }
   if (isBlob) {
     if (publicLogId !== null) {
@@ -34,7 +35,7 @@ async function pullKey(base: string, pageId: string, pageKey: string, url: URL, 
     return new Request(new URL(`/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${await sha256Hex(pageKey)}/getBlob${url.search}`, base));
   }
   if (isContent && !accept.includes('application/cbor')) return null;
-  const op = isContent ? 'getContent-cbor' : 'pullAfter';
+  const op = isContent ? `getContent-cbor${enc}` : `pullAfter${enc}`;
   if (isContent && publicLogId !== null) {
     const args = decodeCompactContentQuery(url);
     if (!args || args[0] !== publicLogId) return null;
@@ -48,9 +49,12 @@ async function pullKey(base: string, pageId: string, pageKey: string, url: URL, 
 export async function invalidateLogBoot(base: string, pageId: string, logId: string | null): Promise<void> {
   if (!logId) return;
   try {
-    const key = bootKey(base, pageId, logId);
-    fills.delete(key.url);
-    await (await caches.open(PULL_CACHE)).delete(key);
+    const plain = bootKey(base, pageId, logId, false);
+    const compressed = bootKey(base, pageId, logId, true);
+    fills.delete(plain.url);
+    fills.delete(compressed.url);
+    const cache = await caches.open(PULL_CACHE);
+    await Promise.all([cache.delete(plain), cache.delete(compressed)]);
   } catch { /* best-effort edge invalidation */ }
 }
 
@@ -65,7 +69,9 @@ const maxFills = 512;
 const recent = new TtlCache<{ bytes: Uint8Array; headers: [string, string][] }>(5_000, 0, 128);
 function completed(id: string) {
   const hit = recent.peek(id);
-  return hit && new Response(hit.bytes.slice(), { headers: hit.headers });
+  if (!hit) return undefined;
+  const encoded = hit.headers.some(([k]) => k.toLowerCase() === 'content-encoding');
+  return new Response(hit.bytes.slice(), { headers: hit.headers, ...(encoded ? { encodeBody: 'manual' as const } : {}) });
 }
 
 async function remember(id: string, response: Response) {
@@ -91,9 +97,10 @@ async function remember(id: string, response: Response) {
 export async function readLogPull(
   base: string, pageId: string, pageKey: string, url: URL, accept: string,
   context: CacheContext | undefined, load: () => Promise<Response>, publicLogId: string | null = null,
+  gz = false,
 ): Promise<Response> {
   let key: Request | null;
-  try { key = await pullKey(base, pageId, pageKey, url, accept, publicLogId); }
+  try { key = await pullKey(base, pageId, pageKey, url, accept, publicLogId, gz); }
   catch { return load(); }
   if (!key) return load();
   const content = url.pathname.endsWith('/getContent');

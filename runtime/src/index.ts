@@ -1,11 +1,64 @@
-// Hosted bootstrap: headless protocol plus the small operational utility.
+// Hosted bootstrap: headless protocol plus lazy-loaded operational utility.
 import { startRuntime } from "./kernel";
-import { mountUtility } from "./utility";
 import { rasterizeHomeScreenIcon } from "./icon-raster";
 import { installBootRetry } from "./boot-retry";
 import { prestartPageWorker } from "./prestart";
+import { runtimeAsset } from "./assets";
+import type { RuntimeApi } from "../../contract/index.ts";
+import type { TendrilConfig } from "./types";
 
 const PRESTART_ENABLED = true;
+
+function scheduleUtilityMount(config: TendrilConfig, api: RuntimeApi): void {
+  let started = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  let disposeUtility: (() => void) | null = null;
+  const load = () => {
+    if (started) return;
+    started = true;
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    const url = runtimeAsset(config, "utility.mjs");
+    void import(/* @vite-ignore */ url)
+      .then((mod: { mountUtility?: (runtime: RuntimeApi) => () => void }) => {
+        if (typeof mod?.mountUtility === "function") disposeUtility = mod.mountUtility(api);
+      })
+      .catch(() => {});
+  };
+  api.local.onClose(() => {
+    started = true;
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    try { disposeUtility?.(); } catch {}
+    disposeUtility = null;
+  });
+  // Direct P2P links open their modal immediately on hash arrival.
+  if (typeof location !== "undefined" && /^#(?:p2p|direct-p2p)(?:[=?/]|$)/iu.test(location.hash)) {
+    load();
+    return;
+  }
+  // Short-lived Home setup/unlock popups and redirects close or navigate immediately: skip utility.mjs.
+  if (typeof location !== "undefined" && /^#(?:unlock-page|access-setup|connect|signin)(?:[=?/&]|$)/iu.test(location.hash)) {
+    return;
+  }
+  const onReady = () => {
+    // Yield one frame after ready so first-paint rendering completes before fetching utility.mjs.
+    setTimeout(load, 50);
+  };
+  api.on("ready", onReady);
+  // Static pages without a module app never call tendril.ready(); mount utility once idle.
+  // Module pages still get a bounded fallback in case an app never signals ready.
+  const scheduleFallback = () => {
+    const hasModuleApp = typeof document !== "undefined" && document.querySelector('script[type="module"]') !== null;
+    fallbackTimer = setTimeout(load, hasModuleApp ? 15_000 : 1_500);
+  };
+  if (typeof document === "undefined" || document.readyState !== "loading") scheduleFallback();
+  else document.addEventListener("DOMContentLoaded", scheduleFallback, { once: true });
+}
 
 // First, so a page module script that fails to load is retried even if the rest of boot throws.
 installBootRetry();
@@ -21,6 +74,6 @@ if (!window.tendril) {
   // A removed or signed-out-and-wiped device starts nothing: drop a Worker nobody took.
   if (prestarted) api.local.onClose(() => prestarted.discard());
   Object.defineProperty(window, "tendril", { value: api, configurable: true, enumerable: true, writable: false });
-  mountUtility(api);
+  scheduleUtilityMount(config, api);
   rasterizeHomeScreenIcon(config, { onReady: fn => api.on("ready", fn) });
 }

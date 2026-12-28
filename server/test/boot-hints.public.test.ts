@@ -47,20 +47,32 @@ describe('boot hints', () => {
     const html = await response.text();
     const pinned = new URL(h.page_url).pathname + '_publications/1/';
     const links = response.headers.get('Link')!.split(', ');
-    expect(links[0]).toMatch(/^<\/_tendril\/runtime\/[0-9a-f]{64}\/tendril\.js>; rel=preload; as=script$/);
-    expect(links.slice(1)).toEqual([
-      `<${pinned}assets/style.css>; rel=preload; as=style`,
-      `<${pinned}configuration.json>; rel=preload; as=fetch`,
-      `<${pinned}page.mjs>; rel=preload; as=script; crossorigin`,
-      `<${pinned}chunks/a%20b.mjs>; rel=preload; as=script; crossorigin`,
-      `<${pinned}assets/engine.wasm>; rel=preload; as=fetch`,
-    ]);
+    const staticOrigin = links[0]?.match(/^<(https:\/\/static\.[^>]+)>; rel=preconnect; crossorigin$/)?.[1] ?? null;
+    if (staticOrigin) {
+      expect(links[1]).toMatch(new RegExp(`^<${staticOrigin.replaceAll('.', '\\.')}/_tendril/runtime/[0-9a-f]{64}/tendril\\.js>; rel=preload; as=script; crossorigin="anonymous"$`));
+      expect(links.slice(2)).toEqual([
+        `<${pinned}assets/style.css>; rel=preload; as=style`,
+        `<${pinned}configuration.json>; rel=preload; as=fetch`,
+        `<${pinned}page.mjs>; rel=preload; as=script; crossorigin`,
+        `<${pinned}chunks/a%20b.mjs>; rel=preload; as=script; crossorigin`,
+        `<${pinned}assets/engine.wasm>; rel=preload; as=fetch`,
+      ]);
+    } else {
+      expect(links[0]).toMatch(/^<\/_tendril\/runtime\/[0-9a-f]{64}\/tendril\.js>; rel=preload; as=script$/);
+      expect(links.slice(1)).toEqual([
+        `<${pinned}assets/style.css>; rel=preload; as=style`,
+        `<${pinned}configuration.json>; rel=preload; as=fetch`,
+        `<${pinned}page.mjs>; rel=preload; as=script; crossorigin`,
+        `<${pinned}chunks/a%20b.mjs>; rel=preload; as=script; crossorigin`,
+        `<${pinned}assets/engine.wasm>; rel=preload; as=fetch`,
+      ]);
+    }
     // The runtime starts this Worker and compiles this WASM from the document.
     expect(config(html).boot).toEqual({ worker: 'worker.mjs', wasm: ['assets/engine.wasm'] });
 
     // Another document of the same publication gets none of the entry's hints.
     const other = await req(h.page_url + 'other.html');
-    expect(other.headers.get('Link')!.split(', ').filter(link => !/tendril\.js|\.css/.test(link))).toEqual([]);
+    expect(other.headers.get('Link')!.split(', ').filter(link => !/tendril\.js|\.css|rel=preconnect/.test(link))).toEqual([]);
     expect(config(await other.text()).boot).toBeUndefined();
 
     // Firefox gets the same: `modulepreload` in a header would make it refuse the page's import map
@@ -73,7 +85,7 @@ describe('boot hints', () => {
     await publish(h, starter({ format: 'tendriller-boot/v1', worker: 'worker.mjs' }));
     const wasm = async () => {
       const response = await req(h.page_url);
-      const preloaded = [...response.headers.get('Link')!.matchAll(/<\/_tendril\/runtime\/[0-9a-f]{64}\/wasm\/([a-z-]+)\.wasm>/g)].map(match => match[1]);
+      const preloaded = [...response.headers.get('Link')!.matchAll(/<(?:https:\/\/[^/]+)?\/_tendril\/runtime\/[0-9a-f]{64}\/wasm\/([a-z-]+)\.wasm>/g)].map(match => match[1]);
       const planned = config(await response.text()).boot.wasm.map((path: string) => path.split('/').pop());
       return { preloaded, planned };
     };

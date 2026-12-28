@@ -508,6 +508,7 @@ export function homeExtensions(
    */
   async function open(
     seed: unknown,
+    inboxOnly = false,
   ): Promise<{ recovered: true; keys: number; vaultRecovered?: boolean } | { recovered: false; approval: ApprovalNeeded | null }> {
     return withCode(seed, async (bytes, keyring) => {
       const canReadAuthority = app.isMember() || app.status?.standing === null;
@@ -524,6 +525,26 @@ export function homeExtensions(
       }
       const keys = await app.unlockWith(keyring);
       if (keys > 0) await app.caughtUp();
+      if (inboxOnly) {
+        // Popup unlock (`#unlock-page`) only needs Home's access-group keys to open a page seal.
+        // Return immediately and finish device confirmation, vault recovery and delegation flush
+        // in the background with a private copy of the keyring that is zeroed on completion.
+        const copy: LogPrincipalIdentity = {
+          ...keyring,
+          signingSeed: Uint8Array.from(keyring.signingSeed),
+          wrapSecretKey: Uint8Array.from(keyring.wrapSecretKey),
+        };
+        void (async () => {
+          try {
+            if (!app.can('admin')) await app.confirmDevice(app.id, { with: copy }).catch(() => {});
+            await facets.recoverVaultWithKeyring(copy).catch(() => {});
+            if (app.session.host) await delegation.flush().catch(() => {});
+            await cameBack.set('1').catch(() => {});
+            for (const tell of cameBackHeard) tell();
+          } finally { wipe(copy); }
+        })();
+        return { recovered: true, keys };
+      }
       // Confirm this device with the recovery code (Chronolog 0.4 Line 15) so a returning owner device
       // signed in via attestation alone graduates from read/write to admin immediately.
       if (!app.can('admin')) await app.confirmDevice(app.id, { with: keyring }).catch(() => {});
@@ -1170,9 +1191,9 @@ export function homeExtensions(
           });
         } finally { if (seed instanceof Uint8Array) seed.fill(0); }
       },
-      'homeRecovery.open': (seed: string | Uint8Array) => open(seed),
-      'homeRecovery.openHosted': async () => { const seed = await hostedSeed(); try { return await open(seed); } finally { seed.fill(0); } },
-      'homeRecovery.openPasskey': async (prf: string) => { const seed = await passkeySeed(prf); try { return await open(seed); } finally { seed.fill(0); } },
+      'homeRecovery.open': (seed: string | Uint8Array, inboxOnly = false) => open(seed, inboxOnly === true),
+      'homeRecovery.openHosted': async (inboxOnly = false) => { const seed = await hostedSeed(); try { return await open(seed, inboxOnly === true); } finally { seed.fill(0); } },
+      'homeRecovery.openPasskey': async (prf: string, inboxOnly = false) => { const seed = await passkeySeed(prf); try { return await open(seed, inboxOnly === true); } finally { seed.fill(0); } },
       /** Whether the host keeps keys to Home and the account's private pages, and to how many pages it does now. */
       'hostKeys.status': async () => {
         if (!hostKeys) throw refused('HOST_KEYS_UNAVAILABLE', 'This is not available here.');
@@ -1233,7 +1254,7 @@ export function homeExtensions(
         const pair = await inbox({ publish: true });
         pair.privateKey.fill(0);
         // Pages link to Home from now on, and follow its list only if it has one by then
-        if (first) await delegation.flush();
+        if (first) void delegation.flush().catch(() => {});
         return { inbox: pair.publicKey };
       },
       'homeLink.unlink': async (logId: string) => {

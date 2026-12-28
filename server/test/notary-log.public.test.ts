@@ -871,6 +871,49 @@ it('a boot begun before a write cannot refill the invalidated entry', async () =
   expect(await (await read(async () => answer('new'))).text()).toBe('new');
 });
 
+it('separates gzip and plain log-edge caches, invalidates both boot variants, and preserves content-encoding on memoized content hits', async () => {
+  const base = 'https://service.test', page = crypto.randomUUID(), logId = crypto.randomUUID();
+  const bootUrl = new URL('/log/boot', base);
+  bootUrl.searchParams.set('a', encodeLogWire([{ logId }]));
+  let plainLoads = 0, gzLoads = 0;
+  const readBoot = (gz: boolean) => readLogPull(base, page, '', bootUrl, '', undefined, async () => {
+    if (gz) {
+      gzLoads++;
+      return new Response('boot-gz', { headers: { 'cache-control': 'public, max-age=300', 'content-encoding': 'gzip' }, encodeBody: 'manual' as const } as ResponseInit);
+    }
+    plainLoads++;
+    return new Response('boot-plain', { headers: { 'cache-control': 'public, max-age=300' } });
+  }, logId, gz);
+  expect(await (await readBoot(false)).text()).toBe('boot-plain');
+  expect(await (await readBoot(true)).text()).toBe('boot-gz');
+  expect(await (await readBoot(false)).text()).toBe('boot-plain');
+  expect(await (await readBoot(true)).text()).toBe('boot-gz');
+  expect([plainLoads, gzLoads]).toEqual([1, 1]);
+  await invalidateLogBoot(base, page, logId);
+  await readBoot(false);
+  await readBoot(true);
+  expect([plainLoads, gzLoads]).toEqual([2, 2]);
+
+  const contentUrl = new URL(`/log/getContent?l=${logId}&h=${'b'.repeat(64)}`, base);
+  const rawPayload = Uint8Array.from([31, 139, 8, 0, 1, 2, 3, 4]);
+  let contentLoads = 0;
+  const readContent = (gz: boolean) => readLogPull(base, page, 'k', contentUrl, 'application/cbor', undefined, async () => {
+    contentLoads++;
+    return gz
+      ? new Response(rawPayload, { headers: { 'cache-control': 'public, max-age=300, immutable', 'content-type': 'application/cbor', 'content-encoding': 'gzip', 'content-length': String(rawPayload.length) }, encodeBody: 'manual' as const } as ResponseInit)
+      : new Response(Uint8Array.from([9, 9]), { headers: { 'cache-control': 'public, max-age=300, immutable', 'content-type': 'application/cbor', 'content-length': '2' } });
+  }, logId, gz);
+  const firstGz = await readContent(true);
+  expect(firstGz.headers.get('content-encoding')).toBe('gzip');
+  const secondGz = await readContent(true);
+  expect(secondGz.headers.get('content-encoding')).toBe('gzip');
+  expect(new Uint8Array(await secondGz.arrayBuffer())).toEqual(rawPayload);
+  const firstPlain = await readContent(false);
+  expect(firstPlain.headers.get('content-encoding')).toBeNull();
+  expect(new Uint8Array(await firstPlain.arrayBuffer())).toEqual(Uint8Array.from([9, 9]));
+  expect(contentLoads).toBe(2);
+});
+
 it('a failed anchoring run stays owed and retries, ever less often; a page without a log owes nothing', async () => {
   const { anchorDutyDue, noteAnchorDue, runAnchorDutyIfDue } = await import('../src/log-anchors');
   const h = await create();

@@ -17,12 +17,11 @@ import {
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import type { SettlementPolicy } from '@chronolog/peer-session/log-service';
-import type { ApplicationDefinition } from '@chronolog/peer-session';
+import type { ApplicationDefinition, ReducerSandbox } from '@chronolog/peer-session';
 import type { QuickJsSandbox } from '@chronolog/peer-session/sandbox';
 import { serveBrowserOwner, TAB_OWNER_PROTOCOL } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import type { OpenedLogPage, OpenLogPageOptions, PageLogInfo } from '@tendriller/core/log-page';
-import { forkExtensions, receiveForkSeed } from '@tendriller/core/log-forks';
 import type { ForkConfiguration } from '@tendriller/core/log-forks';
 import { prewarmPrivateRelease, privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions } from '@tendriller/core/publication';
@@ -132,23 +131,46 @@ const documentPrestart = (() => {
     }
     return entry;
   };
+  const wasmKey = (u: string): string => {
+    try {
+      const p = new URL(u, self.location.href).pathname;
+      return p.startsWith('/_tendril/runtime/') ? p : u;
+    } catch {
+      return u;
+    }
+  };
   let pageLogConsumed = false;
   self.addEventListener('message', ({ data }) => {
     // The plan is the first message; any other first message means there is none.
     if (data?.protocol !== PRESTART_PROTOCOL) { planned({ urls: new Set(), pageLogUrl: null }); return; }
     if (data.type === 'wasm-plan') {
+      const urls = new Set<unknown>();
+      if (Array.isArray(data.urls)) {
+        for (const u of data.urls) {
+          urls.add(u);
+          if (typeof u === 'string') urls.add(wasmKey(u));
+        }
+      }
       planned({
-        urls: new Set(Array.isArray(data.urls) ? data.urls : []),
+        urls,
         pageLogUrl: typeof data.pageLogUrl === 'string' ? data.pageLogUrl : null,
       });
     } else if (data.type === 'wasm' && typeof data.url === 'string') {
-      slot(data.url).resolve(data.module instanceof WebAssembly.Module ? data.module : null);
+      const mod = data.module instanceof WebAssembly.Module ? data.module : null;
+      slot(data.url).resolve(mod);
+      const k = wasmKey(data.url);
+      if (k !== data.url) slot(k).resolve(mod);
     } else if (data.type === 'page-log' && typeof data.url === 'string') {
       pageLogSlot(data.url).resolve(data.data && typeof data.data === 'object' ? data.data : null);
     }
   });
   return {
-    wasm: async (href: string) => (await plan).urls.has(href) ? slot(href).promise : null,
+    wasm: async (href: string) => {
+      const p = await plan;
+      if (p.urls.has(href)) return slot(href).promise;
+      const k = wasmKey(href);
+      return p.urls.has(k) ? slot(k).promise : null;
+    },
     pageLog: async (href: string) => {
       if (pageLogConsumed) return null;
       const { pageLogUrl } = await plan;
@@ -236,8 +258,18 @@ const downloadWasm = async (href: string): Promise<WebAssembly.Module> => {
   return mod;
 };
 
+const resolveRuntimeUrl = (url: string | URL): string => {
+  const base = typeof url === 'string' && url.startsWith('/_tendril/runtime/') && typeof import.meta?.url === 'string' && /^https?:/u.test(import.meta.url)
+    ? import.meta.url
+    : self.location.href;
+  return new URL(url, base).href;
+};
+
 const compileWasm = async (url: string | URL): Promise<WebAssembly.Module> => {
-  const href = new URL(url, self.location.href).href;
+  // When the shared SDK Worker module loaded from `static.<PAGE_BASE_DOMAIN>`, resolve shared
+  // `/_tendril/runtime/...` WASM URLs against `import.meta.url` so fallback downloads (such as
+  // lazy `sqlite-cas.wasm`) also hit the shared cross-page HTTP cache.
+  const href = resolveRuntimeUrl(url);
   const compiled = await documentWasm?.(href);
   if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
   return downloadWasm(href);
@@ -255,9 +287,51 @@ const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'unde
 let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
 // Precompile ML-DSA-65 WASM eagerly alongside QuickJS so log open never stalls on crypto init.
 let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
-// Eagerly start loading QuickJsSandbox at Worker start instead of waiting until openSession().
+// Eagerly start loading QuickJsSandbox in the background without blocking openLogPage/boot.
 let sandboxModPromise: Promise<typeof import('@chronolog/peer-session/sandbox')> | null =
   (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : import('@chronolog/peer-session/sandbox');
+
+/**
+ * Lazy `ReducerSandbox` proxy: allows `openLogPage` (`pageInfo`, `attest`, `selfAdmit`, `boot`)
+ * to start immediately while `quickjs-ng.wasm` and `@chronolog/peer-session/sandbox` finish
+ * streaming and compiling in parallel. Only awaits QuickJS when the first reducer `invoke` runs.
+ */
+function createLazySandbox(
+  loadReal: () => Promise<QuickJsSandbox>,
+  builtins: ReturnType<typeof createBuiltinRuntime>,
+): ReducerSandbox & { readonly builtins: ReturnType<typeof createBuiltinRuntime>; readonly resolve: () => Promise<QuickJsSandbox> } {
+  let real: QuickJsSandbox | null = null;
+  let pending: Promise<QuickJsSandbox> | null = null;
+  let isDisposed = false;
+  const ensure = (): Promise<QuickJsSandbox> => {
+    if (real) return Promise.resolve(real);
+    pending ??= loadReal().then(instance => {
+      if (isDisposed) { instance.dispose(); throw new Error('SANDBOX_DISPOSED'); }
+      real = instance;
+      return instance;
+    });
+    return pending;
+  };
+  return {
+    get sqliteBuiltinId() { return real?.sqliteBuiltinId ?? null; },
+    get disposed() { return isDisposed || (real?.disposed ?? false); },
+    builtins,
+    resolve: ensure,
+    async invoke(input) { return (await ensure()).invoke(input); },
+    dispose() {
+      isDisposed = true;
+      if (real) real.dispose();
+    },
+  };
+}
+
+const LAZY_FORK_ACCESS = Object.freeze({
+  'forks.describe': 'read' as const,
+  'page.branch.prepare': 'read' as const,
+  'forks.familyFacts': 'read' as const,
+  'forks.importFamily': 'admin' as const,
+  'forks.followParent': 'admin' as const,
+});
 
 /**
  * The SQLite-CAS module, when a program first needs it or a hint asks: the module the document
@@ -272,7 +346,7 @@ async function loadSqliteWasm(context: Parameters<typeof fetchWasmModule>[1]): P
   if (prewarmedSqliteWasm) {
     try { return await prewarmedSqliteWasm; } catch { prewarmedSqliteWasm = null; }
   }
-  const href = new URL(sqliteWasmUrl as unknown as string, self.location.href).href;
+  const href = resolveRuntimeUrl(sqliteWasmUrl as unknown as string);
   const compiled = await documentWasm?.(href);
   if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
   const cached = await readCachedWasm(href);
@@ -287,7 +361,7 @@ async function loadSqliteWasm(context: Parameters<typeof fetchWasmModule>[1]): P
 
 function prewarmSqliteIfHinted(): void {
   if (REDUCER_WORKER || !IN_WORKER_SCOPE || prewarmedSqliteWasm) return;
-  const href = new URL(sqliteWasmUrl as unknown as string, self.location.href).href;
+  const href = resolveRuntimeUrl(sqliteWasmUrl as unknown as string);
   prewarmedSqliteWasm = (async () => {
     const compiled = await documentWasm?.(href);
     if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
@@ -558,15 +632,23 @@ export function servePageWorker({
           quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
           sandboxModPromise ??= import('@chronolog/peer-session/sandbox');
-          const [store, quickJsWasm, , { QuickJsSandbox }] = await Promise.all([openStore(), quickJsWasmPromise, mldsaWasmPromise, sandboxModPromise]);
+          // Do NOT block `openLogPage` (`pageInfo`, `attest`, `selfAdmit`, `boot`) on QuickJS
+          // module/WASM downloads: only await IndexedDB + ML-DSA while QuickJS streams & compiles
+          // in the background behind `createLazySandbox`.
+          const [store] = await Promise.all([openStore(), mldsaWasmPromise]);
           sqliteHintStore = store;
           // On a warm reopen of a private SQLite page (whose host stays blind to private builtins),
           // start compiling cached `sqlite-cas.wasm` immediately in parallel with `openLogPage`.
           void store.get(SQLITE_HINT_KEY).then(hint => { if (hint) prewarmSqliteIfHinted(); }).catch(() => {});
           try {
             const builtins = workerBuiltins();
+            const qjsReady = Promise.all([quickJsWasmPromise, sandboxModPromise]);
             // Each log has one of its own: a session disposes its sandbox when it closes
-            const makeSandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm, builtins });
+            const makeRealSandbox = async () => {
+              const [quickJsWasm, { QuickJsSandbox }] = await qjsReady;
+              return new QuickJsSandbox({ wasmModule: quickJsWasm, builtins });
+            };
+            const makeSandbox = () => createLazySandbox(makeRealSandbox, builtins);
             const sandbox = makeSandbox();
             // Counted, so `lazy.counters` can tell what this device fetched
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base, url, init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
@@ -593,7 +675,7 @@ export function servePageWorker({
               ...(resolvedProcessProofs ? { processProofs: resolvedProcessProofs } : {}),
               ...(definition ? { definition } : {}),
               // A copy of another page: its data arrives from the source page's tab
-              ...(configuration.forkHandoff ? { forkSeed: ({ identity }) => receiveForkSeed({
+              ...(configuration.forkHandoff ? { forkSeed: async ({ identity }) => (await import('@tendriller/core/log-forks')).receiveForkSeed({
                 configuration: configuration as ForkConfiguration,
                 identity,
                 signal: openSignal,
@@ -618,12 +700,24 @@ export function servePageWorker({
             // Browser-first lazy Chronolog OS setup: when the browser itself just created a brand-new
             // page log (and sandbox is not opted out), bind `source`, `vfs`, `procs`, and `os/dev`
             // referencing the host's shared OS image in the background (0 OS bytes uploaded).
+            // Defer importing `browser-os-setup.ts` briefly unless `upstreamStart` needs it
+            // immediately, so first-open renders the app UI without bandwidth contention.
+            const upstreamStart = configuration.upstreamStart as { log?: unknown } | undefined;
             let provisioned: Promise<unknown> = Promise.resolve();
+            let cancelProvisionDelay = () => {};
             if (opened.created && configuration.sandbox !== false && !effHome) {
-              provisioned = import('./browser-os-setup.ts')
+              const startProvision = () => import('./browser-os-setup.ts')
                 .then(({ provisionBrowserOsFromHost }) => provisionBrowserOsFromHost(opened.app, { base }))
                 .then(res => { if (res?.provisioned) mark('worker:browser-os-provisioned', res); })
                 .catch(error => mark('worker:browser-os-skipped', { error: error?.code ?? String(error?.message ?? error) }));
+              if (upstreamStart?.log) {
+                provisioned = startProvision();
+              } else {
+                provisioned = new Promise<void>(resolve => {
+                  const timer = setTimeout(() => { cancelProvisionDelay = () => {}; void startProvision().finally(resolve); }, 1_500);
+                  cancelProvisionDelay = () => { clearTimeout(timer); resolve(); };
+                });
+              }
             }
             // Chronolog's boot work so far (QuickJS calls, SQLite, CBOR, hashing), which the
             // performance gate holds to budgets
@@ -633,10 +727,9 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => { mark('worker:roles-failed', { error: codeOf(error) ?? 'roles_failed' }); } });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox, builtins } });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox as unknown as () => QuickJsSandbox, builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
-            const upstreamStart = configuration.upstreamStart as { log?: unknown } | undefined;
             if (upstreamStart?.log && opened.app.can('admin')) {
               void provisioned.then(() => {
                 const start = Reflect.get(page.methods, 'upstreams.start') as ((options: object) => Promise<unknown>) | undefined;
@@ -657,20 +750,39 @@ export function servePageWorker({
                   return vfs ? { vfs } : null;
                 }
               : null;
-            const forks = forkExtensions(opened.app, { configuration: configuration as ForkConfiguration, store, exportPrivateTopics }), releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app, { base });
+            let forksLoaded: Promise<ReturnType<typeof import('@tendriller/core/log-forks').forkExtensions>> | null = null;
+            const ensureForks = () => (forksLoaded ??= import('@tendriller/core/log-forks').then(({ forkExtensions }) =>
+              forkExtensions(opened.app, { configuration: configuration as ForkConfiguration, store, exportPrivateTopics })));
+            const forks = {
+              methods: Object.fromEntries(Object.keys(LAZY_FORK_ACCESS).map(name => [
+                name,
+                async (...args: unknown[]) => {
+                  const mod = await ensureForks();
+                  const fn = Reflect.get(mod.methods, name);
+                  if (typeof fn !== 'function') throw new Error(`Fork method unavailable: ${name}`);
+                  return fn(...args);
+                },
+              ])),
+              access: LAZY_FORK_ACCESS,
+            };
+            const releases = privateReleaseExtensions(opened.app), branches = branchExtensions(opened.app, { base });
             // Which heavy builtin a fold waits on, for the tab's loading line
             const loading = builtinExtensions(opened.app);
-            const { follower } = forks;
-            if (follower && opened.app.can('admin')) {
-              let timer: ReturnType<typeof setTimeout> | undefined;
-              let wait = FOLLOW_INTERVAL_MS, stopped = false;
-              const follow = async () => {
-                const round = await follower.follow().catch(error => { mark('worker:follow-failed', { error: error?.code ?? 'follow_failed' }); return null; });
-                wait = round?.imported ? FOLLOW_INTERVAL_MS : Math.min(wait * 2, FOLLOW_IDLE_MS);
-                if (!stopped) timer = setTimeout(follow, wait);
-              };
-              void follow();
-              stopFollowing = () => { stopped = true; clearTimeout(timer); };
+            let follower: ReturnType<typeof import('@tendriller/core/log-forks').forkExtensions>['follower'] = null;
+            if ((opened.app.genesis.origin || configuration.forkHandoff) && opened.app.can('admin')) {
+              void ensureForks().then(loaded => {
+                follower = loaded.follower;
+                if (!follower) return;
+                let timer: ReturnType<typeof setTimeout> | undefined;
+                let wait = FOLLOW_INTERVAL_MS, stopped = false;
+                const follow = async () => {
+                  const round = await follower!.follow().catch(error => { mark('worker:follow-failed', { error: error?.code ?? 'follow_failed' }); return null; });
+                  wait = round?.imported ? FOLLOW_INTERVAL_MS : Math.min(wait * 2, FOLLOW_IDLE_MS);
+                  if (!stopped) timer = setTimeout(follow, wait);
+                };
+                void follow();
+                stopFollowing = () => { stopped = true; clearTimeout(timer); };
+              }).catch(() => {});
             }
             // Links the tab holds beside the mesh's own (a call's participants), and the ICE policy
             const rtc = logPeerExtensions(opened.app, { ice: opened.ice, endpoint: configuration.rtc === false ? null : rtcEndpoint });
@@ -683,14 +795,14 @@ export function servePageWorker({
             const methodMap = methods as Record<string, Method>;
             const dynamicClosers: (() => unknown)[] = [];
             const loadedPlugins = new Set<unknown>();
-            const extensionCtx = (): PageWorkerContext => ({ app: opened.app, identity: opened.identity, names: opened.names, base, configuration, sandbox, builtins, warmRunLane: () => workerRunLane().warm?.() });
+            const extensionCtx = async (): Promise<PageWorkerContext> => ({ app: opened.app, identity: opened.identity, names: opened.names, base, configuration, sandbox: await sandbox.resolve(), builtins, warmRunLane: () => workerRunLane().warm?.() });
             const attachRegistered = (extension: PageWorkerExtension | null | undefined | void) => {
               const registered = extension as PageWorkerExtension | null | undefined;
               if (registered?.methods) Object.assign(methods, registered.methods);
               if (registered?.access) Object.assign(access, registered.access);
               if (typeof registered?.close === 'function') dynamicClosers.push(registered.close);
             };
-            attachRegistered(lazyMoney({ sandbox, builtins }));
+            attachRegistered(lazyMoney({ sandbox: sandbox as unknown as QuickJsSandbox, builtins }));
             // Declarative Home extensions (`worker: { home: true }` in tendril.json or `home: true` option)
             let home: ReturnType<typeof import('@tendriller/core/log-home').homeExtensions> | null = null;
             if (effHome) {
@@ -731,7 +843,7 @@ export function servePageWorker({
               try {
                 const plugin = await import(/* @vite-ignore */ new URL(effExtensionsUrl, self.location.href).href);
                 const register = typeof plugin?.default === 'function' ? plugin.default : typeof plugin?.register === 'function' ? plugin.register : null;
-                if (register) attachRegistered(await register(extensionCtx()));
+                if (register) attachRegistered(await register(await extensionCtx()));
               } catch (error) {
                 mark('worker:extensions-failed', { url: effExtensionsUrl, error: codeOf(error) ?? String((error as { message?: unknown } | null | undefined)?.message ?? error) });
               }
@@ -763,7 +875,7 @@ export function servePageWorker({
                     try {
                       const plugin = await import(/* @vite-ignore */ url);
                       const register = typeof plugin?.default === 'function' ? plugin.default : typeof plugin?.register === 'function' ? plugin.register : null;
-                      if (register) attachRegistered(await register(extensionCtx()));
+                      if (register) attachRegistered(await register(await extensionCtx()));
                     } finally {
                       URL.revokeObjectURL(url);
                     }
@@ -778,8 +890,8 @@ export function servePageWorker({
               subscribe: (emit: (message: unknown) => void) => { const stopPage = page.subscribe(emit), stopRtc = rtc.subscribe(emit), stopLoading = loading.subscribe(emit), stopHome = home?.subscribe(emit); return () => { stopPage(); stopRtc(); stopLoading(); stopHome?.(); }; },
             };
             // A template's own owner methods (when passed directly to servePageWorker)
-            if (extra) attachRegistered(await extra(extensionCtx()));
-            const alone = only ? await only(extensionCtx(), methodMap) : null;
+            if (extra) attachRegistered(await extra(await extensionCtx()));
+            const alone = only ? await only(await extensionCtx(), methodMap) : null;
             if (alone) {
               dynamicClosers.push(alone.close);
               // Whoever was invited has the invitation in the address, which only the tab sees. All it does is let this device in
@@ -791,7 +903,7 @@ export function servePageWorker({
                 : { extensions: owned }),
               onWake() { void opened.app.sync().catch(() => {}); if (follower && opened.app.can('admin')) void follower.follow().catch(() => {}); },
               async close() {
-                stopPrewarm(); stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
+                cancelProvisionDelay(); stopPrewarm(); stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
                 for (const fn of dynamicClosers) await Promise.resolve().then(fn).catch(() => {});
                 await Promise.resolve(page.close?.()).catch(() => {}); await (local?.close?.() as Promise<unknown> | undefined)?.catch(() => {}); rtc.close(); await follower?.close().catch(() => {}); store.close?.();
               },

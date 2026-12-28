@@ -138,6 +138,7 @@ export async function buildPublicArtifacts() {
   const bootGraph: Record<string, string[]> = {};
   const runtimeTargets: readonly [string, string, 'iife' | 'esm'][] = [
     ['runtime/src/index.ts', 'tendril.js', 'iife'],
+    ['runtime/src/utility.ts', 'utility.mjs', 'esm'],
     ['runtime/src/kernel.ts', 'kernel.mjs', 'esm'],
     ['runtime/src/sw.ts', 'sw.js', 'iife'],
     ['runtime/src/voice/index.ts', 'voice.mjs', 'esm'],
@@ -845,6 +846,18 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
     './os-tools-worker.ts', './os-tools-worker.mjs',
     './browser-os-setup.ts', './browser-os-setup.mjs',
   ]);
+  const sdkImportmap = buildSdkImportmap('/_tendril/sdk');
+  const homeNodePackages: Plugin = {
+    name: 'tendriller-home-node-packages',
+    setup(builder) {
+      builder.onResolve({ filter: /^@tendriller\/(core|kit)(\/.*)?$/ }, args => {
+        const isCore = args.path.startsWith('@tendriller/core');
+        const rest = args.path.slice(isCore ? '@tendriller/core'.length : '@tendriller/kit'.length).replace(/^\//, '');
+        const resolved = resolvePackageExport(isCore ? sdkDir : kitDir, isCore ? sdkPkg : kitPkg, rest);
+        return resolved ? { path: resolved } : undefined;
+      });
+    },
+  };
   const tendrillerPackages: Plugin = {
     name: 'tendriller-packages',
     setup(builder) {
@@ -862,6 +875,15 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
         contents: `throw new Error(${JSON.stringify(`${args.path} is not enabled on Personal Home`)});`,
         loader: 'js',
       }));
+      // Share the pre-bundled, Brotli-11 compressed `/_tendril/sdk/*` modules (identical to
+      // regular & encrypted Tendril pages) instead of duplicating ~10 MB / 234 ungrouped chunks
+      // into every Personal Home's publication.
+      builder.onResolve({ filter: /^(?:@tendriller\/(?:core|kit)|@chronolog\/(?:peer-session|wasm-os|browser))(?:\/.*)?$/ }, args => {
+        if (Object.hasOwn(sdkImportmap, args.path)) {
+          return { path: sdkImportmap[args.path]!, external: true };
+        }
+        return undefined;
+      });
       builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: 'shared-sqlite-wasm', namespace: 'runtime-wasm' }));
       builder.onResolve({ filter: /^@chronolog\/peer-session\/zk-seat\.wasm$/ }, () => ({ path: 'shared-zk-seat-wasm', namespace: 'runtime-wasm' }));
       builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: 'shared-qjs-wasm', namespace: 'runtime-wasm' }));
@@ -968,15 +990,26 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
   // Preload the entry and session modules (and their shared chunks) alongside index.html.
   // Keep dashboard.mjs out of boot hints: first-run access setup must not fetch it when
   // redirecting to another page, and automatic signup preloads it at low priority after worker start.
+  // Name quickjs WASM explicitly (excluding sqlite-cas.wasm so #unlock-page and #access-setup popups
+  // never waste 413 KB downloading SQLite before returning a page secret).
   const homeBootModules = staticClosure(['page.mjs', 'home-session.mjs']);
   const homeWorkerModules = staticClosure(['worker.mjs']);
-  const boot = pageBootHints(homeBootModules, { modules: homeWorkerModules });
+  const homeBootWasm = [`/_tendril/runtime/${runtimeId}/wasm/quickjs-ng.wasm`];
+  const boot = pageBootHints(homeBootModules, { modules: homeWorkerModules, wasm: homeBootWasm });
   writeJson(join(homeOut, BOOT_HINTS_FILE), boot);
+  const homeSdkPreloads = [
+    '/_tendril/sdk/core-browser-owner.mjs',
+    '/_tendril/sdk/kit-boot-fetch.mjs',
+    '/_tendril/sdk/kit-browser-profile.mjs',
+    '/_tendril/sdk/kit-page-storage.mjs',
+    '/_tendril/sdk/kit-home-setup.mjs',
+  ];
   const rawHomeHtml = readFileSync(join(homeSrc, 'index.html'), 'utf8').replace(
     '</head>',
     `
   <link rel="preload" href="./configuration.json" as="fetch">
   ${boot.modules.map(path => `<link rel="modulepreload" href="./${path}">`).join('\n  ')}
+  ${homeSdkPreloads.map(href => `<link rel="modulepreload" href="${href}">`).join('\n  ')}
   <meta name="home-dashboard-module" content="./dashboard.mjs">
 </head>`,
   );
@@ -993,7 +1026,7 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
     platform: 'node',
     packages: 'external',
     target: 'es2022',
-    plugins: [tendrillerPackages],
+    plugins: [homeNodePackages],
     logLevel: 'silent',
   });
   assertNoCompiler([homeOut], root);
@@ -1105,7 +1138,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
   const wasmOsStoppedEntry = resolvePackageExport(wasmOsDir, wasmOsPkg, 'stopped');
   // Loaded on demand and by few pages, and complete by themselves: no page's shared files are split for them
   const standaloneEntries = ['core-home-signin', 'chronolog-zk-seat', 'chronolog-approval'].filter(name => Object.hasOwn(entryMap, name));
-  const isolatedEntries = new Set(['kit-private-shell', 'kit-verified-worker', ...standaloneEntries]);
+  const isolatedEntries = new Set(['kit-verified-worker', ...standaloneEntries]);
   const sharedEntryMap = Object.fromEntries(Object.entries(entryMap).filter(([name]) => !isolatedEntries.has(name)));
   const sdkCommon = {
     outdir: sdkOut,
@@ -1120,9 +1153,9 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
     plugins: [sharedRuntimePlugin, noContinuationCompiler],
     logLevel: 'warning',
   } satisfies BuildOptions;
-  // Build the shared SDK entries, and build the encrypted boot shell (`kit-private-shell`) and
-  // verified-page Worker (`kit-verified-worker`) in their own isolated passes so cold private opens
-  // and regular `log only` pages stay within their chunk budgets without extra shared micro-chunks.
+  // Build the shared SDK entries (including `kit-private-shell` so encrypted boot shells share
+  // `browser-owner`, `connection`, and `boot-fetch` with the decrypted page instead of duplicating
+  // 57 KB br), and build `kit-verified-worker` in its own isolated pass.
   const [shared] = await Promise.all([
     build({
       ...sdkCommon,
@@ -1136,32 +1169,6 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
     }),
     ...(wasmOsStoppedEntry
       ? [build({ ...sdkCommon, entryPoints: { 'wasm-os-stopped': wasmOsStoppedEntry }, splitting: false })]
-      : []),
-    ...(entryMap['kit-private-shell']
-      ? [
-          build({
-            ...sdkCommon,
-            entryPoints: { 'kit-private-shell': entryMap['kit-private-shell'] },
-            splitting: false,
-            plugins: [
-              {
-                name: 'external-private-shell-lazy',
-                setup(b) {
-                  b.onResolve({ filter: /^\.\/devices-view\.(?:ts|mjs)$/ }, args =>
-                    args.kind === 'dynamic-import' ? { path: './kit-devices-view.mjs', external: true } : undefined,
-                  );
-                  b.onResolve({ filter: /^\.\/page-api\.(?:ts|mjs)$/ }, args =>
-                    args.kind === 'dynamic-import' ? { path: './kit-page-api.mjs', external: true } : undefined,
-                  );
-                  b.onResolve({ filter: /^(?:@chronolog\/wasm-os\/stopped|\.\/wasm-os-stopped\.mjs)$/ }, args =>
-                    args.kind === 'dynamic-import' && wasmOsStoppedEntry ? { path: './wasm-os-stopped.mjs', external: true } : undefined,
-                  );
-                },
-              },
-              ...sdkCommon.plugins,
-            ],
-          }),
-        ]
       : []),
     ...(entryMap['kit-verified-worker']
       ? [
@@ -1198,11 +1205,14 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
   // Chronolog's `@chronolog-lazy` modules. `lazyRoots` only touches chunks NOT statically reached
   // by `roots`, so static page closures (`pageSizes`) stay unchanged.
   const workerSandboxChunks = allSharedChunks.filter(path =>
-    /^chunks\/(?:sandbox|emscripten-module\.browser|ffi|module-[A-Z0-9]{8})-/u.test(path),
+    /^chunks\/(?:sandbox|reducer-host-local|pinned-wasm-compile|machine-provider|emscripten-module\.browser|ffi|quickjs(?:-ffi)?|module-[A-Z0-9]{8})-/u.test(path),
+  );
+  const workerPeerMeshChunks = allSharedChunks.filter(path =>
+    /^chunks\/log-peer-(?:mesh|facts)-/u.test(path),
   );
   const workerColdBootChunks = allSharedChunks.filter(path => {
     if (
-      /^chunks\/(?:reducer-host-local|log-builtin-hints|machine-provider|log-peer-mesh|log-session-authoring|log-content-probe|log-entrance|content|content-mirror|pinned-wasm-compile|private-content|own-content|merkle-pages|device-acts|device-number|private-publication)-/u.test(
+      /^chunks\/(?:log-builtin-hints|log-session-authoring|log-session-checkpoints|log-content-probe|log-entrance|content|content-mirror|private-content|own-content|merkle-pages|private-publication)-/u.test(
         path,
       )
     ) {
@@ -1214,6 +1224,19 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
     }
     return false;
   });
+  // Keep Home-delegation (`seats-between-logs`, `shown`, `authority-decides`), Home (`log-home`,
+  // `log-home-guardians`, `log-home-removal`), and regular page recovery/device actions
+  // (`log-recovery`, `log-session-member-code`, `device-acts`) in separate lazy buckets so regular
+  // locked pages calling `recovery.status` never download Home/Vault/Guardian or delegation code.
+  const workerDelegationChunks = allSharedChunks.filter(path =>
+    /^chunks\/(?:seats-between-logs|shown|authority-decides|early-word|release-news|ordered-rules|own-votes|show-rows|tag-mail|protocol-step-journal|effect-delivery)-/u.test(path),
+  );
+  const workerHomeOnlyChunks = allSharedChunks.filter(path =>
+    /^chunks\/(?:log-home|log-home-guardians|log-home-removal)-/u.test(path),
+  );
+  const workerDeviceActsChunks = allSharedChunks.filter(path =>
+    /^chunks\/(?:log-recovery|log-session-member-code|log-session-recovery|log-host-list|device-acts)-/u.test(path),
+  );
   const grouped = await groupChunks({
     directory: sdkOut,
     entries,
@@ -1224,13 +1247,16 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
       ['kit-persisted-view.mjs', 'kit-boot-fetch.mjs', 'kit-page-element.mjs', 'chronolog-live-view.mjs', 'kit-sources.mjs'].filter(f => entries.includes(f)),
     ].filter(group => group.length > 0),
     // Keep QuickJS sandbox glue (`workerSandboxChunks`) apart from `wasm-os-browser.mjs` /
-    // `kit-local-sandbox.mjs` (which pull ~700 KB of Wasm OS / WASI / continuation glue) AND group
-    // the Worker's hot cold-boot dynamic chunks, without ever splitting any chunk statically
-    // reached by `roots` (`pageSizes`).
+    // `kit-local-sandbox.mjs`, group the Worker's hot cold-boot dynamic chunks, and isolate
+    // delegation, Home-only, and device-action chunks into their own lazy buckets without
+    // fragmenting static page closures (`pageSizes`).
     lazyRoots: [
       workerSandboxChunks,
       ...['kit-local-sandbox.mjs', 'wasm-os-browser.mjs'].filter(f => entries.includes(f)).map(f => [f]),
-      workerColdBootChunks,
+      [...workerColdBootChunks, ...workerPeerMeshChunks],
+      workerDelegationChunks,
+      workerHomeOnlyChunks,
+      workerDeviceActsChunks,
     ].filter(group => group.length > 0),
     inlineLazy: true,
     minify: sdkCommon.minify,
@@ -1261,6 +1287,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
         .filter(name => name.endsWith('.mjs'))
         .map(name => join(sdkOut, name)),
       join(release, 'tendril.js'),
+      join(release, 'utility.mjs'),
       ...readdirSync(join(release, 'wasm'))
         .filter(name => name.endsWith('.wasm'))
         .map(name => join(release, 'wasm', name)),

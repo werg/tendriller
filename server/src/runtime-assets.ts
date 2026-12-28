@@ -27,7 +27,7 @@ function cachePolicy(headers: Headers, path: string, varies: boolean): void {
  * modules, the kernel entry and the engines. The edge's own compression is far weaker, so a browser that
  * takes brotli gets the copy as it is.
  */
-export const COMPRESSED_RUNTIME_FILE = /^(?:sdk\/[A-Za-z0-9_./-]+\.mjs|tendril\.js|wasm\/[A-Za-z0-9_.-]+\.wasm)$/;
+export const COMPRESSED_RUNTIME_FILE = /^(?:sdk\/[A-Za-z0-9_./-]+\.mjs|tendril\.js|utility\.mjs|wasm\/[A-Za-z0-9_.-]+\.wasm)$/;
 
 /** Immutable runtime objects persist in the existing service asset bucket across deployments. */
 export async function runtimeAsset(env: Env, request: Request, id: string, path: string, context?: CacheContext): Promise<Response> {

@@ -760,14 +760,15 @@ export async function handleStatelessLogRoute(
       }
     }
     const tTotal = performance.now() - tStart;
-    const timedHeaders = new Headers(answer.headers);
     const r2Parts = r2
       ? `, mget;dur=${(r2 as R2TransactStats).mgetMs.toFixed(1)}, lget;dur=${(r2 as R2TransactStats).lgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).lgetN}", bget;dur=${(r2 as R2TransactStats).bgetMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).bgetN}", sput;dur=${(r2 as R2TransactStats).sputMs.toFixed(1)};desc="n=${(r2 as R2TransactStats).sputN}", mput;dur=${(r2 as R2TransactStats).mputMs.toFixed(1)};desc="t=${(r2 as R2TransactStats).tries}"`
       : '';
-    timedHeaders.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}${r2Parts}, total;dur=${tTotal.toFixed(1)}`);
-    return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers: timedHeaders });
+    const out = new Response(answer.body, answer);
+    out.headers.set('Server-Timing', `d1;dur=${tD1.toFixed(1)}, rpc;dur=${tRpc.toFixed(1)}${r2Parts}, total;dur=${tTotal.toFixed(1)}`);
+    return out;
   };
-  return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load, index.open_readers ? index.log_id : null) : load();
+  const gz = /\bgzip\b/iu.test(req.headers.get('Accept-Encoding') ?? '');
+  return cacheable ? readLogPull(env.PUBLIC_BASE, tid, page.key, url, accept, context, load, index.open_readers ? index.log_id : null, gz) : load();
 }
 
 /** What D1 says of the page after an authority change, under the mark that names the change. */
@@ -794,8 +795,14 @@ export async function mirrorObjectAuthority(env: Env, tid: string, genesis: Doma
 async function withJoinKeys(res: Response, sync: Response): Promise<Response> {
   const sealed = (decodeLogValue(new Uint8Array(await sync.arrayBuffer())) as { lockboxes?: { group: string; epoch: number }[] }).lockboxes ?? [];
   if (!sealed.length) return res;
-  const body = decodeLogValue(new Uint8Array(await res.arrayBuffer())) as { result: { lockboxes?: { group: string; epoch: number }[] } };
+  const raw = res.headers.get('content-encoding') === 'gzip' && res.body && typeof DecompressionStream === 'function'
+    ? new Uint8Array(await new Response(res.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer())
+    : new Uint8Array(await res.arrayBuffer());
+  const body = decodeLogValue(raw) as { result: { lockboxes?: { group: string; epoch: number }[] } };
   const held = new Set((body.result.lockboxes ?? []).map(lb => `${lb.group}@${lb.epoch}`));
   const lockboxes = [...(body.result.lockboxes ?? []), ...sealed.filter(lb => !held.has(`${lb.group}@${lb.epoch}`))];
-  return new Response(encodeLogValue({ ...body, result: { ...body.result, lockboxes } }) as BodyInit, { status: res.status, headers: res.headers });
+  const headers = new Headers(res.headers);
+  headers.delete('content-encoding');
+  headers.delete('content-length');
+  return new Response(encodeLogValue({ ...body, result: { ...body.result, lockboxes } }) as BodyInit, { status: res.status, headers });
 }
