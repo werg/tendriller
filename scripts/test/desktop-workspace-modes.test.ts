@@ -62,8 +62,13 @@ test('resolveWorkspaceMode distinguishes personal, invite-only shared, and publi
   const closedConnecting = resolveWorkspaceMode({ configuration: closedRoom, workspaceReady: false, canWrite: false });
   assert.equal(closedConnecting.kind, 'shared-link');
   assert.equal(closedConnecting.dataOsMode, 'shared');
-  assert.equal(closedConnecting.readOnlyInShared, true);
+  // Nobody knows yet whether this device may write, so nothing says it may not
+  assert.equal(closedConnecting.readOnlyInShared, false);
+  assert.equal(closedConnecting.chipCue, '');
+  assert.equal(closedConnecting.drawerNote, 'Connecting to this invite-only Shared VM…');
   assert.equal(closedConnecting.chipLabel, 'Invite-only VM');
+  const closedReader = resolveWorkspaceMode({ configuration: closedRoom, workspaceReady: true, canWrite: false });
+  assert.deepEqual([closedReader.kind, closedReader.readOnlyInShared, closedReader.chipCue], ['shared-link', true, 'Read-only']);
   assert.equal(closedConnecting.vmScope, 'private');
 
   const closedWriter = resolveWorkspaceMode({ configuration: closedRoom, workspaceReady: true, canWrite: true });

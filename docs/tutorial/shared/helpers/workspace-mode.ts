@@ -137,8 +137,10 @@ export function resolveWorkspaceMode({
         ? 'private'
         : 'shared';
 
-  const readOnlyInShared = sharedConfig && !canWrite;
-  const kind: WorkspaceKind = vmScope === 'shared' || readOnlyInShared ? sharedKind : 'personal';
+  // Before the workspace opens nothing says yet whether this device may write: a shared VM is named, not called read-only
+  const connecting = sharedConfig && !workspaceReady;
+  const readOnlyInShared = sharedConfig && workspaceReady && !canWrite;
+  const kind: WorkspaceKind = vmScope === 'shared' || connecting || readOnlyInShared ? sharedKind : 'personal';
 
   if (kind === 'shared-link') {
     return {
@@ -153,12 +155,12 @@ export function resolveWorkspaceMode({
       chipCue: readOnlyInShared ? 'Read-only' : '',
       openingPrefix: 'Invite-only Shared VM',
       popoverTitle: 'Invite-only Shared VM',
-      welcomeScope: readOnlyInShared
-        ? (workspaceReady
+      welcomeScope: connecting
+        ? 'Unlisted Shared VM (people with the link). Connecting to shared workspace…'
+        : readOnlyInShared
           ? 'Unlisted Shared VM (people with the link). You have read-only access here; new windows stay in this browser.'
-          : 'Unlisted Shared VM (people with the link). Connecting to shared workspace…')
-        : 'Unlisted Shared VM · only people with the invite link can join. Right-click an app to open it locally.',
-      drawerNote: readOnlyInShared
+          : 'Unlisted Shared VM · only people with the invite link can join. Right-click an app to open it locally.',
+      drawerNote: connecting ? 'Connecting to this invite-only Shared VM…' : readOnlyInShared
         ? 'Read-only in this invite-only Shared VM. Apps open locally in this browser.'
         : 'Apps open for everyone in this invite-only Shared VM. Right-click (or long-press) an app to open it locally.',
       settingsContext: 'Invite-only Shared VM · Unlisted · people with the link see changes',
@@ -179,12 +181,12 @@ export function resolveWorkspaceMode({
       chipCue: readOnlyInShared ? 'Read-only' : '',
       openingPrefix: 'Public Shared VM',
       popoverTitle: 'Public Shared VM',
-      welcomeScope: readOnlyInShared
-        ? (workspaceReady
+      welcomeScope: connecting
+        ? 'Public Shared VM (listed). Connecting to shared workspace…'
+        : readOnlyInShared
           ? 'Public Shared VM (listed). You have read-only access here; new windows stay in this browser.'
-          : 'Public Shared VM (listed). Connecting to shared workspace…')
-        : 'Public Shared VM · anyone can join. Right-click an app to open it locally.',
-      drawerNote: readOnlyInShared
+          : 'Public Shared VM · anyone can join. Right-click an app to open it locally.',
+      drawerNote: connecting ? 'Connecting to this public Shared VM…' : readOnlyInShared
         ? 'Read-only in this public Shared VM. Apps open locally in this browser.'
         : 'Apps open for everyone in this public Shared VM. Right-click (or long-press) an app to open it locally.',
       settingsContext: 'Public Shared VM · Listed publicly · everyone here sees changes',

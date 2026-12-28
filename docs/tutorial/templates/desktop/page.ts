@@ -3320,8 +3320,11 @@ const boot = async () => {
     } = runtime);
     await untilLocalOpen();
     configuration = openedConfiguration;
-    syncScopeButtons();
-    renderSessionChip();
+    // Before the workspace opens the chip says only what the configuration settles; else it stays "Connecting…"
+    if (isSharedRoom() || isPrivateFirstDemo()) {
+      syncScopeButtons();
+      renderSessionChip();
+    }
     showOpening();
     if (configuration.params?.demoMode === true) for (const link of document.querySelectorAll('[data-demo-only]')) link.hidden = false;
     const key = /\/s\/([a-z0-9]+)\//.exec(location.pathname)?.[1] ?? null;
