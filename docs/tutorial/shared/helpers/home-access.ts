@@ -35,7 +35,7 @@ export interface CentralState {
 
 /** What `governance.state` answers (session/log-governance.mjs). */
 export interface GovernanceState {
-  quorum: { readonly need?: number | readonly [number, number]; readonly threshold?: number } | null;
+  quorum: { readonly need?: number | readonly [number, number]; readonly threshold?: number; readonly renewOwnKeyrings?: true } | null;
   /** The quorum as `governance.setQuorum` takes it. */
   settings: unknown;
   coversAdministrators: boolean;
@@ -572,7 +572,7 @@ export function mountGovernance(
     }
     if (closed) return;
     status.textContent = state.quorum
-      ? `${Array.isArray(state.quorum.need) ? `${state.quorum.need[0]}/${state.quorum.need[1]}` : (state.quorum.need ?? state.quorum.threshold)} of ${state.approvers.length} approvers must agree to change ${state.coversAdministrators ? 'owners, administrators' : 'owners'}, approval rules and key groups.${state.approver ? ' You are an approver.' : ''}`
+      ? `${Array.isArray(state.quorum.need) ? `${state.quorum.need[0]}/${state.quorum.need[1]}` : (state.quorum.need ?? state.quorum.threshold)} of ${state.approvers.length} approvers must agree to change ${state.coversAdministrators ? 'owners, administrators' : 'owners'}, approval rules and key groups.${state.quorum.renewOwnKeyrings ? ' Each person replaces their own key without the others.' : ''}${state.approver ? ' You are an approver.' : ''}`
       : organization
         ? 'Each manager (owner) acts alone. For an organization you can require several managers to approve access changes.'
         : 'Each of your owner devices changes access alone.';
@@ -613,6 +613,7 @@ export function mountGovernance(
     const bound = () => { count.max = String(Math.max(1, picked().length)); if (Number(count.value) > Number(count.max)) count.value = count.max; };
     for (const p of picks) p.box.addEventListener('change', bound);
     bound();
+    const own = h('input', { type: 'checkbox', checked: Boolean(state.quorum?.renewOwnKeyrings), 'aria-describedby': 'renew-own-key' });
     const apply = button(h, 'Require these approvals', async () => {
       const chosen = picked();
       if (chosen.length < Number(count.value)) {
@@ -620,7 +621,7 @@ export function mountGovernance(
         return;
       }
       try {
-        const result = (await call('governance.setQuorum', { threshold: Number(count.value), roles: [], accounts: chosen })) as { proposed: unknown };
+        const result = (await call('governance.setQuorum', { threshold: Number(count.value), roles: [], accounts: chosen, ...(own.checked ? { renewOwnKeyrings: true } : {}) })) as { proposed: unknown };
         feedback.textContent = result.proposed ? 'Proposed: other approvers can endorse the change here.' : 'Saved.';
       } catch (error) {
         feedback.textContent = accessFeedback(error);
@@ -659,6 +660,8 @@ export function mountGovernance(
       h('p.ds-muted', { style: 'margin:.4rem 0' }, 'Approvers are accounts. Changes to owners, administrators, approval rules and key groups wait until enough of them approve here. Readers and writers are still let in by one administrator.'),
       accounts.length ? h('fieldset', {}, h('legend', 'Approvers'), ...picks.map(p => p.label)) : h('p.ds-muted', 'Add your managers to Home first: each signs in on Home once.'),
       h('label', { style: 'display:grid;gap:.3rem;margin:.4rem 0' }, 'Approvals needed', count),
+      h('label', { style: 'display:block;margin:.4rem 0 0' }, own, ' Let each person replace their own key without the others'),
+      h('p.ds-muted', { id: 'renew-own-key', style: 'margin:.2rem 0 .4rem;font-size:.88rem' }, 'For example when Home changes its key for this page after you remove a device. The new key can do no more than the old one. Whoever has one of your devices or your old key can do this too. Changing this needs the approvals.'),
       h('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' }, state.canManage || state.approver ? apply : null, (state.canManage || state.approver) ? lift : null),
     );
   }

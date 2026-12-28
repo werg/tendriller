@@ -22,6 +22,7 @@ import { delegateToHome, delegateToRoster } from './log-home-delegation.ts';
 import type { DelegationOutcome } from './log-home-delegation.ts';
 import type { FirstKeyring } from './log-member-keys.ts';
 import type { HomePageRoutes } from './log-home.ts';
+import { registersOf } from './log-grants.ts';
 
 /** A page's Home seal as the host names it: its keyring and the id of the inbox key it is sealed to. */
 export interface HomeSealRef {
@@ -150,7 +151,7 @@ export async function firstHomeKeyring(
  * them to the keyring in the same step (a device that leaves at once leaves no keyring without keys).
  * Returns `{ linked: true, removed }` when it changed the log, `{ pending: true }` when it waits
  * (for its own keys, or for another device's keyring), else null. Where a quorum gates owners it
- * mints no keyring.
+ * mints no keyring, unless the page lets each person replace their own (`renewable`).
  *
  * This is the one place a page is linked to Home. With `home` (`{ logId, source }`: Home's log id
  * and the page's route to Home's log, session/log-home-delegation.ts) the page also follows Home's
@@ -233,7 +234,7 @@ async function linkKeyring(
     }
     // Where several approve a new owner keyring, Home puts it to them (session/log-home-relink.ts): a
     // device of the page that made one here would only write its own seal over the one that waits
-    if (app.quorum?.gated.some(cap => cap === 'govern' || cap === 'anchor')) return null;
+    if (app.quorum?.gated.some(cap => cap === 'govern' || cap === 'anchor') && !renewable(app)) return null;
     if (stored?.inbox === inbox && awaitingAdmission(app, stored.keyring)) return { pending: true };
     // None sealed, sealed to an earlier inbox, removed, or never admitted: replace it
     const answer = await replaceKeyring(app, { homeInbox, inbox, seal, replaces: stored?.keyring ?? null });
@@ -257,6 +258,20 @@ function awaitingAdmission(app: LogApplicationSession, keyring: string): boolean
   }
   return Date.now() - seen.sinceMs < HOME_SEAL_ADMIT_GRACE_MS;
 }
+
+/**
+ * The page's one Home keyring, where this device may put a new one in its place without asking anybody:
+ * the page's quorum lets each person replace their own, and the keyring is this device's person's.
+ */
+function renewable(app: LogApplicationSession): string | undefined {
+  if (app.quorum?.renewOwnKeyrings !== true) return undefined;
+  const [only, ...more] = homeKeyrings(app);
+  const account = registersOf(app)?.accounts.get(app.id);
+  return only && !more.length && account !== undefined && only.keyringOwner?.accountId === account ? only.principalHex : undefined;
+}
+
+/** One entry that takes the Home keyring `old` back and enrolls `keyring` in its place; whom `old` let in stays. */
+const inPlaceOf = (old: string) => ({ insteadOf: old, keep: true }) as const;
 
 // Two of the person's devices can act as one Home keyring at once, each about to replace it. What keeps
 // Home from being left with none: a keyring that lost its place goes no further; the one who sealed a new
@@ -308,7 +323,8 @@ async function replaceKeyring(
     const answer = await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces });
     if (!answer?.stored) return { seal: answer?.seal ?? null };
     // An owner, its wrap key and keys enrolled together (`hostHeld: false` so it holds owner rights)
-    await app.enrollKeyring(keyring, { scope: HOME_KEYRING_SCOPE, role: HOME_KEYRING_ROLE, hostHeld: false });
+    const old = renewable(app);
+    await app.enrollKeyring(keyring, { scope: HOME_KEYRING_SCOPE, role: HOME_KEYRING_ROLE, hostHeld: false, ...(old ? inPlaceOf(old) : {}) });
     awaitedKeyring.delete(app);
     return { linked: true, removed: await retireOtherKeyrings(app, keyring.id) };
   } finally {
@@ -324,10 +340,15 @@ async function replaceKeyring(
  * with one of the two. Then Home opens the page as the new keyring and retires the old one
  * (`retireHomeKeyrings`). Answers the new secret (the caller zeroes it), or null when the host's seal
  * is for this inbox already or another device's replacement got there first: that seal names the keyring.
+ *
+ * Where the page lets each person replace their own keyring, `keep` given, one entry does it: the old
+ * keyring is gone with it, and `app` reads and writes no more. `keep` holds the new secret in Home's
+ * private directory (`ProposedKeyring`) from before the seal until the entry is taken, so a cut at any
+ * moment is finished by session/log-home-relink.ts.
  */
 export async function renewHomeKeyring(
   app: LogApplicationSession,
-  { homeInbox, seal }: { homeInbox: string; seal: HomeSealRoute },
+  { homeInbox, seal, keep }: { homeInbox: string; seal: HomeSealRoute; keep?: (secretHex: string | null) => Promise<void> },
 ): Promise<Uint8Array | null> {
   const inbox = await homeInboxId(homeInbox);
   const stored = await seal() ?? null;
@@ -338,6 +359,15 @@ export async function renewHomeKeyring(
   let kept = false;
   try {
     const box = await sealHomeKeyring(homeInbox, secret, app.logId, keyring.publicKeyHex);
+    if (keep && app.quorum?.renewOwnKeyrings === true) {
+      await keep(bytesToHex(secret));
+      if (!(await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces: stored?.keyring ?? null })).stored) { await keep(null); return null; }
+      const { sent } = await app.enrollKeyring(keyring, { scope: HOME_KEYRING_SCOPE, role: HOME_KEYRING_ROLE, hostHeld: false, ...inPlaceOf(app.id) });
+      if (!sent) throw Object.assign(Error('The page could not be reached. Home finishes this when it can.'), { code: 'HOME_PAGE_UNREACHABLE' });
+      await keep(null);
+      kept = true;
+      return secret;
+    }
     await app.enrollKeyring(keyring, { scope: HOME_KEYRING_SCOPE, role: HOME_KEYRING_ROLE, hostHeld: false });
     kept = (await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces: stored?.keyring ?? null })).stored;
     if (!kept) return null;

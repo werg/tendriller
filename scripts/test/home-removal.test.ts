@@ -607,7 +607,7 @@ test('where several people approve, taking back one’s own compromised code sti
  * Home and one private page where the owner and a partner have to agree on who governs (`need: 2`), with a page
  * device for the phone and two for the laptop, none of which the host names a browser for.
  */
-async function quorumPage(more: string[] = [], { named = false } = {}) {
+async function quorumPage(more: string[] = [], { named = false, renew = false } = {}) {
   const world = account();
   if (!named) world.state.noted = () => null;
   world.add(HOME_ID);
@@ -626,7 +626,7 @@ async function quorumPage(more: string[] = [], { named = false } = {}) {
   const partner = await openOn(page, { account: 'acct:partner', browser: null }, { identity: createLogIdentity(), privateLog: true });
   await until(async () => { await mine.app.sync(); return mine.app.members().some(m => m.accountId === 'acct:partner'); }, 'the partner on the page');
   await mine.app.confirmDevice(partner.app.id);
-  await mine.app.setQuorum({ gated: ['anchor', 'govern'], need: 2, approvers: 'holders:govern' });
+  await mine.app.setQuorum({ gated: ['anchor', 'govern'], need: 2, approvers: 'holders:govern', ...(renew ? { renewOwnKeyrings: true as const } : {}) });
   await add(mine.app, 'before');
   await phone.app.sync();
   const logId = present(page.logId);
@@ -738,6 +738,62 @@ test('where several people approve, Home closed at any moment finishes with one 
     assert.equal((again.app.topic('access') as { proposed?: object }).proposed?.[logId as never], undefined);
     assert.equal(((await again.methods['homePages.access'](page.id)) as { managedByHome: boolean }).managedByHome, true);
     if (!cut) { t.diagnostic(`the whole removal takes at most ${last} requests on the page`); break; }
+    for (const session of opened.splice(0).reverse()) await session.close().catch(() => {});
+  }
+});
+
+/** The page's Home keyrings by its log. */
+const homeKeysOn = (regs: Awaited<ReturnType<LogService['authorityRegisters']>>): string[] =>
+  [...regs.keyringScopes].flatMap(([key, scope]) => (scope === 'home' && !regs.revoked.has(key) ? [key] : []));
+
+test('where the page lets each person replace their own key, Home’s goes in one step and waits for nobody', { timeout: 120_000 }, async () => {
+  const { page, phone, laptop, mine, lost, logId, oldKeyring, directory, registers, asked, remove } = await quorumPage([], { renew: true });
+  const first = await remove(laptop.app.publicKeyHex, lost.map(d => d.app.id));
+  assert.deepEqual([first.done, first.home.state, states(first)], [true, 'done', { pagepagepage: 'done' }]);
+  assert.deepEqual(await asked(), []);
+  const regs = await registers(), seal = present(page.seal.seal);
+  assert.deepEqual([revoked(regs, oldKeyring), homeKeysOn(regs)], [true, [principalOfSubject(deviceSubjectOf(seal.keyring))]]);
+  // The devices and the old key are all that went: Home made no device to propose by
+  assert.deepEqual([regs.revoked.size, ownerDevices(regs)], [lost.length + 1, [mine.app.id]]);
+  assert.equal(directory().proposed?.[logId], undefined);
+  assert.ok(((await phone.methods['homePages.invite'](page.id, { role: 'writer' })) as { fragment?: string }).fragment, 'and Home acts on the page as the new keyring');
+});
+
+test('where each replaces their own key, Home closed at any moment finishes with nobody asked and no key of its own left over', { timeout: 300_000 }, async t => {
+  for (let last = 0; ; last += 3) {
+    const { world, page, phone, laptop, mine, lost, logId, oldKeyring, registers, asked } = await quorumPage([], { named: true, renew: true });
+    let seen = 0;
+    world.state.before = (_sub, at) => { if (at === page.id && (seen += 1) > last) world.state.closed.add(PHONE); };
+    await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex, 'Old laptop');
+    const cut = world.state.closed.has(PHONE);
+    await phone.app.close();
+    world.state.before = null;
+    world.state.closed.clear();
+    const again = await openHome(world, PHONE, phone.store);
+    if (((await again.methods['homeRemoval.state']()) as { removals: unknown[] }).removals.length) await again.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
+    assert.deepEqual(await asked(), [], `closed after ${last} requests`);
+    assert.deepEqual(((await again.methods['homeRemoval.state']()) as { removals: unknown[] }).removals, [], `closed after ${last} requests`);
+    const regs = await registers();
+    assert.deepEqual([revoked(regs, lost[0].app.id), revoked(regs, oldKeyring), homeKeysOn(regs).length, ownerDevices(regs)], [true, true, 1, [mine.app.id]], `closed after ${last} requests`);
+    assert.equal((again.app.topic('access') as { proposed?: Record<string, unknown> }).proposed?.[logId], undefined);
+    assert.equal(((await again.methods['homePages.access'](page.id)) as { managedByHome: boolean }).managedByHome, true);
+    if (!cut) { t.diagnostic(`the whole removal takes at most ${last} requests on the page`); break; }
+    for (const session of opened.splice(0).reverse()) await session.close().catch(() => {});
+  }
+});
+
+test('a device of the page gives it a new Home key by itself only where the page says so', { timeout: 200_000 }, async () => {
+  for (const renew of [true, false]) {
+    const { world, page, phone, mine, oldKeyring, registers, asked } = await quorumPage([], { renew });
+    // Home has a new inbox key
+    const secret = 'ef'.repeat(32), { publicKey } = await inboxKeyPair(secret);
+    await (await phone.app.write('access', 'link', { command: 'link', arguments: { logId: HOME_INBOX_ENTRY, origin: 'https://homehomehome.test', pageId: 'home-inbox', secret } })).materialized();
+    world.state.inbox = publicKey;
+    await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true }, mine.store);
+    if (renew) await until(async () => revoked(await registers(), oldKeyring), 'the page device to replace the key');
+    const regs = await registers(), seal = present(page.seal.seal);
+    assert.deepEqual([revoked(regs, oldKeyring), seal.keyring === oldKeyring, homeKeysOn(regs)], [renew, !renew, [principalOfSubject(deviceSubjectOf(seal.keyring))]], `renew: ${renew}`);
+    assert.deepEqual(await asked(), []);
     for (const session of opened.splice(0).reverse()) await session.close().catch(() => {});
   }
 });

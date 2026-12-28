@@ -6,6 +6,10 @@
 // approved. A keyring proposes nothing, so Home makes a device of the owner for it (`homeProposer`),
 // which the old keyring confirms. It stays until the proposal is decided, since its yes is the owner's.
 //
+// Where the page lets each person replace their own keyring, nothing is proposed: the proposer puts the
+// new one in the old one's place in one entry. This also finishes such a replacement that was cut off
+// (session/log-home-keyring.ts `renewHomeKeyring`).
+//
 // Home's private directory keeps the new keyring's secret from before anything is done with it
 // (`ProposedKeyring`); the proposer's key derives from the same secret. Each step is safe to do again.
 import { bytesToHex, deviceSubjectOf, hexToBytes, principalOfSubject } from '@chronolog/peer-session';
@@ -13,6 +17,7 @@ import { deriveLogPrincipal } from '@chronolog/peer-session/log-service';
 import type { LogApplicationSession, LogPrincipalIdentity } from './log-primitives.ts';
 import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId } from '../contract/keyring.ts';
 import { governed } from './log-governance.ts';
+import { isQuorumRequired } from './log-primitives.ts';
 import { registersOf, submitAssertions } from './log-grants.ts';
 import { homeKeyringIdentity, homeKeyrings, sealHomeKeyring } from './log-home-keyring.ts';
 import type { HomeSealRoute } from './log-home-keyring.ts';
@@ -151,6 +156,13 @@ export async function relinkByApproval<T>(options: RelinkOptions<T>): Promise<{ 
   const { page, close } = opened;
   const next = await keyringOf(entry.secret, logId);
   try {
+    const old = homeKeyrings(page).find(m => m.principalHex !== next.id && m.keyringOwner?.accountId === account);
+    // (without Home's present inbox key the new one is no secret to the removed device: nothing comes in)
+    if (old && inboxKey && page.quorum?.renewOwnKeyrings === true && !homeKeyrings(page).some(m => m.principalHex === next.id)) {
+      // Refused, the old one still goes at once below, and the new one is put to the approvers
+      await page.enrollKeyring(next, { scope: HOME_KEYRING_SCOPE, role: HOME_KEYRING_ROLE, hostHeld: false, insteadOf: old.principalHex, keep: true })
+        .catch(error => { if (!isQuorumRequired(error)) throw error; });
+    }
     for (const keyring of homeKeyrings(page)) if (keyring.principalHex !== next.id) await page.revokeKeyring(keyring.principalHex);
     const earlier: string[] = [];
     for (const secret of entry.before) {

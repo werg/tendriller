@@ -434,8 +434,9 @@ export function homeRemovalExtensions(
         }
         if (!page.isMember()) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
         const answer = await run(page);
-        // This session goes with its keys: the keyring must find those it made for the page
-        await confirmMemberKeys(page, page.publicKeyHex);
+        // This session goes with its keys: the keyring must find those it made for the page (one that put
+        // another in its own place is gone, and its keys went with that entry)
+        if (page.isMember()) await confirmMemberKeys(page, page.publicKeyHex);
         return answer;
       } finally { await close(); }
     };
@@ -475,7 +476,11 @@ export function homeRemovalExtensions(
       let failed: unknown = null;
       if (seal.inbox !== inbox && inboxKey) {
         try {
-          const next = await asHome(secret, page => renewHomeKeyring(page, { homeInbox: inboxKey, seal: sealed }));
+          const next = await asHome(secret, page => renewHomeKeyring(page, {
+            homeInbox: inboxKey,
+            seal: sealed,
+            keep: made => save('proposed', { logId, secret: made, ...(made === null ? {} : { inbox, asked: false }) }),
+          }));
           secret.fill(0);
           // Another administrator's device renewed it first: its seal names the keyring that counts
           secret = next ?? await secretOf();
