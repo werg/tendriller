@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-28-namlu-money-code",
+  "date": "2026-12-28",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "Namlu money: the code comes from the Namlu service",
+  "summary": "openSpaces takes no session any more, and @tendriller/kit/helpers/namlu-money and namlu-money-worker are gone. connection.money(source) works as before.",
+  "body": "A page imports the code that pays from the Namlu service it names, when it first uses money. That code runs in the page, so the page's author trusts the service with the page. Verified pages can't use it.",
+  "docs_url": "/docs/NAMLU.md",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}

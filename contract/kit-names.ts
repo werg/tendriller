@@ -50,8 +50,6 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/member-names': 'MAX_NAME anonymousLabel bindSessionIdentity keyAlias memberLabel memberLabels validName',
   '@tendriller/kit/helpers/name-line': 'mountNameLine nameLineText',
   '@tendriller/kit/helpers/namlu': 'NamluError openSpaces statement',
-  '@tendriller/kit/helpers/namlu-money': 'MONEY_ACCESS MoneyError forgetMoney holdReference money pageMoney',
-  '@tendriller/kit/helpers/namlu-money-worker': 'keyIn moneyWorker',
   '@tendriller/kit/helpers/namlu-space': 'NamluError createSpaces parseJson statement',
   '@tendriller/kit/helpers/network-status': 'canPauseNetwork createSyncTally networkSummary pauseNetwork',
   '@tendriller/kit/helpers/operation': 'compareSuccessors invalidated mergeFields operation operationStatus planOperations',

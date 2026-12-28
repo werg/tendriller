@@ -1,11 +1,10 @@
 /**
- * The person's money, as a page asks for it: what the page's Worker answers, and Namlu's window where they decide.
- * namlu.mjs loads this for a page that uses money.
+ * The person's money, as a page asks for it: what Namlu's module answers, and Namlu's window where they decide.
+ * namlu.mjs loads this for a page that uses money. The module comes from the Namlu service itself, at
+ * the address its discovery document names, and runs in the page.
  */
 
-import { forgetMoney, pageMoney } from './namlu-money.ts';
-import type { Allowance, Hold, PageMoney } from '../vendor/namlu-money/page.js';
-import type { NamluAllow, NamluAllowance, NamluMoney, NamluWindow } from './namlu-types.d.mts';
+import type { Allowance, Hold, MoneyLedger, NamluAllow, NamluAllowance, NamluMoney, NamluWindow } from './namlu-types.d.mts';
 import type { NamluError } from './namlu-space.ts';
 import type { Connection, Windows } from './namlu-window.ts';
 
@@ -18,6 +17,15 @@ export type Purse = Omit<NamluMoney, 'pay' | 'hold' | 'offer'> & {
 
 export type Purses = ReturnType<typeof createPurses>;
 
+/** Namlu's module for a page (its `packages/money`, `page.ts`). */
+interface MoneyCode {
+  pageMoney(options: {
+    whose(): Promise<{ namlu: string; connection: string; space: string; money: MoneyLedger }>;
+    token(rejected?: string): Promise<string>;
+  }): NamluMoney;
+  forgetMoney(connection: string): Promise<void>;
+}
+
 interface DecidedState {
   status: string;
   approveUrl?: string;
@@ -26,7 +34,7 @@ interface DecidedState {
 }
 
 export function createPurses(
-  { NamluError, p, options, read, granted, discovery, accessToken, openBlank, wantsRedirect, early }: Connection,
+  { NamluError, p, service, moneyKey, read, granted, discovery, accessToken, openBlank, wantsRedirect, early }: Connection,
   { inWindow, redirectTo, approvalId, approvalAddress, isApproval }: Windows,
 ) {
   /**
@@ -75,32 +83,72 @@ export function createPurses(
     })();
   }
 
-  /** From the page's Worker, which holds the keys. */
-  async function callWorker(name: string, args: readonly unknown[]): Promise<unknown> {
-    const session = await (typeof options.session === 'function' ? options.session() : options.session);
-    if (!session?.extensions?.call) throw new NamluError('no_session', "Pass the page's session to openSpaces to use money.");
-    return session.extensions.call(name, args);
+  function unitOf({ money: units = [] }: { money?: MoneyLedger[] }, unit: string | undefined): MoneyLedger {
+    const found = unit === undefined ? units[0] : units.find(one => one.name === unit);
+    if (!found) throw new NamluError('no_money', unit === undefined ? 'This Namlu service has no money.' : `This Namlu service has no ${unit}.`);
+    return found;
   }
 
-  function purse(source: string, unit?: string): PageMoney {
+  /** `code` of a discovery entry, if it is the named service's own and can't have been changed on the way. */
+  function codeAddress(code: string | undefined): string {
+    if (!code) throw new NamluError('money_code_missing', 'This Namlu service does not say where its code for money is.');
+    let url: URL | null = null;
+    try { url = new URL(code); } catch {}
+    const local = url !== null && /^(?:(?:.+\.)?localhost|127\.0\.0\.1|\[::1\])$/u.test(url.hostname);
+    if (url?.origin !== service || !(url.protocol === 'https:' || (url.protocol === 'http:' && local))) {
+      throw new NamluError('money_code_refused', `Code for money is taken from ${service} over https only, so ${code} was not loaded.`);
+    }
+    return url.href;
+  }
+
+  let coming: { address: string; code: Promise<MoneyCode> } | null = null;
+  function load(address: string): Promise<MoneyCode> {
+    if (coming?.address === address) return coming.code;
+    const code = p.load(address).then(found => {
+      const module = found as Partial<MoneyCode>;
+      if (typeof module.pageMoney !== 'function' || typeof module.forgetMoney !== 'function') throw new TypeError('not the module for money');
+      return module as MoneyCode;
+    }).catch(() => {
+      if (coming?.code === code) coming = null;
+      throw p.online() ? new NamluError('money_code_unavailable', 'The code for money could not be loaded from Namlu.') : new NamluError('offline', 'This device is offline.');
+    });
+    coming = { address, code };
+    return code;
+  }
+
+  /** Namlu's module, for the money `unit`. */
+  async function moneyCode(unit?: string): Promise<MoneyCode> {
+    let tried: string | undefined;
+    try {
+      tried = unitOf(await discovery(), unit).code;
+      return await load(codeAddress(tried));
+    } catch (error) {
+      // Addresses kept from an earlier visit may name code that Namlu has replaced since
+      const { code } = unitOf(await discovery(true), unit);
+      if (code === tried) throw error;
+      return load(codeAddress(code));
+    }
+  }
+
+  async function purse(source: string, unit?: string): Promise<NamluMoney> {
     const whose = async () => {
       const connection = read()?.connection;
       if (!connection) throw new NamluError('disconnected', 'Connect to Namlu first.');
-      const { issuer, money: units = [] } = await discovery(), space = granted()[source];
+      const found = await discovery(), space = granted()[source];
       if (!space) throw new NamluError('not_connected', `This page was not allowed a Space for ${source}.`);
-      const found = unit === undefined ? units[0] : units.find(one => one.name === unit);
-      if (!found) throw new NamluError('no_money', unit === undefined ? 'This Namlu service has no money.' : `This Namlu service has no ${unit}.`);
-      return { namlu: issuer, connection, space: space.id, money: found };
+      const money = unitOf(found, unit);
+      p.storage.setItem(moneyKey, connection);
+      return { namlu: found.issuer, connection, space: space.id, money };
     };
-    return pageMoney({ call: callWorker, whose, token: accessToken });
+    return (await moneyCode(unit)).pageMoney({ whose, token: accessToken });
   }
 
   /**
    * Returns what `connection.money` gives, for whom the window was opened already.
    * `source`: the page's name for a Space.
    */
-  function of(source: string, unit?: string): Purse {
-    const ku = purse(source, unit);
+  async function of(source: string, unit?: string): Promise<Purse> {
+    const ku = await purse(source, unit);
     // Whoever a hold is for, and whoever gave an allowance, may have to say so in Namlu's window too
     const hold = (found: Hold): Hold => ({
       ...found,
@@ -141,7 +189,7 @@ export function createPurses(
       channel.close();
     };
     try {
-      const ku = purse(source ?? '', unit), offered = await ku.offer({ ...terms, again });
+      const ku = await purse(source ?? '', unit), offered = await ku.offer({ ...terms, again });
       if (offered.status !== 'approval' || !offered.approveUrl) { go(null); return { status: offered.status }; }
       const answered = async () => { const now = await ku.offer(terms); return now.status === 'approval' ? null : now; };
       try { await inWindow(popup, approvalAddress(offered.approveUrl), isApproval(approvalId(offered.approveUrl)), answered, go); }
@@ -157,7 +205,10 @@ export function createPurses(
   return {
     of,
     allowanceIn,
-    /** The keys that the page's Worker had for `connection`, and whatever they could still spend. */
-    forget: (connection: string) => forgetMoney(callWorker, connection),
+    /** The keys this device had for `connection`, and whatever they could still spend. */
+    async forget(connection: string): Promise<void> {
+      await (await moneyCode()).forgetMoney(connection);
+      if (p.storage.getItem(moneyKey) === connection) p.storage.removeItem(moneyKey);
+    },
   };
 }

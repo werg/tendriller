@@ -11,7 +11,7 @@
  *   const live = createLiveView(club, view => view.sql`select * from trips.bookings`);
  *   live.subscribe(({ value }) => render(value));
  *
- *   const ku = connection.money('club');         // needs `session` in the options
+ *   const ku = connection.money('club');         // its code comes from Namlu when first used
  *   await ku.pay({ to: '@ben', amount: 40, id: orderId });
  *
  * Space data is online only: offline, calls reject with `code: 'offline'` and nothing is queued.
@@ -19,8 +19,8 @@
 
 import { NamluError, createSpaces, parseJson } from './namlu-space.ts';
 import type { QueryAnswer } from './namlu-space.ts';
-import type { MoneyLedger } from '../vendor/namlu-money/page.js';
 import type {
+  MoneyLedger,
   NamluConnection,
   NamluGranted,
   NamluMoney,
@@ -71,6 +71,7 @@ function browserPlatform(): NamluPlatform {
     storage: g.localStorage,
     session: g.sessionStorage,
     location: g.location,
+    load: address => import(address),
     open: (url, name, features) => g.open(url, name, features),
     BroadcastChannel: g.BroadcastChannel,
     locks: g.navigator?.locks,
@@ -115,6 +116,8 @@ export function openSpaces<Name extends string>(
   const p: NamluPlatform = { ...browserPlatform(), ...options.platform };
   const origin = p.location.origin;
   const storeKey = `namlu:v1:${service}`, discoveryKey = `namlu:v1:discovery:${service}`;
+  /** The connection that money was last used on: this device may hold keys for it. */
+  const moneyKey = `namlu:v1:money:${service}`;
 
   let discovered: { value: Discovery; at: number } | null = null;
   let renewing: Promise<Discovery> | null = null;
@@ -129,11 +132,11 @@ export function openSpaces<Name extends string>(
     return record && typeof record.refresh_token === 'string' && record.sources ? record as unknown as TokenRecord : null;
   };
   const write = (record: TokenRecord): void => p.storage.setItem(storeKey, JSON.stringify(record));
-  /** The connection is over: so are the keys the page's Worker had for it, and whatever they could still spend. */
+  /** The connection is over: so are the keys this device had for its money, and whatever they could still spend. */
   const forget = (): void => {
     const connection = read()?.connection;
     p.storage.removeItem(storeKey);
-    if (connection && options.session) access.withMoney(found => found.forget(connection)).catch(() => {});
+    if (connection && p.storage.getItem(moneyKey) === connection) access.withMoney(found => found.forget(connection)).catch(() => {});
   };
 
   // --- status --------------------------------------------------------------
@@ -317,7 +320,6 @@ export function openSpaces<Name extends string>(
     async query(id, statements, readOnly) {
       const json = { statements: statements.map(({ sql, params, tag }) => ({ sql, params, tag })), ...(readOnly ? { readOnly: true } : {}) };
       const { body } = await addressed(({ gateway }) => api(`${gateway}/spaces/${id}/query`, { method: 'POST', json }), readOnly);
-      if (options.session) purses.soon();
       return body as QueryAnswer;
     },
     async stream(id, signal, sure) {
@@ -383,6 +385,7 @@ export function openSpaces<Name extends string>(
     origin,
     service,
     options,
+    moneyKey,
     read,
     granted,
     discovery,
@@ -450,7 +453,7 @@ export function openSpaces<Name extends string>(
   function money(source: string, unit?: string): NamluMoney {
     let ku: Purse | undefined;
     purses.soon();
-    const purse = async (): Promise<Purse> => ku ??= (await purses.load()).of(source, unit);
+    const purse = async (): Promise<Purse> => ku ??= await (await purses.load()).of(source, unit);
     const calls: NamluMoney = Object.freeze<NamluMoney>({
       info: async () => (await purse()).info(),
       balance: async () => (await purse()).balance(),

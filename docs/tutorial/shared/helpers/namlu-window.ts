@@ -35,6 +35,7 @@ export interface Connection {
   origin: string;
   service: string;
   options: NamluOptions<string>;
+  moneyKey: string;
   read(): { connection?: string } | null;
   granted(): Record<string, NamluGranted>;
   discovery(sure?: boolean): Promise<Discovery>;
@@ -292,10 +293,10 @@ export function createWindows({
     try {
       if (pending.type === 'connect') {
         await exchange(params, pending);
-        // Off to Namlu once more, as soon as the page has its session
-        if (pending.allow && options.session) {
+        // Off to Namlu once more
+        if (pending.allow) {
           const { source = Object.keys(granted())[0], unit, ...terms } = pending.allow;
-          if (source) withMoney(money => money.of(source, unit).offer(terms, null)).catch(() => {});
+          if (source) withMoney(async money => (await money.of(source, unit)).offer(terms, null)).catch(() => {});
         }
         return { type: 'connect', status: 'connected' };
       }

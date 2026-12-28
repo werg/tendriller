@@ -20,7 +20,7 @@ function setup(t: TestContext, { tab: tabOptions, browser: browserOptions }: { t
   const browser = fakeBrowser(server, browserOptions);
   const open = (options: Record<string, unknown> = {}) => {
     const tab = browser.tab({ ...tabOptions, ...options });
-    const { spaces, connection } = openSpaces({ url: SERVICE, sources: SOURCES, session: server.session, platform: tab.platform });
+    const { spaces, connection } = openSpaces({ url: SERVICE, sources: SOURCES, platform: tab.platform });
     t.after(() => connection.close());
     return { tab, ...spaces, connection };
   };
@@ -768,16 +768,72 @@ test('a phone goes to Namlu again for the allowance and for a payment', async t 
   assert.deepEqual(await open({ session: tab.session }).connection.ready, { type: 'payment', status: 'approved', source: 'trips', id: 'order-2' });
 });
 
-test('disconnecting deletes the keys; without a session there is no money', async t => {
-  const { server, connection, browser } = setup(t);
+test('the code for money comes from Namlu, once, and only when money is used', async t => {
+  const { server, trips, connection, tab } = setup(t);
   await connection.connect();
-  await connection.disconnect();
+  await trips.sql`select * from trips.bookings`;
+  const ku = connection.money('trips'), home = connection.money('home');
+  await until(() => tab.popups[0].closed, 'the window to close');
+  assert.equal(server.count('/page.js'), 0);
+  server.allowance = 10;
+  assert.deepEqual((await Promise.all([ku.pay({ to: '@ben', amount: 1, id: 'a' }), home.pay({ to: '@ben', amount: 1, id: 'b' })])).map(paid => paid.status), ['accepted', 'accepted']);
+  assert.equal(await connection.money('trips').payment('none'), null);
+  assert.equal(server.count('/page.js'), 1);
+});
+
+test('code for money is taken from the Namlu service the page named, or not at all', async t => {
+  for (const [address, expected] of [
+    ['https://elsewhere.test/money/1/page.js', 'money_code_refused'],
+    ['http://namlu.test/money/1/page.js', 'money_code_refused'],
+    ['/money/1/page.js', 'money_code_refused'],
+    ['data:text/javascript,export const pageMoney = 1', 'money_code_refused'],
+    [undefined, 'money_code_missing'],
+  ] as const) {
+    const { server, connection, tab } = setup(t);
+    server.money = [{ ...server.money[0], code: address }];
+    let loaded = 0;
+    const load = tab.platform.load;
+    tab.platform.load = found => { loaded++; return load(found); };
+    const { connection: page } = openSpaces({ url: SERVICE, sources: SOURCES, platform: tab.platform });
+    t.after(() => page.close());
+    await connection.connect();
+    await assert.rejects(page.money('trips').balance(), { name: 'NamluError', code: expected }, `${address}`);
+    assert.equal(loaded, 0, `${address}`);
+  }
+});
+
+test('code that could not be loaded is said, and the next call loads it', async t => {
+  const { server, connection } = setup(t);
+  await connection.connect();
+  server.codeDown = true;
+  const ku = connection.money('trips');
+  await assert.rejects(ku.payment('order'), { name: 'NamluError', code: 'money_code_unavailable' });
+  server.codeDown = false;
+  assert.equal(await ku.payment('order'), null);
+});
+
+test('addresses kept from an earlier visit name code that Namlu has replaced: the new one is loaded', async t => {
+  const { server, connection, open } = setup(t);
+  await connection.connect();
+  await connection.money('trips').payment('order');
+  server.code = `${SERVICE}/money/2/page.js`;
+  server.money = [{ ...server.money[0], code: server.code }];
+  assert.equal(await open().connection.money('trips').payment('order'), null);
+});
+
+test('disconnecting deletes the keys, also after a reload; a page that never used money loads nothing', async t => {
+  const bare = setup(t);
+  await bare.connection.connect();
+  await bare.connection.disconnect();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  assert.deepEqual([bare.server.count('/page.js'), bare.server.worker], [0, []]);
+
+  const { server, connection, open } = setup(t);
+  await connection.connect();
+  await connection.money('trips').payment('order');
+  await open().connection.disconnect();
   await until(() => server.worker.some(call => call.name === 'money.forget'), 'the keys to go');
   assert.deepEqual(server.worker.at(-1)!.args, ['connection-1']);
-  const { connection: bare } = openSpaces({ url: SERVICE, sources: SOURCES, platform: browser.tab().platform });
-  t.after(() => bare.close());
-  await bare.connect();
-  await assert.rejects(bare.money('trips').balance(), { code: 'no_session' });
 });
 
 test('pending rules are listed and approved on Namlu\'s screen', async t => {

@@ -54,7 +54,7 @@ export async function namluServer(
     // The page's Worker, which asks Namlu itself
     if (url.pathname === '/worker') {
       const { name, args } = JSON.parse((await readBody(req)) ?? '{}') as { name: string; args?: unknown[] };
-      const answer = await namlu.session.extensions.call(name, args).then(
+      const answer = await namlu.moneyWorker(name, args).then(
         (value: unknown) => ({ value }),
         (error: unknown) => {
           const e = error as { code?: unknown; message?: string };

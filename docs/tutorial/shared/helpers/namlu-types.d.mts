@@ -1,9 +1,152 @@
 /** The shapes of the Namlu page client (namlu.mjs). */
 import type { NamluError } from './namlu.ts';
-import type { Hold, Money, Offer, Offered, Payment } from '../vendor/namlu-money/page.js';
 
-/** What the client uses of a page's session. */
-export interface NamluSession { readonly extensions: { call(name: string, args?: readonly unknown[]): Promise<unknown> } }
+/** A unit people can pay with, as Namlu's `/.well-known/namlu.json` lists it under `money`. */
+export interface MoneyLedger {
+  name: string;
+  ledger: { logId: string; domain: string };
+  unit: string;
+  decimals: number;
+  service: string;
+  /** Where the module that pays on it is. It runs in the page. */
+  code?: string;
+}
+
+// Money, as Namlu's module answers it (its `packages/money`). Amounts are whole numbers, times are
+// milliseconds since 1970, and accounts, transactions, holds and allowances are 64 hex characters.
+
+/**
+ * `approval`: the person decides in Namlu's window. `waiting`: signed, and the ledger has not taken it
+ * so far; don't pay again under another id. `accepted`: it may still change. `final`: it can't.
+ * `refused`: it never will happen. `declined`: the person's no. `expired`: nobody answered within a day.
+ */
+export type Status = 'approval' | 'waiting' | 'accepted' | 'final' | 'refused' | 'declined' | 'expired';
+export interface Standing {
+  status: Status;
+  /** Why it was refused; or, while `waiting`, why the ledger refuses it for now. */
+  reason?: string;
+  approveUrl?: string;
+  /** What the person was asked about a hold or an allowance that is there already. */
+  question?: string;
+}
+type Settled<T> = T & {
+  /** Resolves when it can no longer change. */
+  settled(options?: { signal?: AbortSignal }): Promise<T>;
+  /** The same as it is now. */
+  refresh(): Promise<T>;
+};
+export interface PaymentState extends Standing {
+  id: string;
+  /** Null while the person has no account: their first signature makes it. */
+  from: string | null;
+  to: string;
+  amount: number;
+  tx?: string;
+}
+export interface Payment extends PaymentState {
+  settled(options?: { signal?: AbortSignal }): Promise<Payment>;
+  refresh(): Promise<Payment>;
+  /** Proof for the payee, or null while there is none. */
+  receipt(): Promise<string | null>;
+}
+export interface HoldState extends Standing {
+  command?: string;
+  id?: string;
+  from: string | null;
+  to: string;
+  amount: number;
+  /** Until then only the payee decides; afterwards it can only go back to the payer. */
+  until: number;
+  /** The digest of what it is for, or null. */
+  reference: string | null;
+  open: boolean;
+  /** Once it is closed, where known: how much the payee kept. */
+  captured?: number;
+  inexact?: true;
+}
+export interface Hold extends HoldState {
+  settled(options?: { signal?: AbortSignal }): Promise<Hold>;
+  refresh(): Promise<Hold>;
+  /** The payee keeps this much, or all; the rest returns to the payer. */
+  capture(amount?: number): Promise<Hold>;
+  release(): Promise<Hold>;
+}
+export interface AllowanceTerms {
+  /** The key that may spend. */
+  who: string;
+  perPayment?: number;
+  /** In any one day, counted from midnight UTC. */
+  perDay?: number;
+  perPeriod?: { amount: number; length: number };
+  total?: number;
+  start?: number;
+  until?: number;
+  recipients?: string[];
+}
+export interface Allowance extends AllowanceTerms, Standing {
+  command?: string;
+  id?: string;
+  from: string | null;
+  parent?: string;
+  units?: string[];
+  revoked: boolean;
+  used: number;
+  usedInPeriod: number;
+  inexact?: true;
+  settled(options?: { signal?: AbortSignal }): Promise<Allowance>;
+  refresh(): Promise<Allowance>;
+  /** Ends it, with everything passed on from it. */
+  revoke(): Promise<Allowance>;
+}
+export interface Balance {
+  available: number;
+  held: number;
+  owed: number;
+  /** False while any of this may still change. */
+  final: boolean;
+  inexact?: true;
+}
+export interface MoneyInfo {
+  ledger: { logId: string; domain: string };
+  unit: string;
+  decimals: number;
+  /** This page's key, and the account it spends from: null before the person first signs something. */
+  key: string;
+  account: string | null;
+}
+/** What a page asks to spend by itself. */
+export type Offer = Pick<AllowanceTerms, 'perPayment' | 'perDay' | 'total'> & {
+  /** For how long: 1 to 90. */
+  days: number;
+  /** For a click on the very button that asks for this: ask anew although they said no. */
+  again?: boolean;
+};
+export interface Offered {
+  status: 'approval' | 'signed' | 'declined' | 'stopped' | 'used_up';
+  approveUrl?: string;
+}
+export interface Money {
+  info(): Promise<MoneyInfo>;
+  balance(): Promise<Balance>;
+  /** The account behind a name, or behind the id a Space's rows carry. */
+  account(party: string): Promise<string>;
+  /** Pass an `id` of your own and send the same again after any failure: it is paid at most once. */
+  pay(p: { to: string; amount: number; id?: string }): Promise<Payment>;
+  payment(id: string): Promise<Payment | null>;
+  /** Sets money aside for `to`, who captures it until then. `for` names what it is for, or else the `id`. */
+  hold(p: { to: string; amount: number; until: number | Date; for?: string; id?: string }): Promise<Hold>;
+  findHold(id: string): Promise<Hold | null>;
+  /**
+   * The open holds from and for this account. With `for`: every hold that says it is for this, also the
+   * closed ones unless `open`, so that nobody pays twice. Anyone may write any `for`: check the rest too.
+   */
+  holds(filter?: { for: string; open?: boolean }): Promise<Hold[]>;
+  /** Lets another key spend from this account, within limits the ledger counts. */
+  allow(p: Omit<AllowanceTerms, 'start' | 'until' | 'recipients'> & { start?: number | Date; until?: number | Date; recipients?: string[]; id?: string }): Promise<Allowance>;
+  allowances(): Promise<Allowance[]>;
+  /** Calls back after every change, and once at the start. Returns how to stop. */
+  onChange(listener: () => void): () => void;
+}
 /** A Space the page asks for, as in `tendril.json`. */
 export interface NamluSource {
   /** An app's name: a Space that has it. Or one Space's id, or `*` for any. */
@@ -18,8 +161,6 @@ export interface NamluOptions<Name extends string = string> {
   readonly url: string;
   /** The Spaces this page works with, by its own names for them. */
   readonly sources: Readonly<Record<Name, NamluSource>>;
-  /** The page's session, or a function that answers it: money needs its Worker, which holds the keys. */
-  readonly session?: NamluSession | (() => NamluSession | Promise<NamluSession>);
   /** Force (or forbid) a full-page redirect instead of a window. Phones redirect by default. */
   readonly redirect?: boolean;
   /** Replaces browser facilities in tests. */
@@ -99,12 +240,9 @@ export interface NamluSpace {
  * Money of the person in one Space. Amounts are whole numbers. `pay`, `hold` and `offer`, and `capture`,
  * `release` and `revoke` on what the others answer, are called from a click: Namlu's window opens when the page may not do it by itself. They answer once the person has
  * decided; `approval` means that they closed the window, and may still decide.
+ * `to`: an account, or someone in the Space (`@ben`, their name there, or the id its rows carry).
  */
 export interface NamluMoney extends Money {
-  /** `to`: an account, or someone in the Space (`@ben`, their name there, or the id its rows carry). */
-  pay(request: { to: string; amount: number; id?: string }): Promise<Payment>;
-  /** `for`: what it is for (the `id` when left out). It goes on the ledger as a digest, `hold.reference`. */
-  hold(request: { to: string; amount: number; until: number | Date; for?: string; id?: string }): Promise<Hold>;
   /** Asks the person to let this page spend by itself, for `days` (1 to 90). The same terms are answered once; `again: true` asks anew, for a click on that very button. */
   offer(terms: Offer): Promise<Offered>;
 }
@@ -179,6 +317,8 @@ export interface NamluPlatform {
   readonly storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   readonly session: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
   readonly location: Pick<Location, 'origin' | 'href' | 'assign'>;
+  /** Imports a module by its address. */
+  load(address: string): Promise<unknown>;
   open(url: string, name: string, features: string): NamluWindow | null;
   readonly BroadcastChannel?: typeof BroadcastChannel;
   readonly locks?: LockManager;

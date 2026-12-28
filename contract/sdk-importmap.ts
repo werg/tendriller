@@ -99,8 +99,6 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['kit-namlu', '@tendriller/kit/helpers/namlu', 'kit', 'helpers/namlu'],
   ['kit-namlu-space', '@tendriller/kit/helpers/namlu-space', 'kit', 'helpers/namlu-space'],
   ['kit-sources', '@tendriller/kit/helpers/sources', 'kit', 'helpers/sources'],
-  ['kit-namlu-money', '@tendriller/kit/helpers/namlu-money', 'kit', 'helpers/namlu-money'],
-  ['kit-namlu-money-worker', '@tendriller/kit/helpers/namlu-money-worker', 'kit', 'helpers/namlu-money-worker'],
   ['kit-verified-page', '@tendriller/kit/helpers/verified-page', 'kit', 'helpers/verified-page'],
   ['kit-verified-worker', '@tendriller/kit/helpers/verified-worker', 'kit', 'helpers/verified-worker'],
   ['kit-approval-window', '@tendriller/kit/helpers/approval-window', 'kit', 'helpers/approval-window'],
