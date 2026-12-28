@@ -93,7 +93,7 @@ test('autonomous continuations sleep, fence replacements and resume exactly once
 test('a wake names its continuation as the process tree checks it', () => {
   const at = { incarnation: 3, checkpointRoot: 'cas:sha256-' + 'ab'.repeat(32), stepId: 'step', reason: 'quantum', wakeAtMs: null };
   const wake = processWake(fake<ScheduledProc>({ pid: 'p', status: 'yielded', incarnation: 3, checkpointRoot: at.checkpointRoot, pendingContinuation: at }), 0);
-  assert.ok(wake && 'args' in wake);
+  assert.ok(wake?.args);
   assert.deepEqual(wake.args.fence, stepFence(at as unknown as Parameters<typeof stepFence>[0]));
 });
 

@@ -54,7 +54,23 @@ test('one command sets up a page in a cloud session, and takes it up again in th
   await mkdir(engine);
   const { version } = await jsonFile<{ version: string }>(join(root, 'package.json'));
   await execute('tar', ['-xzf', join(root, 'dist', `tendriller-engine-${version}.tgz`), '-C', engine]);
-  const host = await startPackedHost({ root, engine, directory, port: PORT }), preload = await confinedPreload(directory);
+  // Cleanup is registered before the host starts: a host left running keeps the test file from ever ending
+  let person: Awaited<ReturnType<typeof openLogPage>> | null = null;
+  let host: Awaited<ReturnType<typeof startPackedHost>> | null = null;
+  const workspaceOf = (name: string): string => join(directory, name, '.local/share/tendriller/workspace');
+  const daemon = (name: string): Promise<{ pid?: number } | null> =>
+    jsonFile<{ pid?: number }>(join(workspaceOf(name), '.tendriller/agent/daemon.json')).catch(() => null);
+  t.after(async () => {
+    await person?.app.close().catch(() => {});
+    for (const name of ['first', 'second']) {
+      const { pid } = await daemon(name) ?? {};
+      if (pid) { try { process.kill(pid, 'SIGTERM'); } catch { /* it ended */ } }
+    }
+    await host?.dispose().catch(() => {});
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+  });
+  host = await startPackedHost({ root, engine, directory, port: PORT });
+  const preload = await confinedPreload(directory);
   // The CLI with its kit beside it, as an installation has them: the workspaces hold neither
   const modules = join(kit, 'node_modules'), cli = join(modules, '@tendriller/tools/bin/tendril.mjs');
   await mkdir(join(modules, '@tendriller'), { recursive: true });
@@ -64,7 +80,6 @@ test('one command sets up a page in a cloud session, and takes it up again in th
   for (const name of ['@chronolog', 'esbuild', 'esbuild-wasm', '@esbuild']) await symlink(join(root, 'node_modules', name), join(modules, name));
 
   const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE|CODEX_|ANTIGRAVITY_|TENDRIL|XDG_)|_proxy$/iu.test(name)));
-  const workspaceOf = (name: string): string => join(directory, name, '.local/share/tendriller/workspace');
   /** One container: its own home folder, nothing else of the last one's. */
   const container = (name: string) => async (...args: string[]): Promise<CommandResult> => {
     const home = join(directory, name);
@@ -86,18 +101,6 @@ test('one command sets up a page in a cloud session, and takes it up again in th
     assert.equal(done.code, 0, `${args.join(' ')}: ${done.stderr}`);
     return done.result as T;
   };
-  const daemon = (name: string): Promise<{ pid?: number } | null> =>
-    jsonFile<{ pid?: number }>(join(workspaceOf(name), '.tendriller/agent/daemon.json')).catch(() => null);
-  let person: Awaited<ReturnType<typeof openLogPage>> | null = null;
-  t.after(async () => {
-    await person?.app.close().catch(() => {});
-    for (const name of ['first', 'second']) {
-      const { pid } = await daemon(name) ?? {};
-      if (pid) { try { process.kill(pid, 'SIGTERM'); } catch { /* it ended */ } }
-    }
-    await host.dispose().catch(() => {});
-    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
-  });
   const first = container('first'), second = container('second');
 
   const needs = await first('duet', 'notes', '--folder', folder);
