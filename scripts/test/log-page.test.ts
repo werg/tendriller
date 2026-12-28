@@ -5,6 +5,7 @@
 // log-page-home (Home recovery and keyrings), log-page-scale (a 300-write checkpoint).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { MemoryBytesStore, createLogIdentity, createBuiltinRuntime, seedStandardModules, type DomainLogGenesis } from '@chronolog/peer-session/log-service';
 import { assertionOf, deviceSubjectOf, openGroupLockbox, principalOfSubject, type EntryStatement } from '@chronolog/peer-session';
 import { accountRoleOf, grantsTo, registersOf } from '../../session/log-grants.ts';
@@ -46,8 +47,12 @@ test('fresh public access is set in one authority request and survives a cold re
 
 test('a new device takes the programs its own code carries from there, and fetches only others', async t => {
   const host = pageHost(), builtins = createBuiltinRuntime();
-  const options = { base: BASE, topics, privateLog: false, builtins, syncIntervalMs: 0 };
-  const owner = await openLogPage({ ...options, imports, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner') });
+  const options = { base: BASE, topics: { ...topics, more: { module: 'app/more', initialState: [] } }, privateLog: false, builtins, syncIntervalMs: 0 };
+  // Two programs, each more than the log service sends along with a new device's first answer (the
+  // first of a new log's programs, then up to 256 KiB compressed): whoever lacks them has to ask
+  const padded = (): string => `${imports['app/notes']}\n// ${randomBytes(300_000).toString('base64')}`;
+  const large = { ...imports, 'app/notes': padded(), 'app/more': padded() };
+  const owner = await openLogPage({ ...options, imports: large, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner') });
   t.after(() => owner.app.close());
   await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'hello' } })).finalized();
   const join = async (account: string | null, carried: Readonly<Record<string, string>>): Promise<number> => {
@@ -61,9 +66,9 @@ test('a new device takes the programs its own code carries from there, and fetch
     assert.deepEqual((app.topic('notes') as NoteItem[]).map(n => n.text), ['hello']);
     return asked.filter(method => method === 'getContent' || method === 'getBlob').length;
   };
-  assert.equal(await join('acct:guest', imports), 0);
+  assert.equal(await join('acct:guest', large), 0);
   // Another build's programs do not match the log's: those the log names are fetched and run
-  const others = Object.fromEntries(Object.entries(imports).map(([name, source]) => [name, `${source}\n// another build`]));
+  const others = Object.fromEntries(Object.entries(large).map(([name, source]) => [name, `${source}\n// another build`]));
   assert.ok(await join('acct:other', others) > 0);
 });
 
