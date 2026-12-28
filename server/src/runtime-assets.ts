@@ -15,6 +15,10 @@ function cachePolicy(headers: Headers, path: string, varies: boolean): void {
   const mutableSdkEntry = path.startsWith('sdk/') && !path.startsWith('sdk/chunks/');
   headers.set('Cache-Control', mutableSdkEntry ? 'public, max-age=300' : 'public, max-age=31536000, immutable');
   headers.set('X-Content-Type-Options', 'nosniff');
+  // Public content-addressed runtime/SDK/WASM assets may be loaded cross-origin from the shared
+  // `static.<PAGE_BASE_DOMAIN>` origin or opaque-origin previews with CORS.
+  headers.set('Access-Control-Allow-Origin', '*');
+  headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
   if (varies) headers.set('Vary', 'Accept-Encoding');
 }
 

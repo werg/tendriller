@@ -114,13 +114,26 @@ export async function bootPrivateShell({
       else setShellStatus('Waiting for access…', 'This browser is waiting to be let in to this encrypted page.');
       unlockRequested = true;
       if (unlockDevicesHandle || unlockDevicesLoading) return;
+      const prefetchedHome = st.homeSharing === true && configuration?.page_url && !configuration?.homeUrl
+        ? (() => {
+            try {
+              const pageBase = ((globalThis as { tendril?: { identity?: { base?: string } } }).tendril?.identity?.base) || new URL(configuration.page_url, location.href).pathname;
+              const endpoint = new URL('_tendril/home-connection', new URL(pageBase.replace(/\/?$/u, '/'), location.origin));
+              if (endpoint.origin !== location.origin) return undefined;
+              return fetch(endpoint, { credentials: 'same-origin', cache: 'no-store' })
+                .then(r => (r.ok ? r.json() : null))
+                .then(h => (h && typeof h === 'object' && typeof (h as { homeUrl?: unknown }).homeUrl === 'string' ? h : null))
+                .catch(() => null);
+            } catch { return undefined; }
+          })()
+        : undefined;
       unlockDevicesLoading = Promise.all([import('./devices-view.ts'), import('./page-api.ts')]).then(([{ mountDevices }, { pageApiBase }]) => {
         if (!unlockRequested || mountingApp || attachment.session.signal?.aborted) return;
         const shell = root.querySelector('#tendril-private-shell') || root;
         unlockDevicesHost = document.createElement('div');
         unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;padding:1.15rem;border-radius:16px;text-align:left;background:var(--ds-paper,#101113);border:1px solid var(--ds-line,rgba(255,255,255,.12));color:var(--ds-ink,#f1f1ef)';
         shell.append(unlockDevicesHost);
-        unlockDevicesHandle = mountDevices({ root: unlockDevicesHost, session: attachment.session, pageUrl: configuration?.page_url ? pageApiBase(configuration) : location.href, configuration });
+        unlockDevicesHandle = mountDevices({ root: unlockDevicesHost, session: attachment.session, pageUrl: configuration?.page_url ? pageApiBase(configuration) : location.href, configuration, ...(prefetchedHome ? { prefetchedHome } : {}) });
       }).catch(() => {
         if (!unlockRequested) return;
         setShellStatus('Access controls could not load', 'Reload to try again. Your saved page data stays on this device.');

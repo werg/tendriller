@@ -46,6 +46,14 @@ async function holdHome(
   }
   if (state.phase === 'admitted' && !state.waitingForKeys) return;
   status.textContent = 'Opening your Home on this device…';
+  try {
+    // Fast path for hosted Home recovery: skip both `GET /recovery-backup` and dynamically loading
+    // `kit-home-recovery.mjs` (passkey/code dialog UI). Falls back to the full dialog whenever
+    // hosted backup is absent or unavailable.
+    await session.extensions?.call('homeRecovery.openHosted', [true]);
+    state = (await session.extensions?.call('admission.state', [])) as AdmissionState;
+    if (!state.waitingForKeys) return;
+  } catch { /* Fall through to the full Home recovery dialog. */ }
   const { openHomeRecoveryDialog } = await import('@tendriller/kit/helpers/home-recovery');
   const opened = await openHomeRecoveryDialog({ mode: 'inbox', configuration, session, logId: state.logId });
   if (opened === false) throw Error('Open your Home on this device to continue.');
@@ -97,6 +105,18 @@ export async function connectArrival(request: HomeLinkRequest): Promise<void> {
     el('button.ds-btn.secondary', { type: 'button', onclick: () => window.close() }, 'Close'),
   ));
   try {
+    // Prefetch the host's target confirmation (and for unlock, the page's Home seal) in parallel
+    // with opening Home's Worker, so `homeLink.secret` never stalls on 2 serial RTTs after unlock.
+    const targetPromise = accountGet<AccessTargetItem>(
+      './_tendril/account/access/target?' + new URLSearchParams({ id: request.pageId, origin: request.origin }),
+    ).catch(() => null);
+    const sealPromise = connect
+      ? null
+      : targetPromise.then(async item => {
+          if (!item || item.logId !== request.logId || new URL(item.url).origin !== request.origin) return null;
+          const response = await fetch(new URL('_tendril/log/home-seal', item.url), { credentials: 'omit', cache: 'no-store' }).catch(() => null);
+          return response?.ok ? ((await response.json()) as { seal?: unknown }).seal ?? null : null;
+        }).catch(() => null);
     const { session, configuration } = await openHome();
     await holdHome(session, configuration, status);
     const call = (name: string, ...args: unknown[]) => {
@@ -105,10 +125,8 @@ export async function connectArrival(request: HomeLinkRequest): Promise<void> {
     };
     if (connect) {
       // The host confirms the page is this account's, at this origin, with this log
-      const item = await accountGet<AccessTargetItem>(
-        './_tendril/account/access/target?' + new URLSearchParams({ id: request.pageId, origin: request.origin }),
-      );
-      if (item.logId !== request.logId || new URL(item.url).origin !== request.origin) {
+      const item = await targetPromise;
+      if (!item || item.logId !== request.logId || new URL(item.url).origin !== request.origin) {
         throw Error(branded('This Tendril could not be confirmed. Start again from the page.'));
       }
       title.textContent = 'Connect ' + item.title;
@@ -127,12 +145,7 @@ export async function connectArrival(request: HomeLinkRequest): Promise<void> {
         } catch (unlinked) {
           // Linked while Home was closed: the page keeps its secret sealed to Home's inbox key.
           // The host confirms the page is this account's, at this origin, with this log.
-          const item = await accountGet<AccessTargetItem>(
-            './_tendril/account/access/target?' + new URLSearchParams({ id: request.pageId, origin: request.origin }),
-          ).catch(() => null);
-          if (!item || item.logId !== request.logId || new URL(item.url).origin !== request.origin) throw unlinked;
-          const response = await fetch(new URL('_tendril/log/home-seal', item.url), { credentials: 'omit', cache: 'no-store' }).catch(() => null);
-          const seal = response?.ok ? ((await response.json()) as { seal?: unknown }).seal : null;
+          const seal = await sealPromise;
           if (!seal) throw unlinked;
           return (await call('homeLink.secret', { logId: request.logId, origin: request.origin, pageId: request.pageId, seal })) as { secret: string };
         }
