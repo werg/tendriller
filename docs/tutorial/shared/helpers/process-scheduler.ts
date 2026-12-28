@@ -1,6 +1,6 @@
 // A wakeup is a request to resume a specific continuation. The replicated
 // proc-tree checks the same fence at settlement, including after takeover.
-import { stepRefusals } from '@chronolog/wasm-os/step-refusals';
+import { overBudget, stepRefusals } from '@chronolog/wasm-os/step-refusals';
 import type { ProcRecord } from '@chronolog/wasm-os/shapes';
 
 export type { ProcRecord };
@@ -15,6 +15,58 @@ export interface WakeArgs {
     consumedStepId: string;
   };
   deadlineMs?: number;
+  quantumFuel?: number;
+}
+
+/** What one step may take on this device, its saving included. */
+const SLICE_MS = 4000;
+/** A job's usual slice, the least that time alone makes of one, and the most. */
+const LEAST_FUEL = 1_000_000_000;
+const MOST_FUEL = 16_000_000_000;
+/** Below this a step that writes too much for one operation is not made smaller any more. */
+const SMALLEST_FUEL = 4_000_000;
+
+/**
+ * How much each yielded job runs in one step here, as this device's clock says: saving a large program takes longer than
+ * running it. This is Chronolog OS's `slice-fuel.ts`, by the scheduler's keys. The window's coprocessor has the OS's own
+ * (`sized`); no export of the package that a browser can bundle gives it to other code.
+ */
+function sliceFuel() {
+  const known = new Map<string, { incarnation: unknown; fuel: number; most: number }>();
+  const of = (key: string, proc: ScheduledProc) => {
+    const held = known.get(key);
+    return held?.incarnation === proc.incarnation ? held : undefined;
+  };
+  return {
+    next: (key: string, proc: ScheduledProc): number | undefined => of(key, proc)?.fuel,
+    took(key: string, proc: ScheduledProc, after: ScheduledProc, ms: number) {
+      const used = Number(after.fuelUsed) - Number(proc.fuelUsed), own = proc.halt?.quantumFuel;
+      // A job with small slices of its own (a notebook, a daemon with a budget) keeps them
+      if (after.status !== 'yielded' || after.incarnation !== proc.incarnation || !(used > 0) ||
+          !((own !== undefined && own >= LEAST_FUEL) || of(key, proc) !== undefined)) return;
+      const most = of(key, proc)?.most ?? MOST_FUEL;
+      known.set(key, { incarnation: proc.incarnation, most, fuel: Math.min(most, Math.max(LEAST_FUEL, Math.round((used * SLICE_MS) / Math.max(1, ms)))) });
+    },
+    /** A step that wrote more than one operation may is tried again with less, and the job stays below that. */
+    less(key: string, proc: ScheduledProc, error: unknown): boolean {
+      const fuel = Math.floor((of(key, proc)?.fuel ?? proc.halt?.quantumFuel ?? 0) / 4);
+      if (!overBudget(error) || fuel < SMALLEST_FUEL) return false;
+      known.set(key, { incarnation: proc.incarnation, fuel, most: fuel });
+      return true;
+    },
+    keep(keys: { has(key: string): boolean }) {
+      for (const key of known.keys()) if (!keys.has(key)) known.delete(key);
+    },
+  };
+}
+
+/** A step this device is making: sized once its write is through and the page shows what came of it. */
+interface Making {
+  proc: ScheduledProc;
+  at: number;
+  through?: boolean;
+  after?: ScheduledProc;
+  ms?: number;
 }
 
 /** A wake to dispatch now (`args`, `key`), or the time to look again (`at`). */
@@ -135,6 +187,11 @@ export function processScheduler({
     closed = false,
     snapshot: Readonly<Record<string, ScheduledProc>> = {};
   const refusals = stepRefusals({ now, retryMs });
+  const slices = sliceFuel();
+  const making = new Map<string, Making>();
+  function measure(key: string, step: Making) {
+    if (step.through && step.after) slices.took(key, step.proc, step.after, step.ms as number); // `ms` comes with `after`
+  }
   const retry: RetryContext = { refusals, now, set, clear, again: () => update(snapshot) };
   function update(procs: Readonly<Record<string, ScheduledProc>>) {
     if (closed) return;
@@ -146,14 +203,30 @@ export function processScheduler({
       if (!Object.hasOwn(procs, pid)) {
         lane.close();
         lanes.delete(pid);
+        making.delete(pid);
       }
     refusals.keep(lanes);
+    slices.keep(lanes);
     for (const [key, proc] of Object.entries(procs)) {
       const wake = processWake(proc, time);
       if (wake?.at !== undefined) at = Math.min(at, wake.at);
       if (wake?.args && !lanes.has(key)) lanes.set(key, dispatchLatest(key, onError, retry));
+      const made = making.get(key);
+      if (made && !made.after && proc.step !== made.proc.step) {
+        made.after = proc;
+        made.ms = now() - made.at;
+        making.delete(key);
+        measure(key, made);
+      }
       // a lane with a key has its wake's arguments
-      lanes.get(key)?.update(wake?.key ?? null, (signal) => dispatch(wake?.args as WakeArgs, signal, proc.procTopic));
+      lanes.get(key)?.update(wake?.key ?? null, async (signal) => {
+        const quantumFuel = slices.next(key, proc);
+        const step: Making = { proc, at: now() };
+        making.set(key, step);
+        await dispatch({ ...(wake?.args as WakeArgs), ...(quantumFuel !== undefined && { quantumFuel }) }, signal, proc.procTopic);
+        step.through = true;
+        measure(key, step);
+      }, (error) => slices.less(key, proc, error));
     }
     if (at !== Infinity) timer = set(() => update(snapshot), Math.min(2147483647, Math.max(1, at - time)));
   }
@@ -194,7 +267,8 @@ function dispatchLatest(name: string, onError: (error: Error) => void, { refusal
     }, Math.max(1, until - now()));
   }
   return {
-    update(key: string | null, dispatch: (signal: AbortSignal) => unknown) {
+    /** `smaller`: whether a failed step is to be tried again at once, in a shorter slice. */
+    update(key: string | null, dispatch: (signal: AbortSignal) => unknown, smaller: (error: unknown) => boolean) {
       if (closed) return;
       if (key === last) return;
       cancel();
@@ -212,10 +286,12 @@ function dispatchLatest(name: string, onError: (error: Error) => void, { refusal
         } catch (e) {
           if (signal.aborted) return;
           const error = e as Error;
-          const until = refusals.note(name, key, error);
-          onError(error);
+          const shorter = smaller(error);
+          const until = shorter ? now() : refusals.note(name, key, error);
+          if (!shorter) onError(error);
           if (closed || last !== key || active !== controller) return;
           active = null;
+          if (shorter) last = undefined;
           wait(until);
         }
       })();

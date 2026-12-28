@@ -173,3 +173,52 @@ test('files a real program writes are there: at its start, after running for a w
   assert.equal((await own.file('/mine.txt'))?.text, 'hi\n');
   assert.equal(await shared.file('/mine.txt'), null, 'and only there');
 });
+
+test('the scheduler’s steps grow with this device’s speed, and shrink when one writes too much', async () => {
+  const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
+  const at = (step: number, fuelUsed: number, quantumFuel = 1_000_000_000) => fake<ProcRecord>({
+    pid: 'p', incarnation: 1, step, fuelUsed: String(fuelUsed), status: 'yielded', checkpointRoot: `c${step}`, halt: fake<ProcRecord['halt']>({ quantumFuel }),
+    pendingContinuation: { incarnation: 1, checkpointRoot: `c${step}`, stepId: `s${step}` },
+  });
+  let now = 0, wake: (() => void) | null = null, through = Promise.withResolvers<void>();
+  const sizes: (number | undefined)[] = [];
+  const clock = processScheduler({
+    now: () => now,
+    dispatch: args => { sizes.push(args.quantumFuel); return through.promise; },
+    onError: assert.fail,
+    set: run => { wake = run; return run; },
+    clear: () => {},
+  });
+  const finish = async () => { through.resolve(); through = Promise.withResolvers<void>(); await settle(); };
+
+  clock.update({ p: at(1, 0) });
+  await settle();
+  // The page shows the step before its write is through, as in a shared window
+  now = 1000;
+  clock.update({ p: at(2, 1_000_000_000) });
+  await finish();
+  // The write is through before the page shows the step, as in a private one
+  now = 2000;
+  await finish();
+  clock.update({ p: at(3, 2_000_000_000) });
+  await settle();
+  assert.deepEqual(sizes, [undefined, undefined, 4_000_000_000], 'a slice that took a quarter of the time is four times as large');
+
+  // What it writes is too much for one operation: again at once, with a quarter, and nothing is told
+  through.reject(Object.assign(new Error('refused'), { code: 'vm:fuel_exhausted' }));
+  through = Promise.withResolvers<void>();
+  await settle();
+  (wake as (() => void) | null)?.();
+  await settle();
+  assert.equal(sizes.at(-1), 1_000_000_000);
+  clock.close();
+
+  // A job with small slices of its own keeps them
+  const small = processScheduler({ now: () => now, dispatch: args => { sizes.push(args.quantumFuel); }, onError: assert.fail });
+  small.update({ p: at(1, 0, 6_000_000) });
+  await settle();
+  small.update({ p: at(2, 6_000_000, 6_000_000) });
+  await settle();
+  assert.deepEqual(sizes.slice(-2), [undefined, undefined]);
+  small.close();
+});

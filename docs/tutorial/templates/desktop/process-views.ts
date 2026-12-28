@@ -574,17 +574,19 @@ export function desktopProcessViews({
           pid: win.pid,
           peerId: tabId,
           by: shortWho(),
+          // A step grows with this device's speed: saving a large program takes longer than running it
+          sized: true,
           // Its window's program runs as long as it takes; `silence` pauses one that shows nothing
           maxQuanta: Number.MAX_SAFE_INTEGER,
           signals: group?.signals ?? null,
           getProc: async () => procOf(win),
-          async stepProc(_pid, curProc, signal) {
+          async stepProc(_pid, curProc, signal, quantumFuel) {
             if (destroyed || !canWrite() || signal?.aborted) return { stepped: false, yielded: false, proc: curProc };
             // Fenced to the step it resumes: another device's step that came first refuses this one
             const wake = processWake(curProc, Date.now());
             if (!wake?.args || !silence.mayStep(silenceKey(win, win.pid), curProc)) return { stepped: false, yielded: false, proc: curProc };
             try {
-              await jobFor(win).submitBatch([stepUpdate(win.procTopic, { ...wake.args })],
+              await jobFor(win).submitBatch([stepUpdate(win.procTopic, { ...wake.args, ...(quantumFuel !== undefined && { quantumFuel }) })],
                 { operationId: `wake.${crypto.randomUUID()}`, authorTimeMs: Date.now(), signal });
               silence.stepped(silenceKey(win, win.pid));
             } catch (error) {
