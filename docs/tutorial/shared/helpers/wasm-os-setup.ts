@@ -153,8 +153,11 @@ export interface SandboxSpec {
   writes?: readonly string[];
   env?: Readonly<Record<string, string>>;
   limits?: { readonly maxFuel?: number; readonly maxMemoryBytes?: number };
-  /** Removed; a manifest that still has it is refused. */
-  egress?: unknown;
+  /**
+   * Which sites the programs of this OS may use, for everybody: `"any"`, a list (`["npm", "pypi", "github", "api.example.com",
+   * "*.example.org"]`), or `"ask"`, the default: the person who started the program is asked, site by site.
+   */
+  network?: 'ask' | 'any' | readonly string[];
   apps?: readonly ProcApp[];
   tools?: readonly ToolRequest[];
   allowMinimalShell?: boolean;
@@ -654,9 +657,11 @@ async function prepareWasmOsTopic(
   }
   const installing = updates.length > 0;
   if (Object.keys(policy).length > 0) {
-    const cur = (await app.query(topic, { query: 'environment' })) as { policy?: unknown } | null;
-    if (JSON.stringify(cur?.policy ?? {}) !== JSON.stringify(policy)) {
-      updates.push({ topic, command: 'applyEnv', input: { packages: {}, remove: [], expected: {}, policy } });
+    const cur = (await app.query(topic, { query: 'environment' })) as { policy?: OsPolicy } | null;
+    // What an administrator said of the network since (`tendril os network`) stands where the manifest says nothing
+    const kept = policy.network === undefined && cur?.policy?.network !== undefined ? { ...policy, network: cur.policy.network } : policy;
+    if (JSON.stringify(cur?.policy ?? {}) !== JSON.stringify(kept)) {
+      updates.push({ topic, command: 'applyEnv', input: { packages: {}, remove: [], expected: {}, policy: kept } });
     }
   }
   // The caller can finish binding the process tree before registering its
@@ -946,14 +951,19 @@ export async function provisionDeclarativeSandbox(
     if (files.length) await traceSpan('sandbox:seed-files', () => seedVfsFiles(app, files, { vfsTopic: drive }));
   }
 
-  // Apply optional OS policy (`writes`, `env`, `maxFuel`) atomically if declared. Outbound HTTP is
-  //    not OS policy: each request's owner approves it in their own tab (the Desktop's egress-approval.mjs).
-  const policy: { maxFuel?: number; writes?: readonly string[]; env?: Readonly<Record<string, string>> } = {};
+  // Apply optional OS policy (`writes`, `env`, `maxFuel`, `network`) atomically if declared. A request goes out from the
+  //    device that started the program; `network` says which sites it may use without a question there.
+  const policy: OsPolicy = {};
   if (Array.isArray(spec.writes) && spec.writes.length > 0) policy.writes = spec.writes;
   if (spec.env && typeof spec.env === 'object' && !Array.isArray(spec.env)) policy.env = spec.env;
   const maxFuelLimit = spec.limits?.maxFuel;
   if (typeof maxFuelLimit === 'number' && Number.isSafeInteger(maxFuelLimit) && maxFuelLimit > 0) policy.maxFuel = maxFuelLimit;
-  if (spec.egress !== undefined) throw new Error('DESKTOP_SANDBOX egress was removed: programs ask their owner per origin.');
+  if (spec.network !== undefined) {
+    const networkModule = wasmOsModulePath(wasmOsDir, 'network');
+    if (!networkModule) throw new Error('SANDBOX_NETWORK_UNSUPPORTED: this version of @chronolog/wasm-os has no network setting');
+    const { networkAccess } = (await import(pathToFileURL(networkModule).href)) as typeof import('@chronolog/wasm-os/network');
+    policy.network = networkAccess(spec.network);
+  }
 
   // 4. Bind `os/<name>` and install `/pkg/tendril-build`, `/pkg/tendriller-sdk`, and declared WASI tools.
   //    The process tree (`procs`, `chronolog/proc-tree`, when requested via `topics` or `apps` or

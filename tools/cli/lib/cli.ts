@@ -318,6 +318,7 @@ Chronolog OS (shared Desktop, same --workspace and --page as other commands, or 
   exec [--cwd DIR] [--tty] [--stdin] [--json] [--operation ID] -- PROGRAM [ARG …]
   exec [--timings] [--wait local|synced|accepted|finalized|observed] -- PROGRAM
   exec --command 'PIPELINE'                      Run shell syntax explicitly
+  exec --network any|SITE,…|ask -- PROGRAM        Let it use the internet from this computer (os network sets it for the page)
   ps [--all] [--json]                            List terminals and active processes
 
 Page application session (attaches to tendril agent run; --page <slug|id>):
@@ -368,7 +369,7 @@ const hostCommands = new Set(['info', 'meta', 'release', 'link', 'notify', 'acti
 const flagsByCommand: Record<string, string[]> = {
   bench:['transport','scenario','peers','workers','runs','out','json','budget'], up:['port','json'], down:['json'], context:['workspace','url','page','project','use','force'],
   cp:['url','force','json'], inspect:['url','json','operation','wait'],
-  shell: ['cwd','attach','keep','close','url','history','wait','timings'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait'], ps: ['json','url','all'],
+  shell: ['cwd','attach','keep','close','url','history','wait','timings'], exec: ['cwd','tty','stdin','json','operation','url','command','timings','wait','network'], ps: ['json','url','all'],
   self: [], endpoints: [], doctor: [], describe: [], status: [], query: [], command: ['operation', 'author-time', 'wait'],
   'command-batch': ['wait'], operation: [], refusals: ['wait'],
   retry: ['wait'], events: ['cursor', 'topics', 'limit'], watch: ['events', 'cursor', 'topics', 'limit'],
@@ -949,6 +950,7 @@ async function workspaceCommand(
         desktopOpenApp,
         desktopSnapshot,
         desktopInstallApp,
+        findOsTopic,
         pageEnv,
         pageFsOp,
       } = await import('@tendriller/core/tool-discovery');
@@ -1133,6 +1135,14 @@ async function workspaceCommand(
           });
         }
         throw invalid('Use: tendril os fs list|read|write|delete <path> [--page <slug> | --url <url>]');
+      }
+      if (group === 'network') {
+        const { networkFlag, osNetwork } = await import('./os-network.ts');
+        const name = typeof flags.name === 'string' ? flags.name : (await findOsTopic(toolSession(entry)))?.slice(3) ?? 'desktop';
+        const wanted = args.slice(1);
+        const given = wanted.length ? networkFlag(wanted.length === 1 ? wanted[0] : wanted) : undefined;
+        const network = await osNetwork(toolSession(entry), name, given === null ? 'ask' : given);
+        return { os: name, network };
       }
       if (group === 'env') {
         const { localPageEnvKit } = await import('./page-env-kit.ts');
@@ -2447,6 +2457,8 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
 
   tendril os env add nixpkgs:figlet pypi:rich                    Install packages (also npm:NAME, ./tool.wasm, a project folder,
                                                                  a flake, page:/shared/tool.wasm; rename with mytool=./tool.wasm)
+  tendril os network                                             Which sites the page's programs may use
+  tendril os network any | npm pypi github api.example.com | ask Any site, these, or ask each time (an administrator)
   tendril os env search <words>                                  Find packages; needs no page
   tendril os env list                                            What the page has installed
   tendril os env remove figlet
@@ -2507,6 +2519,8 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     throw invalid('Use exec -it with a foreground program and its arguments.');
   if (cmd === 'shell' && flags.close !== undefined && (flags.attach !== undefined || flags.cwd !== undefined || flags.keep))
     throw invalid('Use --close WINDOW by itself.');
+  if (cmd === 'exec' && flags.network !== undefined && (flags.tty || flags.wait || flags.timings || flags.operation !== undefined))
+    throw invalid('--network runs a command to its end. Use it without -it, --wait, --timings and --operation.');
   const combined = cmd === 'watch' && flags.page === undefined && flags.url === undefined;
   const watchOptions = cmd === 'watch' ? { events: Boolean(flags.events),
     ...(flags.cursor === undefined ? {} : { cursor: combined ? jsonInput(flags.cursor, 'per-page cursor JSON object') : flags.cursor }),
@@ -2536,7 +2550,8 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     || (cmd === 'session' && args[0] === 'start')
     || (cmd === 'hub' && (args[0] === 'init' || args[0] === 'tool' && ['sync', 'run'].includes(args[1] ?? '')));
   // `connect` waits for a person by itself (--wait), then joins and opens the page
-  const seconds = intFlag(flags.timeout, 'timeout', unbounded ? 0 : cmd === 'connect' ? 1800 + intFlag(flags.wait, 'wait', 0) : builds ? 300 : ['accepted','finalized'].includes(flags.wait ?? '') ? 360 : 30);
+  // A program with network access installs and downloads: a page may give it that without a flag here
+  const seconds = intFlag(flags.timeout, 'timeout', unbounded || (cmd === 'exec' && flags.network !== undefined) ? 0 : cmd === 'connect' ? 1800 + intFlag(flags.wait, 'wait', 0) : builds || (cmd === 'exec' && !flags.wait) ? 300 : ['accepted','finalized'].includes(flags.wait ?? '') ? 360 : 30);
   if (seconds < 0 || seconds > 86_400) throw invalid('--timeout must be between 0 and 86400 seconds (a day)');
   const workspaceDir = flags.workspace ?? (process.env.TENDRIL_WORKSPACE || undefined);
   const lifetime = new AbortController();

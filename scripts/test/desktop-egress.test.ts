@@ -80,6 +80,27 @@ test('Allow once asks again; Always allow remembers the site; Don’t allow refu
   assert.equal(approvalMemory(storage).remembered(PYPI), true);
 });
 
+test('all sites: the page’s setting and this device’s own answer without a question; a key new to a site is asked about', async () => {
+  const storage = memoryStorage(), memory = approvalMemory(storage);
+  const asked: string[] = [];
+  const answers = ['any', 'deny'];
+  // What the OS package answers: the page lets everybody use pypi.org, and `any` leaves out this device's own network
+  const allows = async (origin: string, any: boolean) => origin === PYPI || (any && origin !== 'https://localhost');
+  const approve = createApprover({ memory, allows, ask: async request => { asked.push(request.origin); return answers.shift() ?? 'deny'; } });
+  assert.equal(await approve({ origin: PYPI }), 'origin', 'the page allows it');
+  assert.deepEqual(asked, []);
+  assert.equal(await approve({ origin: 'https://example.org' }), 'origin', 'Allow all sites');
+  assert.equal(await approve({ origin: 'https://example.com', method: 'POST' }), 'origin');
+  assert.deepEqual(asked, ['https://example.org'], 'no question after that');
+  assert.equal(approvalMemory(storage).any(), true, 'kept for the next page load');
+  const key = { label: 'NPM_TOKEN', elsewhere: true } as NonNullable<ApprovalRequest['secrets']>[number];
+  assert.equal(await approve({ origin: 'https://example.net', secrets: [key] }), 'denied');
+  assert.equal(await approve({ origin: 'https://localhost' }), 'denied');
+  memory.setAny(false);
+  assert.equal(await approve({ origin: 'https://example.com' }), 'denied', 'taken back');
+  assert.deepEqual(asked, ['https://example.org', 'https://example.net', 'https://localhost', 'https://example.com']);
+});
+
 test('Always allow remembers a site for later requests, including ones that send data', async () => {
   const memory = approvalMemory(memoryStorage(), { now: () => 1000 });
   const asked: ApprovalRequest[] = [];

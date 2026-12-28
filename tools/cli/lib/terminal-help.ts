@@ -22,6 +22,8 @@ export const terminalHelp = `Chronolog OS · shared Desktop
   tendril exec -- ls -la                Run exact arguments and return the guest exit code
   tendril exec --command 'pwd | head'   Interpret a shell line on the guest
   tendril exec --stdin -- cat           Forward piped input
+  tendril exec --network any -- npm install       Let a program use the internet from here
+  tendril os network npm pypi           Sites every program of the page may use (any: all of them)
   tendril exec --json -- pwd            Include the operation ID and result
 
 Use --context NAME or --project NAME to override the selected Desktop.

@@ -9,9 +9,16 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Network access for a page's sandbox is one setting.** `"sandbox": { "network": "any" }` in `tendril.json`, or
+  `tendril os network any` later, lets everybody's programs use the internet; a list (`npm`, `pypi`, `github`, a host,
+  `*.example.com`) names the sites, and without either the person who started a program is asked. `tendril exec` and the
+  local MCP tool `page_os_exec` run programs with the network now, by that setting or `--network any` / `network: "any"`
+  for one command. The Desktop's dialog can allow all sites, and *Network access…* holds both switches. `tendril exec`
+  works on any page with an OS, not only a Desktop.
+
 - **Breaking: one question for a program's request to the internet.** The Desktop's dialog names the
   program and the full address. Always allow remembers the site for later requests, including ones
-  that send data. Allowed sites are under *Network access you allowed…*; sites allowed in the
+  that send data. Allowed sites are under *Network access…*; sites allowed in the
   settings before are asked about again. `@tendriller/kit/helpers/http-egress` is gone; the gateway
   itself is `@chronolog/wasm-os/http`.
 

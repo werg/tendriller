@@ -1087,7 +1087,7 @@ const boot = async () => {
   const egressList = document.createElement('button');
   egressList.type = 'button';
   egressList.className = 'os-btn sm';
-  egressList.textContent = 'Network access you allowed…';
+  egressList.textContent = 'Network access…';
   egressList.hidden = true;
   egressList.onclick = () => void egress?.showApprovals();
   // The image's wheels, read once, for `pip install` suggestions.

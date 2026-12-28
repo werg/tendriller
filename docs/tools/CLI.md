@@ -531,6 +531,19 @@ tendril os env remove figlet --page <slug>
 tendril os env apply --page <slug>          # chronolog.env.json in this folder, or its lock; --prune removes the rest
 ```
 
+### Let programs use the internet
+
+```sh
+tendril os network any --page <slug>                    # any site, for everybody's programs (an administrator)
+tendril os network npm pypi api.example.com             # these sites; `ask` asks each person again; no value prints it
+tendril exec --network any -- npm install               # one command, whatever the page says
+```
+
+This computer makes the requests and the page keeps the answers. A new page says it in `tendril.json`:
+`"sandbox": { "network": "any" }`. See [Network access](../WASM_OS_INTEGRATION.md#network-access).
+
+### More on packages
+
 `remove` also takes what came only with the package, and `note` in its answer says so: removing `rich` removes
 `markdown-it-py` and `mdurl`, unless you added one by name or another package needs it. In `search` and `list`,
 `"unavailable": "needs a newer page version"` marks a package that cannot run yet; adding it is refused.
@@ -573,6 +586,7 @@ Omit `--page` for a single-page workspace. A public Desktop can also be opened a
 | Task | Behavior |
 | --- | --- |
 | `exec PROGRAM ARG…` | Runs exact arguments without creating a window. Pass CLI flags before the program. Use `--command` for guest pipes, expansions and redirects. Standard output, standard error and exit status go to the caller. |
+| `exec --network any` | Gives a program the internet from this computer: `any`, sites with commas between them, `ask`, or `off`. Without it the page's setting holds. Both output streams come as one. |
 | `exec -i` and `exec -it` | The first sends buffered stdin to one command. The second connects a TTY to a foreground job provided by this OS image. Use `shell` for a command prompt. |
 | `shell` | Starts in `/mnt/shared`, journals lines to a shared window and keeps the working directory. Piped input runs one line at a time. Use Ctrl+D or `exit` at the prompt. |
 | `shell --keep` | Keeps a new window on exit. Ctrl+] during a foreground job leaves it running. |

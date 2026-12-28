@@ -13,6 +13,7 @@ import { processWake } from '../../../dist/kit/helpers/process-scheduler.mjs';
 import { createSilenceWatch, silentWords } from '../../../dist/kit/helpers/silent-steps.mjs';
 import { roomProcessPermissions, terminalJobUpdates } from '../../../dist/kit/helpers/proc-operation.mjs';
 import type { JobWindow } from '../../../dist/kit/helpers/proc-operation.mjs';
+import { serveJob } from './os-network.ts';
 import type { PageOwnerSession } from '@tendriller/core/native-owner';
 import type { LogSubmission } from '@chronolog/peer-session';
 import type { ProcRecord } from '@chronolog/wasm-os/shapes';
@@ -100,15 +101,20 @@ export async function commandJob(
   const pid = argv ? 'term-' + crypto.randomUUID().slice(0, 12) : win.pid;
   const procTopic = argv ? processTreeTopic(pid) : win.procTopic ?? processTreeTopic(pid);
   const leaveInterest = await session.interests?.join?.(procTopic);
+  let network: Awaited<ReturnType<typeof serveJob>> | undefined;
+  // What was started here gets its network from here, as far as the page's OS allows it
+  const onStarted = argv ? async (proc: Process) => { network = await serveJob(session, { name: 'desktop', topic: procTopic, proc }); } : undefined;
   try {
-    return await runCommandJob({ session, win, argv, cwd, input, out, signal, onReady, onPending, silentSteps, pid, procTopic });
+    return await runCommandJob({ session, win, argv, cwd, input, out, signal, onReady, onPending, silentSteps, pid, procTopic, onStarted });
   } finally {
+    network?.stop();
+    if (network?.refused.size) out.write('Not allowed: ' + displayBytes([...network.refused].join(', ')) + '. The page\'s OS names the sites its programs may use: tendril os network\r\n');
     leaveInterest?.();
   }
 }
 
 async function runCommandJob(
-  { session, win, argv, cwd, input: stdin, out, signal, onReady, onPending, silentSteps, pid, procTopic }: JobOptions & { pid: string; procTopic: string },
+  { session, win, argv, cwd, input: stdin, out, signal, onReady, onPending, silentSteps, pid, procTopic, onStarted }: JobOptions & { pid: string; procTopic: string; onStarted?: (proc: Process) => Promise<void> },
 ): Promise<{ exitCode?: number; detached?: boolean; pending?: boolean }> {
   /** The process as last read, by whoever read it. */
   let latest: Process | null = null;
@@ -155,6 +161,7 @@ async function runCommandJob(
   let proc = await get();
   if (!proc || !argv && finished(proc)) return { exitCode: 0 };
   if (!stdin.isTTY || !out.isTTY) throw Error('A running job requires an interactive terminal.');
+  await onStarted?.(proc);
   let resized = false, detached = false, line = '';
   /** A checked exit from the editor, with the edits that go before it. */
   let exit: ProcessAct[] | null = null;

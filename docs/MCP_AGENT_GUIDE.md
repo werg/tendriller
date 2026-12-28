@@ -275,6 +275,12 @@ Local MCP also exposes VFS and presence tools:
    `preview:false` and `operationId`. Files the program writes are saved in
    the same fact.
 
+### Give the page's programs the internet
+
+`page_os_exec` with `"network": "any"` (or a list: `npm`, `pypi`, `github`, a host) lets that command fetch from this computer.
+`page_os_network { "network": "any" }` sets it for everybody's programs on the page, and a new page has
+`"sandbox": { "network": "any" }` in `tendril.json`. See [Network access](WASM_OS_INTEGRATION.md#network-access).
+
 ### Build & publish from inside the page's Chronolog
 
 Edit page code in `/src` (via `page_fs_read`/`page_fs_write`, `page_os_exec`, or `source_commit`) on either a **public or private** page, then call `page_build` (defaults to ephemeral `preview: true` inside an isolated branch of the page's own Chronolog via `/pkg/tendril-build`, committing zero facts). Pass `publishBranch` (e.g. `"preview"` or `"main"`) to sign and publish the built release — automatically sealing a zero-esbuild two-layer encrypted release on private pages. Legacy public Git commit builds remain available by passing explicit `ref` / `engine`. Declarative pages use a root `tendril.json` (no boilerplate `build.mjs`/`worker.mjs`).

@@ -652,12 +652,13 @@ test('actual CLI Nano save stores guarded input before submitting and waits for 
   const { session } = h;
   const query = session.query, submit = session.submit;
   session.draft = drafted(session);
-  const base = { argv: ['nano', 'hello.txt'], incarnation: 1, step: 1, status: 'waiting', waitReason: 'stdin',
+  const base = { argv: ['nano', 'hello.txt'], owner: 'anonymous', incarnation: 1, step: 1, status: 'waiting', waitReason: 'stdin',
     stateRoot: 'a'.repeat(64), fileGuard: { path: '/shared/hello.txt' }, tty: { raw: true, echo: false, cols: 80, rows: 24 },
     stdout: '\x1b[?1049h\x1b[H GNU nano 9.3   hello.txt\x1b[24;1H^X Exit\x1b[2;1H' };
   let exited = false;
   let saved: { operationId: string; submission: { updates: { input: { arguments: { steps: { data: string }[] } } }[] } } | undefined;
   session.grants = () => [];
+  session.onChange = () => () => {};
   session.query = async (topic, q) => (!topic.startsWith('proc-tree/term-') ? query(topic, q) :
     exited ? { ...base, status: 'exited', exitCode: 0 } : base);
   session.submit = async spec => {

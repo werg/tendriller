@@ -75,6 +75,7 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   page_vfs_write: 'Write a file to the page drive',
   page_tool_run: 'Run a page tool',
   page_os_exec: 'Run a shell command on a page',
+  page_os_network: 'Read or set network access of page programs',
   page_fs_read: 'Read and search page files',
   page_fs_write: 'Write, edit or delete page files',
   page_fork_and_test: 'Test edits on a copy',

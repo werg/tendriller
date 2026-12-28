@@ -607,7 +607,9 @@ async function initializePageSource(
   if (genesis?.sandbox === false || manifest?.sandbox === false || manifest?.verified !== undefined || resolved.template?.name === 'home') {
     resolvedSandbox = false;
   } else if (manifest?.sandbox && typeof manifest.sandbox === 'object' && !Array.isArray(manifest.sandbox)) {
-    resolvedSandbox = { ...manifest.sandbox, callerDir: resolved.directory };
+    // One without a name is the standard one with these settings: `"sandbox": { "network": "any" }`
+    const standard = 'name' in manifest.sandbox ? {} : (await import('@tendriller/core/sandbox-build')).STANDARD_SANDBOX_SPEC;
+    resolvedSandbox = { ...standard, ...manifest.sandbox, callerDir: resolved.directory };
   } else if (!hasCustomOsTopic && !genesis?.browserFirst) {
     const { STANDARD_SANDBOX_SPEC } = await import('@tendriller/core/sandbox-build');
     resolvedSandbox = { ...STANDARD_SANDBOX_SPEC, callerDir: resolved.directory };

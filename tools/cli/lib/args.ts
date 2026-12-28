@@ -36,7 +36,7 @@ const VALUES = [
   "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "for", "from", "github",
   "goal", "group", "handle", "harness", "head", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
   "kind", "kit", "label", "limit", "lock", "log-id", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
-  "min-age-days", "min-entries", "name", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
+  "min-age-days", "min-entries", "name", "network", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
   "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "payload", "peers",
   "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "policy", "port", "prefix", "preset",
   "preview-branch", "previous-kit", "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",

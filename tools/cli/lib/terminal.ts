@@ -11,9 +11,10 @@ import { foregroundArgv, isProcessTreeTopic, processTreeRoot, processTreeTopic }
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.ts';
 import type { DeliveryOperation, Receipt, ReceiptReader } from './terminal-delivery.ts';
 import { commandJob } from './terminal-job.ts';
+import { askInTerminal, networkFlag, runWithNetwork } from './os-network.ts';
 import type { DesktopWindow, PendingExit, Process, TerminalSession } from './terminal-job.ts';
 import type { Flags } from './args.ts';
-import { asksForRoot, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
+import { asksForRoot, findOsTopic, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
 import type { OpenLogPageOptions, openLogPage as OpenLogPageFn } from '@tendriller/core/log-page';
 import type { createLocalDispatcher as CreateLocalDispatcherFn } from '../../../scripts/local-desktop-network.ts';
 
@@ -128,7 +129,7 @@ async function change(session: TerminalSession, command: string, args: unknown):
 // scopes receipt IDs. Only interactive lines also belong to a window journal.
 export async function runLine(
   session: TerminalSession,
-  options: { cwd: string; cmd?: string; argv?: string[]; stdin?: Buffer | null; operationId?: string },
+  options: { cwd: string; cmd?: string; argv?: string[]; stdin?: Buffer | null; operationId?: string; name?: string },
   /** The window journal that records an interactive line. */
   stream?: string,
   tracking?: NonNullable<Parameters<typeof deliveryTracker>[0]> & { onResult?: (result: RunResult) => void },
@@ -137,7 +138,7 @@ export async function runLine(
   const operationId = options.operationId ?? (stream || 'exec.') + crypto.randomUUID();
   try {
     const run = await runOnOs(session as unknown as Parameters<typeof runOnOs>[0], {
-      ...options, name: 'desktop', operationId, writes: ['mail', 'sudo'],
+      name: 'desktop', ...options, operationId, writes: ['mail', 'sudo'],
       ...(asksForRoot(options.cmd, options.argv) ? { env: { ...ROOT_VOTE_ENV } } : {}),
       ...(stream ? { also: [update('os/journals', 'record', { stream })] } : {}),
     });
@@ -156,7 +157,7 @@ export async function runLine(
     const operation = await session.operations.get(run.operationId) as DeliveryOperation | null | undefined;
     if (!operation) throw Error('This device no longer knows the operation.');
     const receipt = tracking?.wait === 'observed'
-      ? await session.query(topic, { query: 'result', operationId: session.scopeOperationId?.(run.operationId) ?? run.operationId }) as Receipt | null : null;
+      ? await session.query('os/' + (options.name ?? 'desktop'), { query: 'result', operationId: session.scopeOperationId?.(run.operationId) ?? run.operationId }) as Receipt | null : null;
     return { operationId, ...result, delivery: await tracker.finish(operation, receipt) };
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : String(error);
@@ -198,6 +199,21 @@ export async function terminalCommand(
       for await (const chunk of input) { signal?.throwIfAborted(); chunks.push(Buffer.from(chunk)); }
       stdin = Buffer.concat(chunks);
     }
+    // Any page's OS, not a Desktop's alone
+    const name = (await findOsTopic(session as unknown as Parameters<typeof findOsTopic>[0]))?.slice(3) ?? 'desktop';
+    // A command that uses the network is a job of its own, fetched for from here; others run as they always do
+    const online = flags.wait || flags.timings || flags.operation !== undefined ? null : await runWithNetwork(session, {
+      name, cwd, signal, network: networkFlag(flags.network),
+      ...(args.length ? { argv: args } : { cmd: flags.command }),
+      ...(stdin ? { stdin: stdin.toString('utf8') } : {}),
+      ask: input.isTTY && err.isTTY && !flags.json ? askInTerminal(input, err) : null,
+      ...(flags.json ? {} : { onOutput: (text: string) => { output(out, text); } }),
+    });
+    if (online) {
+      if (flags.json) json({ pid: online.pid, exitCode: online.exitCode, stdout: online.output, stderr: '', network: online.network, ...(online.refused.length ? { refused: online.refused } : {}) });
+      if (online.refused.length) err.write('Not allowed: ' + online.refused.map(clean).join(', ') + '. Use --network any, or name the sites.\n');
+      return online.exitCode;
+    }
     const operationId = flags.operation ?? 'exec.' + crypto.randomUUID();
     const tracking = flags.wait || flags.json || flags.timings ? {
       signal,
@@ -208,6 +224,7 @@ export async function terminalCommand(
       progress: flags.timings ? (detail: string, ms: number) => err.write(operationId + ' · ' + ms + ' ms · ' + detail + '\n') : null,
     } : undefined;
     return print(await runLine(session, {
+      name,
       cwd,
       stdin,
       operationId,

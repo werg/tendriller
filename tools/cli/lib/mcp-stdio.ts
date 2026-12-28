@@ -17,7 +17,7 @@ import {
 import { FEEDBACK_TOOL_SCHEMA } from '@tendriller/core/feedback';
 import { ANNOUNCE_PRESENCE_PROPERTIES, parsePresenceArgs } from '@tendriller/core/page-mcp';
 import { principalIdOf } from '@tendriller/core/principal';
-import { DEVBOX_MCP_TOOL_SPECS, discoverLogTools, dispatchSandboxMcpTool, isSandboxMcpTool, summarizeStops } from '@tendriller/core/tool-discovery';
+import { DEVBOX_MCP_TOOL_SPECS, discoverLogTools, dispatchSandboxMcpTool, findOsTopic, isSandboxMcpTool, summarizeStops } from '@tendriller/core/tool-discovery';
 import type { SandboxSession } from '../../../contract/sandbox-tools.ts';
 import type { SourceSession } from '../../../contract/source.ts';
 import type { AttachedSession } from './agent.ts';
@@ -26,6 +26,7 @@ import { stashLocalFeedback } from './feedback.ts';
 import { publicServiceOrigin } from './guide.ts';
 import { handleMcpAdminTool, isMcpAdminTool } from './mcp-admin-handlers.ts';
 import { handleMcpBuildTool, isMcpBuildTool, unifiedBuildTools } from './mcp-build-handlers.ts';
+import { networkFlag, osNetwork, runWithNetwork } from './os-network.ts';
 import type { PageFilters } from './page-lifecycle.ts';
 import { RELEASE_ADVISORY_ID } from './release-channels.ts';
 import type { WasmPageExecutor } from './runtime-bundle.ts';
@@ -52,6 +53,10 @@ interface ToolSpec {
 }
 
 const PAGE = { type: 'string', minLength: 1, maxLength: 256, description: 'Workspace page slug, page id, saved URL context name, or public https:// room URL (see list_pages).' };
+const NETWORK = {
+  anyOf: [{ type: 'string', enum: ['any', 'ask', 'off'] }, { type: 'array', items: { type: 'string', minLength: 1, maxLength: 256 }, maxItems: 256 }],
+  description: '"any" for every site, or a list: npm, pypi, github, dev-registries, a host, *.example.com. "ask" leaves it to the person who started the program; there is nobody to ask here.',
+};
 const TOOL_SPECS: ToolSpec[] = [
   ...unifiedBuildTools,
   ...computerTools,
@@ -94,7 +99,7 @@ const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'page_os_exec',
-    description: 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. What it changes is one atomic write; a command that changed nothing is answered without a write. Pass preview: true to only see what it would do.',
+    description: 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. What it changes is one atomic write; a command that changed nothing is answered without a write. Pass preview: true to only see what it would do. For a program that needs the internet (npm, pip, git, curl, node) pass network: "any" or a list of sites: this computer fetches for it, and the page keeps the answers. Where the page\'s OS allows sites to everybody (page_os_network), such programs get them without it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -105,8 +110,19 @@ const TOOL_SPECS: ToolSpec[] = [
         cwd: { type: 'string' },
         stdin: { type: 'string' },
         preview: { type: 'boolean' },
+        network: NETWORK,
         operationId: { type: 'string', minLength: 1, maxLength: 128 },
       },
+      required: ['page'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_os_network',
+    description: 'Which sites the programs of the page\'s Wasm OS may use without a question, for everybody. Without `network` it answers what holds now. Changing it takes an administrator of the page.',
+    inputSchema: {
+      type: 'object',
+      properties: { page: PAGE, topic: { type: 'string', minLength: 1, maxLength: 128 }, network: NETWORK },
       required: ['page'],
       additionalProperties: false,
     },
@@ -1335,6 +1351,23 @@ async function answerFrame(
       }
       if (isMcpBuildTool(name)) {
         return toolOk(await handleMcpBuildTool({ name, args, session, pages, signal }));
+      }
+      if (name === 'page_os_network' || (name === 'page_os_exec' && args.preview !== true)) {
+        const given: Record<string, unknown> = args;
+        const topic = await findOsTopic(toolSession(session), typeof given.topic === 'string' ? given.topic : null);
+        const network = networkFlag(given.network as string | string[] | undefined);
+        if (!topic && name === 'page_os_network') throw Error('This page has no OS.');
+        if (topic && name === 'page_os_network') return toolOk({ page: args.page, topic, network: await osNetwork(session, topic.slice(3), network === null ? 'ask' : network) });
+        const run = topic && await runWithNetwork(session, {
+          name: topic.slice(3), network, signal,
+          ...(Array.isArray(given.argv) ? { argv: given.argv.map(String) } : { cmd: String(given.cmd ?? '') }),
+          ...(typeof given.cwd === 'string' ? { cwd: given.cwd } : {}),
+          ...(typeof given.stdin === 'string' ? { stdin: given.stdin } : {}),
+        });
+        if (run) return toolOk({
+          page: args.page, ok: run.exitCode === 0, exitCode: run.exitCode, stdout: run.output, stderr: '', topic, process: { topic: run.topic, pid: run.pid }, network: run.network,
+          ...(run.refused.length ? { refused: run.refused, hint: 'These sites were not allowed. Name them in `network`, or pass "any".' } : {}),
+        });
       }
       if (isSandboxMcpTool(name)) {
         return toolOk({ page: args.page, ...await dispatchSandboxMcpTool(toolSession(session), name, args, {

@@ -226,15 +226,58 @@ Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/
   with `preview: false` and a stable `operationId`. See [the two request formats](MCP_AGENT_GUIDE.md#run-a-page-computer).
 - **Named Forks Gallery:** Open **Remix workspace** in the Desktop's Apps drawer (or run `tendril page fork <src> <new> --name ... --description ... --announce`) to create a named fork with a description and optional public link (`publicRead: true`); public Desktop forks carry public CAS OS state directly from their parent. See [Page forks](PAGE_FORKS.md).
 
-## Outbound HTTP (`await_http`)
+## Network access
 
-A desktop guest reaches the internet through the browser of the person who started it. A process that calls `await_http` (an `https://` URL only) waits; the Desktop tab of the process owner's account runs the portable gateway from `@chronolog/wasm-os/http` ([egress-approval.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/egress-approval.mjs)) for that account's processes only. Other members' tabs never touch the request.
+A program in the OS never reaches the network itself. It asks, the device of the person (or agent) who started it makes the
+request, and the page's log keeps the answer, so every replica sees the same bytes. The host relays nothing.
 
-1. The tab asks with a dialog that names the program, the site and the full address: **Allow once**, **Always allow <site>** or **Don’t allow**. Always allow remembers the site for later requests, including ones that send data. What you always allow is remembered in this browser profile's page storage; see and revoke it under **Network access you allowed…** in the session menu's Connection row.
-2. The tab fetches with the browser's own `fetch` (no cookies, no redirects, writes always preflighted). No host relays the request: an origin that refuses cross-origin requests answers with a `network` error.
-3. The tab delivers a `chronolog-http-response/v2` receipt recording the origin, the approval (`once`, `origin` or `denied`), `via: direct` and the response or an error. The Worker-signed fact covers it, Chronolog's process tree accepts it only from a device of the owning account, and every replica replays those bytes without fetching. A denial or failed fetch completes the wait with an error, so the program never hangs.
+### Set it for the page
 
-Nothing fetches while the owner's tab is closed: there is no background gateway, and administrators cannot answer other members' requests. `DESKTOP_SANDBOX.egress` was removed; declaring it is an error. The Pi agent's model calls use the separate in-browser virtual HTTP path.
+| What you want | How |
+| --- | --- |
+| Any site, for everybody's programs | `"sandbox": { "network": "any" }` in `tendril.json` |
+| Named sites | `"sandbox": { "network": ["npm", "pypi", "github", "api.example.com", "*.example.org"] }` |
+| Ask the person who started the program (default) | leave it out, or `"network": "ask"` |
+| Change it on a page that exists | `tendril os network any --page <slug>` (or `npm pypi …`, or `ask`); without a value it prints what holds |
+
+`npm`, `pypi`, `github` and `dev-registries` stand for the sites those tools use. A `sandbox` without a `name` is the standard
+one with your settings added. Only an administrator of the page changes the setting; it is part of the OS's policy on the log.
+
+`any` means the internet. `localhost` and machines of a private network must be named, since the request leaves from somebody's
+own device. A key kept on a device is asked about before it goes to a site it has not been to, whatever the setting says.
+
+### Run a program that uses it
+
+```sh
+tendril exec --page my-page -- npm install                  # where the page allows it
+tendril exec --page my-page --network any -- npm install    # for this command only
+tendril exec --page my-page --network npm,github --command 'git clone https://github.com/a/b && cd b && npm ci'
+```
+
+Agents do the same over the local MCP server: `page_os_exec { "cmd": "npm install", "network": "any" }`, and
+`page_os_network` reads or sets the page's setting. The computer that runs the command fetches for it, so sites that refuse
+browsers answer too. A site that was not allowed is named in the answer (`refused`). The hosted MCP connection runs programs
+on a device of the page and has no network of its own.
+
+In a page of your own, one call serves the programs started in that tab:
+
+```js
+import { serveNetwork } from '@chronolog/wasm-os/network';
+const network = serveNetwork(session, { name: 'studio', ask: async ({ origin, program }) => (confirm(`${program}: ${origin}?`) ? 'origin' : 'denied') });
+// network.stop() ends it
+```
+
+### In the Desktop
+
+1. A dialog names the program, the site and the full address: **Allow once**, **Always allow <site>**, **Allow all sites** or
+   **Don’t allow**. It does not appear for sites the page allows.
+2. **Network access…** in the session menu's Connection row has a switch for all programs you start, one for everyone's programs
+   on the page (administrators), and the sites you allowed, each with Revoke. Your own choices stay in this browser profile.
+3. The tab fetches with the browser's own `fetch`, without cookies. A site that refuses cross-origin requests answers with a
+   `network` error there; run that command with `tendril exec` instead.
+
+Nothing is fetched while the device that started the program is away. A refusal or a failed request ends the program's wait
+with an error, so it never hangs.
 
 ---
 

@@ -107,6 +107,7 @@ tendril os env add nixpkgs:nasm pypi:rich --page <slug>   # MCP: page_env_write 
 ```
 They are commands and libraries of the terminal at once, for everyone. `tendril os env search <words>` finds packages, `env list` shows what is installed, `env remove` removes with what came only for it, and `env apply chronolog.env.json` sets up a whole environment. An own command installs the same way: `./tool.wasm`, a project folder or a flake.
 
+- **Programs that use the internet** (`npm install`, `pip`, `git clone`, `curl`): `tendril exec --network any -- npm install`, or MCP `page_os_exec` with `"network": "any"`. `tendril os network any` allows it for everybody's programs.
 - **In the terminal:** `pkg search json`, `pkg add nasm`, `pkg list`, `pkg remove nasm`. `pkg add` installs at once. For a name that the image has or another member installed it asks the members of the page, and installs once another member answers `sudo --vote <id> yes`.
 - **As an agent that is no administrator:** the error names the `pkg add` to run in the terminal.
 - **A window app** (Wasm GUI, at most 1 MiB): `tendril os app install ./my-app.wasm --page <slug>` or MCP `desktop_install_app`.
