@@ -84,7 +84,6 @@ export async function provisionBrowserOsFromHost(
     const extra: BindTopicParams[] = [];
     if (!bindings?.has('source') && std['chronolog/source']) {
       extra.push({
-        domain,
         topic: 'source',
         module: std['chronolog/source'],
         exportName: 'sourceRepo',
@@ -94,7 +93,6 @@ export async function provisionBrowserOsFromHost(
     }
     if (!bindings?.has('procs') && std['chronolog/proc-tree']) {
       extra.push({
-        domain,
         topic: 'procs',
         module: std['chronolog/proc-tree'],
         imports: std,
@@ -106,7 +104,6 @@ export async function provisionBrowserOsFromHost(
 
   await os.createOsFromImage(app, {
     name,
-    domain,
     drive,
     image: chosenRoot,
     procs: 'procs',

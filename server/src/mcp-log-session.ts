@@ -6,7 +6,7 @@
 // pages, pending writes) is kept between calls sealed under its signing seed in `mcp_store`, so
 // each call catches up instead of replaying the page. Host-trusted, as every hosted MCP call is.
 import { cachedGenesis } from './log-authority';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import type { BytesStore } from '@chronolog/peer-session';
 import {
@@ -14,7 +14,6 @@ import {
   MemoryBytesStore,
   createBuiltinRuntime,
   createLogIdentity,
-  machineProvider,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
@@ -74,7 +73,7 @@ async function enterHostedRun(t: Tendril, inputs: string): Promise<void> {
  */
 let hostedBuiltins: ReturnType<typeof createBuiltinRuntime> | undefined;
 const isolateBuiltins = () => (hostedBuiltins ??= createBuiltinRuntime({
-  providers: [sqliteProvider({ module: sqliteCasWasm }), machineProvider()],
+  providers: [sqliteProvider({ module: sqliteCasWasm })],
   // Nothing to prefetch in a request's isolate: a hosted call loads what its programs need
   prefetch: false,
 }));
@@ -259,7 +258,7 @@ export async function withHostedLogSession<T>(
     store,
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(watchdogMs),
-    derive: { policy: SIGNED_RESULTS, attest: true },
+    derive: { policy: SIGNED_RESULTS },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
     syncIntervalMs: 0,
@@ -372,7 +371,7 @@ export async function withCloudAgentLogSession<T>(
     ...(agent.ephemeralGuest ? { bootAuthenticated: false } : {}),
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(watchdogMs),
-    derive: { policy: SIGNED_RESULTS, attest: !agent.ephemeralGuest },
+    derive: { policy: SIGNED_RESULTS },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
     syncIntervalMs: 0,
@@ -444,7 +443,7 @@ export async function withPublicGuestLogSession<T>(
     bootAuthenticated: false,
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(watchdogMs),
-    derive: { policy: SIGNED_RESULTS, attest: false },
+    derive: { policy: SIGNED_RESULTS },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
     syncIntervalMs: 0,

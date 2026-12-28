@@ -48,7 +48,7 @@ export function waitedBuiltins(states: readonly BuiltinLoadState[], waited: Iter
   const view: WaitedBuiltin[] = [];
   for (const builtin of waited) {
     const parts = states.filter(
-      (s) => s.builtin === builtin && !(s.kind === 'content' && s.phase === 'failed' && s.error === 'aborted'),
+      (s) => s.builtin === builtin && !(s.phase === 'failed' && s.error === 'aborted'),
     );
     const failed = parts.find((s) => s.phase === 'failed');
     const phase = failed
@@ -83,7 +83,7 @@ export function watchWaitedBuiltins(
     const states = runtime.state();
     // A load an invocation needed (`required`); a prefetch an invocation joined shows as a use
     for (const s of states) {
-      if (s.kind === 'code' && s.reason === 'required' && s.phase !== 'ready' && s.phase !== 'idle') {
+      if (s.reason === 'required' && s.phase !== 'ready' && s.phase !== 'idle') {
         waited.add(s.builtin);
       }
     }

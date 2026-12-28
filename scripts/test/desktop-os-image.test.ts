@@ -8,7 +8,7 @@ import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { generateEpochKey, groupEpoch, createLog, createLogIdentity, JetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
+import { generateEpochKey, groupEpoch, createLog, createLogIdentity, VerifierJetRegistry, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { contentInStore } from '@chronolog/peer-session/log-service';
 import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.ts';
@@ -80,10 +80,10 @@ test("a Desktop's OS from the image root binds programs that fit their descripto
   };
   const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: [] }] });
+  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', settings: { '/': { readers: 'public' } } });
   const app = await LogApplicationSession.open({
     genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    derive: { policy: { mode: 'execute' } }, finalityJets: new VerifierJetRegistry({ auditSampleRate: 0 }),
   });
   try {
     await app.sync();
@@ -147,7 +147,6 @@ test("a Desktop's OS from the image root binds programs that fit their descripto
         assert.ok(c);
         const fence = { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId };
         const done = await step(`${argv[0]} slice ${i}`, async () => (await app.submit({
-          attest: true,
           updates: [{ topic: procTopic, command: 'step', input: { command: 'step', arguments: { pid, fence } } }],
         })).materialized());
         assert.equal(done.outcome, 'accepted', done.rejectionCode ?? undefined);
@@ -199,10 +198,10 @@ test("the Desktop agent's OS upgrade in a workspace without the image names the 
   });
   const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['sudo'] }] });
+  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner', settings: { '/': { readers: 'public' } } });
   const app = await LogApplicationSession.open({
     genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    derive: { policy: { mode: 'execute' } }, finalityJets: new VerifierJetRegistry({ auditSampleRate: 0 }),
   });
   const directory = ownedTempDir('desktop-no-image-');
   const saved = process.env.TENDRIL_SANDBOX_ROOT;
@@ -275,11 +274,11 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
   const genesis = await createLog(service, {
     creator: owner, creatorAccountId: 'owner',
     ...(encrypted ? { initialGroups: [groupEpoch(group, key)] } : {}),
-    domains: [{ domain: 'os', privacy: { content: encrypted ? { group } : 'public' }, isDefaultDomain: true, topics: encrypted ? ['vfs', 'db'] : [] }],
+    settings: { '/': { readers: encrypted ? { group } : 'public' } },
   });
   const app = await LogApplicationSession.open({
     genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true }, jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+    derive: { policy: { mode: 'execute' } }, finalityJets: new VerifierJetRegistry({ auditSampleRate: 0 }),
   });
   try {
     if (encrypted) app.session.setGroupKey(group, key);
@@ -339,7 +338,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
 test('a new page\'s declared sandbox binds the drive, the OS and the app\'s own topics in one authority fact, with its directories in the package write', { timeout: 600_000 }, async t => {
   const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(service, { creator: identity, domains: [{ domain: 'app', isDefaultDomain: true, topics: ['files', 'os/dev', 'procs', 'vfs'] }] });
+  const genesis = await createLog(service, { creator: identity, settings: { '/': { readers: 'public' } } });
   const app = await LogApplicationSession.open({ genesis, identity, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   t.after(() => app.close());
   await app.sync();
@@ -363,7 +362,7 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
   const { terminalJobUpdates } = await import('../../docs/tutorial/shared/helpers/proc-operation.ts');
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['procs'] }] });
+  const genesis = await createLog(host, { creator: identity, settings: { '/': { readers: 'public' } } });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   try {
     await app.caughtUp();
@@ -386,7 +385,7 @@ test('the standalone kit accepts guarded terminal launches and refuses an unstag
       'cas:sha256-' + (await app.cas.put(new Uint8Array([...source.bytes, ...new TextEncoder().encode(`\n// ${name}\n`)]), source.links, 'public'));
     const older = await release('older'), newer = await release('newer');
     const bindTree = async (ref: string, config = now.config): Promise<void> => {
-      assert.notEqual((await app.session.bindTopic({ domain: 'os', topic: 'procs', module: now.module, imports: { ...now.imports, [tree]: ref }, config })).ok, false);
+      assert.notEqual((await app.session.bindTopic({ topic: 'procs', module: now.module, imports: { ...now.imports, [tree]: ref }, config })).ok, false);
       await app.caughtUp();
     };
     await bindTree(older);

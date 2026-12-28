@@ -163,7 +163,15 @@ async function ownProgram(
 
 /** Store a program with the page. */
 async function putProgram(session: SandboxWriter, program: Uint8Array, domain: string): Promise<string> {
-  const stored = await session.content?.put(program, { domain, deduplicate: true, mediaType: 'application/wasm' });
+  const settings = (session as { genesis?: { settings?: Readonly<Record<string, { readonly readers?: unknown }>> } }).genesis?.settings;
+  const readers = settings?.[domain]?.readers ?? settings?.['/']?.readers;
+  const visibility = readers === undefined || readers === 'public' ? 'public' as const : undefined;
+  const stored = await session.content?.put(program, {
+    domain,
+    deduplicate: true,
+    mediaType: 'application/wasm',
+    ...(visibility ? { visibility } : {}),
+  });
   const ref = typeof stored === 'string' ? stored : stored?.ref ?? (stored?.hash ? `cas:sha256-${stored.hash}` : '');
   // An encrypted page keeps content by a key's reference, not by hash: a package cannot name it
   if (!REF.test(ref)) throw fail('content_unsupported', 'This page encrypts its content, so an own program cannot be installed here. Packages of the catalogue can: add nixpkgs:<name>.');
@@ -334,7 +342,6 @@ export async function pageEnv(
     const op = await session.submit({
       domain: resolvedDomain,
       operationId: attemptId,
-      attest: true,
       updates: diff.updates,
       content: sent.map(ref => ref.slice('cas:sha256-'.length)),
     });

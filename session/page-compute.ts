@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: MIT
 // Verify detached builder attestations separately from authority to publish.
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
-import type { SignedClaim, evaluateDerivation } from '@chronolog/peer-session/kernel';
-import { domainLabel, type LogApplicationSession } from './log-primitives.ts';
+import type { evaluateDerivation } from '@chronolog/peer-session/kernel';
 import {
   preparePublication,
   releaseFileRecord,
   uploadReleaseAssets,
   type PageHostRequest,
 } from './publication.ts';
+import type { LogApplicationSession } from './log-primitives.ts';
 
-export type { LogApplicationSession, SignedClaim };
+export type { LogApplicationSession };
+/** Retired detached claim shape (`chronolog-attestation/v1` moved to on-log `$builders` commands). */
+export type SignedClaim = Record<string, unknown>;
 
 /** Signed claims that `drvRef` builds `outputRef` under `runtime`. */
 export interface BuildEvidence {
@@ -33,90 +34,28 @@ export interface VerifiedBuild {
 const fail = (code: string): never => {
   throw Object.assign(Error(code), { code });
 };
-const ref = /^cas:sha256-[0-9a-f]{64}$/u;
 
 /**
  * Full independent replay for a verifiable derivation. Never sign or submit
  * evidence automatically. The reviewer decides whether to open a challenge.
  */
 export async function auditPageBuild(
-  app: LogApplicationSession,
-  claim: SignedClaim,
-  { runners }: { runners?: Parameters<typeof evaluateDerivation>[0]['runners'] } = {},
-) {
-  if (!app.genesis?.domains?.length || app.genesis.domains.some((d) => domainLabel(d) !== 'public')) {
-    fail('PAGE_COMPUTE_PRIVATE');
-  }
-  const copy = structuredClone(claim) as SignedClaim<'build'>; // Checked below
-  const { verifyClaim, QuickJsSandbox, evaluateDerivation: runDerivation, createDerivationChallenge } =
-    await import('@chronolog/peer-session/kernel');
-  if (!verifyClaim(copy, 'build') || !copy.payload.drvRef) return fail('COMPUTE_INVALID_CLAIM');
-  const sandbox = new QuickJsSandbox();
-  try {
-    const { outputRef } = await runDerivation({
-      cas: app.cas,
-      sandbox,
-      drvRefOrHash: copy.payload.drvRef,
-      partition: 'public',
-      skipMemo: true,
-      runners,
-    });
-    const challenge =
-      outputRef === copy.payload.outputRef
-        ? null
-        : { ...createDerivationChallenge(copy, outputRef, app.publicKeyHex), challenger: app.id };
-    return { outputRef, challenge };
-  } finally {
-    sandbox.dispose();
-  }
+  _app: LogApplicationSession,
+  _claim: SignedClaim,
+  _options: { runners?: Parameters<typeof evaluateDerivation>[0]['runners'] } = {},
+): Promise<never> {
+  return fail('COMPUTE_CLAIMS_ON_LOG');
 }
 
 /**
- * Check that enough of the page's trusted builders (and auditors, where its policy asks) signed
- * `evidence`, and that none of it is disputed.
+ * Detached `chronolog-attestation/v1` claims were retired in Chronolog 0.9.0 in favor of on-log
+ * `$builders` `claim`/`challenge`/`vote` commands.
  */
 export async function verifyPageBuild(
-  app: LogApplicationSession,
-  { drvRef, outputRef, claims, runtime }: BuildEvidence,
-): Promise<{ outputRef: string; builders: string[]; auditors: string[] }> {
-  if (
-    typeof drvRef !== 'string' ||
-    !ref.test(drvRef) ||
-    typeof outputRef !== 'string' ||
-    !ref.test(outputRef) ||
-    !Array.isArray(claims) ||
-    !claims.length ||
-    claims.length > 64 ||
-    typeof runtime !== 'string' ||
-    !runtime
-  ) {
-    fail('COMPUTE_INVALID_BUILD');
-  }
-  const copy = structuredClone(claims);
-  const [{ verifyClaim, claimId }, { readPageBuilderPolicy }] = await Promise.all([
-    import('@chronolog/peer-session/kernel'),
-    import('./log-page.ts'),
-  ]);
-  const policy = await readPageBuilderPolicy(app);
-  const accepted = new Set<string>();
-  const auditors = new Set<string>();
-  for (const claim of copy) {
-    if (!verifyClaim(claim)) fail('COMPUTE_INVALID_CLAIM');
-    const { payload, signer } = claim;
-    const signerId = principalOfSubject(deviceSubjectOf(signer));
-    if (payload.outputRef !== outputRef || payload.drvRef !== drvRef || payload.runtime !== runtime) {
-      fail('COMPUTE_BUILD_MISMATCH');
-    }
-    if (policy.disputed.has(claimId(claim))) fail('COMPUTE_DISPUTED');
-    if (payload.kind === 'build' && policy.trustedSigners.has(signerId)) accepted.add(signerId);
-    if (payload.kind === 'audit' && policy.trustedAuditors.has(signerId)) {
-      if (payload.verdict === 'revoked') fail('COMPUTE_REVOKED');
-      auditors.add(signerId);
-    }
-  }
-  if (accepted.size < policy.threshold) fail('COMPUTE_THRESHOLD_UNMET');
-  if (policy.requireAudit && ![...auditors].some((k) => !accepted.has(k))) fail('COMPUTE_AUDIT_REQUIRED');
-  return { outputRef, builders: [...accepted].sort(), auditors: [...auditors].sort() };
+  _app: LogApplicationSession,
+  _evidence: BuildEvidence,
+): Promise<never> {
+  return fail('COMPUTE_CLAIMS_ON_LOG');
 }
 
 /**

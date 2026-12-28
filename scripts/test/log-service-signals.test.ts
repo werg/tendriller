@@ -21,12 +21,12 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
     const owner = log.createLogIdentity(), bob = log.createLogIdentity();
     // The service anchors the log on its own timers, as a page's host does (docs/TIME_AND_FINALITY.md)
     const { issuerPublicKeyHex: anchorKeyHex } = await host.info();
-    const genesis = await log.createLog(host, { creator: owner, finality: log.notaryPolicy(anchorKeyHex, { quietMs: 3_000, intervalMs: 20 }), domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+    const genesis = await log.createLog(host, { creator: owner, finality: log.notaryPolicy(anchorKeyHex, { quietMs: 3_000, intervalMs: 20 }), settings: { '/': { readers: 'public' } } });
     const cas = new log.ContentAddressedStore({ store: new MemoryBytesStore() });
-    const setup = new log.LogSession({ logId: genesis.logId, identity: owner, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
+    const setup = new log.LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: new QuickJsSandbox() } });
     await setup.bootFromHost();
     const module = `cas:sha256-${await cas.put(new TextEncoder().encode('export default { reduce(s, tx) { return { ok: true, state: [...(s ?? []), tx.payload] } } }'), [], 'public')}`;
-    assert.equal((await setup.bindTopic({ domain: 'notes', topic: 'notes', module, initialState: [] })).ok, true);
+    assert.equal((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok, true);
     // A timer far too slow to explain what follows
     const open = (identity: ReturnType<typeof log.createLogIdentity>) =>
       log.LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 600_000 });
@@ -78,7 +78,7 @@ test('signals travel over the Node signal socket only: a dropped socket reconnec
   const host = connect();
   try {
     const owner = log.createLogIdentity(), bob = log.createLogIdentity();
-    const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+    const genesis = await log.createLog(host, { creator: owner, settings: { '/': { readers: 'public' } } });
     const open = (identity: ReturnType<typeof log.createLogIdentity>, through: ReturnType<typeof connect>) =>
       log.LogApplicationSession.open({ genesis, identity, host: through, store: new MemoryBytesStore(), syncIntervalMs: 600_000 });
     const a = await open(owner, host);
@@ -140,7 +140,7 @@ test('a bystander signal socket skips device-addressed setup in catch-up and liv
   t.after(() => server.close());
   const host = log.connectLogService(server.url + '/log');
   const [owner, bob, observer] = Array.from({ length: 3 }, () => log.createLogIdentity());
-  const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'notes', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+  const genesis = await log.createLog(host, { creator: owner, settings: { '/': { readers: 'public' } } });
   const open = (identity: ReturnType<typeof log.createLogIdentity>) =>
     log.LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 600_000 });
   const a = await open(owner);
@@ -174,7 +174,7 @@ test('the Node signal socket answers relayed frames on it and closes a removed l
   t.after(() => server.close());
   const host = log.connectLogService(`${server.url}/log`, { signals: false });
   const owner = log.createLogIdentity(), member = log.createLogIdentity();
-  const genesis = await log.createLog(host, { creator: owner, domains: [{ domain: 'feed', privacy: { content: { group: 'default' } }, isDefaultDomain: true, topics: ['feed'] }] });
+  const genesis = await log.createLog(host, { creator: owner, settings: { '/': { readers: { group: 'default' } } } });
   await log.admitPrincipal(host, genesis.logId, { admitter: owner, principalHex: member.publicKeyHex, role: 'reader' });
   const url = `${server.url.replace(/^http/, 'ws')}/log/signals`;
   type SocketFrame = { signals?: { topic: string }[]; relayed?: number; result?: { seq: number } };

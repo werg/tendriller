@@ -25,6 +25,7 @@ export interface SandboxContent {
     readonly mediaType?: string;
   }): Promise<string | { readonly hash?: string; readonly id?: string; readonly ref?: string }>;
   has?(target: string): Promise<boolean>;
+  visibilityFor?(topic?: string): 'public' | 'private';
 }
 /** The authority's topic bindings, by topic. */
 interface SandboxAuthority {
@@ -35,11 +36,11 @@ export interface SandboxReader {
   query(topic: string, input?: unknown): Promise<unknown>;
   readonly content?: SandboxContent;
   readonly cas?: ContentAddressedStore;
-  readonly genesis?: { readonly domains?: readonly SandboxDomain[] };
+  readonly genesis?: { readonly settings?: Readonly<Record<string, unknown>> };
 }
 /** An isolated branch of the page's log: writes stay on it. */
 export interface SandboxBranch extends SandboxReader {
-  submit(submission: Pick<LogSubmission, 'operationId' | 'authorTimeMs' | 'updates' | 'content'>): Promise<Pick<SandboxBranchResult, 'accepted' | 'outcomes' | 'states'>>;
+  submit(submission: Pick<LogSubmission, 'operationId' | 'authorTimeMs' | 'updates' | 'content'>): Promise<Pick<SandboxBranchResult, 'accepted' | 'outcomes'>>;
   simulate?(submission: Pick<LogSubmission, 'updates'>): Promise<LogSimulation>;
   exportCas?: PeerBranch['exportCas'];
   close(): Promise<void>;
@@ -55,19 +56,19 @@ export interface SandboxWriter extends SandboxReader {
     queryMany?(requests: readonly { readonly topic: string; readonly input?: unknown }[]): Promise<readonly ({ readonly ok: true; readonly value: unknown } | { readonly ok: false })[]>;
     release?(): void;
   }>;
-  domainOfTopic?(topic: string): string | undefined;
+  domainOf?(topic: string): string | undefined;
   readonly authority?: SandboxAuthority | null;
   readonly publicKeyHex?: string;
   /** The log session under an application session. */
-  readonly session?: { readonly authority?: SandboxAuthority | null; domainOfTopic?(topic: string): string | undefined; readonly genesis?: SandboxReader['genesis'] };
+  readonly session?: { readonly authority?: SandboxAuthority | null; domainOf?(topic: string): string | undefined; readonly genesis?: SandboxReader['genesis'] };
 }
 /** The page session the tools run on: `LogApplicationSession`, or the browser's client of its owner. */
 export interface SandboxSession extends SandboxWriter {
-  branch(options?: { readonly domain?: string }): Promise<SandboxBranch>;
+  branch(options?: Parameters<LogApplicationSession['branch']>[0]): Promise<SandboxBranch>;
 }
 
 /** What names a page's topics and domains. */
-export type SandboxTopics = Partial<Pick<SandboxSession, 'genesis' | 'domainOfTopic' | 'authority' | 'session'>>;
+export type SandboxTopics = Partial<Pick<SandboxSession, 'genesis' | 'domainOf' | 'authority' | 'session'>>;
 
 /** A path of a `chronolog/vfs` drive (its `stat`). */
 export interface DriveStat {

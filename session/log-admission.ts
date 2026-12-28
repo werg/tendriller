@@ -5,7 +5,7 @@
 // `{ topic: 'admission', state }` whenever membership changes.
 import { perfCounters } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion, GuestLimits, LogMember, serveLogApplication } from '@chronolog/peer-session/log-service';
-import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { deviceSubjectOf, domainsOf, principalOfSubject } from '@chronolog/peer-session';
 import type { BytesStore } from '@chronolog/peer-session';
 import { KEYS_LATE_MS, OWN_DEVICES_AFTER_MS } from '../contract/limits.ts';
 import { stopExtensions } from '../contract/page-stops.ts';
@@ -165,10 +165,10 @@ export const ACCESS_LEVELS: Readonly<Record<AccessLevel, AccessPlan>> = Object.f
   'write-anonymous': Object.freeze({ anyone: 'reader', signedIn: 'reader', guests: ANYONE }),
 });
 
-const publicDomains = (app: LogApplicationSession): string[] => app.genesis.domains.filter(d => domainLabel(d) === 'public').map(d => d.domain);
+const publicDomains = (app: LogApplicationSession): string[] => domainsOf(app.genesis).records.filter(d => domainLabel(d) === 'public').map(d => d.domain);
 
-/** The targets guests write: the topics named (`topic:<t>`), else every public domain (`domain:<d>`). */
-const guestTargets = (app: LogApplicationSession, topics: readonly string[] | null): string[] => (Array.isArray(topics) ? topics.map(t => `topic:${t}`) : publicDomains(app).map(d => `domain:${d}`)).sort();
+/** The targets guests write: the topics named (`topic:<t>`), else every public domain (`topic:<d>`). */
+const guestTargets = (app: LogApplicationSession, topics: readonly string[] | null): string[] => (Array.isArray(topics) ? topics : publicDomains(app)).map(t => `topic:${t}`).sort();
 
 /**
  * Grant `writer` on `targets` to `who` (`@signed-in`, `@anyone`, or null: nobody), taking every other guest grant away.
@@ -198,7 +198,7 @@ export async function setAccess(
   // On a fresh, entirely public log none of these grants distribute or rotate encryption keys.
   const regs = registersOf(app);
   const guestSubject = plan.guests;
-  if (newlyCreated && publicDomains(app).length === app.genesis.domains.length && app.openRole === null && !guestWritesOf(regs)) {
+  if (newlyCreated && publicDomains(app).length === domainsOf(app.genesis).records.length && app.openRole === null && !guestWritesOf(regs)) {
     await submitAssertions(app, [
       ...replaceGrantAssertions(regs, ANYONE, plan.anyone),
       ...replaceGrantAssertions(regs, SIGNED_IN, plan.signedIn),
@@ -231,9 +231,10 @@ export function declaredAudienceReaders(app: LogApplicationSession, groups: Decl
   if (!regs) return [];
   const pageGrants = liveGrants(regs);
   const out: AuthorityAssertion[] = [];
+  const ds = domainsOf(app.genesis);
   for (const decl of Object.values(declaredGroups({ groups }))) {
     if (!decl.members.some(m => m === 'role:writer' || m === 'role:admin')) continue;
-    const record = app.genesis.domains.find(d => d.domain === groupDomainName(decl.label));
+    const record = ds.get(groupDomainName(decl.label)) ?? decl.topics.map(t => ds.get(ds.of(t))).find(r => r && domainLabel(r) !== 'public');
     if (!record) continue;
     const target = keysTarget(domainLabel(record) ?? '');
     if (!regs.cuts?.has(target)) continue;
@@ -263,7 +264,9 @@ export function accessOf(app: LogApplicationSession): AccessLevel {
 export function guestsOf(app: LogApplicationSession): GuestScope | null {
   const writes = guestWritesOf(registersOf(app));
   if (!writes) return null;
-  const topics = writes.targets.every(t => t.startsWith('topic:')) ? writes.targets.map(t => t.slice('topic:'.length)) : null;
+  const rawTopics = writes.targets.every(t => t.startsWith('topic:')) ? writes.targets.map(t => t.slice('topic:'.length)).sort() : null;
+  const allPublic = publicDomains(app).sort();
+  const topics = rawTopics && rawTopics.length === allPublic.length && rawTopics.every((t, i) => t === allPublic[i]) ? null : rawTopics;
   return { who: writes.who, topics, limits: app.guestLimits() };
 }
 
@@ -305,7 +308,7 @@ export async function withdrawSince(app: LogApplicationSession, { by, sinceMs = 
   const start = { authorTimeMs: sinceMs - 1, factId: 'f'.repeat(64) };
   const since = (): Command[] => {
     const out: Command[] = [];
-    for (const { domain } of app.genesis.domains) {
+    for (const { domain } of domainsOf(app.genesis).records) {
       // Page by (authorTimeMs, factId), and only forward: a page whose last dated command does not
       // move the place past where it stood (or that has none) ends the walk, and a command seen
       // twice is kept once, so a fact without an author time can never restart or loop it
@@ -1364,13 +1367,15 @@ export function groupExtensions(app: LogApplicationSession) {
   const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
   const list = () => {
     const registers = registersOf(app);
-    return app.genesis.domains.filter(d => domainLabel(d) !== 'public').map(d => {
-      const group = domainLabel(d) ?? '', label = groupLabelOfDomain(d.domain);
+    const ds = domainsOf(app.genesis);
+    const boundTopics = [...(registers?.bindings?.keys() ?? [])];
+    return ds.records.filter(d => domainLabel(d) !== 'public').map(d => {
+      const group = domainLabel(d) ?? '', label = d.domain === '/' ? null : (groupLabelOfDomain(d.domain) ?? d.domain);
       return {
         id: label ? group : 'default',
         group,
         label: label ?? 'page',
-        topics: [...d.topics],
+        topics: boundTopics.filter(t => ds.of(t) === d.domain).sort(),
         held: app.holdsGroup(group),
         exists: registers?.groups.has(group) ?? false,
         stale: registers?.staleGroups.has(group) ?? false,

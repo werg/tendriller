@@ -69,9 +69,6 @@ export function typedQuery<Result>(): <const S extends ApplicationInputSchema>(o
   }) => defineQuery<S, Result>(options);
 }
 
-/** The page's own (default) domain, on every page log (`pageLogDomains`, session/log-page.ts). */
-const PAGE_DOMAIN = 'app';
-
 export type ChangeListener = Parameters<LogApplicationSession['onChange']>[0];
 export type LogChange = Parameters<ChangeListener>[0];
 /** The page's log application session: the session itself natively, its port client in a tab. */
@@ -350,7 +347,7 @@ export function pageSession<S extends LogSession>(
     put: {
       enumerable: true,
       value: (input: Parameters<typeof logContent.put>[0], options: Parameters<typeof logContent.put>[1] = {}) =>
-        logContent.put(input, [options.visibility, options.group, options.domain].every(named => named === undefined) ? { ...options, domain: PAGE_DOMAIN } : options),
+        logContent.put(input, [options.visibility, options.group, options.topic].every(named => named === undefined) ? { ...options, topic: '/' } : options),
     },
   }));
   const methods = new Map<PropertyKey, (...args: unknown[]) => unknown>();

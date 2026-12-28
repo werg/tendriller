@@ -633,10 +633,9 @@ export async function resolveVfsBlobUploader(
   session: Partial<SandboxReader> | null | undefined,
   { domain = null, putBlobDag = null }: { domain?: string | null; putBlobDag?: VfsCasAdapter['putBlobDag'] | null } = {},
 ): Promise<VfsUploader | null> {
-  const domainMeta = Array.isArray(session?.genesis?.domains)
-    ? session.genesis.domains.find(d => d?.domain === domain)
-    : null;
-  const isPublic = domainMeta ? domainMeta?.privacy?.content === 'public' : false;
+  const isPublic = typeof session?.content?.visibilityFor === 'function'
+    ? session.content.visibilityFor(domain ?? undefined) === 'public'
+    : (session?.genesis?.settings?.[domain ?? '/'] as { readonly readers?: unknown } | undefined)?.readers === 'public';
   const visibility = isPublic ? 'public' : 'private';
 
   const putDag = typeof putBlobDag === 'function' ? putBlobDag : registeredCasAdapter?.putBlobDag;

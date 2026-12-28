@@ -129,7 +129,7 @@ export async function openPage(context) {
   else {
     genesis = await log.createLog(host, { creator: identity, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 }, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
     const cas = new log.ContentAddressedStore({ store });
-    const setup = new log.LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
+    const setup = new log.LogSession({ logId: genesis.logId, genesis, identity, host, modules: { cas, sandbox: new QuickJsSandbox() } });
     await setup.bootFromHost();
     const module = 'cas:sha256-' + await cas.put(new TextEncoder().encode(NOTES_REDUCER), [], 'public');
     if (!(await setup.bindTopic({ domain: 'app', topic: 'notes', module, initialState: { notes: [] } })).ok) throw Error('FIXTURE_BIND_FAILED');

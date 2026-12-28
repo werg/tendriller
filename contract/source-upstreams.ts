@@ -460,13 +460,17 @@ export async function openUpstream(
   { from, log }: { readonly from: string; readonly log: string },
   { fetch: doFetch = globalThis.fetch, sandbox: makeSandbox, builtins }: UpstreamContext = {},
 ): Promise<{ readonly logId: string; readonly repo: SourceRepo; close(): Promise<void> }> {
-  const { LogApplicationSession, MemoryBytesStore, connectLogService, createLogIdentity } = await loadLogService();
+  const [{ LogApplicationSession, MemoryBytesStore, connectLogService, createLogIdentity }, { domainsOf }] = await Promise.all([
+    loadLogService(),
+    import('@chronolog/peer-session'),
+  ]);
   const host = connectLogService(new URL('_tendril/log', from).href, { fetch: (input, init = {}) => doFetch(input, { ...init, credentials: 'omit', cache: 'no-store' }), signals: false });
   let app: Awaited<ReturnType<typeof LogApplicationSession.open>> | undefined;
   try {
     const genesis = await host.genesisOf(log);
     if (genesis?.logId !== log) throw failure('upstream_log_changed', `${from} served another log than the one asked for.`);
-    const topicDomain = genesis.domains.find(d => d.topics.includes(SOURCE_TOPIC)) ?? genesis.domains.find(d => d.isDefaultDomain);
+    const domains = domainsOf(genesis);
+    const topicDomain = domains.get(domains.of(SOURCE_TOPIC));
     if (topicDomain?.privacy?.content !== 'public') throw failure('upstream_private', `${from} is a private page.`);
     app = await LogApplicationSession.open({ genesis, host, store: new MemoryBytesStore(), identity: createLogIdentity({}), syncIntervalMs: 0,
       // One of its own: a session disposes its sandbox when it closes

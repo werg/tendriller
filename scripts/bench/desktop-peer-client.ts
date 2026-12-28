@@ -13,7 +13,6 @@ import {
   MemoryBytesStore,
   createBuiltinRuntime,
   createLogIdentity,
-  machineProvider,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import type { LogService } from '@chronolog/peer-session/log-service';
@@ -31,7 +30,7 @@ export const DESKTOP_ALWAYS_TOPICS = Object.freeze([
 
 export function createSharedBuiltins(): BuiltinRuntime {
   return createBuiltinRuntime({
-    providers: [sqliteProvider(), machineProvider()],
+    providers: [sqliteProvider()],
     prefetch: false,
   });
 }
@@ -147,7 +146,7 @@ export async function openDesktopPeer({
       host: meteredHost,
       store,
       builtins,
-      derive: { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, attest: 'own' },
+      derive: { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 } },
       residentTopics,
       prefetch: [],
       idlePrefetch: false,
@@ -277,7 +276,6 @@ export async function openDesktopPeer({
     const t0 = performance.now();
     const op = await app.submit({
       operationId,
-      attest: true,
       updates: [
         { topic: 'os/desktop', command: 'exec', input: { command: 'exec', arguments: { command, cwd, operationId } } },
       ],

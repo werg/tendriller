@@ -233,11 +233,11 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
   const parentFetch = (input: string | URL | Request, init?: RequestInit) => req(input instanceof Request ? input.url : String(input),
     { ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), ...parentHdrs } });
   const parentSvc = connectLogService(`${handle.page_url}_tendril/log`, { fetch: parentFetch, signals: false });
-  const parentGenesis = await createLog(parentSvc, { creator: parentIdentity, creatorAccountId: handle.account!, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['vfs'] }] });
+  const parentGenesis = await createLog(parentSvc, { creator: parentIdentity, creatorAccountId: handle.account! });
   const parentCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const leafHash = await parentCas.put(new TextEncoder().encode('warm-python-heap-page'), [], 'public');
   const rootHash = await parentCas.put(new TextEncoder().encode('warm-python-ckpt'), [leafHash], 'public');
-  const parentSession = await LogSession.open({ logId: parentGenesis.logId, identity: parentIdentity, host: parentSvc, domains: parentGenesis.domains, modules: { cas: parentCas, sandbox: { invoke: () => { throw new Error('unused'); } } as never } });
+  const parentSession = await LogSession.open({ logId: parentGenesis.logId, identity: parentIdentity, host: parentSvc, genesis: parentGenesis, modules: { cas: parentCas, sandbox: { invoke: () => { throw new Error('unused'); } } as never } });
   await parentSession.bootFromHost();
   await parentSession.publishContent([rootHash]);
   await parentSession.close();
@@ -264,7 +264,7 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
   const childFetch = (input: string | URL | Request, init?: RequestInit) => req(input instanceof Request ? input.url : String(input),
     { ...init, anonymous: true, headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: childOrigin } });
   const childSvc = connectLogService(`${forked.page_url}_tendril/log`, { fetch: childFetch, signals: false });
-  const childGenesis = await createLog(childSvc, { creator: childIdentity, domains: [{ domain: 'os', isDefaultDomain: true, topics: ['vfs'] }] });
+  const childGenesis = await createLog(childSvc, { creator: childIdentity });
 
   // Child reports parent's public CAS root as held whole and serves its closure with ZERO uploads to child!
   const missingHash = '00'.repeat(32);
@@ -278,11 +278,10 @@ it('a transitory fork of a public page inherits parent public CAS via holdsConte
   // sees publicParents and accepts without CONTENT_UNAVAILABLE and without uploading rootHash/leafHash).
   const childCas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const modHash = await childCas.put(new TextEncoder().encode('export default { reduce(s){return {ok:true,state:s}}, query(s){return s} }'), [], 'public');
-  const childSession = await LogSession.open({ logId: childGenesis.logId, identity: childIdentity, host: childSvc, domains: childGenesis.domains, modules: { cas: childCas, sandbox: { invoke: () => { throw new Error('unused'); } } as never } });
+  const childSession = await LogSession.open({ logId: childGenesis.logId, identity: childIdentity, host: childSvc, genesis: childGenesis, modules: { cas: childCas, sandbox: { invoke: () => { throw new Error('unused'); } } as never } });
   await childSession.bootFromHost();
   await childSession.publishContent([modHash]);
   const bound = await childSession.bindTopic({
-    domain: 'os',
     topic: 'vfs',
     module: `cas:sha256-${modHash}`,
     initialState: { root: `cas:sha256-${rootHash}` },

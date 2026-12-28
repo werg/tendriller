@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { openAccountSession } from '../src/accounts/browsers';
@@ -53,7 +53,7 @@ const openLog = (genesis: LogOpenOpts['genesis'], identity: LogOpenOpts['identit
 async function logOn(account: string, first: Visit, second: Visit) {
   const info = (await first.fetcher(`${first.origin}/_tendril/log/page`).then(jsonOf)).body;
   const identity = createLogIdentity(), genesis = await createLog(client(first), { creator: identity, creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex],
-    ...(info.home ? { signers: { devices: [identity.id] } } : {}), grants: [], domains: [{ domain: 'page', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+    ...(info.home ? { signers: { devices: [identity.id] } } : {}), grants: [] });
   const made = await openLog(genesis, identity, first), other = await openLog(genesis, createLogIdentity(), second);
   const { body: attestation } = await post(second, 'log/attest', { deviceHex: other.publicKeyHex });
   await other.join({ accountId: account, attestation });
@@ -122,7 +122,7 @@ describe('removing one of a person’s devices, at the host', () => {
     const info = (await atPage.fetcher(`${atPage.origin}/_tendril/log/page`).then(jsonOf)).body;
     const genesis = await createLog(client(atPage), { creator: createLogIdentity(), creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex],
       // The member administers the page and still is not its owner
-      grants: [{ subject: `acct:${member}`, role: 'admin', target: 'page' }], domains: [{ domain: 'page', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }] });
+      grants: [{ subject: `acct:${member}`, role: 'admin', target: 'page' }] });
     const visit = await openLog(genesis, createLogIdentity(), atPage), deviceHex = visit.publicKeyHex, route = `account/t/${h.id}/log/attest`;
     const attested = await post(atHome, route, { deviceHex });
     expect(attested.status).toBe(200);

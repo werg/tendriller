@@ -34,7 +34,7 @@ test('protected source merges use Chronolog setApproval + approval window with v
   const genesis = await createLog(host, {
     creator: owner,
     signers: { proofs: { [passkeyKey.id]: 'passkey' } },
-    domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     genesis,

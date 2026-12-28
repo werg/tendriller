@@ -23,7 +23,7 @@ async function openDesktop(t: TestContext) {
   const creator = createLogIdentity(), other = createLogIdentity();
   const genesis = await createLog(host, {
     finality: notaryPolicy(host.info().issuerPublicKeyHex, { quietMs: 60_000, intervalMs: 0 }), creator,
-    domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/desktop', 'sudo'] }],
+    settings: { '/': { readers: 'public' } },
   });
   await admitPrincipal(host, genesis.logId, { admitter: creator, principalHex: other.publicKeyHex, role: 'writer' });
   const open = async (identity: typeof creator): Promise<LogApplicationSession> => {
@@ -33,7 +33,7 @@ async function openDesktop(t: TestContext) {
     return app;
   };
   const admin = await open(creator);
-  await createOs(admin, { name: 'desktop', sudoTopic: 'sudo', packages: { catalogue: await putNixCatalogueMount(admin.cas, catalogue) } });
+  await createOs(admin, { name: 'desktop', sudoTopic: 'sudo', installs: 'administrators', packages: { catalogue: await putNixCatalogueMount(admin.cas, catalogue) } });
   await bindOsServices(admin, { name: 'desktop', mail: null, voters: 'members', minQuorum: 2 });
   const member = await open(other);
   return { admin, member };
@@ -57,7 +57,7 @@ function desktop(app: LogApplicationSession, administrator: boolean) {
       return { dismiss() { notice.open = false; } };
     },
     read: async id => (await app.query('sudo', { query: 'get', arguments: { id, nowMs: Date.now() } })) as RootRequest | null,
-    run: id => runApproved(app, { id, name: 'desktop', domain: 'os', sudo: 'sudo' }),
+    run: id => runApproved(app, { id, name: 'desktop', sudo: 'sudo' }),
     vote: async (id, approve) => assert.equal((await runOnOs(app, { name: 'desktop', cmd: `sudo --vote '${id}' ${approve ? 'yes' : 'no'}`, writes: ['sudo'] })).result?.exitCode, 0),
     async change(updates) {
       const op = await app.submit({ content: updates.flatMap(u => (u.input.ref ? [u.input.ref.slice('cas:sha256-'.length)] : [])), updates: updates.map(u => ({ topic: 'os/desktop', ...u })) });
@@ -107,16 +107,14 @@ test('a refused request installs nothing; an administrator alone installs withou
   const { admin, member } = await openDesktop(t);
   const asker = desktop(member, false), alone = desktop(admin, true);
   await terminal(member, 'pkg add figlet');
+  await asker.update();
   await alone.update();
   await alone.shown[0].press('Refuse');
-  await terminal(admin, 'pkg add figlet');
-  await alone.update();
-  assert.equal(alone.shown.length, 2);
   assert.equal((await alone.packages()).figlet, undefined);
-  await alone.shown[1].press('Install now');
-  assert.ok((await alone.packages()).figlet);
+  assert.equal((await terminal(admin, 'pkg add figlet')).result?.exitCode, 0);
   await alone.update();
-  assert.equal(alone.shown[1].open, false);
+  assert.equal(alone.shown.length, 1);
+  assert.ok((await alone.packages()).figlet);
   await asker.update();
   assert.deepEqual(asker.shown, [], 'the other member is not asked about what is already installed');
 });

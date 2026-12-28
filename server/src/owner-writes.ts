@@ -1,3 +1,4 @@
+import { domainsOf as genesisDomainsOf } from './log-authority';
 import { createPureR2LogStore, lastNotaryKeys } from './log-r2-store';
 // Owner writes on the page log, read by envelope only.
 //
@@ -28,7 +29,7 @@ export async function logDomains(t: Tendril, logId: string): Promise<string[]> {
   const held = domainsOf.get(t);
   if (held?.logId === logId) return held.domains;
   const genesis = await cachedGenesis(logServiceHost(t).service, logId);
-  const domains = genesis.domains.map((d) => d.domain).filter((d) => d !== 'authority');
+  const domains = genesisDomainsOf(genesis).records.map((d) => d.domain).filter((d) => d !== 'authority');
   domainsOf.set(t, { logId, domains });
   return domains;
 }

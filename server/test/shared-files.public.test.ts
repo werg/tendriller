@@ -5,7 +5,7 @@
 // none, and its upload does the same work either way; only openly published files are shared unsent.
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';

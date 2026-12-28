@@ -340,7 +340,7 @@ export async function buildPureRuntimePage(
   { mirror, readPolicy, signer, expectedTreeRoot }: {
     mirror: Parameters<typeof createPureBuildCache>[0]['mirror'];
     readPolicy: () => Promise<BuilderPolicy>;
-    signer?: { publicKey: string; privateKey: Parameters<PureBuildCache['publish']>[3] };
+    signer?: { publicKey: string; privateKey?: unknown };
     expectedTreeRoot?: string;
   },
 ) {
@@ -350,11 +350,11 @@ export async function buildPureRuntimePage(
   const cas = new CasCtor({ store: new MemoryBytesStore() });
   const params = { protocol: WASM_PAGE_PROTOCOL, configuration };
   const { drvRef } = await recordRuntimeBuild(cas, { files, runtime, params, wasm });
-  const pin = (outputRef: string): { pure: true; drvRef: string; outputRef: string; runtime: string } => ({
-    pure: true, drvRef, outputRef, runtime: WASM_PAGE_PROTOCOL,
+  const pin = (outputRef: string): { pure: true; drvRef: string; outputRef: string } => ({
+    pure: true, drvRef, outputRef,
   });
   const policy = await readPolicy();
-  const cache = openCache({ mirror, trustedSigners: new Set(policy.trustedSigners), threshold: policy.threshold });
+  const cache = openCache({ mirror });
   signal?.throwIfAborted();
   // The mirror API returns only a hit flag. Without the exact voter set,
   // conservatively rebuild any recipe with an open or refuted claim.
@@ -377,7 +377,7 @@ export async function buildPureRuntimePage(
   if (signer) {
     const live = await readPolicy();
     if (!new Set(live.trustedSigners).has(signer.publicKey)) throw fail('builder_untrusted', 'The builder is not eligible.');
-    await cache.publish(cas, pin(treeRoot), signer.publicKey, signer.privateKey);
+    await cache.publish(cas, pin(treeRoot));
   }
   return { ...result, treeRoot, drvRef, cacheHit: false };
 }

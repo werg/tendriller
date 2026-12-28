@@ -10,6 +10,7 @@
 // `grp:declined.<group>`, so the same request does not come back until the owner allows it.
 //
 // The lists are public metadata, as the group's grants are: the group, and which agent asks.
+import { domainsOf } from '@chronolog/peer-session';
 import { groupLabelOfDomain, groupPolicyOf, keysTarget, normalizeGroupDeclaration, normalizeSelector } from './log-groups.ts';
 import type { KeyGroupPolicy } from './log-groups.ts';
 import { accountSubject, registersOf, submitAssertions } from './log-grants.ts';
@@ -145,10 +146,14 @@ async function committedGroups(app: LogApplicationSession): Promise<Record<strin
  * (`groups.member`, session/log-admission.ts).
  */
 export function groupAskExtensions(app: LogApplicationSession, { admit }: { admit: (group: string, member: string) => Promise<unknown> }) {
-  const declared = (): DeclaredGroup[] => app.genesis.domains.flatMap(d => {
-    const label = groupLabelOfDomain(d.domain), group = domainLabel(d);
-    return label && group && group !== 'public' ? [{ group, label, topics: [...d.topics], policy: groupPolicyOf(registersOf(app), group) }] : [];
-  });
+  const declared = (): DeclaredGroup[] => {
+    const ds = domainsOf(app.genesis);
+    const boundTopics = [...(registersOf(app)?.bindings?.keys() ?? [])];
+    return ds.records.flatMap(d => {
+      const label = d.domain === '/' ? null : (groupLabelOfDomain(d.domain) ?? d.domain), group = domainLabel(d);
+      return label && group && group !== 'public' ? [{ group, label, topics: boundTopics.filter(t => ds.of(t) === d.domain).sort(), policy: groupPolicyOf(registersOf(app), group) }] : [];
+    });
+  };
   /** the subjects on a list */
   const onList = (list: string): Set<string> => new Set(([...(registersOf(app)?.groupMembers?.values() ?? [])] as ListMember[]).filter(m => m.group === list).map(m => m.member));
   const members = (): readonly LogMember[] => app.members();

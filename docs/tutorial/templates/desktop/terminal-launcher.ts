@@ -2,11 +2,8 @@
 // Delegates warm-template discovery to upstream `@chronolog/wasm-os/proc-templates`
 // and program capability lookup to `@chronolog/wasm-os/jobs` so EVERY heavy interactive
 // runtime (python, sqlite3, js, etc.) automatically gets O(1) CoW forks on demand.
-import { describeOsProgram } from '@chronolog/wasm-os/jobs';
-import { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
 import type { OsSubmission, Tty } from '@chronolog/wasm-os/shapes';
 import type { LogMaterialized } from '@chronolog/peer-session';
-import { resolveDesktopDomain } from './domain-id.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 import type { DesktopContext, DesktopSession, PageSnapshot } from './page.ts';
 
@@ -134,7 +131,6 @@ export interface LaunchSharedTerminalJobOptions {
  */
 export async function launchSharedTerminalJob({
   session,
-  snapshot,
   win,
   osTopic,
   processTreeTopic,
@@ -143,11 +139,9 @@ export async function launchSharedTerminalJob({
   cwd,
   tty,
   expectedPid,
-  member,
   getGuests,
   roomProcessPermissions,
   terminalJobUpdates,
-  templateForkUpdates,
   jobFailure,
   signal,
 }: LaunchSharedTerminalJobOptions) {
@@ -155,43 +149,6 @@ export async function launchSharedTerminalJob({
   const permissions = roomProcessPermissions(await getGuests());
   signal?.throwIfAborted();
   const job = { topic: osTopic, procTopic: processTreeTopic(pid), pid, argv, cwd, tty };
-  const program = argv[0];
-  const profile = describeOsProgram(program);
-  const isBareWarmable = argv.length === 1 && Boolean(profile.warmTemplate) && cwd === '/mnt/shared';
-
-  let warmTpl = null;
-  let parent = null;
-  if (isBareWarmable && typeof templateForkUpdates === 'function') {
-    // a job's name, or an entry naming it
-    const jobs = snapshot?.jobs as (string & { name?: string; descriptor?: string })[] | undefined;
-    const jobEntry = jobs?.find(j => j?.name === program || j === program)
-      ?? jobs?.find(j => j?.name === profile.warmTemplate || j === profile.warmTemplate);
-    const descriptorRef = (program ? snapshot?.jobDescriptors?.[program] : undefined)
-      ?? (profile.warmTemplate ? snapshot?.jobDescriptors?.[profile.warmTemplate] : undefined)
-      ?? jobEntry?.descriptor
-      ?? (program ? (snapshot?.os as { packages?: Record<string, { job?: string }> } | undefined)?.packages?.[program]?.job : undefined)
-      ?? null;
-    if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
-      try {
-        const found = await findWarmProcessTemplate({
-          program,
-          descriptorRef,
-          argv,
-          cwd,
-          trees: snapshot?.trees,
-          session,
-          member: member ? { role: 'writer' } : { role: 'guest' },
-        });
-        signal?.throwIfAborted();
-        if (found) {
-          warmTpl = { topic: found.topic, pid: found.pid };
-          parent = found.proc;
-        }
-      } catch {
-        // Template not yet provisioned or unreachable; fall back cleanly to normal launch.
-      }
-    }
-  }
 
   const submitJob = async (submission: OsSubmission) => {
     let phase = 'submit';
@@ -207,47 +164,9 @@ export async function launchSharedTerminalJob({
       throw Object.assign(new Error(failure?.message ?? String(error), { cause: error }), fields, { code: failure?.code });
     }
   };
-  if (parent && Number.isSafeInteger(parent.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(parent.checkpointRoot as string)) {
-    // A parent is found only with the helper, beside its template
-    const template = warmTpl as { topic: string; pid: string };
-    const forkUpdates = (templateForkUpdates as NonNullable<typeof templateForkUpdates>)({
-      procTopic: template.topic,
-      templatePid: template.pid,
-      fromStep: parent.step,
-      fromCheckpointRoot: parent.checkpointRoot,
-      tty: tty && (tty.cols !== parent.tty?.cols || tty.rows !== parent.tty?.rows) ? tty : null,
-      childPid: pid,
-      permissions,
-      win: win as DesktopWindow & { title: string }, // a terminal window is titled
-      appName: program,
-      expectedPid: expectedPid as string | undefined,
-    });
-    const done = await submitJob({
-      domain: resolveDesktopDomain(session),
-      operationId: `job.tpl.${win.id}.${pid}`,
-      attest: true,
-      updates: forkUpdates,
-      ...(signal ? { signal } : {}),
-    });
-    if (done.outcome === 'accepted' && !done.conflictRecorded) {
-      return { status: 'started', pid, procTopic: template.topic, forkedFromTemplate: true };
-    }
-    if (done.rejectionCode === 'wm:job_already_running') {
-      return { status: 'already_running' };
-    }
-    // A second operation is safe only when the atomic fork was definitively refused.
-    if (done.outcome !== 'rejected' || !['proc:fork_denied', 'proc:compute_denied', 'proc:unknown_pid',
-      'proc:unknown_checkpoint', 'proc:terminated', 'proc:resize_denied', 'proc:not_found'].includes(done.rejectionCode ?? '')) {
-      throw jobFailure(done.rejectionCode ?? 'Could not confirm the template launch.');
-    }
-    signal?.throwIfAborted();
-  }
-
-  const updates = terminalJobUpdates({ ...job, permissions, win: win as DesktopWindow & { title: string }, expectedPid: expectedPid as string | undefined });
+  const updates = terminalJobUpdates({ ...job, tty: tty ?? { cols: 80, rows: 24 }, permissions, win: win as DesktopWindow & { title: string }, expectedPid: expectedPid as string | undefined });
   const done = await submitJob({
-    domain: resolveDesktopDomain(session),
     operationId: `job.${win.id}.${pid}`,
-    attest: true,
     updates,
     ...(signal ? { signal } : {}),
   });

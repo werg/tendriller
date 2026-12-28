@@ -1,5 +1,3 @@
-import { resolveDesktopDomain } from './domain-id.ts';
-
 // Network access for programs, approved by the person who started them. A program in the OS
 // (pip, a notebook cell, `chronolog fetch`) cannot reach the network itself: it waits with an
 // HTTP request in the process tree, and this device, the owner's, fetches it once it is allowed
@@ -154,6 +152,7 @@ export function egressApp(session: Session & { session?: unknown }, { simulate }
     // The cast: the OS package's types name their own copy of peer-session's LogSession
     ...(session.session ? { session: session.session as GatewayApp['session'] } : {}),
     content: session.content,
+    readView: (options?: Parameters<Session['readView']>[0]) => session.readView(options) as ReturnType<GatewayApp['readView']>,
     async query(topic: string, input: unknown) {
       const view = await session.readView();
       try { return await view.query(topic, input); } finally { await view.release?.(); }
@@ -265,12 +264,11 @@ export function mountEgress({
     }
     for (const [key, { topic, effectiveOwner }] of wanted) {
       if (gateways.has(key)) continue;
-      const domain = resolveDesktopDomain(app);
       const gateway = createEgressGateway(app, {
-        owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', domain, journal,
+        owner: effectiveOwner, approve, procTopic: topic, driveTopic: 'vfs', journal,
         // A long answer is kept apart from its receipt, under the same key as the processes: open on a public page only
-        contentOptions: { domain },
-        watchFiles: !family, submitOptions: { attest: true }, programOf: programLabel, onError, onReceipt, ...gatewayOptions,
+        contentOptions: { topic },
+        watchFiles: !family, programOf: programLabel, onError, onReceipt, ...gatewayOptions,
       });
       gateways.set(key, gateway);
       gateway.start();

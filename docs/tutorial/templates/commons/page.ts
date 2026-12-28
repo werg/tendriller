@@ -215,7 +215,7 @@ async function boot() {
   let localEntries: Entry[] = [];
   let localBusy = false;
   const ensureLocalBranch = async () => {
-    if (!localBranch) localBranch = await session.branch({ domain: 'os' });
+    if (!localBranch) localBranch = await session.branch();
     return localBranch;
   };
   const resetLocalBranch = async () => {
@@ -227,7 +227,7 @@ async function boot() {
     if (!localBranch || localBranch.pending.length === 0 || localBusy) return;
     localBusy = true; render();
     try {
-      const ops = await localBranch.publish({ attest: true });
+      const ops = await localBranch.publish();
       const refused: string[] = [];
       for (const op of ops) {
         const done = await op.materialized();
@@ -586,7 +586,6 @@ async function boot() {
       //    simulate locally (~12 ms) and inspect the actual deterministic outputs. Commands that
       //    make zero drive or staged writes finish instantaneously without touching the shared log;
       //    refused writes fail fast locally without spamming the sequencer.
-      let trial = null;
       if (typeof session.simulate === 'function') {
         const sim = await session.simulate({ updates });
         const allAccepted = Array.isArray(sim.outcomes) && sim.outcomes.length > 0 && sim.outcomes.every(o => o.outcome === 'accepted');
@@ -605,14 +604,10 @@ async function boot() {
           keepRuns(); render();
           return;
         }
-        trial = sim;
       }
-      // 2. Modifying commands: use the non-blocking shared-computer fast path (`attest: 'deferred'`)
-      //    so the signed intent sequences immediately without head-of-line lag contention.
+      // 2. Modifying commands: Chronolog 0.15 applies one unified claim rule across all devices.
       const op = await session.submit({
-        operationId: trial?.operationId ?? operationId,
-        ...(trial ? { from: trial } : {}),
-        attest: 'deferred',
+        operationId,
         updates,
       });
       const done = await op.materialized();

@@ -26,7 +26,7 @@ import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
-import { describeOsProgram, isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
+import { isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { stepOutputReader } from '@chronolog/wasm-os/run-output';
 import { closeDesktopDock, mountDesktopDock } from './dock.ts';
 import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.ts';
@@ -543,7 +543,6 @@ const boot = async () => {
   let roomMeta: RoomMeta | null = null;
   let vmHub: ReturnType<typeof CreateVmHubController> | null = null;
   let slimProcessRecord!: Runtime['slimProcessRecord'];
-  let findWarmProcessTemplate!: Runtime['findWarmProcessTemplate'];
   let localProcessBranch!: Runtime['localProcessBranch'];
   let localVfsAdapter!: Runtime['localVfsAdapter'];
   let createProcessPrefetcher!: Runtime['createProcessPrefetcher'];
@@ -793,7 +792,7 @@ const boot = async () => {
   async function submitShared(updates: DesktopUpdate[], { expected = null }: { expected?: ((code: string) => unknown) | null } = {}) {
     if (!workspaceReady) throw Error('The shared workspace is still opening.');
     return activity.track('Workspace', async () => {
-      const op = await session.submit({ domain: resolveDesktopDomain(session), operationId: crypto.randomUUID(), updates, attest: true }, { expected });
+      const op = await session.submit({ operationId: crypto.randomUUID(), updates }, { expected });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw writeRefusal(done, { operation: op, fallback: 'Shared update refused.' });
       await live.refresh();
@@ -1322,50 +1321,8 @@ const boot = async () => {
     else setTimeout(run, 800);
   }
 
-  const prefetchedWarmTemplates = new Map<string, number>();
-  function scheduleWarmTemplatePrefetch(priority: 'idle' | 'high' = 'idle') {
-    if (document.hidden || savesData() || !prefetchProcess) return;
-    // Collect all installed interpreted/interactive runtimes that declare a warm CoW template
-    // (python3, js, sqlite3, or any future language registered in the OS image).
-    const candidates = new Map<string, { program: string; desc: string }>();
-    const record = (name: unknown, desc: unknown) => {
-      if (typeof name !== 'string' || typeof desc !== 'string' || !desc.startsWith('cas:sha256-')) return;
-      const profile = describeOsProgram(name);
-      if (!profile.warmTemplate) return;
-      const key = `${profile.warmTemplate}:${desc}`;
-      if (!candidates.has(key)) candidates.set(key, { program: profile.warmTemplate, desc });
-    };
-    for (const entry of snapshot.jobs ?? []) {
-      const job = entry as string | { name: string; descriptor?: unknown };
-      const name = typeof job === 'string' ? job : job?.name;
-      const desc = snapshot.jobDescriptors?.[name] ?? (typeof job === 'string' ? undefined : job?.descriptor) ?? snapshot.os?.packages?.[name]?.job ?? null;
-      record(name, desc as string | null);
-    }
-    for (const [name, desc] of Object.entries(snapshot.jobDescriptors ?? {})) record(name, desc);
-    for (const [name, pkg] of Object.entries(snapshot.os?.packages ?? {})) record(name, pkg?.job);
-    const rank = priority === 'high' ? 2 : 1;
-    const pending = [...candidates.entries()].filter(([key]) => (prefetchedWarmTemplates.get(key) ?? 0) < rank);
-    if (pending.length === 0) return;
-    for (const [key] of pending) prefetchedWarmTemplates.set(key, rank);
-    const warm = () => {
-      if (document.hidden || savesData()) {
-        for (const [key] of pending) if (prefetchedWarmTemplates.get(key) === rank) prefetchedWarmTemplates.delete(key);
-        return;
-      }
-      for (const [, { program, desc }] of pending) {
-        void findWarmProcessTemplate({
-          program,
-          descriptorRef: desc,
-          trees: snapshot.trees,
-          session,
-        })
-          .then(found => { if (found?.proc) prefetchProcess?.(found.proc, { priority }); })
-          .catch(() => {});
-      }
-    };
-    if (priority === 'high') warm();
-    else if (typeof requestIdleCallback === 'function') requestIdleCallback(warm, { timeout: 600 });
-    else setTimeout(warm, 150);
+  function scheduleWarmTemplatePrefetch(_priority: 'idle' | 'high' = 'idle') {
+    // Shared room process templates were removed in `@chronolog/wasm-os@0.20.0`.
   }
 
   const mountShellBody = createShellWindowMounter({
@@ -2811,7 +2768,7 @@ const boot = async () => {
   // one parallel `active`-priority prefetch job.
   function prefetchAppWarmTemplate(appName: string, { mode = 'shared' } = {}) {
     const openedManifest = appManifestOf(appName);
-    if (openedManifest?.warmTemplate !== 'python-kernel' || savesData()) return;
+    if (openedManifest?.id !== 'python-kernel' || savesData()) return;
     const kernelDesc = (snapshot.wm?.apps?.['python-kernel'] as AppSpec | undefined)?.descriptorRef;
     if (!kernelDesc) return;
     if (kernelDesc.startsWith('cas:sha256-')) {
@@ -3337,7 +3294,7 @@ const boot = async () => {
     const [openedConfiguration, runtime] = await Promise.all([configurationReady, import('./desktop-session.ts')]);
     ({
       createAdmissionCache, createDesktopSnapshotReader, joinWindowGroup, joinProcessGroup,
-      slimProcessRecord, findWarmProcessTemplate, localProcessBranch, localVfsAdapter,
+      slimProcessRecord, localProcessBranch, localVfsAdapter,
       createProcessPrefetcher, createShellWarmer, createVmHubController,
       mountStoppedNotice, mountNameHome, mountProcessScrubber,
     } = runtime);
@@ -3379,7 +3336,7 @@ const boot = async () => {
     const rebasing = rebasePreference($('rebase-mode') as HTMLSelectElement, $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);
     member = Boolean(session.status?.canAuthor);
-    os = createOsBridge(session, {
+    os = createOsBridge(session as unknown as Parameters<typeof createOsBridge>[0], {
       topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic as (pid?: string) => string, vfsTopic: 'vfs',
       writeTopics: ['db', 'source', 'wm', 'mail', 'sudo'], domain: resolveDesktopDomain(session),
     });
@@ -3431,7 +3388,7 @@ const boot = async () => {
       readFile: async (mode, path) => mode === 'private'
         ? localVfsAdapter(ensureLocalSandboxBranch(place), 'vfs').file(path).readBytes().catch(() => null)
         : os.file(path).readBytes(),
-      printed: mode => stepOutputReader((mode === 'private' ? ensureLocalSandboxBranch(place) : session) as unknown as Parameters<typeof stepOutputReader>[0], { domain: resolveDesktopDomain(session) }),
+      printed: mode => stepOutputReader((mode === 'private' ? ensureLocalSandboxBranch(place) : session) as unknown as Parameters<typeof stepOutputReader>[0], PROCS_TOPIC),
       who: () => shortWho(),
       // Comparison forks left running are found among this device's forks (notebook-host.ts).
       list: async mode => Object.fromEntries((mode === 'private' ? localProcesses(place) : sharedProcesses()).map(p => [p.pid, p])),

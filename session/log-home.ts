@@ -595,7 +595,7 @@ export function homeExtensions(
       // Outside a private log, this device does not hold authority registers yet; inspect them as
       // the recovery keyring itself so stale codes report HOME_RECOVERY_CODE_STALE and another
       // person's code is refused before submitting approve_join.
-      const probe = new LogSession({ logId: app.logId, identity: keyring, host: app.session.host, domains: [] });
+      const probe = new LogSession({ genesis: app.genesis, logId: app.logId, identity: keyring, host: app.session.host });
       try {
         await probe.bootFromHost();
       } catch {

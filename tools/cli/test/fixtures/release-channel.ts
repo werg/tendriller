@@ -136,7 +136,6 @@ export async function releaseChannelFixture(
   const genesis = await createLog(host, {
     creator: signer,
     finality: { signers: { keys: [serviceIdentity.id] }, quorum: 1, quietMs: 10, intervalMs: 0 },
-    domains: [{ domain: 'release', isDefaultDomain: true, topics: ['releases'] }],
     grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
   });
   const logId = genesis.logId;
@@ -153,7 +152,6 @@ export async function releaseChannelFixture(
     const modHash = await setup.cas.put(new TextEncoder().encode(FIXTURE_RELEASE_REDUCER), [], 'public');
     await setup.session.publishContent([modHash]);
     const bound = await setup.session.bindTopic({
-      domain: 'release',
       topic: 'releases',
       module: casRef(modHash),
       exportName: 'releaseChannel',
@@ -233,12 +231,12 @@ export async function releaseChannelFixture(
         clockMs += 100;
         await host.service.vote(logId);
         await app.sync();
-        const snapMs = app.session.finality('release').finalThroughMs ?? clockMs;
+        const snapMs = app.session.finality('/').finalThroughMs ?? clockMs;
         const snapStore = await hostStore.clone();
         const snapHost = openLogServiceHost({ identity: serviceIdentity, store: snapStore, origins: () => true, now: () => snapMs, autoVote: false });
         snapshots.set(snapMs, makeHandler(snapHost));
         activeHandler = null;
-        return { logId, domain: 'release', viewName: stream, cutTimeMs: snapMs, viewRoot: String(snapMs) };
+        return { logId, domain: '/', viewName: stream, cutTimeMs: snapMs, viewRoot: String(snapMs) };
       } finally {
         await app.close();
       }

@@ -20,7 +20,6 @@ import {
 } from '@tendriller/kit/helpers/provisional-proc';
 import { formatActivityBytes } from '@tendriller/kit/helpers/activity-progress';
 import type { WindowGroup } from '@tendriller/kit/helpers/window-group';
-import { resolveDesktopDomain } from './domain-id.ts';
 import { stepUpdate, stopUpdate } from './process-submit.ts';
 import { friendlyError } from './friendly-failures.ts';
 import { nanoExit, editorExit } from './nano-exit.ts';
@@ -600,7 +599,7 @@ export function desktopProcessViews({
         const topic = win.procTopic;
         const updates = [{ topic, command, input: { command, arguments: args } }];
         if (win.isLocal) await jobFor(win).submitBatch(updates, options);
-        else await check(await session.submit({ domain: resolveDesktopDomain(session), ...options, updates, attest: true }));
+        else await check(await session.submit({ ...options, updates }));
         if (command === 'completeVirtualHttp' && !destroyed) await refreshFor(win);
       },
     }) : null;
@@ -667,7 +666,7 @@ export function desktopProcessViews({
       previewMaxWaitMs: 60,
       orderedInput: true,
       rebaseLineMode: () => shouldRebaseLineInput(latestDisplayProc ?? procOf(win), { stagedEditor: isNano }),
-      holdForBarrier: manifest.holdForBarrier,
+      holdForBarrier: Boolean('holdForBarrier' in manifest && manifest.holdForBarrier),
       onDisplayProc: (proc, meta) => {
         latestDisplayProc = proc;
         if (!scrubber?.historical) {

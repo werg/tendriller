@@ -1331,8 +1331,10 @@ async function answerFrame(
         const roster = await getRoster();
         const primary = roster.agents.find(a => a.id === roster.primary_agent_id || a.is_primary);
         const tools = await discoverLogTools(toolSession(session)).catch(() => []);
-        const jets = typeof session.jetDiagnostics === 'function'
-          ? await Promise.resolve(session.jetDiagnostics()).catch(() => null)
+        const jetFn = (session as { finalityJetDiagnostics?: () => unknown; jetDiagnostics?: () => unknown }).finalityJetDiagnostics
+          ?? (session as { jetDiagnostics?: () => unknown }).jetDiagnostics;
+        const jets = typeof jetFn === 'function'
+          ? await Promise.resolve(jetFn.call(session)).catch(() => null)
           : null;
         return toolOk({
           page: args.page,

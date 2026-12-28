@@ -133,7 +133,7 @@ export function demandExtensions(app: WorkerApp | null | undefined, { buildKey =
     if (existing) return existing;
     const current = session();
     const open = typeof app?.programBuilds === 'function' ? app.programBuilds(at)
-      : typeof current?.programBuilds === 'function' ? current.programBuilds(at) : null;
+      : typeof current?.programBuilds === 'function' ? current.programBuilds(at.topic) : null;
     if (open === null) return null;
     const next = Promise.resolve(open).catch(error => { builds.delete(name); throw error; });
     builds.set(name, next);

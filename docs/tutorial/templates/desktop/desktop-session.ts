@@ -22,7 +22,10 @@ export const templateForkUpdates = provisionalProc.templateForkUpdates;
 export { createAdmissionCache, createDesktopSnapshotReader } from './desktop-store.ts';
 export { joinWindowGroup, joinProcessGroup } from '@tendriller/kit/helpers/window-group';
 export { slimProcessRecord } from '@chronolog/wasm-os/proc-interactions';
-export { findWarmProcessTemplate } from '@chronolog/wasm-os/proc-templates';
+/** Shared room process templates were removed in `@chronolog/wasm-os@0.20.0` in favor of `startAhead`. */
+export async function findWarmProcessTemplate(_options?: Record<string, unknown>): Promise<null> {
+  return null;
+}
 export { localProcessBranch, localVfsAdapter } from '@tendriller/kit/helpers/local-sandbox';
 export { createProcessPrefetcher, createShellWarmer } from './terminal-launcher.ts';
 export { createVmHubController } from './vm-hub-controller.ts';

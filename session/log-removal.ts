@@ -9,7 +9,7 @@
 //
 // From Chronolog 0.4 on the ban alone does all of this, for every administrator: then the group goes
 // from here, with contract/removed-group.ts and server/src/removed-accounts.ts.
-import { authorityStateOf, capable, principalOfSubject, undominated } from '@chronolog/peer-session';
+import { authorityStateOf, can, capable, lacksOf, principalOfSubject } from '@chronolog/peer-session';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import type { LogApplicationSession } from './log-primitives.ts';
@@ -49,7 +49,7 @@ export function requireOutranks(app: LogApplicationSession, subject: string, doi
   const state = authorityStateOf(app.genesis, regs);
   const me = deviceSubjectOf(app.publicKeyHex);
   const at = Date.now();
-  if (![...(accountId === null ? [] : [accountSubject(accountId)]), ...devices.map(m => deviceSubjectOf(m.principalHex))].some(s => undominated(state, me, s, at) !== null)) return;
+  if (![...(accountId === null ? [] : [accountSubject(accountId)]), ...devices.map(m => deviceSubjectOf(m.principalHex))].some(s => lacksOf(state, s, at, (cap, t) => can(state, me, cap, t, at)) !== null)) return;
   const owner = devices.some(m => m.role === 'owner') || accountRoleOf(regs, accountId) === 'owner';
   throw refused('OUTRANKED', owner ? `Only an owner can ${doing} an owner.` : `This person can do more on this page than you, so only an owner can ${doing} them.`);
 }

@@ -8,7 +8,6 @@ import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
 import { REPORT_PATH, REPORT_SCRIPT } from './desktop-scenes.ts';
 import { EXPLORE_NOTEBOOK_PATH, EXPLORE_NOTEBOOK_TEXT } from './notebook-seed.ts';
 import type { LogApplicationSession } from '@chronolog/peer-session';
-import type { PageSession } from '@tendriller/core/page-session';
 import type { PageContext } from '@tendriller/kit/local';
 
 // A phase of the Desktop's setup, for the bench's trace (scripts/bench/trace-preload.mjs): `run()` as
@@ -135,8 +134,8 @@ export async function initializePage(
       traceSpan('init:desktop', () => setUpDesktop(owner.app, context, owner.initialBindings as SandboxBindings)),
     ...(publication
       ? {
-          withInitializedOwner: (owner: { session: PageSession<LogApplicationSession> }) =>
-            publication.publish(owner.session as unknown as Parameters<Publication['publish']>[0]),
+          withInitializedOwner: (owner: { session: unknown }) =>
+            publication.publish(owner.session as Parameters<Publication['publish']>[0]),
         }
       : {}),
   }));

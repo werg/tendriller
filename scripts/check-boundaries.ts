@@ -84,15 +84,16 @@ const portablePeerSession = new Set([
   '@chronolog/peer-session/kernel',
   '@chronolog/peer-session/log-service',
   '@chronolog/peer-session/mirror',
+  '@chronolog/peer-session/quickjs.wasm',
   '@chronolog/peer-session/sqlite-cas.wasm',
 ]);
 // workerd compiles no wasm at run time: the Worker installs peer-session's one ML-DSA-65 module.
-const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/peer-session/log-service', '@chronolog/peer-session/mldsa65.wasm', '@chronolog/peer-session/state-tree.wasm']);
+const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/peer-session/log-service', '@chronolog/peer-session/mldsa65.wasm', '@chronolog/peer-session/state-tree.wasm', '@chronolog/peer-session/rights.wasm']);
 // Hosted `page_env`: Chronolog OS's portable planner and its catalogue format, never its Node modules
 // (the Worker bundle may name no `node:` module, checked below).
 const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
 const isPortableOsModule = (input: string): boolean => /^node_modules\/@chronolog\/wasm-os\/(?:src|dist)\/(?:[^/]+\/)*[^/]+\.m?js$/.test(input);
-const isPortablePeerSessionArtifact = (input: string): boolean => /^node_modules\/@chronolog\/peer-session\/(?:(?:canonical|index|kernel|log-service|mirror|rules|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|mldsa65|state-tree)\.wasm)$/.test(input);
+const isPortablePeerSessionArtifact = (input: string): boolean => /^node_modules\/@chronolog\/peer-session\/(?:(?:browser|canonical|index|kernel|live-view|log-service|mirror|rtc-connections|rules|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:quickjs|sqlite-cas|mldsa65|state-tree|rights)\.wasm)$/.test(input);
 // Anthropic's official JS SDK places its client-side tool-runner helpers under `lib/tools/` and `tools/`.
 const isAnthropicSdkTools = (input: string): boolean => /^node_modules\/@anthropic-ai\/sdk\/(?:lib\/)?tools\//.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) {

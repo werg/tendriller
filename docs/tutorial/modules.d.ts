@@ -2,7 +2,10 @@
 // top-level import or export), so these declare modules rather than augment them.
 // Asset imports the kit's esbuild configuration resolves to URLs or text (scripts/build.mjs).
 declare module '@jitl/quickjs-ng-wasmfile-release-sync/wasm' { const url: string; export default url; }
+declare module '@chronolog/peer-session/quickjs.wasm' { const url: string; export default url; }
 declare module '@chronolog/peer-session/sqlite-cas.wasm' { const url: string; export default url; }
+declare module '@chronolog/peer-session/state-tree.wasm' { const url: string; export default url; }
+declare module '@chronolog/peer-session/rights.wasm' { const url: string; export default url; }
 declare module '@chronolog/peer-session/zk-seat.wasm' { const url: string; export default url; }
 declare module '*.css' { const css: string; export default css; }
 

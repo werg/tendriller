@@ -5,7 +5,7 @@ import { afterEach, expect } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { MemoryBytesStore, type LogApplicationSession } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import * as homeDomain from '../../../docs/tutorial/templates/home/domain.ts';
 import { admissionExtensions } from '../../../session/log-admission.ts';
 import { centralAccessRoute, setCentralAccess } from '../../../session/log-central-access.ts';

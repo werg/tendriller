@@ -70,11 +70,6 @@ test('a role:writer group stops naming @signed-in once the page opens to read', 
 test('closing the page again gives a declared role:writer group back to @signed-in', async () => {
   const { declaredAudienceReaders } = await import('../../session/log-admission.ts');
   const groups = { team: { members: ['role:writer'], topics: ['notes'] }, journal: { members: ['owner'], topics: ['journal'] } };
-  const domains = [
-    { domain: 'app', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['main'] },
-    { domain: 'g-team', privacy: { content: { group: 'g1' } }, topics: ['notes'] },
-    { domain: 'g-journal', privacy: { content: { group: 'g2' } }, topics: ['journal'] },
-  ];
   const regsWith = (signedInRole: string) => ({
     timeMs: 0,
     cuts: new Set(['keys:g1', 'keys:g2']),
@@ -86,7 +81,7 @@ test('closing the page again gives a declared role:writer group back to @signed-
     ]),
   });
   const appWith = (regs: ReturnType<typeof regsWith>) => ({
-    genesis: { domains },
+    genesis: { settings: { '/': { readers: 'public' as const }, journal: { readers: { group: 'g2' } }, notes: { readers: { group: 'g1' } } } },
     session: { authority: { latest: () => ({ registers: regs }) } },
   });
   // Private again (`@signed-in` writes): the team group's key comes back to it, the owner-only group stays closed

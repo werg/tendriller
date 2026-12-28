@@ -31,7 +31,7 @@ import {
   WASI_PROC_V3_PROFILE,
   type ContentAddressedStore,
 } from '@chronolog/peer-session/kernel';
-import { standardProgramStanding } from '@chronolog/peer-session/log-service';
+import { standardProgramStanding } from '@chronolog/peer-session/log-client';
 import type { Tracer } from '@tendriller/core/contract';
 import type * as WasmOs from '@chronolog/wasm-os';
 import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
@@ -442,23 +442,17 @@ function resolveSandboxDomain(
   osTopicName: string | null = null,
 ): string {
   if (typeof explicitDomain === 'string' && explicitDomain.trim()) return explicitDomain.trim();
-  const source = app as unknown as DomainSource;
+  const source = app as unknown as {
+    domainOf?(topic: string): unknown;
+    session?: { domainOf?(topic: string): unknown };
+  };
   const s = source?.session ?? source;
   const fromTopic =
-    (osTopicName && (source?.domainOfTopic?.(osTopicName) || s?.domainOfTopic?.(osTopicName)))
-    || source?.domainOfTopic?.(drive)
-    || s?.domainOfTopic?.(drive);
+    (osTopicName && (source?.domainOf?.(osTopicName) || s?.domainOf?.(osTopicName)))
+    || source?.domainOf?.(drive)
+    || s?.domainOf?.(drive);
   if (typeof fromTopic === 'string' && fromTopic) return fromTopic;
-  const domains = source?.genesis?.domains ?? s?.domains ?? s?.genesis?.domains;
-  if (Array.isArray(domains)) {
-    const byDrive = domains.find(d => Array.isArray(d?.topics) && d.topics.includes(drive));
-    if (byDrive?.domain) return byDrive.domain;
-    const osDomain = domains.find(d => d?.domain === 'os');
-    if (osDomain) return 'os';
-    const def = domains.find(d => d?.isDefaultDomain);
-    if (def?.domain) return def.domain;
-  }
-  return 'app';
+  return '/';
 }
 
 /**
@@ -485,6 +479,7 @@ export async function upgradeWasmOsTopic(
   const osTopicName = os.osTopic(name);
   if (!app.session.authority?.latest().registers.bindings?.has(osTopicName)) return { upgraded: false };
   const resolvedDomain = resolveSandboxDomain(app, domain, drive, osTopicName);
+  void resolvedDomain;
   let image: string | null = null;
   try {
     // An upgrade never waits for a host still receiving its image: the next start picks it up
@@ -496,10 +491,10 @@ export async function upgradeWasmOsTopic(
   }
   let result: { upgraded: boolean; skipped?: string; procTreeDescriptorsAdded?: number };
   if (image !== null) {
-    result = await os.upgradeOs(app, { name: name!, domain: resolvedDomain, image }); // osTopic refused any other
+    result = await os.upgradeOs(app, { name: name!, image }); // osTopic refused any other
   } else {
     try {
-      result = await os.upgradeOs(app, { name: name!, domain: resolvedDomain }); // osTopic refused any other
+      result = await os.upgradeOs(app, { name: name! }); // osTopic refused any other
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (!message.startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
@@ -511,7 +506,7 @@ export async function upgradeWasmOsTopic(
   const boundOsConfig = boundOs?.config as OsConfig | undefined;
   if (sudo && boundOs && before?.has(sudo) && boundOsConfig?.sudo !== sudo) {
     const done = await app.session.bindTopic({
-      domain: boundOs.domain ?? resolvedDomain, topic: osTopicName, module: boundOs.module,
+      topic: osTopicName, module: boundOs.module,
       exportName: boundOs.exportName ?? 'default', imports: boundOs.imports, builtins: boundOs.builtins ?? {},
       initialState: boundOs.initialState ?? null, config: { ...boundOsConfig, sudo },
     });
@@ -537,7 +532,6 @@ export async function upgradeWasmOsTopic(
     const missing = jobDescs.filter(ref => !granted.includes(ref));
     if (missing.length > 0) {
       const done = await app.session.bindTopic({
-        domain: tree.domain ?? resolvedDomain,
         topic: procTarget,
         module: tree.module,
         exportName: tree.exportName ?? 'default',
@@ -664,23 +658,23 @@ async function prepareWasmOsTopic(
     // ~150 MiB of Nixpkgs directly into the page log during `tendril page new`.
     if (allowMinimalShell && !image) {
       const shellWasmBytes = new Uint8Array(readFileSync(join(wasmOsDir, 'artifacts', 'chronolog-shell.wasm')));
-      await createOs(app, { name: name!, domain, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
+      await createOs(app, { name: name!, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
     } else {
       try {
         await createOs(app, {
-          name: name!, domain, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, ...(image ? { image } : {}),
+          name: name!, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, ...(image ? { image } : {}),
           ...(alsoBind ? { alsoBind } : {}),
         });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (!allowMinimalShell || !message.startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
         const shellWasmBytes = new Uint8Array(readFileSync(join(wasmOsDir, 'artifacts', 'chronolog-shell.wasm')));
-        await createOs(app, { name: name!, domain, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
+        await createOs(app, { name: name!, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
       }
     }
   } else if (image) {
     // A log bound with an older image gets this one; its state and settings stay.
-    await os.upgradeOs(app, { name: name!, domain, image });
+    await os.upgradeOs(app, { name: name!, image });
   } else if (!allowMinimalShell) {
     await upgradeWasmOsTopic(app, { name, domain, ...(sudo ? { sudo } : {}) }, { callerDir });
   }
@@ -793,21 +787,20 @@ const PROC_TREE = 'chronolog/proc-tree';
 /** A process tree's `bindTopic` parameters: it may run `descriptors`. */
 function procTreeBinding({
   topic,
-  domain,
   module,
   std,
   descriptors,
   allowPublicWrite,
 }: {
   topic: string;
-  domain: string;
+  domain?: string;
   module: string;
   std: Record<string, string>;
   descriptors: string[];
   allowPublicWrite: boolean;
 }): BindTopicParams {
   return {
-    domain, topic, module, imports: std,
+    topic, module, imports: std,
     config: {
       takesFrom: COMMAND_SENDERS,
       ...RUN_CLOCK,
@@ -858,7 +851,6 @@ export async function ensureProcTreeTopic(
     if (missingDescs.length > 0 || (!newer && (existing.module !== module || tree !== std[PROC_TREE]))) {
       const merged = [...new Set([...currentDescs, ...descriptors])];
       const bound = await app.session.bindTopic({
-        domain: resolvedDomain,
         topic,
         module: newer ? existing.module : module,
         imports: newer ? existing.imports : std,
@@ -884,13 +876,12 @@ export async function ensureSourceRepoTopic(
   app: LogApplicationSession,
   { topic, domain = null, allowPublicPush = true }: { topic: string; domain?: string | null; allowPublicPush?: boolean },
 ): Promise<void> {
-  const resolvedDomain = resolveSandboxDomain(app, domain, 'vfs', topic);
+  resolveSandboxDomain(app, domain, 'vfs', topic);
   if (!app.session.authority?.latest().registers.bindings?.has(topic)) {
     const std = await seedStandardModules(app.cas);
     const sourceMod = std['chronolog/source'];
     if (!sourceMod) throw new Error('SOURCE_REPO_MODULE_MISSING');
     const bound = await app.session.bindTopic({
-      domain: resolvedDomain,
       topic,
       module: sourceMod,
       exportName: 'sourceRepo',
@@ -944,14 +935,14 @@ export async function provisionDeclarativeSandbox(
   // bound yet, together: one authority fact for all of them
   const binds: Array<{ code: string; params: BindTopicParams }> = initialBindings.map(params => ({ code: 'PAGE_BIND_FAILED', params }));
   const pageDrive = initialBindings.some(binding => binding.topic === drive);
-  if (!pageDrive && !bindings()?.has(drive) && std['chronolog/vfs']) binds.push({ code: 'VFS_BIND_FAILED', params: { domain, topic: drive, module: std['chronolog/vfs'], imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
+  if (!pageDrive && !bindings()?.has(drive) && std['chronolog/vfs']) binds.push({ code: 'VFS_BIND_FAILED', params: { topic: drive, module: std['chronolog/vfs'], imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
   const declaredTopics = Array.isArray(spec.topics) ? spec.topics : [];
   for (const t of declaredTopics) {
     if (typeof t !== 'string' || !t || t === drive || bindings()?.has(t) || binds.some(b => b.params.topic === t)) continue;
     if ((t === 'source' || t.startsWith('source/')) && std['chronolog/source']) {
-      binds.push({ code: 'SOURCE_REPO_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: { allowPublicPush: true, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
+      binds.push({ code: 'SOURCE_REPO_BIND_FAILED', params: { topic: t, module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: { allowPublicPush: true, takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
     } else if ((t === 'db' || t.startsWith('db/')) && std['chronolog/sql']) {
-      binds.push({ code: 'SQL_BIND_FAILED', params: { domain, topic: t, module: std['chronolog/sql'], imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
+      binds.push({ code: 'SQL_BIND_FAILED', params: { topic: t, module: std['chronolog/sql'], imports: std, config: { takesFrom: COMMAND_SENDERS, ...RUN_CLOCK } } });
     }
   }
   const wasmOsDir = resolveWasmOsDir({ callerDir });
@@ -974,7 +965,7 @@ export async function provisionDeclarativeSandbox(
       if (bound.ok === false && entry) throw new Error(`${entry.code}:${entry.params.topic}:${bound.code ?? 'refused'}`);
     }
   };
-  const drivePlaced = pageDrive || app.session.domainOfTopic?.(drive) === domain;
+  const drivePlaced = pageDrive || app.session.domainOf?.(drive) === domain;
   const defer = binds.length > 0 && (bindings()?.has(drive) || (batchSeed && drivePlaced)) && !bindings()?.has(osTopic(name));
   if (!defer) await bindRemaining();
 
@@ -1020,7 +1011,7 @@ export async function provisionDeclarativeSandbox(
     ...(Number.isSafeInteger(spec.limits?.maxFuel) ? { maxFuel: spec.limits?.maxFuel } : {}),
   };
   const wantsProcs = (jobs: readonly string[]): boolean => apps.length > 0 || jobs.length > 0 || treeFamily || declaredTopics.includes('procs');
-  const procDomain = app.session.domainOfTopic?.(procOptions.topic);
+  const procDomain = app.session.domainOf?.(procOptions.topic);
   const packageOptions: PackageOptions = {
     installBuilder: spec.installBuilder !== false,
     installSdk: spec.installSdk !== false,

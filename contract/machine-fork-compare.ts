@@ -64,13 +64,10 @@ export interface RunSpeculativeMachineForksResult {
  */
 export async function runSpeculativeMachineForks(
   session: SandboxSession,
-  { domain = null, topic = undefined, drive = 'vfs', candidates = [] }: RunSpeculativeMachineForksOptions = {},
+  { domain: _domain = null, topic = undefined, drive = 'vfs', candidates = [] }: RunSpeculativeMachineForksOptions = {},
   { prepareEntries = null }: { prepareEntries?: PrepareEntries | null } = {},
 ): Promise<RunSpeculativeMachineForksResult> {
   const started = Date.now();
-  const targetDomain = domain
-    ?? session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain
-    ?? session?.genesis?.domains?.[0]?.domain;
   if (typeof session?.branch !== 'function') {
     throw Object.assign(new Error('Speculative machine forks require a session supporting session.branch().'), { code: 'machine_fork_unsupported' });
   }
@@ -84,7 +81,7 @@ export async function runSpeculativeMachineForks(
   const evaluate = async (cand: MachineForkCandidate, idx: number): Promise<MachineForkOutcome> => {
     const label = String(cand?.label || `fork-${idx + 1}`);
     const t0 = Date.now();
-    const branch = await session.branch({ domain: targetDomain });
+    const branch = await session.branch();
     try {
       const edits: readonly { path: string; text?: string }[] = Array.isArray(cand?.edits) ? cand.edits : [];
       if (edits.length > 0) {
@@ -110,7 +107,6 @@ export async function runSpeculativeMachineForks(
       if (typeof cand?.cmd === 'string' && cand.cmd.trim()) {
         cmdResult = await execOsSandbox(branch, {
           topic: osTopic,
-          domain: targetDomain,
           cmd: cand.cmd.trim(),
           ephemeral: 'always',
         });
@@ -120,7 +116,6 @@ export async function runSpeculativeMachineForks(
       if (cand?.testKind || (Array.isArray(cand?.testFiles) && cand.testFiles.length > 0)) {
         testReceipt = await runSandboxTestSuite(branch, {
           topic: osTopic,
-          domain: targetDomain,
           drive,
           pageDir: cand.pageDir ?? '/mnt/shared',
           kind: cand.testKind ?? 'auto',
@@ -133,7 +128,6 @@ export async function runSpeculativeMachineForks(
       if (cand?.buildPageDir) {
         buildResult = await runSandboxPageBuild(branch, {
           topic: osTopic,
-          domain: targetDomain,
           drive,
           pageDir: cand.buildPageDir,
           preview: true,

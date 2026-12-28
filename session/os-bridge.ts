@@ -16,8 +16,27 @@
  */
 
 import type { LogSubmission } from '@chronolog/peer-session/log-service';
-import { isOsRunModifying } from '@chronolog/wasm-os/browser';
 import { readRunOutput } from '@chronolog/wasm-os/run-output';
+
+function isOsRunModifying(
+  simState: { readonly accounts?: Record<string, unknown> | null } | null | undefined,
+  outcome: { readonly applies?: readonly unknown[]; readonly result?: { readonly sudo?: unknown } | null } | null | undefined,
+  beforeState: { readonly count?: number; readonly accounts?: Record<string, unknown> | null } | null = null,
+): boolean {
+  if (!simState || typeof simState !== 'object') return false;
+  if ((outcome?.applies?.length ?? 0) > 0) return true;
+  if (typeof outcome?.result?.sudo === 'string') return true;
+  const beforeAccounts = typeof beforeState?.count === 'number'
+    ? beforeState.count
+    : beforeState?.accounts && typeof beforeState.accounts === 'object'
+      ? Object.keys(beforeState.accounts).length
+      : null;
+  const afterAccounts = simState.accounts && typeof simState.accounts === 'object'
+    ? Object.keys(simState.accounts).length
+    : null;
+  if (beforeAccounts !== null && afterAccounts !== null && afterAccounts > beforeAccounts) return true;
+  return false;
+}
 import { isStopError, withStops } from '../contract/page-stops.ts';
 import { asksForRoot, ROOT_VOTE_ENV } from '../contract/root-vote.ts';
 import { inferChronologWriteTopics, shellQuote } from '../contract/sandbox-tools.ts';
@@ -240,8 +259,8 @@ export function createOsBridge(
   const activeUrls = new Set<string>();
   const knownDirs = new Set<string>();
   let directoryHead: string | undefined;
-  const activeWriteTopics = typeof session.session?.domainOfTopic === 'function'
-    ? writeTopics.filter((t) => session.session?.domainOfTopic?.(t) === domain)
+  const activeWriteTopics = typeof session.session?.domainOf === 'function'
+    ? writeTopics.filter((t) => session.session?.domainOf?.(t) === domain)
     : [...writeTopics];
 
   const queryWithView = async (targetTopic: string, input: unknown): Promise<unknown> => {
@@ -967,7 +986,6 @@ export function createOsBridge(
           : submission;
         op = await raceAbort(session.submit({
           ...submitBase,
-          attest,
           ...(signal ? { signal } : {}),
         }));
         done = await raceAbort(op.materialized(signal ? { signal } : {}));
@@ -1041,7 +1059,7 @@ export function createOsBridge(
   // `signal` aborts the write while this device prepares it (a one-shot run on a run lane stops at once).
   const procSubmit = async (
     updates: readonly ProcUpdate[],
-    { attest = true, operationId = null, expects = undefined, from = undefined, signal = undefined }: ProcSubmitOptions = {},
+    { operationId = null, expects = undefined, signal = undefined }: ProcSubmitOptions = {},
   ): Promise<OsWriteOutcome> => {
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
     const done = await track(id, async () => {
@@ -1049,14 +1067,13 @@ export function createOsBridge(
         ...(signal ? { signal } : {}),
         domain,
         operationId: id,
-        ...(from !== undefined ? { from: from as LogSubmission['from'] } : {}),
         ...(expects !== undefined && expects.length > 0 ? { expects } : {}),
         updates: updates as LogSubmission['updates'],
       };
       // Tried again under its id, a write that was sent answers as it did
       const sent = operationId === null ? null : await session.operations?.get(operationId);
       if (sent) return sent;
-      return session.submit({ ...submission, attest });
+      return session.submit(submission);
     });
     if (done.outcome !== 'accepted') {
       const placeholder = (code: string): boolean =>

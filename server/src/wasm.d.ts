@@ -22,3 +22,13 @@ declare module '@chronolog/peer-session/state-tree.wasm' {
   const mod: WebAssembly.Module;
   export default mod;
 }
+
+declare module '@chronolog/peer-session/quickjs.wasm' {
+  const mod: WebAssembly.Module;
+  export default mod;
+}
+
+declare module '@chronolog/peer-session/rights.wasm' {
+  const mod: WebAssembly.Module;
+  export default mod;
+}

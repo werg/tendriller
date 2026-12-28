@@ -83,7 +83,7 @@ async function openDesktop(t: TestContext, program = 'awk') {
   const identity = createLogIdentity();
   const genesis = await createLog(host, {
     creator: identity,
-    domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/desktop', 'procs'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -92,7 +92,7 @@ async function openDesktop(t: TestContext, program = 'awk') {
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     prefetch: false,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
@@ -163,7 +163,7 @@ test('files a real program writes are there: at its start, after running for a w
   assert.equal((await shared.file('/long.txt'))?.text, 'hi\n');
   assert.equal((await shared.file('/long.txt'))?.version, 1, 'written once');
 
-  const branch = await app.branch({ domain: 'os', shared: false, follow: false });
+  const branch = await app.branch({ shared: false, follow: false });
   t.after(() => branch.close());
   const own = reader(branch as unknown as { query(topic: string, input: object): Promise<unknown> });
   const device = branch as unknown as Parameters<typeof submitPrivate>[0];

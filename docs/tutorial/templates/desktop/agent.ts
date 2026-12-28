@@ -2,24 +2,13 @@
 // new devices. It runs no process, network, compute or build service: every
 // browser runs its own operations.
 import { openNativePage } from '@tendriller/kit/native-page';
-import { guestsOf } from '@tendriller/kit/helpers/local-sandbox';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
-import { roomTemplatePermissions } from '@tendriller/kit/helpers/provisional-proc';
-import { importWasmOs, upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
+import { upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
 import type { PageContext } from '@tendriller/kit/local';
 import type { OsSubmission } from '@chronolog/wasm-os/shapes';
 import { definition, imports, resolveDesktopDomain, topics } from './domain.ts';
 import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.ts';
-import { vfsGuardedApp } from './vfs-guarded-app.ts';
 export { definition, imports, topics };
-
-interface WarmResult {
-  error?: unknown;
-  skipped?: string;
-  ready?: boolean;
-  pid?: string;
-  reused?: boolean;
-}
 
 function reportFailure(context: PageContext, code: string, error: unknown): void {
   if (!context.report) { console.error(code, error); return; }
@@ -67,44 +56,11 @@ export const openPage = async (context: PageContext) => {
             }
           }
         } catch (error) { reportFailure(context, 'python_kernel_register_failed', error); }
-        const tplPerms = roomTemplatePermissions(guestsOf(owner.app));
-        const [{ ensureWarmNotebookKernel }, { ensureWarmProgramTemplates }] = await Promise.all([
-          importWasmOs('notebook-kernel.mjs', { callerDir: import.meta.dirname }),
-          importWasmOs('proc-templates.mjs', { callerDir: import.meta.dirname }),
-        ]);
-        try {
-          const kernel = await ensureWarmNotebookKernel(owner.app, { permissions: tplPerms }) as WarmResult | null | undefined;
-          if (kernel?.skipped || kernel?.ready === false) context.report?.({ state: 'notebook_kernel_warm_skipped', message: kernel.skipped ?? 'Kernel did not reach its prompt.' });
-          else if (kernel?.pid && !kernel.reused && kernel.ready) context.report?.({ state: 'notebook_kernel_warmed', pid: kernel.pid });
-        } catch (error) { reportFailure(context, 'notebook_kernel_warm_failed', error); }
-        // Prewarm writes assume `vfs` as it stands (vfs-guarded-app.mjs); a stale one is refused and
-        // retried once on fresh `vfs`.
-        const desktopDomain = resolveDesktopDomain(owner.app.session);
-        const guardedApp = vfsGuardedApp(owner.app, desktopDomain);
-        let warmed: Record<string, WarmResult | undefined> = {};
-        for (let attempt = 0; attempt < 2; attempt++) {
-          let assumptionFailed = false;
-          warmed = await ensureWarmProgramTemplates(guardedApp, {
-            jobs: ['python3'],
-            permissions: tplPerms,
-            onError: (name: string, error: unknown) => {
-              if (String((error as Error | undefined)?.message ?? error).includes('ASSUMPTION_FAILED') && attempt === 0) {
-                assumptionFailed = true;
-                return;
-              }
-              reportFailure(context, `${name}_warm_failed`, error);
-            },
-          }) as Record<string, WarmResult | undefined>;
-          if (!assumptionFailed) break;
-          await owner.app.sync?.();
-        }
-        for (const [name, res] of Object.entries(warmed)) {
-          if (res?.error) continue;
-          if (res?.skipped || res?.ready === false) context.report?.({ state: `${name}_warm_skipped`, message: res.skipped ?? `${name} did not reach its prompt.` });
-          else if (res?.pid && !res.reused && res.ready) context.report?.({ state: name === 'python3' ? 'python_repl_warmed' : `${name}_warmed`, pid: res.pid });
-        }
+        // Shared room process templates were removed in `@chronolog/wasm-os@0.20.0`;
+        // clients warm launches locally via `startAhead`.
         // Publish a primary-domain checkpoint once the setup/warm-template entries reach a final cut so
         // cold visitors boot straight from a verified checkpoint bundle (zero historical replay).
+        const desktopDomain = resolveDesktopDomain(owner.app.session);
         const ensureOsCheckpoint = async (attempt = 0): Promise<void> => {
           try {
             if (owner.app.status?.phase === 'closed') return;

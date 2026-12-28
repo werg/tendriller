@@ -14,7 +14,6 @@ import { contentListNodes, putBlobDag, readBlobDag, seedStandardModules } from '
 import { admissionExtensions } from '../../session/log-admission.ts';
 import { connectPageOwner } from '../../session/native.ts';
 import { sourceExtensions } from '../../session/log-source.ts';
-import { PAGE_SOURCE_TOPIC } from '../../session/log-page.ts';
 import { createSourceRepo } from '../../contract/source.ts';
 import { buildVfsCasWriteFacts, readDriveFileList, registerVfsCasAdapter, resolveVfsBlobUploader } from '../../contract/vfs-write-tree.ts';
 import type { Thrown } from './helpers/present.ts';
@@ -47,7 +46,7 @@ async function page(t: TestContext, { privateLog = false }: { privateLog?: boole
   });
   const owner = createLogIdentity();
   const content = privateLog ? { group: Array.from(crypto.getRandomValues(new Uint8Array(32)), b => b.toString(16).padStart(2, '0')).join('') } : 'public';
-  const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics: ['vfs', PAGE_SOURCE_TOPIC] }] });
+  const genesis = await createLog(service, { creator: owner, settings: { '/': { readers: content } } });
   const device = async (identity = owner) => {
     const app = await LogApplicationSession.open({
       genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
@@ -123,7 +122,7 @@ test('a file named __proto__ is refused by a push, not dropped, and listed by na
   const entries = Array.from({ length: 8 }, (_, i) => ({ path: `/mnt/d/${i === 0 ? '__proto__' : `f${i}`}`, text: `n${i}` }));
   const { app } = writer;
   const imports = await seedStandardModules(app.cas);
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: imports['chronolog/vfs'], imports })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports })).ok, true);
   await app.sync();
   const uploader = await resolveVfsBlobUploader(app, { domain: 'app' });
   const { facts } = await buildVfsCasWriteFacts(entries, { ...uploader, vfsTopic: 'vfs' });

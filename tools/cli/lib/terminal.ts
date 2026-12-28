@@ -37,7 +37,7 @@ export async function openDesktopUrl(
   { signal, local, readOnly }: { signal?: AbortSignal; local?: string | boolean; readOnly?: boolean } = {},
 ) {
   const base = new URL(desktopUrl(url));
-  const [{ openLogPage }, { pageSession }, { MemoryBytesStore, createBuiltinRuntime, sqliteProvider, machineProvider }] = await Promise.all([
+  const [{ openLogPage }, { pageSession }, { MemoryBytesStore, createBuiltinRuntime, sqliteProvider }] = await Promise.all([
     import('@tendriller/core/log-page'),
     import('@tendriller/core/page-session'),
     import('@chronolog/peer-session/log-service'),
@@ -58,17 +58,17 @@ export async function openDesktopUrl(
     try { await app?.close(); } finally { await dispatcher?.close(); }
   };
   // The kit's jets are typed against the Chronolog OS checkout's own install of peer-session.
-  let jetRegistry: OpenLogPageOptions['jetRegistry'];
+  let finalityJets: OpenLogPageOptions['finalityJets'];
   if (process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0') {
-    jetRegistry = (await import('@tendriller/kit/helpers/native-jets').then(m => m.nativeJets()).catch(() => undefined)) as unknown as typeof jetRegistry;
+    finalityJets = (await import('@tendriller/kit/helpers/native-jets').then(m => m.nativeJets()).catch(() => undefined)) as unknown as typeof finalityJets;
   }
   try {
     ({ app } = await openLogPage({
       base: base.href,
       signal,
       store: new MemoryBytesStore(),
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
-      ...(jetRegistry ? { jetRegistry } : {}),
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
+      ...(finalityJets ? { finalityJets } : {}),
       topicAffinity: { mode: 'focused', always: ['wm', 'vfs', 'os/desktop', 'os/journals', 'agent/message', 'agent/chat'] },
       derive: 'submitters',
       prefetch: false,
@@ -164,21 +164,24 @@ export async function runLine(
       publishing.catch(() => {});
     },
     get content() { return session.content; },
+    readView: () => session.readView(),
+    simulate: (spec: Parameters<Parameters<typeof runOnOs>[0]['simulate']>[0]) => session.simulate(spec as unknown as Record<string, unknown>) as ReturnType<Parameters<typeof runOnOs>[0]['simulate']>,
+    onChange: (listener: Parameters<Parameters<typeof runOnOs>[0]['onChange']>[0]) => session.onChange?.(listener as unknown as (change: unknown) => void) ?? (() => {}),
     submit: async (spec: Parameters<Parameters<typeof runOnOs>[0]['submit']>[0]) => {
       const submitted = await session.submit(stream ? { ...spec, updates: [...spec.updates, update('os/journals', 'record', { stream })] } : spec);
       operation = submitted;
       // `runOnOs` awaits only the fold of what it submitted.
       return tracker ? ({ materialized: () => tracker.materialized(submitted) } as typeof submitted) : submitted;
     },
-    query: async (name: string, request: Record<string, unknown>) => {
-      const row = await session.query(name, { ...request, operationId: receipt }) as typeof resultRow;
+    query: async <T = unknown>(name: string, request?: unknown): Promise<T> => {
+      const row = await session.query(name, { ...(request as Record<string, unknown> | undefined), operationId: receipt }) as typeof resultRow;
       if (row && row.operationId !== receipt) throw Error('Unexpected OS receipt.');
       resultRow = row;
-      return row;
+      return row as T;
     },
   };
   try {
-    const run = await runOnOs(adapter, { ...options, ...(asksForRoot(options.cmd, options.argv) ? { env: { ...ROOT_VOTE_ENV } } : {}), name: 'desktop', writes: ['mail', 'sudo'], operationId, ephemeral: 'never', attest: true });
+    const run = await runOnOs(adapter, { ...options, ...(asksForRoot(options.cmd, options.argv) ? { env: { ...ROOT_VOTE_ENV } } : {}), name: 'desktop', writes: ['mail', 'sudo'], operationId });
     if (!Number.isInteger(run.result?.exitCode)) throw Error(run.code ?? 'Missing OS result.');
     const result = run.result as NonNullable<typeof run.result>;
     tracking?.onResult?.(result);

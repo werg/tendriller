@@ -1,9 +1,9 @@
 // Node only. A page, manifest or command must never choose a native library.
 import { isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { JetRegistry } from '@chronolog/peer-session/kernel';
+import { VerifierJetRegistry } from '@chronolog/peer-session/kernel';
 
-export async function nativeJets(env: NodeJS.ProcessEnv = process.env): Promise<JetRegistry | undefined> {
+export async function nativeJets(env: NodeJS.ProcessEnv = process.env): Promise<VerifierJetRegistry | undefined> {
   const path = env.CHRONOLOG_WASI_JET;
   if (!path || path === '0' || path === 'false' || env.CHRONOLOG_JETS === '0') return undefined;
   const programHashes = [...new Set((env.CHRONOLOG_WASI_PROGRAMS || '').split(',').map(s => s.trim()))];
@@ -18,13 +18,13 @@ export async function nativeJets(env: NodeJS.ProcessEnv = process.env): Promise<
       'Expected an absolute local WASI jet module, pinned SHA-256 programs and audit rate in [0,1].',
     );
   }
-  const registry = new JetRegistry({ auditSampleRate });
+  const registry = new VerifierJetRegistry({ auditSampleRate });
   const { registerJets } = (await import(pathToFileURL(path).href)) as {
-    registerJets: (registry: JetRegistry, options: { programHashes: string[] }) => unknown;
+    registerJets: (registry: VerifierJetRegistry, options: { programHashes: string[] }) => unknown;
   };
   await registerJets(registry, { programHashes });
   for (const hash of programHashes) {
-    if (!registry.resolve(hash, { profileId: 'wasi-proc-v3' })) {
+    if (!registry.resolve(hash)) {
       throw Error('WASI jet did not register the pinned program.');
     }
   }

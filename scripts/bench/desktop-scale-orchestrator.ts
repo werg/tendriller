@@ -30,7 +30,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { imports as desktopImports } from '../../docs/tutorial/templates/desktop/domain.ts';
-import { DESKTOP_ALWAYS_TOPICS, createSharedBuiltins, openDesktopPeer } from './desktop-peer-client.ts';
+import { createSharedBuiltins, openDesktopPeer } from './desktop-peer-client.ts';
 
 interface MemSnapshot {
   rssMb: number;
@@ -231,14 +231,11 @@ async function runSelfContainedScale(): Promise<void> {
   const settlement = notaryPolicy(notaryId.publicKeyHex, { quietMs: SLACK, intervalMs: 0 });
 
   const coldTopics = Array.from({ length: COLD_TOPIC_COUNT }, (_, i) => `proc-tree/hist-${String(i).padStart(3, '0')}`);
-  const allOsTopics = [...DESKTOP_ALWAYS_TOPICS, ...coldTopics];
+  void coldTopics;
   const genesis = await createLog(host, {
     creator: ownerId,
     finality: settlement,
-    domains: [
-      { domain: 'app', isDefaultDomain: true, topics: ['home'] },
-      { domain: 'os', isDefaultDomain: false, topics: allOsTopics },
-    ],
+    settings: { '/': { readers: 'public' } },
   });
 
   // Provision real Desktop WM, real Chronolog VFS, and historical proc-tree/* topics.
@@ -246,9 +243,9 @@ async function runSelfContainedScale(): Promise<void> {
   const stdImports = await seedStandardModules(setupCas);
   const setup = new LogSession({
     logId: genesis.logId,
+    genesis,
     identity: ownerId,
     host,
-    domains: genesis.domains,
     modules: { cas: setupCas, sandbox: new QuickJsSandbox() },
     now,
   });
@@ -260,14 +257,14 @@ async function runSelfContainedScale(): Promise<void> {
   const histModRef = `cas:sha256-${await setupCas.put(new TextEncoder().encode(HIST_PROC_MODULE), [], 'public')}`;
   const simpleModRef = `cas:sha256-${await setupCas.put(new TextEncoder().encode(SIMPLE_TOPIC_MODULE), [], 'public')}`;
 
-  await setup.bindTopic({ domain: 'app', topic: 'home', module: simpleModRef, initialState: { count: 0, last: null } });
-  await setup.bindTopic({ domain: 'os', topic: 'wm', module: wmModRef, imports: stdImports, initialState: null });
-  await setup.bindTopic({ domain: 'os', topic: 'vfs', module: stdImports['chronolog/vfs'], imports: stdImports, config: { allowPublicWrite: true } });
+  await setup.bindTopic({ topic: 'home', module: simpleModRef, initialState: { count: 0, last: null } });
+  await setup.bindTopic({ topic: 'wm', module: wmModRef, imports: stdImports, initialState: null });
+  await setup.bindTopic({ topic: 'vfs', module: stdImports['chronolog/vfs'], imports: stdImports, config: { allowPublicWrite: true } });
   for (const t of ['os/desktop', 'os/journals', 'accounts', 'runs']) {
-    await setup.bindTopic({ domain: 'os', topic: t, module: simpleModRef, initialState: { count: 0, last: null } });
+    await setup.bindTopic({ topic: t, module: simpleModRef, initialState: { count: 0, last: null } });
   }
   for (const t of coldTopics) {
-    await setup.bindTopic({ domain: 'os', topic: t, module: histModRef, initialState: { pid: t, steps: 0, chunks: [], status: 'running' } });
+    await setup.bindTopic({ topic: t, module: histModRef, initialState: { pid: t, steps: 0, chunks: [], status: 'running' } });
   }
 
   // Admit all peers (writers get 'writer', readers get 'reader') so they mirror real members.

@@ -51,14 +51,14 @@ export interface SentWrite {
 export interface StagedResult {
   outcomes: readonly { outcome: string; reason?: string | null; result?: unknown }[];
   accepted?: boolean;
-  factId?: string;
+  factId?: string | null;
   states?: Readonly<Record<string, unknown>>;
 }
 
 /** An in-memory fork of one log domain. */
 export interface Fork {
   pending: readonly { factId: string }[];
-  publish(options: { attest: boolean }): Promise<readonly { operationId?: string; id?: string }[]>;
+  publish(options?: { readonly indices?: readonly number[] }): Promise<readonly { operationId?: string; id?: string }[]>;
   close(): Promise<unknown>;
   query(topic: string, input: object): Promise<unknown>;
   submit(request: { updates: Update[] }): Promise<StagedResult>;
@@ -67,7 +67,7 @@ export interface Fork {
 
 /** The attached page session, as far as these tools use it. */
 export interface ComputerSession {
-  branch(options: { domain: string; shared: boolean; follow: boolean }): Promise<Fork>;
+  branch(options: { domain?: string; shared: boolean; follow: boolean }): Promise<Fork>;
   sync(): Promise<unknown>;
   query(topic: string, input: object): Promise<unknown>;
   simulate(request: { updates: Update[] }): Promise<StagedResult>;
@@ -82,7 +82,7 @@ export interface ComputerSession {
 }
 
 export interface Change {
-  factId?: string;
+  factId?: string | null;
   topic: string;
   command: string;
   writes: { command?: string; path?: string }[];
@@ -252,7 +252,7 @@ async function promote(session: ComputerSession, forks: Forks, id: string, entry
   // Retiring the handle prevents a blind second publish of the same command sequence.
   let operations: readonly { operationId?: string; id?: string }[];
   try {
-    operations = await log.publish({ attest: true });
+    operations = await log.publish();
   } catch (error) {
     throw fail('branch_publish_uncertain', 'Some writes may have landed. Inspect parent state before retrying. ' + (error as Error).message);
   } finally {
@@ -325,7 +325,7 @@ async function run(
     const firstUpdate = updates[0];
     if (!firstUpdate) throw invalid('No update to submit.');
     const change: Change = {
-      factId: result.factId,
+      factId: result.factId ?? undefined,
       topic,
       command: firstUpdate.command,
       writes: writes.slice(0, 128).map(item => ({ command: item.command ?? item.action, path: item.path ?? item.arguments?.path })),

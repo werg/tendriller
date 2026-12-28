@@ -27,7 +27,7 @@ async function app(open = true) {
     ]), null, 'test', { entry: 'index.html', beforeCommit: async () => {}, commit() {} });
   });
   const host = connectLogService(`${h.page_url.replace(/\/*$/u, '')}/_tendril/log`, { fetch: (input, init) => req(input, init) }), owner = createLogIdentity();
-  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['source'] }] });
+  const { logId } = await createLog(host, { creator: owner, creatorAccountId: h.account! });
   if (open) {
     const { entry, keys } = createAuthorityEntry({ logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
     await host.submitEntries(logId, { domain: 'authority', items: [{ entry, keys }] });

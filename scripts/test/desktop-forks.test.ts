@@ -4,9 +4,9 @@
 // same rules on a real page log: every replica alike, and a guest joins the recorded branch.
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { bindPageTopics, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import type { DomainLogGenesis } from '../../session/log-primitives.ts';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { setGrant } from '../../session/log-grants.ts';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.ts';
@@ -144,7 +144,7 @@ const settle = async (app: LogApplicationSession, ...updates: ReturnType<typeof 
   return done;
 };
 /** Visitors write in the unified Desktop domain without joining: a `writer` grant to `@anyone` on `domain:app`. */
-const openOsToGuests = (app: LogApplicationSession) => setGrant(app, '@anyone', 'writer', 'domain:app');
+const openOsToGuests = (app: LogApplicationSession) => setGrant(app, '@anyone', 'writer', 'topic:/');
 const TRUST = { mode: 'trust' as const, threshold: 1, trustedSigners: '*' as const };
 
 async function fixture(t: TestContext) {
@@ -155,12 +155,12 @@ async function fixture(t: TestContext) {
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: pageLogDomains(fake<Parameters<typeof pageLogDomains>[0]>({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false })),
+    settings: pageLogSettings(fake<Parameters<typeof pageLogSettings>[0]>({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false })),
   });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: NonNullable<Parameters<typeof LogApplicationSession.open>[0]['derive']>['policy'] = { mode: 'execute' }): Promise<LogApplicationSession> {
     const app = await LogApplicationSession.open({
-      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy },
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
     });
     t.after(() => app.close());
     await app.sync();
@@ -191,7 +191,7 @@ const readText = async (app: QueryableApp, path: string): Promise<string | undef
 test('a recorded fork opens for a guest on its shared branch; the rules hold on every replica, warm and cold', async t => {
   const { owner, open } = await fixture(t);
   // A shared branch of the whole computer, changed on the branch only
-  const branch = await owner.branch({ domain: 'app', shared: true });
+  const branch = await owner.branch({ shared: true });
   t.after(() => branch.close());
   assert.equal(typeof branch.logId, 'string');
   const wrote = await branch.submit({ updates: [update('vfs', 'writeFile', { path: '/shared/fork-only.txt', text: 'on the fork' })] });
@@ -203,7 +203,7 @@ test('a recorded fork opens for a guest on its shared branch; the rules hold on 
   // A guest finds it and opens the same branch; the present is untouched
   const guest = await open();
   const entry = ((await guest.query('wm', { query: 'wm', arguments: {} })) as { forks: Record<string, Omit<WmForkEntry, 'genesis'> & { genesis: DomainLogGenesis }> }).forks.f1;
-  const joined = await guest.joinBranch(entry.genesis, { domain: 'app' });
+  const joined = await guest.joinBranch(entry.genesis);
   t.after(() => joined.close());
   assert.equal(await readText(joined, '/shared/fork-only.txt'), 'on the fork', 'a guest reads the fork its record names');
   assert.equal((await readText(guest, '/shared/fork-only.txt').catch(() => null)) ?? null, null, 'the fork changes nothing in the present');

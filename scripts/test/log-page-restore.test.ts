@@ -13,9 +13,8 @@ import {
   decodeLogValue,
   encodeLogWire,
 } from '@chronolog/peer-session/log-service';
-import { giveAwayAgentCreation, openLogPage, syncOwnerRole, readPageBuilderPolicy } from '../../session/log-page.ts';
+import { giveAwayAgentCreation, openLogPage, syncOwnerRole } from '../../session/log-page.ts';
 import { setGuestDeciders } from '../../session/log-grants.ts';
-import type { SignedClaim } from '@chronolog/peer-session/kernel';
 import type { Thrown } from './helpers/present.ts';
 import { present } from './helpers/present.ts';
 
@@ -230,10 +229,8 @@ test('with no device holding the lost log, the owner starts the page over: a new
   for (const s of [fresh, back]) await s.app.close();
 });
 
-test('public pages can seed a builder quorum, audit and re-open as deferred workers', async () => {
+test('public pages can seed a builder quorum and re-open as deferred workers', async () => {
   const host = pageHost(), store = new MemoryBytesStore();
-  const { importSigningPrivateKey } = await import('@chronolog/peer-session');
-  const { claimId, createDerivationChallenge, signClaim } = await import('@chronolog/peer-session/kernel');
   const identities = [createLogIdentity(), createLogIdentity(), createLogIdentity()];
   const keys = identities.map(id => id.id);
   const builders = { builders: keys, threshold: 2 };
@@ -244,43 +241,23 @@ test('public pages can seed a builder quorum, audit and re-open as deferred work
   assert.equal(host.logId, null);
   const { app } = await openLogPage({ ...opts, privateLog: false, builders, compute: 'audit' });
   try {
-    assert.equal(app.jetDiagnostics().auditMode, true);
     const policy = await app.query('$builders', {}) as { builders: string[]; threshold: number };
     assert.deepEqual(policy.builders, keys.slice().sort());
     assert.equal(policy.threshold, 2);
     assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), []);
-    const refs = await Promise.all([0, 1, 2].map(n => app.cas.put(new Uint8Array([n]), [], 'public')));
-    await app.session.publishContent(refs);
-    const vote = async (id: ReturnType<typeof createLogIdentity>, i: number) => signClaim({ kind: 'build', drvRef: 'cas:sha256-' + refs[0],
-      outputRef: 'cas:sha256-' + refs[i], runtime: 'tendril-build' },
-      id.publicKeyHex, await importSigningPrivateKey(id.signingSeed, false));
     const submit = async (input: unknown) => (await app.submit({ updates: [{ topic: '$builders', input }] })).finalized();
     assert.equal((await submit({ action: 'prove', verified: { status: 'step-invalid' } })).outcome, 'rejected');
-    const [lie, a, b] = await Promise.all(identities.map((id, i) => vote(id, i ? 1 : 2)));
-    const challenge = { ...createDerivationChallenge(lie, a.payload.outputRef, app.publicKeyHex), challenger: app.id };
-    assert.equal((await submit(challenge)).outcome, 'accepted');
-    const attest = (claims: unknown[]) => submit({ action: 'attest', challenge: claimId(lie), claims });
-    assert.equal((await attest([a])).outcome, 'accepted');
-    assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), []);
-    assert.equal((await attest([b])).outcome, 'accepted');
-    assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), [keys[0]]);
-    assert.deepEqual((await readPageBuilderPolicy(app)).trustedSigners, new Set(keys.slice(1)));
-    assert.equal((await submit({ action: 'pardon', signer: keys[0] })).outcome, 'accepted');
-    assert.deepEqual(await app.query('$builders', { kind: 'distrusted' }), []);
-    assert.deepEqual((await readPageBuilderPolicy(app)).trustedSigners, new Set(keys));
     const change = await app.submit({ updates: [{ topic: '$builders', input: { action: 'configure', quorum: 3 } }] });
     assert.equal((await change.finalized()).outcome, 'accepted');
   } finally { await app.close(); }
   const worker = await openLogPage({ ...opts, compute: 'worker' });
   try {
-    assert.equal(worker.app.jetDiagnostics().auditMode, false);
     assert.equal((await worker.app.query('$builders', {}) as { quorum: number }).quorum, 3);
   } finally { await worker.app.close(); }
 });
 
-test('governed publication checks bytes, independent audits and the latest sanctions before signing', async t => {
-  const { importSigningPrivateKey } = await import('@chronolog/peer-session');
-  const { signClaim, putDerivationNode, putPackageDag } = await import('@chronolog/peer-session/kernel');
+test('detached claim verification and audit fail closed after detached claims retired in 0.9.0', async t => {
+  const { putDerivationNode, putPackageDag } = await import('@chronolog/peer-session/kernel');
   const { verifyPageBuild, auditPageBuild, publishSandboxBuild } = await import('../../session/sandbox-build.ts');
   const { preparePublication } = await import('../../session/publication.ts');
   const host = pageHost(), store = new MemoryBytesStore();
@@ -303,33 +280,17 @@ test('governed publication checks bytes, independent audits and the latest sanct
     limits: { maxMemoryBytes: 32 * 1024 * 1024, maxFuel: 50000 }, verifiable: true,
   });
   const runtime = 'quickjs-ng', outputRef = built.treeRoot;
-  const sign = async (identity: ReturnType<typeof createLogIdentity>, verdict?: 'approved' | 'revoked'): Promise<SignedClaim> =>
-    signClaim(
-      verdict ? { kind: 'audit', drvRef, outputRef, runtime, verdict } : { kind: 'build', drvRef, outputRef, runtime },
-      identity.publicKeyHex,
-      await importSigningPrivateKey(identity.signingSeed, false),
-    );
-  const [a, b, c] = await Promise.all([sign(one), sign(two), sign(audit, 'approved')]);
-  const check = (claims: readonly SignedClaim[]) => verifyPageBuild(app, { claims, drvRef, outputRef, runtime });
-  // A build claim is trusted only under the page's final builder policy (never a provisional one)
-  // The host signs its closing anchor once the window after the last entry has passed
-  const buildersDomain = present(app.session.domainOfTopic('$builders')), deadline = Date.now() + 30_000;
+  // Wait for final builder policy on the root domain
+  const deadline = Date.now() + 30_000;
   for (;;) {
     await host.service.vote();
     await app.sync();
-    if ((await app.session.queryFinal(buildersDomain, '$builders', {})).kind === 'final') break;
+    if ((await app.session.queryFinal('$builders', {})).kind === 'final') break;
     assert.ok(Date.now() < deadline, 'the builder policy becomes final');
     await new Promise(resolve => setTimeout(resolve, 250));
   }
-  assert.equal((await check([a, b, c])).builders.length, 2);
-  await assert.rejects(check([a, a, c]), /THRESHOLD_UNMET/u);
-  await assert.rejects(check([a, b]), /AUDIT_REQUIRED/u);
-  await assert.rejects(check([a, b, c, await sign(audit, 'revoked')]), /COMPUTE_REVOKED/u);
-  await assert.rejects(check([a, { ...b, signer: a.signer }, c]), /INVALID_CLAIM/u);
-  const { challenge: rawChallenge } = await auditPageBuild(app, a);
-  const challenge = present(rawChallenge);
-  assert.equal(challenge.claimedOutput, outputRef);
-  assert.notEqual(challenge.recomputedOutput, outputRef);
+  await assert.rejects(verifyPageBuild(app, { claims: [], drvRef, outputRef, runtime }), { code: 'COMPUTE_CLAIMS_ON_LOG' });
+  await assert.rejects(auditPageBuild(app, {}), { code: 'COMPUTE_CLAIMS_ON_LOG' });
   const calls: string[] = [];
   const signed: { treeRoot?: string }[] = [];
   const session = Object.create(app, { publishRelease: { value: async (value: { treeRoot?: string }) => { signed.push(value); } } });
@@ -342,26 +303,12 @@ test('governed publication checks bytes, independent audits and the latest sanct
     calls.push(path);
     return path === '/log/page' ? { logId: app.logId } : { missing: [] };
   };
-  const publish = (build: typeof built, send: typeof request) => publishSandboxBuild({ session: owner, request: send, built: build,
-    verification: { claims: [a, b, c], drvRef, runtime } });
-  await assert.rejects(publish({ ...built, assets: [{ ...pub.assets[0], bytes: btoa('changed') }] }, request),
-    /TREE_MISMATCH/u);
+  await assert.rejects(
+    publishSandboxBuild({ session: owner, request, built, verification: { claims: [], drvRef, runtime } }),
+    { code: 'COMPUTE_CLAIMS_ON_LOG' },
+  );
   assert.deepEqual(calls, []);
-  await publish(built, request);
-  assert.equal(signed.length, 1);
-  assert.equal(signed[0].treeRoot, built.treeRoot);
-  // The challenge reaches the log between upload and authorization to sign.
-  const { putBlobDag } = await import('@chronolog/peer-session/kernel');
-  await putBlobDag(app.cas, pub.blobs[0], 'public');
-  await app.cas.put(pub.tree.bytes, pub.tree.links, 'public');
-  await assert.rejects(publish(built, async path => {
-    if (path === '/log/assets') {
-      const op = await app.submit({ updates: [{ topic: '$builders', input: challenge }] });
-      assert.equal((await op.finalized()).outcome, 'accepted');
-    }
-    return request(path);
-  }), /COMPUTE_DISPUTED/u);
-  assert.equal(signed.length, 1);
+  assert.equal(signed.length, 0);
 });
 
 test('after handing the page to a person the creating agent keeps its copy and waits; a device of theirs restores the log', async t => {

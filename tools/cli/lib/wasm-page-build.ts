@@ -57,21 +57,19 @@ async function startBuilder(root: string | undefined, workspaceRoot: string | un
   ] = await Promise.all([import('@chronolog/peer-session/log-service'), os('os.mjs'), os('packages.mjs'), import('@chronolog/peer-session/kernel')]);
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, domains: [
-    { domain: 'build', isDefaultDomain: true, topics: ['os/build', 'vfs'] },
-  ] });
+  const genesis = await createLog(host, { creator: identity, settings: { '/': { readers: 'public' } } });
   const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(),
     // The kit's jets are typed against the Chronolog OS checkout's own install of peer-session
-    jetRegistry: ((process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0')
+    finalityJets: ((process.env.CHRONOLOG_WASI_JET !== '0' && process.env.CHRONOLOG_JETS !== '0')
       ? await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined)
-      : undefined) as unknown as Parameters<typeof PeerLogApplicationSession.open>[0]['jetRegistry'],
-    syncIntervalMs: 0, derive: { policy: { mode: 'execute' }, attest: false } });
+      : undefined) as unknown as Parameters<typeof PeerLogApplicationSession.open>[0]['finalityJets'],
+    syncIntervalMs: 0, derive: { policy: { mode: 'execute' } } });
   try {
     await app.sync();
     const imports = await seedStandardModules(app.cas);
     const vfsModule = imports['chronolog/vfs'];
     if (!vfsModule) throw error('Missing chronolog/vfs module.');
-    const binding = await app.session.bindTopic({ domain: 'build', topic: 'vfs', module: vfsModule, imports, config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
+    const binding = await app.session.bindTopic({ topic: 'vfs', module: vfsModule, imports, config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
     if (!binding.ok) throw error('Could not bind build VFS.');
     await app.sync();
     const tool = readStarterPackageBytes('tendril-build');
@@ -143,7 +141,7 @@ async function linkModules(built: Map<string, Uint8Array>, runtime: SdkRuntime):
 
 async function compile({ app, ref }: { app: CompilerLog; ref: string }, { files, runtime, configuration, signal }: CompileInputs) {
   const { putBlobDag } = await import('@chronolog/peer-session/kernel');
-  const branch = await app.branch({ domain: 'build', follow: false });
+  const branch = await app.branch({ follow: false });
   try {
     // Canonical CBOR can reorder keys on derivation replay.
     const config = JSON.stringify(configuration, (_, v: unknown) => v && typeof v === 'object' && !Array.isArray(v)

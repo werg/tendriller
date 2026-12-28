@@ -241,29 +241,27 @@ async function createBenchSession() {
   const genesis = await createLog(host, {
     creator: identity,
     creatorAccountId: 'bench-admin',
-    domains: [
-      { domain: 'os', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'wm', 'os/journals'] },
-    ],
+    settings: { '/': { readers: 'public' } },
   });
-  const jetRegistry = await nativeJets().catch(() => undefined);
+  const finalityJets = await nativeJets().catch(() => undefined);
   const session = await LogApplicationSession.open({
     genesis,
     identity,
     host,
     store: new MemoryBytesStore(),
-    ...(jetRegistry ? { jetRegistry } : {}),
+    ...(finalityJets ? { finalityJets } : {}),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' } },
   });
   await session.sync();
   const imports = await seedStandardModules(session.cas);
-  const vfsBind = await session.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+  const vfsBind = await session.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports });
   if (!vfsBind.ok) throw new Error('Failed to bind vfs');
   await session.sync();
 
   // Bind os/desktop with the real OS image (including preinstalled nixpkgs tools + Clang 23 + starter tools!)
   const boot = await timed('boot:createOs(desktop)', async () => {
-    await osMod.createOs(session, { name: 'desktop', domain: 'os', exceptions: 'wasm-eh-v1' });
+    await osMod.createOs(session, { name: 'desktop', exceptions: 'wasm-eh-v1' });
     // Ensure latest built tendril-build.wasm is installed (directly from chronolog-os/packages/wasm-os-tools/artifacts!)
     const tbBytes = pkgMod.readStarterPackageBytes('tendril-build');
     await installSandboxBuilder(session, { topic: 'os/desktop', domain: 'os', wasmBytes: tbBytes, force: true });
@@ -283,7 +281,6 @@ async function createBenchSession() {
   const dirs = new Set(['/shared', '/shared/app', '/shared/apps', '/shared/apps/wordstats-c', '/shared/builds', '/shared/src', '/shared/src/cstats']);
   const op = await session.submit({
     operationId: `bench-seed.${crypto.randomUUID()}`,
-    attest: true,
     updates: [
       ...[...dirs].map((path) => ({ topic: 'vfs', command: 'mkdir', input: { command: 'mkdir', arguments: { path, parents: true } } })),
       ...seedUpdates.map(({ path, text }) => ({ topic: 'vfs', command: 'writeFile', input: { command: 'writeFile', arguments: { path, text } } })),

@@ -116,8 +116,10 @@ export interface OpenLogPageOptions {
   readonly residentTopics?: OpenLogApplicationOptions['residentTopics'];
   /** Per-topic read affinity (which topics load together). */
   readonly topicAffinity?: OpenLogApplicationOptions['topicAffinity'];
-  /** Native jets for the session's reducers (`nativeJets()`). */
-  readonly jetRegistry?: OpenLogApplicationOptions['jetRegistry'];
+  /** Native finality verifier jets (`finalityJets`). */
+  readonly finalityJets?: OpenLogApplicationOptions['finalityJets'];
+  /** Native jets alias kept for callers still passing `jetRegistry`. */
+  readonly jetRegistry?: OpenLogApplicationOptions['finalityJets'];
   /** The session's explicit derive policy (else `compute`, else the page default). */
   readonly derive?: PageDeriveSetting;
   /** Checkpoint cadence and trust (default: the page's own, `PAGE_CHECKPOINTS`). */

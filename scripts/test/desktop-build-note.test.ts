@@ -61,9 +61,10 @@ test('pip: the wheels it built from source, with the sha256 pip printed; none fo
 
 test("a private terminal's outputs are read from its branch", async () => {
   const branch = (files: Record<string, { base64?: string; text?: string }>) => ({
-    query: async (topic: string, req: { arguments: { path: string } }) => {
+    query: async <T = unknown>(topic: string, req?: unknown): Promise<T> => {
       assert.equal(topic, 'vfs');
-      return files[req.arguments.path] ?? null;
+      const path = (req as { arguments: { path: string } }).arguments.path;
+      return (files[path] ?? null) as T;
     },
   });
   assert.deepEqual(await readBranchBytes(branch({ '/shared/a': { base64: 'AGFzbQ==' } }), '/shared/a'), new Uint8Array([0, 97, 115, 109]));

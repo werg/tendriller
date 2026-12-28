@@ -23,7 +23,7 @@ const PAGE = 'abcdefghijkl', TOKEN = 'ta_' + 'b'.repeat(32), AGENT = 'ag_' + 'c'
 async function kit(t: TestContext): Promise<string> {
   const directory = tempDir(t, 'kit-');
   await cp(join(root, 'docs/tutorial'), directory, { recursive: true, filter: src => !/(?:^|[/\\])shared(?:[/\\]|$)/u.test(src.slice(join(root, 'docs/tutorial').length)) });
-  for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'pack', 'node_modules/@chronolog/pack'], ['@jitl', 'quickjs-ng-wasmfile-release-sync', 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync']]) {
+  for (const [scope, name, source] of [['@tendriller', 'core', 'dist/sdk'], ['@chronolog', 'peer-session', 'node_modules/@chronolog/peer-session'], ['@chronolog', 'pack', 'node_modules/@chronolog/pack']]) {
     await mkdir(join(directory, 'node_modules', scope), { recursive: true });
     await symlink(join(root, source), join(directory, 'node_modules', scope, name));
   }

@@ -5,7 +5,7 @@ import type { Env } from '../src/env';
 import { route } from '../src/router';
 import { base64url, challengeFor, oauthConfig, signAccessToken } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   createSigningIdentity, defineApplication, defineCommand, defineQuery, deviceSubjectOf, exportSigningIdentity, hexToBytes, principalOfSubject,

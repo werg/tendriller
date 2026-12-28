@@ -45,7 +45,7 @@ export interface OsSession {
   /** The application's named queries: one named as a topic hides it from `query`. */
   readonly definition?: { readonly queries?: Readonly<Record<string, unknown>> } | null;
   /** The log session under an application session. */
-  readonly session?: { domainOfTopic?(topic: string): string | undefined };
+  readonly session?: { domainOf?(topic: string): string | undefined };
   readonly extensions?: { call(name: string, args?: readonly unknown[]): Promise<unknown> };
   readView(): Promise<OsReadView>;
   query(topic: string, input?: unknown): Promise<unknown>;
@@ -111,7 +111,7 @@ export interface OsRunOptions {
   readonly branch?: Pick<OsBranch, 'query' | 'submit'> | null;
   /** Parse the output as JSON (`json` of the result). */
   readonly json?: boolean;
-  readonly attest?: LogSubmission['attest'];
+  readonly attest?: boolean | 'deferred';
   readonly authorTimeMs?: number;
   readonly operationId?: string;
   /** A command in the same write that takes the run's output; `mode: 'commit'` with `attest` only. */
@@ -166,7 +166,8 @@ export interface OsRunResult {
   readonly usage?: unknown;
 }
 
-export interface ProcSubmitOptions extends Pick<LogSubmission, 'attest'> {
+export interface ProcSubmitOptions {
+  readonly attest?: boolean | 'deferred';
   readonly expects?: readonly { readonly topic: string; readonly entry: string | null }[];
   readonly from?: unknown;
   readonly operationId?: string | null;
@@ -185,5 +186,5 @@ export interface ProcSpawn {
   readonly args?: readonly string[];
   readonly argv?: readonly string[] | null;
   readonly env?: Readonly<Record<string, string>>;
-  readonly attest?: LogSubmission['attest'];
+  readonly attest?: boolean | 'deferred';
 }

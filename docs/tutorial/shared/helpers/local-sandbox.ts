@@ -9,13 +9,19 @@ import { roomProcessPermissions, submitProcessWindow } from './proc-operation.ts
 // Who writes here as a guest, from the page's grants (as session/log-grants.mjs guestWritesOf):
 // `writer` below the page for `@anyone` or `@signed-in`, on topics (`topics`) or whole domains (null)
 export function guestsOf(
-  app: { grants?: () => ReturnType<LogApplicationSession['grants']> },
+  app: { grants?: () => ReturnType<LogApplicationSession['grants']>; genesis?: DomainHost['genesis'] },
 ): (GuestPolicy & { who: 'anyone' | 'signed-in'; topics: string[] | null }) | null {
   const grants = (app.grants?.() ?? []).filter(g => (g.subject === '@anyone' || g.subject === '@signed-in') && g.role === 'writer');
   if (grants.length === 0) return null;
   const who = grants.some(g => g.subject === '@anyone') ? 'anyone' : 'signed-in';
   const targets = grants.filter(g => g.subject === (who === 'anyone' ? '@anyone' : '@signed-in')).map(g => g.target);
-  return { who, topics: targets.every(t => t.startsWith('topic:')) ? targets.map(t => t.slice('topic:'.length)) : null };
+  const rawTopics = targets.every(t => t.startsWith('topic:')) ? targets.map(t => t.slice('topic:'.length)).sort() : null;
+  const settings = app.genesis?.settings as Readonly<Record<string, { readonly readers?: unknown }>> | undefined;
+  const allPublic = settings
+    ? Object.entries(settings).filter(([d, s]) => d !== 'authority' && (s?.readers === undefined || s.readers === 'public')).map(([d]) => d).sort()
+    : ['/'];
+  const topics = rawTopics && rawTopics.length === allPublic.length && rawTopics.every((t, i) => t === allPublic[i]) ? null : rawTopics;
+  return { who, topics };
 }
 
 export type App = LogApplicationSession;
@@ -36,7 +42,7 @@ export interface SandboxSubmission {
   operationId?: string;
   authorTimeMs?: number;
   expects?: LogSubmission['expects'];
-  from?: LogSubmission['from'];
+  from?: unknown;
   assumes?: LogSubmission['expects'];
   /** Ask for this process alone. */
   selectProcess?: { topic: string; pid: string };
@@ -59,8 +65,8 @@ export interface SandboxReply {
 
 /** What names a log's domains. */
 export interface DomainHost {
-  genesis?: { domains?: readonly { domain?: string; topics?: readonly string[]; isDefaultDomain?: boolean }[] };
-  domainOfTopic?: (topic: string) => string | null | undefined;
+  genesis?: { settings?: Readonly<Record<string, unknown>> };
+  domainOf?: (topic: string) => string | null | undefined;
   session?: DomainHost;
 }
 
@@ -69,7 +75,7 @@ export interface SandboxClient {
   extensions: { call: (name: string, args?: readonly unknown[]) => Promise<unknown> };
   genesis?: DomainHost['genesis'];
   session?: DomainHost['session'];
-  domainOfTopic?: DomainHost['domainOfTopic'];
+  domainOf?: DomainHost['domainOf'];
 }
 
 export interface SandboxTrace {
@@ -231,20 +237,8 @@ function resolveLocalSandboxDomain(
 ): string | null {
   if (typeof explicitDomain === 'string' && explicitDomain.trim()) return explicitDomain.trim();
   const s = sessionOrApp?.session ?? sessionOrApp;
-  const domains = sessionOrApp?.genesis?.domains ?? s?.genesis?.domains;
-  const known = domains && Array.isArray(domains)
-    ? new Set(domains.map(d => d?.domain).filter((d): d is string => Boolean(d)))
-    : null;
-  const fromTopic = s?.domainOfTopic?.('vfs') ?? s?.domainOfTopic?.('wm');
-  if (typeof fromTopic === 'string' && fromTopic && (!known || known.has(fromTopic))) return fromTopic;
-  if (Array.isArray(domains)) {
-    const byTopic = domains.find(d => Array.isArray(d?.topics) && (d.topics.includes('vfs') || d.topics.includes('wm')));
-    if (byTopic?.domain) return byTopic.domain;
-    const osDomain = domains.find(d => d?.domain === 'os');
-    if (osDomain) return 'os';
-    const def = domains.find(d => d?.isDefaultDomain);
-    if (def?.domain) return def.domain;
-  }
+  const fromTopic = s?.domainOf?.('vfs') ?? s?.domainOf?.('wm');
+  if (typeof fromTopic === 'string' && fromTopic) return fromTopic;
   return fallback;
 }
 
@@ -572,7 +566,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         if (typeof engine?.hydrateTopics === 'function' && engine.topics) {
           await engine.hydrateTopics(engine.topics);
         }
-        return app.branch({ domain: resolved, follow: false, persist: branchId });
+        return app.branch({ follow: false, persist: branchId });
       };
       pending = traced(trace, 'sandbox:open', null, open).catch(error => {
         if (sandboxes.get(resolved) === pending) sandboxes.delete(resolved);
@@ -612,11 +606,11 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
      * now. A scratch branch: it asks nothing of the host, sends nothing to anyone, follows nothing,
      * and gives a visitor who may only read the page the rights of its owner over their own copy.
      */
-    'sandbox.fork': async ({ domain = null, fork = '', at = null }: { domain?: string | null; fork?: string; at?: { factId: string } | null } = {}) => {
+    'sandbox.fork': async ({ fork = '', at = null }: { domain?: string | null; fork?: string; at?: { factId: string } | null } = {}) => {
       if (!/^[A-Za-z0-9._-]{1,64}$/u.test(fork)) throw new Error('A private fork needs an id.');
       const known = forks.get(fork);
       const pending = known ?? traced(trace, 'sandbox:fork', null, () =>
-        app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: true, ...(at ? { at: { factId: at.factId } } : {}) }));
+        app.branch({ follow: false, scratchpad: true, ...(at ? { at: { factId: at.factId } } : {}) }));
       if (!known) {
         forks.set(fork, pending);
         pending.catch(() => forks.delete(fork));
@@ -660,7 +654,6 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       authorTimeMs,
       assumes,
       expects,
-      from,
       processBase,
       abortToken,
     }: SandboxWireSubmission = {}) => {
@@ -668,23 +661,22 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         const branch = await get(domain, fork);
         const result = await branch.submit({
           updates: scratchpadUpdates(updates),
+          ...(processBase === undefined ? { states: [...new Set(updates.map(u => u.topic))] } : {}),
           ...(operationId !== undefined ? { operationId } : {}),
           ...(authorTimeMs !== undefined ? { authorTimeMs } : {}),
           ...(expects !== undefined ? { expects } : assumes !== undefined ? { expects: assumes } : {}),
-          ...(from !== undefined ? { from } : {}),
           ...(signal ? { signal } : {}),
         });
         if (processBase === undefined) return result;
-        const { states, ...receipt } = result;
-        if (!result.accepted) return receipt;
+        if (!result.accepted) return result;
         const topic = processTopicOf({ updates });
         if (!topic) return result;
-        const procs = (states?.[topic] as ProcState | undefined)?.procs ?? (branch.topicState?.(topic) as ProcState | undefined)?.procs;
+        const procs = (branch.topic(topic) as ProcState | undefined)?.procs;
         if (!procs) return result;
         const rows = processRows(procs, previous(branch, processBase));
         const token = crypto.randomUUID();
         processBases.set(branch, { token, procs });
-        return { ...receipt, processRows: rows, processToken: token };
+        return { ...result, processRows: rows, processToken: token };
       }));
     },
     'sandbox.simulate': async ({
@@ -720,9 +712,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           } as SandboxReply;
         };
         const cond = expects !== undefined ? { expects } : assumes !== undefined ? { expects: assumes } : {};
+        const states = selectProcess ? [selectProcess.topic] : [...new Set(updates.map(u => u.topic))];
         if (mode === 'private') {
           const branch = await get(domain, fork);
-          const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), ...cond, ...(signal ? { signal } : {}) }));
+          const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), states, ...cond, ...(signal ? { signal } : {}) }));
           if (processBase === undefined || !selectProcess?.topic) return result;
           const { procs, ...effects } = result.states?.[selectProcess.topic] as NonNullable<NonNullable<SandboxReply['states']>[string]>;
           return { ...result, states: { [selectProcess.topic]: effects }, processRows: processRows(procs ?? {}, previous(branch, processBase)) };
@@ -730,14 +723,15 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         if (await canAuthorShared([...new Set(updates.map(u => u.topic))])) {
           return reply(await app.simulate({
             updates,
+            states,
             ...(operationId !== undefined ? { operationId } : {}),
             ...cond,
             ...(signal ? { signal } : {}),
           }), { slimHistory: true });
         }
-        const probe = await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: true });
+        const probe = await app.branch({ follow: false, scratchpad: true });
         try {
-          return reply(await probe.simulate({ updates, ...cond, ...(signal ? { signal } : {}) }), { slimHistory: true });
+          return reply(await probe.simulate({ updates, states, ...cond, ...(signal ? { signal } : {}) }), { slimHistory: true });
         } finally {
           await probe.close();
         }
@@ -774,7 +768,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       }
       const probe = single ? null : local
         ? await (local.openPreview as NonNullable<LogBranch['openPreview']>).call(local)
-        : await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: !canWrite });
+        : await app.branch({ follow: false, scratchpad: !canWrite });
       try {
         const batchResults: { batchId: string; accepted: boolean; conflict: boolean; reason: string | null; outcomes: SandboxReply['outcomes'] }[] = [];
         const accepted = new Set<string>();
@@ -787,6 +781,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           }
           const submission = {
             updates: local ? scratchpadUpdates(batch.updates) : batch.updates,
+            states: [topic],
             ...(single && !local && operationId !== undefined ? { operationId } : {}),
           };
           const result = probe ? await probe.submit(submission) : await source.simulate(submission);
@@ -825,7 +820,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     } = {}) => {
       const probe = mode === 'private'
         ? await get(domain, fork)
-        : await app.branch({ domain: resolveLocalSandboxDomain(app, domain), follow: false, scratchpad: !await canAuthorShared([topic]) });
+        : await app.branch({ follow: false, scratchpad: !await canAuthorShared([topic]) });
       const acceptedIndices: number[] = [];
       const acceptedUpdates: SandboxUpdate[] = [];
       const rejected: { index: number; reason: string }[] = [];
@@ -845,6 +840,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           });
           const result = await probe.simulate({
             updates: mode === 'private' ? scratchpadUpdates(updates) : updates,
+            states: [topic],
           });
           const reason = firstRejection(result.outcomes);
           if (reason) {
@@ -863,7 +859,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     'sandbox.query': async ({ domain = null, fork = null, topic = '', input }: { domain?: string | null; fork?: string | null; topic?: string; input?: unknown } = {}) =>
       (await get(domain, fork)).query(topic, input),
     'sandbox.topicState': async ({ domain = null, fork = null, topic = '' }: { domain?: string | null; fork?: string | null; topic?: string } = {}) =>
-      (await get(domain, fork)).topicState?.(topic) ?? null,
+      (await get(domain, fork)).topic(topic) ?? null,
     'sandbox.content': async ({ domain = null, fork = null, hash = '', maxBytes = 4 * 1024 * 1024 }: { domain?: string | null; fork?: string | null; hash?: string; maxBytes?: number } = {}) => {
       const branch = await get(domain, fork);
       const nodes = await branch.exportCas?.([hash], { maxBytes: maxBytes + 1024 * 1024, allowPrivate: true })
@@ -914,10 +910,10 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           (guests.topics !== null && !['proc-tree', 'wm'].every(topic => guests.topics?.includes(topic))))) {
         throw new Error('Sign in with access to the Shared Workspace to share an app.');
       }
-      if (app.genesis.domains?.find(d => d.domain === domain)?.privacy?.content !== 'public') {
+      if (app.session.domains?.find(d => d.domain === domain)?.privacy?.content !== 'public') {
         throw new Error('Checkpoint sharing is only available on a public workspace.');
       }
-      if (app.session.domainOfTopic('wm') !== domain || app.session.domainOfTopic('proc-tree') !== domain) {
+      if (app.session.domainOf('wm') !== domain || app.session.domainOf('proc-tree') !== domain) {
         throw Error('Sharing a process and its window requires both topics in the same domain.');
       }
       if (!['source', 'room'].includes(control) ||
@@ -961,7 +957,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
      */
     async exportTopicToApp(domain: string | null = null, topic = 'vfs') {
       const branch = await get(domain);
-      const state = branch.topicState?.(topic) ?? null;
+      const state = branch.topic(topic) ?? null;
       if (!state || typeof state !== 'object') return null;
       const hashes = new Set<string>();
       const collect = (value: unknown) => {

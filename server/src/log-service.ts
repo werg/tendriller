@@ -1,4 +1,4 @@
-import { CHRONOLOG_PROTOCOL, admitKeyringAs, assertionOf, createAuthorityEntry, decodeEntry, principalOfSubject, readEntry } from './log-authority';
+import { CHRONOLOG_PROTOCOL, admitKeyringAs, assertionOf, createAuthorityEntry, decodeEntry, domainsOf, principalOfSubject, readEntry } from './log-authority';
 import { NotarySignalRoom } from './notary-signals';
 import { HELD_DEVICES_MAX, mirrorObjectAuthority, openStatelessLogHost, type PageLogHost, serviceIdentityForPage, setSignalLease, notaryPageState, setNotaryPageState, invalidateNotaryPage, relayAuthorityMark } from './notary-log';
 import { anchorDutyDue, handleFinalitySetting, hostAnchorsLog, hostInterval, noteAnchorDue, pageFinality, recordLogFinality, refuseSettlement, runAnchorDutyIfDue, testSettlementWindows } from './log-anchors';
@@ -934,7 +934,8 @@ async function keyringSession(tendril: Tendril, logId: string, of: HostKeyring):
   // A keyring acts for no account (it is admitted under its scope)
   const keyring = await keyringOf(of.secretHex, of.saltHex);
   if (kept) wipeIdentity(kept.identity);
-  const session = new LogSession({ logId, identity: keyring, host, domains: [], now: () => tendril.now() });
+  const genesis = await host.service.heldGenesis(logId);
+  const session = new LogSession({ genesis, logId, identity: keyring, host, now: () => tendril.now() });
   keyringSessions.set(tendril, { key, secretHex: of.secretHex, host, session, identity: keyring });
   return session;
 }
@@ -1085,8 +1086,9 @@ export async function advanceDelegationAsKeyring(tendril: Tendril, of: HostKeyri
   }
   const keyring = await keyringOf(of.secretHex, of.saltHex);
   try {
-    const pageSession = new LogSession({ logId, identity: keyring, host: host.service, domains: [], now: () => tendril.now() });
-    const sourceSession = new LogSession({ logId: sourceLogId, identity: keyring, host: source as unknown as LogServiceApi, domains: [], now: () => tendril.now() });
+    const [pageGenesis, sourceGenesis] = await Promise.all([host.service.heldGenesis(logId), source.genesisOf(sourceLogId)]);
+    const pageSession = new LogSession({ genesis: pageGenesis, logId, identity: keyring, host: host.service, now: () => tendril.now() });
+    const sourceSession = new LogSession({ genesis: sourceGenesis, logId: sourceLogId, identity: keyring, host: source as unknown as LogServiceApi, now: () => tendril.now() });
     await Promise.all([pageSession.bootFromHost(), sourceSession.bootFromHost()]);
     const entries = await pageSession.hearFrom(sourceSession);
     const updated = pageSession.authority?.latest().registers.sources.get(alias);
@@ -1109,7 +1111,7 @@ export async function createKeyringLog(tendril: Tendril, secretHex: string, salt
   try {
     const genesis = await createLog(logServiceHost(tendril).service, {
       creator: identity, creatorAccountId: accountId,
-      domains: [{ domain, isDefaultDomain: true, topics: [domain] }],
+      settings: { '/': { readers: 'public' }, ...(domain !== '/' ? { [domain]: { readers: 'public' } } : {}) },
       finality: 'none',
       signers: { devices: [identity.id] },
       grants: [{ subject: SIGNED_IN, role: 'reader', target: PAGE }],
@@ -1647,6 +1649,7 @@ export const LOG_SERVICE_READ_ONLY = new Set<LogServiceMethod>([
   'getLatestCheckpoint',
   'askClosing',
   'pullAfter',
+  'newsSince',
   'certificatesAfter',
   'compareCopies',
   'entriesNamed',
@@ -1697,7 +1700,7 @@ async function handleSourceCommit(tendril: Tendril, sha: string): Promise<Respon
   const genesis = await service.heldGenesis(logId);
   const found = await findSourceCommit({
     sha,
-    domains: genesis.domains.filter(domain => domain.privacy?.content === 'public').map(domain => domain.domain),
+    domains: domainsOf(genesis).records.filter(domain => domain.privacy?.content === 'public').map(domain => domain.domain),
     pull: (domain, cursor, limit) => service.pullAfter(logId, domain, cursor, { limit }),
     entry: async (domain, factId) => (await service.entriesNamed(logId, domain, [factId])).entries[0],
     state: { get: key => tendril.db.get(key, null), set: (key, value) => tendril.db.set(key, value) },

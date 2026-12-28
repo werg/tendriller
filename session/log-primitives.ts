@@ -29,7 +29,7 @@ export const accountSubject = (accountId: string): string => `acct:${accountId}`
  * The label of a domain's content: `public`, or the key group it is sealed to.
  */
 export function domainLabel(
-  record: { readonly privacy?: Partial<DomainLogGenesis['domains'][number]['privacy']> } | undefined,
+  record: { readonly privacy?: { readonly content?: 'public' | { readonly group: string } } } | undefined,
 ): string | undefined {
   if (record === undefined) return undefined;
   const content = record.privacy?.content;

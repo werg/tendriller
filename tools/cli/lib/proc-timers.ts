@@ -102,7 +102,7 @@ export function createProcessTimers({
     const live = app as TimerApp;
     const items: TimerItem[] = [];
     for (const [topic, pids] of topics) {
-      const domain = live.session.domainOfTopic(topic);
+      const domain = live.session.domainOf(topic);
       if (!domain) continue;
       const tree = (await live.query(topic, { query: 'tree', arguments: {} })) as (ProcRow & { pid: string })[] | null | undefined;
       for (const row of tree ?? []) {
@@ -140,8 +140,8 @@ export function createProcessTimers({
         const view = await live.readView();
         const lastEntry = view.topics.includes('vfs') ? view.topicLastOpId('vfs') ?? null : undefined;
         await view.release();
-        const preview = await live.simulate(submission);
-        const state = preview.states[topic] as { drive?: string; procs?: Record<string, { ownerKey?: string }> } | undefined;
+        const preview = await live.simulate({ ...submission, states: [topic] } as Parameters<typeof live.simulate>[0]);
+        const state = (preview as { states?: Record<string, unknown> }).states?.[topic] as { drive?: string; procs?: Record<string, { ownerKey?: string }> } | undefined;
         if (preview.outcomes.some(item => item.outcome !== 'accepted')) {
           refused.add(operationId);
           report({ state: 'proc_timer_rejected' });
@@ -151,13 +151,13 @@ export function createProcessTimers({
         const own = Boolean(selfId) && state?.procs?.[args.pid]?.ownerKey === selfId;
         const wroteDrive = preview.outcomes.some(item => (item.applies ?? []).some(a => (a.commands?.length ?? 0) > 0));
         if (wroteDrive && (!own ||
-            typeof state?.drive !== 'string' || state.drive !== 'vfs' || live.session.domainOfTopic(state.drive) !== live.session.domainOfTopic(topic))) {
+            typeof state?.drive !== 'string' || state.drive !== 'vfs' || live.session.domainOf(state.drive) !== live.session.domainOf(topic))) {
           refused.add(operationId);
           report({ state: 'proc_timer_drive_denied' });
           continue;
         }
         active.throwIfAborted();
-        const op = await live.submit({ ...submission, from: preview, target: 'log', attest: true,
+        const op = await live.submit({ ...submission, target: 'log',
           ...(own || lastEntry === undefined ? {} : { expects: [{ topic: 'vfs', entry: lastEntry }], operationId: `${operationId}.${String(lastEntry).slice(0, 12)}` }) });
         await live.sync();
         // Folded here at its authored place; the fence makes a step that lost a race a no-op.

@@ -18,7 +18,7 @@ import { PLANS } from "../billing/plans";
 import type { Env } from "../env";
 import { HttpError, isPlainObject, json, readJson } from "../http";
 import { randomB32, sha256Hex, TENDRIL_ID_RE } from "../ids";
-import { cachedGenesis, openReads, openRolesOf, openWrites } from "../log-authority";
+import { cachedGenesis, domainsOf, openReads, openRolesOf, openWrites } from "../log-authority";
 import { logServiceHost, pageLogId, pageLogParanoid } from "../log-service";
 import { bytesToHex } from "../mcp-crypto";
 import { computeHostedAiUnits } from "../page-ai/pricing";
@@ -746,8 +746,8 @@ async function inspectPublicDemoPage(t: Tendril): Promise<PublicDemoPage | null>
     owner !== t.db.get<string | null>("owner_account", null) ||
     authority.admissionMode === "approval" ||
     !openReads(openRolesOf(authority)) ||
-    !genesis.domains.length ||
-    genesis.domains.some(domain => domain.privacy.content !== "public")
+    !domainsOf(genesis).records.length ||
+    domainsOf(genesis).records.some(domain => domain.privacy.content !== "public")
   ) {
     return null;
   }

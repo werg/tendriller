@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ContentAddressedStore, MemoryBytesStore, createLogIdentity, createBuiltinRuntime, encodeLogWire } from '@chronolog/peer-session/log-service';
-import { bytesToHex, domainLabel } from '@chronolog/peer-session';
+import { bytesToHex, domainLabel, domainsOf } from '@chronolog/peer-session';
 import { registersOf } from '../../session/log-grants.ts';
 import { groupPolicyOf } from '../../session/log-groups.ts';
 import { deviceLogIdentity } from '../../session/log-page.ts';
@@ -30,7 +30,7 @@ type WrittenEntry = [string, Uint8Array | null];
 
 /** Every command the device holds is final or refused: its host has closed their windows. */
 const windowsClosed = (app: TestPage['app']): Promise<unknown[]> =>
-  Promise.all(['authority', ...app.genesis.domains.map((d: { domain: string }) => d.domain)].map((domain: string) => app.whenFinal(domain)));
+  Promise.all(['authority', ...domainsOf(app.genesis).records.map(d => d.domain)].map(domain => app.whenFinal(domain)));
 
 test('a copy of a page starts its own log with the parent\'s data: JSON and SQLite topics, sealed to the target device, replayed alike on another device', { timeout: 180_000 }, async () => {
   const builtins = createBuiltinRuntime();
@@ -279,7 +279,7 @@ test('a new page that bound its releases topic with its own topics publishes its
   t.after(() => app.close());
   await background;
   const bindings = await initialReleaseBindings(app);
-  assert.deepEqual(bindings.map(b => [b.domain, b.topic]), [['app', releasesTopic('app')]]);
+  assert.deepEqual(bindings.map(b => [b.domain, b.topic]), [['/', releasesTopic('/')]]);
   assert.ok((await app.session.bindTopics(bindings)).every((res: { ok: boolean }) => res.ok));
   assert.deepEqual(await initialReleaseBindings(app), [], 'nothing to bind once it is');
   const publish = privateReleaseExtensions(app).methods['privatePub.publish'];
@@ -409,14 +409,14 @@ test('a copy of a private page carries its sealed app: the forking member seals 
 
   // The member copies the page with the app it opens; the owner-only group's release stays behind
   const { sealed, skipped } = present(await guestForks['page.branch.prepare']({ ...request, requestId: 'page-fork-release-2' }));
-  assert.ok(skipped.includes(releasesTopic('g-journal')), 'the release the member cannot read is not carried');
+  assert.ok(skipped.includes(releasesTopic('journal')), 'the release the member cannot read is not carried');
   const childHost = pageHost({ owner: 'acct:guest' });
   // The copy opens in the page's generic shell, which knows no topics, programs or groups: the
   // copy's genesis and programs come from the parent's log, through the seed
   const shell: Partial<OpenOptions> = { imports: {}, topics: {}, groups: undefined };
   const child = await open(childHost, 'acct:guest', childStore, { ...shell, forkSeed: () => openForkSeed(sealed, target, `page-fork-release-2/${target.publicKeyHex}`) });
   assert.equal(child.created, true);
-  assert.deepEqual(child.app.genesis.domains.map((d: { domain: string; topics: string[] }) => [d.domain, d.topics]), owner.app.genesis.domains.map((d: { domain: string; topics: string[] }) => [d.domain, d.topics]));
+  assert.deepEqual(domainsOf(child.app.genesis).records.map(d => d.domain), domainsOf(owner.app.genesis).records.map(d => d.domain));
   assert.notEqual(child.app.groupOfTopic('journal'), owner.app.groupOfTopic('journal'));
   assert.deepEqual(groupPolicyOf(registersOf(child.app), child.app.groupOfTopic('journal')), groupPolicyOf(registersOf(owner.app), owner.app.groupOfTopic('journal')));
   assert.ok(child.app.holdsGroup(child.app.groupOfTopic('journal')), 'the copy\'s owner holds its own group');
@@ -479,13 +479,13 @@ test('a public copy of a private page publishes its app as public content a sign
   // What stays encrypted: the key group's topic and its releases never enter the copy, though
   // the forking device holds the group; neither do its domain or programs
   assert.ok(parent.app.holdsGroup(parent.app.groupOfTopic('journal')));
-  assert.deepEqual([...skipped].sort(), ['journal', releasesTopic('g-journal')].sort());
+  assert.deepEqual([...skipped].sort(), ['journal', releasesTopic('journal')].sort());
   assert.deepEqual(Object.keys(seed.seeds), ['notes']);
   const layout = present(seed.layout);
   const releases = present(seed.releases);
   assert.deepEqual(Object.keys(layout.bindings), ['notes']);
-  assert.deepEqual(layout.domains.map(d => d.domain), ['app']);
-  assert.deepEqual(releases.map(r => [r.domain, r.branch]), [['app', 'main']]);
+  assert.deepEqual(layout.domains.map(d => d.domain), ['/']);
+  assert.deepEqual(releases.map(r => [r.domain, r.branch]), [['/', 'main']]);
   assert.deepEqual(seed.publicAccess, { openRead: true });
   for (const secret of ['JOURNAL_SECRET', 'GROUP_APP_SECRET', groupRelease.treeRoot]) assert.equal(encodeLogWire(seed).includes(secret), false, secret);
   // A private copy of the same page still takes what its member reads, sealed for the copy's keys
@@ -497,7 +497,7 @@ test('a public copy of a private page publishes its app as public content a sign
   const shell = { imports: {}, topics: {}, groups: undefined, privateLog: false, builtins, syncIntervalMs: 0 };
   const child = await openLogPage({ base: BASE, store: childStore, ...shell, fetch: childHost.fetchAs('acct:owner'), forkSeed: async () => seed });
   assert.equal(child.created, true);
-  assert.deepEqual(child.app.genesis.domains.map((d: Parameters<typeof domainLabel>[0] & { domain: string }) => [d.domain, domainLabel(d)]), [['app', 'public']]);
+  assert.deepEqual(domainsOf(child.app.genesis).records.map(d => [d.domain, domainLabel(d)]), [['/', 'public']]);
   assert.deepEqual((child.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept in the public copy']);
   assert.equal(child.app.session.authority.latest().registers.bindings.has('journal'), false);
   const release = privateReleaseExtensions(child.app).methods['privatePub.list']().publicationsByGroup.default.branches.main.current as PrivateRelease;
@@ -535,10 +535,9 @@ test('declared groups: placing source in a declared group keeps it out of app an
   const open = (account: string | null): Promise<TestPage> =>
     openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch: host.fetchAs(account) });
   const owner = await open('acct:owner');
-  const appDomain = owner.app.genesis.domains.find((d: { domain: string }) => d.domain === 'app');
-  const ownerDomain = owner.app.genesis.domains.find((d: { domain: string }) => d.domain === 'g-owner');
-  assert.equal(appDomain.topics.includes('source'), false, 'source is not duplicated in default app domain');
-  assert.equal(ownerDomain.topics.includes('source'), true, 'source lives exclusively in g-owner');
+  const ds = domainsOf(owner.app.genesis);
+  assert.notEqual(ds.of('source'), '/', 'source is not in default root domain');
+  assert.notEqual(ds.of('settings'), '/', 'settings is not in default root domain');
   assert.equal(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('settings'));
   assert.notEqual(owner.app.groupOfTopic('source'), owner.app.groupOfTopic('notes'));
   await owner.app.close();

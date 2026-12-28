@@ -2,7 +2,7 @@
 // Process basis, save/input guards, checked interactions, submission preparation, permission
 // derivation, and foreground job updates live upstream in Chronolog OS.
 import type { SettledWrite } from '@chronolog/wasm-os/operation';
-import type { ProcOperation, ProcessSubmission, TerminalJobUpdatesOptions } from '@chronolog/wasm-os/proc-interactions';
+import { launchUpdates, type LaunchOptions } from '@chronolog/wasm-os/jobs';
 import type { CommandUpdate, OsApp, ProcPermissions, Submitted, Tty } from '@chronolog/wasm-os/shapes';
 import { invalidated, operation, operationStatus } from './operation.ts';
 import {
@@ -15,12 +15,18 @@ import {
   processNotSent,
   processRefusal,
   roomProcessPermissions,
-  roomTemplatePermissions,
   sameProcBasis,
-  terminalJobUpdates as osTerminalJobUpdates,
   validProcSubmission,
 } from '@chronolog/wasm-os/proc-interactions';
-import { warmTemplateForkUpdates as osWarmTemplateForkUpdates } from '@chronolog/wasm-os/proc-templates';
+import type { ProcOperation, ProcessSubmission } from '@chronolog/wasm-os/proc-interactions';
+
+/** Permissions for a shared room template (admins alone deliver input or send signals). */
+export function roomTemplatePermissions(
+  guests: Parameters<typeof roomProcessPermissions>[0],
+  rules?: Parameters<typeof roomProcessPermissions>[1],
+): ProcPermissions {
+  return { ...roomProcessPermissions(guests, rules), deliver: 'admins', signal: 'admins' };
+}
 
 export {
   checkedInteraction,
@@ -32,7 +38,6 @@ export {
   processNotSent,
   processRefusal,
   roomProcessPermissions,
-  roomTemplatePermissions,
   sameProcBasis,
 };
 
@@ -410,10 +415,10 @@ export async function submitProcessWindow(
   proc: CommandUpdate,
   window: Record<string, unknown>,
   operationId: string,
-  { domain = 'app' }: { domain?: string } = {},
+  { domain: _domain = 'app' }: { domain?: string } = {},
 ) {
   const open = { topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: window } };
-  const ref = await session.submit({ domain, operationId, updates: [proc, open], attest: true });
+  const ref = await session.submit({ operationId, updates: [proc, open] });
   // A session's handle answers by `materialized`; a branch's answer is itself the outcome
   const result = (await (ref as { materialized: () => Promise<unknown> }).materialized()) as SettledWrite;
   if (result.outcome !== 'accepted' || result.conflictRecorded) {
@@ -428,7 +433,9 @@ export interface JobWindow {
   title: string;
 }
 
-export type TerminalJobUpdatesInput = Omit<TerminalJobUpdatesOptions, 'extraUpdates'> & {
+export type TerminalJobUpdatesInput = Omit<LaunchOptions, 'name' | 'procs'> & {
+  topic?: string;
+  procTopic?: string;
   win?: JobWindow | null;
   expectedPid?: string;
 };
@@ -436,14 +443,14 @@ export type TerminalJobUpdatesInput = Omit<TerminalJobUpdatesOptions, 'extraUpda
 /**
  * Build foreground job updates (`os/<name> exec` + `<procTopic> applyFrom` + optional `wm openWindow`).
  */
-export function terminalJobUpdates({ topic, procTopic = 'procs', pid, argv, cwd, tty, permissions, win, expectedPid }: TerminalJobUpdatesInput) {
-  const extraUpdates = win
-    ? [{ topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
-      id: win.id, title: win.title, kind: 'terminal', pid, appName: (argv[0] ?? '').slice(0, 64),
-      ...(expectedPid !== undefined && { expectedPid }),
-    } } }]
-    : [];
-  return osTerminalJobUpdates({ topic, procTopic, pid, argv, cwd, tty, permissions, extraUpdates });
+export function terminalJobUpdates({ topic = 'os/desktop', procTopic = 'procs', pid, argv, cwd, tty, permissions, win, expectedPid }: TerminalJobUpdatesInput) {
+  const name = topic.startsWith('os/') ? topic.slice(3) : topic;
+  const updates = launchUpdates({ name, procs: procTopic, pid, argv, cwd, tty, ...(permissions ? { permissions } : {}) });
+  if (!win) return updates;
+  return [...updates, { topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
+    id: win.id, title: win.title, kind: 'terminal', pid, appName: (argv[0] ?? '').slice(0, 64),
+    ...(expectedPid !== undefined && { expectedPid }),
+  } } }];
 }
 
 export interface TemplateForkUpdatesOptions {
@@ -455,16 +462,16 @@ export interface TemplateForkUpdatesOptions {
   appName?: string;
   expectedPid?: string;
   fromStep?: number | null;
-  fromCheckpointRoot?: Parameters<typeof osWarmTemplateForkUpdates>[0]['fromCheckpointRoot'];
+  fromCheckpointRoot?: string | null;
   tty?: Partial<Tty> | null;
 }
 
 /**
- * Atomic O(1) CoW fork from any shared warm process template (`tpl-*`) plus `setPermissions`,
+ * Atomic O(1) CoW fork from a process checkpoint plus `setPermissions`,
  * optional `resize`, and `wm.openWindow` (guarded by `expectedPid`) in one signed fact.
  */
 export function templateForkUpdates({
-  procTopic,
+  procTopic = 'procs',
   templatePid,
   childPid,
   permissions,
@@ -475,30 +482,51 @@ export function templateForkUpdates({
   fromCheckpointRoot,
   tty,
 }: TemplateForkUpdatesOptions) {
-  const extraUpdates = win
-    ? [{ topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
-      id: win.id, title: win.title, kind: 'terminal', pid: childPid, appName: String(appName).slice(0, 64),
-      ...(expectedPid !== undefined && { expectedPid }),
-    } } }]
-    : [];
-  const updates = osWarmTemplateForkUpdates({
+  const updates: CommandUpdate[] = [{
     topic: procTopic,
-    templatePid,
-    childPid,
-    fromStep,
-    fromCheckpointRoot,
-    permissions,
-    tty,
-    extraUpdates,
-  });
-  // Cooked line-mode REPLs (e.g. Python, SQLite, JS) never redraw on SIGWINCH; resizing with
-  // `signal: false` applies the pane dimensions without waking a wasted post-fork quantum.
-  if (tty && !tty.raw) {
-    return updates.map(u => {
-      const input = ('input' in u ? u.input : undefined) as { arguments?: Record<string, unknown> } | undefined;
-      return 'command' in u && u.command === 'resize' && input?.arguments
-        ? { ...u, input: { ...input, arguments: { pid: input.arguments.pid, cols: input.arguments.cols, rows: input.arguments.rows, signal: false } } }
-        : u;
+    command: 'fork',
+    input: {
+      command: 'fork',
+      arguments: {
+        pid: templatePid,
+        childPid,
+        ...(Number.isSafeInteger(fromStep) ? { fromStep } : {}),
+        ...(typeof fromCheckpointRoot === 'string' ? { fromCheckpointRoot } : {}),
+      },
+    },
+  }];
+  if (permissions) {
+    updates.push({
+      topic: procTopic,
+      command: 'setPermissions',
+      input: { command: 'setPermissions', arguments: { pid: childPid, permissions } },
+    });
+  }
+  if (tty && Number.isInteger(tty.cols) && Number.isInteger(tty.rows)) {
+    updates.push({
+      topic: procTopic,
+      command: 'resize',
+      input: {
+        command: 'resize',
+        arguments: { pid: childPid, cols: tty.cols, rows: tty.rows, ...(tty.raw ? {} : { signal: false }) },
+      },
+    });
+  }
+  if (win) {
+    updates.push({
+      topic: 'wm',
+      command: 'openWindow',
+      input: {
+        command: 'openWindow',
+        arguments: {
+          id: win.id,
+          title: win.title,
+          kind: 'terminal',
+          pid: childPid,
+          appName: String(appName).slice(0, 64),
+          ...(expectedPid !== undefined && { expectedPid }),
+        },
+      },
     });
   }
   return updates;

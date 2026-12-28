@@ -389,7 +389,7 @@ test('the Home template on the log: the owner links a page and prepares its acce
     openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
       definition: home.definition, builtins, syncIntervalMs: 0, ...fetchAs, ...extra });
   const owner = await open({ fetch: host.fetchAs('acct:owner') });
-  assert.deepEqual(owner.app.genesis.domains.map((d: { domain: string }) => d.domain), ['app', 'g-access', 'g-vault']);
+  assert.deepEqual(owner.app.genesis.settings ? Object.keys(owner.app.genesis.settings).filter(k => k !== 'authority').sort() : [], ['/', 'homeAccess', 'homeFacets', 'homeVault']);
   const target = { id: 'notes', title: 'Notes', url: 'https://notes.example.test/', origin: 'https://notes.example.test', logId: 'ab'.repeat(32) };
   await (await owner.app.write('home', 'connect_link', { command: 'connect_link', arguments: target })).finalized();
   const directory = await owner.app.query('home', { query: 'directory', arguments: {} }) as { links: { id: string; logId?: string; log_id?: string }[] };

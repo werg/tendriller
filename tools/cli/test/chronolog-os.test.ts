@@ -32,7 +32,7 @@ test('local computer operations on real owner', async (t) => {
   const genesis = await createLog(host, {
     creator: identity,
     creatorAccountId: 'alice',
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/dev', 'vfs', 'db', 'procs'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -40,14 +40,13 @@ test('local computer operations on real owner', async (t) => {
     identity,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: false },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
   const imports = await seedStandardModules(app.cas);
   for (const [topic, module] of [['vfs', 'chronolog/vfs'], ['db', 'chronolog/sql']]) {
     assert.equal((await app.session.bindTopic({
-      domain: 'os',
       topic,
       module: imports[module],
       imports,

@@ -73,7 +73,7 @@ export function readLockedSessionArchive(root: string = resolve(import.meta.dirn
 }
 
 function archiveFiles(bytes: Uint8Array): Map<string, Buffer> {
-  const tar = gunzipSync(bytes, { maxOutputLength: 32 * 1024 * 1024 });
+  const tar = gunzipSync(bytes, { maxOutputLength: 64 * 1024 * 1024 });
   const files = new Map<string, Buffer>();
   for (let offset = 0; offset + 512 <= tar.length;) {
     const header = tar.subarray(offset, offset + 512);

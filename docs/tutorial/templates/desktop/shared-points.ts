@@ -17,7 +17,7 @@ export interface WmCommand {
 
 /** What checkpoint storage uses of a page session. */
 export interface PointSession {
-  domainOfTopic?(topic: string): unknown;
+  domainOf?(topic: string): unknown;
   content: {
     put(bytes: Uint8Array, options: object): Promise<unknown>;
     get(ref: unknown, options: object): Promise<Uint8Array<ArrayBuffer> | null | undefined>;
@@ -59,9 +59,14 @@ export async function putContentBlob(session: PointSession, blobOrBytes: Blob | 
   const bytes = blobOrBytes instanceof Uint8Array
     ? blobOrBytes
     : new Uint8Array(await blobOrBytes.arrayBuffer());
-  const explicit = visibility === 'public' || visibility === 'private' ? visibility : null;
+  const resolvedDomain = resolveDesktopDomain(session);
+  const settings = (session as { genesis?: { settings?: Readonly<Record<string, { readonly readers?: unknown }>> } }).genesis?.settings;
+  const readers = settings?.[resolvedDomain]?.readers ?? settings?.['/']?.readers;
+  const inferred = readers === undefined || readers === 'public' ? 'public' : null;
+  const explicit = visibility === 'public' || visibility === 'private' ? visibility : inferred;
   const ref = await session.content.put(bytes, {
-    ...(explicit ? { visibility: explicit } : { domain: resolveDesktopDomain(session) }),
+    ...(explicit ? { visibility: explicit } : {}),
+    domain: resolvedDomain,
     deduplicate: true,
     mediaType: 'application/octet-stream',
     publish: 'background',
@@ -127,7 +132,6 @@ export async function writeChunked({
     : wm;
   const op = await session.submit({
     operationId,
-    attest: true,
     updates: [{ topic: 'wm', command: wmWithRef.command, input: wmWithRef }],
     ...(node && { content: [node] }),
     ...(preview && { preview: { ...preview, topic: 'wm' } }),

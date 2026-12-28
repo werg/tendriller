@@ -15,7 +15,7 @@ import {
   MemoryBytesStore,
 } from "@chronolog/peer-session/log-service";
 import { QuickJsSandbox } from "@chronolog/peer-session/kernel";
-import quickJsWasm from "@jitl/quickjs-ng-wasmfile-release-sync/wasm";
+import quickJsWasm from "@chronolog/peer-session/quickjs.wasm";
 import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
 import type { CloudAgent } from "../src/cloud-agents/durable-agent";
 import {
@@ -200,7 +200,6 @@ describe("Cloud Agents (pi-durable)", () => {
     const genesis1 = await createLog(host1, {
       creator: owner,
       creatorAccountId: h1.account!,
-      domains: [{ domain: "site", privacy: { content: "public" }, isDefaultDomain: true, topics: ["notes"] }],
     });
     const app1 = await LogApplicationSession.open({
       genesis: genesis1,
@@ -423,7 +422,6 @@ describe("Cloud Agents (pi-durable)", () => {
     const genesis = await createLog(host, {
       creator: owner,
       creatorAccountId: h.account!,
-      domains: [{ domain: "site", privacy: { content: "public" }, isDefaultDomain: true, topics: ["notes"] }],
     });
     const app = await LogApplicationSession.open({
       genesis,

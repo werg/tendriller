@@ -16,10 +16,10 @@ import { createSourceRepo } from '@tendriller/core/source';
 /** A worker port, which the log owner protocol takes. */
 type OwnerPort = MessagePort & LogOwnerPort;
 
-async function page(t: TestContext, { topics = ['notes', 'source'], content = 'public' as 'public' | { group: string } } = {}) {
+async function page(t: TestContext, { topics: _topics = ['notes', 'source'], content = 'public' as 'public' | { group: string } } = {}) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics }] });
+  const genesis = await createLog(host, { creator: owner, settings: { '/': { readers: content } } });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel() as unknown as { port1: OwnerPort; port2: OwnerPort };

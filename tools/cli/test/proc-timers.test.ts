@@ -181,11 +181,9 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
   const service = createLogIdentity();
   const host = new LogService({ identity: service, store: new MemoryBytesStore() });
   const identity = createLogIdentity();
-  const genesis = await createLog(host, { creator: identity, creatorAccountId: 'worker', finality: { signers: { keys: [service.id] }, quorum: 1, quietMs: 180_000, intervalMs: 5_000 }, domains: [
-    { domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs'] },
-  ] });
+  const genesis = await createLog(host, { creator: identity, creatorAccountId: 'worker', finality: { signers: { keys: [service.id] }, quorum: 1, quietMs: 180_000, intervalMs: 5_000 }, settings: { '/': { readers: 'public' } } });
   const app = await LogApplicationSession.open({ host, identity, genesis, syncIntervalMs: 0,
-    store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' }, attest: true } });
+    store: new MemoryBytesStore(), derive: { policy: { mode: 'execute' } } });
   t.after(() => app.close());
   await app.sync();
   const imports = await seedStandardModules(app.cas);
@@ -206,7 +204,7 @@ test('real signed log replays a resident Asyncify wait, then a single agent wake
     program: await putWasmContinuationProgram(app.cas, program), maxMemoryBytes: 262144, maxFuel: 100000,
   });
   const topic = 'procs';
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic, module: imports['chronolog/proc-tree'],
+  assert.equal((await app.session.bindTopic({ topic, module: imports['chronolog/proc-tree'],
     imports, config: { derive: { descriptors: [ref] } } })).ok, true);
   await app.sync();
   const started = await app.submit({ updates: [{ topic, input: { command: 'spawn', arguments: { pid: 'bot' } } }] });

@@ -24,7 +24,7 @@ import {
   createLog,
   createLogIdentity,
   generateMlKemKeyPair,
-  JetRegistry,
+  VerifierJetRegistry,
   LogApplicationSession,
   LogService,
 } from '@chronolog/peer-session';
@@ -73,7 +73,7 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
     const genesis = await createLog(logHost, {
       creator: alice,
       creatorAccountId: 'alice',
-      domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/commons'] }],
+      settings: { '/': { readers: 'public' } },
     });
     const app = await LogApplicationSession.open({
       genesis,
@@ -81,16 +81,16 @@ test('Live Chromium E2E: zero-esbuild on-sandbox Oxc Wasm build publishes and bo
       host: logHost,
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
-      derive: { policy: { mode: 'execute' }, attest: true },
-      jetRegistry: new JetRegistry({ auditSampleRate: 0 }),
+      derive: { policy: { mode: 'execute' } },
+      finalityJets: new VerifierJetRegistry({ auditSampleRate: 0 }),
     });
     let built: Awaited<ReturnType<typeof buildPageOnSandbox>>;
     try {
       await app.sync();
       const std = await seedStandardModules(app.cas);
-      await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std });
+      await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std });
       await app.sync();
-      await createOs(app, { name: 'commons', domain: 'os', drive: 'vfs' });
+      await createOs(app, { name: 'commons', drive: 'vfs' });
       await installSandboxBuilder(app, { topic: 'os/commons', wasmBytes: new Uint8Array(await readFile(BUILDER_WASM_PATH)) });
       await installTendrillerSdkPackage(app, { topic: 'os/commons', baseUrl: '/_tendril/sdk' });
 

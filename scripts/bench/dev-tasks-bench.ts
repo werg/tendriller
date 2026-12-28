@@ -29,7 +29,6 @@ const {
   createLogIdentity,
   notaryPolicy,
   createBuiltinRuntime,
-  machineProvider,
 } = await import('@chronolog/peer-session/log-service');
 const {
   seedStandardModules,
@@ -149,7 +148,7 @@ async function bootSandbox() {
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/dev', 'procs'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     host,
@@ -157,15 +156,15 @@ async function bootSandbox() {
     identity,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
-    derive: { policy: { mode: 'execute' }, attest: true },
+    builtins: createBuiltinRuntime(),
+    derive: { policy: { mode: 'execute' } },
   });
   await app.sync();
   const imports = await seedStandardModules(app.cas);
-  const vfsBind = await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+  const vfsBind = await app.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports });
   if (!vfsBind.ok) throw new Error('Failed to bind vfs');
   await app.sync();
-  await osMod.createOs(app, { name: 'dev', domain: 'os', drive: 'vfs', exceptions: 'wasm-eh-v1' });
+  await osMod.createOs(app, { name: 'dev', drive: 'vfs', exceptions: 'wasm-eh-v1' });
   await installSandboxBuilder(app, {
     topic: 'os/dev',
     domain: 'os',
@@ -186,7 +185,6 @@ async function bootSandbox() {
     maxFuel: 400_000_000,
   });
   await app.session.bindTopic({
-    domain: 'os',
     topic: 'procs',
     module: await procTreeMod.putProcTreeProgram(app.cas),
     imports,
@@ -215,7 +213,6 @@ async function runWasiNpm(
   // Spawn npm install <pkgSpec>
   const spawnOp = await app.submit({
     operationId: `spawn.${pid}`,
-    attest: true,
     updates: [{
       topic: 'procs',
       command: 'spawn',
@@ -299,7 +296,7 @@ async function runWasiNpm(
           },
         },
       }];
-      const op = await app.submit({ operationId: `http.${pid}.${i}`, attest: true, updates });
+      const op = await app.submit({ operationId: `http.${pid}.${i}`, updates });
       const mat = await op.materialized();
       if (mat.outcome !== 'accepted') throw new Error(`http deliver failed: ${mat.rejectionCode}`);
       await app.sync();
@@ -314,7 +311,7 @@ async function runWasiNpm(
         command: 'step',
         input: { command: 'step', arguments: { pid } },
       }];
-      const op = await app.submit({ operationId: `step.${pid}.${i}`, attest: true, updates });
+      const op = await app.submit({ operationId: `step.${pid}.${i}`, updates });
       const mat = await op.materialized();
       if (mat.outcome !== 'accepted') throw new Error(`step failed: ${mat.rejectionCode}`);
       await app.sync();

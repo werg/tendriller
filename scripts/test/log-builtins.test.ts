@@ -10,7 +10,6 @@ import { present } from './helpers/present.ts';
 
 interface BuiltinEntry {
   key: string;
-  kind: 'code' | 'content';
   builtin: ProvidedBuiltin;
   label: string;
   phase: 'fetching' | 'compiling' | 'ready' | 'failed';
@@ -36,7 +35,6 @@ function fakeRuntime() {
     set(builtin: ProvidedBuiltin, entry: Partial<BuiltinEntry> & Pick<BuiltinEntry, 'phase'>) {
       const full: BuiltinEntry = {
         key: builtin,
-        kind: 'code',
         builtin,
         label: builtin,
         loadedBytes: 0,
@@ -45,7 +43,7 @@ function fakeRuntime() {
         error: null,
         ...entry,
       };
-      states.set(`${full.kind}:${builtin}`, full);
+      states.set(builtin, full);
       if (entry.phase === 'ready') ready.add(builtin);
       emit();
     },
@@ -83,11 +81,16 @@ test('a prefetch nobody waits on shows nothing, a required load shows until read
   assert.deepEqual(watch.state(), []);
   assert.deepEqual(seen.map((view: readonly WaitedBuiltin[]) => view.map(v => v.phase)), [['fetching'], []]);
 
-  // The machine prefetches (`recent`), then a fold needs it: it shows from the use on
-  runtime.set('chronolog:machine', { phase: 'fetching', reason: 'recent' });
-  assert.deepEqual(watch.state(), []);
-  runtime.use('chronolog:machine');
-  assert.equal(watch.state()[0].label, 'the Linux machine');
+  // A prefetch (`recent`), then a fold needs it: it shows from the use on
+  const watch2 = watchWaitedBuiltins(fake(fakeRuntime()), { onChange: () => {} });
+  const runtime2 = fakeRuntime();
+  const watchJoin = watchWaitedBuiltins(fake(runtime2), { onChange: () => {} });
+  runtime2.set('chronolog:sqlite', { phase: 'fetching', reason: 'recent' });
+  assert.deepEqual(watchJoin.state(), []);
+  runtime2.use('chronolog:sqlite');
+  assert.equal(watchJoin.state()[0].label, 'SQL');
+  watch2.close();
+  watchJoin.close();
   watch.close();
 });
 

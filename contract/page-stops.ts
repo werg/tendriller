@@ -250,18 +250,11 @@ export function withStops<S extends object>(raw: S): S & { readonly stopped: Pag
           new Promise<null>(resolve => { timer = setTimeout(resolve, QUICK_MS, null); }),
         ]);
         if (quick) return quick.done;
+        return await own;
+      } catch (error) {
+        const [stops, app] = await Promise.all([wordsIfHere(), view(topic, domain)]);
+        throw stops ? await stops.stopIn(app, error, op.id ?? null) : error;
       } finally { clearTimeout(timer); }
-      const [stops, app] = await Promise.all([wordsIfHere(), view(topic, domain)]);
-      return !stops
-        ? own
-        : stops.whenFolded(app, {
-            id: op.id,
-            inspect: () => op.inspect?.(),
-            materialized: ({ signal: waitSignal }: WaitOptions = {}) => {
-              waitSignal?.addEventListener('abort', () => waiting.abort(), { once: true });
-              return own;
-            },
-          } as Parameters<StoppedModule['whenFolded']>[1], topic);
     };
     return new Proxy(op, {
       get(target, key) {
@@ -278,7 +271,8 @@ export function withStops<S extends object>(raw: S): S & { readonly stopped: Pag
   ): Promise<StoppableOperation> => {
     const topic = updates[0]?.topic;
     if (operationId !== undefined && faults(session).length) {
-      await (await wordsIfHere())?.assertGoesOn(await view(topic, domain), { operationId, updates });
+      const refusal = await (await wordsIfHere())?.behindStop(await view(topic, domain), { operationId, updates });
+      if (refusal) throw refusal;
     }
     let op: StoppableOperation;
     try { op = await submitFn(); } catch (error) { throw await recorded(error, operationId); }

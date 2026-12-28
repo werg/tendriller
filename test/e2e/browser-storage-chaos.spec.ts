@@ -89,7 +89,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const { genesis, bob } = L.decodeLogWire(setup) as { genesis: Awaited<ReturnType<LogModule['createLog']>>; bob: ReturnType<LogModule['createLogIdentity']> };
         const notes = (0, eval)(program);
         const session = new L.LogSession({
-          logId: genesis.logId, identity: bob, host: L.connectLogService(`${location.origin}/_tendril/log`), domains: genesis.domains,
+          logId: genesis.logId, genesis, identity: bob, host: L.connectLogService(`${location.origin}/_tendril/log`),
           programs: [notes], initialBindings: [{ domain: 'app', topic: 'notes', programHash: notes.hash, initialState: [] }],
         });
         await session.bootFromHost();
@@ -116,7 +116,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         });
         const notes = (0, eval)(program);
         const session = new L.LogSession({
-          logId: genesis.logId, identity: alice, host: api, domains: genesis.domains,
+          logId: genesis.logId, genesis, identity: alice, host: api,
           programs: [notes], initialBindings: [{ domain: 'app', topic: 'notes', programHash: notes.hash, initialState: [] }],
         });
         await session.bootFromHost();
@@ -157,7 +157,7 @@ test.describe('Real-Chromium Offline Partition Chaos', () => {
         const { genesis, carol } = L.decodeLogWire(setup) as { genesis: Awaited<ReturnType<LogModule['createLog']>>; carol: ReturnType<LogModule['createLogIdentity']> };
         const notes = (0, eval)(program);
         const carolSession = new L.LogSession({
-          logId: genesis.logId, identity: carol, host: L.connectLogService(`${location.origin}/_tendril/log`), domains: genesis.domains,
+          logId: genesis.logId, genesis, identity: carol, host: L.connectLogService(`${location.origin}/_tendril/log`),
           programs: [notes], initialBindings: [{ domain: 'app', topic: 'notes', programHash: notes.hash, initialState: [] }],
         });
         let bootError: string | null = null;

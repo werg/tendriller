@@ -961,7 +961,7 @@ test('a reply longer than a process record keeps shows, and its badge compares w
           return text === undefined ? null : new TextEncoder().encode(text);
         },
       },
-    })),
+    }), 'procs'),
   };
   const run = kernels(deps)({ id: 'w1', kind: 'notebook' }, 'shared');
   const first = await run({ op: 'execute', cell: 'a', source: 'big' });

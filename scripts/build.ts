@@ -179,8 +179,10 @@ export async function buildPublicArtifacts() {
   // Serve immutable Chronolog WASM binaries under public /_tendril/runtime/<id>/wasm/
   // so pages can WebAssembly.compileStreaming directly from the edge cache without duplicating WASM per page.
   mkdirSync(join(assets, 'wasm'), { recursive: true });
-  copyFileSync(join(root, 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync/dist/emscripten-module.wasm'), join(assets, 'wasm/quickjs-ng.wasm'));
+  copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/quickjs.wasm'), join(assets, 'wasm/quickjs-ng.wasm'));
   copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/sqlite-cas.wasm'), join(assets, 'wasm/sqlite-cas.wasm'));
+  copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/state-tree.wasm'), join(assets, 'wasm/state-tree.wasm'));
+  copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/rights.wasm'), join(assets, 'wasm/rights.wasm'));
   copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/zk-seat.wasm'), join(assets, 'wasm/zk-seat.wasm'));
   mkdirSync(join(assets, 'brand'), { recursive: true });
   for (const [source, target] of [
@@ -324,7 +326,6 @@ export async function buildPublicArtifacts() {
           code
             .replaceAll("'../contract/", "'../")
             .replaceAll('"../contract/', '"../')
-            .replaceAll(/(['"])@chronolog\/wasm-os\/browser\1/gu, '$1./os-run-modifying.mjs$1')
             .replaceAll(/(['"])@chronolog\/wasm-os\/preview\1/gu, '$1./wasm-os-preview.mjs$1'),
           '../',
         ),
@@ -337,36 +338,8 @@ export async function buildPublicArtifacts() {
       writeFileSync(join(sdk, 'session', file), content);
     }
   }
-  // Ship the shared OS effect classifier without making SDK consumers install the OS runtime.
-  // Mark @chronolog/peer-session externals side-effect-free so esbuild tree-shakes unused imports
-  // from os-browser instead of pulling QuickJS/materializer onto browser main threads!
-  const osRunModifying = await build({
-    stdin: { contents: "export { isOsRunModifying } from '@chronolog/wasm-os/browser';", resolveDir: root },
-    outfile: join(sdk, 'session/os-run-modifying.mjs'),
-    bundle: true,
-    format: 'esm',
-    target: 'es2022',
-    metafile: true,
-    plugins: [
-      {
-        name: 'pure-chronolog-externals',
-        setup(b) {
-          b.onResolve({ filter: /^@chronolog\/peer-session(?:\/|$)/ }, a => ({
-            path: a.path,
-            external: true,
-            sideEffects: false,
-          }));
-          b.onResolve({ filter: /^\.\/.*\.m?js$/ }, a =>
-            a.importer.includes('wasm-os') ? { path: resolve(a.resolveDir, a.path), sideEffects: false } : undefined,
-          );
-        },
-      },
-    ],
-  });
-  if (Object.values(osRunModifying.metafile.outputs).some(module => module.imports.length)) {
-    throw new Error('SDK os-run-modifying must be a zero-import standalone module');
-  }
-  // The OS preview reader comes from the same package, bundled the same way.
+  // The OS preview reader comes from @chronolog/wasm-os/preview without making SDK consumers install it.
+  // Mark @chronolog/peer-session externals side-effect-free so esbuild tree-shakes unused imports.
   await build({
     stdin: { contents: "export { readPreviewTree } from '@chronolog/wasm-os/preview';", resolveDir: root },
     outfile: join(sdk, 'session/wasm-os-preview.mjs'),
@@ -821,7 +794,7 @@ export async function buildVerifierPage(publicDir: string): Promise<void> {
   copyFileSync(join(root, 'verifier/index.html'), join(target, 'index.html'));
   // A stable name too: page Workers fetch it from their own host (`/_tendril/receipt-verifier.wasm`)
   // when a proof first needs it, and check its pinned hash before use
-  copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/receipt-verifier-metered.wasm'), join(target, 'receipt-verifier.wasm'));
+  copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/wasm-native-checker-metered.wasm'), join(target, 'receipt-verifier.wasm'));
 }
 
 export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId: string): Promise<void> {
@@ -887,10 +860,20 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
         return undefined;
       });
       builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: 'shared-sqlite-wasm', namespace: 'runtime-wasm' }));
+      builder.onResolve({ filter: /^@chronolog\/peer-session\/state-tree\.wasm$/ }, () => ({ path: 'shared-state-tree-wasm', namespace: 'runtime-wasm' }));
+      builder.onResolve({ filter: /^@chronolog\/peer-session\/rights\.wasm$/ }, () => ({ path: 'shared-rights-wasm', namespace: 'runtime-wasm' }));
       builder.onResolve({ filter: /^@chronolog\/peer-session\/zk-seat\.wasm$/ }, () => ({ path: 'shared-zk-seat-wasm', namespace: 'runtime-wasm' }));
-      builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: 'shared-qjs-wasm', namespace: 'runtime-wasm' }));
+      builder.onResolve({ filter: /^(?:@chronolog\/peer-session\/quickjs\.wasm|@jitl\/quickjs-ng-wasmfile-release-sync\/wasm)$/ }, () => ({ path: 'shared-qjs-wasm', namespace: 'runtime-wasm' }));
       builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: 'runtime-wasm' }, () => ({
         contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/sqlite-cas.wasm`)};`,
+        loader: 'js',
+      }));
+      builder.onLoad({ filter: /^shared-state-tree-wasm$/, namespace: 'runtime-wasm' }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/state-tree.wasm`)};`,
+        loader: 'js',
+      }));
+      builder.onLoad({ filter: /^shared-rights-wasm$/, namespace: 'runtime-wasm' }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/rights.wasm`)};`,
         loader: 'js',
       }));
       builder.onLoad({ filter: /^shared-zk-seat-wasm$/, namespace: 'runtime-wasm' }, () => ({
@@ -1088,10 +1071,20 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
     name: 'tendriller-shared-sdk',
     setup(builder) {
       builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: 'shared-sqlite-wasm', namespace: 'runtime-wasm' }));
+      builder.onResolve({ filter: /^@chronolog\/peer-session\/state-tree\.wasm$/ }, () => ({ path: 'shared-state-tree-wasm', namespace: 'runtime-wasm' }));
+      builder.onResolve({ filter: /^@chronolog\/peer-session\/rights\.wasm$/ }, () => ({ path: 'shared-rights-wasm', namespace: 'runtime-wasm' }));
       builder.onResolve({ filter: /^@chronolog\/peer-session\/zk-seat\.wasm$/ }, () => ({ path: 'shared-zk-seat-wasm', namespace: 'runtime-wasm' }));
-      builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: 'shared-qjs-wasm', namespace: 'runtime-wasm' }));
+      builder.onResolve({ filter: /^(?:@chronolog\/peer-session\/quickjs\.wasm|@jitl\/quickjs-ng-wasmfile-release-sync\/wasm)$/ }, () => ({ path: 'shared-qjs-wasm', namespace: 'runtime-wasm' }));
       builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: 'runtime-wasm' }, () => ({
         contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/sqlite-cas.wasm`)};`,
+        loader: 'js',
+      }));
+      builder.onLoad({ filter: /^shared-state-tree-wasm$/, namespace: 'runtime-wasm' }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/state-tree.wasm`)};`,
+        loader: 'js',
+      }));
+      builder.onLoad({ filter: /^shared-rights-wasm$/, namespace: 'runtime-wasm' }, () => ({
+        contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/rights.wasm`)};`,
         loader: 'js',
       }));
       builder.onLoad({ filter: /^shared-zk-seat-wasm$/, namespace: 'runtime-wasm' }, () => ({

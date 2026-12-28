@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { describeApplication, exportSigningPrivateKey, hexToBytes } from '@chronolog/peer-session';
 import { bindApplicationSession, type BoundApplicationSession } from '@chronolog/peer-session/browser';
 import { NativeBytesStore, createNodeWasiRunLane } from '@chronolog/peer-session/native';
-import { connectLogService, createBuiltinRuntime, createLogIdentity, decodeLogValue, encodeLogValue, LOG_WIRE_TYPE, machineProvider, serveLogApplication, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { connectLogService, createBuiltinRuntime, createLogIdentity, decodeLogValue, encodeLogValue, LOG_WIRE_TYPE, serveLogApplication, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage, readPageBuilderPolicy, watchAccountRoles } from '@tendriller/core/log-page';
 import { pageOwnerExtensions, type AdmissionNotice } from '@tendriller/core/log-admission';
 import { forkExtensions, openForkSeed } from '@tendriller/core/log-forks';
@@ -148,7 +148,7 @@ export function publicationControl(
  * package's file and the machine bridge, each loaded the first time a page's program needs it.
  */
 let nativeBuiltins: ReturnType<typeof createBuiltinRuntime> | null = null;
-const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }));
+const agentBuiltins = () => (nativeBuiltins ??= createBuiltinRuntime({ providers: [sqliteProvider()] }));
 
 /**
  * The process's run lane, shared by every page it opens: a one-shot run that a write prepares with
@@ -212,7 +212,7 @@ export async function openNativePage<D extends Definition | undefined = undefine
       ...(privateLog === undefined ? {} : { privateLog }),
       ...(settlement ? { settlement } : {}),
       builtins: agentBuiltins(), runLane: agentRunLane(), deferInitialBindings, deferHandover, builders, compute, checkpoints, syncIntervalMs, prefetch,
-      jetRegistry: compute === 'audit' ? null : await nativeJets(),
+      finalityJets: compute === 'audit' ? null : await nativeJets(),
       // `'submitters'` when submitters run and attest their own machine commands (see `pageDerive`)
       ...(derive !== undefined ? { derive } : {}),
       ...(sealed && kept ? { forkSeed: () => openForkSeed({ ...sealed, ct: hexToBytes(sealed.ct) }, identity, kept.context) } : {}),

@@ -9,7 +9,7 @@ import { teamExists } from '../src/team-releases';
 import { TeamLogs } from '../src/release-log';
 import { connectLogService } from '@chronolog/peer-session/log-service';
 import { computeCasHash, encodeCasNode, QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { readVerifiedReleaseChannel, readVerifiedReleaseContent } from '../../session/release-channel.ts';
 import { putBlobDag } from '@chronolog/peer-session/kernel';
 

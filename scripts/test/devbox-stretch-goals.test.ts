@@ -51,7 +51,7 @@ test('Shared CAS Package Store verifies CAS presence, rejects SRI mismatch, and 
   const held = new Set<string>([treeHash, fileHash]);
   const submitted: SubmittedOp[] = [];
   const fakeSession = {
-    genesis: { domains: [{ domain: 'app', isDefaultDomain: true, privacy: { content: 'public' } }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     content: { async has(h: string) { return held.has(h); } },
     async submit(op: SubmittedOp) {
       submitted.push(op);
@@ -218,7 +218,7 @@ test('only running tests outside a preview needs write access', async () => {
 
 test('End-to-end Chronolog OS: in-log node:test runner and speculative machine fork compare', async () => {
   const {
-    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
+    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime,
   } = await import('@chronolog/peer-session/log-service');
   const { seedStandardModules } = await import('@chronolog/peer-session/kernel');
   const osMod = await import('@chronolog/wasm-os');
@@ -229,19 +229,19 @@ test('End-to-end Chronolog OS: in-log node:test runner and speculative machine f
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/dev'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
-    derive: { policy: { mode: 'execute' }, attest: true },
+    builtins: createBuiltinRuntime(),
+    derive: { policy: { mode: 'execute' } },
   });
   try {
     await app.sync();
     const imports = await seedStandardModules(app.cas);
-    await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+    await app.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports });
     await app.sync();
-    await osMod.createOs(app, { name: 'dev', domain: 'os', drive: 'vfs' });
+    await osMod.createOs(app, { name: 'dev', drive: 'vfs' });
 
     // 1. Real in-log `node:test` + `node:assert/strict` execution inside QuickJS Wasm!
     const receipt = await runSandboxTestSuite(app, {

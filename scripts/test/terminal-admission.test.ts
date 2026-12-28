@@ -9,10 +9,10 @@ import type { TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.ts';
-import { bindPageTopics, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import { setGrant } from '../../session/log-grants.ts';
 import { createProcOutbox, planProcOperation } from '../../docs/tutorial/shared/helpers/proc-operation.ts';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
 import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
@@ -41,10 +41,10 @@ async function room(t: TestContext) {
   const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: fake(pageLogDomains(fake({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }))) });
+    settings: fake(pageLogSettings(fake({ topics: { ...topics, 'os/desktop': { domain: 'os' }, procs: { domain: 'os' } }, privateLog: false }))) });
   const open = async (identity = createLogIdentity(), store = new MemoryBytesStore()) => {
-    const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: true },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }) });
+    const app = await LogApplicationSession.open({ host, genesis, identity, store, syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' } },
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }) });
     t.after(() => app.close().catch(() => {}));
     // A new or reopened device reads the page right after: wait for its checkpoint's data (Chronolog f233630c).
     await app.caughtUp();
@@ -59,7 +59,7 @@ async function room(t: TestContext) {
   const manifest = JSON.parse(await readFile(resolveWasmArtifact('pi.continuation.json'), 'utf8')) as ContinuationManifest;
   const program = await putWasmContinuationProgram(ada.cas, readContinuationFile(manifest, bytes, 'pi'), 'public');
   const descriptorRef = await putWasiProcV3Descriptor(ada.cas, { format: WASI_PROC_V3_DESCRIPTOR_FORMAT, profile: WASI_PROC_V3_PROFILE, program, maxMemoryBytes: manifest.maxMemoryBytes, maxFuel: 30_000_000 });
-  assert.equal((await ada.session.bindTopic({ domain: 'os', topic: 'procs', module: await putProcTreeProgram(ada.cas), imports: std, config: { derive: { descriptors: [descriptorRef] } } })).ok, true);
+  assert.equal((await ada.session.bindTopic({ topic: 'procs', module: await putProcTreeProgram(ada.cas), imports: std, config: { derive: { descriptors: [descriptorRef] } } })).ok, true);
   assert.equal((await submit(ada, [update('procs', 'spawn', { pid: 'pi', descriptorRef, lifecycle: 'resident', argv: ['pi'],
     halt: { mode: 'quantum', fuelPolicy: 'per-transition', maxFuel: 30_000_000, quantumFuel: 20_000_000 },
     permissions: { compute: 'anyone', deliver: 'anyone', signal: 'owner', fork: 'anyone' },

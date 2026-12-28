@@ -17,18 +17,18 @@ async function page(visibility: 'public' | 'private', commits: { sha: string; ra
   const content = visibility === 'public' ? 'public' as const : { group };
   const pseudonym = createPseudonym();
   const genesis = await createLog(client(h), {
-    creator: owner, creatorAccountId: h.account!, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics: ['source'] }],
+    creator: owner, creatorAccountId: h.account!, settings: { '/': { readers: content } },
     ...(visibility === 'private' ? { initialGroups: [groupEpoch(group, key, [pseudonym.publicKey])] } : {}),
   });
   if (visibility === 'private') {
     const lockbox = await sealGroupLockbox({ logId: genesis.logId, group, epochKey: key, recipientHex: owner.id, recipientWrapPublicKey: owner.wrapPublicKey, pseudonymSeed: pseudonym.seed });
     await admitPrincipal(client(h), genesis.logId, { admitter: owner, principalHex: owner.id, role: 'owner', lockboxes: [lockbox] });
   }
-  const session = new LogSession({ logId: genesis.logId, identity: owner, host: client(h), domains: genesis.domains, programs: [source],
-    initialBindings: [{ domain: 'app', topic: 'source', programHash: source.hash, initialState: {} }] });
+  const session = new LogSession({ logId: genesis.logId, genesis, identity: owner, host: client(h), programs: [source],
+    initialBindings: [{ topic: 'source', programHash: source.hash, initialState: {} }] });
   await session.bootFromHost();
   let at = Date.now();
-  for (const one of commits) await session.authorCommand({ domain: 'app', topic: 'source', command: 'update', input: { action: 'push', commits: [one] }, authorTimeMs: ++at });
+  for (const one of commits) await session.authorCommand({ topic: 'source', command: 'update', input: { action: 'push', commits: [one] }, authorTimeMs: ++at });
   expect((await session.syncWithHost()).pushedCount).toBe(commits.length);
   const open = async () => {
     const { entry, keys } = createAuthorityEntry({ logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });

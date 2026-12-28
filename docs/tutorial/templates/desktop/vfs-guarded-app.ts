@@ -10,9 +10,9 @@ import type { LogReadView } from '@chronolog/peer-session';
 export function vfsGuardedApp<App extends {
   submit(request: OsSubmission, ...rest: unknown[]): Promise<unknown>;
   readView?(): Promise<Pick<LogReadView, 'topics' | 'topicLastOpId' | 'release'>>;
-}>(app: App, desktopDomain: string): App {
+}>(app: App, _desktopDomain: string): App {
   const guardedSubmit = async (request: OsSubmission, ...rest: unknown[]) => {
-    if (request && !request.expects && request.domain === desktopDomain && typeof app.readView === 'function') {
+    if (request && !request.expects && typeof app.readView === 'function') {
       const view = await app.readView().catch(() => null);
       try {
         if (view && typeof view.topicLastOpId === 'function' && view.topics?.includes?.('vfs')) {

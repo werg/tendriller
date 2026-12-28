@@ -207,7 +207,7 @@ test('studioTools reads, lists, and writes against a real chronolog/vfs reducer'
   const creator = createLogIdentity();
   const genesis = await createLog(host, {
     creator,
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -215,12 +215,12 @@ test('studioTools reads, lists, and writes against a real chronolog/vfs reducer'
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' } },
   });
   try {
     await app.sync();
     const std = await seedStandardModules(app.cas);
-    await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std });
+    await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std });
 
     // Write via studio tool into real chronolog/vfs (including nested parent dirs)
     const written = await runStudioTool(app, 'page_vfs_write', {

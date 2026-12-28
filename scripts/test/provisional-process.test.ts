@@ -3,7 +3,6 @@ import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
 import {
   createBuiltinRuntime,
-  machineProvider,
   LogApplicationSession,
   LogService,
   MemoryBytesStore,
@@ -93,7 +92,7 @@ async function makeLog(
     // bounds how late a write may reach the host: wide enough for a real Wasm step to run first
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 20 }),
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['procs', 'vfs'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const store = new MemoryBytesStore();
   const open = async (
@@ -107,8 +106,8 @@ async function makeLog(
       identity: principal,
       store: storage,
       syncIntervalMs: 0,
-      builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
-      derive: { policy, attest: true },
+      builtins: createBuiltinRuntime(),
+      derive: { policy },
     });
     t.after(() => app.close());
     await app.sync();
@@ -117,7 +116,6 @@ async function makeLog(
   const app = await open();
   const imports = await seedStandardModules(app.cas);
   assert.equal((await app.session.bindTopic({
-    domain: 'os',
     topic: 'vfs',
     module: imports['chronolog/vfs'],
     imports,
@@ -139,7 +137,6 @@ async function makeLog(
       maxFuel,
     });
     const binding = await app.session.bindTopic({
-      domain: 'os',
       topic: 'procs',
       module: await putProcTreeProgram(app.cas),
       imports,
@@ -190,7 +187,6 @@ async function makeLog(
     const bytes = new TextEncoder().encode(source);
     const module = 'cas:sha256-' + await app.cas.put(bytes, [], 'public');
     assert.equal((await app.session.bindTopic({
-      domain: 'os',
       topic: 'procs',
       module,
       initialState: { procs: { term: { incarnation: 1, step: 0, checkpointRoot: 'checkpoint-0', stdout: '' }, ...others } },
@@ -265,7 +261,7 @@ test('an atomic terminal save survives a lost reply and a reopened log without r
     author: app.id,
     lookup: async () => { throw Error('owner disconnected'); },
     async submit(submission) {
-      await app.submit({ ...submission, attest: true });
+      await app.submit({ ...submission });
       throw Error('reply was lost');
     },
   });
@@ -494,7 +490,7 @@ test('Pi Agent atomically stages its real Wasm session save and replay preserves
   assert.deepEqual(task.intent.submission.updates.map(update => update.command), ['deliver']);
   const before = await app.query('vfs', { query: 'stat', arguments: { path: '/shared/.pi/session.jsonl' } });
   assert.equal(before, null);
-  const ref = await app.submit({ ...task.intent.submission, attest: true });
+  const ref = await app.submit({ ...task.intent.submission });
   const outcome = await ref.materialized();
   await app.sync();
   assert.equal(outcome.outcome, 'accepted', outcome.rejectionCode ?? undefined);
@@ -773,7 +769,7 @@ async function sharedTerminal(
   let ctrl!: ReturnType<typeof createController>;
   const journal = outbox(app, webStorage(), async submission => {
     submitted.push(submission.operationId!);
-    const ref = await app.submit({ ...submission, attest: true });
+    const ref = await app.submit({ ...submission });
     authored.push(Number((await ref.inspect()).authorTimestampMs));
     const done = await ref.materialized();
     if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? undefined), { outcome: done.outcome });
@@ -816,7 +812,6 @@ async function sharedTerminal(
   const peerWrite = async (target: string, data: string, options: Record<string, unknown> = {}) => {
     const ref = await peer.submit({
       operationId: `peer.${target}.${++peerWrites}`,
-      attest: true,
       ...options,
       updates: [{ topic: 'procs', command: 'deliver', input: { command: 'deliver', arguments: { pid: target, data, step: true } } }],
     });
@@ -1047,7 +1042,7 @@ test('a prompt typed while a resize commits survives it and is submitted on the 
 // projection and runs, never held as a changed prompt.
 test('a private Pi window runs a command typed while the previous one commits, on the state that one reached', { timeout: 60_000 }, async t => {
   const { app } = await makeLog(t, { piAgent: true });
-  const branch = await app.branch({ domain: 'os', follow: false, scratchpad: true });
+  const branch = await app.branch({ follow: false, scratchpad: true });
   t.after(() => branch.close());
   let { procs } = await branch.query('procs', { query: 'list', arguments: {} }) as Procs;
   let release!: () => void;
@@ -1116,7 +1111,7 @@ test('the pill hides only once typed input is durable here: a reopen from the st
   let ctrl!: ReturnType<typeof createController>;
   const journal = outbox(app, webStorage(), async submission => {
     await gate;
-    return (await app.submit({ ...submission, attest: true })).materialized();
+    return (await app.submit({ ...submission })).materialized();
   }, event => ctrl.onOperationSettled(event));
   ctrl = createController({
     pid,
@@ -1243,7 +1238,7 @@ test('conditional Nano save survives unrelated input and a sibling write, leavin
   await assert.rejects(offline.send(task), /Process receipt is pending/);
   const recovered = outbox(app, storage, async saved => {
     assert.deepEqual(saved, submission);
-    return (await app.submit({ ...saved, attest: true })).materialized();
+    return (await app.submit({ ...saved })).materialized();
   });
   await recovered.recover({ resend: true });
   assert.equal((await readBasis()).proc.exitCode, 0);

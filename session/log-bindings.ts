@@ -3,6 +3,7 @@
 // docs/PROTECTED_MERGES.md, and an effects program), and binding topics to new modules. An
 // attached terminal (`tendril reducers`) calls them through the owner port's
 // extensions; the log checks `can(bind)` on every binding, whoever asks.
+import { domainsOf } from '@chronolog/peer-session';
 import { domainLabel, type LogApplicationSession, type OwnerAccess } from './log-primitives.ts';
 import { bindPageTopics, contentImports, type PageTopicBinding } from './log-page.ts';
 
@@ -59,12 +60,13 @@ export function logBindings(app: LogApplicationSession) {
       ...(b.config == null ? {} : { config: b.config }),
     };
   }
-  // A domain's topics: those the log was created with and those bound into it since
+  // A domain's topics: those bound into it
   const bound = [...(registers?.bindings ?? new Map())];
-  const domains = app.genesis.domains.map((d) => ({
+  const ds = domainsOf(app.genesis);
+  const domains = ds.records.map((d) => ({
     domain: d.domain,
     label: domainLabel(d) === 'public' ? 'public' : 'group',
-    topics: [...new Set([...d.topics, ...bound.filter(([, b]) => b.domain === d.domain).map(([t]) => t)])].sort(),
+    topics: [...new Set(bound.filter(([t]) => ds.of(t) === d.domain).map(([t]) => t))].sort(),
   }));
   return { logId: app.logId, domains, topics, sealed: [...(registers?.seals ?? [])].sort() };
 }

@@ -191,7 +191,7 @@ for (const writeTarget of ['log', 'family'] as const) {
     const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
     const genesis = await createLog(host, {
       creator: identity,
-      domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'mail', 'sudo'] }],
+      settings: { '/': { readers: 'public' } },
     });
     const app = await LogApplicationSession.open({
       genesis,
@@ -983,18 +983,18 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     creator: identity,
     creatorAccountId: 'builder-test',
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'wm'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const { nativeJets } = await import('../../docs/tutorial/shared/helpers/native-jets.ts');
-  const jetRegistry = await nativeJets();
+  const finalityJets = await nativeJets();
   const app = await LogApplicationSession.open({
-    jetRegistry,
+    finalityJets,
     genesis,
     host,
     identity,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
@@ -1063,7 +1063,7 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
       identity,
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
-      derive: { policy: { mode: 'execute' }, attest: false },
+      derive: { policy: { mode: 'execute' } },
     });
     t.after(() => cold.close());
     await cold.sync();
@@ -1120,8 +1120,8 @@ test('wasm-builder compiles C (wcc) & WAT (wasm-tools) inside real Chronolog OS,
     assert.equal(output.exitCode, 0, output.rejected);
     assert.deepEqual(Buffer.from(output.stdout, 'base64'), Buffer.from(mem.buffer, 0, inspected.length));
   }
-  if (jetRegistry) {
-    const diagnostics = jetRegistry.diagnostics();
+  if (finalityJets) {
+    const diagnostics = finalityJets.diagnostics();
     console.log('Build jets', JSON.stringify(diagnostics).slice(0, 480));
     assert.deepEqual(diagnostics.divergences, []);
     assert.ok(diagnostics.hits >= 3, 'two compiler commands must hit the jet after registration');

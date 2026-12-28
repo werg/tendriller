@@ -176,7 +176,6 @@ async function runCommandJob(
         // The kit's updates.
         updates: spec.updates as LogSubmission['updates'],
         domain: 'os',
-        attest: true,
       });
       const done = await op.materialized();
       if (done.outcome !== 'accepted') throw jobError(done.rejectionCode ?? 'Job refused.');

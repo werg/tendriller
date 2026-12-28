@@ -188,8 +188,6 @@ test('a real gateway releases this owner’s approved request once, never anothe
   assert.equal(asked[0].pid, 'mine');
   assert.equal(session.submitted.length, 1);
   const [delivery] = session.submitted[0].updates;
-  assert.equal(session.submitted[0].attest, true);
-  assert.equal(session.submitted[0].domain, 'app');
   assert.equal(delivery.input.arguments.pid, 'mine');
   assert.equal(delivery.input.arguments.data.approval, 'origin');
   assert.equal(delivery.input.arguments.data.status, 200);
@@ -305,13 +303,13 @@ for (const isPrivate of [true, false]) {
     const genesis = await createLog(host, {
       creator: identity,
       ...(isPrivate ? { initialGroups: [groupEpoch(group, key)] } : {}),
-      domains: [{ domain: 'app', isDefaultDomain: true, privacy: { content: isPrivate ? { group } : 'public' }, topics: ['vfs', 'os/desktop', 'procs'] }],
+      settings: { '/': { readers: isPrivate ? { group } : 'public' } },
     });
-    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' }, attest: true } });
+    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' } } });
     t.after(() => app.close());
     if (isPrivate) app.session.setGroupKey(group, key);
     await app.sync();
-    await createOs(app, { name: 'desktop', domain: 'app', packages: {} });
+    await createOs(app, { name: 'desktop', packages: {} });
 
     const gateways = {
       desktop: (fetchFn: typeof fetch) => {

@@ -3,6 +3,7 @@
 // app's domain encrypted under a key group unless the page is public), holds the page's keys, and
 // gives the owner's account the owner role once someone claims the page. A browser-first page
 // (`browserFirst: true`) leaves the log to the owner's first browser.
+import { domainsOf } from '@chronolog/peer-session/log-client';
 import { accessOf, ownerGrantOf, setAccess, setOwnerGrant } from '@tendriller/core/log-admission';
 import { initialReleaseBindings } from '@tendriller/core/private-publication';
 import { openNativePage } from '../native-page.ts';
@@ -167,8 +168,11 @@ export async function initializePageData(
     try {
       created = owner.created;
       // Key groups are domains of the log's genesis: a log made without a declared group cannot gain it
-      const present = new Set(owner.app.genesis.domains.map(d => d.domain));
-      const missing = declaredLabels.filter(label => !present.has(`g-${label}`));
+      const presentDomains = domainsOf(owner.app.genesis);
+      const missing = declaredLabels.filter(label => {
+        const gTopics = (groups?.[label] as { readonly topics?: readonly string[] } | undefined)?.topics ?? [];
+        return gTopics.length > 0 && gTopics.some(t => presentDomains.get(presentDomains.of(t))?.privacy.content === 'public');
+      });
       if (missing.length) {
         throw Object.assign(Error(`The page log was created without groups ${missing.join(', ')}; key groups are fixed when a page log is created.`), { code: 'page_groups_fixed', groups: missing });
       }

@@ -72,7 +72,7 @@ function makeMockSession() {
   };
   const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
   const makeTarget = (map: Map<string, MockFile>, isBranch = false) => ({
-    genesis: { domains: [{ domain: 'os', topics: ['os/dev', 'vfs', 'procs'] }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     async query(topic: string, q?: MockQuery) {
       if (topic === 'os/dev' && q?.query === 'describe') return { format: 'chronolog-tool/v1', topic: 'os/dev' };
       if (topic === 'os/dev' && q?.query === 'result') return { result: { exitCode: 0, stdout: 'ran-ok\n', stderr: '' } };
@@ -302,7 +302,7 @@ test('a page build stops when its source files are refused on the drive', async 
     async query() { return null; },
     async close() {},
   };
-  const session = { genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev'] }] }, async branch() { return branch; } };
+  const session = { genesis: { settings: { '/': { readers: 'public' } } }, async branch() { return branch; } };
   await assert.rejects(
     runSandboxPageBuild(
       partialSession(session),
@@ -321,7 +321,7 @@ test('an agent drawing adds to a gzipped desktop Excalidraw scene instead of rep
   const head = { id: 'p1', content: 'prev', gzip: true };
   let saved: Record<string, unknown> | null = null;
   const session = {
-    genesis: { domains: [{ domain: 'app', topics: ['wm'] }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     async query() { return { list: [{ id: 'w1', kind: 'gui', appName: 'excalidraw', build: 'b', points: [head] }] }; },
     content: {
       async get(ref: string) { return stored.get(ref) ?? null; },
@@ -377,7 +377,7 @@ test('a source check runs its tests on the checked commit, and refuses a commit 
     async close() {},
   };
   const session = {
-    genesis: { domains: [{ domain: 'app', topics: ['vfs', 'os/dev', 'source'] }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     async query(topic: string, req: { kind?: string }) {
       if (topic !== 'source') return null;
       if (req.kind === 'summary') return { defaultBranch: 'main', head: 'a'.repeat(40) };
@@ -459,7 +459,7 @@ test('page_fs writes to /src compare and swap on the hash the read returned', as
     return { exitCode: 0, stdout: '', stderr: '' };
   };
   const session = {
-    genesis: { domains: [{ domain: 'os', topics: ['os/dev', 'vfs', 'source'] }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     async query(topic: string, q?: { query?: string; operationId?: string }) {
       if (topic === 'os/dev' && q?.query === 'describe') return { format: 'chronolog-tool/v1', topic: 'os/dev' };
       if (topic === 'os/dev' && q?.query === 'result') return { result: results.get(q.operationId!) };

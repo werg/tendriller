@@ -243,7 +243,7 @@ export default {
 
 /** The encrypted topic holding a domain's private releases. */
 export const releasesTopic = (domain: string): string =>
-  domain === 'app' ? 'tendriller.releases' : `tendriller.releases.${domain}`;
+  domain === 'app' || domain === '/' ? 'tendriller.releases' : `tendriller.releases.${domain}`;
 
 export async function sha256Hex(bytes: Uint8Array | ArrayBuffer): Promise<string> {
   const view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -357,7 +357,7 @@ export async function privateReleaseTreeRoot(files: readonly PrivateReleaseFile[
 function privateDomains(app: LogApplicationSession): { domain: string; group: string; key: string }[] {
   return (app.session.domains ?? []).flatMap(spec => {
     const group = domainLabel(spec);
-    return group && HEX32.test(group) ? [{ domain: spec.domain, group, key: spec.isDefaultDomain ? 'default' : group }] : [];
+    return group && HEX32.test(group) ? [{ domain: spec.domain, group, key: spec.domain === '/' ? 'default' : group }] : [];
   });
 }
 
@@ -368,7 +368,7 @@ function privateDomains(app: LogApplicationSession): { domain: string; group: st
 function releaseDomains(app: LogApplicationSession): ReleaseDomain[] {
   const domains: ReleaseDomain[] = privateDomains(app);
   if (domains.some(d => d.key === 'default')) return domains;
-  const own = (app.session.domains ?? []).find(spec => spec.isDefaultDomain && domainLabel(spec) === 'public');
+  const own = (app.session.domains ?? []).find(spec => spec.domain === '/' && domainLabel(spec) === 'public');
   return own ? [...domains, { domain: own.domain, group: null, key: 'default', public: true }] : domains;
 }
 
@@ -379,7 +379,7 @@ const readsDomain = (app: LogApplicationSession, target: ReleaseDomain): boolean
 function domainFor(app: LogApplicationSession, group = 'default'): ReleaseDomain {
   const domains = releaseDomains(app);
   const found = group === 'default' ? domains.find(d => d.key === 'default')
-    : domains.find(d => d.group === group || d.domain === `g-${group}`);
+    : domains.find(d => d.group === group || d.domain === group || d.domain === `g-${group}`);
   if (!found) {
     if (!domains.length) throw fail('encrypted_publication_unsupported', 'Encrypted publication needs a private page.');
     throw fail('group_unknown', `Key group "${group}" is not one of this page's groups.`);

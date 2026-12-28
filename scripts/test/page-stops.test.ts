@@ -37,7 +37,7 @@ async function openPage(t: TestContext) {
   const genesis = await createLog(host, {
     finality: notaryPolicy(host.info().voterId, { quietMs: 60_000, intervalMs: 0 }),
     creator: ann,
-    domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/dev'] }],
+    settings: { '/': { readers: 'public' } },
   });
   await admitPrincipal(host, genesis.logId, { admitter: ann, principalHex: bob.id, role: 'writer' });
   const open = async (identity: typeof ann) => {
@@ -67,7 +67,7 @@ test('a stopped page answers every write, and only a moderator frees it', { time
   assert.equal((await bridge(app).run('echo ready > /mnt/ready', { cwd: '/mnt', mode: 'commit' })).exitCode, 0);
 
   // A command tried here first is not recorded: the page goes on, and the words say so
-  const faulted = await failureOf(bridge(app).run(STOPS, { cwd: '/mnt', mode: 'commit' }));
+  const faulted = await failureOf(bridge(app).run(STOPS, { cwd: '/mnt', mode: 'auto' }));
   assert.equal(faulted.code, 'OS_RUN_FAULT');
   assert.doesNotMatch(faulted.message, /Command status unknown/u, 'its outcome is known');
   assert.deepEqual(await app.stopped.list(), []);
@@ -128,7 +128,7 @@ test('output kept as a blob is read for people and agents; what is not text is a
   const blobs = new Map([['a'.repeat(64), new Uint8Array([0xff, 0xfe, 0, 1])], ['b'.repeat(64), new TextEncoder().encode('a long line\n')]]);
   const recorded = { exitCode: 0, stdout: '', stderr: '', stdoutRef: `cas:sha256-${'a'.repeat(64)}`, stderrRef: `cas:sha256-${'b'.repeat(64)}` };
   const session = {
-    genesis: { domains: [{ domain: 'os', topics: ['os/dev', 'vfs'] }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     content: { get: async (hash: string) => blobs.get(hash) ?? null },
     simulate: async () => ({ outcomes: [{ outcome: 'accepted', result: { result: recorded } }], states: {} }),
     submit: async () => ({ id: 'f', materialized: async () => ({ outcome: 'accepted' }) }),

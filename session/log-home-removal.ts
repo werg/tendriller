@@ -111,7 +111,7 @@ function reasonOf(error: unknown): { reason: OpenReason; message?: string } {
   const code = codeOf(error);
   const message = String((error as { message?: unknown } | null)?.message ?? error);
   // Home's list says so before the device's removal is tried
-  if (/only the creator|only a confirmed device of whoever made the page|EXPORT_SIGNERS_INVALID/u.test(message)) return { reason: 'made-here' };
+  if (/only the creator|only a confirmed device of whoever made the page|EXPORT_SIGNERS_INVALID|AUTHORITY_(?:UNAUTHORIZED|UNCONFIRMED): it takes (?:govern|admit) of pid:/u.test(message)) return { reason: 'made-here' };
   if (code === 'HOME_PAGE_PARANOID') return { reason: 'approves' };
   if (code === 'VIEW_SIGNER_REQUIRED') return { reason: 'new-here' };
   if (code === 'HOME_REMOVAL_FIRST') return { reason: 'home-first' };

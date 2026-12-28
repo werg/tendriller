@@ -31,11 +31,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const identity = createLogIdentity();
   const genesis = await createLog(host, {
     creator: identity, creatorAccountId: 'unified-tester',
-    domains: [{
-      domain: 'os',
-      isDefaultDomain: true,
-      topics: ['vfs', 'os/desktop', 'db', 'source', 'wm'],
-    }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -43,7 +39,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
@@ -52,16 +48,16 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const wmHash = await app.cas.put(new TextEncoder().encode(WM_REDUCER_SOURCE), [], 'public');
   const allImports = { ...std, 'app/wm': `cas:sha256-${wmHash}` };
   const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: allImports, config: runConfig })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'db', module: std['chronolog/sql'], imports: allImports, config: runConfig })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: allImports, config: runConfig })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'wm', module: allImports['app/wm'], imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'db', module: std['chronolog/sql'], imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: allImports, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'wm', module: allImports['app/wm'], imports: allImports, config: runConfig })).ok, true);
   await app.sync();
 
   const shellWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')));
   const builderWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-tools/artifacts/tendril-build.wasm')));
   const sqliteWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-tools/artifacts/sqlite3.wasm')));
-  await createOs(app, { name: 'desktop', domain: 'os', drive: 'vfs', shellWasmBytes });
+  await createOs(app, { name: 'desktop', drive: 'vfs', shellWasmBytes });
   await installSandboxBuilder(app, { topic: 'os/desktop', domain: 'os', wasmBytes: builderWasmBytes });
   await installTendrillerSdkPackage(app, { topic: 'os/desktop', domain: 'os' });
   // Install sqlite3 as /pkg/sqlite3 WITH pre-instrumented `tool.builds` pinned!
@@ -151,7 +147,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   assert.equal(await currentSourceHeadSha(noDrive, app, '/src'), srcSummary.head);
 
   // A private sandbox prints what its commands print, saved or not
-  const branch = await app.branch({ domain: 'os' });
+  const branch = await app.branch();
   try {
     const sandbox = localVfsAdapter(branch as unknown as Parameters<typeof localVfsAdapter>[0], 'vfs', { osTopic: 'os/desktop' });
     for (const mode of ['commit', 'ephemeral'] as const) {
@@ -322,7 +318,7 @@ test('write-topic inference, /src edits and searches, and preview stylesheets', 
   const calls: { domain?: string; operationId?: string; updates: { input: { command: { stdin?: string; argv?: string[] } } }[] }[] = [];
   const simCalls: { input: { command: { argv: string[] } } }[][] = [];
   const fakeSession = {
-    genesis: { domains: [{ domain: 'app', isDefaultDomain: true, topics: ['os/desktop', 'vfs', 'source'] }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     authority: { latest: () => ({ registers: { bindings: new Map([['os/desktop', { domain: 'app' }]]) } }) },
     query: async (_topic: string, q: { query?: string; operationId?: string } | null) => {
       if (q?.query === 'result') return { operationId: q.operationId, result: { exitCode: 0, stdout: '', stderr: '' } };
@@ -381,12 +377,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: 'private-src-owner',
-    domains: [{
-      domain: 'app',
-      privacy: { content: { group: groupId } },
-      isDefaultDomain: true,
-      topics: ['vfs', 'os/dev', 'source', 'tendriller.releases'],
-    }],
+    settings: { '/': { readers: { group: groupId } } },
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
   const app = await LogApplicationSession.open({
@@ -395,7 +386,7 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: false },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   app.session.setGroupKey(groupId, epochKey);
@@ -403,13 +394,13 @@ test('Private encrypted page: /src read/write auto-seals convergent ContentRefer
 
   const std = await seedStandardModules(app.cas);
   const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
-  assert.equal((await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
+  assert.equal((await app.session.bindTopic({ topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: runConfig })).ok, true);
   await app.sync();
 
   const shellWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')));
   const builderWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-tools/artifacts/tendril-build.wasm')));
-  await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', shellWasmBytes });
+  await createOs(app, { name: 'dev', drive: 'vfs', shellWasmBytes });
   await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
   await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app' });
 

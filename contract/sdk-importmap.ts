@@ -183,7 +183,6 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['wasm-os-notebook-outputs', '@chronolog/wasm-os/notebook-outputs', 'wasm-os', 'notebook-outputs'],
   ['wasm-os-proc-coprocessor', '@chronolog/wasm-os/proc-coprocessor', 'wasm-os', 'proc-coprocessor'],
   ['wasm-os-proc-interactions', '@chronolog/wasm-os/proc-interactions', 'wasm-os', 'proc-interactions'],
-  ['wasm-os-proc-templates', '@chronolog/wasm-os/proc-templates', 'wasm-os', 'proc-templates'],
   ['wasm-os-provenance', '@chronolog/wasm-os/provenance', 'wasm-os', 'provenance'],
   ['wasm-os-root-run', '@chronolog/wasm-os/root-run', 'wasm-os', 'root-run'],
   ['wasm-os-run-output', '@chronolog/wasm-os/run-output', 'wasm-os', 'run-output'],

@@ -5,9 +5,9 @@ import { createHash } from 'node:crypto';
 import { localProcessBranch, localSandboxExtensions, type SandboxUpdate } from '../../docs/tutorial/shared/helpers/local-sandbox.ts';
 import { resolveWasmArtifact } from '../../tools/cli/lib/wasm-os-runtime.ts';
 import { captureForkSeed, seedForkLog } from '../../session/log-forks.ts';
-import { bindPageTopics, contentImports, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, contentImports, pageLogSettings } from '../../session/log-page.ts';
 import { setGrant } from '../../session/log-grants.ts';
-import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, createLogServiceHandler, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore, putBlobDag, putWasmContinuationProgram, putWasiProcV3Descriptor, seedStandardModules, WASI_PROC_V3_DESCRIPTOR_FORMAT, WASI_PROC_V3_PROFILE } from '@chronolog/peer-session/kernel';
 import { bindOsServices } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
@@ -28,7 +28,7 @@ import type { PointSession } from '../../docs/tutorial/templates/desktop/shared-
  */
 async function setOsGuestWrites(app: LogApplicationSession, who: 'anyone' | 'signed-in' | null): Promise<void> {
   const want = who === 'anyone' ? '@anyone' : who === 'signed-in' ? '@signed-in' : null;
-  for (const subject of ['@anyone', '@signed-in']) await setGrant(app, subject, subject === want ? 'writer' : null, 'domain:app');
+  for (const subject of ['@anyone', '@signed-in']) await setGrant(app, subject, subject === want ? 'writer' : null, 'topic:/');
 }
 
 /** The parts of a process record these tests read. */
@@ -207,15 +207,15 @@ const newFixture = async (t: TestContext, options: Record<string, unknown> = {})
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: pageLogDomains(fake({
+    settings: pageLogSettings(fake({
       topics: { ...topics, 'os/desktop': {}, ...Object.fromEntries(['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy'].map(topic => [topic, {}])) },
       privateLog: false,
     })),
   });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: DerivePolicy = { mode: 'execute' }): Promise<LogApplicationSession> {
     const app = await LogApplicationSession.open({
-      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }), ...options,
+      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy },
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }), ...options,
     });
     t.after(() => app.close());
     await app.sync();
@@ -236,7 +236,7 @@ test('desktop native VFS enforces admin paths, home ownership and byte/CAS limit
   }, ...(commands.length ? { applies: [{ topic: 'vfs', commands }] } : {}) }; }, query(state) { return state; } };`;
   const module = await owner.cas.put(new TextEncoder().encode(source), [], 'public');
   const bound = await owner.session.bindTopic({
-    domain: 'app', topic: 'os/desktop', module: `cas:sha256-${module}`,
+    topic: 'os/desktop', module: `cas:sha256-${module}`,
     initialState: { accounts: { [reader.id]: { user: 'guest-test' } } },
   });
   assert.equal(bound.ok, true, bound.ok ? undefined : bound.code);
@@ -298,7 +298,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   });
   for (const topic of ['proc-tree', 'proc-tree/scratch', 'proc-tree/shared-copy', 'proc-tree/owner-copy']) {
     assert.equal((await owner.session.bindTopic({
-      domain: 'app', topic, module: await putProcTreeProgram(owner.cas), imports: std,
+      topic, module: await putProcTreeProgram(owner.cas), imports: std,
       config: { derive: { descriptors: [descriptorRef] } },
     })).ok, true);
   }
@@ -453,7 +453,7 @@ test('closing a shared program window ends its process for everyone and the ende
   });
   const topic = 'proc-tree/shared-copy';
   assert.equal((await owner.session.bindTopic({
-    domain: 'app', topic, module: await putProcTreeProgram(owner.cas), imports: std,
+    topic, module: await putProcTreeProgram(owner.cas), imports: std,
     config: { derive: { descriptors: [descriptorRef] } },
   })).ok, true);
   const procQuery = (pid: string) => ({ query: 'get', arguments: { pid } });
@@ -531,13 +531,13 @@ test('desktop signed mail is attributed to the signer, and sudo passes only by v
   const guest = await open();
   const accountModule = await owner.cas.put(new TextEncoder().encode(`export default { reduce(state) { return { ok: true, state }; }, query(state) { return state; } };`), [], 'public');
   assert.equal((await owner.session.bindTopic({
-    domain: 'app', topic: 'os/desktop', module: `cas:sha256-${accountModule}`,
+    topic: 'os/desktop', module: `cas:sha256-${accountModule}`,
     initialState: { accounts: { [guest.id]: { user: 'guest-test', uid: 1000 }, [owner.id]: { user: 'owner-test', uid: 1001 } } },
   })).ok, true);
   assert.equal((await result(owner, update('os/desktop', 'activate', {}))).outcome, 'accepted');
   // The guest here is anonymous (no sign-in on its facts): by default only members and signed-in
   // guests ask for root or vote (an anonymous key costs nothing), so this page lets anyone
-  await bindOsServices(owner, { name: 'desktop', domain: 'app', voters: 'anyone' });
+  await bindOsServices(owner, { name: 'desktop', voters: 'anyone' });
   await owner.sync();
   await guest.sync();
   assert.equal((await result(guest, update('mail', 'send', { to: 'admin', body: 'Hello', from: 'forged' }))).rejectionCode, 'mail:invalid_message');
@@ -566,7 +566,7 @@ test('desktop signed mail is attributed to the signer, and sudo passes only by v
 
 test('desktop state remix retains the native reducer of an empty public signed inbox', async t => {
   const { owner: source, host } = await newFixture(t);
-  await bindOsServices(source, { name: 'desktop', domain: 'app' });
+  await bindOsServices(source, { name: 'desktop' });
   const sourceMail = present(source.session.authority?.latest().registers.bindings.get('mail'));
   const seed = await captureForkSeed(source, { parentUrl: 'https://parent.example/' });
   assert.equal(Object.hasOwn(seed.seeds, 'mail'), false);
@@ -602,18 +602,18 @@ test('captureForkSeed carries public CAS OS state while refusing private attachm
   const fakeApp = ({ privateTopic = false, attachment = false } = {}) => ({
     logId: '1'.repeat(64),
     familyRootLogId: '1'.repeat(64),
-    genesis: { domains: [{ domain: 'other', privacy: { content: 'public' as const } }, { domain: 'os', privacy: { content: privateTopic ? { group: 'team' } : ('public' as const) } }] },
+    genesis: { settings: { '/': { readers: 'public' as const }, vfs: { readers: privateTopic ? { group: 'team' } : ('public' as const) } } },
     session: {
       authority: {
         latest: () => ({
           registers: {
             bindings: new Map<string, BindRegister>([
-              ['vfs', fake<BindRegister>({ domain: 'os', module: hashA, exportName: 'default', imports: {}, builtins: {}, config: { derive: { descriptors: [`cas:sha256-${hashB}`] } } })],
+              ['vfs', fake<BindRegister>({ domain: '/', module: hashA, exportName: 'default', imports: {}, builtins: {}, config: { derive: { descriptors: [`cas:sha256-${hashB}`] } } })],
             ]),
           },
         }),
       },
-      finality: (domain: string) => ({ domain, policy: null, finalThroughMs: 1, finalCount: 1, signers: [], waitingOn: [], refused: 0, equivocations: [] }),
+      finality: (domain = '/') => ({ domain, policy: null, finalThroughMs: 1, finalCount: 1, signers: [], waitingOn: [], refused: 0, equivocations: [] }),
     },
     groupOfTopic: () => null,
     holdsGroup: () => true,
@@ -654,7 +654,7 @@ test("derivation deciders: writers by default; guests decide only by the page's 
   const anon = createLogIdentity();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: 'acct:owner', finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/sandbox'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -662,20 +662,21 @@ test("derivation deciders: writers by default; guests decide only by the page's 
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
-  // As Chronolog's authorityGenesisOf
   const authGenesis = {
-    logId: genesis.logId, creator: genesis.creator, creatorAccountId: genesis.creatorAccountId, authorityRules: genesis.authorityRules,
-    roles: genesis.roles, grants: genesis.grants, signers: genesis.signers, trustedIssuers: genesis.trustedIssuers, maxAttestationSkewMs: genesis.maxAttestationSkewMs, domains: genesis.domains,
+    logId: genesis.logId, creator: genesis.creator, creatorAccountId: genesis.creatorAccountId,
+    rights: genesis.rights, roles: genesis.roles, interpreter: genesis.interpreter,
+    grants: genesis.grants, signers: genesis.signers, settings: genesis.settings,
+    trustedIssuers: genesis.trustedIssuers, maxAttestationSkewMs: genesis.maxAttestationSkewMs,
   };
   const decides = (hex: string) => canDecideDerivation(authGenesis, present(app.session.authority).latest().registers, hex);
 
   // Guests writing (`writer` on the domain for @anyone) do not decide
   assert.equal(guestDecidersOf(registersOf(app)), 'none');
-  await app.grant({ subject: '@anyone', role: 'writer', target: 'domain:os' });
+  await app.grant({ subject: '@anyone', role: 'writer', target: 'topic:/' });
   await app.sync();
   assert.equal(decides(owner.publicKeyHex), true);
   assert.equal(decides(anon.publicKeyHex), false);
@@ -987,7 +988,9 @@ test('a writer runs its own pinned steps and fresh and trusting readers recover 
     assert.equal(await submitStep(stepSession(participant), asStep(await read(participant)), 'tab', [i === 1 ? 0 : 1, 0, 0]), null);
     assert.equal((await read(participant)).points.length, i);
   }
-  // The steps show at once on the participant; the owner sees them once they reach it
+  // The steps show at once on the participant; publish its derivation claims now so a claims-only
+  // reader accepts them without waiting for the background claim timer.
+  await participant.session.publishAttestations();
   await participant.sync();
   await owner.sync();
   assert.equal((await read(owner)).points.length, 3);
@@ -1018,7 +1021,7 @@ test('a writer runs its own pinned steps and fresh and trusting readers recover 
   assert.deepEqual(await cold.query('runs', null), before);
   assert.deepEqual((await read(cold)).points, w.points);
   const untrusted = await open(undefined, undefined, { mode: 'claims-only', trustedSigners: new Set([createLogIdentity().id]), threshold: 1 });
-  assert.match(untrusted.session.interruptedFolds.get('app')?.message ?? '', /AWAITING_ATTESTATION/);
+  assert.match(untrusted.session.interruptedFolds.get('/')?.message ?? '', /AWAITING_ATTESTATION/);
 });
 
 test('portable package loader rejects changed bytes before execution and undeclared imports', async () => {
@@ -1083,8 +1086,10 @@ test('process promotion refuses a split domain before exporting private bytes', 
   const scratch = localSandboxExtensions({
     app: fake({
       can: () => true,
-      genesis: { domains: [{ domain: 'os', privacy: { content: 'public' } }] },
-      session: { domainOfTopic: (topic: string) => (topic === 'procs' ? 'os' : 'windows') },
+      session: {
+        domains: [{ domain: '/', privacy: { content: 'public' } }, { domain: 'procs', privacy: { content: 'public' } }],
+        domainOf: (topic: string) => (topic === 'proc-tree' ? 'procs' : '/'),
+      },
       branch: async () => assert.fail('accessed private checkpoint before validating the destination'),
     }),
   });
@@ -1332,7 +1337,7 @@ test('command journals survive unrelated runs, reject forged output and fence st
       result:{opId:tx.opId,command,user:'ada',result:{stdout:command.cmd,stderr:'',exitCode:0,cwd:'/mnt'}}};
   },query(state){return state}};`;
   const hash = await owner.cas.put(new TextEncoder().encode(source), [], 'public');
-  assert.equal((await owner.session.bindTopic({ domain: 'app', topic: 'os/desktop', module: 'cas:sha256-' + hash })).ok, true);
+  assert.equal((await owner.session.bindTopic({ topic: 'os/desktop', module: 'cas:sha256-' + hash })).ok, true);
   await owner.sync();
   const run = (cmd: string, cwd = '/mnt/shared') => ({ topic: 'os/desktop', command: 'run', input: { command: { cmd, cwd } } });
   const record = update('os/journals', 'record', { stream: 'a', stdout: 'forged' });
@@ -1405,12 +1410,12 @@ test('CAS-backed GUI saves put immutable bytes with background publish and never
   const calls: string[] = [];
   const input = {
     session: {
-      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+      genesis: { settings: { '/': { readers: 'public' } } },
       content: {
         unpublished: 0,
         async put(bytes: Uint8Array, opts: object) {
           const { domain, publish } = opts as { domain?: string; publish?: string };
-          assert.equal(domain, 'os');
+          assert.equal(domain, '/');
           assert.equal(publish, 'background');
           calls.push('content.put');
           return { visibility: 'public', hash: 'a'.repeat(64), bytes: bytes.byteLength };
@@ -1458,10 +1463,13 @@ test('private process replies transfer changed rows and new scrubber frames with
   });
   let lost = false, reject = false, onlyVfs = false;
   const branch = {
-    submit: async () => (reject ? { ...makeResult(), accepted: false, outcomes: [{ reason: 'denied' }] }
-      : onlyVfs ? { accepted: true, outcomes, states: { vfs: {} } } : makeResult()),
+    submit: async (opts?: { states?: readonly string[] }) => {
+      if (reject) return { accepted: false, outcomes: [{ reason: 'denied' }] };
+      const full = onlyVfs ? { accepted: true, outcomes, states: { vfs: {} } } : makeResult();
+      return opts?.states ? full : { ...full, states: {} };
+    },
     simulate: async () => makeResult(),
-    topicState: (topic: string) => (topic === 'procs' ? { procs } : null),
+    topic: (topic: string) => (topic === 'procs' ? { procs } : null),
     async close() {},
     async destroy() {},
   };
@@ -1599,12 +1607,12 @@ test('writeChunked stores large simulation snapshots in CAS with background publ
     async writeFiles() { vfsWrites += 1; },
   };
   const session = {
-    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' } }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     content: {
       unpublished: 0,
       async put(bytes: Uint8Array, opts: object) {
         const { domain, deduplicate, publish } = opts as { domain?: string; deduplicate?: boolean; publish?: string };
-        assert.equal(domain, 'os');
+        assert.equal(domain, '/');
         assert.equal(deduplicate, true);
         assert.equal(publish, 'background');
         const hash = 'a'.repeat(64);
@@ -1928,7 +1936,7 @@ test('private reset opens the saved workspace once and surfaces deletion failure
   const first = reset();
   assert.equal(first, reset());
   await assert.rejects(first, /storage offline/);
-  assert.deepEqual(opened, [{ domain: 'os', follow: false, persist: 'private-os' }]);
+  assert.deepEqual(opened, [{ follow: false, persist: 'private-os' }]);
   assert.deepEqual(await reset(), { ok: true });
   assert.equal(attempts, 2);
 });

@@ -16,7 +16,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { CHRONOLOG_PROTOCOL, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { deliverCentralKeys, onlyWithdrewImportedGrants } from '../src/central-access';
 import { runPageAnchorDuty } from '../src/log-service';
 import { create, inDO, req, type Handle } from './helpers';
@@ -45,7 +45,7 @@ async function privatePage(h: Handle, settlement?: (page: { anchorKeyHex: string
   const key = generateEpochKey();
   const genesis = await createLog(client(h), {
     creator: owner, creatorAccountId: h.account!,
-    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    settings: { '/': { readers: { group } } },
     trustedIssuers: [page.issuerPublicKeyHex],
     grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],

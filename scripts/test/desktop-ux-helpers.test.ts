@@ -74,14 +74,14 @@ test('captureForkSeed inlines local-only derived public CAS nodes not yet held b
   const rootHash = await cas.put(new TextEncoder().encode('prolly root'), [leafHash], 'public');
   const modHash = await cas.put(new TextEncoder().encode('export default { reduce: s => ({ ok: true, state: s }) }'), [], 'public');
   const bindings = new Map<string, BindRegister>([
-    ['vfs', fake<BindRegister>({ domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
+    ['vfs', fake<BindRegister>({ domain: '/', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
   ]);
 
   const fakeApp = {
     logId: '1'.repeat(64),
     familyRootLogId: '1'.repeat(64),
     cas,
-    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' as const }, topics: ['vfs'] }] },
+    genesis: { settings: { '/': { readers: 'public' as const } } },
     groupOfTopic: () => null,
     holdsGroup: () => true,
     topic: (t: string) => (t === 'vfs' ? { format: 'chronolog-vfs/v2', treeRoot: `cas:sha256-${rootHash}` } : null),
@@ -118,8 +118,8 @@ for (const family of ['proc-tree/*', 'proc-tree']) test(`captureForkSeed with cl
   const modHash = await cas.put(new TextEncoder().encode('export default { reduce: s => ({ ok: true, state: s }) }'), [], 'public');
   const ckptHash = await cas.put(new TextEncoder().encode('warm-python-ckpt'), [], 'public');
   const bindings = new Map<string, BindRegister>([
-    ['wm', fake<BindRegister>({ domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
-    [family, fake<BindRegister>({ domain: 'os', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
+    ['wm', fake<BindRegister>({ domain: '/', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
+    [family, fake<BindRegister>({ domain: '/', module: `cas:sha256-${modHash}`, exportName: 'default', imports: {}, builtins: {} })],
   ]);
   const engineTopics = ['wm', 'proc-tree/tpl-python-repl-1234567890ab', 'proc-tree/user-shell-99'];
   const states: Record<string, unknown> = {
@@ -135,7 +135,7 @@ for (const family of ['proc-tree/*', 'proc-tree']) test(`captureForkSeed with cl
     logId: '2'.repeat(64),
     familyRootLogId: '2'.repeat(64),
     cas,
-    genesis: { domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' as const }, topics: ['wm', family] }] },
+    genesis: { settings: { '/': { readers: 'public' as const } } },
     groupOfTopic: () => null,
     holdsGroup: () => true,
     topic: (t: string) => {
@@ -145,7 +145,7 @@ for (const family of ['proc-tree/*', 'proc-tree']) test(`captureForkSeed with cl
     session: {
       authority: { latest: () => ({ registers: { bindings } }) },
       finality: () => ({ finalThroughMs: null }),
-      getEngine: (d: string) => (d === 'os' ? {
+      getEngine: (d: string) => (d === '/' ? {
         topics: new Set(engineTopics),
         hydrateTopics: async (list: string[]) => { for (const t of list) hydrated.add(t); },
       } : undefined),
@@ -165,21 +165,21 @@ for (const family of ['proc-tree/*', 'proc-tree']) test(`captureForkSeed with cl
   const genesisAssertions = publicAccessAssertions({
     openRead: true,
     anyoneWrites: true,
-    domains: fakeApp.genesis.domains,
+    domains: [{ domain: 'os', privacy: { content: 'public' } }],
     includeDeciderGrant: false,
   });
   assert.deepEqual(
     genesisAssertions.map(formatAssertion),
-    ['grant:reader:page', 'role:decider:', 'grant:writer:domain:os'],
+    ['grant:reader:page', 'role:decider:', 'grant:writer:topic:os'],
   );
   const followUpAssertions = publicAccessAssertions({
     openRead: true,
     anyoneWrites: true,
-    domains: fakeApp.genesis.domains,
+    domains: [{ domain: 'os', privacy: { content: 'public' } }],
     existingRoles: [{ name: 'decider' }],
     existingGrants: [
       { subject: '@anyone', role: 'reader', target: 'page' },
-      { subject: '@anyone', role: 'writer', target: 'domain:os' },
+      { subject: '@anyone', role: 'writer', target: 'topic:os' },
     ],
   });
   assert.deepEqual(
@@ -256,9 +256,9 @@ test('localSandboxExtensions hydrates all domain topics before branching so non-
   let branched = false;
   const ext = localSandboxExtensions({
     app: fake({
-      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, topics: ['wm', 'browser'] }] },
+      genesis: { settings: { '/': { readers: 'public' as const } } },
       session: {
-        getEngine: (domain: string) => ({
+        getEngine: (domain?: string) => ({
           topics: new Set(domain === 'os' ? ['wm', 'vfs', 'browser'] : []),
           async hydrateTopics(names: Iterable<string>) {
             if (!names || typeof names[Symbol.iterator] !== 'function') throw new TypeError('names is not iterable');
@@ -266,10 +266,10 @@ test('localSandboxExtensions hydrates all domain topics before branching so non-
           },
         }),
       },
-      async branch(options?: { domain?: string }) {
+      async branch() {
         if (!hydrated.includes('browser')) throw new Error('TOPIC_NOT_RESIDENT:browser');
         branched = true;
-        return { domain: options?.domain ?? 'os', async close() {} };
+        return { domain: 'os', async close() {} };
       },
     }),
   });
@@ -520,12 +520,13 @@ test('localSandboxExtensions processRows short-circuits on scalar ProcRecord fin
   let currentProcs: Record<string, unknown> = {};
   const ext = localSandboxExtensions({
     app: fake({
-      genesis: { domains: [{ domain: 'os', isDefaultDomain: true, topics: ['procs'] }] },
+      genesis: { settings: { '/': { readers: 'public' as const } } },
       async branch() {
         return {
           async submit() {
             return { accepted: true, outcomes: [{ outcome: 'accepted' }], states: { procs: { procs: currentProcs } } };
           },
+          topic: () => ({ procs: currentProcs }),
           async close() {},
         };
       },

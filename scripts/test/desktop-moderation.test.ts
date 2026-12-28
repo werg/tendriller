@@ -2,9 +2,9 @@
 // own bans. Each control has a successful case and the nearest refused one.
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { bindPageTopics, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import * as admission from '../../session/log-admission.ts';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { setGrant } from '../../session/log-grants.ts';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { desktopInitialTopics, imports, topics } from '../../docs/tutorial/templates/desktop/domain.ts';
@@ -242,13 +242,13 @@ for (const [name, check] of Object.entries(checks)) test(`wm moderation: ${name}
 const update = (topic: string, command: string, args: Record<string, unknown>) => ({ topic, command, input: { command, arguments: args } });
 // The writer's own fold of the write (nothing waits for finality), then the others' facts
 const settle = async (app: OpenSession, ...updates: ReturnType<typeof update>[]) => {
-  const op = await app.submit({ domain: 'app', updates });
+  const op = await app.submit({ updates });
   const done = await op.materialized();
   await app.sync();
   return done;
 };
 /** Visitors write in the unified Desktop domain without joining: a `writer` grant to `@anyone` on `domain:app`. */
-const openOsToGuests = (app: LogApplicationSession) => setGrant(app, '@anyone', 'writer', 'domain:app');
+const openOsToGuests = (app: LogApplicationSession) => setGrant(app, '@anyone', 'writer', 'topic:/');
 const TRUST = { mode: 'trust' as const, threshold: 1, trustedSigners: '*' as const };
 
 async function fixture(t: TestContext, bindings: typeof topics = topics) {
@@ -259,12 +259,12 @@ async function fixture(t: TestContext, bindings: typeof topics = topics) {
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false })),
+    settings: pageLogSettings(fake({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false })),
   });
   async function open(who = createLogIdentity(), store = new MemoryBytesStore(), policy: DerivePolicy = { mode: 'execute' }): Promise<OpenSession> {
     const app = await LogApplicationSession.open({
-      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy, attest: true },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+      host, genesis, identity: who, store, syncIntervalMs: 0, prefetch: false, derive: { policy },
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
     });
     t.after(() => app.close());
     await app.sync();
@@ -474,7 +474,7 @@ test('withdrawSince pages to the end even when commands carry no author time', a
   };
   let withdrawn: string[] | null = null;
   const app = {
-    genesis: { domains: [{ domain: 'app' }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     session: { finalCommands, provisionalCommands: () => [] },
     withdraw: async (ids: string[]) => { withdrawn = ids; },
     sync: async () => {},

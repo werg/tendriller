@@ -16,7 +16,7 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
   const genesis = await createLog(host, {
     creator: identity,
     creatorAccountId: 'builder',
-    domains: [{ domain: 'os', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs', 'os/dev'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     host,
@@ -24,13 +24,12 @@ test('shell preview through stdio reviews and publishes only an exact, public, n
     genesis,
     syncIntervalMs: 0,
     store: new MemoryBytesStore(),
-    derive: { policy: { mode: 'execute' }, attest: false },
+    derive: { policy: { mode: 'execute' } },
   });
   t.after(() => app.close());
   await app.sync();
   const imports = await seedStandardModules(app.cas);
   await app.session.bindTopic({
-    domain: 'os',
     topic: 'vfs',
     module: imports['chronolog/vfs'],
     imports,

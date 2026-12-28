@@ -88,10 +88,10 @@ async function benchNodeLogService() {
     const genesis = await createLog(api, {
       creator: owner,
       creatorAccountId: 'acct:bench-owner',
-      domains: [
-        { domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] },
-        { domain: 'team', privacy: { content: { group } }, topics: ['notes'] },
-      ],
+      settings: {
+        '/': { readers: 'public' },
+        notes: { readers: { group } },
+      },
       initialGroups: [groupEpoch(group, key1, [memberPseudo.publicKey])],
     });
     const createLogMs = Math.round((performance.now() - tCreate0) * 100) / 100;
@@ -123,13 +123,13 @@ async function benchNodeLogService() {
     for (let i = 0; i < iters; i++) {
       const s = new LogSession({
         logId: genesis.logId,
+        genesis,
         identity: member,
         host: api,
-        domains: genesis.domains,
         programs: [notesProg],
         initialBindings: [
-          { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
-          { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
+          { topic: 'feed', programHash: notesProg.hash, initialState: [] },
+          { topic: 'notes', programHash: notesProg.hash, initialState: [] },
         ],
       });
       const t0 = performance.now();
@@ -141,13 +141,13 @@ async function benchNodeLogService() {
     // Signed submit & syncWithHost latency
     const writer = new LogSession({
       logId: genesis.logId,
+      genesis,
       identity: member,
       host: api,
-      domains: genesis.domains,
       programs: [notesProg],
       initialBindings: [
-        { domain: 'feed', topic: 'feed', programHash: notesProg.hash, initialState: [] },
-        { domain: 'team', topic: 'notes', programHash: notesProg.hash, initialState: [] },
+        { topic: 'feed', programHash: notesProg.hash, initialState: [] },
+        { topic: 'notes', programHash: notesProg.hash, initialState: [] },
       ],
     });
     await writer.bootFromHost();
@@ -156,8 +156,8 @@ async function benchNodeLogService() {
     // Writes are dated after the log's creation (the log refuses earlier author times).
     const firstAuthorTimeMs = Math.max(Date.now(), genesis.createdAtMs) + 1;
     for (let i = 0; i < iters; i++) {
-      await writer.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
-      await writer.authorCommand({ domain: 'team', topic: 'notes', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
+      await writer.authorCommand({ topic: 'feed', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
+      await writer.authorCommand({ topic: 'notes', command: 'add', input: { i }, authorTimeMs: firstAuthorTimeMs + i });
       const t0 = performance.now();
       const synced = await writer.syncWithHost();
       submitTimes.push(performance.now() - t0);

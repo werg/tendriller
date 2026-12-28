@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findWarmProcessTemplate, pythonReplProfile, type FindWarmProcessTemplateOptions } from '@chronolog/wasm-os/proc-templates';
 import {
   createAdmissionCache,
   createDesktopSnapshotReader,
@@ -11,7 +10,6 @@ import { templateForkUpdates } from '../../docs/tutorial/shared/helpers/provisio
 import { createOsBridge } from '../../session/os-bridge.ts';
 import { unlistedRunning } from '../../docs/tutorial/templates/desktop/window-close.ts';
 import { fake } from './helpers/fake.ts';
-import type { ProcRecord } from '@chronolog/wasm-os/shapes';
 import type { LogReadViewQuery, LogReadViewQueryResult } from '@chronolog/peer-session';
 import type { TopicReaderView as DesktopView } from '@chronolog/peer-session/browser';
 import type { AdmissionState, GuestScope } from '@tendriller/core/log-admission';
@@ -186,7 +184,7 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
       };
     },
   };
-  const os = createOsBridge(session, { topic: 'os/desktop', vfsTopic: 'vfs', writeTopics: ['mail', 'sudo'], domain: 'os' });
+  const os = createOsBridge(session, { topic: 'os/desktop', vfsTopic: 'vfs', writeTopics: ['mail', 'sudo'] });
 
   const res1 = await os.run('ls', { mode: 'commit', journal: { topic: 'os/journals', stream: 'sh:1:t:' } });
   assert.equal(res1.ok, true);
@@ -201,41 +199,6 @@ test('os.run omits unused writeTopics on routine ls and transparently retries on
   assert.equal(submitted.length, 2);
   assert.deepEqual(submitted.map(s => s.updates.map(u => u.topic)), [['os/desktop', 'os/journals'], ['os/desktop', 'os/journals']]);
   assert.deepEqual(submitted.map(s => s.updates[0].input.writes), [undefined, ['mail', 'sudo']]);
-});
-
-/** Only the record fields the template lookup reads. */
-const partialTrees = (trees: unknown): NonNullable<FindWarmProcessTemplateOptions['trees']> =>
-  trees as NonNullable<FindWarmProcessTemplateOptions['trees']>;
-
-test('findWarmProcessTemplate enforces guest fork permission and clean prompt for Python REPL', async () => {
-  const hash = 'a'.repeat(64);
-  const descriptorRef = 'cas:sha256-' + hash;
-  const ckpt = 'cas:sha256-' + 'b'.repeat(64);
-  const tplPid = 'tpl-python-repl-' + hash.slice(0, 12);
-  const tplTopic = 'proc-tree/' + tplPid;
-  const trees = {
-    [tplTopic]: {
-      [tplPid]: {
-        pid: tplPid,
-        sharedTemplate: true,
-        ...pythonReplProfile(),
-        cwd: '/mnt/shared',
-        step: 1,
-        checkpointRoot: ckpt,
-        status: 'waiting',
-        waitReason: 'stdin',
-        lastInput: null,
-        inbox: [],
-        descriptorRef,
-        stdout: 'Python 3.12\n>>> ',
-        permissions: { fork: 'writers' },
-      },
-    },
-  };
-  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees: partialTrees(trees), member: { role: 'guest' }, queryOnDemand: false }), null, 'guest must not pick writers-only template');
-  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees: partialTrees(trees), member: { role: 'writer' }, queryOnDemand: false }))?.pid, tplPid);
-  trees[tplTopic][tplPid].permissions.fork = 'anyone';
-  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef, trees: partialTrees(trees), member: { role: 'guest' }, queryOnDemand: false }))?.pid, tplPid);
 });
 
 test('closed process trees invalidate once and stay idle until their window reopens', async () => {
@@ -328,13 +291,10 @@ test('a late admission read cannot replace a newer room policy', async () => {
   assert.deepEqual(await cache.guests(), { who: 'signed-in' });
 });
 
-test('desktop keeps job names and only picks the template for the active Python descriptor', async () => {
-  const oldHash = '1'.repeat(64);
+test('desktop keeps job names and does not eagerly read dormant template trees', async () => {
   const newHash = '2'.repeat(64);
-  const oldRef = 'cas:sha256-' + oldHash;
   const newRef = 'cas:sha256-' + newHash;
-  const ckpt = 'cas:sha256-' + 'c'.repeat(64);
-  const trees = [oldHash, newHash].map(h => 'proc-tree/tpl-python-repl-' + h.slice(0, 12));
+  const trees = ['1'.repeat(64), newHash].map(h => 'proc-tree/tpl-python-repl-' + h.slice(0, 12));
   const view = viewOf({
     stateRoot: 'r', bindingsRoot: 'b', authorityRoot: 'a', topics: ['wm', 'os/desktop', 'os/journals', ...trees],
     topicLastOpId: () => 'op',
@@ -349,26 +309,11 @@ test('desktop keeps job names and only picks the template for the active Python 
   const snapshot = await createDesktopSnapshotReader().read(view);
   assert.deepEqual(snapshot.jobs, ['python3']);
   assert.deepEqual(Object.keys(snapshot.trees), [], 'dormant warm templates must not be eagerly materialized on boot');
-  const treeMap: Record<string, Record<string, Record<string, unknown>>> = {
-    [trees[0]]: { ['tpl-python-repl-' + oldHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + oldHash.slice(0, 12), sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', step: 1, checkpointRoot: ckpt, descriptorRef: oldRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
-    [trees[1]]: { ['tpl-python-repl-' + newHash.slice(0, 12)]: { pid: 'tpl-python-repl-' + newHash.slice(0, 12), sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', step: 1, checkpointRoot: ckpt, descriptorRef: newRef, status: 'waiting', waitReason: 'stdin', stdout: '>>> ', permissions: { fork: 'anyone' } } },
-  };
-  assert.equal((await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: partialTrees(treeMap), member: { role: 'guest' }, queryOnDemand: false }))?.topic, trees[1]);
-  const proc = treeMap[trees[1]]['tpl-python-repl-' + newHash.slice(0, 12)];
-  delete proc.descriptorRef;
-  assert.equal(await findWarmProcessTemplate({ program: 'python3', descriptorRef: newRef, trees: partialTrees(treeMap), member: { role: 'guest' }, queryOnDemand: false }), null);
 });
 
-test('warm Python launch pins the observed checkpoint, resizes the child and never retries an uncertain fork', async () => {
+test('shared Python launch submits exec directly and never retries an uncertain outcome', async () => {
   const hash = 'a'.repeat(64);
   const descriptorRef = 'cas:sha256-' + hash;
-  const pid = 'tpl-python-repl-' + hash.slice(0, 12);
-  const topic = 'proc-tree/' + pid;
-  const checkpointRoot = 'cas:sha256-' + 'b'.repeat(64);
-  const proc: ProcRecord = fake({
-    pid, sharedTemplate: true, ...pythonReplProfile(), cwd: '/mnt/shared', status: 'waiting', waitReason: 'stdin', stdout: '>>> ', descriptorRef,
-    step: 7, checkpointRoot, tty: { cols: 80, rows: 24 }, permissions: { fork: 'writers' },
-  });
   type LaunchOp = Parameters<Parameters<typeof launchSharedTerminalJob>[0]['session']['submit']>[0];
   const ops: LaunchOp[] = [];
   let result: { outcome: 'accepted' | 'rejected' | 'unknown' } = { outcome: 'accepted' };
@@ -377,17 +322,15 @@ test('warm Python launch pins the observed checkpoint, resizes the child and nev
       simulate: async (op) => ({ outcomes: op.updates.map(() => ({ outcome: 'accepted' as const })), states: {} }),
       async submit(op) { ops.push(op as unknown as LaunchOp); return { materialized: async () => result as { outcome: 'accepted' | 'rejected' } }; },
     }),
-    snapshot: fake({ jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: { [topic]: { [pid]: proc } } }),
+    snapshot: fake({ jobs: ['python3'], jobDescriptors: { python3: descriptorRef }, trees: {} }),
     pid: 'child', win: fake({ id: 'win' }), osTopic: 'os/desktop', processTreeTopic: id => 'proc-tree/' + id,
     argv: ['python3'], cwd: '/mnt/shared', tty: { cols: 120, rows: 42 }, member: true,
     getGuests: async () => null, roomProcessPermissions: () => fake({}), jobFailure: reason => Error(reason),
     templateForkUpdates,
     terminalJobUpdates: () => [fake({ command: 'exec' })],
   });
-  assert.equal((await launch()).forkedFromTemplate, true);
-  assert.deepEqual(ops[0].updates.map(u => u.command), ['fork', 'setPermissions', 'resize', 'openWindow']);
-  assert.deepEqual((ops[0].updates[0].input as { arguments?: unknown }).arguments, { pid, childPid: 'child', fromStep: 7, fromCheckpointRoot: checkpointRoot });
-  assert.deepEqual((ops[0].updates[2].input as { arguments?: unknown }).arguments, { pid: 'child', cols: 120, rows: 42, signal: false });
+  assert.equal((await launch()).forkedFromTemplate, false);
+  assert.deepEqual(ops[0].updates.map(u => u.command), ['exec']);
   result = { outcome: 'unknown' };
   await assert.rejects(launch());
   assert.equal(ops.length, 2);

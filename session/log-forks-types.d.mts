@@ -1,5 +1,5 @@
 // The types of session/log-forks.ts, which exports each of them under the same name.
-import type { DomainLogGenesis, LogApplicationSession } from '@chronolog/peer-session/log-service';
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import type { KeyEnvelope } from '../contract/key-envelope.ts';
 import type { CapturedRelease } from '../contract/private-publication.ts';
 import type { WireContracts } from './browser-forks.ts';
@@ -118,7 +118,7 @@ export interface SeedForkOptions {
 export interface PublicAccessOptions {
   readonly openRead?: boolean;
   readonly anyoneWrites?: boolean;
-  readonly domains?: readonly { readonly domain: string; readonly privacy?: Partial<DomainLogGenesis['domains'][number]['privacy']> }[];
+  readonly domains?: readonly { readonly domain: string; readonly privacy?: { readonly content?: 'public' | { readonly group: string } } }[];
   readonly existingRoles?: readonly { readonly name: string }[] | null;
   readonly existingGrants?: readonly { readonly subject: string; readonly role: string; readonly target: string }[] | null;
   readonly includeDeciderGrant?: boolean;

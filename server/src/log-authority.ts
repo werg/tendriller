@@ -8,7 +8,7 @@ import {
   SIGNED_IN,
   authorityStateOf,
   capable,
-  holdsAnywhere,
+  holdsWithin,
   grantKey,
   membersOf,
   pageRoleOf,
@@ -30,6 +30,7 @@ export {
   decodeAnyEntry,
   decodeEntry,
   deviceSubjectOf,
+  domainsOf,
   guestContentStanding,
   isJoined,
   principalOfSubject,
@@ -262,7 +263,7 @@ export function groupsNamedBy(regs: AuthorityRegisters): Set<string> {
 function levelOf(genesis: AuthorityGenesis, regs: AuthorityRegisters, devices: readonly string[]): Level {
   if (devices.some(hex => capable(genesis, regs, hex, 'admit') || capable(genesis, regs, hex, 'govern'))) return LEVEL.administer;
   const state = authorityStateOf(genesis, regs);
-  const holdsAny = (cap: string) => devices.some(hex => holdsAnywhere(state, deviceSubjectOf(hex), cap, regs.timeMs));
+  const holdsAny = (cap: string) => devices.some(hex => holdsWithin(state, deviceSubjectOf(hex), cap, regs.timeMs));
   return holdsAny('write') ? LEVEL.write : holdsAny('read') ? LEVEL.read : LEVEL.none;
 }
 

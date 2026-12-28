@@ -46,7 +46,7 @@ export async function withSourcePageLog<T>(
       ? decodeLogWire(readFileSync(genesisFile, 'utf8'))
       : await createLog(host, {
         creator: fake(identity as Parameters<typeof createLog>[1]['creator']),
-        domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['source'] }],
+        settings: { '/': { readers: 'public' } },
       });
     writeFileSync(genesisFile, encodeLogWire(genesis), { mode: 0o600 });
     app = await LogApplicationSession.open({

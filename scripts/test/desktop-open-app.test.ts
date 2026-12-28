@@ -3,9 +3,9 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
-import { bindPageTopics, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import { desktopDrawExcalidraw, desktopOpenApp } from '../../contract/sandbox-tools.ts';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.ts';
 import { builtin } from '../../docs/tutorial/templates/desktop/app-assets.ts';
@@ -35,11 +35,11 @@ async function desktop(t: TestContext): Promise<LogApplicationSession> {
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {} }, privateLog: false })),
+    settings: pageLogSettings(fake({ topics: { ...topics, 'os/desktop': {} }, privateLog: false })),
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false,
-    derive: { policy: { mode: 'execute' }, attest: true }, builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+    derive: { policy: { mode: 'execute' } }, builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
   });
   t.after(() => app.close());
   await app.sync();

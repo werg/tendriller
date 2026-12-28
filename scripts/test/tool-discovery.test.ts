@@ -3,7 +3,7 @@ import test from 'node:test';
 import {
   createLog,
   createLogIdentity,
-  JetRegistry,
+  VerifierJetRegistry,
   LogApplicationSession,
   LogService,
 } from '@chronolog/peer-session';
@@ -21,12 +21,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
   const alice = createLogIdentity();
   const genesis = await createLog(host, {
     creator: alice, creatorAccountId: 'alice',
-    domains: [{
-      domain: 'os',
-      privacy: { content: 'public' },
-      isDefaultDomain: true,
-      topics: ['vfs', 'procs', 'os/commons', 'source/commons'],
-    }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     genesis,
@@ -34,20 +29,19 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: true },
-    jetRegistry: new JetRegistry({ auditSampleRate: 0.05 }),
+    derive: { policy: { mode: 'execute' } },
+    finalityJets: new VerifierJetRegistry({ auditSampleRate: 0.05 }),
   });
   try {
     await app.sync();
     const std = await seedStandardModules(app.cas);
     const runConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
-    assert.equal((await app.session.bindTopic({ domain: 'os', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
+    assert.equal((await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: runConfig })).ok, true);
     await app.sync();
 
     // Create standalone bundled Wasm OS (zero sibling chronolog-os checkout required!)
-    const os = await createOs(app, { name: 'commons', domain: 'os', drive: 'vfs' });
+    const os = await createOs(app, { name: 'commons', drive: 'vfs' });
     assert.equal((await app.session.bindTopic({
-      domain: 'os',
       topic: 'source/commons',
       module: std['chronolog/source'],
       exportName: 'sourceRepo',
@@ -55,7 +49,6 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
       config: { allowPublicPush: true, ...runConfig },
     })).ok, true);
     assert.equal((await app.session.bindTopic({
-      domain: 'os',
       topic: 'procs',
       module: std['chronolog/proc-tree'],
       imports: std,
@@ -119,7 +112,7 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     // log, in a preview and in a fork
     const read = { topic: 'os/commons', cmd: 'cat /mnt/committed.txt' };
     assert.deepEqual((await execOsCmd(app, { ...read, domain: 'os' })).driveCommands, []);
-    const branch = await app.branch({ domain: 'os' });
+    const branch = await app.branch();
     try { assert.deepEqual((await execOsCmd(branch, { ...read, isBranch: true })).driveCommands, []); } finally { await branch.close(); }
     const computerSession = app as unknown as Parameters<typeof runComputerTool>[0];
     const { branchId } = await runComputerTool(computerSession, 'page_branch_fork', {}) as { branchId: string };

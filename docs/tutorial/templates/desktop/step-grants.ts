@@ -13,7 +13,7 @@ export async function grantStep(app: App, bytes: Uint8Array) {
   const { module, length, build, width, height, stateBytes, buttons } = await inspectPackage(bytes);
   const program = linkStep(module, length);
   return grantWasiProgram(app, {
-    domain: app.session.domainOfTopic('wm') as string, // the Desktop binds `wm`
+    domain: app.session.domainOf('wm') as string, // the Desktop binds `wm`
     topic: 'runs',
     source: stepSource,
     key: build,

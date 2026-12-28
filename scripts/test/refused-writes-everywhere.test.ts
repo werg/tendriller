@@ -44,14 +44,13 @@ async function world(t: TestContext, quietMs = 1_500) {
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(host.info().voterId, { quietMs, intervalMs: 0 }),
-    domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes'] }],
+    settings: { '/': { readers: 'public' } },
   });
   await admitPrincipal(host, genesis.logId, { admitter: identity, principalHex: somebody.publicKeyHex, role: 'writer' });
   const cas = new ContentAddressedStore({ store });
-  const setup = new LogSession({ logId: genesis.logId, identity, host, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, genesis, identity, host, modules: { cas, sandbox: new QuickJsSandbox() } });
   await setup.bootFromHost();
   assert.equal((await setup.bindTopic({
-    domain: 'app',
     topic: 'notes',
     module: `cas:sha256-${await cas.put(new TextEncoder().encode(NOTES), [], 'public')}`,
     initialState: [],

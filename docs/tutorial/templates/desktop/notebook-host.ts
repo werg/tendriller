@@ -6,10 +6,9 @@ import { processTreeTopic } from '@chronolog/wasm-os/jobs';
 // operation. Nothing here hosts a kernel: between runs the process is a
 // checkpoint in the log, and any member's browser can take the next run.
 import {
-  KERNEL_LIMITS, createKernelSession, interrupted, isCleanKernelTemplate, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelRunReply, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp,
+  KERNEL_LIMITS, createKernelSession, interrupted, kernelBasis, kernelPending, kernelPid, kernelPointAt, kernelRunReply, kernelUpdates, parseKernelFrames, sameKernelState, waitingForHttp,
   type KernelProc, type KernelProcs, type KernelName, type KernelUpdate, type KernelTransport, type KernelReply, type KernelStream, type KernelError, type OnKernelProgress,
 } from '@chronolog/wasm-os/notebook-kernel';
-import { isCleanTemplateProcess } from '@chronolog/wasm-os/proc-templates';
 import { failsAlways } from '@chronolog/wasm-os/step-refusals';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 import type { stepOutputReader } from '@chronolog/wasm-os/run-output';
@@ -266,7 +265,7 @@ export interface NotebookKernelsOptions {
   programs: () => Record<string, unknown> | null | undefined;
   read: (mode: Mode, pid: string) => Promise<{ proc?: KernelProc | null }>;
   simulate: (mode: Mode, submission: { updates: KernelUpdate[]; selectProcess: { topic: string; pid: unknown } } & SubmitOptions) => Promise<Preview>;
-  submit: (mode: Mode, updates: KernelUpdate[], options: SubmitOptions & { attest: true }) => unknown;
+  submit: (mode: Mode, updates: KernelUpdate[], options: SubmitOptions) => unknown;
   permissions?: () => Promise<{ compute?: unknown; fork?: unknown } | null | undefined>;
   topic?: string;
   topicFor?: (mode: Mode, pid: unknown) => string;
@@ -709,7 +708,7 @@ export function notebookKernels({
     return proc;
   };
 
-  function transport(mode: Mode, runs: SignedRun[] | null = null, onProgress: OnKernelProgress | null = null, template: Template | null = null): Required<KernelTransport> {
+  function transport(mode: Mode, runs: SignedRun[] | null = null, onProgress: OnKernelProgress | null = null, template: Template | null = null): KernelTransport {
     const whole = async (proc: KernelProc | null, options = {}) => (await outputOf(mode)(proc, options)) ?? null;
     const wholeOf = async (procs: KernelProcs, selected: unknown, options = {}) => {
       const pid = String(selected);
@@ -764,14 +763,9 @@ export function notebookKernels({
           const friendly = friendlyError(rawReason);
           const message = friendly ? `${friendly.title} ${friendly.next} (${rawReason})` : rawReason;
           const forkOutcome = result?.outcomes?.[0];
-          const forkItselfRefused = Boolean(
-            template && args.pid === template.pid && firstUpdate.command === 'fork' &&
-            forkOutcome?.outcome !== 'accepted' &&
-            !['ATOMIC_FACT_ROLLED_BACK', 'ATOMIC_FACT_SKIPPED_AFTER_FAILURE'].includes((forkOutcome?.reason ?? forkOutcome?.rejectionCode) as string),
-          );
+          void forkOutcome;
           throw refusal('kernel:refused', message, {
             reason: rawReason,
-            templateForkRefused: forkItselfRefused,
           });
         };
         if (refused(preview)) throwRefused(preview);
@@ -781,7 +775,7 @@ export function notebookKernels({
         // Interrupt: nothing was signed, so the kernel keeps its last checkpoint.
         if (signal?.aborted) throw interrupted();
         try {
-          await submit(mode, all, { ...options, attest: true, ...abortable });
+          await submit(mode, all, { ...options, ...abortable });
         } catch (cause) {
           const error = cause as Partial<KernelError> | null | undefined;
           if (signal?.aborted && (cause === signal.reason || error?.name === 'AbortError')) throw interrupted();
@@ -927,11 +921,8 @@ export function notebookKernels({
   // kernel's own argv, env and cwd (the process tree marks it `sharedTemplate`).
   const kernelBoot = kernelUpdates.spawn({ pid: 'tpl-python-kernel', descriptorRef: 'cas:sha256-' })[0]?.input.arguments as unknown as { argv: string[]; env: Record<string, string>; cwd: string };
   function isCleanTemplateProc(proc: KernelProc | null | undefined, descriptorRef: string) {
-    return isCleanTemplateProcess(proc, {
-      descriptorRef,
-      readyCheck: p => isCleanKernelTemplate(p, descriptorRef),
-      profile: { argv: kernelBoot.argv, env: kernelBoot.env, cwd: kernelBoot.cwd },
-    });
+    if (!proc || proc.descriptorRef !== descriptorRef || proc.cwd !== kernelBoot.cwd) return false;
+    return proc.status === 'waiting' && proc.waitReason === 'stdin' && /^cas:sha256-[a-f0-9]{64}$/u.test(String(proc.checkpointRoot ?? ''));
   }
 
   async function warmSharedTemplate(mode: Mode): Promise<{ pid: string; step: number | null; checkpointRoot: string | null; reused: boolean; skipped?: string }> {
@@ -943,7 +934,7 @@ export function notebookKernels({
     // A `cas:sha256-` reference names a template pid; anything else is no kernel program
     const tplPid = templatePidForKernel(program.descriptorRef) as string;
     const existing = (await read(mode, tplPid)).proc ?? null;
-    if (isCleanTemplateProc(existing, program.descriptorRef)) {
+    if (existing && isCleanTemplateProc(existing, program.descriptorRef)) {
       return { pid: tplPid, step: existing.step ?? null, checkpointRoot: existing.checkpointRoot ?? null, reused: true };
     }
     if (existing) {
@@ -975,7 +966,7 @@ export function notebookKernels({
       // Another peer or the room agent can warm the same deterministic template pid concurrently.
       if (error?.reason === 'proc:pid_exists' || error?.code === 'proc:pid_exists' || String(error?.message ?? '').includes('proc:pid_exists')) {
         const raced = (await read(mode, tplPid)).proc ?? null;
-        if (isCleanTemplateProc(raced, program.descriptorRef)) {
+        if (raced && isCleanTemplateProc(raced, program.descriptorRef)) {
           return { pid: tplPid, step: raced.step ?? null, checkpointRoot: raced.checkpointRoot ?? null, reused: true };
         }
         return { pid: tplPid, step: raced?.step ?? null, checkpointRoot: raced?.checkpointRoot ?? null, reused: false, skipped: 'raced' };
@@ -1322,7 +1313,7 @@ export function notebookKernels({
         run ? badge({ signerKey: null, factId: null, mine: true, output: 'matches' }).catch(() => null) : Promise.resolve(null),
       ]);
       return {
-        kernel: result.kernel, reply: replyOut, decision: result.decision === 'spawn' && result.kernel?.forkedFromTemplate ? 'fork' : result.decision, requeued: result.requeued,
+        kernel: result.kernel, reply: replyOut, decision: result.decision, requeued: result.requeued,
         ...(result.fetches && { fetches: result.fetches }),
         ...(run && { run }),
         ...(trustOut && { trust: trustOut }),

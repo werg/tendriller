@@ -11,7 +11,7 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, domainLabel, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, domainLabel, domainsOf, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
 import { principalIdOf } from '../../contract/principal.ts';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session';
@@ -179,9 +179,9 @@ export function hostedSourceSession(app: LogApplicationSession) {
     const bound = Boolean(binding && binding.exportName === 'sourceRepo');
     return {
       log: true,
-      available: app.genesis.domains.some(d => d.topics.includes('source')),
+      available: true,
       bound,
-      privateLog: (registers()?.groups.size ?? 0) > 0 || app.genesis.domains.some(d => domainLabel(d) !== 'public'),
+      privateLog: (registers()?.groups.size ?? 0) > 0 || domainsOf(app.genesis).records.some(d => domainLabel(d) !== 'public'),
       paranoid: app.admissionMode === 'approval',
       // Writers push; the first push binds the topic, which needs `bind`
       canPush: app.can('writer') && (bound || app.can('bind')),
@@ -209,7 +209,8 @@ export function hostedSourceSession(app: LogApplicationSession) {
         if (name === 'source.tree') return readSourceTreeText(app, String(args[1]));
         if (name === 'source.put') {
           // The page owner's `source.put` (session/log-source.mjs): the repository's trees and files, put on the host together
-          const domain = app.genesis.domains.find(d => d.topics.includes('source')) ?? app.genesis.domains.find(d => d.isDefaultDomain);
+          const ds = domainsOf(app.genesis);
+          const domain = ds.get(ds.of('source')) ?? ds.get('/');
           return putContentBatch(app, args[1] as ContentBatchItem[], sourceContentOptions(meta().privateLog, domain ? domainLabel(domain) : null));
         }
         if (name === 'branches.list') return branches();
@@ -1030,7 +1031,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
               const trial = await app.simulate({ operationId, updates: [update] });
               const files = writtenFiles((trial as { outcomes?: Parameters<typeof writtenFiles>[0] }).outcomes);
               if (files) throw new HttpError(403, 'files_not_approved', `Nothing was run: the program would change ${files.join(', ') || 'files'}. ${missing}`);
-              op = await app.submit({ operationId, from: trial, updates: [update], expects } as never);
+              const submitted = await app.submit({ operationId, updates: [update], expects } as never);
+              if ('id' in submitted) op = submitted;
+              else throw new HttpError(409, 'command_unsubmitted', 'The command did not submit an entry.');
             } else op = await bound.command(commandName, input as never, { operationId });
           } catch (error) { throw mapApplicationError(error, 'command', commandName); }
           requests[operationId] = { fingerprint, operationId };

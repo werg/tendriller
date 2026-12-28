@@ -14,7 +14,7 @@ import {
   MemoryBytesStore,
 } from "@chronolog/peer-session/log-service";
 import { QuickJsSandbox } from "@chronolog/peer-session/kernel";
-import quickJsWasm from "@jitl/quickjs-ng-wasmfile-release-sync/wasm";
+import quickJsWasm from "@chronolog/peer-session/quickjs.wasm";
 import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
 import { saveAccountLlmKey } from "../src/cloud-agents/keys";
 import { sha256Hex } from "../src/ids";
@@ -83,7 +83,6 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
     const genesis = await createLog(host, {
       creator: owner,
       creatorAccountId: h.account!,
-      domains: [{ domain: "site", privacy: { content: "public" }, isDefaultDomain: true, topics: ["notes"] }],
     });
     const app = await LogApplicationSession.open({
       genesis,

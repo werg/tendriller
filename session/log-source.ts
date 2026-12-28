@@ -7,7 +7,7 @@
 // state here; it stores commits through the topic and trees and files as the page's content.
 // Writers push (the module's `writer`; the first push binds the topic, which needs `bind`); published
 // branches are the log's releases, routes and read policies (`branches.*`), which need `bind`.
-import { casRef, contentListNodes } from '@chronolog/peer-session';
+import { casRef, contentListNodes, domainsOf } from '@chronolog/peer-session';
 import { domainLabel } from './log-primitives.ts';
 import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
 import { bindLogTopics } from './log-bindings.ts';
@@ -30,12 +30,13 @@ export function sourceState(app: LogApplicationSession, topic: string = PAGE_SOU
   if (topic !== PAGE_SOURCE_TOPIC && (typeof topic !== 'string' || !/^repo\.[a-z][a-z0-9-]{0,47}$/u.test(topic))) {
     throw refused('source_topic_invalid', 'Use source or a repo.<name> topic.');
   }
-  const declared = app.genesis.domains.flatMap(d => d.topics);
-  const known = new Set([...declared, ...(app.session.authority?.latest().registers.bindings?.keys() ?? [])]);
-  const available = known.has(topic) || (topic.startsWith('repo.') && app.genesis.domains.some(d => d.isDefaultDomain));
+  const ds = domainsOf(app.genesis);
+  const allDomains = ds.records;
+  const known = new Set(app.session.authority?.latest().registers.bindings?.keys() ?? []);
+  const available = known.has(topic) || topic === PAGE_SOURCE_TOPIC || (topic.startsWith('repo.') && allDomains.some(d => d.domain === '/'));
   const binding = app.session.authority?.latest().registers.bindings?.get(topic);
   const bound = Boolean(binding && binding.exportName === SOURCE_BINDING.export);
-  const topicDomain = app.genesis.domains.find(d => d.topics.includes(topic)) ?? app.genesis.domains.find(d => d.isDefaultDomain) ?? null;
+  const topicDomain = ds.get(ds.of(topic)) ?? ds.get('/') ?? null;
   const label = topicDomain ? domainLabel(topicDomain) : null;
   const approval = app.approval?.() ?? null;
   return {
@@ -48,7 +49,7 @@ export function sourceState(app: LogApplicationSession, topic: string = PAGE_SOU
     logId: app.genesis.logId,
     available,
     bound,
-    privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || app.genesis.domains.some(d => domainLabel(d) !== 'public'),
+    privateLog: (app.session.authority?.latest().registers.groups.size ?? 0) > 0 || allDomains.some(d => domainLabel(d) !== 'public'),
     paranoid: app.admissionMode === 'approval',
     canPush: app.can('writer') && (bound || app.can('bind')),
     approval,

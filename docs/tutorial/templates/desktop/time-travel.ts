@@ -231,7 +231,7 @@ export function createTimeTravel({
   async function submitWm(command: string, args: Record<string, unknown>, operationId: string) {
     // A fork's record changes the present on purpose, also while the past is shown: the session itself
     const op = await ((deps.session as unknown) as DesktopSession) // a page log with domains submits OS updates
-      .submit({ domain: resolveDesktopDomain(deps.session), operationId, updates: [wmUpdate(command, args)] });
+      .submit({ operationId, updates: [wmUpdate(command, args)] });
     const done = await op.materialized();
     if (done.outcome !== 'accepted') throw Object.assign(Error(FORK_REFUSED[done.rejectionCode ?? ''] ?? `Refused: ${done.rejectionCode ?? 'unknown reason'}`), { code: done.rejectionCode });
   }

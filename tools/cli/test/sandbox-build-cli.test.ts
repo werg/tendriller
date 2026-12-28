@@ -48,12 +48,7 @@ test('in-log Oxc Wasm build works on BOTH public and encrypted private pages (in
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: 'owner-private-build',
-    domains: [{
-      domain: 'app',
-      privacy: { content: { group: groupId } },
-      isDefaultDomain: true,
-      topics: ['vfs', 'os/dev', 'tendriller.releases'],
-    }],
+    settings: { '/': { readers: { group: groupId } } },
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
   const app = await LogApplicationSession.open({
@@ -62,16 +57,16 @@ test('in-log Oxc Wasm build works on BOTH public and encrypted private pages (in
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: false },
-    jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
+    derive: { policy: { mode: 'execute' } },
+    finalityJets: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
   });
 
   try {
     app.session.setGroupKey(groupId, epochKey);
     await app.sync();
     const std = await seedStandardModules(app.cas);
-    await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std });
-    await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', shellWasmBytes });
+    await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std });
+    await createOs(app, { name: 'dev', drive: 'vfs', shellWasmBytes });
     await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
     await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
 
@@ -189,12 +184,7 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
   const epochKey = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: 'owner-private-src',
-    domains: [{
-      domain: 'app',
-      privacy: { content: { group: groupId } },
-      isDefaultDomain: true,
-      topics: ['source', 'vfs', 'os/dev', 'tendriller.releases'],
-    }],
+    settings: { '/': { readers: { group: groupId } } },
     initialGroups: [groupEpoch(groupId, epochKey)],
   });
   const app = await LogApplicationSession.open({
@@ -203,8 +193,8 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' }, attest: false },
-    jetRegistry: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
+    derive: { policy: { mode: 'execute' } },
+    finalityJets: await (await import('@tendriller/kit/helpers/native-jets')).nativeJets().catch(() => undefined),
   });
 
   try {
@@ -212,9 +202,9 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     await app.sync();
     const std = await seedStandardModules(app.cas);
     const osConfig = { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 };
-    await app.session.bindTopic({ domain: 'app', topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: osConfig });
-    await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: osConfig });
-    await createOs(app, { name: 'dev', domain: 'app', drive: 'vfs', writes: ['source', 'db', 'procs'], shellWasmBytes });
+    await app.session.bindTopic({ topic: 'source', module: std['chronolog/source'], exportName: 'sourceRepo', imports: std, config: osConfig });
+    await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: osConfig });
+    await createOs(app, { name: 'dev', drive: 'vfs', writes: ['source', 'db', 'procs'], shellWasmBytes });
     await installSandboxBuilder(app, { topic: 'os/dev', domain: 'app', wasmBytes: builderWasmBytes });
     await installTendrillerSdkPackage(app, { topic: 'os/dev', domain: 'app', baseUrl: '/_tendril/sdk' });
 

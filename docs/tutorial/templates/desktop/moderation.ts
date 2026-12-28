@@ -14,7 +14,6 @@ import { isProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import type { ProcPermissions } from '@chronolog/wasm-os/shapes';
 import { badge, button, openDialog, toast } from './desktop-design.ts';
 import { guestName } from './guest-name.ts';
-import { resolveDesktopDomain } from './domain-id.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 import type { DesktopSession } from './page.ts';
 import type { roomProcessPermissions } from '@tendriller/kit/helpers/provisional-proc';
@@ -362,7 +361,7 @@ function act(label: string, run: () => Promise<string | void>, refresh: Refresh)
 }
 
 async function submit(session: ModerationContext['session'], updates: ReturnType<typeof processAccessUpdate>[] | ReturnType<typeof kickUpdates>['wm'], operationId: string) {
-  const op = await session.submit({ domain: resolveDesktopDomain(session), operationId, updates, attest: true });
+  const op = await session.submit({ operationId, updates });
   const done = await op.materialized();
   if (done.outcome !== 'accepted') throw Object.assign(Error(done.rejectionCode ?? 'refused'), { code: done.rejectionCode });
 }

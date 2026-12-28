@@ -68,7 +68,7 @@ function readProof(method: string, args: readonly unknown[]): Proof | undefined 
       ? (args[1] as Proof)
       : method === 'authorizeSignalWatch'
         ? (args[0] as Proof)
-        : ['pullAfter', 'compareCopies', 'entriesNamed'].includes(method)
+        : ['pullAfter', 'newsSince', 'compareCopies', 'entriesNamed'].includes(method)
           ? last?.reader
           : undefined;
 }
@@ -116,8 +116,7 @@ async function guestUploadMeter(env: Env, tid: string, service: Service, id: str
   const regs = await service.authorityRegisters(id);
   if (!opensWrites(regs)) return null;
   const genesis = await service.heldGenesis(id),
-    defaultDomain = genesis.domains.find((d) => d.isDefaultDomain)?.domain ?? 'app',
-    limits = guestLimitsOf(regs, defaultDomain);
+    limits = guestLimitsOf(regs, '/');
   const bucket = Math.floor(now / limits.windowMs);
   return async (author: Uint8Array, credential: Upload['body']['credential'] | null | undefined, signature: Uint8Array) => {
     const hex = principalOfSubject(deviceSubjectOf(Array.from(author, (b) => b.toString(16).padStart(2, '0')).join('')));
@@ -258,7 +257,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
         if (refused) return { ...refused, notify };
       }
       // A device gets a private domain's checkpoint with its `boot`, and signs for its lockboxes
-      if (method === 'getLatestCheckpoint' && (await service.heldGenesis(id!)).domains.find(d => d.domain === args[1])?.privacy.content !== 'public') throw Error('LOG_READ_UNAUTHORIZED: a private domain is read with a signed request');
+      if (method === 'getLatestCheckpoint' && domainsOf(await service.heldGenesis(id!)).get(String(args[1]))?.privacy.content !== 'public') throw Error('LOG_READ_UNAUTHORIZED: a private domain is read with a signed request');
       if (method === 'fetchLockbox' && !proof) throw Error('LOCKBOX_FETCH_UNAUTHORIZED: a lockbox is asked for with a signed request');
       const apply = async (given: readonly unknown[]) => Reflect.apply(service[method] as (...a: unknown[]) => unknown, service, given);
       const invoke = () => (removal ? removal.admit(apply) : apply(args));
@@ -320,7 +319,7 @@ export function openStatelessLogHost(env: Env, tid: string, opts: HostOptions = 
 import { createLogServiceHandler, decodeLogValue, decodeLogWire, encodeLogValue, encodeLogWire, type DomainLogGenesis, type RelayedSignal } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from '../../contract/codec.ts';
 import { anchorDutyAfterWrite } from './log-anchors';
-import { type AuthorityRegisters, type Level, cachedGenesis, decodeAnyEntry, deviceSubjectOf, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, principalOfSubject, registersParanoid } from './log-authority';
+import { type AuthorityRegisters, type Level, cachedGenesis, decodeAnyEntry, deviceSubjectOf, domainsOf, guestContentStanding, isJoined, memberAccountIds, openReads, openRolesOf, openWrites, accountOfDevice, orgGroupGrantsOf, participantStatements, principalOfSubject, registersParanoid } from './log-authority';
 import { refuseHeldDevice } from './held-devices';
 import { removalOf } from './removed-accounts';
 import { ENDED_MEMBERS, endedFor, orgMemberStatements, type Standing } from './groups/org-members';

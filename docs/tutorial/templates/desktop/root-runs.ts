@@ -134,21 +134,21 @@ export interface DesktopRootRunsOptions {
 }
 
 /** The Desktop's root requests: `update(requests, packages)` with every snapshot. */
-export function desktopRootRuns({ session, os, domain, osTopic, me }: DesktopRootRunsOptions) {
+export function desktopRootRuns({ session, os, domain: _domain, osTopic, me }: DesktopRootRunsOptions) {
   let loading: Promise<ReturnType<typeof followRootRequests>> | null = null;
-  const query = async (topic: string, input: unknown) => {
+  const query = async <T = unknown>(topic: string, input?: unknown): Promise<T> => {
     const view = await session.readView();
-    try { return await view.query(topic, input); } finally { await view.release?.(); }
+    try { return (await view.query(topic, input)) as T; } finally { await view.release?.(); }
   };
   // The one who submits a run shows its result to the others (`attest`), as the terminal does
-  const submit = (submission: Parameters<Session['submit']>[0]) => session.submit({ ...submission, attest: true });
+  const submit = (submission: Parameters<Session['submit']>[0]) => session.submit(submission);
   const load = () => (loading ??= Promise.all([import('@chronolog/wasm-os/root-run'), import('./desktop-design.ts'), import('./friendly-failures.ts')])
     .then(([{ runApproved }, { toast }, { friendlyError }]) => followRootRequests({
       me: () => ({ ...me(), device: (session as { id?: string }).id ?? session.publicKeyHex }),
       notify: toast,
       explain: code => { const plain = friendlyError(code); return plain ? `${plain.title} ${plain.next}` : code; },
       read: async id => await query('sudo', { query: 'get', arguments: { id, nowMs: Date.now() } }) as RootRequest | null,
-      run: id => runApproved({ query, submit, sync: () => session.sync() }, { id, name: osTopic.slice('os/'.length), domain, sudo: 'sudo' }),
+      run: id => runApproved(session as unknown as Parameters<typeof runApproved>[0], { id, name: osTopic.slice('os/'.length), sudo: 'sudo' }),
       // Through the shell, which gives a member without an OS account yet one in the same write
       vote: async (id, approve) => {
         const done = await os.run(`sudo --vote '${id}' ${approve ? 'yes' : 'no'}`);
@@ -156,7 +156,7 @@ export function desktopRootRuns({ session, os, domain, osTopic, me }: DesktopRoo
       },
       change: async updates => {
         const refs = updates.flatMap(u => u.input.ref ? [u.input.ref.slice('cas:sha256-'.length)] : []);
-        const op = await submit({ domain, operationId: `packages.${crypto.randomUUID()}`, ...(refs.length ? { content: refs } : {}),
+        const op = await submit({ operationId: `packages.${crypto.randomUUID()}`, ...(refs.length ? { content: refs } : {}),
           updates: updates.map(u => ({ topic: osTopic, ...u }) as LogTopicUpdate) });
         const settled = await op.materialized();
         if (settled.outcome !== 'accepted') throw new Error(settled.rejectionCode ?? 'refused');

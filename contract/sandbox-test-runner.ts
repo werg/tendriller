@@ -239,12 +239,10 @@ export async function runSandboxTestSuite(
   const runs = (lane: 'js' | 'python' | 'c') => kind === lane || (kind === 'auto' && filesOf(lane).length > 0);
 
   const openBranch = async () => {
-    const resolvedDomain = domain
-      ?? session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain
-      ?? session?.genesis?.domains?.[0]?.domain;
+    const resolvedDomain = domain ?? ('domainOf' in session ? session.domainOf?.('vfs') : undefined) ?? '/';
     const osTopic = topic ?? await findOsTopic(session) ?? 'os/dev';
     if (!('branch' in session)) return { branch: session as SandboxBranch, osTopic, resolvedDomain, close: async () => {} };
-    const branch = await session.branch({ domain: resolvedDomain });
+    const branch = await session.branch();
     return { branch, osTopic, resolvedDomain, close: async () => { await branch.close?.(); } };
   };
 

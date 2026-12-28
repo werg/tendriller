@@ -28,7 +28,7 @@ test('template inspection uses the pinned release log before accepting a new Hom
   const genesis = await createLog(service, {
     creator: owner,
     finality: { signers: { keys: [svcId.id] }, quorum: 1, intervalMs: 0 },
-    domains: [{ domain: 'release', isDefaultDomain: true, topics: ['releases'] }],
+    settings: { '/': { readers: 'public' } },
     grants: [{ subject: '@anyone', role: 'reader', target: 'page' }],
   });
   const asset = new TextEncoder().encode('<p>Home</p>');
@@ -55,7 +55,7 @@ test('template inspection uses the pinned release log before accepting a new Hom
     },
   };`), [], 'public');
   await publisher.session.publishContent([modHash]);
-  const bound = await publisher.session.bindTopic({ domain: 'release', topic: 'releases', module: casRef(modHash), exportName: 'releaseChannel' });
+  const bound = await publisher.session.bindTopic({ topic: 'releases', module: casRef(modHash), exportName: 'releaseChannel' });
   assert.equal(bound.ok, true);
   const manifest = JSON.stringify({ format: 'tendriller-home-bundle/v1', entry: 'index.html', files: [
     { path: 'index.html', sha256: await publicationFileHash(asset), type: 'text/html', size: asset.length },

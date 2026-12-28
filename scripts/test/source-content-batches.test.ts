@@ -12,7 +12,6 @@ import {
 import type { LogOwnerPort } from '@chronolog/peer-session/log-service';
 import { connectPageOwner } from '../../session/native.ts';
 import { sourceExtensions } from '../../session/log-source.ts';
-import { PAGE_SOURCE_TOPIC } from '../../session/log-page.ts';
 import { createSourceRepo, readSourceTreeText } from '../../contract/source.ts';
 
 /** A public page whose host counts its content requests; `offline` refuses them. */
@@ -31,7 +30,7 @@ async function publicPage(t: TestContext) {
     },
   });
   const owner = createLogIdentity();
-  const genesis = await createLog(service, { creator: owner, domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['notes', PAGE_SOURCE_TOPIC] }] });
+  const genesis = await createLog(service, { creator: owner, settings: { '/': { readers: 'public' } } });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();

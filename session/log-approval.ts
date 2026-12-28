@@ -1,7 +1,7 @@
 // Pages that approve each device and ask several approvers for access changes (a quorum,
 // session/log-governance.ts): there a new device of an approver is let in by a proposal. What a
 // waiting device and the approvers are told about it, and whose recovery codes the page knows.
-import { authorityStateOf, bytesToHex, principalOfSubject, undominated } from '@chronolog/peer-session';
+import { authorityStateOf, bytesToHex, can, lacksOf, principalOfSubject } from '@chronolog/peer-session';
 import { deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion, LogPrincipalIdentity } from '@chronolog/peer-session/log-service';
 import { accountRoleOf, registersOf } from './log-grants.ts';
@@ -38,7 +38,9 @@ function confirmedBy(app: LogApplicationSession, request: LogProposal, key: stri
  */
 function mayAsk(app: LogApplicationSession, key: string, accountId: string): boolean {
   const regs = registersOf(app);
-  return regs !== null && undominated(authorityStateOf(app.genesis, regs), deviceSubjectOf(key), accountSubject(accountId), Date.now()) === null;
+  if (regs === null) return false;
+  const state = authorityStateOf(app.genesis, regs), me = deviceSubjectOf(key), at = Date.now();
+  return lacksOf(state, accountSubject(accountId), at, (cap, t) => can(state, me, cap, t, at)) === null;
 }
 
 /** What lets a waiting device in as it asked: with its account's role, or the one its request names. */

@@ -10,6 +10,7 @@ const grantOf = (app: LogApplicationSession, topic: string, key: string) =>
 
 // Owner-side provisioning for a dedicated compute topic. Append-only grants
 // allow old windows to keep executing after upgrades. No ambient log reads.
+import { domainsOf } from '@chronolog/peer-session/log-client';
 import type { LogApplicationSession } from '@chronolog/peer-session';
 import {
   putWasiProcV3Descriptor,
@@ -39,7 +40,7 @@ export async function grantWasiProgram(
   { topic, domain, source, key, program, metadata, maxFuel, maxMemoryBytes }: GrantWasiProgramOptions
 ): Promise<string> {
   if (!app.can('bind')) throw Error('A page administrator must enable this program.');
-  if (app.genesis.domains.find((d) => d.domain === domain)?.privacy.content !== 'public')
+  if (domainsOf(app.genesis).get(domain)?.privacy.content !== 'public')
     throw Error('Attested commands need a public log domain.');
   if (!/^[a-f0-9]{64}$/.test(key)) throw Error('Invalid build.');
   const current = authorityOf(app).latest().registers.bindings.get(topic);
@@ -60,7 +61,6 @@ export async function grantWasiProgram(
   const next: Grants = { ...grants, [key]: { descriptor, metadata } };
   const descriptors = [...new Set(Object.values(next).map((x) => x!.descriptor))].sort();
   const result = await app.session.bindTopic({
-    domain,
     topic,
     module,
     imports: {},
@@ -138,7 +138,7 @@ export async function isolatedWasiCommand(
   return async (stdinBase64: string): Promise<WasiOutput> => {
     const { output, reads } = (await executeWasiProcV3({
       cas: app.cas, descriptor, partition: 'public', inputs: { stdinBase64 },
-      context: null, auditMode: true,
+      context: null,
     })) as unknown as { output: WasiOutput; reads: { pure: boolean } };
     if (output.exitCode !== 0 || !reads.pure || output.commands.length || Object.keys(output.writes).length)
       throw Error('Replay mismatch. Expected an isolated computation.');

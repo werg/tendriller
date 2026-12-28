@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Shell terminal & live process table window mounters extracted from Chronolog Desktop's page.mjs.
-import { describeOsProgram } from '@chronolog/wasm-os/jobs';
 import { processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
-import { findWarmProcessTemplate, templateForkUpdates as buildProcTemplateForkUpdates } from '@chronolog/wasm-os/proc-templates';
 import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
 import type { ProcRecord } from '@chronolog/wasm-os/shapes';
 import { shouldFocusJob } from './startup.ts';
@@ -917,51 +915,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       const starting = performance.now();
       if (win.isLocal) {
-        // Private terminals can also O(1) CoW-fork clean inherited warm templates (e.g. `python3`)
-        // into the isolated local branch overlay, falling back cleanly to a cold spawn if none exists.
-        let forkedTopic = null;
-        const program = argv[0];
-        const profile = describeOsProgram(program);
-        if (argv.length === 1 && profile.warmTemplate && cwd === '/mnt/shared') {
-          const snapshot = getSnapshot();
-          // names now; entries before
-          const listed = snapshot?.jobs as readonly (string | { name?: string; descriptor?: unknown })[] | undefined;
-          const named = (name: string | null | undefined) => listed?.find(j => typeof j === 'string' ? j === name : j.name === name);
-          const jobEntry = named(program) ?? named(profile.warmTemplate);
-          const descriptorRef = (program ? snapshot?.jobDescriptors?.[program] : undefined)
-            ?? (profile.warmTemplate ? snapshot?.jobDescriptors?.[String(profile.warmTemplate)] : undefined)
-            ?? (typeof jobEntry === 'object' ? jobEntry.descriptor : undefined)
-            ?? (program ? snapshot?.os?.packages?.[program]?.job : undefined)
-            ?? null;
-          if (typeof descriptorRef === 'string' && descriptorRef.startsWith('cas:sha256-')) {
-            try {
-              const found = await findWarmProcessTemplate({
-                program,
-                descriptorRef,
-                argv,
-                cwd,
-                trees: snapshot?.trees,
-                session: branch,
-              });
-              signal?.throwIfAborted();
-              if (found?.proc && Number.isSafeInteger(found.proc.step) && /^cas:sha256-[a-f0-9]{64}$/u.test(String(found.proc.checkpointRoot))) {
-                const forkUpdates = buildProcTemplateForkUpdates({
-                  topic: found.topic,
-                  templatePid: found.pid,
-                  fromStep: found.proc.step,
-                  fromCheckpointRoot: found.proc.checkpointRoot as string, // tested above
-                  childPid: pid,
-                  permissions: { compute: 'writers', deliver: 'writers', signal: 'writers', fork: 'writers' },
-                  tty: tty && (tty.cols !== found.proc.tty?.cols || tty.rows !== found.proc.tty?.rows) ? tty : null,
-                });
-                await submitLocalProcBatch(forkUpdates, { signal }, win.forkId ?? null);
-                forkedTopic = found.topic;
-              }
-            } catch {
-              // Fall back cleanly to normal cold launch in the local branch.
-            }
-          }
-        }
+        const forkedTopic: string | null = null;
         if (!forkedTopic) {
           try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }, win.forkId ?? null); }
           catch (error) {

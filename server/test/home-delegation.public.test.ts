@@ -14,7 +14,7 @@ import {
   type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { perfCounters, resetPerfCounters } from '@chronolog/peer-session/log-service';
 import { BASE, agentReq, create, createPage, inDO, req, type Handle } from './helpers';
 import { HOME_SETUP_FORMAT, HOME_SETUP_KEY } from '../../contract/home-setup.ts';
@@ -59,7 +59,7 @@ async function privateLog(host: LogServiceApi, sequencer: string, owner: ReturnT
   const key = generateEpochKey();
   const genesis = await createLog(host, {
     creator: owner, creatorAccountId: accountId,
-    domains: [{ domain: 'page', privacy: { content: { group } }, isDefaultDomain: true, topics: ['notes'] }],
+    settings: { '/': { readers: { group } } },
     ...(home ? { signers: { devices: [owner.id] } } : {}),
     trustedIssuers: [sequencer], grants: [{ subject: '@signed-in', role: 'writer', target: 'page' }],
     initialGroups: [groupEpoch(group, key)],

@@ -370,7 +370,7 @@ test('Item 4: boot-failure watchdog lifecycle and its rollback baseline', async 
 async function logPage(t: TestContext, { content = 'public' }: { content?: 'public' | { group: string } } = {}) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
-  const genesis = await createLog(host, { creator: owner, domains: [{ domain: 'app', privacy: { content }, isDefaultDomain: true, topics: ['notes', 'tendriller.releases'] }] });
+  const genesis = await createLog(host, { creator: owner, settings: { '/': { readers: content } } });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   await app.sync();
   const { port1, port2 } = new MessageChannel();
@@ -378,7 +378,7 @@ async function logPage(t: TestContext, { content = 'public' }: { content?: 'publ
   // Chronolog's port type and the DOM's differ only in the listener's event type
   const asPort = (port: object): LogOwnerPort => port as LogOwnerPort;
   const stop = serveLogApplication(app, asPort(port1), { access: 'admin', extensions: { methods: { ...branches.methods, ...releases.methods }, access: { ...branches.access, ...releases.access } } });
-  const session = await connectPageOwner(asPort(port2), { applicationId: 'rollback-app' });
+  const session = await connectPageOwner(asPort(port2), { applicationId: 'rollback-app' }) as Exclude<Awaited<ReturnType<typeof connectPageOwner>>, { command: unknown }>;
   t.after(async () => { session.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
   return { app, session };
 }

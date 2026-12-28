@@ -84,10 +84,10 @@ test('captureForkSeed and seedForkLog preserve interpreter: native for native-on
   const fakeParent = {
     logId: 'b'.repeat(64),
     genesis: {
-      domains: [
-        { domain: 'app', privacy: { content: 'public' as const }, isDefaultDomain: true, topics: ['wm'] },
-        { domain: 'os', privacy: { content: 'public' as const }, isDefaultDomain: false, topics: ['vfs'] },
-      ],
+      settings: {
+        '/': { readers: 'public' as const },
+        vfs: { readers: 'public' as const },
+      },
     },
     cas: { has: async () => false, get: async () => null },
     groupOfTopic: () => null,

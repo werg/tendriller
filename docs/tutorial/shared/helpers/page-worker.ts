@@ -4,14 +4,17 @@
 // (SQLite-CAS and the machine bridge, through one BuiltinRuntime per Worker), inline boot
 // configuration (zero configuration.json round-trip when provided), the profile's IndexedDB store
 // shared by its tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
-import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasmUrl from '@chronolog/peer-session/quickjs.wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
+import stateTreeWasmUrl from '@chronolog/peer-session/state-tree.wasm';
+import rightsWasmUrl from '@chronolog/peer-session/rights.wasm';
 import { createBrowserWasiRunLane, isReducerWorkerScope, preloadMLDSA65 } from '@chronolog/peer-session/worker';
 import {
   IndexedDbBytesStore,
   createBuiltinRuntime,
   fetchWasmModule,
-  machineProvider,
+  installRights,
+  installStateTree,
   notaryPolicy,
   perfCounters,
   sqliteProvider,
@@ -281,12 +284,16 @@ const compileWasm = async (url: string | URL): Promise<WebAssembly.Module> => {
 const REDUCER_WORKER = isReducerWorkerScope(self);
 // A page build turns a `.wasm` import into its URL; reducer programs' types name a module
 const quickJsUrl = quickJsWasmUrl as unknown as string;
+const stateTreeUrl = stateTreeWasmUrl as unknown as string;
+const rightsUrl = rightsWasmUrl as unknown as string;
 // Only eager-compile QuickJS WASM inside a Worker scope (never when `@tendriller/kit`
 // re-exports `servePageWorker` on the main Window thread).
 const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'undefined';
 let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
-// Precompile ML-DSA-65 WASM eagerly alongside QuickJS so log open never stalls on crypto init.
+// Precompile ML-DSA-65, state-tree.wasm, and rights.wasm eagerly alongside QuickJS so log open never stalls.
 let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
+let stateTreeWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:state-tree-compile', () => compileWasm(stateTreeUrl).then(mod => { installStateTree(mod); }).catch(() => {}));
+let rightsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:rights-compile', () => compileWasm(rightsUrl).then(mod => { installRights(mod); }).catch(() => {}));
 // Eagerly start loading QuickJsSandbox in the background without blocking openLogPage/boot.
 let sandboxModPromise: Promise<typeof import('@chronolog/peer-session/sandbox')> | null =
   (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : import('@chronolog/peer-session/sandbox');
@@ -377,7 +384,7 @@ function prewarmSqliteIfHinted(): void {
  */
 let builtinRuntime: ReturnType<typeof createBuiltinRuntime> | null = null;
 const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
-  providers: [sqliteProvider({ load: loadSqliteWasm }), machineProvider()],
+  providers: [sqliteProvider({ load: loadSqliteWasm })],
   // No prefetch under data saver or on a 2G link (Chronolog's default reads only `saveData`)
   saveData: () => savesData(),
 }));
@@ -520,7 +527,7 @@ function lazyOsTools(app: App, cfg: OsToolsConfig | null = null) {
       async 'os.installWasiTool'(request: Partial<Parameters<OsBrowser['installWasiToolPackage']>[1]> & { osTopic?: string; domain?: string } = {}) {
         const { installWasiToolPackage } = await loadOs();
         const osTopic = request.osTopic ?? discoverOsTopic();
-        const domain = request.domain ?? app.session?.domainOfTopic?.(osTopic) ?? 'os';
+        const domain = request.domain ?? app.session?.domainOf?.(osTopic) ?? '/';
         // The package refuses a request that names no tool
         return installWasiToolPackage(app, { ...request, osTopic, domain } as Parameters<OsBrowser['installWasiToolPackage']>[1]);
       },
@@ -631,11 +638,13 @@ export function servePageWorker({
           });
           quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
+          stateTreeWasmPromise ??= span('worker:state-tree-compile', () => compileWasm(stateTreeUrl).then(mod => { installStateTree(mod); }).catch(() => {}));
+          rightsWasmPromise ??= span('worker:rights-compile', () => compileWasm(rightsUrl).then(mod => { installRights(mod); }).catch(() => {}));
           sandboxModPromise ??= import('@chronolog/peer-session/sandbox');
           // Do NOT block `openLogPage` (`pageInfo`, `attest`, `selfAdmit`, `boot`) on QuickJS
-          // module/WASM downloads: only await IndexedDB + ML-DSA while QuickJS streams & compiles
-          // in the background behind `createLazySandbox`.
-          const [store] = await Promise.all([openStore(), mldsaWasmPromise]);
+          // module/WASM downloads: only await IndexedDB + ML-DSA + state-tree + rights while QuickJS
+          // streams & compiles in the background behind `createLazySandbox`.
+          const [store] = await Promise.all([openStore(), mldsaWasmPromise, stateTreeWasmPromise, rightsWasmPromise]);
           sqliteHintStore = store;
           // On a warm reopen of a private SQLite page (whose host stays blind to private builtins),
           // start compiling cached `sqlite-cas.wasm` immediately in parallel with `openLogPage`.
@@ -653,11 +662,14 @@ export function servePageWorker({
             // Counted, so `lazy.counters` can tell what this device fetched
             const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base, url, init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
             const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
-            // Chronolog 0.4.0 loads the receipt verifier itself when a run or proof needs it.
+            // Chronolog loads the Wasm-native proof checker itself when a run or proof needs it.
             const resolvedProcessProofs = effProcessProofs === true
               ? {}
-              : (typeof effProcessProofs === 'object' && effProcessProofs !== null && 'trustedJetImages' in effProcessProofs
-                  ? { trustedJetImages: effProcessProofs.trustedJetImages }
+              : (typeof effProcessProofs === 'object' && effProcessProofs !== null
+                  ? {
+                      ...('hiddenPrograms' in effProcessProofs ? { hiddenPrograms: effProcessProofs.hiddenPrograms } : {}),
+                      ...('moduleRoots' in effProcessProofs ? { moduleRoots: effProcessProofs.moduleRoots } : {}),
+                    }
                   : undefined);
             const opened = await span('worker:log-open', () => openLogPage({
               base, pageInfo, prefetch: effPrefetch, idlePrefetch: effIdlePrefetch, residentTopics: effResidentTopics, topicAffinity: effTopicAffinity,

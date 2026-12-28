@@ -586,9 +586,9 @@ async function dispatchResidentVirtualPort(
     headers: req?.headers && typeof req.headers === 'object' ? req.headers : {},
     body: typeof req?.body === 'string' ? req.body : '',
   }) + '\n';
-  const domain = session?.genesis?.domains?.find?.(d => d.isDefaultDomain)?.domain ?? session?.genesis?.domains?.[0]?.domain;
-  // a resident port takes writes
   const app = session as LogApplicationSession;
+  const domain = app.session?.domainOf?.(procsTopic) ?? '/';
+  // a resident port takes writes
   const op = await app.submit({
     domain,
     operationId: `vport.${svc.port}.${globalThis.crypto.randomUUID()}`,
@@ -597,7 +597,6 @@ async function dispatchResidentVirtualPort(
       command: 'deliver',
       input: { command: 'deliver', arguments: { pid, kind: 'stdin', data: line, step: true } },
     }],
-    attest: true,
   } as OsSubmission);
   const mat = await op.materialized();
   if (mat?.outcome !== 'accepted') {
@@ -612,7 +611,7 @@ async function dispatchResidentVirtualPort(
   const after = (await session.query(procsTopic, { query: 'get', arguments: { pid } }).catch(() => null)) as ProcRecord | null;
   // An answer longer than the record keeps is whole in the blob beside it
   const delta = after?.stdoutDeltaRef
-    ? await readStepOutput(session as LogApplicationSession, after)
+    ? await readStepOutput(session as LogApplicationSession, procsTopic, after)
     : followOutput(seen, after).added;
   const lastLine = delta.trim().split('\n').filter(Boolean).at(-1) || '{}';
   const ms = Math.round(performance.now() - started);

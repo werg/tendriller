@@ -153,12 +153,9 @@ export async function localPageEnvKit(
       return { ...await lockEnv({ format: 'chronolog-env/v1', runtime: 'wasm-os', packages: added, requiredBy }, lockOptions).catch(restated), requiredBy };
     },
     lockManifest: async manifest => (await osEnv()).lockEnv(await withVersions(manifest).catch(restated), lockOptions).catch(restated),
-    async runApproved({ id, name, domain }) {
-      const { requestedPackages, runApproved } = await osRootRun();
-      const first = await runApproved(session, { id, name, domain, sudo: 'sudo' });
-      if (first.code !== 'CONTENT_UNAVAILABLE') return first;
-      const request = (await session.query('sudo', { query: 'get', arguments: { id } })) as { argv: string[] } | null;
-      return runApproved(session, { id, name, domain, sudo: 'sudo', provide: () => provide(requestedPackages(request?.argv ?? [])) });
+    async runApproved({ id, name }) {
+      const { runApproved } = await osRootRun();
+      return runApproved(session as unknown as Parameters<typeof runApproved>[0], { id, name, sudo: 'sudo', provide });
     },
   };
 }

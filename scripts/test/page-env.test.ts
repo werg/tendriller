@@ -37,7 +37,7 @@ async function openPage(t: TestContext) {
   const genesis = await createLog(host, {
     finality: notaryPolicy(host.info().issuerPublicKeyHex, { quietMs: 60_000, intervalMs: 0 }),
     creator,
-    domains: [{ domain: 'os', isDefaultDomain: true, privacy: { content: 'public' }, topics: ['vfs', 'os/desktop', 'sudo'] }],
+    settings: { '/': { readers: 'public' } },
   });
   await admitPrincipal(host, genesis.logId, { admitter: creator, principalHex: other.publicKeyHex, role: 'writer' });
   const open = async (identity: typeof creator) => {
@@ -47,7 +47,7 @@ async function openPage(t: TestContext) {
     return app;
   };
   const admin = await open(creator);
-  await createOs(admin, { name: 'desktop', sudoTopic: 'sudo', packages: { catalogue: await putNixCatalogueMount(admin.cas, catalogue) } });
+  await createOs(admin, { name: 'desktop', sudoTopic: 'sudo', installs: 'administrators', packages: { catalogue: await putNixCatalogueMount(admin.cas, catalogue) } });
   await bindOsServices(admin, { name: 'desktop', mail: null });
   await claimOsAccount(admin, { name: 'desktop', accountName: 'ann' });
   const member = await open(other);

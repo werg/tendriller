@@ -243,7 +243,7 @@ async function world(directory: string): Promise<WorldState> {
       assert.ok(code.includes(methods));
       await writeFile(worker,code.replace(methods,methods+`
         'fixture.progress': () => ({
-          finality:['authority',...app.genesis.domains.map(d => d.domain)].map(domain => app.session.finality(domain)),
+          finality:['authority',...Object.keys(app.genesis.settings ?? {}).filter(k => k !== 'authority')].map(domain => app.session.finality(domain)),
           pending: app.status.pendingOperations,
           interrupted: [...app.session.interruptedFolds.keys()],
           online:app.session.online, error:app.status.syncError ?? null, writer:app.status.canAuthor,

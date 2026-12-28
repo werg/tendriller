@@ -3,12 +3,12 @@
 // page and opens one only for its owner, which is why the shared fork this replaces was refused.
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, machineProvider, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, notaryPolicy, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { imports, topics } from '../../docs/tutorial/templates/desktop/domain.ts';
 import { localProcessBranch, localSandboxExtensions, type SandboxClient, type SandboxUpdate } from '../../docs/tutorial/shared/helpers/local-sandbox.ts';
 import { setGrant } from '../../session/log-grants.ts';
-import { bindPageTopics, pageLogDomains } from '../../session/log-page.ts';
+import { bindPageTopics, pageLogSettings } from '../../session/log-page.ts';
 import { fake } from './helpers/fake.ts';
 
 const update = (topic: string, command: string, args: Record<string, unknown>): SandboxUpdate => ({ topic, command, input: { command, arguments: args } });
@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 3_000, intervalMs: 20 }),
-    domains: pageLogDomains(fake({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false })),
+    settings: pageLogSettings(fake({ topics: { ...topics, 'os/desktop': {}, procs: {} }, privateLog: false })),
   });
   const open = async (who: ReturnType<typeof createLogIdentity>) => {
     const app = await LogApplicationSession.open({
@@ -31,8 +31,8 @@ async function fixture(t: TestContext) {
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
       prefetch: false,
-      derive: { policy: { mode: 'execute' }, attest: true },
-      builtins: createBuiltinRuntime({ providers: [sqliteProvider(), machineProvider()] }),
+      derive: { policy: { mode: 'execute' } },
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
     });
     t.after(() => app.close());
     await app.sync();
@@ -43,7 +43,7 @@ async function fixture(t: TestContext) {
   // The nearest case that could be refused: a visitor who may only read this page
   await setGrant(owner, '@anyone', 'reader', 'page');
   const put = async (...updates: SandboxUpdate[]) => {
-    const done = await (await owner.submit({ domain: 'app', updates } as unknown as Parameters<LogApplicationSession['submit']>[0])).materialized();
+    const done = await (await owner.submit({ updates } as unknown as Parameters<LogApplicationSession['submit']>[0])).materialized();
     assert.equal(done.outcome, 'accepted', done.rejectionCode ?? undefined);
     await owner.sync();
     assert.ok(done.opId, 'expected opId');
@@ -69,7 +69,7 @@ async function fixture(t: TestContext) {
 
 test('a visitor who may only read forks an earlier moment privately, and nothing of it leaves the fork', async t => {
   const { owner, visitor, first, ext, session, read, opened } = await fixture(t);
-  await assert.rejects(visitor.branch({ domain: 'app', shared: true, follow: false, at: { factId: first } }), /Only the page owner/,
+  await assert.rejects(visitor.branch({ shared: true, follow: false, at: { factId: first } }), /Only the page owner/,
     'the shared fork this replaces: refused by the host');
   assert.equal(opened.length, 1);
   await ext.methods['sandbox.fork']({ domain: 'app', fork: 'f1', at: { factId: first } });
@@ -88,7 +88,7 @@ test('a visitor who may only read forks an earlier moment privately, and nothing
     assert.equal(await read(target, '/shared/new.txt').catch(() => null), null, `${name} has no file of the fork`);
   }
   // What happens in the present stays out of the fork too
-  await (await owner.submit({ domain: 'app', updates: [write('/shared/a.txt', 'three')] } as unknown as Parameters<LogApplicationSession['submit']>[0])).materialized();
+  await (await owner.submit({ updates: [write('/shared/a.txt', 'three')] } as unknown as Parameters<LogApplicationSession['submit']>[0])).materialized();
   await owner.sync(); await visitor.sync();
   assert.equal(await read(visitor, '/shared/a.txt'), 'three');
   assert.equal(await read(fork, '/shared/a.txt'), 'mine');

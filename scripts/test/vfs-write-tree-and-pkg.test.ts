@@ -37,13 +37,13 @@ function makeTar(files: Record<string, string | Uint8Array>): Buffer {
 
 test('resolveVfsBlobUploader treats { group } privacy as private and avoids public content.put on private proxies', async () => {
   const privateProxy = {
-    genesis: { domains: [{ domain: 'app', privacy: { content: { group: 'g1' } } }] },
+    genesis: { settings: { '/': { readers: { group: 'g1' } } } },
     content: { put: async () => ({ hash: '0'.repeat(64) }), get: async () => new Uint8Array() },
   };
   assert.equal(await resolveVfsBlobUploader(fake<Parameters<typeof resolveVfsBlobUploader>[0]>(privateProxy), { domain: 'app' }), null);
 
   const publicProxy = {
-    genesis: { domains: [{ domain: 'app', privacy: { content: 'public' } }] },
+    genesis: { settings: { '/': { readers: 'public' } } },
     content: { put: async () => ({ hash: 'a'.repeat(64) }), get: async () => new Uint8Array() },
   };
   // Without the owner's extensions there is nobody to make a list: the writes go inline
@@ -114,7 +114,7 @@ test('installNpmPackage verifies SRI SHA-512 integrity, rejects tampered tarball
 
 test('os.writeFiles commits 220 flat files, overwrites existing dir without fuel exhaustion, and honors guarded large writes', async () => {
   const {
-    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
+    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime,
   } = await import('@chronolog/peer-session/log-service');
   const { seedStandardModules } = await import('@chronolog/peer-session/kernel');
   const { createOsBridge } = await import('../../session/os-bridge.ts');
@@ -125,16 +125,16 @@ test('os.writeFiles commits 220 flat files, overwrites existing dir without fuel
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
-    domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
+    builtins: createBuiltinRuntime(),
   });
   try {
     await app.sync();
     const imports = await seedStandardModules(app.cas);
-    const bound = await app.session.bindTopic({ domain: 'app', topic: 'vfs', module: imports['chronolog/vfs'], imports });
+    const bound = await app.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports });
     assert.equal(bound.ok, true);
     await app.sync();
 
@@ -175,7 +175,7 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
   // under the Desktop's maxFileBytes policy) and the list blob, so a branch that dropped `content`
   // refused every staged write with content:undeclared (the Desktop deploy's in-log build).
   const {
-    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime, machineProvider,
+    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy, createBuiltinRuntime,
   } = await import('@chronolog/peer-session/log-service');
   const { seedStandardModules, putBlobDag, readBlobDag, contentListNodes } = await import('@chronolog/peer-session/kernel');
   registerVfsCasAdapter({ putBlobDag, readBlobDag, contentListNodes });
@@ -186,17 +186,17 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
   const genesis = await createLog(host, {
     creator: identity,
     finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
-    domains: [{ domain: 'app', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['vfs'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({
     host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    builtins: createBuiltinRuntime({ providers: [machineProvider()] }),
+    builtins: createBuiltinRuntime(),
   });
   try {
     await app.sync();
     const imports = await seedStandardModules(app.cas);
     const bound = await app.session.bindTopic({
-      domain: 'app', topic: 'vfs', module: imports['chronolog/vfs'], imports,
+      topic: 'vfs', module: imports['chronolog/vfs'], imports,
       config: { policy: { maxFileBytes: 256 * 1024 } },
     });
     assert.equal(bound.ok, true);
@@ -209,7 +209,7 @@ test('CAS-staged source files on a preview branch declare their blobs, as a log 
     assert.equal(inlineEntries.length, 0);
     assert.deepEqual(facts.map(f => f.updates.map(u => u.command)), [['writeTree']]);
 
-    const branch = await app.branch({ domain: 'app' });
+    const branch = await app.branch();
     try {
       // The nearest refusal: a list that does not link a file it names
       const { tree } = facts[0].updates[0].input.arguments as { tree: string };

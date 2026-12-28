@@ -1,6 +1,7 @@
 // The in-process page host the page log tests run against (scripts/test/log-page*.test.ts):
 // Chronolog's log service handler under `_tendril/log/*`, plus the host's `page` and `attest`
 // routes, with a signed-in account per request.
+import { domainsOf } from '@chronolog/peer-session';
 import { LogService, MemoryBytesStore, createLogIdentity, createLogServiceHandler, decodeLogValue, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { openLogPage as openPage, type OpenedLogPage } from '../../../session/log-page.ts';
 import { findSourceCommit } from '../../../contract/source-commits.ts';
@@ -140,7 +141,7 @@ export function pageHost({ owner = 'acct:owner' }: PageHostOptions = {}): PageHo
         ? await findSourceCommit({
             sha: url.searchParams.get('sha'),
             state: commitIndex as unknown as Parameters<typeof findSourceCommit>[0]['state'],
-            domains: genesis.domains.filter(d => d.privacy?.content === 'public').map(d => d.domain),
+            domains: domainsOf(genesis).records.filter(d => d.privacy?.content === 'public').map(d => d.domain),
             pull: (domain: string, cursor: string | null, limit: number) => service.pullAfter(logId!, domain, cursor ?? '', { limit }),
             entry: async (domain: string, factId: string) => (await service.entriesNamed(logId!, domain, [factId])).entries[0],
           })

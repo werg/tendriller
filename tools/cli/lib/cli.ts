@@ -2615,7 +2615,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
       const signal = lifetime.signal;
       const status = await withSession(open, async ({session}) => {
         const attachMs=Math.round(performance.now()-connecting);
-        const run = (reader: AttachedSession | undefined = undefined) => terminalCommand(session,cmd,args,flags,{signal,reader:reader as unknown as TerminalSession | undefined,attachMs,
+        const run = (reader: AttachedSession | undefined = undefined) => terminalCommand(session as unknown as TerminalSession,cmd,args,flags,{signal,reader:reader as unknown as TerminalSession | undefined,attachMs,
           readerSetupMs:reader ? Math.round(performance.now()-connecting)-attachMs : undefined});
         if (flags.wait !== 'observed') return run();
         const url = flags.url ?? (await (await openWorkspace({root:workspaceDir ?? findWorkspace()})).page(flags.page)).page_url;

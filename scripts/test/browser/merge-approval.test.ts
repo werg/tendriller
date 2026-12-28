@@ -16,7 +16,7 @@ test('Chronolog 0.4.1 passkey approval guards main merges by verified Git object
   const genesis = await createLog(host, {
     creator: owner,
     signers: { proofs: { [passkey.id]: 'passkey' } },
-    domains: [{ domain: 'app', isDefaultDomain: true, topics: ['source'] }],
+    settings: { '/': { readers: 'public' } },
   });
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   t.after(() => app.close());

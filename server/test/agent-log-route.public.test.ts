@@ -3,7 +3,7 @@ import { env, exports } from 'cloudflare:workers';
 import { LOG_WIRE_TYPE, connectLogService, createLog, createLogIdentity, decodeLogValue, encodeLogValue, LogSession, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { CHRONOLOG_PROTOCOL, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { createAgentClient } from '../../contract/client.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { homeInboxId } from '../../contract/keyring.ts';
@@ -40,21 +40,21 @@ it.each([APEX, SERVICE])('a granted agent opens, writes and follows the page log
   const base = page.agentLogUrls.find(url => url.startsWith(origin + '/'))!;
   const owner = createLogIdentity(), host = connectLogService(base, { fetch: net.fetch, signals: false });
   // `openLog` goes through the page's object, which gives the creating agent the log
-  const { logId, domains } = await createLog(host, {
+  const genesis = await createLog(host, {
     creator: owner, creatorAccountId: `agent:${h.agent.id}`,
-    domains: [{ domain: 'feed', privacy: { content: 'public' }, isDefaultDomain: true, topics: ['feed'] }],
   });
+  const logId = genesis.logId;
   const topic = { hash: 'a'.repeat(64), reduce: () => ({ state: [] }) };
-  const session = new LogSession({ logId, host, identity: owner, domains, programs: [topic],
-    initialBindings: [{ domain: 'feed', topic: 'feed', programHash: topic.hash, initialState: [] }] });
-  await session.authorCommand({ domain: 'feed', topic: 'feed', command: 'add', input: { n: 1 } });
+  const session = new LogSession({ logId, genesis, host, identity: owner, programs: [topic],
+    initialBindings: [{ topic: 'feed', programHash: topic.hash, initialState: [] }] });
+  await session.authorCommand({ topic: 'feed', command: 'add', input: { n: 1 } });
   expect((await session.syncWithHost()).pushedCount).toBe(1);
   // What was written there is on the page's own log, and the other way round
   const elsewhere = connectLogService(`${h.page_url}_tendril/log`, { fetch: ((url: string, init: RequestInit) => {
     const { cache: _cache, credentials: _credentials, ...rest } = init as RequestInit & { credentials?: string }; return raw(url, rest);
   }) as typeof fetch, signals: false });
-  expect((await elsewhere.pullAfter(logId, 'feed', '')).entries).toHaveLength(1);
-  expect((await host.pullAfter(logId, 'feed', '')).entries).toHaveLength(1);
+  expect((await elsewhere.pullAfter(logId, '/', '')).entries).toHaveLength(1);
+  expect((await host.pullAfter(logId, '/', '')).entries).toHaveLength(1);
   expect(new Set(net.asked)).toEqual(new Set([new URL(origin).hostname]));
 });
 

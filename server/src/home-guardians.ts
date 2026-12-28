@@ -43,7 +43,7 @@ const GUARDIAN_PROXY_MAX_BODY_BYTES = 64 * 1024;
  * `recovery_share` alone. Private domains stay closed to it (a non-member's pull is refused by Chronolog).
  */
 export const GUARDIAN_LOG_METHODS: readonly LogServiceMethod[] = [
-  'info', 'genesisOf', 'boot', 'standing', 'pullAfter', 'entriesNamed', 'getContent', 'submitEntries', 'selfAdmit',
+  'info', 'genesisOf', 'boot', 'standing', 'pullAfter', 'newsSince', 'entriesNamed', 'getContent', 'submitEntries', 'selfAdmit',
 ];
 
 const randomToken = () => {
