@@ -152,7 +152,8 @@ their fixture (`options.large`); see `gate.mjs`. A result without them fails the
 scenario gives no evidence), so the release gate runs them: `--scenarios cold,warm,private,fresh-large,cold-agent,solo-join,large
 --large-runs 1 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object`. Before its first
 visit the large page waits, as the small and large ones do, until its writes are final and the
-owner's checkpoint covers them within one cadence step.
+owner's checkpoint covers them within one cadence step. The owner then publishes a checkpoint of
+all of them (`publishAtTip`), so no run's new device has a tail to fold while it opens.
 
 The gate also enforces `pinnedCounters` (ceilings no baseline rewrite changes: a warm reload of
 the unchanged small page runs no reducer and refolds nothing, and a fresh device's reducer calls

@@ -357,6 +357,39 @@ export async function seedLargePage({
   };
 }
 
+/** A domain's row of the owner tab's `log.checkpointStatus`. */
+export interface CheckpointStatus {
+  domain: string;
+  tip?: number;
+  checkpointed?: number;
+}
+
+/**
+ * Has the owner publish (`log.checkpoint`) until the newest checkpoint covers every final fact.
+ * The cadence leaves 0 to `publishEvery - 1` facts past it, by how fast the seeding ran. A new
+ * device whose open meets such a tail may fold it before it is open, which reads the whole state:
+ * the same page then counts several times the hashing and decoding in its boot counters.
+ */
+export async function publishAtTip({ status, publish, limitMs = 60_000, waitMs = 1_000 }: {
+  status: () => Promise<readonly CheckpointStatus[] | null>;
+  /** The domains whose checkpoint the service took (one still waiting for votes is left out). */
+  publish: () => Promise<ReadonlyArray<{ domain: string }>>;
+  limitMs?: number;
+  waitMs?: number;
+}): Promise<void> {
+  const rows = await status();
+  if (!rows) throw Error('large page: no checkpoint status');
+  let behind = rows.filter((row) => (row.tip ?? 0) > (row.checkpointed ?? 0)).map((row) => row.domain);
+  const started = Date.now();
+  while (behind.length) {
+    const published = new Set((await publish()).map((entry) => entry.domain));
+    behind = behind.filter((domain) => !published.has(domain));
+    if (!behind.length) return;
+    if (Date.now() - started >= limitMs) throw Error(`large page: no checkpoint of all of ${behind.join(', ')} after ${limitMs} ms`);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+}
+
 /**
  * Init script (`context.addInitScript(watchHistory)`, after newProfile's instrument): records on
  * `window.__bench.marks` when the page log session first finished a sync with its service and

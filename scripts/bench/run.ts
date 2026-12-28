@@ -18,7 +18,7 @@ import { buildIdentity, prepareWorld } from './workspace.ts';
 import type { BenchWorld } from './workspace.ts';
 import { launchBrowser, measureLoad, meterHostFront, MILESTONES, newProfile, PRIVATE_PHASES, throttlePage } from './browser.ts';
 import type { BenchProfile, LoadMeasurement, PageBench, Waterfall } from './browser.ts';
-import { backgroundAfterFirstData, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, seedLargePage, watchHistory } from './large-page.ts';
+import { backgroundAfterFirstData, LARGE_FLAG_NAMES, largeFlagName, largeOptionsFromFlags, openOwnerTab, planLargePage, publishAtTip, seedLargePage, watchHistory } from './large-page.ts';
 import { aggregateRoutes, checkpointPublicationCost, flattenPerf, medianRun, parseServerTiming, perfCounters, summarize, summarizeRuns, table } from './stats.ts';
 import type { NumericSummary, RouteAggregate } from './stats.ts';
 import { PAGE_CHECKPOINTS } from '../../session/log-page-checkpoints.ts';
@@ -61,6 +61,7 @@ type BenchWindow = Window & {
 };
 
 interface DomainCheckpointStatus {
+  domain: string;
   tip?: number;
   checkpointed?: number;
   [key: string]: unknown;
@@ -962,6 +963,12 @@ setInterval(() => {
       if (!settledBulk.covered) {
         throw Error(`large page not settled with a checkpoint within ${PAGE_CHECKPOINTS.publishEvery} facts after ${settledBulk.waitMs} ms`);
       }
+      // The same fixture in every run: nothing past the checkpoint (after the cadence's cost was read)
+      await publishAtTip({
+        status: () => checkpointStatus('bulk'),
+        publish: () =>
+          tab.evaluate(async () => (await (window as BenchWindow).__benchSession!.extensions!.call!('log.checkpoint', [])) as Array<{ domain: string }>),
+      });
       const timeoutMs = 300_000;
       /** After first data: wait until history is current, then record the background work. */
       const settle = async (page: Page, load: LoadMeasurement, profileValue: BenchProfile): Promise<LoadMeasurement> => {
