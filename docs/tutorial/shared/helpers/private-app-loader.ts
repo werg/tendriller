@@ -362,7 +362,6 @@ export type ReleaseStorage = Pick<Storage, 'getItem' | 'setItem'>;
  */
 export const REMEMBERED_RELEASES = 2;
 const rememberedKey = (group: string, branch: string): string => `private-releases:${group}:${branch}`;
-const rememberedLatestRootKey = (group: string, branch: string): string => `private-releases-root:${group}:${branch}`;
 const sameRef = (a: ReleaseRef, b: ReleaseRef): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 function rememberedRefs(storage: ReleaseStorage | null | undefined, group: string, branch: string): ReleaseRef[] {
@@ -396,9 +395,6 @@ export async function rememberRelease(
   release: PrivateRelease | null | undefined,
 ): Promise<void> {
   if (!storage || !release || typeof release.treeRoot !== 'string') return;
-  // Skip re-sealing and two IDB retention writes when this exact release is already at the head.
-  const existing = rememberedRefs(storage, group, branch);
-  if (existing.length > 0 && storage.getItem(rememberedLatestRootKey(group, branch)) === release.treeRoot) return;
   let ref: ReleaseRef | null | undefined;
   try {
     ref = await session.extensions.call('privatePub.remember', [{ release, group }]);
@@ -410,11 +406,8 @@ export async function rememberRelease(
   }
   if (!ref) return;
   // Sealing is convergent: the same release has the same reference
-  const list = [ref, ...existing.filter(other => !sameRef(other, ref))];
-  try {
-    storage.setItem(rememberedKey(group, branch), JSON.stringify(list.slice(0, REMEMBERED_RELEASES)));
-    storage.setItem(rememberedLatestRootKey(group, branch), release.treeRoot);
-  } catch { return; }
+  const list = [ref, ...rememberedRefs(storage, group, branch).filter(other => !sameRef(other, ref))];
+  try { storage.setItem(rememberedKey(group, branch), JSON.stringify(list.slice(0, REMEMBERED_RELEASES))); } catch { return; }
   for (const dropped of list.slice(REMEMBERED_RELEASES)) void session.extensions.call('privatePub.forget', [{ ref: dropped }]).catch(() => {});
 }
 
