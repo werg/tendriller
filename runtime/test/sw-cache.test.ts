@@ -645,3 +645,14 @@ test('shared /_tendril/sdk/ entries refresh online and serve offline while immut
   assert.equal(await (await callSdk('/_tendril/sdk/core-browser-owner.mjs')).text(), 'export const v = 2;');
   assert.equal(await (await callSdk('/_tendril/sdk/chunks/shared-ABC123.mjs')).text(), 'export const c = 1;');
 });
+
+test('the runtime on the shared static origin answers offline from the page\'s own copy of the same release', async () => {
+  const a = release('1'), net = network(a), sw = await worker(net);
+  await sw.install(); await sw.announce('a', a.publication);
+  const shared = `https://static.example/_tendril/runtime/${a.publication.runtime.id}/`;
+  net.online = false;
+  assert.equal(await (await sw.request(shared + 'tendril.js')).text(), 'runtime-1');
+  // Only what the page kept: anything else is the network's to answer
+  await assert.rejects(sw.request(shared + 'never-saved.js'), /offline/);
+  await assert.rejects(sw.request(`https://static.example/_tendril/runtime/${'f'.repeat(64)}/tendril.js`), /offline/);
+});

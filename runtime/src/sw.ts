@@ -888,10 +888,30 @@ async function sdkAsset(request: Request, sdkPath: string): Promise<Response> {
   }
 }
 
+const SHARED_RUNTIME_PATH_RE = /^\/_tendril\/runtime\/([a-f0-9]{64})\/(.+)$/;
+
+/**
+ * A runtime file asked of the shared static origin. A release is named by what it holds, so the
+ * page's own copy of it answers as well: offline, and when the browser's HTTP cache dropped it.
+ */
+async function sharedRuntime(request: Request, release: string, path: string): Promise<Response> {
+  for (const publication of Object.values((await readRegistry()).publications)) {
+    if (publication.runtime.id !== release) continue;
+    const saved = await cachedRuntime(await openCache(cacheName(publication.id)), runtimeBases(publication.runtime.base), path);
+    // A copy with no URL of its own: the module's imports resolve beside what was asked for
+    if (saved) return new Response(saved.body, saved);
+  }
+  return fetch(request);
+}
+
 sw.addEventListener("fetch", event => {
   const request = event.request;
   const url = new URL(request.url);
-  if (url.origin !== new URL(SCOPE).origin) return;
+  if (url.origin !== new URL(SCOPE).origin) {
+    const shared = request.method === "GET" && !url.search && !url.hash && !request.headers.has("range") ? SHARED_RUNTIME_PATH_RE.exec(url.pathname) : null;
+    if (shared) event.respondWith(sharedRuntime(request, shared[1]!, shared[2]!));
+    return;
+  }
   if (request.method === "POST" && url.href === `${SCOPE}_tendril/share-target`) {
     event.respondWith(handleShareTarget(request));
     return;
