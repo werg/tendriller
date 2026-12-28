@@ -378,7 +378,7 @@ export function createTimeTravel({
     const closeBar = () => { closes++; stopPlay(); timeline?.backToNow(); showBar(false); };
     const close = button('Close', { variant: 'secondary', size: 'sm', title: 'Back to now, and put the history bar away (Escape)', onClick: closeBar });
     close.dataset.action = 'tt-close';
-    const forkNow = button('Fork', { variant: 'ghost', size: 'sm', title: 'Open a private copy of this computer as it is now', onClick: () => void makeFork() });
+    const forkNow = button('Fork', { variant: 'ghost', size: 'sm', title: 'Open a personal fork of this computer as it is now', onClick: () => void makeFork() });
     forkNow.dataset.action = 'tt-fork-now';
     const bar = el(doc, 'section', { id: 'tt-bar', hidden: true, 'aria-label': 'History of this computer' },
       el(doc, 'div', { className: 'tt-row tt-head' }, badge('History', 'warn', { dot: false }), output, forkNow, now, close),
@@ -488,7 +488,7 @@ export function createTimeTravel({
         button('Compare with now', { disabled: !state.past, title: state.past ? 'What changed since this moment' : 'Needs a newer Chronolog', onClick: () => void showCompare(state) }),
         button('Fork from here', {
           variant: 'shared', disabled: !canFork,
-          title: canFork ? 'Open a private copy of the whole computer as it was here. Only you see it' : unanswered ? 'A step here was never run on this device, so it cannot be forked from here' : 'Forking an earlier moment needs a newer Chronolog',
+          title: canFork ? 'Open a personal fork of the whole computer as it was here. Only you see it' : unanswered ? 'A step here was never run on this device, so it cannot be forked from here' : 'Forking an earlier moment needs a newer Chronolog',
           onClick: () => void forkHere(state),
         }),
         button('Copy link', { title: 'A link that opens this moment', onClick: () => void copyLink({ at: moment.id }, 'this moment') }));

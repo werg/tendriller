@@ -39,7 +39,7 @@ export function mountJournal(
       <details><summary>What does a match prove?</summary>
         <p>After input settles, the app reports what matters. A replay match compares that result. For standard controls, Desktop tries recent inputs on two disposable copies. Fifteen, the other puzzles and NetHack also have dedicated follow-up checks. An edit match means we rebuilt identical project bytes.</p>
         <p>A step someone else took arrives as their signed checkpoint. This browser shows it without running the step again. Verify replays it here from its parent and compares the result.</p>
-        <p>The checks cover the reported state and the listed actions. Shared windows keep checkpoints in the workspace. Private windows keep them in this browser.</p>
+        <p>The checks cover the reported state and the listed actions. Shared windows keep checkpoints in the workspace. Local windows keep them in this browser.</p>
       </details>
     </div>
     <div class="journal-controls">

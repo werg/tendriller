@@ -165,7 +165,7 @@ export function createVmHubController(ctx: VmHubContext) {
       if (getWorkspaceReady()) {
         void ensureLocalSandboxBranch().submit({
           updates: [{ topic: 'wm', command: 'setDesktopMeta', input: { command: 'setDesktopMeta', arguments: { ...next, scope: 'private' } } }],
-        }).catch(warnOn('Saving private desktop customization'));
+        }).catch(warnOn('Saving personal desktop customization'));
       }
       saved('Saved locally ✓');
       return;

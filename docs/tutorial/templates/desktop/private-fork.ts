@@ -31,7 +31,7 @@ export type ForkWindow = DesktopWindow & {
 
 /** The error a write to the shared computer gets while the Desktop shows a private fork. */
 export function inForkError(): Error & { code: string } {
-  return Object.assign(new Error('You are in a private fork. Go back to shared to change things for everyone.'), { code: 'IN_PRIVATE_FORK' });
+  return Object.assign(new Error('You are in a personal fork. Go back to shared to change things for everyone.'), { code: 'IN_PRIVATE_FORK' });
 }
 
 const PROGRAMS = new Set(['tui', 'canvas', 'view']);
@@ -151,17 +151,17 @@ export function mountForkBar({
   const bar = doc.createElement('section');
   bar.id = 'fork-bar';
   bar.hidden = true;
-  bar.setAttribute('aria-label', 'Private fork');
+  bar.setAttribute('aria-label', 'Personal fork');
   const text = doc.createElement('p');
   const back = button('Back to shared', { variant: 'primary', size: 'sm', onClick: onBack });
   back.dataset.action = 'fork-back';
   const compare = button('Compare', { variant: 'ghost', size: 'sm', title: 'What differs between this fork and the shared computer', onClick: onCompare });
   const discard = button('Discard', { variant: 'ghost', size: 'sm', title: 'Delete this fork', onClick: onDiscard });
   discard.dataset.action = 'fork-discard';
-  bar.append(badge('Private fork', 'neutral', { dot: false }), text, back, compare, discard);
+  bar.append(badge('Personal fork', 'neutral', { dot: false }), text, back, compare, discard);
   const layout = doc.getElementById('shell-layout');
   layout?.prepend(bar); // Over the windows, not a row of the chassis: its rows are the status bar, the Desktop and the taskbar
-  const chip = button('Private fork', { variant: 'ghost', size: 'sm', onClick: onOpen });
+  const chip = button('Personal fork', { variant: 'ghost', size: 'sm', onClick: onOpen });
   chip.id = 'sb-fork';
   chip.hidden = true;
   const session = doc.getElementById('sb-session');
@@ -174,7 +174,7 @@ export function mountForkBar({
       else delete doc.documentElement.dataset.privateFork;
       if (!fork) return;
       back.textContent = fork.home;
-      chip.title = `Open your private fork: the computer ${fork.label}`;
+      chip.title = `Open your personal fork: the computer ${fork.label}`;
       text.textContent = `This computer ${fork.label}. Only you see it, and nothing you do here is shared. Reloading this tab deletes it.` +
         (fork.left ? ` ${fork.left === 1 ? 'One live game or package window stays' : `${fork.left} live game or package windows stay`} in shared.` : '');
     },

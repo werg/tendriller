@@ -2494,7 +2494,7 @@ const boot = async () => {
     const pid = `${prefix}-${crypto.randomUUID().slice(0, 5)}`;
     programs.launched(pid);
     const isLocal = forceLocal || (!forceShared && !sharedScope());
-    report(isLocal ? 'Starting private process…' : 'Starting shared process…');
+    report(isLocal ? 'Starting local process…' : 'Starting shared process…');
     if (isLocal) {
       await localJob.spawn({ pid, descriptorRef: appSpec.descriptorRef, tty, args });
       // Each launcher states it.
@@ -2749,14 +2749,14 @@ const boot = async () => {
     renderForkBar();
     renderStatus();
     syncWindows();
-    announce(fork ? 'Showing your private fork. Only you see it.' : 'Back to shared');
+    announce(fork ? 'Showing your personal fork. Only you see it.' : 'Back to shared');
   }
 
   /** Fork the computer as it was at `at`, or as it is now, and show the fork. */
   async function forkPrivately({ at = null, label }: { at?: { factId: string } | null; label: string }): Promise<boolean> {
-    if (privateFork && !confirm(`You have a private fork already: this computer ${privateFork.label}. Replace it? What you did there is deleted.`)) return false;
+    if (privateFork && !confirm(`You have a personal fork already: this computer ${privateFork.label}. Replace it? What you did there is deleted.`)) return false;
     const id = `fork-${crypto.randomUUID().slice(0, 8)}`;
-    await activity.track('Private fork', async () => {
+    await activity.track('Personal fork', async () => {
       await session.extensions.call('sandbox.fork', [{ fork: id, at }]);
       try {
         const branch = localProcessBranch(session, { fork: id });
@@ -2796,14 +2796,14 @@ const boot = async () => {
   async function discardFork({ show = true } = {}) {
     const gone = privateFork;
     if (!gone) return;
-    if (show && !confirm('Discard this private fork? What you did in it is deleted.')) return;
+    if (show && !confirm('Discard this personal fork? What you did in it is deleted.')) return;
     await showPlace(false);
     privateFork = null;
     for (const [id, win] of localWindows) if (win.forkId === gone.id) localWindows.delete(id);
     renderForkBar();
     syncWindows();
     await session.extensions.call('sandbox.forkClose', [{ fork: gone.id }]);
-    if (show) toast('Private fork discarded');
+    if (show) toast('Personal fork discarded');
   }
 
   async function openFileInWorkspace(filePath: string) {

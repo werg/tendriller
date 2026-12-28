@@ -121,7 +121,7 @@ test('two accounts type into one shared shell: each one’s device steps what wa
 test('a job of which only a part waits says so, and an ended one says nothing', () => {
   const prompt: ScheduledProc = { pid: 'sh', status: 'waiting', waitReason: 'stdin', waitsFor: ['ada'] };
   assert.deepEqual(writerWait(prompt, 'bob', () => 'Ada'), { blocked: false, text: 'Part of it waits for Ada\'s device. It goes on by itself when they have it open.' });
-  assert.match(present(writerWait(prompt, 'bob', () => 'Ada', { local: true })).text, /cannot see this private copy/u);
+  assert.match(present(writerWait(prompt, 'bob', () => 'Ada', { local: true })).text, /cannot see this local copy/u);
   assert.equal(writerWait({ ...prompt, status: 'exited' }, 'bob'), null);
   assert.equal(processWake({ ...prompt, status: 'killed' }, 0, 'ada'), null);
   // A device that doesn't know its account yet claims nothing

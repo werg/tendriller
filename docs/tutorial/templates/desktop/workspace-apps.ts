@@ -832,11 +832,11 @@ export function createFileExplorer(container: HTMLElement, {
       const text = active.getValue();
       const relPath = selectedPath.replace(/^\/+/u, '');
       const pending: Saving = (savingFile = { editor: active });
-      const saveHandle = activity?.start('Files', { detail: privateSrc ? `Saving private /src/${relPath}…` : `Committing /src/${relPath}…` }) ?? null;
+      const saveHandle = activity?.start('Files', { detail: privateSrc ? `Saving local /src/${relPath}…` : `Committing /src/${relPath}…` }) ?? null;
       syncWriteButtons();
       try {
         if (privateSrc) {
-          fileSubEl.textContent = 'Saving private /src draft…';
+          fileSubEl.textContent = 'Saving local /src draft…';
           await os.file(`${PRIVATE_SRC_DRAFT_PREFIX}/${relPath}`).writeText(text, { mediaType: mediaTypeFor(selectedPath) });
           if (disposed || editor !== active) return;
           hasPrivateDraft = true;

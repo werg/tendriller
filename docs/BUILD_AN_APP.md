@@ -399,7 +399,7 @@ After the application works, the page owner can opt into the hosted Chronolog MC
 
 ## Declarative Wasm OS sandboxes & OS App SDK
 
-First check [Desktop access and image requirements](WASM_OS_INTEGRATION.md). Shared shell and Python execution require a public OS domain. A private window keeps its work on the visitor's device. Never publish private content to enable shared execution.
+First check [Desktop access and image requirements](WASM_OS_INTEGRATION.md). Shared shell and Python execution require a public OS domain. A local window keeps its work on the visitor's device. Never publish private content to enable shared execution.
 
 Any Tendriller page can declare a shared `@chronolog/wasm-os` computer (`os/<name>`, `vfs`, `procs`, `source/<name>`, and `/pkg/*` WASI tools) directly in `tendril.json` without writing a custom `setup.mjs`:
 

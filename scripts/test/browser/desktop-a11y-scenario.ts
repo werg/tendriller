@@ -111,7 +111,7 @@ export async function checkA11y(a: Page): Promise<void> {
   await a.keyboard.press('Enter');
   await expect(a.locator(TERMINAL)).toHaveCount(before + 1, { timeout: 60_000 });
   const term = a.locator(TERMINAL).last();
-  await expect(term).toHaveAttribute('aria-label', /^.+ · (Private|Shared) window$/u);
+  await expect(term).toHaveAttribute('aria-label', /^.+ · (Local|Shared) window$/u);
   await expect(term).toHaveAttribute('tabindex', '-1');
   // Reduced motion: the window does not animate in
   const duration = await term.evaluate(el => parseFloat(getComputedStyle(el).animationDuration));
@@ -125,7 +125,7 @@ export async function checkA11y(a: Page): Promise<void> {
     const index = await tabs.evaluateAll((list, wanted) =>
       list.findIndex(t => (t as HTMLElement).dataset.tabWinId === wanted), id);
     assert.ok(index >= 0 && index < 9, `window ${id} has one of the first nine taskbar buttons`);
-    assert.match((await tabs.nth(index).getAttribute('aria-label')) ?? '', /^.+ · (Private|Shared)/u);
+    assert.match((await tabs.nth(index).getAttribute('aria-label')) ?? '', /^.+ · (Local|Shared)/u);
     return index;
   };
   const termIndex = await tabIndex(term);

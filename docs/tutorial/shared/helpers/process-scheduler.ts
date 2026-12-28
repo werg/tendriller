@@ -120,7 +120,7 @@ export function writerWait(
   if (blocked && waitsForAccount(proc, account)) return null;
   const whose = [...new Set(proc.waitsFor.filter(other => other !== account).map(nameOf))].join(' and ');
   if (!whose) return null;
-  const then = local ? 'Their device cannot see this private copy: start your own here.' : 'It goes on by itself when they have it open.';
+  const then = local ? 'Their device cannot see this local copy: start your own here.' : 'It goes on by itself when they have it open.';
   return { blocked, text: `${blocked ? 'Waiting' : 'Part of it waits'} for ${whose}'s device. ${then}` };
 }
 
