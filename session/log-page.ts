@@ -1213,6 +1213,8 @@ export async function openLogPage({
         };
         const stopChange = app.onChange(joinOnceNamed), stopStatus = app.onStatus(joinOnceNamed);
         stopNamed = () => { stopChange(); stopStatus(); };
+        // The role may have arrived while the guest sign-in was under way, before the subscription
+        joinOnceNamed();
       } else {
         // The join carries the name this person shows here (none when they stay anonymous)
         const displayName = await names.joinName();
