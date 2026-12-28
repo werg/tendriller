@@ -84,6 +84,28 @@ test('Home recovery: a code kept with the account opens Home and its owner-only 
   await phone.app.close();
 });
 
+test('a popup unlock answers with the keys and says when the device is confirmed too', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const groups = { access: { members: ['owner', 'home-recovery'], agents: false } };
+  const open = (): Promise<TestPage> => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, groups, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  const backup = async (input?: { action?: string }) => {
+    if (!input) return { accountStorage: false, passkeyStorage: false };
+    throw Error(`unexpected ${input.action}`);
+  };
+  const first = await open();
+  const code = '5c'.repeat(32);
+  await homeExtensions(first.app, { identity: first.identity, backup: fake(backup) }).methods['homeRecovery.enable'](code, {});
+  await first.app.close();
+
+  const phone = await open();
+  const mine = homeExtensions(phone.app, { identity: phone.identity, backup: fake(backup) });
+  assert.equal((await mine.methods['homeRecovery.open'](code, true)).recovered, true);
+  await mine.methods['homeRecovery.settled']();
+  assert.equal(phone.app.can('admin'), true);
+  await phone.app.close();
+});
+
 test('Home recovery on an approval-required Home: the private code approves its own new device and opens Home with nobody online', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();

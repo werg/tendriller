@@ -136,6 +136,7 @@ export async function connectArrival(request: HomeLinkRequest): Promise<void> {
         request,
         () => call('homeLink.prepare', { logId: item.logId, origin: request.origin, pageId: request.pageId }) as Promise<{ secret: string }>,
       );
+      await call('homeRecovery.settled');
       await saveHomeConnection(session, request, item, status);
     } else {
       status.textContent = 'Opening the page on this device…';
@@ -150,6 +151,8 @@ export async function connectArrival(request: HomeLinkRequest): Promise<void> {
           return (await call('homeLink.secret', { logId: request.logId, origin: request.origin, pageId: request.pageId, seal })) as { secret: string };
         }
       });
+      // The page has its secret; closing this window must not cut off what Home's unlock still writes
+      await call('homeRecovery.settled');
       status.textContent = 'Opened. You can close this window.';
     }
     window.opener?.focus?.();

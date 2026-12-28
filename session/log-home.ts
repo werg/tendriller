@@ -534,7 +534,7 @@ export function homeExtensions(
           signingSeed: Uint8Array.from(keyring.signingSeed),
           wrapSecretKey: Uint8Array.from(keyring.wrapSecretKey),
         };
-        void (async () => {
+        settling = (async () => {
           try {
             if (!app.can('admin')) await app.confirmDevice(app.id, { with: copy }).catch(() => {});
             await facets.recoverVaultWithKeyring(copy).catch(() => {});
@@ -542,7 +542,7 @@ export function homeExtensions(
             await cameBack.set('1').catch(() => {});
             for (const tell of cameBackHeard) tell();
           } finally { wipe(copy); }
-        })();
+        })().catch(() => {});
         return { recovered: true, keys };
       }
       // Confirm this device with the recovery code (Chronolog 0.4 Line 15) so a returning owner device
@@ -558,6 +558,8 @@ export function homeExtensions(
     });
   }
 
+  /** What a popup's unlock (`inboxOnly`) still does with its code after it answered. */
+  let settling: Promise<void> = Promise.resolve();
   /** Ends the wait of a code used on this device, if one is waiting. */
   let endWait = () => {};
 
@@ -1220,6 +1222,8 @@ export function homeExtensions(
         } finally { if (seed instanceof Uint8Array) seed.fill(0); }
       },
       'homeRecovery.open': (seed: string | Uint8Array, inboxOnly = false) => open(seed, inboxOnly === true),
+      /** Resolves once an `inboxOnly` open has also confirmed this device and taken the vault. */
+      'homeRecovery.settled': () => settling,
       'homeRecovery.openHosted': async (inboxOnly = false) => { const seed = await hostedSeed(); try { return await open(seed, inboxOnly === true); } finally { seed.fill(0); } },
       'homeRecovery.openPasskey': async (prf: string, inboxOnly = false) => { const seed = await passkeySeed(prf); try { return await open(seed, inboxOnly === true); } finally { seed.fill(0); } },
       /** Whether the host keeps keys to Home and the account's private pages, and to how many pages it does now. */
@@ -1322,7 +1326,7 @@ export function homeExtensions(
       'hostKeys.status': 'read', 'hostKeys.leave': 'write',
       'homeDevices.roster': 'read', 'admission.removeHomeDevice': 'write',
       'homeDelegation.publish': 'write', 'homeDelegation.status': 'read', 'homeDelegation.failure': 'read', 'homeDelegation.behind': 'read',
-      'homeRecovery.methods': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',
+      'homeRecovery.methods': 'read', 'homeRecovery.settled': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',
       'homeRecovery.enable': 'write', 'homeRecovery.saveMethod': 'write', 'homeRecovery.disable': 'write',
       'homeLink.prepare': 'write', 'homeLink.secret': 'write', 'homeLink.unlink': 'write', 'homeInbox.ensure': 'write',
     } as OwnerAccess,
