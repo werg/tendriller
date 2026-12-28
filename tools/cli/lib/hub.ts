@@ -362,6 +362,29 @@ export function scanRepoWorktrees(
   return out;
 }
 
+/** What one `syncWorktrees` takes: the Hub's schema bounds `worktreesJson`, its program the entries. */
+const WORKTREES_SYNC_MAX_BYTES = 16_384;
+const WORKTREES_SYNC_MAX_COUNT = 128;
+
+/**
+ * The worktrees one `syncWorktrees` holds: `current` first, then owned ones, then those with work,
+ * then the rest by path. While some are `omitted`, the sync must not prune: it would delete theirs.
+ */
+export function capWorktreesForSync(worktrees: readonly WorktreeReport[], current: string): { worktrees: WorktreeReport[]; omitted: number } {
+  const rank = (wt: WorktreeReport) => resolve(wt.path) === resolve(current) ? 0
+    : wt.ownerSessionId ? 1
+    : wt.orphaned || wt.dirty || (wt.ahead ?? 0) > 0 ? 2 : 3;
+  const sorted = [...worktrees].sort((a, b) => rank(a) - rank(b) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const kept: WorktreeReport[] = [];
+  let bytes = 2; // []
+  for (const wt of sorted.slice(0, WORKTREES_SYNC_MAX_COUNT)) {
+    bytes += Buffer.byteLength(JSON.stringify(wt), 'utf8') + (kept.length ? 1 : 0);
+    if (bytes > WORKTREES_SYNC_MAX_BYTES) break;
+    kept.push(wt);
+  }
+  return { worktrees: kept, omitted: worktrees.length - kept.length };
+}
+
 /** Collect live host machine telemetry (CPU, RAM, loadavg, installed harnesses, top processes). */
 export function collectMachineMetrics(runnerId: string | undefined = undefined) {
   const host = osHostname();
@@ -553,8 +576,8 @@ async function seedHubBootstrap(
   for (const r of hubConfig.repos) {
     const abs = resolve(repoDir, r.path);
     if (!existsSync(abs)) continue;
-    const wts = scanRepoWorktrees(abs, { activeSessions: view.activeSessions, repoId: r.id, machineId: machine.id });
-    if (wts.length) await hub.worktrees.sync(r.id, wts, { machineId: machine.id, prune: true });
+    const { worktrees, omitted } = capWorktreesForSync(scanRepoWorktrees(abs, { activeSessions: view.activeSessions, repoId: r.id, machineId: machine.id }), abs);
+    if (worktrees.length) await hub.worktrees.sync(r.id, worktrees, { machineId: machine.id, prune: !omitted });
   }
   let syncedTools: { id: string }[] = [];
   try {
@@ -874,8 +897,8 @@ async function joinHub(workspace: Workspace, flags: Flags, signal?: AbortSignal)
     });
     await requireAccepted(operation, 'Could not join the Project Hub', signal);
     if (git.root) {
-      const wts = scanRepoWorktrees(git.root, { activeSessions: [{ id: sid, handle: cleanHandle, worktreePath: git.root, gitBranch: git.branch }], repoId, machineId: machine.id });
-      if (wts.length) await hub.worktrees.sync(repoId, wts, { machineId: machine.id });
+      const { worktrees } = capWorktreesForSync(scanRepoWorktrees(git.root, { activeSessions: [{ id: sid, handle: cleanHandle, worktreePath: git.root, gitBranch: git.branch }], repoId, machineId: machine.id }), git.root);
+      if (worktrees.length) await hub.worktrees.sync(repoId, worktrees, { machineId: machine.id });
     }
     await hub.event(`@${cleanHandle} (${harness} on ${machine.hostname}) joined #${channel}`, { kind: 'session', repoId, sessionId: sid, handle: cleanHandle });
   }, { signal });
@@ -1055,10 +1078,12 @@ async function runHubRunner(workspace: Workspace, slug: string, flags: Flags, si
         await hub.repos.upsert(repoId, describeHubRepo(repoPath, { ...findLocalRepo(found, repoPath), id: repoId }));
         durableOps++;
       }
-      const digest = worktreesDigest(wts);
+      const { worktrees, omitted } = capWorktreesForSync(wts, repoPath);
+      // `omitted` too: once the whole list fits again, that sync prunes
+      const digest = `${omitted}:${worktreesDigest(worktrees)}`;
       if (forceWorktrees || requestedScan || lastWorktreeDigest.get(repoId) !== digest) {
         if (wts.length || lastWorktreeDigest.has(repoId)) {
-          await hub.worktrees.sync(repoId, wts, { machineId: m.id, prune: true });
+          await hub.worktrees.sync(repoId, worktrees, { machineId: m.id, prune: !omitted });
           durableOps++;
         }
         lastWorktreeDigest.set(repoId, digest);
@@ -1289,11 +1314,11 @@ export async function hubCommand(
             for (const r of view.repos) if (r.path && existsSync(r.path)) targets.set(r.id, r.path);
             if (!targets.size) targets.set(basename(baseDir), baseDir);
           }
-          const synced: Record<string, { count: number; orphaned: number }> = {};
+          const synced: Record<string, { count: number; orphaned: number; omitted: number }> = {};
           for (const [repoId, repoPath] of targets) {
-            const wts = scanRepoWorktrees(repoPath, { activeSessions: view.activeSessions, repoId, machineId: machine.id });
-            await hub.worktrees.sync(repoId, wts, { machineId: machine.id, prune: true });
-            synced[repoId] = { count: wts.length, orphaned: wts.filter(w => w.orphaned).length };
+            const { worktrees, omitted } = capWorktreesForSync(scanRepoWorktrees(repoPath, { activeSessions: view.activeSessions, repoId, machineId: machine.id }), repoPath);
+            await hub.worktrees.sync(repoId, worktrees, { machineId: machine.id, prune: !omitted });
+            synced[repoId] = { count: worktrees.length, orphaned: worktrees.filter(w => w.orphaned).length, omitted };
           }
           return { machine: machine.id, synced };
         });

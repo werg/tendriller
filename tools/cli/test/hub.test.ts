@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreeIdFor, worktreesDigest, type MachineMetrics } from '../lib/hub.ts';
+import { capWorktreesForSync, findHubConfig, hubCommand, listGitWorktrees, machineTopologyDigest, scanRepoWorktrees, worktreeIdFor, worktreesDigest, type MachineMetrics, type WorktreeReport } from '../lib/hub.ts';
+import { projectHubCommands } from '../../../docs/tutorial/shared/helpers/project-hub.ts';
 import { localHubRunner, reserveHostAction, resolveHubCheckout } from '../lib/hub-launch.ts';
 import { harnessHook, readSessionRecord, writeSessionRecord } from '../lib/companion.ts';
 import { acquireLease, sweepLeases } from '../lib/session-leases.ts';
@@ -221,4 +222,24 @@ test('worktreeIdFor avoids 128-char prefix collisions with 104-char runner IDs',
   assert.notEqual(id1, id2, 'distinct paths sharing prefix must not collide');
   assert.ok(id1.length <= 128 && id2.length <= 128);
   assert.equal(id1, worktreeIdFor('tendriller', runnerId, '/home/werg/tendriller'), 'deterministic');
+});
+
+test('capWorktreesForSync keeps a sync within the Hub limits, the current checkout and live work first', () => {
+  const at = (name: string, extra: Partial<WorktreeReport> = {}): WorktreeReport =>
+    ({ path: `/home/dev/.cache/release/${name}`, branch: `feat/${name}`, headSha: 'a'.repeat(40), dirty: false, ahead: 0, behind: 0, orphaned: false, ...extra });
+  const clean = Array.from({ length: 150 }, (_, i) => at(`clean-${String(i).padStart(3, '0')}`));
+  const all = [...clean, at('dirty', { dirty: true, orphaned: true }), at('owned', { ownerSessionId: 's1', ownerHandle: 'peer' }), at('zz-current')];
+  const max = projectHubCommands.syncWorktrees.input.properties.worktreesJson.maxLength;
+  assert.ok(Buffer.byteLength(JSON.stringify(all)) > max, 'uncapped, this report is refused');
+
+  const capped = capWorktreesForSync(all, '/home/dev/.cache/release/zz-current');
+  assert.ok(Buffer.byteLength(JSON.stringify(capped.worktrees)) <= max);
+  assert.deepEqual(capped.worktrees.slice(0, 4).map(w => w.branch), ['feat/zz-current', 'feat/owned', 'feat/dirty', 'feat/clean-000']);
+  assert.equal(capped.omitted, all.length - capped.worktrees.length);
+  assert.ok(capped.omitted > 0);
+
+  // Small entries meet the program's entry limit before the byte limit
+  const short = Array.from({ length: 150 }, (_, i) => ({ path: `/w/${i}` }));
+  assert.equal(capWorktreesForSync(short, '/w/0').worktrees.length, 128);
+  assert.deepEqual(capWorktreesForSync(all.slice(-3), '/home/dev/.cache/release/zz-current').omitted, 0);
 });
