@@ -1,7 +1,7 @@
 // A wakeup is a request to resume a specific continuation. The replicated
 // proc-tree checks the same fence at settlement, including after takeover.
 import { overBudget, stepRefusals } from '@chronolog/wasm-os/step-refusals';
-import type { ProcRecord } from '@chronolog/wasm-os/shapes';
+import type { ProcFence, ProcRecord } from '@chronolog/wasm-os/shapes';
 
 export type { ProcRecord };
 /** A process as a scheduler holds it: its record, and the topic it is in when its caller says. */
@@ -9,11 +9,8 @@ export type ScheduledProc = Partial<ProcRecord> & { procTopic?: string };
 
 export interface WakeArgs {
   pid: string | undefined;
-  fence: {
-    incarnation: number;
-    expectedCheckpointRoot: string;
-    consumedStepId: string;
-  };
+  /** What the step has to find (`ProcFence`: the checkpoint's bare hash). */
+  fence: Required<ProcFence>;
   deadlineMs?: number;
   quantumFuel?: number;
 }
@@ -107,7 +104,7 @@ export function processWake(proc: ScheduledProc | null | undefined, now: number)
     return null;
   const args: WakeArgs = {
     pid: proc.pid,
-    fence: { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId },
+    fence: { incarnation: c.incarnation, checkpoint: c.checkpointRoot.slice('cas:sha256-'.length), consumedStepId: c.stepId },
   };
   if (proc.status === 'waiting') {
     if (!proc.inbox?.length) {

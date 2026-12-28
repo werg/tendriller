@@ -145,7 +145,7 @@ test("a Desktop's OS from the image root binds programs that fit their descripto
       for (let i = 0; i < 256 && (cur?.status === 'yielded' || cur?.status === 'ready'); i++) {
         const c = cur.pendingContinuation;
         assert.ok(c);
-        const fence = { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId };
+        const fence = { incarnation: c.incarnation, checkpoint: c.checkpointRoot.slice('cas:sha256-'.length), consumedStepId: c.stepId };
         const done = await step(`${argv[0]} slice ${i}`, async () => (await app.submit({
           updates: [{ topic: procTopic, command: 'step', input: { command: 'step', arguments: { pid, fence } } }],
         })).materialized());

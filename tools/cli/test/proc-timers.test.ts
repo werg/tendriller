@@ -25,7 +25,7 @@ type TimersApp = Parameters<typeof createProcessTimers>[0]['app'];
 function setup({ config = 'page:procs:bot', due = 100 as number | null, now = 50, outcome = 'accepted' as 'accepted' | 'rejected', readable = true } = {}) {
   const calls: [string, string | undefined, unknown][] = [], writes: Submission[] = [], reports: unknown[] = [];
   const row: ProcRow = { pid: 'bot', status: 'waiting', lifecycle: 'resident', waitReason: 'input', nextDeadlineMs: due,
-    pendingContinuation: { incarnation: 1, checkpointRoot: 'root', stepId: 'step-1', reason: 'input', wakeAtMs: due } };
+    pendingContinuation: { incarnation: 1, checkpointRoot: 'cas:sha256-root', stepId: 'step-1', reason: 'input', wakeAtMs: due } };
   const rows: ProcRow[] = [{ ...row, pid: 'other' }, row];
   let listener: ((event: { changedTopics: string[] }) => void) | undefined, syncs = 0;
   const state = { procs: { bot: { ownerKey: 'local' } }, drive: 'vfs' };
@@ -73,7 +73,7 @@ test('agent registers only a timestamp and wakes a single authorised continuatio
   await Promise.all([watcher.wake(), watcher.wake()]);
   assert.equal(writes.length, 1);
   assert.deepEqual(writes[0].updates, [{ topic: 'procs', command: 'step', input: { command: 'step', arguments: {
-    pid: 'bot', deadlineMs: 100, fence: { incarnation: 1, expectedCheckpointRoot: 'root', consumedStepId: 'step-1' },
+    pid: 'bot', deadlineMs: 100, fence: { incarnation: 1, checkpoint: 'root', consumedStepId: 'step-1' },
   } } }]);
   assert.match(writes[0].operationId, /^timer\.[0-9a-f]{64}$/u);
   assert.deepEqual(calls.slice(1), [['/proc-deadline', 'POST', { nextDeadlineMs: null }]]);

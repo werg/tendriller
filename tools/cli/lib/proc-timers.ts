@@ -33,7 +33,7 @@ interface TimerItem {
     deadlineMs?: number;
     fence: {
       incarnation: unknown;
-      expectedCheckpointRoot: string;
+      checkpoint: string;
       consumedStepId: string;
     };
   };
@@ -63,7 +63,8 @@ function timer(topic: string, row: ProcRow): TimerItem | null {
     || !(row.status === 'waiting' && row.waitReason === 'input' || row.status === 'yielded' && row.waitReason === 'quantum')
     || !pending || pending.wakeAtMs !== deadlineMs || pending.reason !== row.waitReason
     || !pending.stepId || !pending.incarnation || !pending.checkpointRoot) return null;
-  const fence = { incarnation: pending.incarnation, expectedCheckpointRoot: pending.checkpointRoot, consumedStepId: pending.stepId };
+  // The process tree takes the checkpoint's bare hash (`ProcFence`)
+  const fence = { incarnation: pending.incarnation, checkpoint: pending.checkpointRoot.slice('cas:sha256-'.length), consumedStepId: pending.stepId };
   // A queued message resumes the continuation instead of synthesizing an
   // additional timer message. The wake still passes through the page alarm.
   const args = inbox ? { pid, fence } : { pid, deadlineMs, fence };
@@ -139,7 +140,7 @@ export function createProcessTimers({
         const view = await live.readView();
         const lastEntry = view.topics.includes('vfs') ? view.topicLastOpId('vfs') ?? null : undefined;
         await view.release();
-        const preview = await live.simulate(submission);
+        const preview = await live.simulate({ ...submission, states: [topic] });
         const state = preview.states[topic] as { drive?: string; procs?: Record<string, { ownerKey?: string }> } | undefined;
         if (preview.outcomes.some(item => item.outcome !== 'accepted')) {
           refused.add(operationId);

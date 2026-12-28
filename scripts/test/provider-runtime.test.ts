@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stepFence } from '@chronolog/wasm-os/proc-tree';
 import { processScheduler, processWake, wakeableHere } from '../../docs/tutorial/shared/helpers/process-scheduler.ts';
 import type { ScheduledProc } from '../../docs/tutorial/shared/helpers/process-scheduler.ts';
 import { fake } from './helpers/fake.ts';
@@ -50,8 +51,8 @@ test('autonomous continuations sleep, fence replacements and resume exactly once
     status: 'waiting',
     nextDeadlineMs: 50,
     incarnation: 2,
-    checkpointRoot: 'head',
-    pendingContinuation: { incarnation: 2, checkpointRoot: 'head', stepId: 'step' },
+    checkpointRoot: 'cas:sha256-head',
+    pendingContinuation: { incarnation: 2, checkpointRoot: 'cas:sha256-head', stepId: 'step' },
   });
   const calls: unknown[] = [];
   let now = 40;
@@ -81,7 +82,7 @@ test('autonomous continuations sleep, fence replacements and resume exactly once
     {
       pid: 'p',
       deadlineMs: 50,
-      fence: { incarnation: 2, expectedCheckpointRoot: 'head', consumedStepId: 'step' },
+      fence: { incarnation: 2, checkpoint: 'head', consumedStepId: 'step' },
     },
   ]);
   lane.update({ p: { ...proc, status: 'killed' } });
@@ -89,13 +90,20 @@ test('autonomous continuations sleep, fence replacements and resume exactly once
   assert.equal(timer, null);
 });
 
+test('a wake names its continuation as the process tree checks it', () => {
+  const at = { incarnation: 3, checkpointRoot: 'cas:sha256-' + 'ab'.repeat(32), stepId: 'step', reason: 'quantum', wakeAtMs: null };
+  const wake = processWake(fake<ScheduledProc>({ pid: 'p', status: 'yielded', incarnation: 3, checkpointRoot: at.checkpointRoot, pendingContinuation: at }), 0);
+  assert.ok(wake && 'args' in wake);
+  assert.deepEqual(wake.args.fence, stepFence(at as unknown as Parameters<typeof stepFence>[0]));
+});
+
 test('a failed wake is tried again after its wait, and a closed scheduler tries nothing', async () => {
   const proc = fake<ScheduledProc>({
     pid: 'p',
     status: 'yielded',
     incarnation: 1,
-    checkpointRoot: 'head',
-    pendingContinuation: { incarnation: 1, checkpointRoot: 'head', stepId: 'step' },
+    checkpointRoot: 'cas:sha256-head',
+    pendingContinuation: { incarnation: 1, checkpointRoot: 'cas:sha256-head', stepId: 'step' },
   });
   const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
   const timers: FakeTimer[] = [];
@@ -142,7 +150,7 @@ test('a failed wake is tried again after its wait, and a closed scheduler tries 
   assert.equal(calls.length, 2, 'an accepted wake is not repeated');
 
   refuse = true;
-  const next = { ...proc, pendingContinuation: { incarnation: 1, checkpointRoot: 'head', stepId: 'step-2', reason: 'quantum', wakeAtMs: 0 } };
+  const next = { ...proc, pendingContinuation: { incarnation: 1, checkpointRoot: 'cas:sha256-head', stepId: 'step-2', reason: 'quantum', wakeAtMs: 0 } };
   lane.update({ p: next });
   await settle();
   assert.equal(calls.length, 3);
@@ -157,8 +165,8 @@ test('a refused step waits longer each time, and one its program always fails is
     pid: 'p',
     status: 'yielded',
     incarnation: 1,
-    checkpointRoot: 'head',
-    pendingContinuation: { incarnation: 1, checkpointRoot: 'head', stepId },
+    checkpointRoot: 'cas:sha256-head',
+    pendingContinuation: { incarnation: 1, checkpointRoot: 'cas:sha256-head', stepId },
   });
   const settle = async () => { for (let i = 0; i < 5; i++) await Promise.resolve(); };
   const timers: { cb: () => void; ms: number }[] = [];

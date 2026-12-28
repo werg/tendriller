@@ -288,7 +288,7 @@ async function runWasiNpm(
             requestId: req.id,
             data: receipt,
             step: true,
-            fence: { incarnation: c.incarnation, expectedCheckpointRoot: c.checkpointRoot, consumedStepId: c.stepId },
+            fence: { incarnation: c.incarnation, checkpoint: c.checkpointRoot.slice('cas:sha256-'.length), consumedStepId: c.stepId },
           },
         },
       }];
