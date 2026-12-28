@@ -498,6 +498,7 @@ const boot = async () => {
   ]);
   let opening = 'connecting to workspace';
   let failed = false;
+  let roomMeta: RoomMeta | null = null;
   function showOpening(next = opening) {
     opening = next;
     const queued = startup.size ? ` · ${startup.size} queued` : '';
@@ -542,7 +543,6 @@ const boot = async () => {
   let names: NameState | null = null;
   let administrator = false;
   let welcomeCopy: Awaited<ReturnType<Awaited<ReturnType<typeof loadInlineCopy>>['mountInlineCopy']>> | null = null;
-  let roomMeta: RoomMeta | null = null;
   let vmHub: ReturnType<typeof CreateVmHubController> | null = null;
   let slimProcessRecord!: Runtime['slimProcessRecord'];
   let localProcessBranch!: Runtime['localProcessBranch'];
