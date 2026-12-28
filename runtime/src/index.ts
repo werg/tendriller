@@ -3,7 +3,7 @@ import { startRuntime } from "./kernel";
 import { rasterizeHomeScreenIcon } from "./icon-raster";
 import { installBootRetry } from "./boot-retry";
 import { prestartPageWorker } from "./prestart";
-import { runtimeAsset } from "./assets";
+import { importRuntimeAsset } from "./assets";
 import type { RuntimeApi } from "../../contract/index.ts";
 import type { TendrilConfig } from "./types";
 
@@ -11,24 +11,36 @@ const PRESTART_ENABLED = true;
 
 function scheduleUtilityMount(config: TendrilConfig, api: RuntimeApi): void {
   let started = false;
+  let engaged = false;
   let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
   let disposeUtility: (() => void) | null = null;
+  const onInteract = (event: Event) => {
+    if (!event.isTrusted) return;
+    engaged = true;
+    load();
+  };
+  const detachInteract = () => {
+    if (typeof document === "undefined") return;
+    document.removeEventListener("pointerdown", onInteract, true);
+    document.removeEventListener("keydown", onInteract, true);
+  };
   const load = () => {
     if (started) return;
     started = true;
+    detachInteract();
     if (fallbackTimer !== null) {
       clearTimeout(fallbackTimer);
       fallbackTimer = null;
     }
-    const url = runtimeAsset(config, "utility.mjs");
-    void import(/* @vite-ignore */ url)
-      .then((mod: { mountUtility?: (runtime: RuntimeApi) => () => void }) => {
-        if (typeof mod?.mountUtility === "function") disposeUtility = mod.mountUtility(api);
+    void importRuntimeAsset<{ mountUtility?: (runtime: RuntimeApi, options?: { engaged?: boolean }) => () => void }>(config, "utility.mjs")
+      .then(mod => {
+        if (typeof mod?.mountUtility === "function") disposeUtility = mod.mountUtility(api, { engaged });
       })
       .catch(() => {});
   };
   api.local.onClose(() => {
     started = true;
+    detachInteract();
     if (fallbackTimer !== null) {
       clearTimeout(fallbackTimer);
       fallbackTimer = null;
@@ -44,6 +56,10 @@ function scheduleUtilityMount(config: TendrilConfig, api: RuntimeApi): void {
   // Short-lived Home setup/unlock popups and redirects close or navigate immediately: skip utility.mjs.
   if (typeof location !== "undefined" && /^#(?:unlock-page|access-setup|connect|signin)(?:[=?/&]|$)/iu.test(location.hash)) {
     return;
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("pointerdown", onInteract, { capture: true, passive: true });
+    document.addEventListener("keydown", onInteract, { capture: true, passive: true });
   }
   const onReady = () => {
     // Yield one frame after ready so first-paint rendering completes before fetching utility.mjs.

@@ -557,3 +557,25 @@ it("repairs an interrupted clear and ignores a late mirror delivery", async () =
   expect(await result.json()).toMatchObject({ subdomain: null });
   expect(await env.ACCOUNTS.prepare("SELECT revision FROM subdomain_mirror_queue WHERE tendril_id = ?").bind(page.id).first()).toBeNull();
 });
+
+it("scopes sharedStaticHost and sharedStaticOrigin to PAGE_HOST_SUFFIX for staging and previews", async () => {
+  const { sharedStaticHost, sharedStaticOrigin } = await import("../src/urls");
+  const prod = { ...env, PUBLIC_BASE: "https://tendriller.dev", PAGE_BASE_DOMAIN: "tendriller.site", PAGE_HOST_SUFFIX: "" };
+  expect(sharedStaticHost(prod)).toBe("static.tendriller.site");
+  expect(sharedStaticOrigin(prod, new URL("https://notes.tendriller.site/"))).toBe("https://static.tendriller.site");
+  expect(sharedStaticOrigin(prod, new URL("https://static.tendriller.site/"))).toBeNull();
+  expect(sharedStaticOrigin(prod, new URL("https://preview-abc.tendriller.site/"))).toBeNull();
+  expect(sharedStaticOrigin(prod, new URL("https://custom.example.com/"))).toBeNull();
+
+  const staging = { ...env, PUBLIC_BASE: "https://staging.tendriller.dev", PAGE_BASE_DOMAIN: "tendriller.dev", PAGE_HOST_SUFFIX: "--p-9a9a9a9a9a9a" };
+  expect(sharedStaticHost(staging)).toBe("static--p-9a9a9a9a9a9a.tendriller.dev");
+  expect(sharedStaticOrigin(staging, new URL("https://notes--p-9a9a9a9a9a9a.tendriller.dev/"))).toBe("https://static--p-9a9a9a9a9a9a.tendriller.dev");
+  expect(sharedStaticOrigin(staging, new URL("https://static--p-9a9a9a9a9a9a.tendriller.dev/"))).toBeNull();
+  expect(sharedStaticOrigin(staging, new URL("https://notes.tendriller.dev/"))).toBeNull();
+  expect(sharedStaticHost({ ...staging, PAGE_HOST_SUFFIX: "bad" })).toBeNull();
+
+  const res = await route(new Request("https://static--p-9a9a9a9a9a9a.tendriller.dev/_tendril/sdk/core-browser-owner.mjs"), staging);
+  expect(res.status).toBe(200);
+  expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+  expect(res.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
+});

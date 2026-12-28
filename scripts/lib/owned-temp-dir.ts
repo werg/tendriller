@@ -59,9 +59,9 @@ function own(dir: string): void {
  * process, nor its run, nor a later sweep removes it.
  */
 export function ownedTempDir(prefix: string, { keep = false }: { keep?: boolean } = {}): string {
-  if (keep) return mkdtempSync(join(process.env.OUTER_TMPDIR ?? tmpdir(), prefix));
+  if (keep) return realpathSync(mkdtempSync(join(process.env.OUTER_TMPDIR ?? tmpdir(), prefix)));
   sweepStale(prefix);
-  const dir = mkdtempSync(join(tmpdir(), `${prefix}${process.pid}-`));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), `${prefix}${process.pid}-`)));
   own(dir);
   return dir;
 }

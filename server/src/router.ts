@@ -55,7 +55,7 @@ import { releaseChannelSource, serviceDescriptor } from "./descriptor";
 import { hostAttestationKey } from "./host-attestation";
 import { cliInstallScript, onboardingDescriptor, onboardingLinks } from "./onboarding";
 import { capabilityCatalog } from "./capability-catalog";
-import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, sharedStaticOrigin, type PageRoute } from "./urls";
+import { isBranchPreview, parseBarePagePath, parseKeyedPagePath, parsePageHostLabel, publicBase, sharedStaticHost, sharedStaticOrigin, type PageRoute } from "./urls";
 import { serviceReadiness } from "./service-state";
 import { PAGE_ACCESS_HEADER } from "./page";
 import { pinnedAssetResponse, resolvePinnedFile, type PinnedGrant } from "./files";
@@ -265,10 +265,11 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   const host = reqUrl.hostname.toLowerCase();
   const pagesDomain = env.PAGE_BASE_DOMAIN?.toLowerCase();
   const serviceHost = new URL(publicBase(env)).hostname.toLowerCase();
-  // Shared static origin (`static.<PAGE_BASE_DOMAIN>`): serves immutable runtime/SDK/WASM assets
+  // Shared static origin (`static<PAGE_HOST_SUFFIX>.<PAGE_BASE_DOMAIN>`): serves immutable runtime/SDK/WASM assets
   // across Personal Home and all page subdomains with zero DO/DB lookup so browsers share one
   // partitioned HTTP cache entry instead of redownloading ~1 MB per subdomain.
-  if (pagesDomain && pagesDomain !== serviceHost && host === `static.${pagesDomain}`) {
+  const staticHost = sharedStaticHost(env);
+  if (staticHost && host === staticHost) {
     if (req.method === "GET" || req.method === "HEAD") {
       const staticSdk = /^\/_tendril\/sdk\/([A-Za-z0-9_./-]+)$/.exec(reqUrl.pathname);
       if (staticSdk && staticSdk[1] && !staticSdk[1].split("/").includes("..")) {

@@ -395,7 +395,7 @@ test('Files opens text from one snapshot and queues only the last requested save
     await page.locator('.cm-content').click();
     for (const c of 'abc') {
       await page.keyboard.type(c);
-      await page.keyboard.press('Control+s');
+      await page.keyboard.press('ControlOrMeta+s');
     }
     assert.deepEqual(await page.evaluate(() => (window as FilesWindow).writes), [['a', 1]]);
     await page.evaluate(() => (window as FilesWindow).release());

@@ -4,13 +4,35 @@ import type { TendrilConfig } from "./types";
 // published page always supplies the immutable runtime base in its manifest.
 const script = typeof document !== "undefined" ? document.currentScript as HTMLScriptElement | null : null;
 const entry = script?.src;
-export function runtimeBase(config: TendrilConfig): string {
+export function publicationRuntimeBase(config: TendrilConfig): string {
   const page = new URL(config.base, location.href);
-  if (config.sharedRuntimeBase) return new URL(config.sharedRuntimeBase, page).href;
   return config.publication
     ? new URL(config.publication.runtime.base, page).href
     : new URL(".", entry || page).href;
 }
+export function runtimeBase(config: TendrilConfig): string {
+  const page = new URL(config.base, location.href);
+  if (config.sharedRuntimeBase) return new URL(config.sharedRuntimeBase, page).href;
+  return publicationRuntimeBase(config);
+}
 export function runtimeAsset(config: TendrilConfig, path: string): string {
   return new URL(path, runtimeBase(config)).href;
+}
+export function publicationRuntimeAsset(config: TendrilConfig, path: string): string {
+  return new URL(path, publicationRuntimeBase(config)).href;
+}
+/**
+ * Import a runtime module from `sharedRuntimeBase` when configured, falling back to the
+ * same-origin `publication.runtime.base` copy (cached by the Service Worker) if the shared
+ * cross-origin load fails (for example while offline).
+ */
+export async function importRuntimeAsset<T>(config: TendrilConfig, path: string): Promise<T> {
+  const primary = runtimeAsset(config, path);
+  try {
+    return await import(/* @vite-ignore */ primary) as T;
+  } catch (error) {
+    const fallback = publicationRuntimeAsset(config, path);
+    if (fallback === primary) throw error;
+    return await import(/* @vite-ignore */ fallback) as T;
+  }
 }

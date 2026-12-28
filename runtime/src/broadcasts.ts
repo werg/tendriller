@@ -4,7 +4,7 @@ import {
 } from "../../contract/broadcast-codec.ts";
 import type { BroadcastPublicKey, SignedBroadcast, verifyBroadcastSignature } from "../../contract/broadcasts.ts";
 import type { RuntimeBroadcastEntry, RuntimeBroadcasts } from "../../contract/index.ts";
-import { runtimeAsset } from "./assets";
+import { importRuntimeAsset } from "./assets";
 import type { TendrilConfig } from "./types";
 
 type VerifyBroadcast = typeof verifyBroadcastSignature;
@@ -14,7 +14,7 @@ type VerifyBroadcast = typeof verifyBroadcastSignature;
  */
 const loadVerifier = (cfg: TendrilConfig): (() => Promise<VerifyBroadcast>) => {
   let loading: Promise<VerifyBroadcast> | null = null;
-  return () => loading ??= (import(/* @vite-ignore */ runtimeAsset(cfg, "broadcast-verify.mjs")) as Promise<{ verifyBroadcastSignature: VerifyBroadcast }>)
+  return () => loading ??= importRuntimeAsset<{ verifyBroadcastSignature: VerifyBroadcast }>(cfg, "broadcast-verify.mjs")
     .then(module => module.verifyBroadcastSignature, error => { loading = null; throw error; });
 };
 

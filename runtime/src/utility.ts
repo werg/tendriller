@@ -57,7 +57,7 @@ const CORNERS: ReadonlyArray<[Corner, string]> = [
 ];
 
 /** Reactive floating dock (Talk + Page Options icon), compact menu, and mobile-first modals. */
-export function mountUtility(api: RuntimeApi): () => void {
+export function mountUtility(api: RuntimeApi, options?: { engaged?: boolean }): () => void {
   const host = document.createElement("tendril-utility");
   host.style.cssText = `position:fixed!important;inset:auto ${utilityRight} ${utilityBottom} auto!important;z-index:2147483647!important;display:flex!important;flex-direction:column!important;align-items:flex-end!important;max-width:${utilityMaxWidth}!important;max-height:calc(100vh - ${utilityTop} - ${utilityBottom})!important;max-height:calc(100dvh - ${utilityTop} - ${utilityBottom})!important;contain:style!important;pointer-events:none!important;`;
   const root = host.attachShadow({ mode: "open" });
@@ -360,7 +360,7 @@ export function mountUtility(api: RuntimeApi): () => void {
   modalBackdrop.append(modalBox);
 
   // ── Install Suggestion Lifecycle ──────────────────────────────────────
-  let engaged = false, suggested = false, suppressed = false;
+  let engaged = options?.engaged === true, suggested = false, suppressed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const dismissalKey = "tendril:install-dismissed:" + (api.identity?.base ?? "");
   const cancelSuggestion = () => { clearTimeout(timer); timer = undefined; };
