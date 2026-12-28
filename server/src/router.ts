@@ -110,6 +110,15 @@ async function forward(env: Env, id: string, kind: string, req: Request, url: UR
   return res;
 }
 
+/**
+ * A module fetch that may be redirected to another origin. A worker's own script may not (its fetch
+ * is `same-origin`); what that worker then imports may.
+ */
+function crossOriginModuleFetch(req: Request): boolean {
+  const dest = req.headers.get("Sec-Fetch-Dest");
+  return (dest === "script" || dest === "worker") && req.headers.get("Sec-Fetch-Mode") !== "same-origin";
+}
+
 /** A top-level document navigation (Fetch Metadata); anything else keeps the plain redirect. */
 function isDocumentNavigation(req: Request): boolean {
   return req.headers.get("Sec-Fetch-Mode") === "navigate" && req.headers.get("Sec-Fetch-Dest") === "document";
@@ -423,8 +432,7 @@ async function routeInner(
   }
   if (publicRead && rootRuntime && rootRuntime[1] && rootRuntime[2]) return runtimeAsset(env, req, rootRuntime[1], rootRuntime[2], context);
   if (publicRead && rootSdk && rootSdk[1] && !rootSdk[1].split("/").includes("..")) {
-    const dest = req.headers.get("Sec-Fetch-Dest");
-    const sharedStatic = (dest === "script" || dest === "worker") && !rootSdk[1].startsWith("chunks/") && rootSdk[1].endsWith(".mjs") && !/^(?:kit-verified-|kit-approval-|chronolog-approval)/.test(rootSdk[1])
+    const sharedStatic = crossOriginModuleFetch(req) && !rootSdk[1].startsWith("chunks/") && rootSdk[1].endsWith(".mjs") && !/^(?:kit-verified-|kit-approval-|chronolog-approval)/.test(rootSdk[1])
       ? sharedStaticOrigin(env, url)
       : null;
     if (sharedStatic) {
@@ -435,7 +443,7 @@ async function routeInner(
           "Cache-Control": "public, max-age=300",
           "Access-Control-Allow-Origin": "*",
           "Cross-Origin-Resource-Policy": "cross-origin",
-          Vary: "Sec-Fetch-Dest",
+          Vary: "Sec-Fetch-Dest, Sec-Fetch-Mode",
         },
       });
     }
@@ -606,8 +614,7 @@ async function routeInner(
       }
       if (runtime && runtime[1] && runtime[2] && !runtime[2].split("/").includes("..")) return runtimeAsset(env, req, runtime[1], runtime[2], context);
       if (sdkAsset && sdkAsset[1] && !sdkAsset[1].split("/").includes("..")) {
-        const dest = req.headers.get("Sec-Fetch-Dest");
-        const sharedStatic = (dest === "script" || dest === "worker") && !sdkAsset[1].startsWith("chunks/") && sdkAsset[1].endsWith(".mjs") && !/^(?:kit-verified-|kit-approval-|chronolog-approval)/.test(sdkAsset[1])
+        const sharedStatic = crossOriginModuleFetch(req) && !sdkAsset[1].startsWith("chunks/") && sdkAsset[1].endsWith(".mjs") && !/^(?:kit-verified-|kit-approval-|chronolog-approval)/.test(sdkAsset[1])
           ? sharedStaticOrigin(env, url)
           : null;
         if (sharedStatic) {
@@ -618,7 +625,7 @@ async function routeInner(
               "Cache-Control": "public, max-age=300",
               "Access-Control-Allow-Origin": "*",
               "Cross-Origin-Resource-Policy": "cross-origin",
-              Vary: "Sec-Fetch-Dest",
+              Vary: "Sec-Fetch-Dest, Sec-Fetch-Mode",
             },
           });
         }

@@ -579,3 +579,18 @@ it("scopes sharedStaticHost and sharedStaticOrigin to PAGE_HOST_SUFFIX for stagi
   expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
   expect(res.headers.get("Cross-Origin-Resource-Policy")).toBe("cross-origin");
 });
+
+it("never sends the script a worker starts from to the shared origin", async () => {
+  const staging = { ...env, PUBLIC_BASE: "https://staging.tendriller.dev", PAGE_BASE_DOMAIN: "tendriller.dev", PAGE_HOST_SUFFIX: "--p-9a9a9a9a9a9a" };
+  const { id } = await create({ name: "Worker scripts" });
+  // What a page asks its own origin for, and by which kind of fetch
+  const asked = (dest: string, mode: string) => route(new Request(`https://${id}--p-9a9a9a9a9a9a.tendriller.dev/_tendril/sdk/core-browser-owner.mjs`,
+    { headers: { "Sec-Fetch-Dest": dest, "Sec-Fetch-Mode": mode } }), staging);
+  // `new Worker(url, { type: "module" })`: no redirect to another origin is followed
+  expect((await asked("worker", "same-origin")).status).toBe(200);
+  // A module script and a worker's import cross origins with CORS
+  for (const dest of ["script", "worker"]) {
+    const moved = await asked(dest, "cors");
+    expect([moved.status, moved.headers.get("Location")]).toEqual([302, "https://static--p-9a9a9a9a9a9a.tendriller.dev/_tendril/sdk/core-browser-owner.mjs"]);
+  }
+});
