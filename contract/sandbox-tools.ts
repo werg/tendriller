@@ -2162,7 +2162,10 @@ export async function desktopDrawExcalidraw(session: SandboxWriter, {
   if (typeof session.content?.put !== 'function') {
     throw Object.assign(new Error('Session does not support content.put for Excalidraw checkpoints.'), { code: 'content_unsupported' });
   }
+  // As open as the window state it belongs to: a session that names no topic stores it privately,
+  // which a public page has no key for
   const contentRef = await session.content.put(bytes, {
+    topic: wmTopic,
     deduplicate: true,
     mediaType: 'application/octet-stream',
   });
