@@ -246,6 +246,8 @@ export const UTILITY_CSS = `
     .float-card .card-actions{flex:none;margin-left:auto;order:2}
     .float-card .broadcast-head{flex:1 1 100%;margin:0}
     .float-card .btn.sm{min-height:32px;padding:4px 10px}
+    /* With wide fonts the title takes two lines beside the actions, not a row above them. */
+    .update-card strong{flex-basis:6em}
     /* The update strip keeps its detail for screen readers only; Page options repeats it. */
     .update-card .card-detail{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
   }

@@ -1544,6 +1544,10 @@ for (const viewport of [{ width: 390, height: 844 }]) {
     // Compact: a phone strip stays short; a desktop card stays narrow.
     if (viewport.width < 640) expect(box.height).toBeLessThanOrEqual(64);
     else expect(box.width).toBeLessThanOrEqual(320);
+    // With a wider font than this machine's, the title gives way rather than pushing the actions onto a row of their own.
+    const wider = await page.addStyleTag({ content: 'tendril-utility{letter-spacing:.15em}' });
+    if (viewport.width < 640) expect((await card.boundingBox())!.height).toBeLessThanOrEqual(64);
+    await wider.evaluate(node => (node as Element).remove());
     await page.screenshot({ path: testInfo.outputPath('update-card.png') });
 
     await card.getByRole('button', { name: 'Later', exact: true }).click();
