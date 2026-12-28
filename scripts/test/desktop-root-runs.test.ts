@@ -142,7 +142,9 @@ test('a refused request installs nothing, and a vote cannot be gone around', { t
   const held = await take(admin, 'figlet');
   await member.sync();
   await terminal(member, 'pkg add figlet');
+  await member.sync();
   await other.update();
+  assert.equal(other.shown.length, 1, 'the administrator is asked');
   await other.shown[0].press('Refuse');
   await asker.update();
   assert.equal((await asker.packages()).figlet?.ref, held);

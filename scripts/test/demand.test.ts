@@ -310,9 +310,9 @@ test("the Worker prefers its session's attestation and evidence, keeps the newes
     },
   };
   const { methods } = demandExtensions(workerApp(app));
-  assert.deepEqual(await methods['demand.attestation']({ domain: 'os' }), { claimed: 1, claimers: ['ada'] });
+  assert.deepEqual(await methods['demand.attestation']({ topic: 'os' }), { claimed: 1, claimers: ['ada'] });
   assert.deepEqual(await methods['demand.verify'](), { verified: 1, overturned: 0 }, 'no target: the whole log');
-  assert.deepEqual(seen, [{ domain: 'os' }, ['verify', {}]]);
+  assert.deepEqual(seen, [{ topic: 'os' }, ['verify', {}]]);
   assert.deepEqual(methods['demand.costs'](), { fetches: 2, bytes: 9 }, 'only numbers cross the port');
   const evidence = methods['demand.evidence']() as { i: number }[];
   assert.equal(evidence.length, 64);

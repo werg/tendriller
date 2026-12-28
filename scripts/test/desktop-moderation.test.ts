@@ -474,7 +474,7 @@ test('withdrawSince pages to the end even when commands carry no author time', a
   let withdrawn: string[] | null = null;
   const app = {
     genesis: { settings: {} },
-    session: { finalCommands, provisionalCommands: () => [] },
+    session: { domains: [{ domain: '/' }], finalCommands, provisionalCommands: () => [] },
     withdraw: async (ids: string[]) => { withdrawn = ids; },
     sync: async () => {},
   };
