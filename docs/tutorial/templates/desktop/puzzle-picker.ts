@@ -61,6 +61,8 @@ export function mountPuzzlePicker(
     if (busy) return;
     busy = true;
     root.setAttribute('aria-busy', 'true');
+    // The dimmed cards take no choice until this game is open; they keep the focus
+    for (const card of cards) card.setAttribute('aria-disabled', 'true');
     note.textContent = `Opening ${game.title}…`;
     try {
       await choose(game.id);
@@ -70,6 +72,7 @@ export function mountPuzzlePicker(
     } finally {
       busy = false;
       root.removeAttribute('aria-busy');
+      for (const card of cards) card.removeAttribute('aria-disabled');
     }
   }
   search.addEventListener('input', filter);
