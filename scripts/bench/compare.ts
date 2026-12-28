@@ -114,8 +114,12 @@ function samples(result: BenchResultFile): Record<string, Record<string, number[
   return out;
 }
 
-/** The metrics a release is held to; every one is lower-is-better. */
-export const GATE_METRICS = ['dataRendered', 'usable', 'canAuthor', 'requests', 'transferBytes', 'requestBytes'];
+/**
+ * The metrics a release is held to; every one is lower-is-better. Bytes are `requestBytes`, what the
+ * page and its Workers download: `transferBytes` sees only the document's own fetches, so a file that
+ * moves between the document and a Worker changes it with nothing more on the line.
+ */
+export const GATE_METRICS = ['dataRendered', 'usable', 'canAuthor', 'requests', 'requestBytes'];
 /** The load scenarios a bench `--scenarios` entry yields. */
 const YIELDS: Record<string, string[]> = {
   private: ['private', 'private-warm'],
