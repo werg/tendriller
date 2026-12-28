@@ -157,6 +157,11 @@ tendril agent run --on-demand --idle-grace 60            # start an on-demand da
 | The person wants to steer from their phone or step away | Yes, and arm `tendril session wait` (below) |
 | The same session resumes later | Reuse its page (`tendril session start` resumes it) |
 
+`tendril session start <slug>` takes a page you name instead, a new one or one that exists, and makes
+it this conversation's page. It prints what people wrote there and what to do next. Ending the session
+does not archive such a page unless it is a session page. In a container that goes away, see
+[Claude Duet](CONVERSATION_DELIVERY.md#claude-duet).
+
 Do not create a page for every message. Create it when the work begins, give the person its
 URL in your reply, and keep it current as you go. When the session ends, run
 `tendril session end` (archives the page unless pinned and releases the daemon lease).

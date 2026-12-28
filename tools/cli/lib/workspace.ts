@@ -1010,7 +1010,7 @@ export async function openWorkspace({
 }: { root?: string | null; fetch?: typeof globalThis.fetch; WebSocket?: ClientOptions['WebSocket'] } = {}) {
   if (!root) throw failure('workspace_required', 'No tendriller.json found here or in a parent folder. Run tendril workspace init --service ORIGIN --owner EMAIL in an empty folder, or cd into the workspace. To work on a page that exists already, run tendril connect PAGE_URL: its owner approves a link.', 64);
   const paths = workspacePaths(root);
-  if (existsSync(join(root, KEPT_FILE))) throw failure('workspace_is_a_copy', `${root} is the lasting copy of a workspace, not one to work in. Run \`tendril duet --folder ${root}\`: it restores the workspace on this machine's own disk and saves back here.`, 64);
+  if (existsSync(join(root, KEPT_FILE))) throw failure('workspace_is_a_copy', `${root} is the lasting copy of a workspace, not one to work in. Run \`tendril session start --folder ${root} --agent-handle <name>\` or \`tendril listen --folder ${root}\`: it restores the workspace on this machine's own disk and saves back here.`, 64);
   const config = await readJson<WorkspaceConfig>(paths.config);
   if (config?.schemaVersion !== 1 || typeof config.service !== 'string' || !config.agent?.id) {
     throw failure('workspace_state_invalid', `${paths.config} is not a Tendriller workspace file.`);

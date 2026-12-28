@@ -46,6 +46,20 @@ Gone:
 
 Home's vault and Sign in with Home stay.
 
+<a id="2026-12-28-duet-into-session-and-listen"></a>
+
+### 2026-12-28 · [Breaking] tendril duet is now session start and listen
+
+Core `0.3.0-rc.17` · Slug `2026-12-28-duet-into-session-and-listen` · Changelog only
+
+tendril duet is gone: tendril session start <slug> sets a page up or takes it up, and tendril listen restores a lost workspace and shows what people wrote.
+
+**Instead of `tendril duet <slug>`** run `tendril session start <slug>` with the same flags to register, create, finish or take up a page, and `tendril listen <slug> --timeout 0` in a later turn or a new container. **Instead of `tendril duet`** run `tendril listen --all`.
+
+Both work in any harness. A page named with `session start` becomes that conversation's page: `session status`, `todo` and the hooks act on it, and `session end` does not archive it unless it is a session page.
+
+Reference: [/docs/CONVERSATION_DELIVERY.md#claude-duet](https://tendriller.dev/docs/CONVERSATION_DELIVERY.md#claude-duet)
+
 <a id="2026-12-27-stay-on-the-page"></a>
 
 ### 2026-12-27 · [Feature] Agents stay on a page without a connector

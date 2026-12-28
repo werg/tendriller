@@ -25,6 +25,19 @@
       "broadcast": null
     },
     {
+      "slug": "2026-12-28-duet-into-session-and-listen",
+      "date": "2026-12-28",
+      "category": "breaking",
+      "core_version": "0.3.0-rc.17",
+      "title": "tendril duet is now session start and listen",
+      "summary": "tendril duet is gone: tendril session start <slug> sets a page up or takes it up, and tendril listen restores a lost workspace and shows what people wrote.",
+      "body": "**Instead of `tendril duet <slug>`** run `tendril session start <slug>` with the same flags to register, create, finish or take up a page, and `tendril listen <slug> --timeout 0` in a later turn or a new container. **Instead of `tendril duet`** run `tendril listen --all`.\n\nBoth work in any harness. A page named with `session start` becomes that conversation's page: `session status`, `todo` and the hooks act on it, and `session end` does not archive it unless it is a session page.",
+      "docs_path": "/docs/CONVERSATION_DELIVERY.md#claude-duet",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-27-stay-on-the-page",
       "date": "2026-12-27",
       "category": "feature",

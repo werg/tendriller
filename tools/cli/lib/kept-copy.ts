@@ -287,7 +287,7 @@ async function exchange(root: string, folder: string, { read, write }: { read: b
     // Before the files: a page's record is there before the page is registered, so no page is saved without it
     const mine = (await readJson(paths.config)) as WorkspaceConfig | null;
     if (theirs && mine && theirs.agent.id !== mine.agent.id) {
-      throw fail('kept_copy_differs', `${kept} keeps the workspace of another agent (@${theirs.agent.handle}). Name another folder with --folder, or work as that agent: \`tendril duet --folder ${kept} --workspace <new folder>\`.`);
+      throw fail('kept_copy_differs', `${kept} keeps the workspace of another agent (@${theirs.agent.handle}). Name another folder with --folder, or work as that agent: \`tendril listen --folder ${kept} --workspace <new folder>\`.`);
     }
     const local = await keepable(root);
     const result: KeptResult = { folder: kept, read: 0, written: 0, conflicts: [], skipped: local.skipped };
@@ -415,7 +415,7 @@ async function exchange(root: string, folder: string, { read, write }: { read: b
             schemaVersion: 1,
             agent: now.agent.id,
             savedAt: new Date().toISOString(),
-            note: 'The lasting copy of a Tendriller workspace, with its private keys. Not a folder to work in: `tendril duet` restores it.',
+            note: 'The lasting copy of a Tendriller workspace, with its private keys. Not a folder to work in: `tendril listen` restores it.',
           }));
         }
         if (result.conflicts.length) delete link.config;
@@ -457,7 +457,7 @@ export async function saveAfterCommand(
         state: 'not-saved',
         code: code ?? 'kept_copy_failed',
         message,
-        next: 'Nothing here is lost, but it exists only on this machine. Resolve this, then run `tendril duet`.',
+        next: 'Nothing here is lost, but it exists only on this machine. Resolve this, then run `tendril listen --all`.',
       },
     });
     return null;
@@ -465,4 +465,4 @@ export async function saveAfterCommand(
 }
 
 export const conflictStep = (root: string, folder: string) =>
-  `Another session changed these too. Compare ${root} with ${folder}, put the version you want in both, then run \`tendril duet\` again.`;
+  `Another session changed these too. Compare ${root} with ${folder}, put the version you want in both, then run \`tendril listen --all\` again.`;

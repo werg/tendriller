@@ -251,8 +251,12 @@ Workspace (one agent credential and signing key for many pages):
                                         one passkey for all pages), page (a passkey for this page only), off; account/page/off
                                         rebuild and republish the offer; off and remove also remove the page's passkey keyrings
   status                                Workspace, agent, grants, active pages/limit, storage and the agent program
-  session start --handle H [--bio B] [--template session] [--preset brief|chat|monitor|review] [--title T] [--goal G] [--param K=V] [--passive] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
+  session start [<slug>] --handle H [--bio B] [--template session] [--preset brief|chat|monitor|review] [--title T] [--goal G] [--param K=V] [--passive] [--no-auto-agent] [--idle-grace S]  Companion page for this agent session
                                         (CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, ANTIGRAVITY_CONVERSATION_ID, TENDRIL_SESSION or --agent-session ID); resumes if it exists
+                                        With <slug>: set up or take up that page as this conversation's page (takes page new's flags; without
+                                        --template your own source), show what people wrote and name the next step. Ending the session leaves it
+                                        --service URL --owner EMAIL register an agent where there is none; --folder DIR keeps a copy of the workspace
+                                        outside this machine (default in a Claude Duet thread: the project's shared folder)
   session status TEXT [--phase working|waiting|blocked|paused|done] [--detail D] [--progress 0..1]
   session todo add TITLE [--estimate N] | start|done|block|skip|remove ID | set JSON | list
   session point TEXT [--kind decision|finding|risk|question|note] [--severity S] [--file PATH] [--meta JSON] | event TEXT [--kind milestone|test|commit|warning|error] [--url U] [--meta JSON]
@@ -280,15 +284,11 @@ Workspace (one agent credential and signing key for many pages):
   hub runner [--actions FILE] [--scan-interval S] [--once] [--repo DIR]  Programmable per-repo host-machine runner (worktrees, metrics, human-authorized session launches)
   tunnel start <slug> --port PORT [--name ID] [--title T] [--host 127.0.0.1] [--path /] [--cmd CMD] [--handle H] [--allow-readers] [--no-auto-agent]  Tunnel any local loopback webapp E2EE into any Tendril
   tunnel list <slug>                    List live E2EE tunnels announced on a Tendril page
-  duet [<slug>] [--template NAME] [--name TITLE] [--service URL --owner EMAIL --handle H] [--bio B] [--folder DIR] [--passive] [--no-auto-agent]
-                                        For a session whose machine goes away, such as a Claude Duet thread: set up, resume and answer with one command.
-                                        Restores this agent's workspace from its lasting copy (default: the project's shared folder) or registers an agent
-                                        the first time (--service, --owner, --handle), creates or finishes the page (takes page new's flags), listens,
-                                        shows what people wrote meanwhile and names the next step. Every later command saves back to the copy
-  listen [<slug|id>] [--timeout S] [--replay-pending] [--no-auto-agent]
+  listen [<slug|id>] [--timeout S] [--replay-pending] [--no-auto-agent] [--folder DIR] | --all
                                         Wait until a person writes to a page, print what they did and exit (default 1800 s; 0 checks once).
                                         Works on every page, whatever its app; nothing written between two calls is missed.
                                         --replay-pending returns the last batch again when its output was lost
+                                        Where this machine lost its workspace, it is restored from the kept copy first. --all checks every page once
   listen [<slug|id>] --stay [--say TEXT|-] [--round N] [--for 2h|always] [--timeout S] | --leave [--say TEXT|-]
                                         Stay on a page where nothing can wake this conversation: one round of listening, then the next command to run.
                                         --say posts in the page's chat first. Ends with --leave, when another conversation takes over, or when nobody
@@ -389,10 +389,9 @@ const flagsByCommand: Record<string, string[]> = {
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
   home: ['org', 'handle', 'slug', 'title', 'folder', 'notes', 'no-publish'],
-  session: ['page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'passive', 'no-auto-agent', 'idle-grace'],
+  session: ['folder', 'service', 'owner', 'name', 'icon', 'theme-color', 'subdomain', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'page', 'agent-session', 'template', 'preset', 'title', 'goal', 'param', 'params', 'handle', 'bio', 'agent-handle', 'agent-bio', 'host', 'harness', 'status', 'phase', 'detail', 'progress', 'kind', 'id', 'url', 'note', 'meta', 'severity', 'file', 'unit', 'group', 'estimate', 'options', 'to', 'timeout', 'replay-pending', 'keep', 'summary', 'eager', 'portable', 'local', 'repo', 'cli', 'every', 'passive', 'no-auto-agent', 'idle-grace'],
   hub: ['page', 'slug', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'name', 'title', 'description', 'goal', 'host', 'harness', 'channel', 'room', 'rooms', 'ui-branch', 'repo', 'repos', 'link-repos', 'path', 'role', 'remote', 'phase', 'status', 'detail', 'progress', 'summary', 'id', 'target-date', 'done', 'kind', 'spec', 'caption', 'to', 'data', 'timeout', 'machine', 'prompt', 'actions', 'scan-interval', 'once', 'cli', 'passive', 'no-auto-agent', 'local', 'with-preview', 'arg', 'payload', 'port', 'cmd', 'allow-readers'],
-  listen: ['timeout', 'replay-pending', 'stay', 'round', 'for', 'say', 'leave', 'no-auto-agent', 'agent-session', 'cli'],
-  duet: ['folder', 'service', 'owner', 'handle', 'bio', 'template', 'preset', 'param', 'params', 'name', 'icon', 'theme-color', 'subdomain', 'agent-handle', 'agent-bio', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'passive', 'no-auto-agent', 'repo', 'cli'],
+  listen: ['all', 'folder', 'timeout', 'replay-pending', 'stay', 'round', 'for', 'say', 'leave', 'no-auto-agent', 'agent-session', 'cli'],
   tunnel: ['page', 'port', 'name', 'title', 'host', 'path', 'cmd', 'handle', 'allow-readers', 'no-auto-agent'],
   info: ['show-url'], meta: [], release: [], link: [], notify: ['title', 'body', 'path', 'tag', 'badge'],
   feedback: ['title', 'description', 'kind', 'severity', 'tool', 'command', 'page', 'error-code', 'repro', 'server', 'forward', 'limit'],
@@ -407,7 +406,7 @@ const arity: Record<string, [number, number]> = { bench:[1,1],up:[0,1],down:[0,1
   events: [0, 0], watch: [0, 0], logs: [0, 0], signal: [2, 2], topic: [1, 1], sql: [1, 2], reducers: [0, 3], admission: [0, 2], groups: [0, 3], simulate: [1, 2],
   blueprint: [1, 2], forks: [0, 1], content: [2, 3], definition: [0, 0], publication: [0, 0],
   guide: [0, 0], probe: [0, 0], join: [0, 1], connect: [0, 1], handoff: [2, 2],
-  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], duet: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
+  readiness: [0, 0], service: [0, 0], broadcasts: [0, 0], changelog: [0, 0], upgrade: [0, 0], host: [1, 2], workspace: [1, 2], page: [1, 3], source: [2, 4], pages: [0, 0], template: [1, 2], team: [1, 4], action: [1, 2], home: [0, 2], session: [1, 64], hub: [1, 64], tunnel: [1, 2], listen: [0, 1], agent: [1, 1], connection: [1, 2], 'mcp-stdio': [0, 0],
   info: [0, 0], meta: [1, 1], release: [0, 0], link: [1, 2], notify: [0, 0], activity: [0, 0], remove: [0, 0], feedback: [0, 1], share: [1, 2], os: [1, 66] };
 const workspaceFree = new Set(['guide', 'probe', 'handoff', 'readiness', 'service', 'broadcasts', 'changelog', 'upgrade', 'verify', 'feedback', 'host', 'share']);
 
@@ -792,6 +791,13 @@ async function workspaceCommand(
     if ((action === 'install' || action === 'hooks-config') && (flags.portable || (action === 'install' && !flags.local)) && !resolvedRoot) {
       // Both read only the folder: there is no workspace to open
       return sessionCommand({ root: process.cwd(), paths: { secret: '' }, config: { agent: {} } } as unknown as Workspace, args, flags, { signal });
+    }
+    if (action === 'start') {
+      if (args.length > 2) throw invalid('Use tendril session start [<slug>] [--template NAME]');
+      const given = flags.service === undefined ? flags : { ...flags, service: publicServiceOrigin(flags.service) };
+      const { startSessionCommand } = await import('./take-up.ts');
+      return startSessionCommand({ ...(args[1] === undefined ? {} : { slug: args[1] }), flags: given, workspaceDir: resolvedRoot ?? undefined, signal,
+        run: (root, name, words, flagsOfIt) => workspaceCommand(name, words, flagsOfIt, signal, emit, { workspaceDir: root }) });
     }
     const ws = await openWorkspace({ root: resolvedRoot });
     return sessionCommand(ws, args, flags, { signal });
@@ -1336,16 +1342,21 @@ async function workspaceCommand(
     finally { await Promise.allSettled([pages.wasm?.close(), ...[...attached.values()].map(entry => entry.detach())]); }
     return undefined;
   }
-  if (command === 'duet') {
-    if (flags.service !== undefined) flags = { ...flags, service: publicServiceOrigin(flags.service) };
-    return (await import('./duet.ts')).duetCommand({ args, flags, workspaceDir, signal,
-      run: root => (name, words, given) => workspaceCommand(name, words, given, signal, emit, { workspaceDir: root }) });
-  }
-  const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
   if (command === 'listen') {
+    // In a new container the workspace comes back from its lasting copy first (take-up.ts)
+    const { hearAll, takeUpWorkspace } = await import('./take-up.ts');
+    const taken = await takeUpWorkspace({ flags, ...(args[0] === undefined ? {} : { slug: args[0] }), workspaceDir, signal });
+    const workspace = await openWorkspace({ root: taken.root });
+    const restored = taken.state === 'restored';
+    const staying = flags.stay || flags.leave;
+    if (flags.all) {
+      if (args.length || staying || flags.timeout !== undefined || flags['replay-pending']) throw invalid('--all checks every page once: give it no page, --stay, --timeout or --replay-pending');
+      const all = await hearAll(workspace, { restored, flags, signal,
+        run: (name, words, given) => workspaceCommand(name, words, given, signal, emit, { workspaceDir: taken.root }) });
+      return { ...(taken.folder ? { kept: await taken.kept() } : {}), ...all };
+    }
     const [{ sessionIdFrom }, { importSharedKitModule }] = await Promise.all([import('./companion.ts'), import('./template-registry.ts')]);
     const page = await workspace.page(args[0]);
-    const staying = flags.stay || flags.leave;
     for (const name of ['say', 'round', 'for'] as const) if (flags[name] !== undefined && !staying) throw invalid(`--${name} goes with --stay`);
     if (staying && flags['replay-pending']) throw invalid('With --stay, ask for the earlier round again: --round with its number');
     const options: Parameters<typeof listenToPage>[3] = { signal, sessionId: sessionIdFrom(flags), attach: (ref, options) => attachPage(workspace, ref, options),
@@ -1357,7 +1368,17 @@ async function workspaceCommand(
             role: 'session', topics: ['chat'], state: 'listening', route: 'listen', ...options });
         } catch { return null; } // a page session without presence still hears
       } };
-    if (!staying) return listenToPage(workspace, page, flags, options);
+    // After a restore, what the earlier session read last comes again: it may have ended before it answered
+    const report = async <T extends object>(result: T) => {
+      await saveAfterCommand(taken.root);
+      return restored ? { restored: true, ...result } : result;
+    };
+    if (!staying) {
+      const result = await listenToPage(workspace, page, restored ? { ...flags, 'replay-pending': true } : flags, options);
+      return report(restored && result.heard.length
+        ? { ...result, mayBeAnswered: true, next: `An earlier session may have answered some of this: look at the page first. ${result.next}` }
+        : result);
+    }
     let say: string | undefined = flags.say;
     if (say === '-') {
       say = '';
@@ -1365,8 +1386,9 @@ async function workspaceCommand(
       say = say.trim();
     }
     if (say !== undefined && (!say.trim() || say.length > 8000)) throw invalid('--say takes 1 to 8000 characters');
-    return (await import('./stay-listening.ts')).stayOnPage(workspace, page, flags, { ...options, ...(say === undefined ? {} : { say }), handle: page.handle ?? workspace.config.agent.handle });
+    return report(await (await import('./stay-listening.ts')).stayOnPage(workspace, page, flags, { ...options, ...(say === undefined ? {} : { say }), handle: page.handle ?? workspace.config.agent.handle }));
   }
+  const workspace = await openWorkspace({ root: resolveWorkspaceRoot({ workspaceDir }) });
   if (command === 'status') return describeWorkspace(workspace, { signal });
   if (command === 'pages') return listPages(workspace, flags, { signal });
   if (command === 'page') {
@@ -2545,8 +2567,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   const builds = cmd === 'up' || (cmd === 'host' && ['init', 'upgrade'].includes(args[0] ?? '')) || (cmd === 'page' && ['new', 'init', 'publish', 'build', 'sync-template', 'fork', 'export', 'restore'].includes(args[0] ?? ''))
     || (cmd === 'source' && ['push', 'publish', 'checkout', 'export', 'mirror'].includes(args[0] ?? ''))
     || (cmd === 'workspace' && ['upgrade', 'export'].includes(args[0] ?? ''))
-    // `duet`, `session start` and `hub init` build and publish the page they create
-    || cmd === 'duet'
+    // `session start` and `hub init` build and publish the page they create
     || (cmd === 'session' && args[0] === 'start')
     || (cmd === 'hub' && (args[0] === 'init' || args[0] === 'tool' && ['sync', 'run'].includes(args[1] ?? '')));
   // `connect` waits for a person by itself (--wait), then joins and opens the page
@@ -2737,9 +2758,9 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
     throw error;
   } finally {
     stopLimit();
-    // `duet` saves by itself; a hook runs on every prompt and changes nothing worth keeping
+    // A hook runs on every prompt and changes nothing worth keeping
     const elsewhere = attach || management || desktop || flags.url !== undefined || (!session && workspaceFree.has(cmd));
-    if (!elsewhere && cmd !== 'duet' && !(cmd === 'session' && args[0] === 'hook')) {
+    if (!elsewhere && !(cmd === 'session' && args[0] === 'hook')) {
       await (async () => saveAfterCommand(resolveWorkspaceRoot({ workspaceDir })))().catch(() => {});
     }
     process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);

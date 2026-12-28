@@ -154,7 +154,7 @@ export function listeningSteps(
   { slug, id, service, command }: { slug: string; id: string; service: string; command?: string },
 ) {
   const wakes: Record<string, string> = {
-    'claude-cloud': `This cloud session pauses when it is idle, which ends any command here. To be woken, use the Tendriller connector (${service}/mcp, added once in claude.ai connector settings): call wait_for_messages({"page":"${id}"}). Where it answers with a task, the task ending can start the session again; once a rehearsal showed that on this host, leave the page and end your turn instead of staying.`,
+    'claude-cloud': `This cloud session pauses when it is idle, which ends any command here. To be woken, use the Tendriller connector (${service}/mcp, added once in claude.ai connector settings): call wait_for_messages({"page":"${id}"}). If you have no such tool, ask the person once to add ${service}/mcp as a custom connector and sign in. Where the call answers with a task, the task ending can start the session again. That is not established for Claude Duet: until a rehearsal showed it on this host, stay on the page as well.`,
     'claude-code': `Its exit starts this conversation again with what the person wrote.`,
     codex: 'To be woken instead of staying, supervise consumers/codex-queue.mjs (docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge).',
     antigravity: 'To be woken instead of staying, supervise consumers/antigravity-bridge.mjs (docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge).',
@@ -270,7 +270,7 @@ export async function beginListening(
     const { holdsPrivateFiles } = await import('./kept-copy.ts');
     if (!await holdsPrivateFiles(workspace.paths.agent)) {
       return refuse('workspace-not-private', `The workspace is in a folder that cannot keep files private to this user (${workspace.root}), so its agent program does not run there.`, [
-        `Run \`tendril duet ${slug} --folder ${quoted(workspace.root)}\`: it works on this machine's own disk and keeps this folder as the lasting copy.`,
+        `Run \`tendril session start ${slug} --folder ${quoted(workspace.root)}\`: it works on this machine's own disk and keeps this folder as the lasting copy.`,
         `Move the workspace to a folder on this machine's own disk, then run the same command again.`,
       ]);
     }

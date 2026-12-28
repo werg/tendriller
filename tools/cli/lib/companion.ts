@@ -18,6 +18,7 @@ import type { AttachedSession } from './agent.ts';
 import type { Flags } from './args.ts';
 import { beginListening, confirmListening } from './page-listening.ts';
 import { createPageFromTemplate, detectRepoRoot, findSessionInstance, listInstances, listTemplates, rawParams } from './page-publish.ts';
+import { readInstance } from './template-registry.ts';
 import {
   acquireLease,
   ensureAgentRunning,
@@ -73,6 +74,8 @@ export interface SessionRecord {
   checkedAt?: number;
   delivered?: string[];
   hub?: HubLink;
+  /** `session start <slug>` named this page: it is this conversation's page, made for it or not. */
+  named?: boolean;
 }
 
 /** The JSON a harness writes to a hook's stdin; hosts differ in which fields they send. */
@@ -95,6 +98,8 @@ export interface HookInput {
 export interface CompanionRef {
   slug: string;
   session?: { id?: string } | null;
+  /** A page that is not a session's own dashboard: ending the conversation leaves it as it is. */
+  lasting?: boolean;
 }
 
 interface HookEntry {
@@ -196,12 +201,36 @@ export async function writeSessionRecord(workspace: Workspace, id: string, recor
 const readRecord = readSessionRecord;
 const writeRecord = writeSessionRecord;
 
+/** The page of a conversation: the one it named with `session start <slug>`, else the one made for it. */
+async function conversationPage(workspace: Workspace, id: string): Promise<CompanionRef | null> {
+  const record = await readRecord(workspace, id);
+  if (!record?.named || !record.slug) return findSessionInstance(workspace.root, id);
+  const instance = await readInstance(workspace.root, record.slug);
+  return { slug: record.slug, ...(instance?.session ? {} : { lasting: true }) };
+}
+
+/** `session start <slug>`: the named page is this conversation's page from now on. */
+export async function nameSessionPage(workspace: Workspace, flags: Flags, page: { slug: string; pageUrl: string }): Promise<string | null> {
+  const id = sessionIdFrom(flags);
+  if (!id) return null;
+  const host = flags.host ?? detectHost();
+  const { endedAt: _ended, ...previous } = (await readRecord(workspace, id)) ?? { id };
+  const same = previous.slug === page.slug;
+  await writeRecord(workspace, id, {
+    ...previous, id, host, cwd: process.cwd(), slug: page.slug, pageUrl: page.pageUrl, named: true,
+    startedAt: (same && previous.startedAt) || new Date().toISOString(),
+    delivered: (same && previous.delivered) || [],
+  });
+  await acquireLease(workspace, { sessionId: id, host, slug: page.slug }).catch(() => {});
+  return id;
+}
+
 /** The companion page instance for --page, --agent-session or this shell's session. */
 async function companionPage(workspace: Workspace, flags: Flags): Promise<CompanionRef> {
   if (flags.page) return { slug: (await workspace.page(flags.page)).slug };
   const id = sessionIdFrom(flags);
   if (!id) throw fail('session_required', 'Name the page with --page SLUG or the session with --agent-session ID (Claude Code sets CLAUDE_CODE_SESSION_ID, Codex sets CODEX_THREAD_ID, Antigravity sets ANTIGRAVITY_CONVERSATION_ID).');
-  const instance = await findSessionInstance(workspace.root, id);
+  const instance = await conversationPage(workspace, id);
   if (!instance) throw fail('session_page_missing', 'This session has no companion page yet. Start one with tendril session start --title "…" when real work begins.');
   return instance;
 }
@@ -281,7 +310,7 @@ async function startSession(workspace: Workspace, flags: Flags, signal?: AbortSi
     confirm: (page, listening) => confirmListening(page, listening, { signal, attach: (ref, options) => attachPage(workspace, ref, options) }),
   });
   const prev = await readRecord(workspace, id);
-  const { endedAt: _clearedEnd, ...prevActive } = prev ?? {};
+  const { endedAt: _clearedEnd, named: _named, ...prevActive } = prev ?? {};
   const record: SessionRecord = {
     ...prevActive, id, host, cwd, slug: created.slug, pageUrl: created.page_url,
     startedAt: created.session?.startedAt ?? new Date().toISOString(),
@@ -568,12 +597,12 @@ async function endSession(
   { sessionId }: { sessionId?: string } = {},
 ) {
   const summary = flags.summary ?? 'Session ended';
-  const written = await withCompanion(workspace, page.slug, async c => {
+  const written = page.lasting ? 'unchanged' as const : await withCompanion(workspace, page.slug, async c => {
     await c.status(summary, { phase: 'ended' });
     await c.session({ state: 'ended' });
     return true;
   }, { signal }).catch((error: { code?: string }) => error.code ?? 'failed');
-  const archived = flags.keep ? { action: 'kept' } : await archivePage(workspace, page.slug, signal);
+  const archived = flags.keep || page.lasting ? { action: 'kept' } : await archivePage(workspace, page.slug, signal);
   const resolvedId = sessionId ?? sessionIdFrom(flags) ?? page.session?.id ?? null;
   if (resolvedId) {
     const prev = (await readRecord(workspace, resolvedId)) ?? { id: resolvedId, delivered: [] };
@@ -751,7 +780,7 @@ export async function harnessHook(
   const sessionId = rawId && SESSION_ID.test(rawId) ? rawId : sessionIdFrom(flags);
   if (!sessionId) return undefined;
   try {
-    const instance = await findSessionInstance(workspace.root, sessionId);
+    const instance = await conversationPage(workspace, sessionId);
     const existingRecord = await readRecord(workspace, sessionId);
     const hubSession = existingRecord?.hub && typeof existingRecord.hub === 'object' ? existingRecord.hub : null;
     const sessionEnded = Boolean(existingRecord?.endedAt);

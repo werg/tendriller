@@ -242,7 +242,7 @@ test('no command works in the copy itself', async (t) => {
   await writeKeptCopy(one, folder);
   assert.equal(findWorkspace({ cwd: join(folder, 'pages/notes'), env: {} }), null);
   assert.equal(findWorkspace({ cwd: join(one, 'pages/notes'), env: {} }), one);
-  await assert.rejects(openWorkspace({ root: folder }), { code: 'workspace_is_a_copy', message: /tendril duet --folder/u });
+  await assert.rejects(openWorkspace({ root: folder }), { code: 'workspace_is_a_copy', message: /tendril listen --folder/u });
 });
 
 test('page registrations join: an own change wins, a removal on either side goes, one slug for two pages is a clash', () => {
