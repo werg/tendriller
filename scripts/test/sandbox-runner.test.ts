@@ -60,6 +60,8 @@ function fakeSession({
   const ran: FakeUpdate[] = [];
   const reader = {
     genesis: { settings: {} },
+    // A run asks a view of the page which topics it may write
+    async readView() { return { topics: [] as string[], query: async () => null, release() {} }; },
     async query(_topic: string, input?: unknown) {
       const request = input as { query?: string; arguments?: { path?: string } } | undefined;
       const path = request?.arguments?.path;
@@ -99,7 +101,7 @@ function fakeSession({
       return { outcomes, states };
     },
     async branch() {
-      return { query: reader.query, submit, async close() {} };
+      return { query: reader.query, readView: reader.readView, submit, async close() {} };
     },
   };
   return { session: fake<Parameters<typeof runSandboxTestSuite>[0]>(session), ran };
@@ -266,6 +268,7 @@ test('an incremental rebuild drops what a writeTree changed from its cache, and 
       reads.push(path);
       return { base64: Buffer.from(drive[path]).toString('base64'), eof: true };
     },
+    async readView() { return { topics: [] as string[], query: async () => null, release() {} }; },
     async submit() { return { materialized: async () => ({ outcome: 'accepted' }) }; },
   });
   const hmr = createIncrementalHmrSession(session, { topic: 'os/dev', importmapPath: '' });

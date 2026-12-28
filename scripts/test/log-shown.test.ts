@@ -105,13 +105,13 @@ test('a page checks another page\'s signed rows in its own program and takes eac
       assert.equal((await op.materialized()).outcome, 'accepted');
     }
     const rows = [{ path: ['topic', 'ballots', 'yes'], taker: ['topic', 'board'] }];
-    const shown = await until('rows', [poll.app], () => reader.session.show('app', rows, { as: 'poll' }));
+    const shown = await until('rows', [poll.app], () => reader.session.show('/', rows, { as: 'poll' }));
     const take = async () => (await (await admin.session.submit({ updates: [{ topic: 'board', command: 'take', input: null }], shown })).materialized());
 
     // Nobody's rows count before an administrator says whose do
     assert.equal((await take()).outcome, 'rejected');
-    await assert.rejects(visitor.session.setSource('poll', { logId: poll.app.logId, domain: 'app' }, { for: 'app' }));
-    await admin.session.setSource('poll', { logId: poll.app.logId, domain: 'app' }, { for: 'app' });
+    await assert.rejects(visitor.session.setSource('poll', { logId: poll.app.logId, domain: '/' }, { for: '/' }));
+    await admin.session.setSource('poll', { logId: poll.app.logId, domain: '/' }, { for: '/' });
 
     const taken = await take();
     assert.equal(taken.outcome, 'accepted', taken.rejectionCode ?? undefined);

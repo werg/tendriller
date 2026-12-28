@@ -724,11 +724,17 @@ export function createOsBridge(
     { cwd = '/mnt/shared', env = null, preview = false, branch = null, json = false, operationId, writes, also, signal = null, terminal = null }: OsRunOptions = {},
   ): Promise<OsRunResult> => {
     const { runOnOs } = await import('../contract/os-run.ts');
-    const done = await runOnOs((branch ?? session) as unknown as Parameters<typeof runOnOs>[0], {
+    // The app may have a query of its own under the OS topic's name: the run's receipt is read from the topic
+    const on = branch ?? (canQueryTopic(topic) ? session : new Proxy(session, { get: (target, key) => {
+      const value: unknown = key === 'query' ? singleQuery : Reflect.get(target, key, target);
+      return typeof value === 'function' && key !== 'query' ? value.bind(target) : value;
+    } }));
+    const vars = { ...(asksForRoot(String(cmd)) ? ROOT_VOTE_ENV : {}), ...env };
+    const done = await runOnOs(on as unknown as Parameters<typeof runOnOs>[0], {
       name: topic.slice('os/'.length),
       ...(terminal ? { argv: terminal, terminal: true } : { cmd: String(cmd) }),
       cwd,
-      env: { ...(asksForRoot(String(cmd)) ? ROOT_VOTE_ENV : {}), ...env },
+      env: Object.keys(vars).length > 0 ? vars : null,
       preview,
       ...(operationId === undefined ? {} : { operationId }),
       ...(writes ? { writes } : {}),

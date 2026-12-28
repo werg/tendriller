@@ -93,6 +93,7 @@ export interface StoppableSession {
     retry(id: string): Promise<StoppableOperation | null>;
   };
   readonly stopped?: PageStops;
+  readonly stoppedCommands?: PageStops['list'];
   readonly logId?: string;
   readonly publicKeyHex?: string;
   sync?(): Promise<void>;
@@ -251,6 +252,8 @@ export function withStops<S extends object>(raw: S): S & { readonly stopped: Pag
 
   const own: StoppableSession = {
     stopped,
+    // Chronolog OS asks a client of the owner for the stops here: it cannot read the members of one itself
+    ...(isNative(session) ? {} : { stoppedCommands: stopped.list }),
     ...(session.submit ? { submit: submission => send(submission, () => session.submit!.call(session, submission)) } : {}),
     ...(session.write ? {
       write: (topic, command, input, options) => send(

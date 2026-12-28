@@ -54,24 +54,26 @@ async function openPage(t: TestContext) {
   const stop = serveLogApplication(worker, port1 as unknown as LogOwnerPort, { access: 'write', extensions: stopExtensions(worker) });
   const tab = await connectLogApplication(port2 as unknown as LogOwnerPort);
   t.after(() => { tab.close(); stop(); port1.close(); port2.close(); });
-  return { app: pageSession(app), tab: pageSession(tab) };
+  return { log: app, app: pageSession(app), tab: pageSession(tab) };
 }
 
 const bridge = (session: unknown) => createOsBridge(session as BridgeSession, { topic: 'os/dev' });
 const failureOf = (promise: Promise<unknown>): Promise<CodedError> => promise.then(() => assert.fail('it did not fail'), (error: CodedError) => error);
 
 test('a stopped page answers every write, and only a moderator frees it', { timeout: 120_000 }, async t => {
-  const { app, tab } = await openPage(t);
+  const { log, app, tab } = await openPage(t);
   assert.deepEqual(await app.stopped.list(), []);
   assert.equal((await bridge(app).run('echo ready > /mnt/ready', { cwd: '/mnt' })).exitCode, 0);
 
-  // A command tried here first is not recorded: the page goes on, and the words say so
-  const faulted = await failureOf(bridge(app).run(STOPS, { cwd: '/mnt' }));
+  // A command on a branch is not recorded: the page goes on, and the words say so
+  const branch = await log.branch();
+  const faulted = await failureOf(bridge(app).run(STOPS, { cwd: '/mnt', branch }));
   assert.equal(faulted.code, 'OS_RUN_FAULT');
   assert.doesNotMatch(faulted.message, /Command status unknown/u, 'its outcome is known');
   assert.deepEqual(await app.stopped.list(), []);
+  branch.close();
 
-  // One recorded without that holds the page
+  // One on the page is sent while it runs, and holds the page
   const op = await app.submit({
     operationId: 'stops',
     updates: [{ topic: 'os/dev', command: 'run', input: { command: { cmd: STOPS, cwd: '/mnt' } } }],

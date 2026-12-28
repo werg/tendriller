@@ -9,11 +9,11 @@ checks them before it uses them (Chronolog's `docs/SHOWN.md`).
 ```js
 // On the source page: rows of a domain, under the newest state its signers signed.
 // `taker` names the topic that may use a row, once. Null while nothing signed can be shown yet.
-const shown = await session.show('app',
+const shown = await session.show('/',
   [{ path: ['topic', 'ballots', 'yes'], taker: ['topic', 'board'] }], { as: 'poll' });
 
 // On the receiving page: an administrator says once whose rows count, and for which domain
-await session.setSource('poll', { logId: '<poll log id>', domain: 'app' }, { for: 'app' });
+await session.setSource('poll', { logId: '<poll log id>', domain: '/' }, { for: '/' });
 
 // A write carries the rows; anyone who may write can bring them
 await session.submit({ updates: [{ topic: 'board', command: 'take', input: null }], shown });

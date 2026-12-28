@@ -53,7 +53,9 @@ test('a device that kept the page opens without the log service and catches up i
   assert.equal(again.joined, false);
   assert.deepEqual((again.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept'], 'it shows what it kept at once');
   assert.ok(again.app.isAdministrator());
-  // Its catch-up sync is in flight, held at the service, until the service answers
+  // Its catch-up sync is in flight, held at the service, until the service answers. It asks once its
+  // request is signed, which the open does not wait for
+  for (const until = Date.now() + 10_000; held.requests.length === 0 && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, 10));
   assert.ok(held.requests.length > 0, 'the catch-up sync was started');
   held.open();
   assert.deepEqual(await again.background, { failures: [] });
