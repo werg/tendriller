@@ -415,6 +415,62 @@ function normalizeLintReport(rawLint: unknown): SandboxLintReport | null {
 }
 
 /**
+ * The Worker a page with a domain module and no Worker of its own is built with, serving the
+ * domain's definition; null when the page needs none. Both builders compile it: without it a
+ * domain that only the Worker would import is in no build, and the page has no commands.
+ * `has` answers for the page's source files; `worker` is tendril.json's `worker`.
+ */
+export function generatedPageWorker(has: (path: string) => boolean, worker: unknown): string | null {
+  if (typeof worker === 'string' || has('worker.ts') || has('worker.mjs')) return null;
+  const domain = has('domain.ts') ? 'domain.ts' : has('domain.mjs') ? 'domain.mjs' : null;
+  if (domain === null) return null;
+  const extensions = has('worker-extensions.ts') ? 'worker-extensions.ts' : has('worker-extensions.mjs') ? 'worker-extensions.mjs' : null;
+  const options = worker && typeof worker === 'object' && !Array.isArray(worker)
+    ? Object.entries(worker).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},\n`).join('')
+    : '';
+  return `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\n` +
+    `import * as domain from './${domain}';\n` +
+    (extensions ? `import registerExtensions from './${extensions}';\n` : '') +
+    `servePageWorker({\n` +
+    `  definition: domain.definition,\n` +
+    `  imports: domain.imports,\n` +
+    `  topics: domain.topics,\n` +
+    `  groups: domain.groups,\n` +
+    `  observations: domain.observations ?? null,\n` +
+    `${options}${extensions ? '  extensions: registerExtensions,\n' : ''}});\n`;
+}
+
+/**
+ * `sourceFiles` with the Worker the page is built with when it has a domain module and no Worker
+ * (`generatedPageWorker`). With `head` and no files: the committed ones, where the page needs it.
+ */
+async function withPageWorker(
+  session: SandboxSession | SandboxBranch,
+  sourceFiles: SandboxSourceFiles | null,
+  { head }: { readonly head: boolean },
+): Promise<SandboxSourceFiles | null> {
+  let files: SandboxSourceFiles | null = sourceFiles && Object.keys(sourceFiles).length ? sourceFiles : null;
+  const log = session as Partial<SourceSession>;
+  if (!files) {
+    if (!head || typeof log.extensions?.call !== 'function' || typeof log.content?.get !== 'function') return sourceFiles;
+    const { createSourceRepo } = await import('./source.ts');
+    const repo = createSourceRepo(log as SourceSession);
+    const read = async (path: string) => repo.read(null, path).catch(() => null);
+    if (!await read('tendril.json') || !(await read('domain.ts') || await read('domain.mjs'))) return sourceFiles;
+    files = Object.fromEntries([...(await repo.readAllFiles()).files].map(([path, file]) => [path, file.bytes]));
+  }
+  const own = files;
+  const manifest = own['tendril.json'];
+  if (manifest === undefined) return sourceFiles;
+  let worker: unknown;
+  try {
+    worker = (JSON.parse(typeof manifest === 'string' ? manifest : new TextDecoder().decode(manifest)) as { worker?: unknown }).worker;
+  } catch { return sourceFiles; } // the build reports it
+  const generated = generatedPageWorker(path => Object.hasOwn(own, path), worker);
+  return generated === null ? sourceFiles : { ...own, 'worker.mjs': generated };
+}
+
+/**
  * Core portable on-sandbox Tendriller page build runner (`tendriller-page-build/v3-wasm`).
  * `prepareEntries(entries)` builds `{ files, assets, treeRoot, tree, blobs }`.
  *
@@ -444,6 +500,7 @@ export async function runSandboxPageBuild(session: SandboxSession | SandboxBranc
   if (sourceFiles || fromSource) {
     const { composeSessionFiles } = await import('./source-upstreams.ts');
     sourceFiles = await composeSessionFiles(session, sourceFiles, { head: fromSource });
+    sourceFiles = await withPageWorker(session, sourceFiles, { head: fromSource });
     if (fromSource && sourceFiles) pageDir = '/mnt/src';
   }
   // A branch cannot branch again: a preview given one builds on it, and leaves it open

@@ -42,6 +42,7 @@ import {
   createIncrementalHmrSession,
   DEFAULT_SDK_IMPORTMAP_PATH,
   inspectPageAstOnSandbox,
+  generatedPageWorker,
   runSandboxPageBuild,
   SANDBOX_BUILD_PROTOCOL,
 } from '../contract/sandbox-tools.ts';
@@ -74,6 +75,7 @@ export {
   createSlsaBuildProvenance,
   DEFAULT_SDK_IMPORTMAP_PATH,
   defaultRuntimeImportmap,
+  generatedPageWorker,
   generateEncryptedPublicShell,
   interpolateHtml,
   kitImportProblem,

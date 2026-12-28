@@ -403,24 +403,9 @@ export async function buildPublicSnapshot({
     // worker.mjs is omitted, which omits `imports`, `topics`, `groups`, `observations`, and
     // declarative `worker` options needed by `--browser-first` pages. Provide the full
     // declarative Worker source before invoking tendril-build.wasm so Oxc rewrites its imports.
-    const domainFile = files.has('page/domain.ts') ? 'domain.ts' : files.has('page/domain.mjs') ? 'domain.mjs' : null;
-    if (!workerPath && !detectedWorker && domainFile) {
-      const extraLines = workerConfig
-        ? Object.entries(workerConfig).map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)},\n`).join('')
-        : '';
-      const generatedWorker =
-        `import { servePageWorker } from '@tendriller/kit/helpers/page-worker';\n` +
-        `import * as domain from './${domainFile}';\n` +
-        (extFile ? `import registerExtensions from './${extFile}';\n` : '') +
-        `servePageWorker({\n` +
-        `  definition: domain.definition,\n` +
-        `  imports: domain.imports,\n` +
-        `  topics: domain.topics,\n` +
-        `  groups: domain.groups,\n` +
-        `  observations: domain.observations ?? null,\n` +
-        `${extraLines}${extFile ? '  extensions: registerExtensions,\n' : ''}});\n`;
-      files.set('page/worker.mjs', new TextEncoder().encode(generatedWorker));
-    }
+    const { generatedPageWorker } = await import('@tendriller/core/sandbox-build');
+    const generated = generatedPageWorker(path => files.has('page/' + path), manifest.worker);
+    if (generated !== null) files.set('page/worker.mjs', new TextEncoder().encode(generated));
     const job = { files, runtime: sdk, configuration, signal, wasm };
     let result;
     if (cache) {

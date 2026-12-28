@@ -303,3 +303,55 @@ test('private /src read, write-through edit, and in-log auto rebuild work end-to
     await app.close();
   }
 });
+
+test('an in-log build compiles a domain.ts its page never imports, so the private release registers the page’s definition', async () => {
+  const shellWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('chronolog-shell.wasm')));
+  const builderWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('tendril-build.wasm')));
+  const [
+    { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService },
+    { MemoryBytesStore, seedStandardModules },
+    { createOs },
+    { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, packageEncryptedSandboxBuild },
+  ] = await Promise.all([
+    import('@chronolog/peer-session'),
+    import('@chronolog/peer-session/kernel'),
+    importWasmOsModule('os.mjs'),
+    import('@tendriller/core/sandbox-build'),
+  ]);
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
+  const owner = createLogIdentity();
+  const groupId = 'c'.repeat(64);
+  const epochKey = generateEpochKey();
+  const genesis = await createLog(host, {
+    creator: owner, creatorAccountId: 'owner-domain-build',
+    settings: { '/': { readers: { group: groupId } } },
+    initialGroups: [groupEpoch(groupId, epochKey)],
+  });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  try {
+    app.session.setGroupKey(groupId, epochKey);
+    await app.sync();
+    const std = await seedStandardModules(app.cas);
+    await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std });
+    await createOs(app, { name: 'dev', drive: 'vfs', shellWasmBytes });
+    await installSandboxBuilder(app, { topic: 'os/dev', wasmBytes: builderWasmBytes });
+    await installTendrillerSdkPackage(app, { topic: 'os/dev', baseUrl: '/_tendril/sdk' });
+    const built = await buildPageOnSandbox(app, {
+      topic: 'os/dev', pageDir: '/mnt/src', outDir: '/mnt/dist', preview: true, minify: true, lint: true,
+      sourceFiles: {
+        'tendril.json': encoder.encode(JSON.stringify({ format: 'tendriller-page/v1', name: 'notes-like', entry: 'page.ts', html: 'index.html' })),
+        'index.html': encoder.encode('<!doctype html><html><body><script type="module" src="./page.mjs"></script></body></html>'),
+        'page.ts': encoder.encode('export function mount(): number { return 1; }\n'),
+        // Only the Worker imports this, and the page names no Worker
+        'domain.ts': encoder.encode('export const definition: { id: string } = { id: "notes-like" };\n'),
+      },
+    });
+    assert.equal(built.ok, true, `Expected build ok, got: ${JSON.stringify(built)}`);
+    const packaged = await packageEncryptedSandboxBuild(built, { configuration: { applicationId: 'app' }, params: {}, pageName: 'x', entry: 'page.ts' });
+    const files = new Map(packaged.encryptedFiles.map(f => [f.path, decoder.decode(f.bytes)]));
+    assert.match(files.get('domain.mjs') ?? '', /notes-like/u);
+    assert.match(files.get('app.mjs') ?? '', /registerDefinition\(__domain\.definition\)/u);
+  } finally {
+    await app.close();
+  }
+});
