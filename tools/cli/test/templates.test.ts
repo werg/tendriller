@@ -431,8 +431,8 @@ test('a declarative page\'s declared groups reach page creation with their topic
   const dir = join(root, 'pages', 'grouped');
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'grouped', title: 'Grouped', entry: 'page.mjs', html: 'index.html',
-    groups: { journal: { members: ['owner'], agents: false, topics: ['journal'] } } }));
-  await writeFile(join(dir, 'domain.mjs'), 'export const definition = { id: "grouped" }; export const imports = { "app/x": "export default {};" }; export const topics = { x: { module: "app/x" }, journal: { module: "app/x" } };\n');
+    groups: { journal: { members: ['owner'], agents: false } } }));
+  await writeFile(join(dir, 'domain.mjs'), 'export const definition = { id: "grouped" }; export const imports = { "app/x": "export default {};" }; export const topics = { x: { module: "app/x" }, journal: { module: "app/x" }, "journal/drafts": { module: "app/x" } };\n');
   const kitDir = join(root, 'node_modules', '@tendriller', 'kit');
   await mkdir(join(kitDir, 'helpers'), { recursive: true });
   await writeFile(join(kitDir, 'package.json'), JSON.stringify({ name: '@tendriller/kit', type: 'module', exports: { './helpers/*': './helpers/*.mjs' } }));
@@ -441,8 +441,8 @@ test('a declarative page\'s declared groups reach page creation with their topic
   const { groups } = (await initializeWorkspacePage(workspace, 'grouped', { genesis: {} })) as {
     groups: { declarations: unknown; bindings: unknown; imports: Record<string, unknown> };
   };
-  assert.deepEqual(groups.declarations, { journal: { label: 'journal', members: ['owner'], agents: false, topics: ['journal'] } });
-  assert.deepEqual(groups.bindings, { journal: { module: 'app/x' } });
+  assert.deepEqual(groups.declarations, { journal: { label: 'journal', members: ['owner'], agents: false } });
+  assert.deepEqual(groups.bindings, { journal: { module: 'app/x' }, 'journal/drafts': { module: 'app/x' } });
   assert.deepEqual(Object.keys(groups.imports), ['app/x']);
 });
 

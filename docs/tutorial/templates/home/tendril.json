@@ -12,20 +12,13 @@
         "owner",
         "home-recovery"
       ],
-      "agents": false,
-      "topics": [
-        "access",
-        "access/facets"
-      ]
+      "agents": false
     },
     "vault": {
       "members": [
         "home-recovery"
       ],
-      "agents": false,
-      "topics": [
-        "vault"
-      ]
+      "agents": false
     }
   }
 }

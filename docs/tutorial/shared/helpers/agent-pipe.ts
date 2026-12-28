@@ -19,8 +19,8 @@ export interface AgentPipeOptions {
 
 /**
  * One topic owns messages, receipts and the complete agent-feed projection.
- * Spread imports, topics, commands and queries into the application definition. `domain` puts
- * the conversation in a named data domain (the desktop's `os`), else the page's default.
+ * Spread imports, topics, commands and queries into the application definition. A `topic` below a
+ * declared group's label (`team/messages`) keeps the conversation in that key group.
  * Emitted event channels retain their distinct meanings for delivery adapters.
  */
 export function agentPipe({ module = 'app/agent-pipe', topic = 'agent/message' }: AgentPipeOptions = {}): AgentPipe {

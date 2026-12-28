@@ -86,7 +86,7 @@ log that the copying device can read:
   the parent's `/_tendril/log` (`credentials: 'omit'`), verifies every hash via `putManyVerified`,
   and rebinds the topic with its live Wasm binaries, descriptors, and state. Public bindings are
   also retained for topics that have no initial data, such as an unused signed inbox.
-- **A private page's app** (its sealed releases in `tendriller.releases[.<domain>]`) comes along
+- **A private page's app** (its sealed releases in `[<group>/]tendriller.releases`) comes along
   with every copy, clean ones included. The host copies only the generic boot shell, so the
   copying device opens each release it can read: it decrypts each file and checks it against the
   file's hash and the release's `treeRoot`. The files go into the seed (`releases`). The copy's

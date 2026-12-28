@@ -27,12 +27,12 @@ const definition = p.defineApplication({
 
 /**
  * One device of a private session page log: the owner's, or (`agentMember`) an agent account's
- * device beside it. `groupChat` puts the session topics in a declared key group of the page.
+ * device beside it. `groupChat` puts the session topic in a declared key group of the page, by its name.
  */
 async function fixture(t: TestContext, { agentMember = false, groupChat = false } = {}) {
   const host = pageLogHost();
   t.after(() => host.close());
-  const groups = groupChat ? { chat: { members: ['owner'], topics: Object.keys(sessionTopics) } } : undefined;
+  const groups = groupChat ? { session: { members: ['owner'] } } : undefined;
   const open = (account: string) => host.open({ account, imports: sessionImports, topics: sessionTopics, definition, ...(groups ? { groups } : {}) });
   const owner = await open('acct:owner');
   let page = owner;

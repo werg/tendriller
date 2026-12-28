@@ -9,6 +9,10 @@ and kit, as described in [Build an app](docs/BUILD_AN_APP.md).
 
 ## Unreleased
 
+- **Breaking: a declared group is its name's topics (Chronolog 0.12.0).** `"groups": { "journal": { "members": ["owner"] } }`
+  holds the topic `journal` and all below it (`journal/drafts`). A group has no `topics` list: rename
+  a private topic to stand below its group. A topic's `domain` setting in `domain.ts` is refused too.
+
 - **Network access for a page's sandbox is one setting.** `"sandbox": { "network": "any" }` in `tendril.json`, or
   `tendril os network any` later, lets everybody's programs use the internet; a list (`npm`, `pypi`, `github`, a host,
   `*.example.com`) names the sites, and without either the person who started a program is asked. `tendril exec` and the

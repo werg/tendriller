@@ -123,7 +123,7 @@ export const topics = Object.freeze({
 });
 // Its declared key groups, matching tendril.json (the page's Worker creates a browser-first log with them).
 export const groups = Object.freeze({
-  personal: Object.freeze({ members: ['owner'], agents: false, topics: ['personal'] }),
+  personal: Object.freeze({ members: ['owner'], agents: false }),
 });
 
 // The owner is a visible part of each route. No argument can redirect a signed command.

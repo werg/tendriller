@@ -114,7 +114,7 @@ test('waiting for keys counts only the groups a device is entitled to: an agent 
   const builtins = createBuiltinRuntime();
   const groupImports = { ...imports, 'app/journal': imports['app/notes'] };
   const groupTopics = { ...topics, journal: { module: 'app/journal', initialState: [] } };
-  const groups = { journal: { members: ['owner'], agents: false, topics: ['journal'] } };
+  const groups = { journal: { members: ['owner'], agents: false } };
   const open = (fetch: typeof globalThis.fetch, extra: Partial<Parameters<typeof openLogPage>[0]> = {}) =>
     openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: groupImports, topics: groupTopics, groups, builtins, syncIntervalMs: 0, fetch, ...extra });
   const waiting = async (page: TestPage): Promise<boolean> =>

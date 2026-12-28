@@ -161,7 +161,7 @@ Workspace (one agent credential and signing key for many pages):
                                         --agent-session ID names the page after that agent session (slug and title)
   page sync-template [<slug>] [--template NAME] [--force] [--dry-run]  Rebuild and republish instances whose
                                         template or runtime changed, rebinding changed topic programs through tendril agent run
-  page groups <slug> [--apply]          Reconcile tendril.json "groups" (labels, person/role members, topics);
+  page groups <slug> [--apply]          Reconcile tendril.json "groups" (labels, person/role members);
                                         removals (rotations) are planned until --apply; groups an excluded agent
                                         may not hold materialize on the owner's next visit
   page init|build|publish <slug> [--sandbox] [--all-branches]  Initialize genesis (optional --access/--paranoid/…), build dist/ (Oxc Wasm + /_tendril/sdk/* for declarative pages, --sandbox=false for compatibility), or sign and publish (--all-branches publishes every declared branchGroups branch)

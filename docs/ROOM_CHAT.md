@@ -47,7 +47,7 @@ To give your own agent a seat of its own, choose **Page options → Agents & MCP
 
 ## Use the room in another app
 
-Declare the conversation with `agentPipe()` from `@tendriller/kit/helpers/agent-pipe` (spread its `commands`, `queries`, `imports` and `topics` into your definition; pass `domain` to keep it in a key group). The runtime chat then reads and writes it; the page never supplies messages. Configure the rest:
+Declare the conversation with `agentPipe()` from `@tendriller/kit/helpers/agent-pipe` (spread its `commands`, `queries`, `imports` and `topics` into your definition; pass a `topic` below a group's label, such as `team/messages`, to keep it in that key group). The runtime chat then reads and writes it; the page never supplies messages. Configure the rest:
 
 ```js
 const undo = window.tendril.chat.configure({

@@ -4,9 +4,11 @@
 //
 //   definition  the application's commands and queries (`defineApplication`)
 //   imports     the pinned reducer sources, by specifier
-//   topics      the topic bindings: `{ module, export?, initialState?, config?, domain?, builtins? }`
+//   topics      the topic bindings: `{ module, export?, initialState?, config?, builtins?, settings? }`
 //               `module: null` reserves a domain slot for a reducer installed by setup.
-//   groups      the declared key groups: `{ members, agents?, topics?, policy? }`
+//   groups      the declared key groups, by label: `{ members, agents? }`. A group holds the topic of
+//               its label and all below it, so a topic's name says which group it is in. (`topics`
+//               and `policy` pass here so that the group's own check says what to do instead.)
 //
 // The module's other exports are code or constants the page's own files import (a view, a reducer
 // source, a helper, or an UPPER_SNAKE_CASE constant like `MAX_LENGTH`): functions, strings, and
@@ -19,7 +21,7 @@ const APP_CONSTANT = /^[A-Z][A-Z0-9_]+$/u;
 export const PAGE_DOMAIN_DECLARATIONS = Object.freeze({
   definition: Object.freeze(['id', 'version', 'commands', 'queries', 'execution'] as const),
   imports: null,
-  topics: Object.freeze(['module', 'export', 'initialState', 'config', 'domain', 'builtins'] as const),
+  topics: Object.freeze(['module', 'export', 'initialState', 'config', 'builtins', 'settings'] as const),
   groups: Object.freeze(['label', 'members', 'agents', 'topics', 'policy'] as const),
 });
 

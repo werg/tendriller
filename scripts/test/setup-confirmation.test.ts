@@ -158,10 +158,11 @@ test('connecting to Home: Home\'s keyring counts (homeSharing) only once its key
 
 test('Home recovery that stopped part way is not on; enabling again finishes it, and the code opens Home on a new device', { timeout: 120_000 }, async () => {
   const host = pageLogHost();
-  const groups = { access: { members: ['owner', 'home-recovery'], agents: false, topics: ['notes'] } };
-  const open = () => host.open({ imports, topics, groups });
+  const groups = { access: { members: ['owner', 'home-recovery'], agents: false } };
+  // Home's own key group, with the topic below its name
+  const open = () => host.open({ imports, topics: { 'access/notes': topics.notes }, groups });
   const first = await open();
-  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
+  await (await first.app.write('access/notes', 'add', { command: 'add', arguments: { text: 'bank login' } })).finalized();
   const copies = new Map<string, unknown>();
   const backup = async (input?: { action?: string }) => {
     if (!input) return { accountStorage: true, passkeyStorage: false, hosted: copies.has('hosted'), passkey: false };
@@ -188,7 +189,7 @@ test('Home recovery that stopped part way is not on; enabling again finishes it,
   const phone = await open();
   const recovered = await homeExtensions(phone.app, { identity: phone.identity, backup: fake(backup) }).methods['homeRecovery.open'](code);
   assert.equal(recovered.recovered, true);
-  assert.deepEqual((phone.app.topic('notes') as { text: string }[]).map(n => n.text), ['bank login']);
+  assert.deepEqual((phone.app.topic('access/notes') as { text: string }[]).map(n => n.text), ['bank login']);
   await host.close();
 });
 

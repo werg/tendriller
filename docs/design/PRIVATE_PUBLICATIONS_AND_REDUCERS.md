@@ -42,7 +42,7 @@ rules, field names and texts are not hidden. Its topics' data is encrypted.
 | Layer | Where it lives | Contents |
 | --- | --- | --- |
 | Public | The log's `release` register for `main`, served from R2 | Generic boot shell (`index.html`, `shell.mjs`, an import map), `worker.mjs` and WASM (`quickjs-ng`, `sqlite-cas.wasm`), `@tendriller/kit`, shared vendor chunks, `tendriller-boot.json` for 103 Early Hints, a minimal `configuration.json`, and optional opt-in `publicBranding` (title, icon, theme color) and `publicAssets` |
-| Private release | The group's encrypted `tendriller.releases` topic (`tendriller.releases.<domain>` for a declared group's domain) | The bespoke app (`app.mjs` importing shared dependencies externally), custom CSS, private HTML templates, template params, private static assets and per-branch UI |
+| Private release | The group's encrypted `tendriller.releases` topic (`<group>/tendriller.releases` for a declared group) | The bespoke app (`app.mjs` importing shared dependencies externally), custom CSS, private HTML templates, template params, private static assets and per-branch UI |
 
 A public page (`--access read`) publishes a single-layer plaintext release (zero-auth CDN, SEO,
 screening, zero-setup Git clones). The loader opens either kind alike.

@@ -146,7 +146,7 @@ test('a browser-first page with declared groups prepares publication and leaves 
   const { initializePageData } = await import(pathToFileURL(join(directory, 'node_modules/@tendriller/kit/helpers/page-data.mjs')).href);
   const imports = { 'app/journal': 'export default { query() { return "grouped"; } };' };
   const topics = { journal: { module: 'app/journal' } };
-  const groups = { declarations: { journal: { label: 'journal', members: ['owner'], topics: ['journal'] } }, imports, bindings: topics };
+  const groups = { declarations: { journal: { label: 'journal', members: ['owner'] } }, imports, bindings: topics };
   const initialized = await initializePageData(context, { imports, topics, groups, browserFirst: true });
   assert.equal(initialized.dataInitialized, false);
   await assert.rejects(access(join(context.page.directory, 'log.sqlite')), { code: 'ENOENT' });

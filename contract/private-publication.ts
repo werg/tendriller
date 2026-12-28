@@ -9,7 +9,7 @@
 //   ciphertext published to the log service as public CAS nodes no one without the key can read.
 //   `files[].content` names it.
 // - the release record (paths, hashes, the content references, entry, CSS and params) is the
-//   state of the domain's encrypted topic `tendriller.releases` (`tendriller.releases.<domain>` for
+//   state of the domain's encrypted topic `tendriller.releases` (`<group>/tendriller.releases` for
 //   a declared group's domain), bound to the releases program below: only members of the group
 //   read it, so paths and branch names never reach the host.
 // - `treeRoot` names the release: `tree:sha256-<hex>`, the hash of the `chronolog-tree/v1` of

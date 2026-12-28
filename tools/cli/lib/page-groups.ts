@@ -2,9 +2,11 @@
 // beside the page's domain and reconcile it through the running agent program.
 //
 //   "groups": {
-//     "journal": { "members": ["owner"], "agents": false, "topics": ["journal", "tenth-step"] },
-//     "stats":   { "members": ["owner", "account:acct_bob"], "topics": ["stats"] }
+//     "journal": { "members": ["owner"], "agents": false },
+//     "stats":   { "members": ["owner", "account:acct_bob"] }
 //   }
+//
+// A group holds the topic of its label and all below it (`journal`, `journal/drafts`).
 //
 // Labels stay local: the agent keeps label -> opaque id in its device store, and each group's
 // encrypted policy carries its label for the group's holders. Nothing names a label publicly.

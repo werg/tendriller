@@ -27,8 +27,8 @@ const topics = {
   vault: { module: 'app/vault', initialState: [] },
 };
 const groups = {
-  team: { members: ['owner', `account:${COLLAB}`], topics: ['team'] },
-  vault: { members: ['owner'], agents: false, topics: ['vault'] },
+  team: { members: ['owner', `account:${COLLAB}`] },
+  vault: { members: ['owner'], agents: false },
 };
 
 type OpenedPage = Awaited<ReturnType<typeof openLogPage>>;

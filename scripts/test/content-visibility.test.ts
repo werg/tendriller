@@ -21,7 +21,7 @@ async function twoPeople(
 ) {
   const host = pageLogHost();
   t.after(() => host.close());
-  const page = { privateLog, imports, topics: { notes: topic, ...(groups ? { board: topic } : {}) }, groups };
+  const page = { privateLog, imports, topics: { notes: topic, ...(groups ? { 'staff/board': topic } : {}) }, groups };
   const owner = await host.open(page);
   const other = await host.open({ account: 'acct:bob', ...page });
   await host.syncAll();
@@ -29,7 +29,7 @@ async function twoPeople(
 }
 
 test('attachments on a public page are public, also when the page has a key group, and through a tab\'s port', { timeout: 120_000 }, async (t: TestContext) => {
-  for (const groups of [undefined, { staff: { topics: ['board'], members: ['owner'] } }]) {
+  for (const groups of [undefined, { staff: { members: ['owner'] } }]) {
     const { host, owner, other } = await twoPeople(t, { privateLog: false, groups });
     const { port1, port2 } = new MessageChannel();
     const asPort = (port: object): LogOwnerPort => port as unknown as LogOwnerPort;
@@ -57,8 +57,8 @@ test('a private page\'s attachments stay private, and a named group or visibilit
   const media = await putMedia(pageClient(secret.owner), bytes('photo'));
   assert.equal(media.visibility, 'private');
   assert.equal('visibility' in media.ref, false, 'a sealed reference');
-  const open = await twoPeople(t, { privateLog: false, groups: { staff: { topics: ['board'], members: ['owner'] } } });
-  const staff = open.owner.app.groupOfTopic('board') ?? undefined;
+  const open = await twoPeople(t, { privateLog: false, groups: { staff: { members: ['owner'] } } });
+  const staff = open.owner.app.groupOfTopic('staff/board') ?? undefined;
   const sealed = await putMedia(pageClient(open.owner), bytes('staff only'), { group: staff });
   assert.equal(sealed.visibility, 'private');
   assert.equal(text(await getMediaBytes(pageClient(open.owner), sealed)), 'staff only');

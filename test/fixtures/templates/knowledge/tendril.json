@@ -7,8 +7,7 @@
   "groups": {
     "personal": {
       "members": ["owner"],
-      "agents": false,
-      "topics": ["personal"]
+      "agents": false
     }
   }
 }
