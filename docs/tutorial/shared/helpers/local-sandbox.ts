@@ -43,6 +43,8 @@ export interface SandboxSubmission {
   content?: LogSubmission['content'];
   /** One that changed nothing leaves no entry on the branch. */
   mayOnlyRead?: boolean;
+  /** Topics whose states after it the answer brings: without it, and without `selectProcess`, there are none. */
+  states?: readonly string[];
   /** Ask for this process alone. */
   selectProcess?: { topic: string; pid: string };
   signal?: AbortSignal;
@@ -592,6 +594,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       expects,
       content,
       mayOnlyRead,
+      states,
       processBase,
       abortToken,
     }: SandboxWireSubmission = {}) => {
@@ -603,14 +606,15 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
           ...(expects !== undefined ? { expects } : {}),
           ...(content !== undefined ? { content } : {}),
           ...(mayOnlyRead ? { mayOnlyRead } : {}),
+          ...(states !== undefined ? { states } : {}),
           ...(signal ? { signal } : {}),
         });
         if (processBase === undefined) return result;
-        const { states, ...receipt } = result;
+        const { states: after, ...receipt } = result;
         if (!result.accepted) return receipt;
         const topic = processTopicOf({ updates });
         if (!topic) return result;
-        const procs = (states?.[topic] as ProcState | undefined)?.procs ?? (branch.topic(topic) as ProcState | undefined)?.procs;
+        const procs = (after?.[topic] as ProcState | undefined)?.procs ?? (branch.topic(topic) as ProcState | undefined)?.procs;
         if (!procs) return result;
         const rows = processRows(procs, previous(branch, processBase));
         const token = crypto.randomUUID();
@@ -624,6 +628,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       updates = [],
       operationId,
       expects,
+      states,
       selectProcess,
       processBase,
       abortToken,
@@ -648,7 +653,9 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
             states: { [topic]: { procs: { [pid]: proc } as ProcMap } },
           } as SandboxReply;
         };
-        const cond = expects !== undefined ? { expects } : {};
+        // A branch and a log answer the states they are asked for, and a selected process is in its topic's
+        const named = [...new Set([...(states ?? []), ...(selectProcess ? [selectProcess.topic] : [])])];
+        const cond = { ...(expects !== undefined ? { expects } : {}), ...(named.length ? { states: named } : {}) };
         if (mode === 'private') {
           const branch = await get(fork);
           const result = reply(await branch.simulate({ updates: scratchpadUpdates(updates), ...cond, ...(signal ? { signal } : {}) }));

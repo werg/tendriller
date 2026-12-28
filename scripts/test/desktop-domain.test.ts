@@ -335,7 +335,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   faultCold = false;
   assert.equal((await privateSubmit([spawn])).accepted, true);
   const localPreview = (await scratch.methods['sandbox.simulate']({
-    mode: 'private', updates: [send('scratch', '/model Paris')],
+    mode: 'private', updates: [send('scratch', '/model Paris')], states: ['proc-tree/scratch'],
   })) as { outcomes?: readonly { outcome?: string; reason?: string | null }[] };
   assert.equal(localPreview.outcomes?.[0]?.outcome, 'accepted', localPreview.outcomes?.[0]?.reason ?? undefined);
   assert.match(treesOf(localPreview)['proc-tree/scratch'].procs.scratch.stdout, /Paris/);
@@ -365,7 +365,7 @@ test('desktop scratchpad faults in cold CAS, keeps all nodes local, and shares o
   const writable = localSandboxExtensions({ app: owner });
   t.after(() => writable.close());
   assert.equal(((await writable.methods['sandbox.submit']({ updates: [spawn] })) as { accepted: boolean }).accepted, true);
-  const ran = await writable.methods['sandbox.submit']({ updates: [send('scratch', '/model Oslo')] });
+  const ran = await writable.methods['sandbox.submit']({ updates: [send('scratch', '/model Oslo')], states: ['proc-tree/scratch'] });
   const selected = treesOf(ran)['proc-tree/scratch'].procs.scratch;
   assert.match(selected.stdout, /Oslo/);
   assert.equal(await owner.cas.get(selected.checkpointRoot.slice(11), 'public'), null);
@@ -990,7 +990,7 @@ test('a writer runs its own pinned steps and fresh and trusting readers recover 
   assert.deepEqual(await cold.query('runs', null), before);
   assert.deepEqual((await read(cold)).points, w.points);
   const untrusted = await open(undefined, undefined, { mode: 'claims-only', trustedSigners: new Set([createLogIdentity().id]), threshold: 1 });
-  assert.match(untrusted.session.interruptedFolds.get('app')?.message ?? '', /AWAITING_ATTESTATION/);
+  assert.match(untrusted.session.interruptedFolds.get('/')?.message ?? '', /AWAITING_ATTESTATION/);
 });
 
 test('portable package loader rejects changed bytes before execution and undeclared imports', async () => {
@@ -1420,7 +1420,7 @@ test('private process replies transfer changed rows and new scrubber frames with
     submit: async () => (reject ? { ...makeResult(), accepted: false, outcomes: [{ reason: 'denied' }] }
       : onlyVfs ? { accepted: true, outcomes, states: { vfs: {} } } : makeResult()),
     simulate: async () => makeResult(),
-    topicState: (topic: string) => (topic === 'procs' ? { procs } : null),
+    topic: (name: string) => (name === 'procs' ? { procs } : undefined),
     async close() {},
     async destroy() {},
   };

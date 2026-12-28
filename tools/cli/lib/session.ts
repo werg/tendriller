@@ -342,14 +342,15 @@ export async function runSessionCommand(
   if (command === 'simulate') {
     // What a write would do, folded into a fork of the owner's local state; nothing is stored or sent
     const target = required(args[0], 'a command name, a topic, or a JSON updates array');
-    if (target.trim().startsWith('[')) return session.simulate({ updates: jsonInput(target, 'updates JSON array') });
+    // The answer shows the states of the topics written, which a preview brings only when asked
+    const preview = (updates: Parameters<typeof session.simulate>[0]['updates']) =>
+      session.simulate({ updates, states: [...new Set(updates.map(update => update.topic))] });
+    if (target.trim().startsWith('[')) return preview(jsonInput(target, 'updates JSON array') as Parameters<typeof session.simulate>[0]['updates']);
     const route = session.definition?.commands?.[target];
     const input = jsonInput(args[1] ?? '{}');
-    return session.simulate({
-      updates: [route
-        ? { topic: route.topic, command: route.command, input: { command: route.command, arguments: input } }
-        : { topic: target, input }],
-    });
+    return preview([route
+      ? { topic: route.topic, command: route.command, input: { command: route.command, arguments: input } }
+      : { topic: target, input }]);
   }
   if (command === 'forks') {
     // The page's lineage and family; following and merging are workspace commands over both pages
