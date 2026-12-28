@@ -1,6 +1,6 @@
 import { evictDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';

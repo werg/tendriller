@@ -9,7 +9,7 @@ import {
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { ANYONE, PAGE, defineApplication, defineQuery } from '@chronolog/peer-session';
 

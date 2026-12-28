@@ -178,7 +178,7 @@ export async function buildPublicArtifacts() {
   // Serve immutable Chronolog WASM binaries under public /_tendril/runtime/<id>/wasm/
   // so pages can WebAssembly.compileStreaming directly from the edge cache without duplicating WASM per page.
   mkdirSync(join(assets, 'wasm'), { recursive: true });
-  copyFileSync(join(root, 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync/dist/emscripten-module.wasm'), join(assets, 'wasm/quickjs-ng.wasm'));
+  copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/quickjs.wasm'), join(assets, 'wasm/quickjs-ng.wasm'));
   copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/sqlite-cas.wasm'), join(assets, 'wasm/sqlite-cas.wasm'));
   copyFileSync(join(root, 'node_modules/@chronolog/peer-session/wasm/zk-seat.wasm'), join(assets, 'wasm/zk-seat.wasm'));
   mkdirSync(join(assets, 'brand'), { recursive: true });
@@ -863,7 +863,7 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
       }));
       builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: 'shared-sqlite-wasm', namespace: 'runtime-wasm' }));
       builder.onResolve({ filter: /^@chronolog\/peer-session\/zk-seat\.wasm$/ }, () => ({ path: 'shared-zk-seat-wasm', namespace: 'runtime-wasm' }));
-      builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: 'shared-qjs-wasm', namespace: 'runtime-wasm' }));
+      builder.onResolve({ filter: /^@chronolog\/peer-session\/quickjs\.wasm$/ }, () => ({ path: 'shared-qjs-wasm', namespace: 'runtime-wasm' }));
       builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: 'runtime-wasm' }, () => ({
         contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/sqlite-cas.wasm`)};`,
         loader: 'js',
@@ -1053,7 +1053,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
     setup(builder) {
       builder.onResolve({ filter: /^@chronolog\/peer-session\/sqlite-cas\.wasm$/ }, () => ({ path: 'shared-sqlite-wasm', namespace: 'runtime-wasm' }));
       builder.onResolve({ filter: /^@chronolog\/peer-session\/zk-seat\.wasm$/ }, () => ({ path: 'shared-zk-seat-wasm', namespace: 'runtime-wasm' }));
-      builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () => ({ path: 'shared-qjs-wasm', namespace: 'runtime-wasm' }));
+      builder.onResolve({ filter: /^@chronolog\/peer-session\/quickjs\.wasm$/ }, () => ({ path: 'shared-qjs-wasm', namespace: 'runtime-wasm' }));
       builder.onLoad({ filter: /^shared-sqlite-wasm$/, namespace: 'runtime-wasm' }, () => ({
         contents: `export default ${JSON.stringify(`/_tendril/runtime/${runtimeId}/wasm/sqlite-cas.wasm`)};`,
         loader: 'js',
@@ -1197,7 +1197,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
   // Chronolog's `@chronolog-lazy` modules. `lazyRoots` only touches chunks NOT statically reached
   // by `roots`, so static page closures (`pageSizes`) stay unchanged.
   const workerSandboxChunks = allSharedChunks.filter(path =>
-    /^chunks\/(?:sandbox|emscripten-module\.browser|ffi|module-[A-Z0-9]{8})-/u.test(path),
+    /^chunks\/(?:sandbox|quickjs|module-[A-Z0-9]{8})-/u.test(path),
   );
   const workerColdBootChunks = allSharedChunks.filter(path => {
     if (
@@ -1312,18 +1312,10 @@ async function buildEngine(): Promise<void> {
       wasmSources.set(name, source);
     },
   });
-  // The interpreter's module is named by an export, and the plugin above takes paths ending in .wasm
-  const quickjsWasm: Plugin = {
-    name: 'quickjs-wasm',
-    setup(builder) {
-      builder.onResolve({ filter: /^@jitl\/quickjs-ng-wasmfile-release-sync\/wasm$/ }, () =>
-        builder.resolve(join(root, 'node_modules/@jitl/quickjs-ng-wasmfile-release-sync/dist/emscripten-module.wasm'), { kind: 'import-statement', resolveDir: root }));
-    },
-  };
   const result = await build({
     entryPoints: [join(root, 'server/src/index.ts')],
     outfile: join(dist, 'engine/worker.mjs'),
-    plugins: [releaseIdentity, quickjsWasm, wasmBundlePlugin, noNodeDynamicImports, noContinuationCompiler],
+    plugins: [releaseIdentity, wasmBundlePlugin, noNodeDynamicImports, noContinuationCompiler],
     bundle: true,
     platform: 'browser',
     conditions: ['workerd', 'worker', 'browser', 'import', 'default'],

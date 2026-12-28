@@ -12,7 +12,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { openKeyBytes } from '../../contract/key-envelope.ts';
 import { keyringIdentity, recoveryEnrollmentId } from '../../contract/keyring.ts';
 import { LogApplicationSession, MemoryBytesStore as LogMemoryStore, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';

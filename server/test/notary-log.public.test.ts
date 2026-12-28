@@ -19,7 +19,7 @@ import {
   MemoryBytesStore,
   ContentAddressedStore,
 } from '@chronolog/peer-session/log-service';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { createAuthorityEntry, deviceSubjectOf, publicNames, signLogSignalFrame } from '@chronolog/peer-session';
 import { anchorDutyDue, runPageAnchorDuty } from '../src/log-service';
 import { computeCasHash, encodeCasNode, QuickJsSandbox } from '@chronolog/peer-session/kernel';

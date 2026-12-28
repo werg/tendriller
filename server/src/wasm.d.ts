@@ -3,7 +3,7 @@ declare module '*.wasm' {
   export default mod;
 }
 
-declare module '@jitl/quickjs-ng-wasmfile-release-sync/wasm' {
+declare module '@chronolog/peer-session/quickjs.wasm' {
   const mod: WebAssembly.Module;
   export default mod;
 }

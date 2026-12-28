@@ -6,7 +6,7 @@
 // pages, pending writes) is kept between calls sealed under its signing seed in `mcp_store`, so
 // each call catches up instead of replaying the page. Host-trusted, as every hosted MCP call is.
 import { cachedGenesis } from './log-authority';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import type { BytesStore } from '@chronolog/peer-session';
 import {

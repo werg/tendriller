@@ -176,7 +176,7 @@ const outPath = (p: string): string => posix.relative('dist', posix.normalize(p.
 function outputsOf(metafile: Metafile | undefined): Map<string, OutputMeta> {
   return new Map(Object.entries(metafile?.outputs ?? {}).map(([path, value]) => [outPath(path), value]));
 }
-const SESSION_PACKAGES = /(?:^|[/:])node_modules\/(?:@chronolog\/|@jitl\/quickjs-|quickjs-emscripten)/u;
+const SESSION_PACKAGES = /(?:^|[/:])node_modules\/(?:@chronolog\/|quickjs-emscripten)/u;
 const staticEdges = (outputs: Map<string, OutputMeta>, path: string, kind: string): string[] =>
   (outputs.get(path)?.imports ?? [])
     .filter(item => !item.external && item.kind === kind)
@@ -488,7 +488,7 @@ async function bundlePage(
   const workerVfs = params.runtimeGroups === 1 && !imports ? new Map(vfs) : vfs;
   if (params.runtimeGroups === 1 && !imports) {
     await Promise.all([...workerVfs].map(async ([path, bytes]) => {
-      if (!/^node_modules\/(?:@chronolog\/|@jitl\/|quickjs-emscripten|@tendriller\/core\/).*\.m?js$/u.test(path)) return;
+      if (!/^node_modules\/(?:@chronolog\/|quickjs-emscripten|@tendriller\/core\/).*\.m?js$/u.test(path)) return;
       const lowered = await lowerEagerDynamicImports(new TextDecoder().decode(bytes), esbuild as Esbuild);
       if (lowered !== null) workerVfs.set(path, new TextEncoder().encode(lowered));
     }));

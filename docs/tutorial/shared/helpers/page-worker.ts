@@ -4,7 +4,7 @@
 // (SQLite-CAS and the machine bridge, through one BuiltinRuntime per Worker), inline boot
 // configuration (zero configuration.json round-trip when provided), the profile's IndexedDB store
 // shared by its tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
-import quickJsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasmUrl from '@chronolog/peer-session/quickjs.wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { createBrowserWasiRunLane, isReducerWorkerScope, preloadMLDSA65 } from '@chronolog/peer-session/worker';
 import {

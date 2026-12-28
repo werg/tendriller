@@ -7,7 +7,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { pageRoleOf } from '@chronolog/peer-session';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { create, inDO, req, type Handle } from '../helpers';
 import { sha256Hex } from '../../src/ids';
 import { applyPlanToAccount } from '../../src/billing/entitlements';

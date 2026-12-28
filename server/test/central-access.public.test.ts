@@ -16,7 +16,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { CHRONOLOG_PROTOCOL, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { deliverCentralKeys, onlyWithdrewImportedGrants } from '../src/central-access';
 import { runPageAnchorDuty } from '../src/log-service';
 import { create, inDO, req, type Handle } from './helpers';

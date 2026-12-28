@@ -39,7 +39,7 @@ try {
     cp(join(repo, 'docs/tutorial/templates/notes'), pageDir, { recursive: true }),
     cp(join(repo, 'dist/kit'), sharedDir, { recursive: true }),
     cp(join(repo, 'dist/sdk'), join(root, 'node_modules/@tendriller/core'), { recursive: true }),
-    ...['@chronolog', '@jitl', 'esbuild'].map((name) =>
+    ...['@chronolog', 'esbuild'].map((name) =>
       symlink(join(repo, 'node_modules', name), join(root, 'node_modules', name), 'junction'),
     ),
   ]);

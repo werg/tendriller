@@ -67,7 +67,7 @@ On private logs (`privateLog: true`), every fact carries a **label**: `public` o
 
 - `@tendriller/core` — host SDK, the page log opener (`log-page`), session owners, and log admission.
 - `@tendriller/runtime` — browser kernel, optional voice module, manifest, and assets.
-- `@tendriller/engine` — bundled Cloudflare Worker (`dist/engine/worker.mjs` + static `emscripten-module.wasm` + static `sqlite-cas.wasm`, excluding `OpenMLS` and `Automerge`), Durable Objects, D1 migrations, and public Vitest fixture.
+- `@tendriller/engine` — bundled Cloudflare Worker (`dist/engine/worker.mjs` + static `quickjs.wasm` + static `sqlite-cas.wasm`, excluding `OpenMLS` and `Automerge`), Durable Objects, D1 migrations, and public Vitest fixture.
 - `@tendriller/tools` — self-contained `tendril` and `tendril-preview` executables consuming built public artifacts.
 
 `scripts/check-boundaries.mjs` verifies zero `node:*` imports in `dist/engine/worker.mjs`, clean provenance, and strict package boundaries.

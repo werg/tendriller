@@ -61,7 +61,7 @@ test('one command sets up a page in a cloud session, and takes it up again in th
   await cp(join(root, 'dist/kit'), join(modules, '@tendriller/kit'), { recursive: true });
   await cp(join(root, 'dist/tools'), join(modules, '@tendriller/tools'), { recursive: true });
   await symlink(join(root, 'dist/sdk'), join(modules, '@tendriller/core'));
-  for (const name of ['@chronolog', '@jitl', 'esbuild', 'esbuild-wasm', '@esbuild']) await symlink(join(root, 'node_modules', name), join(modules, name));
+  for (const name of ['@chronolog', 'esbuild', 'esbuild-wasm', '@esbuild']) await symlink(join(root, 'node_modules', name), join(modules, name));
 
   const clean = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE|CODEX_|ANTIGRAVITY_|TENDRIL|XDG_)|_proxy$/iu.test(name)));
   const workspaceOf = (name: string): string => join(directory, name, '.local/share/tendriller/workspace');

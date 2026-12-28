@@ -259,7 +259,6 @@ test('Agentic DX E2E: discovery, handle guardrails, prepare-before-claim, select
   await cp(join(root, 'dist/kit'), join(app, 'node_modules/@tendriller/kit'), { recursive: true });
   await symlink(join(root, 'dist/sdk'), join(app, 'node_modules/@tendriller/core'));
   await symlink(join(root, 'node_modules/@chronolog'), join(app, 'node_modules/@chronolog'));
-  await symlink(join(root, 'node_modules/@jitl'), join(app, 'node_modules/@jitl'));
   await symlink(join(root, 'node_modules/esbuild'), join(app, 'node_modules/esbuild'));
   await symlink(join(root, 'node_modules/@esbuild'), join(app, 'node_modules/@esbuild'));
   await cp(join(root, 'docs/tutorial/shared'), join(app, 'shared'), { recursive: true });

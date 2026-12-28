@@ -23,7 +23,7 @@ const root = resolve(import.meta.dirname, '../..');
 const ENTRY = `
 // As the engine Worker does first: workerd compiles no wasm, so ML-DSA-65 is installed as a module.
 import './server/src/mldsa65.ts';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, createLogServiceHandler, decodeLogValue, sqliteProvider } from '@chronolog/peer-session/log-service';

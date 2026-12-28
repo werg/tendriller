@@ -33,7 +33,7 @@ function workspaceOf(t: TestContext) {
   const root = tempDir(t, 'tendril-layers-'), modules = join(root, 'node_modules');
   mkdirSync(join(modules, '@tendriller'), { recursive: true });
   mkdirSync(join(root, 'pages/mine'), { recursive: true });
-  for (const [from, to] of [['docs/tutorial/shared', 'shared'], ['node_modules/@chronolog', 'node_modules/@chronolog'], ['node_modules/@jitl', 'node_modules/@jitl'],
+  for (const [from, to] of [['docs/tutorial/shared', 'shared'], ['node_modules/@chronolog', 'node_modules/@chronolog'], 
     ['node_modules/quickjs-emscripten-core', 'node_modules/quickjs-emscripten-core'], ['node_modules/esbuild', 'node_modules/esbuild'], ['dist/sdk', 'node_modules/@tendriller/core'],
     ['docs/tutorial/shared', 'node_modules/@tendriller/kit']]) symlinkSync(join(repoRoot, from), join(root, to));
   writeFileSync(join(root, 'package.json'), '{"name":"layers-test","private":true}\n');

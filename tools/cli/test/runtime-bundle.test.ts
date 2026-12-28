@@ -49,7 +49,6 @@ test('one default browser SDK covers the starter page and Worker imports without
     cp(join(repo, 'dist/kit'), sharedDir, { recursive: true }),
     symlink(join(repo, 'dist/sdk'), join(root, 'node_modules/@tendriller/core'), 'dir'),
     symlink(join(repo, 'node_modules/@chronolog'), join(root, 'node_modules/@chronolog'), 'dir'),
-    symlink(join(repo, 'node_modules/@jitl'), join(root, 'node_modules/@jitl'), 'dir'),
   ]);
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
   const sdk = await buildRuntimeBundle({ workspaceRoot: root, sharedDir, cas, esbuild });

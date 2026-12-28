@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, encodeLogValue, LOG_WIRE_TYPE,
 } from '@chronolog/peer-session/log-service';

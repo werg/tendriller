@@ -3,7 +3,7 @@ import { env, exports } from 'cloudflare:workers';
 import { LOG_WIRE_TYPE, connectLogService, createLog, createLogIdentity, decodeLogValue, encodeLogValue, LogSession, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { CHRONOLOG_PROTOCOL, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { createAgentClient } from '../../contract/client.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { homeInboxId } from '../../contract/keyring.ts';

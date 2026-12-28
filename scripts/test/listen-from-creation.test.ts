@@ -130,7 +130,7 @@ test('an agent hears its page from creation, through the service when its networ
   await cp(join(root, 'dist/kit'), join(app, 'node_modules/@tendriller/kit'), { recursive: true });
   await cp(join(root, 'dist/tools'), join(app, 'node_modules/@tendriller/tools'), { recursive: true });
   await symlink(join(root, 'dist/sdk'), join(app, 'node_modules/@tendriller/core'));
-  for (const name of ['@chronolog', '@jitl', 'esbuild', 'esbuild-wasm', '@esbuild']) {
+  for (const name of ['@chronolog', 'esbuild', 'esbuild-wasm', '@esbuild']) {
     await symlink(join(root, 'node_modules', name), join(app, 'node_modules', name));
   }
   await cp(join(root, 'docs/tutorial/shared'), join(app, 'shared'), { recursive: true });

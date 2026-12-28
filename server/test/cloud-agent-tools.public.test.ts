@@ -2,7 +2,7 @@
 // agent of a server has, run in the page's Durable Object.
 import { env } from 'cloudflare:workers';
 import { expect, it } from 'vitest';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { defineApplication, defineQuery } from '@chronolog/peer-session';
 import { createLogIdentity, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';

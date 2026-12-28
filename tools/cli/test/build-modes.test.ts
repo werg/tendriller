@@ -20,7 +20,6 @@ function makeWorkspace(t: TestContext, slug: string, files: Record<string, strin
   symlinkSync(esbuildPkgDir, join(root, 'node_modules', 'esbuild'));
   symlinkSync(join(repoRoot, 'docs/tutorial/shared'), join(root, 'shared'));
   symlinkSync(join(repoRoot, 'node_modules/@chronolog'), join(root, 'node_modules/@chronolog'));
-  symlinkSync(join(repoRoot, 'node_modules/@jitl'), join(root, 'node_modules/@jitl'));
   symlinkSync(join(repoRoot, 'node_modules/quickjs-emscripten-core'), join(root, 'node_modules/quickjs-emscripten-core'));
   mkdirSync(join(root, 'node_modules/@tendriller'), { recursive: true });
   symlinkSync(join(repoRoot, 'dist/sdk'), join(root, 'node_modules/@tendriller/core'));

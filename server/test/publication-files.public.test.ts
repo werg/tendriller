@@ -3,7 +3,7 @@
 // one definition of a publication file's hash on both sides. A regression here broke every
 // first-app deploy.
 import { describe, expect, it } from 'vitest';
-import quickJsWasm from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import { bytesToHex } from '@chronolog/peer-session';
 import { computeBlobDagHash, QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import {

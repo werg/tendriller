@@ -2,7 +2,7 @@
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
 import { IndexedDbBytesStore, createBuiltinRuntime, fetchWasmModule, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickjsWasmUrl from '@jitl/quickjs-ng-wasmfile-release-sync/wasm';
+import quickjsWasmUrl from '@chronolog/peer-session/quickjs.wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { serveBrowserOwner } from '../../../session/worker.ts';
 import { deviceLogIdentity, openLogPage } from '../../../session/log-page.ts';
