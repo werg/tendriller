@@ -108,6 +108,24 @@ export function printedText(proc: ProcRecord): string {
   return /\x1b\[(?:\?(?:47|1047|1049)[hl]|[\d;]*[Hf]|2J)/u.test(text) ? '' : text;
 }
 
+// `$((…))` is arithmetic, with no command substitution inside
+const ARITHMETIC = /\$\(\((?:[^()$]|\$(?!\()|\((?:[^()$]|\$(?!\())*\))*\)\)/gu;
+
+/**
+ * `classifyEffectCommand` for a typed line. The scanner reads what stands in `$((…))` as commands
+ * (`echo $((6*7))` would run a program `6*7` on the terminal, with no receipt), so arithmetic is
+ * taken out of what it scans. What then runs is the line as typed.
+ */
+export function classifyShellLine<E extends { argv?: readonly string[] | null }>(
+  classify: (line: string) => E, line: string, parse: (line: string) => string[] | null,
+): E {
+  const scanned = line.replace(ARITHMETIC, '0');
+  const effect = classify(scanned);
+  if (scanned === line || !effect.argv) return effect;
+  const whole = effect.argv.length === 3 && effect.argv[0] === 'sh' && effect.argv[2] === scanned;
+  return { ...effect, argv: (whole ? null : parse(line)) ?? ['sh', '-c', line] };
+}
+
 /**
  * Diagnose a foreground job that has made no observable progress for `elapsedMs`.
  * Returns `null` for healthy or interactive-stdin processes, or an actionable plain-English
@@ -359,7 +377,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         try {
           const availableJobs = snapshot.jobs ?? [];
           const effect: Pick<ReturnType<DesktopContext['classifyEffectCommand']>, 'mode' | 'program' | 'argv'> & { effects: readonly string[]; terminal?: true } = classifyEffectCommand
-            ? sqliteOnce(classifyEffectCommand(cmd, availableJobs, { commands: knownShellCommands(snapshot) }))
+            ? sqliteOnce(classifyShellLine(line => classifyEffectCommand(line, availableJobs, { commands: knownShellCommands(snapshot) }), cmd, foregroundArgv))
             : (() => {
               const a = foregroundArgv(cmd);
               const p = a?.[0]?.replace(/^\/pkg\//u, '') ?? null;

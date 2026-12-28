@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createLaunchQueue } from '../../docs/tutorial/templates/desktop/launch-queue.ts';
-import { answerBlock, knownShellCommands } from '../../docs/tutorial/templates/desktop/shell-window.ts';
+import { answerBlock, classifyShellLine, knownShellCommands } from '../../docs/tutorial/templates/desktop/shell-window.ts';
 import { classifyEffectCommand } from '@chronolog/wasm-os/effect-jobs';
 import { miniDocument, withDocument } from './helpers/mini-dom.ts';
 import { fake } from './helpers/fake.ts';
@@ -275,6 +275,21 @@ test('a failed command keeps its output plain and puts only its errors in red', 
   assert.deepEqual(answerBlock({ accepted: true, stdout: '', stderr: 'no\n' }), { text: '', errorText: 'no\n' });
   assert.deepEqual(answerBlock({ accepted: true, stdout: '', stderr: '' }), { text: '(ok)', errorText: '' });
   assert.deepEqual(answerBlock({ accepted: false, stdout: 'x', reason: 'quota' }), { text: 'quota', error: true });
+});
+
+test('arithmetic is no program: a line with `$((…))` runs as an ordinary command, and keeps its words', () => {
+  const jobs = ['sh', 'python3'];
+  const commands = knownShellCommands({ jobs, os: { packages: {} }, wm: { apps: {} } });
+  const argvOf = (line: string): string[] | null => (/[$();|]/u.test(line) ? null : line.split(' '));
+  const classify = (line: string) => classifyShellLine(scanned => classifyEffectCommand(scanned, jobs, { commands }), line, argvOf);
+  for (const line of ['echo a11y-$((6*7))', 'echo back-$((40 + 2))', 'echo $((2*(3+4))) $((1))']) assert.equal(classify(line).mode, 'oneshot', line);
+  // A program beside the arithmetic still runs on the terminal, with the line as it was typed
+  const own = classify('mytool $((6*7))');
+  assert.deepEqual([own.mode, own.argv], ['job', ['sh', '-c', 'mytool $((6*7))']]);
+  const python = classify('python3 run.py $((2*3))');
+  assert.deepEqual([python.mode, python.argv], ['job', ['sh', '-c', 'python3 run.py $((2*3))']]);
+  // A command substitution inside is scanned as written
+  assert.equal(classify('echo $(($(mytool) + 1))').mode, 'job');
 });
 
 test('a program somebody installed for themselves runs on the terminal; the OS’s and the page’s commands run as before', () => {
