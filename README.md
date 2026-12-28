@@ -66,7 +66,6 @@ Open **Page options** on any published page to add it to your Home Screen (nativ
 - [Page forks & selective merges](docs/PAGE_FORKS.md) — `tendril page fork|follow|merge` and Named Forks Gallery
 - [Verified information sharing](docs/INFORMATION_SHARING.md) — signed rows that another page checks for itself, and data between domains and logs
 - [Outbound OAuth & org access](docs/OAUTH_CONNECTIONS.md) — Tier A/B third-party OAuth connections and org-group admission
-- [Namlu Spaces](docs/NAMLU.md) — shared Postgres databases (`tendril namlu`) and Sign in with Namlu
 - [Antigravity integration](docs/ANTIGRAVITY_INTEGRATION.md) — Antigravity CLI/App/IDE/SDK setup, `/mcp`, and conversation wake
 - [Application patterns](docs/APP_PATTERNS.md) — reactive views (`createLiveView`), operation status, and reviewed input
 - [Agent requests](docs/AGENT_REQUESTS.md) — worker-owned ephemeral presence, full request references, durable receipts and answers

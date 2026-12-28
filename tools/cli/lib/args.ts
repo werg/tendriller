@@ -16,7 +16,7 @@ const SWITCHES = [
   // session, hub, tunnel & on-demand daemon
   "on-demand", "no-auto-agent", "passive", "replay-pending", "stay", "leave", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
   // source & os
-  "publish-preview", "auto", "move-log", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
+  "publish-preview", "auto", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
   "cargo", "preview", "prune", "remove", "replace", "install", "no-build", "no-lint", "require-check", "use",
   // shared browser companion (`tendril share`)
   "no-write-approval", "allow-private-net", "readable", "fast",
@@ -29,20 +29,20 @@ export const REPEATABLE = new Set(["param"]);
 
 // The flags that take a value: a string (the parser refuses one given without), except the repeatable `param`.
 const VALUES = [
-  "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "allow-creds", "app", "apps", "arg", "artifacts", "as",
+  "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "allow-creds", "app", "arg", "artifacts", "as",
   "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "browser", "budget", "by", "caption",
   "category", "cdp", "cell", "channel", "channel-log-id", "channel-url", "cli", "close", "cmd", "code", "command", "commit", "compare-build", "context", "credential", "cursor",
   "custody", "cwd", "data", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
   "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "for", "from", "github",
-  "goal", "group", "handle", "harness", "head", "helper", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
+  "goal", "group", "handle", "harness", "head", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
   "kind", "kit", "label", "limit", "lock", "log-id", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
-  "min-age-days", "min-entries", "name", "namlu", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
+  "min-age-days", "min-entries", "name", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
   "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "payload", "peers",
   "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "policy", "port", "prefix", "preset",
   "preview-branch", "previous-kit", "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
   "read-groups", "read-keys", "read-links", "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
   "role", "room", "rooms", "round", "runs", "say", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
-  "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spaces", "spec", "state", "status", "steps",
+  "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spec", "state", "status", "steps",
   "subdomain", "summary", "table", "tag", "target-date", "template", "text", "theme-color", "tier", "timeout",
   "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "update", "upstream", "url", "value",
   "vfs-path", "visibility", "wait", "window", "window-ms", "workers", "workspace",

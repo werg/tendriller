@@ -397,9 +397,9 @@ test('a server of one page needs no page argument and takes no other page', asyn
   const result = mcpResult(await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 2, method: 'tools/list' }));
   assert.ok(result.tools);
   assert.deepEqual(result.tools.find((tool) => tool.name === 'inspect_application_operation')?.inputSchema.required, ['operationId']);
-  // Namlu tools are omitted when pages.namlu is absent, and legacy combined/observation names are gone
+  // Legacy combined/observation names are gone
   const names: string[] = result.tools.map((t) => t.name);
-  for (const absent of ['namlu_sql', 'page_fs', 'page_notebook', 'page_env', 'page_observations', 'pages_list', 'app_discover', 'command_submit', 'state_query', 'operation_inspect']) {
+  for (const absent of ['page_fs', 'page_notebook', 'page_env', 'page_observations', 'pages_list', 'app_discover', 'command_submit', 'state_query', 'operation_inspect']) {
     assert.equal(names.includes(absent), false, `expected ${absent} to be absent`);
   }
   for (const present of ['list_pages', 'describe_application', 'query_application', 'call_application_command', 'page_fs_read', 'page_fs_write', 'page_notebook_read', 'page_notebook_run', 'page_env_read', 'page_env_write']) {

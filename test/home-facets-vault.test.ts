@@ -154,11 +154,11 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
   assert.equal(vaultProver.app.holdsGroup(vaultGroup), true, 'creator/vault prover holds keys:vault');
 
   // Initialize Membership Roll and Home vault
-  const roll = MembershipRoll.create('roll:namlu-test-v1');
+  const roll = MembershipRoll.create('roll:test-v1');
   t.after(() => roll.release());
 
   const initRes = await vaultProver.methods['homeFacets.initVault']({
-    rollOrigin: 'https://namlu.test',
+    rollOrigin: 'https://roll.test',
     rollLogId: roll.rollLogId,
     seat: 0,
     accountId: ACCOUNT_ID,
@@ -183,7 +183,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
 
   // Sync zero-leak PublicSeatsBundle into access/facets
   const synced = await vaultProver.methods['homeFacets.syncRoll']({
-    rollOrigin: 'https://namlu.test',
+    rollOrigin: 'https://roll.test',
     rollInfo: { rollLogId: roll.rollLogId, signerPublicKeyHex: roll.signerPublicKeyHex },
     publicSeatsBundle: roll.exportPublicSeatsBundle(),
   });
@@ -217,14 +217,6 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
   );
   const statusWithGuardians = await vaultProver.methods['homeFacets.status']();
   assert.equal(statusWithGuardians.guardianRecoveryCoversVault, true, 'recovery.setup auto-syncs guardian ML-KEM-768 vault box');
-
-  // enrollmentBundle exposes ONLY public commitments for Namlu /account linking (never raw secrets)
-  const enrollBundle = await vaultProver.methods['homeFacets.enrollmentBundle']();
-  assert.equal(enrollBundle.homeLogId, vaultProver.app.logId);
-  assert.equal(enrollBundle.changingDigestHex, initRes.changingDigestHex);
-  assert.equal(enrollBundle.lastingDigestHex, initRes.lastingDigestHex);
-  assert.equal('changingSecretHex' in enrollBundle, false);
-  assert.equal('lastingSecretHex' in enrollBundle, false);
 
   // Verify raw vault topic NEVER contains plaintext s_changing or s_lasting!
   const rawVaultTopic = vaultProver.app.topic('vault') as VaultTopicState;
@@ -396,7 +388,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
   // Commit new changingDigest on the Roll and sync updated PublicSeatsBundle
   roll.rotateChangingSecret(0, hexToBytes(rotChanging.newChangingDigestHex), undefined, clock.now);
   await vaultProver.methods['homeFacets.syncRoll']({
-    rollOrigin: 'https://namlu.test',
+    rollOrigin: 'https://roll.test',
     rollInfo: { rollLogId: roll.rollLogId, signerPublicKeyHex: roll.signerPublicKeyHex },
     publicSeatsBundle: roll.exportPublicSeatsBundle(),
   });
@@ -454,7 +446,7 @@ test('Personal Home vault isolation, guardian vault backup, HPKE seasonal ZK del
     clock.now,
   );
   await vaultProver.methods['homeFacets.syncRoll']({
-    rollOrigin: 'https://namlu.test',
+    rollOrigin: 'https://roll.test',
     rollInfo: { rollLogId: roll.rollLogId, signerPublicKeyHex: roll.signerPublicKeyHex },
     publicSeatsBundle: roll.exportPublicSeatsBundle(),
   });

@@ -154,9 +154,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
     await db.prepare("INSERT INTO oauth_states (hash, provider, verifier, return_to, link_account, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(await sha256Hex(state), provider, verifier, safeReturn(url.searchParams.get("return_to")), session?.accountId ?? null, Date.now() + 10 * 60_000).run();
     const callback = `${publicBase(env)}/auth/callback/${provider}`;
-    const endpoints = await LOGIN_PROVIDERS[provider].endpoints(env).catch(() => null);
-    if (!endpoints) return errorResponse(502, "oauth_failed", `${LOGIN_PROVIDERS[provider].label} could not be reached`);
-    const auth = new URL(endpoints.authorize);
+    const auth = new URL(LOGIN_PROVIDERS[provider].endpoints.authorize);
     auth.searchParams.set("client_id", c.id);
     auth.searchParams.set("redirect_uri", callback);
     auth.searchParams.set("response_type", "code");
@@ -171,7 +169,7 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
   const callback = /^\/auth\/callback\/([a-z]+)$/.exec(path);
   if (callback && isOAuthProvider(callback[1]) && req.method === "GET") {
     // GitHub's and Google's login apps also carry outbound connections (oauth-outbound).
-    if (callback[1] !== "namlu" && url.searchParams.get("state")?.startsWith("out_")) {
+    if (url.searchParams.get("state")?.startsWith("out_")) {
       return handleOutboundCallback(req, env, url, callback[1]);
     }
     const started = performance.now();
@@ -215,11 +213,9 @@ export async function routeAuth(req: Request, env: Env, url: URL): Promise<Respo
       return errorResponse(403, "forbidden", "Linking session changed or expired");
     }
     mark("state");
-    const endpoints = await login.endpoints(env).catch(() => null);
-    if (!endpoints) return errorResponse(502, "oauth_failed", `${login.label} could not be reached`);
-    const tokenRes = await fetch(endpoints.token, {
+    const tokenRes = await fetch(login.endpoints.token, {
       method: "POST", headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ client_id: c.id, ...(c.secret ? { client_secret: c.secret } : {}), code,
+      body: new URLSearchParams({ client_id: c.id, client_secret: c.secret, code,
         redirect_uri: `${publicBase(env)}/auth/callback/${provider}`, code_verifier: pending.verifier,
         grant_type: "authorization_code" }),
     });

@@ -2,7 +2,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
-import type { PageSources } from '../../../contract/source-types.d.mts';
 import type { PageContext } from './workspace.ts';
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -143,35 +142,6 @@ function pageLinkKey(pageUrl: string | null | undefined): string | null {
   try { return /^\/s\/([A-Za-z0-9_-]+)\//u.exec(new URL(pageUrl).pathname)?.[1] ?? null; } catch { return null; }
 }
 
-const SOURCE_FIELDS = new Set(['space', 'rights', 'why']);
-
-/**
- * The other places a page works with, by the page's own names for them (docs/NAMLU.md). Namlu checks the same.
- */
-export function pageSources(sources: unknown, namlu: unknown): PageSources {
-  const invalid = (message: string): never => { throw failure('page_sources_invalid', `tendril.json "sources": ${message}`); };
-  if (!sources || typeof sources !== 'object' || Array.isArray(sources)) invalid('write an object, with a name of yours for each source.');
-  const entries = Object.entries(sources as Record<string, unknown>);
-  if (entries.length < 1 || entries.length > 20) invalid('name 1 to 20 sources, or leave the field out.');
-  let service: URL | undefined;
-  try { service = new URL(String(namlu)); } catch { /* validated below */ }
-  if (!service || service.origin !== namlu || !/^https?:$/u.test(service.protocol)) {
-    invalid('"configuration" needs "namlu", the address of the Namlu service that has the Spaces, e.g. "https://namlu.example".');
-  }
-  return Object.freeze(Object.fromEntries(entries.map(([name, value]) => {
-    if (!/^[a-z][A-Za-z0-9_]{0,31}$/u.test(name)) invalid(`"${name}" is no name for a source. Start with a small letter, then letters, digits and _ (at most 32).`);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) invalid(`"${name}" must be an object with "space", "rights" and "why".`);
-    const source = value as Record<string, unknown>;
-    const unknown = Object.keys(source).find(field => !SOURCE_FIELDS.has(field));
-    if (unknown !== undefined) invalid(`"${name}" has a field "${unknown}". There are "space", "rights" and "why".`);
-    const { space, rights = 'read', why } = source;
-    if (typeof space !== 'string' || !(space === '*' || /^[a-z0-9][a-z0-9-]{0,62}$/u.test(space))) invalid(`"${name}" needs "space": the app its Space has, the Space's id, or "*" for any Space.`);
-    if (rights !== 'read' && rights !== 'write') invalid(`"${name}" has "rights" that are neither "read" nor "write".`);
-    if (typeof why !== 'string' || why.trim() !== why || !why || why.length > 200 || /[\p{C}\p{Zl}\p{Zp}]/u.test(why)) invalid(`"${name}" needs "why": one line for the person who is asked, at most 200 characters.`);
-    return [name, Object.freeze({ space, rights, why } as PageSources[string])];
-  })));
-}
-
 export interface PageConfigurationOptions {
   configuration?: Record<string, unknown>;
   template?: { name: string; version: unknown };
@@ -202,7 +172,6 @@ export async function pageConfiguration(
     pageId: context.page.id,
     ...(passkey === 'page' || passkey === 'off' ? { passkey } : {}),
     ...configuration,
-    ...(configuration.sources !== undefined ? { sources: pageSources(configuration.sources, configuration.namlu) } : {}),
     ...(template ? { template: { name: template.name, version: template.version } } : {}),
     ...(Object.keys(params).length ? { params } : {}),
   }, { secrets: [pageLinkKey(context.page.pageUrl)] });

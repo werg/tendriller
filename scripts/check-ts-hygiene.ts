@@ -54,7 +54,6 @@ const IS_TEST_RE = /(?:^|\/)test\/|\.(?:test|spec)\.ts$/u;
 
 /** Intentional production `any` ceilings (may only shrink). */
 export const ALLOWED_PROD_ANY: ReadonlyMap<string, number> = new Map([
-  ['docs/tutorial/shared/helpers/namlu-types.d.mts', 3], // generic query defaults = any
   ['scripts/types/test.d.ts', 5], // test-only ambient globals
   ['server/src/http.ts', 1], // isPlainObject legacy guard
 ]);

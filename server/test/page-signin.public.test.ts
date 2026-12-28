@@ -1,15 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
 import type { Env } from '../src/env';
+import { sha256Hex } from '../src/ids';
 import { route } from '../src/router';
 import { BASE, create, ownerHeaders, req } from './helpers';
 
 const withProviders = { ...env, GOOGLE_CLIENT_ID: 'g', GOOGLE_CLIENT_SECRET: 'g', GITHUB_CLIENT_ID: 'h', GITHUB_CLIENT_SECRET: 'h' } as Env;
-const open = async (owner: string, { cookie, query = '' }: { cookie?: string; query?: string } = {}) => {
+const open = async (owner: string, { cookie, accept, query = '' }: { cookie?: string; accept?: string; query?: string } = {}) => {
   const h = await create({ claim: false, owner });
   const key = new URL(h.page_url).pathname.split('/')[2];
   const res = await route(new Request(`${BASE}/auth/page?tendril=${h.id}&key=${key}${query}`,
-    cookie ? { headers: { Cookie: cookie } } : {}), withProviders);
+    { headers: { ...(cookie ? { Cookie: cookie } : {}), ...(accept ? { Accept: accept } : {}) } }), withProviders);
   return { res, returnTo: `/auth/page?tendril=${h.id}&key=${key}` };
 };
 
@@ -21,6 +22,21 @@ describe('page sign-in prompt', () => {
       expect(res.headers.get('Location')).toBe(`/auth/${provider}?return_to=${encodeURIComponent(returnTo)}`);
     });
   }
+
+  it('a page prepared for an email address asks an account without one to link another sign-in', async () => {
+    // GitHub can return an account with no verified address.
+    const account = `acct-${crypto.randomUUID()}`, token = crypto.randomUUID(), now = Date.now();
+    await env.ACCOUNTS.batch([
+      env.ACCOUNTS.prepare("INSERT INTO accounts (id, created_at, access_mode) VALUES (?, ?, 'separate')").bind(account, now),
+      env.ACCOUNTS.prepare("INSERT INTO identities (provider, subject, account_id, login, created_at) VALUES ('github', ?, ?, 'ana', ?)").bind(crypto.randomUUID(), account, now),
+      env.ACCOUNTS.prepare('INSERT INTO sessions (hash, account_id, created_at, expires_at) VALUES (?, ?, ?, ?)').bind(await sha256Hex(token), account, now, now + 60_000),
+    ]);
+    const { res } = await open(`invited-${crypto.randomUUID()}@example.com`, { cookie: `__Host-tendriller=${token}`, accept: 'text/html' });
+    expect(res.status).toBe(403);
+    const html = await res.text();
+    expect(html).toContain('Your account has no email address');
+    expect(html).toContain('/auth/link/github?return_to=');
+  });
 
   it('?choose=1 keeps the full provider choice', async () => {
     const { res } = await open(`owner-${crypto.randomUUID()}@example.com`, { cookie: '__Host-tendriller-provider=github', query: '&choose=1' });

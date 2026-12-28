@@ -168,7 +168,7 @@ interface Account {
   subdomainUsed?: number;
   subdomainLimit?: number | null;
   linkedProviders?: string[];
-  providersConfigured?: { github?: boolean; google?: boolean; namlu?: boolean };
+  providersConfigured?: { github?: boolean; google?: boolean };
   limits?: Limits;
   usage?: Usage;
 }
@@ -1823,7 +1823,7 @@ async function refreshFacetsPanel() {
   // 1. Membership Roll standing & guardian vault-backup badge card
   const rollOriginInput = el('input.ds-input', {
     type: 'url',
-    placeholder: 'https://namlu.org',
+    placeholder: 'https://roll.example',
     value: current.roll?.origin ?? '',
   }) as HTMLInputElement;
   const rollLogIdInput = el('input.ds-input', {
@@ -2899,14 +2899,6 @@ function renderAccountTab() {
       linked.has('google')
         ? badge('Google linked ✓', 'ok')
         : el('a.ds-btn.secondary.sm', { href: `${origin}/auth/link/google?return_to=/` }, 'Link Google'),
-    );
-  }
-
-  if (configured.namlu && origin) {
-    identityLinks.append(
-      linked.has('namlu')
-        ? badge('Namlu linked ✓', 'ok')
-        : el('a.ds-btn.secondary.sm', { href: `${origin}/auth/link/namlu?return_to=/` }, 'Link Namlu'),
     );
   }
 

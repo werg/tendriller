@@ -10,8 +10,8 @@ import { parseArgs } from 'node:util';
 import { assetRouting, observability } from './deployment-defaults.ts';
 import { durableObjectConfig } from './storage-schema.ts';
 
-/** Optional settings a deployment takes from the environment into its config (docs/NAMLU.md). */
-const SERVICE_VARS = ['BRAND_NAME', 'BRAND_PAGE_WORD', 'BRAND_ASSET_BASE', 'BRAND_SUPPORT_URL', 'BRAND_TERMS_URL', 'BRAND_PRIVACY_URL', 'NAMLU_ISSUER_URL', 'NAMLU_CLIENT_ID'];
+/** Optional settings a deployment takes from the environment into its config (docs/SELF_HOSTING.md#branding). */
+const SERVICE_VARS = ['BRAND_NAME', 'BRAND_PAGE_WORD', 'BRAND_ASSET_BASE', 'BRAND_SUPPORT_URL', 'BRAND_TERMS_URL', 'BRAND_PRIVACY_URL'];
 
 export interface DeploymentPlan {
   stage: 'production' | 'staging';

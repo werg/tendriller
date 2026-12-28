@@ -52,15 +52,14 @@ test('a production candidate gets an explicit route in the service zone behind i
   ]);
 });
 
-test('a named deployment serves its own domains, brand and Namlu sign-in', () => {
+test('a named deployment serves its own domains and brand', () => {
   const env: DeploymentEnv = {
     PRODUCTION_PUBLIC_BASE: 'https://pages.example.com',
     PRODUCTION_PAGE_BASE_DOMAIN: 'example-pages.com',
-    BRAND_NAME: 'Namlu',
-    NAMLU_ISSUER_URL: 'https://example.com',
+    BRAND_NAME: 'Acme',
     UNRELATED: 'x',
   };
-  const plan = deploymentPlan('production', { name: 'namlu-pages', fresh: true }, env);
+  const plan = deploymentPlan('production', { name: 'acme-pages', fresh: true }, env);
   const config = deploymentConfig(plan, 'id', 'account');
   assert.deepEqual(config.routes, [
     { pattern: 'pages.example.com', custom_domain: true },
@@ -70,18 +69,17 @@ test('a named deployment serves its own domains, brand and Namlu sign-in', () =>
     PUBLIC_BASE: 'https://pages.example.com',
     PAGE_BASE_DOMAIN: 'example-pages.com',
     CLOUDFLARE_ACCOUNT_ID: 'account',
-    BRAND_NAME: 'Namlu',
-    NAMLU_ISSUER_URL: 'https://example.com',
+    BRAND_NAME: 'Acme',
   });
   // One zone for both: the service's own route goes ahead of the wildcard
-  const shared = deploymentPlan('production', { name: 'namlu-pages' }, {
+  const shared = deploymentPlan('production', { name: 'acme-pages' }, {
     PRODUCTION_PUBLIC_BASE: 'https://app.example.co.uk',
     PRODUCTION_PAGE_BASE_DOMAIN: 'example.co.uk',
     PRODUCTION_PAGE_ZONE: 'example.co.uk',
   });
   assert.deepEqual(deploymentConfig(shared, 'id', 'account').routes[1], { pattern: 'app.example.co.uk/*', zone_name: 'example.co.uk' });
   assert.throws(() => deploymentPlan('production', {}, env), /Page domain must be in|explicit --name/);
-  assert.throws(() => deploymentPlan('production', { name: 'namlu-pages' }, { ...env, PRODUCTION_PAGE_ZONE: 'other.com' }), /Page domain must be in other.com/);
+  assert.throws(() => deploymentPlan('production', { name: 'acme-pages' }, { ...env, PRODUCTION_PAGE_ZONE: 'other.com' }), /Page domain must be in other.com/);
 });
 
 test('fresh provisioning refuses configured resources and either reused origin', () => {

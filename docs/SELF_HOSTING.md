@@ -92,7 +92,7 @@ PRODUCTION_PAGE_BASE_DOMAIN=pages.yourdomain.com \
 node scripts/provision.mjs production --name my-tendriller --fresh
 ```
 
-The page domain's Cloudflare zone is taken to be its last two labels; set `PRODUCTION_PAGE_ZONE` when it is not (`example.co.uk`). `BRAND_*` and `NAMLU_*` variables set for this command go into the config ([branding and Sign in with Namlu](NAMLU.md#for-operators)).
+The page domain's Cloudflare zone is taken to be its last two labels; set `PRODUCTION_PAGE_ZONE` when it is not (`example.co.uk`). `BRAND_*` variables set for this command go into the config ([branding](#branding)).
 
 ### 2. Apply D1 migrations and set unlimited caps
 
@@ -112,7 +112,7 @@ Copy the built runtime, and the speech model that voice input needs, into your R
 node scripts/publish-runtime.mjs --config server/wrangler.my-tendriller.jsonc
 ```
 
-At minimum, configure your host attestation signing identity and one sign-in method (GitHub/Google OAuth, [Sign in with Namlu](NAMLU.md#for-operators), or single-owner passphrase `LOCAL_PASSWORD_HASH` + `LOCAL_OWNER_EMAIL`):
+At minimum, configure your host attestation signing identity and one sign-in method (GitHub/Google OAuth, or single-owner passphrase `LOCAL_PASSWORD_HASH` + `LOCAL_OWNER_EMAIL`):
 
 ```sh
 # Required: host attestation key (see docs/OPERATIONS.md)
@@ -141,6 +141,20 @@ Every self-hosted instance automatically unlocks both Tier A (`agent-held`), Tie
 - **Dedicated config encryption key (recommended):** Set `OAUTH_CONFIG_KEY` (32 random bytes) so BYO `client_secret`s and inbound HMAC webhook secrets are AES-256-GCM encrypted in D1 independently of `HOST_ATTESTATION_KEY`. Without `OAUTH_CONFIG_KEY` or `HOST_ATTESTATION_KEY` the host refuses to store these secrets. A database an older host wrote without either key is re-sealed once with `scripts/reseal-oauth-secrets.mjs` (see [operations](OPERATIONS.md#re-sealing-plaintext-oauth-config-secrets)).
 - **Built-in third-party providers:** GitHub and Google automatically reuse your existing login OAuth apps and `/auth/callback/{github,google}` callback URLs out of the box (with Google incremental authorization `include_granted_scopes=true`), or you can override either with a dedicated client in `OUTBOUND_OAUTH_CLIENTS_JSON`. For other providers, register OAuth apps with redirect URI `https://app.yourdomain.com/auth/outbound/callback/<provider>` and upload them via `OUTBOUND_OAUTH_CLIENTS_JSON` (or run `node scripts/setup-oauth.mjs --config server/wrangler.my-tendriller.jsonc`).
 - **Instant GitHub org offboarding (optional):** Set `GITHUB_ORG_WEBHOOK_SECRET` and point org/GitHub App webhooks (`organization`, `membership`) to `https://app.yourdomain.com/api/webhooks/github-org`.
+
+## Branding
+
+The service's own pages, and the text the kit and Home write inside pages, can carry your name (the defaults are Tendriller's). On Cloudflare, set these in the environment of `scripts/provision.mjs` and they go into the deployment's config; on your own machine, use `tendril host set NAME --value …`.
+
+| Variable | Meaning |
+|---|---|
+| `BRAND_NAME` | The product name (up to 40 letters, digits, spaces, `. _ -`). |
+| `BRAND_PAGE_WORD` | What people call a page, one word of 2 to 24 letters (`dub`). Unset: Tendril. |
+| `BRAND_ASSET_BASE` | An `https` folder with `icon-64.png`, `icon-180.png`, `icon-192.png`, `icon-512.png`, `logo.png` and `logo.webp`. |
+| `BRAND_SUPPORT_URL` | An `https:` or `mailto:` support link in the footer. |
+| `BRAND_TERMS_URL`, `BRAND_PRIVACY_URL` | Your own documents; `/terms` and `/privacy` redirect to them. |
+
+A value that does not fit is ignored, and the default applies. The service's address is `PUBLIC_BASE`. Package names, the `tendril` command, documentation, routes and protocol identifiers keep their names, and the other legal pages in `server/public/legal` are yours to replace.
 
 ## Move an existing workspace to your self-hosted instance
 

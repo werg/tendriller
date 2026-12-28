@@ -16,7 +16,7 @@ another website builder does not attach an application to this session.
 
 This guide is available through `tendril_guide` even before account linking.
 Use its `topic` argument for the maintained instructions themselves: `build`,
-`capabilities`, `sensors`, `connect`, `delivery`, `conversation`, `oauth`, `pricing`, `self_hosting`, `changelog`, `security`, `wasm_os`, `page_forks`, `verified_pages`, `project_hub`, `session_pages`, `live_tunnels`, `self_hosted_source`, `namlu`, `information_sharing`, or `troubleshooting`. You do not need a web
+`capabilities`, `sensors`, `connect`, `delivery`, `conversation`, `oauth`, `pricing`, `self_hosting`, `changelog`, `security`, `wasm_os`, `page_forks`, `verified_pages`, `project_hub`, `session_pages`, `live_tunnels`, `self_hosted_source`, `information_sharing`, or `troubleshooting`. You do not need a web
 browsing tool to read those documents. Use the `serviceOrigin` returned by MCP
 throughout; staging must stay on staging.
 

@@ -16,8 +16,6 @@ const LOG = ['@chronolog/peer-session/browser', '@tendriller/core/browser-owner'
 /** The least that each kind of page imports to show live data. */
 export const PAGE_KINDS: Readonly<Record<string, string[]>> = Object.freeze({
   'log only': [...VIEW, ...LOG],
-  'Space only': [...VIEW, '@chronolog/peer-session/live-view', '@tendriller/kit/helpers/sources'],
-  'log and Space': [...VIEW, ...LOG, '@tendriller/kit/helpers/sources'],
 });
 
 const STATIC_IMPORT = /(?:^|[;}\s])(?:import|export)\s*(?:[\w$*{][^'"();]*?\bfrom\s*)?["']([^"']+)["']/gu;

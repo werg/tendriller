@@ -26,6 +26,25 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-28-namlu-support-off"></a>
+
+### 2026-12-28 · [Breaking] Namlu support is off
+
+Core `0.3.0-rc.17` · Slug `2026-12-28-namlu-support-off` · Changelog only
+
+Tendriller offers no Namlu support for now: no Namlu kit helpers, no `sources` in `tendril.json`, no `tendril namlu` command or tools, and no Sign in with Namlu.
+
+Gone:
+
+- The kit helpers `namlu`, `namlu-space`, `namlu-money`, `namlu-money-worker` and `sources`, and the page Worker's `money.*` methods. A page that imports one of these has to drop it before it moves to this release.
+- `sources` in `tendril.json`: it is ignored.
+- `tendril namlu` and the MCP tools `namlu_*`.
+- Sign in with Namlu (`NAMLU_ISSUER_URL`, `NAMLU_CLIENT_ID`). An account whose only sign-in is Namlu keeps its data; while it is still signed in it can link GitHub or Google, and after that it can't sign in.
+- The redirect address `/_tendril/namlu/callback` on page hosts, so a page published before can't connect to Namlu any more.
+- Home's window for linking a Home from a Namlu account page, and `homeFacets.enrollmentBundle`.
+
+Home's vault and Sign in with Home stay.
+
 <a id="2026-12-27-stay-on-the-page"></a>
 
 ### 2026-12-27 · [Feature] Agents stay on a page without a connector

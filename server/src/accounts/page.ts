@@ -103,7 +103,7 @@ async function claimFailure(req: Request, env: Env, response: Response, accountI
   if (!req.headers.get('Accept')?.includes('text/html')) return response;
   if (response.status === 403 && accountId && returnTo) {
     const refused = await response.clone().json().catch(() => null) as { error?: { code?: string } } | null;
-    // A page prepared for an address, and a sign-in (Namlu) that has none: say what would work.
+    // A page prepared for an address, and an account that has none: say what would work.
     if (refused?.error?.code === 'wrong_owner' && !(await verifiedIdentities(env, accountId)).some(identity => identity.emails.length)) {
       const back = encodeURIComponent(returnTo);
       const links = (['github', 'google'] as const).filter(id => configuredAuthProviders(env)[id])

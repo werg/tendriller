@@ -54,7 +54,7 @@ import type {
   StoredTree,
   TemplateUpstream,
 } from './source-types.d.mts';
-export type { SourceRepo, SourceCommit, SourceSession, SourcePushResult, SourceState, PageSources } from './source-types.d.mts';
+export type { SourceRepo, SourceCommit, SourceSession, SourcePushResult, SourceState } from './source-types.d.mts';
 
 type PrivateReleaseEntry = PrivateReleasesState['branches'][string];
 /** A file to commit: new bytes, or a blob the base commit holds. */
@@ -244,7 +244,6 @@ export function validatePageManifest(manifest: unknown): PageManifest {
     ...(value.groups && typeof value.groups === 'object' && !Array.isArray(value.groups) ? { groups: value.groups } : {}),
     ...(value.sandbox === false || (value.sandbox && typeof value.sandbox === 'object' && !Array.isArray(value.sandbox)) ? { sandbox: value.sandbox } : {}),
     ...(value.configuration && typeof value.configuration === 'object' && !Array.isArray(value.configuration) ? { configuration: Object.freeze({ ...(value.configuration as Record<string, unknown>) }) } : {}),
-    ...(value.sources !== undefined ? { sources: value.sources } : {}),
     ...(value.icon ? { icon: String(value.icon) } : {}),
     ...(value.themeColor ? { themeColor: String(value.themeColor) } : {}),
     ...(value.kit ? { kit: String(value.kit) } : {}),

@@ -11,7 +11,7 @@ export const ASSISTANT_GUIDES = Object.freeze({
   wasm_os: '/docs/WASM_OS_INTEGRATION.md', page_forks: '/docs/PAGE_FORKS.md',
   verified_pages: '/docs/VERIFIED_PAGES.md', project_hub: '/docs/PROJECT_HUB.md', session_pages: '/docs/SESSION_PAGES.md',
   live_tunnels: '/docs/LIVE_TUNNELS.md', self_hosted_source: '/docs/SELF_HOSTED_SOURCE.md',
-  namlu: '/docs/NAMLU.md', information_sharing: '/docs/INFORMATION_SHARING.md', ai_compute: '/docs/AI_COMPUTE.md',
+  information_sharing: '/docs/INFORMATION_SHARING.md', ai_compute: '/docs/AI_COMPUTE.md',
 });
 
 // Build substitutes the exact checkout into both packed SDK and host.
@@ -92,7 +92,6 @@ export function onboardingDescriptor(base: string, { templateCatalogUrl = DEFAUL
       live_tunnels: url(ASSISTANT_GUIDES.live_tunnels),
       self_hosted_source: url(ASSISTANT_GUIDES.self_hosted_source),
       verified_pages: url(ASSISTANT_GUIDES.verified_pages),
-      namlu: url(ASSISTANT_GUIDES.namlu),
       information_sharing: url(ASSISTANT_GUIDES.information_sharing),
       conversation_delivery: url(ASSISTANT_GUIDES.conversation),
       oauth: url(ASSISTANT_GUIDES.oauth),

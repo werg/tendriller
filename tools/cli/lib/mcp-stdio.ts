@@ -26,7 +26,6 @@ import { stashLocalFeedback } from './feedback.ts';
 import { publicServiceOrigin } from './guide.ts';
 import { handleMcpAdminTool, isMcpAdminTool } from './mcp-admin-handlers.ts';
 import { handleMcpBuildTool, isMcpBuildTool, unifiedBuildTools } from './mcp-build-handlers.ts';
-import { NAMLU_MCP_TOOLS, NAMLU_TOOL_NAMES, isNamluTool } from './mcp-namlu-handlers.ts';
 import type { PageFilters } from './page-lifecycle.ts';
 import { RELEASE_ADVISORY_ID } from './release-channels.ts';
 import type { WasmPageExecutor } from './runtime-bundle.ts';
@@ -614,7 +613,6 @@ const TOOL_SPECS: ToolSpec[] = [
 
 // Every page-scoped tool takes `page`; the agent program attaches to that page only.
 const GLOBAL_TOOLS: ReadonlySet<string> = new Set([
-  ...NAMLU_TOOL_NAMES,
   'list_pages', 'archive_page', 'restore_page', 'pin_page',
   'get_broadcasts', 'get_changelog', 'report_feedback',
 ]);
@@ -624,11 +622,10 @@ const GLOBAL_TOOLS: ReadonlySet<string> = new Set([
 let sourceToolsModule: Promise<typeof import('@tendriller/core/source-tools')> | undefined;
 const loadSourceTools = () => (sourceToolsModule ??= import('@tendriller/core/source-tools'));
 
-/** Every local tool: the page and agent tools below plus the shared source tools (and optional Namlu tools). */
-export async function listTools(pages?: { namlu?: unknown }): Promise<ToolSpec[]> {
+/** Every local tool: the page and agent tools below plus the shared source tools. */
+export async function listTools(): Promise<ToolSpec[]> {
   const { sourceToolDescriptors } = await loadSourceTools();
-  const extra = typeof pages?.namlu === 'function' ? NAMLU_MCP_TOOLS : [];
-  return [...TOOLS, ...extra, ...sourceToolDescriptors({ page: PAGE })] as ToolSpec[];
+  return [...TOOLS, ...sourceToolDescriptors({ page: PAGE })] as ToolSpec[];
 }
 
 export const TOOLS: ToolSpec[] = TOOL_SPECS.map(tool => GLOBAL_TOOLS.has(tool.name) ? tool : {
@@ -695,7 +692,6 @@ export interface McpPages {
   /** An acknowledgement answers with its scope alone. */
   broadcasts?: (options?: Parameters<typeof workspaceBroadcastFeed>[1]) => Promise<{ scope?: string; active?: unknown; releaseChannel?: { active?: unknown } }>;
   changelog?: (options?: ChangelogQuery) => Promise<unknown>;
-  namlu?: (tool: string, args: ToolArguments, signal: AbortSignal) => Promise<unknown>;
   workspaceDir?: string;
   buildContext?: (ref: string, signal?: AbortSignal) => Promise<PageContext>;
   runtime?: ReturnType<typeof workspaceRuntime>;
@@ -1234,7 +1230,7 @@ async function answerFrame(
     }
     if (message.method === 'ping') return ok({});
     if (message.method === 'tools/list') {
-      const available = await listTools(pages);
+      const available = await listTools();
       return ok({ tools: pages.only === undefined ? available : available.map(pageOptional) });
     }
     if (message.method === 'tools/call') {
@@ -1244,7 +1240,7 @@ async function answerFrame(
       const rawArgs = pages.only !== undefined && !GLOBAL_TOOLS.has(name) && plain(params.arguments ?? {})
         ? { page: pages.only, ...params.arguments }
         : params.arguments ?? {};
-      try { validateArguments(name, rawArgs, await listTools(pages)); } catch (error) { const { code, message: text } = error as Error & { code: string }; return toolErr(code, text); }
+      try { validateArguments(name, rawArgs, await listTools()); } catch (error) { const { code, message: text } = error as Error & { code: string }; return toolErr(code, text); }
       const args = rawArgs as ToolArguments;
       signal.throwIfAborted();
       if (name === 'list_pages') {
@@ -1255,11 +1251,6 @@ async function answerFrame(
         }
         const self = typeof pages.self === 'function' ? pages.self() : null;
         return toolOk({ ...(self ? { self } : {}), pages: await pages.list() });
-      }
-      if (isNamluTool(name)) {
-        if (typeof pages.namlu !== 'function') return toolErr('namlu_unavailable', 'Namlu is not available in this context');
-        try { return toolOk(await pages.namlu(name, args, signal)); }
-        catch (error) { const { code, message: text } = error as Error & { code?: string }; return toolErr(code ?? 'namlu_failed', text); }
       }
       if (name === 'archive_page' || name === 'restore_page' || name === 'pin_page') {
         if (typeof pages.lifecycle !== 'function') return toolErr('page_lifecycle_unavailable', 'Page lifecycle is not available in this context');

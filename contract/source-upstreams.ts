@@ -534,21 +534,6 @@ async function upstreamVersion(repo: SourceRepo, commit?: string): Promise<{ sha
   return { sha: found.sha, tree: found.treeHash, raw: found.raw, message: (found.message.split('\n')[0] ?? '').slice(0, 120), at: found.committer?.timestampSec ?? null };
 }
 
-/** A public page's current source, or its `commit`, as a stranger reads it: `{ from, log, commit, tree }`. */
-export async function publicSourceVersion(
-  address: string,
-  { commit, ...context }: UpstreamContext & { readonly commit?: string } = {},
-): Promise<{ from: string; log: string; commit: string; tree: string }> {
-  const from = normalizeUpstreamAddress(address);
-  const log = await servedLog(from, context);
-  if (!log) throw failure('upstream_log_changed', `${from} has no page log.`, { from });
-  const opened = await openUpstream({ from, log }, context);
-  try {
-    const version = await upstreamVersion(opened.repo, commit);
-    return { from, log, commit: version.sha, tree: version.tree };
-  } finally { await opened.close(); }
-}
-
 // ---- operations ----------------------------------------------------------------------------------
 
 /** What the page calls an entry: a library by its name, a page's only base layer `base`, another by its log id. */

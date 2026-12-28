@@ -606,33 +606,6 @@ export function homeFacetsExtensions(
     };
   }
 
-  /**
-   * Public Membership Roll enrollment commitments for this Home vault (ZERO raw secrets):
-   * used by Namlu `/account` "Link Chronolog Home" to admit this Home into the Roll via `/roll/admit`.
-   */
-  async function enrollmentBundle() {
-    const self = await getSelfDevice();
-    const vault = await requireVaultState();
-    const changingBytes = hexToBytes(vault.changingSecretHex);
-    const lastingBytes = hexToBytes(vault.lastingSecretHex);
-    try {
-      return {
-        homeLogId: app.logId,
-        rollLogId: vault.rollLogId,
-        seat: vault.seat,
-        accountId: vault.accountId,
-        handle: vault.handle ?? null,
-        deviceId: self.deviceId,
-        deviceKeyIdHex: self.homeSigning.keyIdHex,
-        changingDigestHex: bytesToHex(memberChanging(changingBytes)),
-        lastingDigestHex: bytesToHex(memberLasting(lastingBytes)),
-      };
-    } finally {
-      changingBytes.fill(0);
-      lastingBytes.fill(0);
-    }
-  }
-
   /** Whether this device may start the vault: nobody else holds one, and it has none yet. */
   const canInitVault = (state: StoredHomeFacetsState, vault: StoredHomeVault | null): boolean =>
     vault === null && app.can('admin') && vaultHolders(state).every(d => d.principalHex === app.id);
@@ -1055,7 +1028,7 @@ export function homeFacetsExtensions(
   }
 
   /**
-   * Fetch and cryptographically verify Namlu's zero-leak `PublicSeatsBundle` + ML-DSA-65 signed `RollPoint`
+   * Fetch and cryptographically verify the Roll service's zero-leak `PublicSeatsBundle` + ML-DSA-65 signed `RollPoint`
    * (or verify pre-fetched objects for offline/test mode) and cache it inside `access/facets`.
    */
   async function syncRoll(input: {
@@ -1615,7 +1588,6 @@ export function homeFacetsExtensions(
       'homeFacets.status': status,
       'homeFacets.initVault': initVault,
       'homeFacets.syncVaultRecovery': syncVaultRecovery,
-      'homeFacets.enrollmentBundle': enrollmentBundle,
       'homeFacets.registerDevice': registerDevice,
       'homeFacets.createFacet': createFacet,
       'homeFacets.setDeviceFacet': setDeviceFacet,
@@ -1632,7 +1604,6 @@ export function homeFacetsExtensions(
       'homeFacets.status': 'read',
       'homeFacets.initVault': 'write',
       'homeFacets.syncVaultRecovery': 'write',
-      'homeFacets.enrollmentBundle': 'read',
       'homeFacets.registerDevice': 'write',
       'homeFacets.createFacet': 'write',
       'homeFacets.setDeviceFacet': 'write',

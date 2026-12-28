@@ -1,4 +1,3 @@
-import { LOGIN_PROVIDERS } from './accounts/providers';
 import { recentAccountPages, starterAgentPrompt } from './accounts/home-start';
 import { listPendingActions, setPrincipalDelegation, validDelegation, type AgentDelegation } from './agent-actions';
 import { listAttention } from './attention';
@@ -293,7 +292,6 @@ export async function handleHomeAccountRequest(
         providersConfigured: {
           github: Boolean(t.env.GITHUB_CLIENT_ID && t.env.GITHUB_CLIENT_SECRET),
           google: Boolean(t.env.GOOGLE_CLIENT_ID && t.env.GOOGLE_CLIENT_SECRET),
-          namlu: LOGIN_PROVIDERS.namlu.client(t.env) !== null,
         },
         limits: {
           activePages: limits.activePages,

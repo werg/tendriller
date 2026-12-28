@@ -95,8 +95,6 @@ export interface SourceQueryAnswers {
 export interface SourceRefs { readonly defaultBranch: string; readonly refs: readonly { readonly name: string; readonly sha: string; readonly opId?: string }[]; readonly cursor: string | null }
 /** What the topic recorded for one push or ref deletion. */
 export interface SourceRequestRecord { readonly opId: string; readonly ref: string | null; readonly sha: string | null; readonly outcome: string; readonly conflictRef: string | null }
-/** What a page works with besides its own log, by the page's own names. `space`: an app the Space has, its id, or `*`. */
-export type PageSources = Readonly<Record<string, Readonly<{ space: string; rights: 'read' | 'write'; why: string }>>>;
 export interface PageManifest {
   readonly format: 'tendriller-page/v1';
   readonly name: string;
@@ -116,8 +114,6 @@ export interface PageManifest {
   readonly groups?: object;
   readonly sandbox?: false | object;
   readonly configuration?: Readonly<Record<string, unknown>>;
-  /** As written; the build checks them (`PageSources`). */
-  readonly sources?: unknown;
   readonly icon?: string;
   readonly themeColor?: string;
   readonly kit?: string;

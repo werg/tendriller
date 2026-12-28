@@ -167,7 +167,6 @@ export interface PageManifest {
   configuration?: Record<string, unknown>;
   groups?: unknown;
   observations?: unknown;
-  sources?: unknown;
   verified?: unknown;
 }
 

@@ -40,7 +40,6 @@ import { redeemPageCode, redeemPageSession, routeInvite, routePageAuth } from ".
 import { authFormAction, pageSignInChecked, pageSignInCheckedCookieHeader, readPageSessionCookie } from "./accounts/local-auth";
 import { approvalWindow } from "./approval-window";
 import { passkeyBroker } from "./passkey-broker";
-import { NAMLU_CALLBACK_PATH, namluCallback } from "./namlu-callback";
 import { CORS_HEADERS, errorResponse, json, readBody, readJson, toErrorResponse, withCors } from "./http";
 import { escapeHtml, landingPage } from "./inject";
 import { etagMatches } from "./immutable-cache";
@@ -257,8 +256,6 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
   if (req.headers.get("Service-Worker") === "script" && !HOST_WORKER_PATH.test(reqUrl.pathname)) {
     return errorResponse(403, "service_worker_refused", "A page's own files can't be service workers", undefined, { "Cache-Control": "no-store" });
   }
-  // Ahead of host resolution: every page host answers it without a lookup.
-  if (reqUrl.pathname === NAMLU_CALLBACK_PATH) return namluCallback(req);
   // This release's kernel entry and engines are public files that only come here to be sent
   // compressed (scripts/deployment-defaults.mjs): passed on from the assets, with nothing looked up.
   const current = /^\/_tendril\/runtime\/([a-f0-9]{64})\/([A-Za-z0-9_./-]+)$/.exec(reqUrl.pathname);

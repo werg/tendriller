@@ -21,7 +21,6 @@ export const ALLOWED_JS_FILES: ReadonlyMap<string, string> = new Map([
 
 /** Explicit allowlist of prebuilt vendor directories containing compiled third-party JS chunks. */
 export const ALLOWED_JS_PREFIXES: readonly { readonly prefix: string; readonly reason: string }[] = [
-  { prefix: 'docs/tutorial/shared/vendor/namlu-money/', reason: 'Prebuilt Namlu money browser/worker bundle' },
   { prefix: 'docs/tutorial/shared/vendor/verified-app/', reason: 'Prebuilt chronolog-ledger verified-app esbuild chunks' },
 ];
 

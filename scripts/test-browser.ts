@@ -72,7 +72,6 @@ if (part === "all" || part === "1") {
     'scripts/test/browser/sandbox-build-e2e.test.ts',
     'scripts/test/browser/trusted-contacts.test.ts',
     'scripts/test/browser/update-recovery.test.ts',
-    'scripts/test/browser/page-sources.test.ts',
   ];
   const starterCode = await new Promise<number>((resolveRun, reject) => {
     const child = spawn(process.execPath, ['--test', ...starterTests], { stdio: 'inherit' });

@@ -19,7 +19,6 @@
     "typecheck": "node scripts/typecheck.ts",
     "lint:types": "node scripts/lint-types.ts",
     "test:e2e:public": "npm run build && node scripts/private-tmp.ts playwright test --config test/e2e/public.playwright.config.ts",
-    "test:e2e:namlu": "node scripts/private-tmp.ts playwright test --config test/e2e/namlu.playwright.config.ts",
     "test:e2e:speech-real": "npm run build && E2E_REAL_SPEECH=1 node scripts/private-tmp.ts playwright test --config test/e2e/speech-real.playwright.config.ts",
     "test:e2e:voice-controls": "node scripts/private-tmp.ts playwright test --config runtime/test/voice-controls.playwright.config.ts",
     "test:e2e:all": "npm run test:e2e && npm run test:tts",

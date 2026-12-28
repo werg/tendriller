@@ -53,10 +53,6 @@ export interface Env {
   BRAND_SUPPORT_URL?: string;
   BRAND_TERMS_URL?: string;
   BRAND_PRIVACY_URL?: string;
-  /** Sign in with Namlu: the Namlu service (`https://namlu.example`); unset hides the provider. */
-  NAMLU_ISSUER_URL?: string;
-  /** The client id at Namlu; this service's origin, which is what Namlu expects, when unset. */
-  NAMLU_CLIENT_ID?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
   /** Loopback-only passwordless local dev sign-in ("1"). Ignored on non-loopback origins. */

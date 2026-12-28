@@ -231,7 +231,7 @@ export function renderAuthControls(
   }
 
   if (!oauthButtons.length && !providers.password && !providers.localDev) {
-    parts.push(`<div class="notice warn" style="margin-top:1rem"><div><strong>No sign-in method is configured on this host.</strong><br>Configure GitHub or Google OAuth credentials or a Namlu issuer, set <code>LOCAL_PASSWORD_HASH</code> + <code>LOCAL_OWNER_EMAIL</code> for self-hosted password sign-in, or run <code>npm run dev</code> on localhost.</div></div>`);
+    parts.push(`<div class="notice warn" style="margin-top:1rem"><div><strong>No sign-in method is configured on this host.</strong><br>Configure GitHub or Google OAuth credentials, set <code>LOCAL_PASSWORD_HASH</code> + <code>LOCAL_OWNER_EMAIL</code> for self-hosted password sign-in, or run <code>npm run dev</code> on localhost.</div></div>`);
   }
 
   return parts.join("");
