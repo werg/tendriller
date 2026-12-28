@@ -180,7 +180,7 @@ const originRe = /^(?:https:\\/\\/[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\\d{1,5})?
 const MAX_CONFIRMED = 500;
 // The entry of Home's inbox key (HOME_INBOX_ENTRY in session/log-home.mjs), and how many of those before it stay
 const INBOX = '9fcf7afba0ae29a3735ac9174a11e58eced830845a2d4fcd804cebf4bf01960e', MAX_EARLIER = 64;
-const MAX_LINKS = 2000, MAX_REMOVALS = 16, MAX_KEEP = 512, MAX_OPEN = 500;
+const MAX_LINKS = 2000, MAX_REMOVALS = 16, MAX_KEEP = 512, MAX_OPEN = 500, MAX_BEFORE = 16;
 const deviceKey = /^(?:[0-9a-f]{64}|[0-9a-f]{3904})$/, browserId = /^[0-9a-f]{32}$/;
 const orNull = (value, test) => value === null || (typeof value === 'string' && test.test(value));
 
@@ -211,11 +211,22 @@ function step(state, input, isOut) {
   return { ok: true, state: { ...state, removals: { ...state.removals, [input.device]: { ...before, browser, keep, open, visit, inbox } } } };
 }
 
+// A keyring put to the approvers of a page where several approve (session/log-home-relink.mjs): its
+// secret, the inbox key Home had then, and the secrets of those it takes the place of
+function propose(state, { logId, secret, inbox, asked }) {
+  const { [logId]: before, ...others } = state.proposed;
+  if (secret === null) return { ok: true, state: { ...state, proposed: others } };
+  if (!hex.test(secret) || !hex.test(inbox)) return { ok: false, code: 'invalid_keyring' };
+  if (!before && Object.keys(others).length >= MAX_LINKS) return { ok: false, code: 'too_many_links' };
+  const earlier = before ? [before.secret, ...before.before].filter(s => s !== secret).slice(0, MAX_BEFORE) : [];
+  return { ok: true, state: { ...state, proposed: { ...others, [logId]: { secret, inbox, before: earlier, asked: asked === true } } } };
+}
+
 const applicationProgram = {
   reduce(state, tx, ctx) {
     if (ctx.can('agent')) return { ok: false, code: 'admin_required' };
     const {command, arguments:input} = tx.payload;
-    const { links = {}, confirmed = {}, removals = {} } = state ?? {}, held = { links, confirmed, removals };
+    const { links = {}, confirmed = {}, removals = {}, proposed = {} } = state ?? {}, held = { links, confirmed, removals, proposed };
     if (command === 'confirm') {
       if (!ctx.can('writer')) return { ok: false, code: 'admin_required' };
       if (!Array.isArray(input?.devices) || input.devices.length > MAX_CONFIRMED || !input.devices.every(key => typeof key === 'string' && hex.test(key))) return { ok: false, code: 'invalid_devices' };
@@ -231,6 +242,7 @@ const applicationProgram = {
       return { ok: true, state: { ...held, removals: left } };
     }
     if (!input || !hex.test(input.logId)) return { ok: false, code: 'invalid_page' };
+    if (command === 'proposed') return propose(held, input);
     const next = { ...links };
     if (command === 'link' && hex.test(input.secret) && typeof input.origin === 'string' && originRe.test(input.origin) &&
         typeof input.pageId === 'string' && pageIdRe.test(input.pageId)) {
@@ -791,6 +803,12 @@ export const definition = defineApplication({
       description:'Forget a page\'s Home link (its keyring stays on the page until its administrator removes it).',
       topic:'access',command:'unlink',
       input:{type:'object',properties:{logId:homeAccessId},required:['logId']},
+    }),
+    keepProposedHomeKeyring: defineCommand({
+      description:'Keep the secret of a Home keyring that waits for the approvers of a page (null: none waits any more).',
+      topic:'access',command:'proposed',
+      input:{type:'object',properties:{logId:homeAccessId,secret:{anyOf:[{type:'null'},homeAccessId]},inbox:homeAccessId,
+        asked:{type:'boolean'}},required:['logId','secret']},
     }),
     confirmHomeDevices: defineCommand({
       description:'Say that these devices of the account are the person\'s own, so their other devices do not ask again.',

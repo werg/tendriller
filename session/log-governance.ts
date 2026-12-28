@@ -13,6 +13,7 @@ import { isQuorumRequired } from './log-primitives.ts';
 import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
 import { registersOf } from './log-grants.ts';
 import { approves } from './log-approval.ts';
+import { deviceSubjectOf } from '@chronolog/peer-session';
 import { REMOVED_GROUP } from '../contract/removed-group.ts';
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion as PeerAuthorityAssertion } from '@chronolog/peer-session';
@@ -56,7 +57,15 @@ const short = (key: unknown): string => (typeof key === 'string' ? `${key.slice(
  */
 export function describeAssertions(assertions: readonly AuthorityAssertion[], options?: DescribeOptions): string[] {
   const granted = new Set(assertions.flatMap(a => (a?.relation === 'grant' ? [`${a.subject} ${a.target}`] : [])));
-  return assertions.filter(a => !(a?.relation === 'revoke_grant' && granted.has(`${a.subject} ${a.target}`))).map(a => describeAssertion(a, options));
+  // A keyring let in with its role and wrap key reads as one change too
+  const keyrings = new Map(assertions.flatMap(a => (a?.relation === 'admit' && a.keyringScope === 'home' ? [[a.principalHex, assertions.find(g => g.relation === 'grant' && g.subject === deviceSubjectOf(a.principalHex))] as const] : [])));
+  return assertions.filter(a => !(a?.relation === 'revoke_grant' && granted.has(`${a.subject} ${a.target}`))
+    && !(a?.relation === 'member_wrap_key' && keyrings.has(a.principalHex))
+    && !(a?.relation === 'grant' && [...keyrings.values()].includes(a)))
+    .map(a => {
+      const grant = a?.relation === 'admit' && a.keyringScope === 'home' ? keyrings.get(a.principalHex) : undefined;
+      return grant?.relation === 'grant' ? `Let a new Home key manage this page as ${roleWord[grant.role] ?? grant.role}` : describeAssertion(a, options);
+    });
 }
 
 /**

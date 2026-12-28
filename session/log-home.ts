@@ -29,6 +29,7 @@ import { homeKeyringIdentity, homeSealRoute, openHomeSeal, renewHomeKeyring, ret
 import type { HomeSeal, HomeSealRef } from './log-home-keyring.ts';
 import { homeRemovalExtensions } from './log-home-removal.ts';
 import type { RemovalRecord, SignOut } from './log-home-removal.ts';
+import type { ProposedKeyring } from './log-home-relink.ts';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions, homeGuardianRoutes } from './log-home-guardians.ts';
 import type { HomeGuardianRoutes } from './log-home-guardians.ts';
 export { homeGuardianRoutes };
@@ -598,8 +599,10 @@ export function homeExtensions(
     }
   }
 
-  const directory = () => (app.topic('access') as { links?: HomeLinks; removals?: Record<string, RemovalRecord> } | undefined) ?? {};
+  const directory = () => (app.topic('access') as { links?: HomeLinks; removals?: Record<string, RemovalRecord>; proposed?: Record<string, ProposedKeyring> } | undefined) ?? {};
   const links = () => directory().links ?? {};
+  /** The keyrings that wait for a page's approvers, by log (session/log-home-relink.ts). */
+  const proposed = () => directory().proposed ?? {};
   /** Devices being removed from Home and the pages, by their key. */
   const removals = () => directory().removals ?? {};
   /** Said once this device came back with a recovery code: the lost device is the first thing to deal with. */
@@ -683,6 +686,13 @@ export function homeExtensions(
   async function pageKeyring(pageId: string, { logId, members = [] }: PageAccessSummary & { logId: string }): Promise<LogPrincipalIdentity> {
     accessHolder();
     const identityOf = async (secret: Uint8Array) => { try { return await homeKeyringIdentity(secret, logId); } finally { secret.fill(0); } };
+    const waiting = proposed()[logId]?.secret;
+    if (waiting) {
+      const id = await identityOf(hexToBytes(waiting));
+      if (members.some(m => m.publicKey === id.id)) return id;
+      wipe(id);
+      throw refused('HOME_PAGE_WAITS', 'Home’s new key for this page waits for approval: somebody else who approves changes there has to confirm it.');
+    }
     const kept = links()[logId]?.secret;
     if (kept) {
       const id = await identityOf(hexToBytes(kept));
@@ -788,7 +798,10 @@ export function homeExtensions(
       // Whether it follows the team's roster too (an organization's Home and its pages)
       const r = summary.rosterDelegation ?? null;
       const followsRoster = r && r.sourceLogId === rosterDelegationOf(app)?.sourceLogId ? r : null;
-      return { ...summary, managedByHome: Boolean(summary.homeLinked && summary.admissionMode !== 'approval'), followsHome, followsRoster };
+      const managedByHome = Boolean(summary.homeLinked && summary.admissionMode !== 'approval');
+      /** Home's new key waits for the page's approvers. */
+      const awaitsApproval = !managedByHome && Boolean(summary.logId && proposed()[summary.logId]);
+      return { ...summary, managedByHome, awaitsApproval, followsHome, followsRoster };
     },
     /** Let a device that asked to join in (with its account's role, or `role`). */
     'homePages.approve': (pageId: string, publicKey: string, role?: RoleInput) =>
@@ -982,23 +995,20 @@ export function homeExtensions(
     const secret = await renewHomeKeyring(page, { homeInbox, seal: sealed });
     // Home acts as the new keyring from here on, and keeps its secret where it kept the old one
     const seal = await sealed();
-    const entry = links()[logId];
-    if (entry && seal) {
-      const now = secret ?? await openSeal(logId, seal);
-      try {
-        if (entry.secret !== bytesToHex(now)) {
-          await (await app.write('access', 'link', { command: 'link', arguments: { logId, origin: entry.origin, pageId, secret: bytesToHex(now) } })).materialized();
-        }
-      } finally { now.fill(0); }
-    }
-    secret?.fill(0);
-    await closePage(pageId);
-    const { page: again, keepKeys } = await pageSession(pageId);
-    if (again.publicKeyHex !== seal?.keyring) {
-      throw refused('HOME_PAGE_UNLINKED', 'This page has another link to your Home. Open it once on a device that manages it.');
-    }
-    await retireHomeKeyrings(again);
-    await keepKeys();
+    const now = secret ?? (seal ? await openSeal(logId, seal) : null);
+    try {
+      const entry = links()[logId];
+      if (entry && now && entry.secret !== bytesToHex(now)) {
+        await (await app.write('access', 'link', { command: 'link', arguments: { logId, origin: entry.origin, pageId, secret: bytesToHex(now) } })).materialized();
+      }
+      await closePage(pageId);
+      const { page: again, keepKeys } = await pageSession(pageId);
+      if (!now || again.publicKeyHex !== seal?.keyring) {
+        throw refused('HOME_PAGE_UNLINKED', 'This page has another link to your Home. Open it once on a device that manages it.');
+      }
+      await retireHomeKeyrings(again, { homeInbox, secret: now, seal: sealed });
+      await keepKeys();
+    } finally { now?.fill(0); }
   }
 
   /** One run at a time. */
@@ -1024,6 +1034,7 @@ export function homeExtensions(
     records: removals,
     openSeal,
     linkOf: logId => links()[logId],
+    proposedOf: logId => proposed()[logId],
     publishList: () => delegation.flush(),
     inboxSeed: () => links()[HOME_INBOX_ENTRY]?.secret ?? null,
     inboxKey: async () => { const pair = await inbox({ publish: true }); pair.privateKey.fill(0); return pair.publicKey; },

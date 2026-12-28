@@ -33,6 +33,8 @@ export function removalReason({ reason, message }: Pick<RemovalPage, 'reason' | 
   switch (reason) {
     case 'approves': return 'This page approves each device by itself. Open it and remove the device there.';
     case 'quorum': return 'Somebody else has to confirm the removal there first.';
+    case 'relink': return 'The device is out, and Home’s old key there no longer works. Several people confirm changes on this page, so somebody else who approves them has to confirm Home’s new key, on the page under Devices and access. If they turn it down, Try again asks once more.';
+    case 'unkeyed': return 'Several people confirm changes on this page, and Home has no key there. Open it and remove the device there: removing your own device needs nobody’s approval.';
     case 'unclear': return 'It is not clear which of your devices there it is.';
     case 'unreachable': return 'The page did not answer.';
     case 'unlinked': return 'Your Home can no longer manage this page. Open it on another device of yours and remove the device there.';
@@ -137,17 +139,23 @@ export function mountDeviceRemovals({ root, session, onHomeRecovery = null }: Mo
   function underWay(removal: RemovalView) {
     const name = removal.label || `device ${short(removal.device)}`, running = removal.running || working > 0;
     const open = removal.pages.filter(p => p.state === 'open'), done = removal.pages.filter(p => p.state === 'done').length;
-    const asks = questions(removal), rest = open.filter(p => p.reason !== 'unclear');
+    // Where only Home's new key waits, the device is out already
+    const waiting = open.filter(p => p.reason === 'relink');
+    const asks = questions(removal), rest = open.filter(p => p.reason !== 'unclear' && p.reason !== 'relink');
     const homeOpen = removal.home.state === 'open';
+    const out = !homeOpen && waiting.length > 0 && waiting.length === open.length && removal.pages.every(p => p.state === 'done' || p.state === 'open');
+    const listed = (heading: string, pages: readonly RemovalPage[], more: readonly HTMLElement[] = []) => el('div', el('b', heading), el('ul',
+      ...pages.map(page => el('li', { dataset: { page: page.pageId, reason: page.reason } }, el('span', link(page), ` · ${removalReason(page)}`),
+        press('Try again', () => act('homeRemoval.continue', removal.device, page.pageId), 'removal-retry'))), ...more));
     return el('div.card', { dataset: { kind: 'removal', key: removal.device } },
-      el('b', running ? `Removing ${name}…` : `${name} still has access`),
+      el('b', running ? `Removing ${name}…` : out ? `${name} is removed, and Home waits for approval on ${plural(waiting.length, 'page')}` : `${name} still has access`),
       el('p.dv-status', { role: 'status' }, running ? `${done} of ${plural(removal.pages.length, 'page')} done. You can leave Home open and go on.`
-        : 'It is signed out. What is listed below still has it on its list, and only leaving that list is for good.'),
+        : out ? 'It is signed out and off every page. Home manages the pages below again once they are approved.'
+          : 'It is signed out. What is listed below still has it on its list, and only leaving that list is for good.'),
       removal.everyBrowser ? el('p.dv-status', 'It was not known which browser this device is, so every other browser of yours was signed out.') : null,
       homeOpen && !running ? el('p', 'Your Home still has it: ', removalReason(removal.home)) : null,
-      !running && (rest.length || asks.length) ? el('div', el('b', 'Still has access to'), el('ul',
-        ...rest.map(page => el('li', { dataset: { page: page.pageId, reason: page.reason } }, el('span', link(page), ` · ${removalReason(page)}`),
-          press('Try again', () => act('homeRemoval.continue', removal.device, page.pageId), 'removal-retry'))), ...asks)) : null,
+      !running && (rest.length || asks.length) ? listed('Still has access to', rest, asks) : null,
+      !running && waiting.length ? listed('Home waits for approval on', waiting) : null,
       !running ? el('div.row', press('Try all again', () => act('homeRemoval.continue', removal.device), 'removal-continue', 'primary')) : null,
       others(removal));
   }

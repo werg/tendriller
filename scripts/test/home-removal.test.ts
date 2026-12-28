@@ -9,9 +9,11 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { bytesToHex, deviceSubjectOf, hexToBytes, membersOf, pageRoleOf, principalOfSubject, type PrincipalId } from '@chronolog/peer-session';
 import { HOME_INBOX_ENTRY, deviceNote, homeExtensions, homePageRoutes, inboxKeyPair } from '../../session/log-home.ts';
-import { homeKeyringIdentity, homeSealRoute, openHomeSeal, renewHomeKeyring } from '../../session/log-home-keyring.ts';
+import { homeKeyringIdentity, homeSealRoute, openHomeSeal, renewHomeKeyring, retireHomeKeyrings } from '../../session/log-home-keyring.ts';
 import { accountSubject, registersOf } from '../../session/log-grants.ts';
 import { madeBy } from '../../session/log-made-by.ts';
+import { describeAssertions } from '../../session/log-governance.ts';
+import { homeProposer } from '../../session/log-home-relink.ts';
 import { admissionExtensions } from '../../session/log-admission.ts';
 import { openLogPage as openPage } from '../../session/log-page.ts';
 import * as home from '../../docs/tutorial/templates/home/domain.ts';
@@ -301,6 +303,19 @@ test('a removed device is out of Home and every page: it writes and reads nothin
   }
 });
 
+/** The page's log as the Home keyring of `secret` (which this wipes). */
+async function asKeyring(page: ReturnType<ReturnType<typeof account>['add']>, secret: Uint8Array): Promise<LogApplicationSession> {
+  const logId = present(page.logId), identity = await homeKeyringIdentity(secret, logId);
+  secret.fill(0);
+  const host = connectLogService(`${page.base}_tendril/log`, {
+    fetch: (async (input: string | URL | Request, init?: RequestInit) => present(await page.handler(new Request(input, init)))) as typeof fetch,
+    signals: false,
+  });
+  const app = await LogApplicationSession.open({ genesis: await page.service.heldGenesis(logId), identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
+  opened.push(app);
+  return app;
+}
+
 /** A person with Home and one page, made on `by`, and opened on both devices. */
 async function twoDevices(by: string, options: Record<string, unknown> = {}) {
   const world = account(), other = by === PHONE ? LAPTOP : PHONE, id = 'pagepagepage';
@@ -575,6 +590,145 @@ test('where several people approve, taking back one’s own compromised code sti
   assert.equal(await backWith(world, seed), null);
 });
 
+/**
+ * Home and one private page where the owner and a partner have to agree on who governs (`need: 2`), with a page
+ * device for the phone and two for the laptop, none of which the host names a browser for.
+ */
+async function quorumPage(more: string[] = [], { named = false } = {}) {
+  const world = account();
+  if (!named) world.state.noted = () => null;
+  world.add(HOME_ID);
+  const page = world.add('pagepagepage');
+  const phone = await openHome(world, PHONE);
+  await phone.methods['homeInbox.ensure']();
+  const mine = await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true });
+  const laptop = await openHome(world, LAPTOP);
+  const lost = [];
+  for (const browser of named ? [LAPTOP] : [LAPTOP, `${LAPTOP}-2`]) lost.push(await openOn(page, { account: OWNER, browser }, { privateLog: true }));
+  const others: Array<{ home: Awaited<ReturnType<typeof openHome>>; page: Awaited<ReturnType<typeof openOn>> }> = [];
+  for (const browser of more) others.push({ home: await openHome(world, browser), page: await openOn(page, { account: OWNER, browser }, { privateLog: true }) });
+  await phone.app.sync();
+  await mine.app.sync();
+  assert.equal((await mine.app.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:partner'), role: 'owner', target: 'page' }])).ok, true);
+  const partner = await openOn(page, { account: 'acct:partner', browser: null }, { identity: createLogIdentity(), privateLog: true });
+  await until(async () => { await mine.app.sync(); return mine.app.members().some(m => m.accountId === 'acct:partner'); }, 'the partner on the page');
+  await mine.app.confirmDevice(partner.app.id);
+  await mine.app.setQuorum({ gated: ['anchor', 'govern'], need: 2, approvers: 'holders:govern' });
+  await add(mine.app, 'before');
+  await phone.app.sync();
+  const logId = present(page.logId);
+  const directory = () => phone.app.topic('access') as { links?: Record<string, { secret: string }>; proposed?: Record<string, { secret: string }> };
+  await until(async () => { await phone.app.sync(); return directory()?.links?.[HOME_INBOX_ENTRY] !== undefined; }, 'Home’s directory');
+  const inbox = await inboxKeyPair(present(directory().links)[HOME_INBOX_ENTRY].secret);
+  const seal = present(page.seal.seal);
+  /** The secret of the page's Home keyring as the laptop could have read it. */
+  const oldSecret = await openHomeSeal({ logId, seal, inbox });
+  const registers = () => page.service.authorityRegisters(logId);
+  const asked = async () => { await partner.app.sync(); return partner.app.proposals(); };
+  const remove = async (device: string, gone: string[], mineToo: string[] = []) => {
+    await phone.methods['homeRemoval.start'](device);
+    return await phone.methods['homeRemoval.sort'](device, { mine: [mine.app.id, ...mineToo], gone }) as { done: boolean; home: { state: string }; pages: PageRemovalView[] };
+  };
+  return { world, page, phone, laptop, mine, lost, others, partner, logId, oldKeyring: seal.keyring, oldSecret, directory, registers, asked, remove };
+}
+const revoked = (regs: { revoked: ReadonlyMap<PrincipalId, unknown> }, key: string): boolean => regs.revoked.has(principalOfSubject(deviceSubjectOf(key)));
+/** The keys of the owner's own devices on a page. */
+const ownerDevices = (regs: Awaited<ReturnType<LogService['authorityRegisters']>>): string[] =>
+  [...regs.accounts].flatMap(([key, owner]) => (owner === OWNER && !regs.revoked.has(key) && !regs.keyringScopes.has(key) ? [key] : [])).sort();
+
+test('where several people approve, the old Home key goes at once and Home manages the page again once they approve the new one', { timeout: 120_000 }, async () => {
+  const { world, page, phone, laptop, mine, lost, partner, logId, oldKeyring, oldSecret, directory, registers, asked, remove } = await quorumPage();
+  const first = await remove(laptop.app.publicKeyHex, lost.map(d => d.app.id));
+  assert.deepEqual([first.done, first.home.state, states(first)], [false, 'done', { pagepagepage: 'open: relink' }]);
+
+  // Removing one's own devices needs nobody: every one named is out, and so is the keyring the laptop could read
+  let regs = await registers();
+  assert.deepEqual([...lost.map(d => revoked(regs, d.app.id)), revoked(regs, oldKeyring), revoked(regs, mine.app.id)], [true, true, true, false]);
+  const old = await asKeyring(page, oldSecret);
+  await old.sync().catch(() => {});
+  assert.equal(await old.session.submitAuthority([{ relation: 'grant', subject: accountSubject('acct:thief'), role: 'writer', target: 'page' }]).then(r => r.ok === true, () => false), false, 'the old key acts no more');
+  assert.equal([...(await registers()).grants.values()].some(g => g.subject === 'acct:thief'), false);
+
+  // One proposal, whose secret Home keeps, and whose yes of the owner counts already
+  const proposals = await asked();
+  assert.deepEqual(proposals.map(p => [p.endorsements, describeAssertions(p.assertions)]), [[1, ['Let a new Home key manage this page as owner']]]);
+  const waiting = present(present(directory().proposed)[logId]).secret;
+  const seal = present(page.seal.seal);
+  assert.notEqual(seal.keyring, oldKeyring);
+
+  // Trying again, and a device of the page opening, put nothing new to anybody
+  const again = await phone.methods['homeRemoval.continue'](laptop.app.publicKeyHex) as { pages: PageRemovalView[] };
+  assert.deepEqual(states(again), { pagepagepage: 'open: relink' });
+  await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true }, mine.store);
+  assert.deepEqual([(await asked()).map(p => p.proposalId), present(page.seal.seal).keyring, present(directory().proposed)[logId].secret], [proposals.map(p => p.proposalId), seal.keyring, waiting]);
+  // Home says what it waits for
+  const access = await phone.methods['homePages.access'](page.id) as { managedByHome: boolean; awaitsApproval: boolean };
+  assert.deepEqual([access.managedByHome, access.awaitsApproval], [false, true]);
+  await assert.rejects(phone.methods['homePages.invite'](page.id, { role: 'writer' }), /waits for approval/);
+
+  assert.equal((await partner.app.endorse(proposals[0].proposalId)).applied, true);
+  // The next opening of Home sees it by itself
+  await phone.app.close();
+  const reopened = await openHome(world, PHONE, phone.store);
+  await until(async () => ((await reopened.methods['homeRemoval.state']()) as { removals: unknown[] }).removals.length === 0, () => reopened.methods['homeRemoval.state']());
+  regs = await registers();
+  assert.deepEqual(ownerDevices(regs), [mine.app.id], 'the device Home proposed by has left');
+  assert.deepEqual([...regs.keyringScopes].filter(([key, scope]) => scope === 'home' && !regs.revoked.has(key)).map(([key]) => key), [principalOfSubject(deviceSubjectOf(seal.keyring))]);
+  const managed = await reopened.methods['homePages.access'](page.id) as { managedByHome: boolean; awaitsApproval: boolean };
+  assert.deepEqual([managed.managedByHome, managed.awaitsApproval], [true, false]);
+  assert.ok(((await reopened.methods['homePages.invite'](page.id, { role: 'writer' })) as { fragment?: string }).fragment, 'and acts on the page as the new keyring');
+});
+
+test('where several people approve, another removal while the new Home key waits puts another one to them', { timeout: 120_000 }, async () => {
+  const { page, phone, laptop, mine, lost, others: [tablet], partner, logId, directory, registers, asked, remove } = await quorumPage([TABLET]);
+  assert.deepEqual(states(await remove(laptop.app.publicKeyHex, lost.map(d => d.app.id), [tablet.page.app.id])), { pagepagepage: 'open: relink' });
+  const [before] = await asked();
+  const kept = present(directory().proposed)[logId].secret, proposer = homeProposer(kept, logId).publicKeyHex;
+  // The tablet could read the waiting key in Home: it, and the device that proposed by it, are worth nothing after
+  await remove(tablet.home.app.publicKeyHex, [tablet.page.app.id]);
+  const regs = await registers();
+  assert.deepEqual([revoked(regs, tablet.page.app.id), revoked(regs, proposer)], [true, true]);
+  const after = await asked();
+  assert.equal(after.length, 1);
+  assert.notEqual(after[0].proposalId, before.proposalId);
+  assert.notEqual(present(directory().proposed)[logId].secret, kept);
+  assert.equal((await partner.app.endorse(after[0].proposalId)).applied, true);
+  for (const device of [laptop, tablet.home]) {
+    const removal = ((await phone.methods['homeRemoval.state']()) as { removals: Array<{ device: string }> }).removals.find(r => r.device === device.app.id);
+    if (removal) await phone.methods['homeRemoval.continue'](device.app.publicKeyHex);
+  }
+  assert.deepEqual(((await phone.methods['homeRemoval.state']()) as { removals: unknown[] }).removals, []);
+  assert.equal(((await phone.methods['homePages.access'](page.id)) as { managedByHome: boolean }).managedByHome, true);
+  assert.deepEqual(ownerDevices(await registers()), [mine.app.id]);
+});
+
+test('where several people approve, Home closed at any moment finishes with one proposal, and no key of its own left over', { timeout: 300_000 }, async t => {
+  // How many requests on the page still arrive, until the whole removal does
+  for (let last = 0; ; last += 3) {
+    const { world, page, phone, laptop, mine, lost, partner, logId, oldKeyring, registers, asked } = await quorumPage([], { named: true });
+    let seen = 0;
+    world.state.before = (_sub, at) => { if (at === page.id && (seen += 1) > last) world.state.closed.add(PHONE); };
+    await phone.methods['homeRemoval.start'](laptop.app.publicKeyHex, 'Old laptop');
+    const cut = world.state.closed.has(PHONE);
+    await phone.app.close();
+    world.state.before = null;
+    world.state.closed.clear();
+    const again = await openHome(world, PHONE, phone.store);
+    if (((await again.methods['homeRemoval.state']()) as { removals: unknown[] }).removals.length) await again.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
+    const [proposal, ...more] = await asked();
+    assert.deepEqual([proposal?.endorsements, more.length], [1, 0], `closed after ${last} requests`);
+    assert.equal((await partner.app.endorse(proposal.proposalId)).applied, true);
+    await again.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
+    assert.deepEqual(((await again.methods['homeRemoval.state']()) as { removals: unknown[] }).removals, [], `closed after ${last} requests`);
+    const regs = await registers();
+    assert.deepEqual([revoked(regs, lost[0].app.id), revoked(regs, oldKeyring), ownerDevices(regs)], [true, true, [mine.app.id]], `closed after ${last} requests`);
+    assert.equal((again.app.topic('access') as { proposed?: object }).proposed?.[logId as never], undefined);
+    assert.equal(((await again.methods['homePages.access'](page.id)) as { managedByHome: boolean }).managedByHome, true);
+    if (!cut) { t.diagnostic(`the whole removal takes at most ${last} requests on the page`); break; }
+    for (const session of opened.splice(0).reverse()) await session.close().catch(() => {});
+  }
+});
+
 test('a second device signs Home’s list by itself once the first has Home open', { timeout: 120_000 }, async () => {
   const world = account();
   world.add(HOME_ID);
@@ -702,6 +856,79 @@ test('Home opens a page whose own device replaces its Home keyring in the same m
   };
   assert.deepEqual(await phone.methods['homePages.asks']('privateaaaaa'), []);
   assert.equal(replaced, 1);
+});
+
+test('a Home keyring whose place another device just took neither renews nor retires: two would take back each other’s', { timeout: 120_000 }, async () => {
+  const world = account();
+  world.add(HOME_ID);
+  const phone = await openHome(world, PHONE);
+  await phone.methods['homeInbox.ensure']();
+  const page = world.add('privateaaaaa');
+  await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true });
+  const seal = homeSealRoute(homePageRoutes(world.pages.get(HOME_ID)!.base, world.fromHome(PHONE)), page.id);
+  await until(async () => await seal() !== null, 'the page to be linked');
+  await phone.app.sync();
+  const logId = present(page.logId);
+  const links = (phone.app.topic('access') as { links: Record<string, { secret: string }> }).links;
+  const first = await openHomeSeal({ logId, seal: present(page.seal.seal), inbox: await inboxKeyPair(links[HOME_INBOX_ENTRY].secret) });
+  // Two of the person's devices act as the keyring the page has, each with a Home inbox key of its own time
+  const [one, other] = [await asKeyring(page, first.slice()), await asKeyring(page, first.slice())];
+  await one.sync();
+  await other.sync();
+  const inboxes = await Promise.all(['ab', 'cd'].map(async byte => (await inboxKeyPair(byte.repeat(32))).publicKey));
+  const second = present(await renewHomeKeyring(one, { homeInbox: inboxes[0], seal }));
+  await assert.rejects(renewHomeKeyring(other, { homeInbox: inboxes[1], seal }), /Another of your devices replaced/);
+  const asSecond = await asKeyring(page, second.slice());
+  await asSecond.sync();
+  const third = present(await renewHomeKeyring(asSecond, { homeInbox: inboxes[1], seal }));
+  await assert.rejects(retireHomeKeyrings(one, { homeInbox: inboxes[0], secret: first, seal }), /Another of your devices replaced/);
+
+  // And two that act as the very same keyring: one takes the others back while the other's new one is not named yet
+  const pair = async () => {
+    const sessions = [await asKeyring(page, third.slice()), await asKeyring(page, third.slice())];
+    for (const app of sessions) await app.sync();
+    return sessions;
+  };
+  const names = async () => {
+    const regs = await page.service.authorityRegisters(logId), stored = present(await seal());
+    return !regs.revoked.has(principalOfSubject(deviceSubjectOf(stored.keyring))) ? stored.keyring : 'a keyring that is gone';
+  };
+  /** `seal`, with `first` running before what is asked for by `when`. */
+  const before = (when: (body: unknown) => boolean, first: () => Promise<unknown>): typeof seal => {
+    let done = false;
+    return (async (body?: Parameters<typeof seal>[0]) => {
+      if (!done && when(body)) { done = true; await first(); }
+      return body === undefined ? seal() : seal(body);
+    }) as typeof seal;
+  };
+  const inbox = inboxes[1];
+  // It is taken back before the seal names it: who sealed it looks, and puts the seal back
+  let [mine, theirs] = await pair();
+  await assert.rejects(renewHomeKeyring(mine, {
+    homeInbox: inboxes[0],
+    seal: before(body => body !== undefined, async () => { await theirs.sync(); await retireHomeKeyrings(theirs, { homeInbox: inbox, secret: third, seal }); }),
+  }), /Another of your devices replaced/);
+  assert.equal(await names(), theirs.publicKeyHex);
+  // The seal names it after the other looked, and before the other takes it back: the other looks again
+  [mine, theirs] = await pair();
+  await theirs.sync();
+  const enrolled = Promise.withResolvers<void>(), looked = Promise.withResolvers<void>();
+  const renewal = renewHomeKeyring(mine, {
+    homeInbox: inboxes[0],
+    seal: before(body => body !== undefined, () => { enrolled.resolve(); return looked.promise; }),
+  });
+  await enrolled.promise;
+  await theirs.sync();
+  let reads = 0;
+  const seen = (async (body?: Parameters<typeof seal>[0]) => {
+    if (body !== undefined) return seal(body);
+    const value = await seal();
+    if (++reads === 1) { looked.resolve(); await renewal; }
+    return value;
+  }) as typeof seal;
+  await retireHomeKeyrings(theirs, { homeInbox: inbox, secret: third, seal: seen });
+  present(await renewal).fill(0);
+  assert.equal(await names(), theirs.publicKeyHex);
 });
 
 test('the device being removed has no say in its removal, and a finished one does not come back', { timeout: 120_000 }, async () => {

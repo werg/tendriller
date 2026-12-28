@@ -41,7 +41,7 @@ export interface HomeSealAnswer {
 
 /** Reads (no argument) or replaces the page's Home seal. */
 export interface HomeSealRoute {
-  (): Promise<HomeSealRef | null>;
+  (): Promise<HomeSeal | null>;
   (replacement: HomeSeal & { readonly replaces: string | null }): Promise<HomeSealAnswer>;
 }
 
@@ -77,6 +77,9 @@ export const HOME_SEAL_DOMAIN = 'tendriller/home-keyring/v1';
 const WRAP_KEY = /^[0-9a-f]{2368}$/u;
 
 const sealContext = (logId: string, keyringHex: string): string => JSON.stringify([logId, keyringHex]);
+/** A keyring's secret, sealed to Home's inbox key for the host to keep. */
+export const sealHomeKeyring = (homeInbox: string, secret: Uint8Array, logId: string, keyringHex: string): Promise<KeyEnvelope> =>
+  sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(logId, keyringHex));
 
 /**
  * A keyring's log identity from its secret on this log; the caller wipes it.
@@ -108,7 +111,7 @@ export async function firstHomeKeyring(
     const wrapKey = bytesToHex(identity.wrapPublicKey);
     const [inbox, box] = await Promise.all([
       homeInboxId(homeInbox),
-      sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(logId, keyring)),
+      sealHomeKeyring(homeInbox, secret, logId, keyring),
     ]);
     const principalHex = principalOfSubject(deviceSubjectOf(keyring));
     return {
@@ -146,7 +149,8 @@ export async function firstHomeKeyring(
  * The device links only while it holds the current key of every group it belongs to, so it seals
  * them to the keyring in the same step (a device that leaves at once leaves no keyring without keys).
  * Returns `{ linked: true, removed }` when it changed the log, `{ pending: true }` when it waits
- * (for its own keys, or for another device's keyring), else null.
+ * (for its own keys, or for another device's keyring), else null. Where a quorum gates owners it
+ * mints no keyring.
  *
  * This is the one place a page is linked to Home. With `home` (`{ logId, source }`: Home's log id
  * and the page's route to Home's log, session/log-home-delegation.ts) the page also follows Home's
@@ -211,7 +215,7 @@ async function linkKeyring(
   if (!holding.length || app.status.awaitingKeys || holding.some(([group, g]) => app.session.getGroupKey(group, g.currentEpoch) === null)) {
     return { pending: true };
   }
-  let stored = await seal().catch(() => undefined);
+  let stored: HomeSealRef | null | undefined = await seal().catch(() => undefined);
   if (stored === undefined) return null; // offline: the next open links
   let synced = false;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -227,6 +231,9 @@ async function linkKeyring(
       const removed = await retireOtherKeyrings(app, sealed.principalHex);
       return removed.length ? { linked: true, removed } : null;
     }
+    // Where several approve a new owner keyring, Home puts it to them (session/log-home-relink.ts): a
+    // device of the page that made one here would only write its own seal over the one that waits
+    if (app.quorum?.gated.some(cap => cap === 'govern' || cap === 'anchor')) return null;
     if (stored?.inbox === inbox && awaitingAdmission(app, stored.keyring)) return { pending: true };
     // None sealed, sealed to an earlier inbox, removed, or never admitted: replace it
     const answer = await replaceKeyring(app, { homeInbox, inbox, seal, replaces: stored?.keyring ?? null });
@@ -249,6 +256,27 @@ function awaitingAdmission(app: LogApplicationSession, keyring: string): boolean
     return true;
   }
   return Date.now() - seen.sinceMs < HOME_SEAL_ADMIT_GRACE_MS;
+}
+
+// Two of the person's devices can act as one Home keyring at once, each about to replace it. What keeps
+// Home from being left with none: a keyring that lost its place goes no further; the one who sealed a new
+// keyring looks whether it is still on the page; and the one who took keyrings back looks whether the
+// seal names one of them. Whichever of the last two comes later puts the seal right.
+
+/** The error for having been overtaken: the caller reads the seal again. */
+const replacedByAnother = (): Error =>
+  Object.assign(Error('Another of your devices replaced Home’s key for this page.'), { code: 'HOME_PAGE_UNLINKED' });
+
+const namesKeyring = (app: LogApplicationSession, keyring: string): boolean => {
+  const named = principalOfSubject(deviceSubjectOf(keyring));
+  return homeKeyrings(app).some(m => m.principalHex === named);
+};
+
+/** Refuses a Home keyring whose place another device just gave to a new one, which the seal names. */
+async function refuseReplaced(app: LogApplicationSession, stored: HomeSealRef | null): Promise<void> {
+  if (!stored || stored.keyring === app.publicKeyHex || !homeKeyrings(app).some(m => m.principalHex === app.id)) return;
+  await app.sync();
+  if (namesKeyring(app, stored.keyring)) throw replacedByAnother();
 }
 
 /** Remove every Home keyring but `keep` (each removal rotates the page keys). */
@@ -275,7 +303,7 @@ async function replaceKeyring(
   let keyring: LogPrincipalIdentity | undefined;
   try {
     keyring = await homeKeyringIdentity(secret, app.logId);
-    const box = await sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(app.logId, keyring.publicKeyHex));
+    const box = await sealHomeKeyring(homeInbox, secret, app.logId, keyring.publicKeyHex);
     // The seal first: a keyring on the log is never left without a way for Home to reach it
     const answer = await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces });
     if (!answer?.stored) return { seal: answer?.seal ?? null };
@@ -304,22 +332,47 @@ export async function renewHomeKeyring(
   const inbox = await homeInboxId(homeInbox);
   const stored = await seal() ?? null;
   if (stored?.inbox === inbox) return null;
+  await refuseReplaced(app, stored);
   const secret = crypto.getRandomValues(new Uint8Array(32));
   const keyring = await homeKeyringIdentity(secret, app.logId);
   let kept = false;
   try {
-    const box = await sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(app.logId, keyring.publicKeyHex));
+    const box = await sealHomeKeyring(homeInbox, secret, app.logId, keyring.publicKeyHex);
     await app.enrollKeyring(keyring, { scope: HOME_KEYRING_SCOPE, role: HOME_KEYRING_ROLE, hostHeld: false });
     kept = (await seal({ keyring: keyring.publicKeyHex, inbox, box, replaces: stored?.keyring ?? null })).stored;
-    return kept ? secret : null;
+    if (!kept) return null;
+    await app.sync();
+    if (removedFromLog(app, keyring.publicKeyHex)) {
+      // Another device, acting as the keyring this one does, took the new one back before the seal named it
+      kept = false;
+      if (stored && app.isMember()) await seal({ ...stored, replaces: keyring.publicKeyHex });
+      throw replacedByAnother();
+    }
+    return secret;
   } finally {
     if (!kept) secret.fill(0);
     wipe(keyring);
   }
 }
 
-/** Remove every Home keyring of the page but the one `app` acts as. */
-export const retireHomeKeyrings = (app: LogApplicationSession): Promise<string[]> => retireOtherKeyrings(app, app.id);
+/**
+ * Remove every Home keyring of the page but the one `app` acts as, whose secret is `secret`, unless
+ * another took its place.
+ */
+export async function retireHomeKeyrings(
+  app: LogApplicationSession,
+  { homeInbox, secret, seal }: { homeInbox: string; secret: Uint8Array; seal: HomeSealRoute },
+): Promise<string[]> {
+  await refuseReplaced(app, await seal() ?? null);
+  const removed = await retireOtherKeyrings(app, app.id);
+  const stored = await seal() ?? null;
+  if (stored && stored.keyring !== app.publicKeyHex && !namesKeyring(app, stored.keyring)) {
+    // Another device sealed one of those taken back
+    const box = await sealHomeKeyring(homeInbox, secret, app.logId, app.publicKeyHex);
+    await seal({ keyring: app.publicKeyHex, inbox: await homeInboxId(homeInbox), box, replaces: stored.keyring });
+  }
+  return removed;
+}
 
 /** A page's Home seal by Home's route to the account's pages (`homePageRoutes`), as `HomeSealRoute`. */
 export const homeSealRoute = (

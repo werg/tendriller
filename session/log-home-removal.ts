@@ -8,6 +8,8 @@
 //    own secret (the inbox key the pages' Home keyrings are sealed to).
 // 4. Each page, a few at a time: Home's new list first, then the device and the invitations it made
 //    leave, and the page's Home keyring is replaced. A page counts as done by what its own log says.
+//    Where several approve, the old keyring goes at once and the new one waits for them
+//    (session/log-home-relink.ts).
 //
 // Which entry of a page is which device, the host tells (`browser`, server/src/device-browsers.ts):
 // each page origin has its own device key. The host may be wrong or say nothing, so an entry it names
@@ -20,6 +22,9 @@ import type { LogServiceApi, OpenLogApplicationOptions } from '@chronolog/peer-s
 import { bytesToHex, hexToBytes, principalOfSubject, signHostRequest } from '@chronolog/peer-session';
 import { HOME_VISIT_GROUP, registersOf, submitAssertions } from './log-grants.ts';
 import { governed } from './log-governance.ts';
+import { relinkByApproval } from './log-home-relink.ts';
+import type { ProposedKeyring } from './log-home-relink.ts';
+import { isQuorumRequired } from './log-primitives.ts';
 import { HOME_DELEGATION_VIEW, followHomeDelegation, homeDelegationOf, signsHomeList } from './log-home-delegation.ts';
 import type { DeviceNote } from './log-home-delegation.ts';
 import { confirmMemberKeys } from './log-member-keys.ts';
@@ -114,7 +119,7 @@ function reasonOf(error: unknown): { reason: OpenReason; message?: string } {
   if (code === 'HOME_PAGE_PARANOID') return { reason: 'approves' };
   if (code === 'VIEW_SIGNER_REQUIRED') return { reason: 'new-here' };
   if (code === 'HOME_REMOVAL_FIRST') return { reason: 'home-first' };
-  if (code === 'HOME_PAGE_QUORUM') return { reason: 'quorum' };
+  if (code === 'HOME_PAGE_QUORUM') return { reason: 'unkeyed' };
   if (code === 'HOME_PAGE_UNLINKED' || code === 'HOME_SEAL_UNKNOWN') return { reason: 'unlinked' };
   if (code.startsWith('AUTHORITY_')) return { reason: 'refused', message };
   return { reason: 'unreachable', message };
@@ -154,6 +159,8 @@ export interface HomeRemovalOptions {
   /** A page's keyring secret from its seal, by the present inbox key or one before it. */
   openSeal: (logId: string, seal: HomeSeal) => Promise<Uint8Array>;
   linkOf: (logId: string) => { readonly secret: string; readonly origin: string; readonly pageId: string } | undefined;
+  /** The keyring that waits for a page's approvers, if one does. */
+  proposedOf: (logId: string) => ProposedKeyring | undefined;
   /** Closes what Home holds open of a page. */
   forget: (pageId: string) => void;
   publishList: () => Promise<unknown>;
@@ -168,7 +175,7 @@ export interface HomeRemovalOptions {
  */
 export function homeRemovalExtensions(
   app: LogApplicationSession,
-  { ready, pages, sandbox, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, forget, publishList, forgetCode, cameBack }: HomeRemovalOptions,
+  { ready, pages, sandbox, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, proposedOf, forget, publishList, forgetCode, cameBack }: HomeRemovalOptions,
 ) {
   const work = new Map<string, RemovalWork>();
   const own = () => registersOf(app)?.accounts.get(app.id) ?? null;
@@ -334,6 +341,7 @@ export function homeRemovalExtensions(
     summary: PageAccessSummary,
     known: ReadonlySet<string>,
     inboxKey: string | null,
+    again: boolean,
   ): Promise<Omit<RemovalPage, 'pageId' | 'url' | 'title'>> {
     const logId = summary.logId as string;
     const seal = summary.homeSeal ?? null;
@@ -345,7 +353,8 @@ export function homeRemovalExtensions(
       let waits = false;
       for (const key of remove) {
         try {
-          waits ||= !(await governed(page, () => page.removeDevice(key))).applied;
+          const { applied } = await governed(page, () => page.removeDevice(key));
+          waits ||= !applied;
         } catch (error) {
           // The device that made the page goes only on the word of one approved there, of no
           // keyring and no sign-in (Chronolog's AUTHORITY_MODEL.md, "The device that made the page")
@@ -388,7 +397,7 @@ export function homeRemovalExtensions(
       }
       return remove.length || unclear.length ? { state: 'open', reason: 'approves', unclear, left: theirs.length } : { state: 'done', left: theirs.length };
     }
-    if (!summary.homeLinked || !seal) {
+    if (!proposedOf(logId) && (!summary.homeLinked || !seal)) {
       // (On a private page the first device that manages it then links it to Home again)
       return told(await visiting(record, pageId, logId, act));
     }
@@ -428,9 +437,43 @@ export function homeRemovalExtensions(
         // This session goes with its keys: the keyring must find those it made for the page
         await confirmMemberKeys(page, page.publicKeyHex);
         return answer;
+      } catch (error) {
+        // Another device may replace the keyring while this one acts as it: the host then answers it no more.
+        // (What the log refuses a member, AUTHORITY_UNAUTHORIZED, stays as it is.)
+        if (/(?:PULL|REQUEST)_UNAUTHORIZED/u.test(`${codeOf(error)}:${(error as { message?: unknown } | null)?.message}`)) throw refused('HOME_PAGE_UNLINKED', 'Home’s keyring is gone from this page.');
+        throw error;
       } finally { await close(); }
     };
     const link = linkOf(logId);
+    const keepLink = async (secretHex: string) => {
+      if (link && link.secret !== secretHex) await save('link', { logId, origin: link.origin, pageId: link.pageId, secret: secretHex });
+    };
+    /** Where several approve a new keyring. `sponsors`: what Home has of the keyrings on the page. */
+    const byApproval = async (sponsors: readonly Uint8Array[]): Promise<Omit<RemovalPage, 'pageId' | 'url' | 'title'>> => {
+      const { value, waits } = await relinkByApproval({
+        logId,
+        account: own() as string,
+        inboxKey,
+        sponsors,
+        kept: () => proposedOf(logId),
+        keep: entry => save('proposed', { logId, ...(entry ? { secret: entry.secret, inbox: entry.inbox, asked: entry.asked } : { secret: null }) }),
+        open: async identity => openAs(pageId, logId, identity, read).catch(error => { wipe(identity); throw error; }),
+        attest: deviceHex => (pages as HomePageRoutes).json(pageId, 'attest', { deviceHex }),
+        seal: sealed,
+        again,
+        act,
+        adopt: keepLink,
+      });
+      const outcome = told(value);
+      if (!inboxKey) return { ...outcome, state: 'open', reason: 'home-first' };
+      return waits && outcome.state === 'done' ? { ...outcome, state: 'open', reason: 'relink' } : outcome;
+    };
+    if (proposedOf(logId)) {
+      // Cut off before the proposer was confirmed, the old keyring still does it: Home has it in its directory or by the seal
+      const sponsors = [...(link ? [hexToBytes(link.secret)] : []), ...await secretOf().then(s => [s], () => [])];
+      try { return await byApproval(sponsors); } finally { for (const s of sponsors) s.fill(0); forget(pageId); }
+    }
+    if (!seal) throw refused('HOME_PAGE_UNLINKED', 'This page has no link to Home.');
     // The secret Home's directory has is the page's present one: its seal has nothing to add
     let secret = link && await opensAs(hexToBytes(link.secret), logId, seal.keyring) ? hexToBytes(link.secret) : await secretOf();
     try {
@@ -441,16 +484,23 @@ export function homeRemovalExtensions(
           secret.fill(0);
           // Another administrator's device renewed it first: its seal names the keyring that counts
           secret = next ?? await secretOf();
-        } catch (error) { if (OVERTAKEN.has(codeOf(error))) throw error; failed = error; }
+        } catch (error) {
+          if (OVERTAKEN.has(codeOf(error))) throw error;
+          if (!isQuorumRequired(error)) failed = error;
+          else {
+            try { return await byApproval([secret]); } catch (other) {
+              if (OVERTAKEN.has(codeOf(other))) throw other;
+              failed = other; // The device leaves the page all the same
+            }
+          }
+        }
       }
       return await asHome<Omit<RemovalPage, 'pageId' | 'url' | 'title'>>(secret, async page => {
         const outcome = told(await act(page));
         if (failed) return { ...outcome, state: 'open' as const, ...reasonOf(failed) };
         if (!inboxKey) return { ...outcome, state: 'open' as const, reason: 'home-first' as const };
-        if (link && link.secret !== bytesToHex(secret)) {
-          await save('link', { logId, origin: link.origin, pageId: link.pageId, secret: bytesToHex(secret) });
-        }
-        await retireHomeKeyrings(page);
+        await keepLink(bytesToHex(secret));
+        await retireHomeKeyrings(page, { homeInbox: inboxKey, secret, seal: sealed });
         return outcome;
       });
     } finally { secret.fill(0); forget(pageId); }
@@ -479,7 +529,7 @@ export function homeRemovalExtensions(
     return out;
   }
 
-  async function run(device: string, only: ReadonlySet<string> | null = null): Promise<void> {
+  async function run(device: string, only: ReadonlySet<string> | null, again: boolean): Promise<void> {
     let record = records()[device];
     if (!record || !pages || !signOut) return;
     const at = progress(device);
@@ -541,7 +591,7 @@ export function homeRemovalExtensions(
           set(
             pageId,
             await inStep(
-              async () => clean(activeRecord, pageId, at.summaries.get(pageId) as PageAccessSummary, known, homeDone && inboxSeed() !== null ? await presentInbox() : null),
+              async () => clean(activeRecord, pageId, at.summaries.get(pageId) as PageAccessSummary, known, homeDone && inboxSeed() !== null ? await presentInbox() : null, again),
               async () => { await app.sync(); at.summaries.set(pageId, await routes.json(pageId, 'access')); },
             ),
           );
@@ -568,9 +618,9 @@ export function homeRemovalExtensions(
   }
 
   /** Start or go on with a removal; one run a device at a time. */
-  async function go(device: string, only: ReadonlySet<string> | null = null): Promise<void> {
+  async function go(device: string, only: ReadonlySet<string> | null = null, again = true): Promise<void> {
     const at = progress(device);
-    at.running ??= run(device, only).finally(() => { at.running = null; });
+    at.running ??= run(device, only, again).finally(() => { at.running = null; });
     return at.running;
   }
 
@@ -581,7 +631,9 @@ export function homeRemovalExtensions(
       if (app.isMember()) {
         void (async () => {
           for (const { device, open } of Object.values(records())) {
-            if (open === null && device !== app.id && !app.signal?.aborted) await go(device).catch(() => {});
+            // Also where approvers have the word: they may have said it. Nobody asked, so nothing is put to them again
+            const due = open === null || open.some(p => p.reason === 'relink');
+            if (due && device !== app.id && !app.signal?.aborted) await go(device, null, false).catch(() => {});
           }
         })();
       }
