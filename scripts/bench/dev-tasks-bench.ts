@@ -12,6 +12,7 @@
  *   5. JS (QuickJS) importing installed npm packages & Python cold vs warm fork
  */
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { stepFence } from '@chronolog/wasm-os/step-refusals';
 import { join, resolve } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -288,7 +289,7 @@ async function runWasiNpm(
             requestId: req.id,
             data: receipt,
             step: true,
-            fence: { incarnation: c.incarnation, checkpoint: String(c.checkpointRoot).slice('cas:sha256-'.length), consumedStepId: c.stepId },
+            fence: stepFence(c as Parameters<typeof stepFence>[0]),
           },
         },
       }];

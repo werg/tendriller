@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stepFence } from '@chronolog/wasm-os/proc-tree';
+import { stepFence } from '@chronolog/wasm-os/step-refusals';
 import { processScheduler, processWake, wakeableHere } from '../../docs/tutorial/shared/helpers/process-scheduler.ts';
 import type { ScheduledProc } from '../../docs/tutorial/shared/helpers/process-scheduler.ts';
 import { fake } from './helpers/fake.ts';

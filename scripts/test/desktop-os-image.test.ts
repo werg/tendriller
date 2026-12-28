@@ -3,6 +3,7 @@
 // provisionDeclarativeSandbox, with a host that holds the root): every program it binds fits its
 // descriptor, a shell command runs, and a job runs to its exit.
 import assert from 'node:assert/strict';
+import { stepFence } from '@chronolog/wasm-os/step-refusals';
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
@@ -145,7 +146,7 @@ test("a Desktop's OS from the image root binds programs that fit their descripto
       for (let i = 0; i < 256 && (cur?.status === 'yielded' || cur?.status === 'ready'); i++) {
         const c = cur.pendingContinuation;
         assert.ok(c);
-        const fence = { incarnation: c.incarnation, checkpoint: c.checkpointRoot.slice('cas:sha256-'.length), consumedStepId: c.stepId };
+        const fence = stepFence(c as Parameters<typeof stepFence>[0]);
         const done = await step(`${argv[0]} slice ${i}`, async () => (await app.submit({
           updates: [{ topic: procTopic, command: 'step', input: { command: 'step', arguments: { pid, fence } } }],
         })).materialized());

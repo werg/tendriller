@@ -5,6 +5,8 @@
 // consumed step) makes a step that another continuation overtook a no-op.
 import { createHash } from 'node:crypto';
 import type { LogApplicationSession } from '@chronolog/peer-session';
+import { stepFence } from '@chronolog/wasm-os/step-refusals';
+import type { ProcFence } from '@chronolog/wasm-os/shapes';
 
 /** A process as the tree's queries answer it. */
 export interface ProcRow {
@@ -31,11 +33,7 @@ interface TimerItem {
   args: {
     pid: string;
     deadlineMs?: number;
-    fence: {
-      incarnation: unknown;
-      checkpoint: string;
-      consumedStepId: string;
-    };
+    fence: ProcFence;
   };
   operationId: string;
   at: number;
@@ -63,8 +61,7 @@ function timer(topic: string, row: ProcRow): TimerItem | null {
     || !(row.status === 'waiting' && row.waitReason === 'input' || row.status === 'yielded' && row.waitReason === 'quantum')
     || !pending || pending.wakeAtMs !== deadlineMs || pending.reason !== row.waitReason
     || !pending.stepId || !pending.incarnation || !pending.checkpointRoot) return null;
-  // The process tree takes the checkpoint's bare hash (`ProcFence`)
-  const fence = { incarnation: pending.incarnation, checkpoint: pending.checkpointRoot.slice('cas:sha256-'.length), consumedStepId: pending.stepId };
+  const fence = stepFence(pending as Parameters<typeof stepFence>[0]);
   // A queued message resumes the continuation instead of synthesizing an
   // additional timer message. The wake still passes through the page alarm.
   const args = inbox ? { pid, fence } : { pid, deadlineMs, fence };
