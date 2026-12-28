@@ -11,7 +11,7 @@ import { buildFacetUrl, mountFacets } from "./facets";
 import { createCore } from "./core";
 import { describeCapabilities, observeCapabilities } from "./capabilities";
 import { installSensorWrappers } from "./sensors";
-import { importRuntimeAsset, runtimeAsset } from "./assets";
+import { importRuntimeAsset, pageRuntimeAsset } from "./assets";
 import { savePublicationOffline } from "./publication";
 import { createInstallation } from "./installation";
 import { clearRemovedMarker, createDevice, SIGN_IN_PARAM } from "./device";
@@ -315,11 +315,7 @@ export function startRuntime(cfg: TendrilConfig, options: RuntimeOptions = {}): 
       },
     },
     documentUrl(reference) { return resolveDocumentUrl(cfg, reference, updates.pinned); },
-    assetUrl(path) {
-      if (!path || /[?#\\]/.test(path) || path.startsWith("/") || /^[a-z]+:/i.test(path) || path.split("/").some(part => !part || part === "." || part === "..") || decodeURIComponent(path) !== path)
-        throw new TypeError("Runtime assets require an unencoded relative path");
-      return runtimeAsset(cfg, path);
-    },
+    assetUrl(path) { return pageRuntimeAsset(cfg, path); },
     loadVoice() {
       return importRuntimeAsset(cfg, "voice.mjs");
     },

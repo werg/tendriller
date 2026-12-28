@@ -995,8 +995,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const ensureVoice = async (): Promise<VoiceAdapter> => {
     if (voice) return voice;
     if (!voiceModulePromise) {
-      const url = api.assetUrl("voice.mjs");
-      const loader = import(/* @vite-ignore */ url) as Promise<VoiceModule>;
+      const loader = api.loadVoice() as unknown as Promise<VoiceModule>;
       voiceModulePromise = loader.catch(err => {
         if (voiceModulePromise === loader) voiceModulePromise = null;
         throw err;

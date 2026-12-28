@@ -22,6 +22,15 @@ export function publicationRuntimeAsset(config: TendrilConfig, path: string): st
   return new URL(path, publicationRuntimeBase(config)).href;
 }
 /**
+ * What `tendril.assetUrl` answers: the page origin's copy, never the shared one. A page may start a
+ * worker from it, and no browser starts a worker from another origin.
+ */
+export function pageRuntimeAsset(config: TendrilConfig, path: string): string {
+  if (!path || /[?#\\]/.test(path) || path.startsWith("/") || /^[a-z]+:/i.test(path) || path.split("/").some(part => !part || part === "." || part === "..") || decodeURIComponent(path) !== path)
+    throw new TypeError("Runtime assets require an unencoded relative path");
+  return publicationRuntimeAsset(config, path);
+}
+/**
  * Import a runtime module from `sharedRuntimeBase` when configured, falling back to the
  * same-origin `publication.runtime.base` copy (cached by the Service Worker) if the shared
  * cross-origin load fails (for example while offline).

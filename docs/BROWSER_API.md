@@ -61,7 +61,7 @@ A page loads what few pages need with its first use, so keep imports narrow:
 | `on(...)` | Local readiness, capability and sensor observations |
 | `capabilities(filter?)` | Inspect selected browser APIs and permissions in parallel without requesting access |
 | `sensors` | Observe tracked use and cancel active or pending acquisitions |
-| `assetUrl(path)` | Resolve an explicit dependency in the pinned runtime |
+| `assetUrl(path)` | Resolve an explicit dependency in the pinned runtime, on the page's origin (a worker may start from it) |
 | `loadVoice()` | Lazily import the typed runtime voice and streaming ASR module (`dictate`, `bindDictation`, `transcribeAudio`, `createVoice`, `createStreamTranscriber`, `mountVoiceControls`, `decodeAudioToPcm16k`) sharing one per-tab Cactus Whistle v4 streaming WASM worker + origin-scoped `tendril-models-v1` cache |
 | `chat.open()`, `close()`, `mount(container, { title, room })`, `configure({ title, room, relays, saveFile, connectAgent, notice, context })`, `snapshot()`, `onChange()` | The page's one conversation (the agent pipe) for people and agents. A page configures how it presents and what it adds; it never supplies messages. `configure` returns an undo. See [Room Chat](ROOM_CHAT.md#use-the-room-in-another-app) |
 | `installation` | Observe browser installation state and explicitly request an available native prompt |
@@ -488,8 +488,7 @@ microphone. A separate trusted local Start action is required. Generic controls
 never submit application commands.
 
 An authored page can lazily load the runtime voice module via
-`await runtime.loadVoice()` (equivalent to `import(runtime.assetUrl('voice.mjs'))`
-or `@tendriller/runtime/voice`). All callers in a tab share one verified Cactus
+`await runtime.loadVoice()` (or, in a bundled app, `@tendriller/runtime/voice`). All callers in a tab share one verified Cactus
 Whistle WASM worker pool, and microphone capture streams 16 kHz mono PCM directly
 via `AudioWorklet` (falling back to `MediaRecorder` only when `AudioWorklet` is
 unavailable). High-level helpers include `bindDictation(runtime, target, options)`

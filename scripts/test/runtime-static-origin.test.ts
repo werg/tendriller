@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { build } from '../lib/esbuild.ts';
 import type { TendrilConfig } from '../../runtime/src/types.ts';
@@ -66,7 +70,7 @@ test('runtimeBase and runtimeAsset prefer sharedRuntimeBase over publication run
   }
 });
 
-test('importRuntimeAsset falls back from sharedRuntimeBase to publication runtime base', async () => {
+test('importRuntimeAsset falls back from sharedRuntimeBase to publication runtime base', async t => {
   const { importRuntimeAsset } = await bundleRuntimeModule<{
     importRuntimeAsset<T>(config: TendrilConfig, path: string): Promise<T>;
   }>('../../runtime/src/assets.ts');
@@ -75,16 +79,34 @@ test('importRuntimeAsset falls back from sharedRuntimeBase to publication runtim
     configurable: true,
     value: { href: 'https://page-1.pages.example/' },
   });
+  // The page's own copy, where this process can import it from; the shared one it cannot reach
+  const own = await mkdtemp(join(tmpdir(), 'runtime-own-copy-'));
+  t.after(() => rm(own, { recursive: true, force: true }));
+  await writeFile(join(own, 'voice.mjs'), 'export const copy = "the page’s own";');
   try {
-    const shared = `https://static.pages.example/_tendril/runtime/${'a'.repeat(64)}/`;
-    const cfg = makeConfig({ sharedRuntimeBase: shared });
+    const cfg = makeConfig({ sharedRuntimeBase: `https://static.pages.example/_tendril/runtime/${'a'.repeat(64)}/` });
+    cfg.publication.runtime.base = pathToFileURL(own).href + '/';
+    assert.equal((await importRuntimeAsset<{ copy: string }>(cfg, 'voice.mjs')).copy, 'the page’s own');
     await assert.rejects(() => importRuntimeAsset(cfg, 'missing.mjs'));
+  } finally {
+    if (prevLocation === undefined) delete (globalThis as { location?: Location }).location;
+    else Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLocation });
+  }
+});
 
-    // With data: fallback URLs unavailable in relative resolution, verify publicationRuntimeBase directly
-    const { publicationRuntimeAsset } = await bundleRuntimeModule<{
-      publicationRuntimeAsset(config: TendrilConfig, path: string): string;
-    }>('../../runtime/src/assets.ts');
-    assert.equal(publicationRuntimeAsset(cfg, 'utility.mjs'), `${cfg.publication.runtime.base}utility.mjs`);
+test('tendril.assetUrl stays on the page origin, where a worker can be started from it', async () => {
+  const { pageRuntimeAsset } = await bundleRuntimeModule<{
+    pageRuntimeAsset(config: TendrilConfig, path: string): string;
+  }>('../../runtime/src/assets.ts');
+  const prevLocation = (globalThis as { location?: Location }).location;
+  Object.defineProperty(globalThis, 'location', {
+    configurable: true,
+    value: { href: 'https://page-1.pages.example/' },
+  });
+  try {
+    const cfg = makeConfig({ sharedRuntimeBase: `https://static.pages.example/_tendril/runtime/${'a'.repeat(64)}/` });
+    assert.equal(pageRuntimeAsset(cfg, 'voice-worker.js'), `https://page-1.pages.example/_tendril/runtime/${'a'.repeat(64)}/voice-worker.js`);
+    assert.throws(() => pageRuntimeAsset(cfg, '../voice-worker.js'), TypeError);
   } finally {
     if (prevLocation === undefined) delete (globalThis as { location?: Location }).location;
     else Object.defineProperty(globalThis, 'location', { configurable: true, value: prevLocation });

@@ -76,7 +76,7 @@ section. Supplying a container places the controls there; otherwise they appear
 as a dock above Page options. Mounting and disposing are explicit.
 
 ```js
-const { mountVoiceControls } = await import(runtime.assetUrl('voice.mjs'));
+const { mountVoiceControls } = await runtime.loadVoice();
 const controls = mountVoiceControls(runtime, {
   container: document.querySelector('#voice-input'),
   phrase: 'Listen computer',

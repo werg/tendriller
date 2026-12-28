@@ -1522,8 +1522,7 @@ export function createVoiceModal(api: RuntimeApi) {
     msg.className = "status-msg";
     msg.textContent = "Opening voice controls…";
     try {
-      const url = api.assetUrl("voice.mjs");
-      const mod = await import(/* @vite-ignore */ url) as typeof import("../voice/index");
+      const mod = await api.loadVoice() as unknown as typeof import("../voice/index");
       if (disposed) return;
       mountedControls = mod.mountVoiceControls(api, { container });
       setupBtn.hidden = true;
