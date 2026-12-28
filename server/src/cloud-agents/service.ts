@@ -292,17 +292,45 @@ export async function updateCloudAgent(
   return (await getCloudAgent(env, accountId, agentId))!;
 }
 
+/** Erase what the Durable Object of `agentId` keeps: its conversations. Throws while it may still hold them. */
+async function eraseCloudAgentStorage(env: Env, agentId: string): Promise<void> {
+  if (!env.CLOUD_AGENT) return;
+  const res = await cloudAgentStub(env, agentId).fetch(new Request("https://cloud-agent.internal/destroy", { method: "DELETE" })).catch(() => null);
+  if (!res?.ok) throw new HttpError(503, "retry", "A Cloud Agent's conversations could not be erased. Try again.");
+}
+
 /** Delete an account-owned Cloud Agent and wipe its Durable Object storage. */
 export async function deleteCloudAgent(env: Env, accountId: string, agentId: string): Promise<boolean> {
   if (!env.ACCOUNTS) return false;
-  const res = await env.ACCOUNTS.prepare(
-    `DELETE FROM cloud_agents WHERE id = ? AND account_id = ?`,
-  ).bind(agentId, accountId).run();
-  if (!res.meta?.changes) return false;
-  if (env.CLOUD_AGENT) {
-    await cloudAgentStub(env, agentId).fetch(new Request("https://cloud-agent.internal/destroy", { method: "DELETE" })).catch(() => {});
-  }
+  // Disabled first, so nothing new is asked of it; the row goes last, so a failed erase can be run again
+  const found = await env.ACCOUNTS.prepare(
+    `UPDATE cloud_agents SET enabled = 0, updated_at = ? WHERE id = ? AND account_id = ? RETURNING id`,
+  ).bind(Date.now(), agentId, accountId).first();
+  if (!found) return false;
+  await eraseCloudAgentStorage(env, agentId);
+  await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare(`DELETE FROM cloud_agent_turns WHERE agent_id = ?`).bind(agentId),
+    env.ACCOUNTS.prepare(`DELETE FROM cloud_agents WHERE id = ? AND account_id = ?`).bind(agentId, accountId),
+  ]);
   return true;
+}
+
+/**
+ * Erase every conversation kept for an account: with each of its Cloud Agents, and with the public
+ * demo agent of each page it asked (one object per page and account, found by its turn records).
+ */
+export async function deleteAccountCloudAgents(env: Env, accountId: string): Promise<void> {
+  const [agents, demos] = await Promise.all([
+    env.ACCOUNTS.prepare(`SELECT id FROM cloud_agents WHERE account_id = ?`).bind(accountId).all<{ id: string }>(),
+    env.ACCOUNTS.prepare(`SELECT DISTINCT agent_id AS id FROM cloud_agent_turns WHERE account_id = ? AND agent_id LIKE 'demo_%'`).bind(accountId).all<{ id: string }>(),
+  ]);
+  const results = await Promise.allSettled([
+    ...agents.results.map(agent => deleteCloudAgent(env, accountId, agent.id)),
+    ...demos.results.map(demo => eraseCloudAgentStorage(env, demo.id)),
+  ]);
+  if (results.some(result => result.status === "rejected")) {
+    throw new HttpError(503, "retry", "Some Cloud Agent conversations could not be erased. Retry account deletion.");
+  }
 }
 
 /** Attach (or update attachment of) a Cloud Agent to a tendril owned by the account. */
@@ -1094,6 +1122,11 @@ export async function handlePageCloudAgent(
 export async function pruneCloudAgentTurns(env: Env, now = Date.now()): Promise<void> {
   if (!env.ACCOUNTS) return;
   const cutoff = now - RETAIN_MS;
-  await env.ACCOUNTS.prepare("DELETE FROM cloud_agent_turns WHERE created_at < ?").bind(cutoff).run().catch(() => {});
+  // A demo agent's last record stays, without its reply: account deletion finds its conversations by it
+  await env.ACCOUNTS.prepare(
+    `DELETE FROM cloud_agent_turns WHERE created_at < ?1 AND (agent_id NOT LIKE 'demo_%'
+       OR created_at < (SELECT MAX(n.created_at) FROM cloud_agent_turns n WHERE n.agent_id = cloud_agent_turns.agent_id))`,
+  ).bind(cutoff).run().catch(() => {});
+  await env.ACCOUNTS.prepare("UPDATE cloud_agent_turns SET result_json = NULL WHERE created_at < ?").bind(cutoff).run().catch(() => {});
   await env.ACCOUNTS.prepare("DELETE FROM cloud_agent_requests WHERE created_at < ?").bind(cutoff).run().catch(() => {});
 }

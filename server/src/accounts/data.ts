@@ -1,4 +1,5 @@
 import type { Env } from "../env";
+import { deleteAccountCloudAgents } from "../cloud-agents/service";
 import { serviceSession } from "./auth";
 import { sessionCookieHeader } from "./local-auth";
 import { errorResponse, HttpError, readBody } from "../http";
@@ -84,6 +85,8 @@ export async function deleteAccountWithChecks(env: Env, account: string, confirm
 
   await env.ACCOUNTS.prepare("UPDATE accounts SET deleting_at = COALESCE(deleting_at, ?) WHERE id = ?")
     .bind(now, account).run();
+  // Their storage is outside D1, where the account row's cascade cannot reach it
+  await deleteAccountCloudAgents(env, account);
   // Delete ONLY personal tendrils; team-owned pages survive independently!
   const rows = await env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE owner_account = ? AND owner_team_id IS NULL").bind(account).all<{ id: string }>();
   const results = await Promise.allSettled(rows.results.map(async row => {
@@ -100,6 +103,8 @@ export async function deleteAccountWithChecks(env: Env, account: string, confirm
   await env.ACCOUNTS.batch([
     ...(rosterTeams.results ?? []).map(team => bumpTeamRoster(env, team.id)),
     env.ACCOUNTS.prepare('DELETE FROM page_session_revocations WHERE account_id=?').bind(account),
+    // Demo turns hold replies, under no foreign key
+    env.ACCOUNTS.prepare('DELETE FROM cloud_agent_turns WHERE account_id=?').bind(account),
     env.ACCOUNTS.prepare("DELETE FROM accounts WHERE id = ?").bind(account),
   ]);
   await Promise.all((rosterTeams.results ?? []).map(team => announceTeamRoster(env, team)));

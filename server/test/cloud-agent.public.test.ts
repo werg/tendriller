@@ -16,6 +16,7 @@ import {
 } from "@chronolog/peer-session/log-service";
 import { QuickJsSandbox } from "@chronolog/peer-session/kernel";
 import quickJsWasm from "@chronolog/peer-session/quickjs.wasm";
+import { deleteAccountWithChecks } from "../src/accounts/data";
 import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
 import type { CloudAgent } from "../src/cloud-agents/durable-agent";
 import {
@@ -26,6 +27,7 @@ import {
 } from "../src/cloud-agents/keys";
 import { parseWorkersAiResponse } from "../src/cloud-agents/models";
 import {
+  pruneCloudAgentTurns,
   attachCloudAgentToPage,
   createCloudAgent,
   deleteCloudAgent,
@@ -54,6 +56,49 @@ async function makeAccount(plan: "free" | "pro" | "team" = "pro") {
 }
 
 describe("Cloud Agents (pi-durable)", () => {
+  it("erases every stored conversation before an account is gone, and keeps the account while one cannot be", async () => {
+    const acct = await makeAccount("pro");
+    const make = (handle: string) => createCloudAgent(env, acct.id, { handle, provider: "workers-ai", modelId: DEFAULT_WORKERS_AI_MODEL });
+    const [stuck, fine] = [await make("stuck"), await make("fine")];
+    // The public demo agent keeps one object per page and account
+    const demo = `demo_abcdefghijkl_${acct.id}`;
+    await env.ACCOUNTS.prepare(
+      `INSERT INTO cloud_agent_turns (agent_id, request_id, account_id, page_id, triggered_by, provider, model_id, day_utc, status, prompt_sha256, result_json, created_at, updated_at)
+       VALUES (?1, 'r1', ?2, 'abcdefghijkl', 'x', 'workers-ai', 'm', '2026-12-01', 'completed', 'h', '{"reply":"said"}', ?3, ?3)`,
+    ).bind(demo, acct.id, Date.now() - 30 * 86_400_000).run();
+    // Old replies are pruned; the record that leads to the demo object stays
+    await pruneCloudAgentTurns(env);
+    expect(await env.ACCOUNTS.prepare("SELECT result_json FROM cloud_agent_turns WHERE agent_id = ?").bind(demo).all())
+      .toMatchObject({ results: [{ result_json: null }] });
+
+    const stub = (id: string) => env.CLOUD_AGENT!.get(env.CLOUD_AGENT!.idFromName(id));
+    const stored = (id: string) => runInDurableObject(stub(id), async (_instance, state) => (await state.storage.list()).size);
+    for (const id of [stuck.id, fine.id, demo]) {
+      await runInDurableObject(stub(id), async (_instance, state) => { await state.storage.put("conversation", "private words"); });
+    }
+    const rows = async (sql: string) => (await env.ACCOUNTS.prepare(sql).bind(acct.id).all()).results;
+
+    const failing = env.CLOUD_AGENT!.idFromName(stuck.id).toString();
+    const broken = {
+      ...env,
+      CLOUD_AGENT: {
+        idFromName: (name: string) => env.CLOUD_AGENT!.idFromName(name),
+        get: (id: DurableObjectId) => id.toString() === failing
+          ? { fetch: async () => new Response(null, { status: 500 }) }
+          : env.CLOUD_AGENT!.get(id),
+      },
+    } as unknown as typeof env;
+    await expect(deleteAccountWithChecks(broken, acct.id, "DELETE")).rejects.toMatchObject({ status: 503, code: "retry" });
+    expect(await rows("SELECT id FROM accounts WHERE id = ?")).toHaveLength(1);
+    expect(await rows("SELECT id, enabled FROM cloud_agents WHERE account_id = ?")).toEqual([{ id: stuck.id, enabled: 0 }]);
+    expect(await stored(stuck.id)).toBe(1);
+
+    await deleteAccountWithChecks(env, acct.id, "DELETE");
+    expect([await stored(stuck.id), await stored(fine.id), await stored(demo)]).toEqual([0, 0, 0]);
+    expect(await rows("SELECT id FROM accounts WHERE id = ?")).toEqual([]);
+    expect(await rows("SELECT agent_id FROM cloud_agent_turns WHERE account_id = ?")).toEqual([]);
+  });
+
   it("encrypts BYOK provider keys at rest, validates SSRF-safe base URLs, and unseals into CredentialStore", async () => {
     const acct = await makeAccount("pro");
     const saved = await saveAccountLlmKey(env, acct.id, {
