@@ -1857,6 +1857,15 @@ async function refreshFacetsPanel() {
         : current.canInitVault
           ? 'Start a vault to keep the secrets behind your pseudonyms apart from your daily devices.'
           : 'This device never gets the secrets behind your pseudonyms. A device that holds the vault can let it hold the vault too.'),
+    // Nothing brings the vault by itself: whoever lost every device that held it asks here
+    ...(current.vault && !isVaultProver && admissionState?.homeRecoveryEnabled
+      ? [el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap' },
+          el('button.ds-btn.ghost.sm', {
+            type: 'button',
+            dataset: { action: 'recover-vault' },
+            onclick: async () => { await manageHomeRecovery('open'); await refreshFacetsPanel(); },
+          }, 'Lost the devices that hold it? Recover the vault'))]
+      : []),
     ...(current.canInitVault
       ? [el('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.5rem' },
           rollLogIdInput, seatInput, handleInput),
@@ -3764,7 +3773,7 @@ function renderAdmissionRecoveryBanner(state: AdmissionState): void {
   const changed = reads(admissionState) !== reads(state);
   admissionState = state;
   // On a fresh browser opening Personal Home directly under "Automatic" (`hosted` recovery),
-  // open the hosted `access`/`vault` recovery copy automatically instead of stalling 4 s on the
+  // open the hosted recovery copy for Home's pages (not its vault) instead of stalling 4 s on the
   // manual "Recover Home" banner (mirrors `connect-arrival.ts` / `signin-arrival.ts`).
   if (scopeParam === 'account' && state?.phase === 'admitted' && state.waitingForKeys && state.homeRecoveryEnabled && !hostedAutoRecoveryAttempted) {
     hostedAutoRecoveryAttempted = true;

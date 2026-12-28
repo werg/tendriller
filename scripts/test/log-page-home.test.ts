@@ -106,6 +106,46 @@ test('a popup unlock answers with the keys and says when the device is confirmed
   await phone.app.close();
 });
 
+test('the account\'s copy, opened for the pages by itself, does not bring Home\'s vault; a recovery the person chooses does', { timeout: 120_000 }, async () => {
+  const home = await import('../../docs/tutorial/templates/home/domain.ts');
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const open = (): Promise<TestPage> => openLogPage({ base: BASE, store: new MemoryBytesStore(), imports: home.imports, topics: home.topics, groups: home.groups,
+    definition: home.definition, builtins, syncIntervalMs: 0, fetch: host.fetchAs('acct:owner') });
+  let copy: { enrollment: string; seed: string } | null = null;
+  let devices: (Map<string, string> & { logId: string }) | null = null;
+  const backup = async (input?: BackupInput) => {
+    if (!input) return { accountStorage: true, passkeyStorage: false, hosted: copy !== null };
+    if (input.action === 'save-hosted') { copy = { enrollment: input.enrollment, seed: input.seed ?? '' }; return { saved: true }; }
+    if (input.action === 'open-hosted') {
+      const wrapKey = devices?.get(input.publicKey);
+      assert.ok(copy && devices && wrapKey);
+      return { box: await sealKeyBytes(wrapKey, hexToBytes(copy.seed), 'tendriller/home-recovery/v1', JSON.stringify([devices.logId, input.enrollment, input.publicKey])) };
+    }
+    throw Error(`unexpected ${input.action}`);
+  };
+  const first = await open();
+  const laptop = homeExtensions(first.app, { identity: first.identity, backup: fake(backup) }).methods;
+  await laptop['homeRecovery.enable']('d4'.repeat(32), { hosted: true });
+  await laptop['homeFacets.initVault']({ rollLogId: 'ab'.repeat(32), seat: 3, accountId: 'acct:owner', handle: 'ada' });
+  assert.equal((await laptop['homeFacets.status']()).holdsVault, true);
+  await first.app.close();
+
+  const phone = await open();
+  devices = Object.assign(new Map([[phone.app.publicKeyHex as string, bytesToHex(phone.identity.wrapPublicKey)]]), { logId: phone.app.logId as string });
+  const mine = homeExtensions(phone.app, { identity: phone.identity, backup: fake(backup) }).methods;
+  // What a new device does by itself (the dashboard, a sign-in or unlock window)
+  assert.equal((await mine['homeRecovery.openHosted'](true)).recovered, true);
+  await mine['homeRecovery.settled']();
+  const unasked = await mine['homeFacets.status']();
+  assert.equal(unasked.holdsVault, false, 'signing in is not comparing the code: the vault stays apart');
+  assert.equal(unasked.devices.some(d => d.tier === 'vault_prover' && d.deviceId === unasked.deviceId), false);
+  // "Recover with my account", for someone who lost the devices that held it
+  assert.equal((await mine['homeRecovery.openHosted']()).recovered, true);
+  assert.equal((await mine['homeFacets.status']()).holdsVault, true);
+  await phone.app.close();
+});
+
 test('Home recovery on an approval-required Home: the private code approves its own new device and opens Home with nobody online', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();

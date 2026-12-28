@@ -40,7 +40,7 @@ async function holdHome(
   if (opened === false) throw Error('Open your Home on this device to continue.');
   state = (await session.extensions?.call('admission.state', [])) as AdmissionState;
   if (state.waitingForKeys) throw Error('Home is still opening on this device. Try again in a moment.');
-  // The picker says what this device holds: not before the code has also brought it the vault
+  // The picker says what this device holds: not before the code has also confirmed it
   await session.extensions?.call('homeRecovery.settled', []);
 }
 

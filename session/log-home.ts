@@ -526,9 +526,11 @@ export function homeExtensions(
       const keys = await app.unlockWith(keyring);
       if (keys > 0) await app.caughtUp();
       if (inboxOnly) {
-        // Popup unlock (`#unlock-page`) only needs Home's access-group keys to open a page seal.
-        // Return immediately and finish device confirmation, vault recovery and delegation flush
-        // in the background with a private copy of the keyring that is zeroed on completion.
+        // Opened for the pages: a new device's dashboard, sign-in and unlock windows use the code
+        // without being asked. They need only Home's access-group keys, so this answers at once and
+        // finishes device confirmation and the delegation flush behind it, with a private copy of
+        // the keyring that is zeroed afterwards. Home's vault is not taken here: a device gets it
+        // by the code comparison, or by a recovery its person chooses (docs/MEMBERSHIP.md).
         const copy: LogPrincipalIdentity = {
           ...keyring,
           signingSeed: Uint8Array.from(keyring.signingSeed),
@@ -537,7 +539,6 @@ export function homeExtensions(
         settling = (async () => {
           try {
             if (!app.can('admin')) await app.confirmDevice(app.id, { with: copy }).catch(() => {});
-            await facets.recoverVaultWithKeyring(copy).catch(() => {});
             if (app.session.host) await delegation.flush().catch(() => {});
             await cameBack.set('1').catch(() => {});
             for (const tell of cameBackHeard) tell();
@@ -558,7 +559,7 @@ export function homeExtensions(
     });
   }
 
-  /** What a popup's unlock (`inboxOnly`) still does with its code after it answered. */
+  /** What an `inboxOnly` open still does with its code after it answered. */
   let settling: Promise<void> = Promise.resolve();
   /** Ends the wait of a code used on this device, if one is waiting. */
   let endWait = () => {};
@@ -1222,7 +1223,7 @@ export function homeExtensions(
         } finally { if (seed instanceof Uint8Array) seed.fill(0); }
       },
       'homeRecovery.open': (seed: string | Uint8Array, inboxOnly = false) => open(seed, inboxOnly === true),
-      /** Resolves once an `inboxOnly` open has also confirmed this device and taken the vault. */
+      /** Resolves once an `inboxOnly` open has also confirmed this device, where the code can. */
       'homeRecovery.settled': () => settling,
       'homeRecovery.openHosted': async (inboxOnly = false) => { const seed = await hostedSeed(); try { return await open(seed, inboxOnly === true); } finally { seed.fill(0); } },
       'homeRecovery.openPasskey': async (prf: string, inboxOnly = false) => { const seed = await passkeySeed(prf); try { return await open(seed, inboxOnly === true); } finally { seed.fill(0); } },
