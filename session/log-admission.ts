@@ -595,6 +595,13 @@ export async function admissionState(app: LogApplicationSession, { now = Date.no
     canConnectHome: privateLog && administrator && !paranoid,
     /** This device lacks a key it needs to read the page. */
     waitingForKeys,
+    /**
+     * It has never held a key of any group it is in (a device just let in, not one waiting for the
+     * next epoch after a key change): nothing opens here until one arrives.
+     */
+    holdsNoKey: waitingForKeys && [...(app.session.authority?.latest().registers.groups ?? new Map())]
+      .filter(([group]) => app.holdsGroup(group))
+      .every(([group, g]) => [...g.epochs.keys()].every(epoch => app.session.getGroupKey(group, epoch) === null)),
     /** It has for a while (`KEYS_LATE_MS`): only then is it worth telling a person. */
     keysLate: late === 0,
     /**
