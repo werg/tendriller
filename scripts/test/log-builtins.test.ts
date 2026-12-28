@@ -47,6 +47,7 @@ function fakeRuntime() {
       };
       states.set(`${full.kind}:${builtin}`, full);
       if (entry.phase === 'ready') ready.add(builtin);
+      else ready.delete(builtin);
       emit();
     },
     use(builtin: ProvidedBuiltin) { for (const fn of uses) fn(builtin, 'log'); },
