@@ -193,8 +193,8 @@ during boot, including control and history replay. The 350-call warm budget
 covers that work while continuing to detect an extra replay pass.
 
 Counters: `requests` (Playwright, page **and worker** requests started before
-`dataRendered`), `transferBytes` (Resource Timing, page only), `requestBytes`
-(Playwright header+body sizes), `hostRequests` / `hostWebSockets` (everything the
+`dataRendered`), `transferBytes` (Resource Timing, page only: reported, not
+gated), `requestBytes` (Playwright response header+body sizes, page and workers), `hostRequests` / `hostWebSockets` (everything the
 host received in the window, from any client, including the owner tab admitting
 this device), `idleGapMs` (time before `dataRendered` with no recorded request in
 flight: CPU work, timers or serial dependencies).
@@ -322,7 +322,7 @@ node scripts/bench/compare.mjs --gate \
 `paired.mjs` runs this checkout's `run.mjs` twice at once, one per build, each with its own host.
 The two take turns visit by visit (`turns.mjs`, A B B A), so only one measures at a time and drift
 falls on both. `compare.mjs --gate` pairs the visits and is red when `dataRendered`, `usable`,
-`canAuthor`, `requests`, `transferBytes` or `requestBytes` is worse by more than 5% and the 99%
+`canAuthor`, `requests` or `requestBytes` is worse by more than 5% and the 99%
 interval of the paired change is above zero, or when the candidate fails a scenario the live release
 runs. A scenario the live release cannot run is reported. `gh workflow run load-comparison.yml -f
 self=true` compares the live release with itself, which shows the noise. No deployment waits.

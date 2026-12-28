@@ -236,6 +236,23 @@ test('a configured Home bridge exposes device authorization without any passkey 
   }
 });
 
+test('a device that never held a key offers Home at once, unless the host keeps a key for the page', async () => {
+  for (const centralAccess of [false, true]) {
+    const { context, page } = await mount(browser!, {
+      phase: 'admitted',
+      viewport: { width: 820, height: 1180 },
+      recordAttention: true,
+      state: { homeSharing: true, waitingForKeys: true, keysLate: false, holdsNoKey: true, centralAccess },
+    });
+    try {
+      await page.locator(`[data-home-unlock="${centralAccess ? 'on' : 'unlock'}"]`).waitFor();
+      assert.deepEqual(await page.evaluate(() => (window as unknown as DeviceLinkingWindow).attention), centralAccess ? [] : ['start']);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
 // A page that changes its keys waits a moment for the new one on each device: that is nothing to tell
 // anybody (`waitingForKeys` alone). Once it lasts (`keysLate`), the view asks to be brought forward for
 // Home's unlock, and must say so once the keys are there, or the page keeps the Devices sheet open

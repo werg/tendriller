@@ -200,7 +200,26 @@ export function releaseModules(opened: LoadedRelease) {
 
 const LIST_CONTEXT = new WeakMap<Publications, IdentityContext>();
 
+/** What a change of the releases looks like (one that names no topics may be one). */
+const mayChangeReleases = (change: { readonly changedTopics?: readonly string[] } | null | undefined): boolean =>
+  !change?.changedTopics || change.changedTopics.some(isReleasesTopic);
+/** How often each session's releases changed since its first list was asked for. */
+const RELEASE_CHANGES = new WeakMap<PageSession, { count: number }>();
+/** `RELEASE_CHANGES` as it stood when a list was asked for. */
+const LISTED_AT = new WeakMap<Publications, number>();
+
+function releaseChanges(session: PageSession): { count: number } {
+  let seen = RELEASE_CHANGES.get(session);
+  if (!seen) {
+    const made = { count: 0 };
+    RELEASE_CHANGES.set(session, seen = made);
+    session.onChange?.(change => { if (mayChangeReleases(change)) made.count++; });
+  }
+  return seen;
+}
+
 async function readPrivateList(session: PageSession) {
+  const changes = releaseChanges(session), at = changes.count;
   const listed = await session.extensions.call('privatePub.list', []);
   const publicationsByGroup: Publications = listed && typeof listed.publicationsByGroup === 'object' ? listed.publicationsByGroup : {};
   const ctx: IdentityContext = {
@@ -211,6 +230,7 @@ async function readPrivateList(session: PageSession) {
   };
   if (publicationsByGroup && typeof publicationsByGroup === 'object') {
     LIST_CONTEXT.set(publicationsByGroup, ctx);
+    LISTED_AT.set(publicationsByGroup, at);
   }
   return { publicationsByGroup, ...ctx };
 }
@@ -362,7 +382,6 @@ export type ReleaseStorage = Pick<Storage, 'getItem' | 'setItem'>;
  */
 export const REMEMBERED_RELEASES = 2;
 const rememberedKey = (group: string, branch: string): string => `private-releases:${group}:${branch}`;
-const rememberedLatestRootKey = (group: string, branch: string): string => `private-releases-root:${group}:${branch}`;
 const sameRef = (a: ReleaseRef, b: ReleaseRef): boolean => JSON.stringify(a) === JSON.stringify(b);
 
 function rememberedRefs(storage: ReleaseStorage | null | undefined, group: string, branch: string): ReleaseRef[] {
@@ -396,9 +415,6 @@ export async function rememberRelease(
   release: PrivateRelease | null | undefined,
 ): Promise<void> {
   if (!storage || !release || typeof release.treeRoot !== 'string') return;
-  // Skip re-sealing and two IDB retention writes when this exact release is already at the head.
-  const existing = rememberedRefs(storage, group, branch);
-  if (existing.length > 0 && storage.getItem(rememberedLatestRootKey(group, branch)) === release.treeRoot) return;
   let ref: ReleaseRef | null | undefined;
   try {
     ref = await session.extensions.call('privatePub.remember', [{ release, group }]);
@@ -410,11 +426,8 @@ export async function rememberRelease(
   }
   if (!ref) return;
   // Sealing is convergent: the same release has the same reference
-  const list = [ref, ...existing.filter(other => !sameRef(other, ref))];
-  try {
-    storage.setItem(rememberedKey(group, branch), JSON.stringify(list.slice(0, REMEMBERED_RELEASES)));
-    storage.setItem(rememberedLatestRootKey(group, branch), release.treeRoot);
-  } catch { return; }
+  const list = [ref, ...rememberedRefs(storage, group, branch).filter(other => !sameRef(other, ref))];
+  try { storage.setItem(rememberedKey(group, branch), JSON.stringify(list.slice(0, REMEMBERED_RELEASES))); } catch { return; }
   for (const dropped of list.slice(REMEMBERED_RELEASES)) void session.extensions.call('privatePub.forget', [{ ref: dropped }]).catch(() => {});
 }
 
@@ -535,7 +548,7 @@ export function followPrivateRelease({
   branch: string;
   /** The tree root of the release this page runs. */
   running: string;
-  /** Skip an immediate `privatePub.list` round trip when the caller just opened the current release. */
+  /** False skips the immediate `privatePub.list`: nothing changed since the list `running` came from. */
   initialLook?: boolean;
   newest?: () => Promise<PrivateRelease | null>;
   fetchRelease?: (release: PrivateRelease) => Promise<unknown>;
@@ -579,7 +592,7 @@ export function followPrivateRelease({
     return false;
   });
   target?.addEventListener?.('online', look);
-  const stopChange = session.onChange?.(change => { if (release || !change?.changedTopics || change.changedTopics.some(isReleasesTopic)) look(); });
+  const stopChange = session.onChange?.(change => { if (release || mayChangeReleases(change)) look(); });
   // One that reached the log while this release was opening, or that this boot could not open yet
   if (initialLook) look();
   return () => {
@@ -993,13 +1006,15 @@ export async function bootPrivateApp({
     },
   };
 
+  // A release published after the list this boot read from, or one it could not open yet
+  const listedAt = LISTED_AT.get(publicationsByGroup);
   followPrivateRelease({
     session,
     publication: (globalThis as unknown as { tendril?: { publication?: Partial<HeldPublication> } }).tendril?.publication,
     group,
     branch,
     running: opened.treeRoot,
-    initialLook: Boolean(newer),
+    initialLook: Boolean(newer) || listedAt === undefined || releaseChanges(session).count !== listedAt,
   });
 
   if (typeof window !== 'undefined') {

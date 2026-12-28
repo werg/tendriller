@@ -22,6 +22,7 @@ import { launchHubHarness, localHubRunner, reserveHostAction, resolveHubCheckout
 import type { LaunchedHarness, LaunchRequest } from './hub-launch.ts';
 import { discoverRepoTools, runToolAction, startRepoToolWatchers, syncRepoTools } from './hub-tools.ts';
 import { listTunnelsForPage, startLocalTunnelForPage } from './tunnel.ts';
+import { firstFound } from './session.ts';
 import { acquireLease, ensureAgentRunning, releaseLease, touchLease } from './session-leases.ts';
 import { pageListening } from './page-listening.ts';
 import { createPageFromTemplate, detectRepoRoot } from './page-publish.ts';
@@ -1443,17 +1444,14 @@ export async function hubCommand(
       };
       const hub = loadProjectHub(owned.session);
       try {
-        for (;;) {
-          const fresh = await hub.chat.inbox({ ...(selfHandle ? { selfHandle } : {}), rooms });
-          if (fresh.length) return { slug, handle: selfHandle ?? null, messages: fresh };
-          try {
-            for await (const _ of owned.session.changes({ signal: lifetime })) break;
-          } catch (err: unknown) {
-            if (lifetime.aborted) return { slug, messages: [], timedOut: true };
-            throw err;
-          }
-          if (lifetime.aborted) return { slug, messages: [], timedOut: true };
-        }
+        const fresh = await firstFound(owned.session, async () => {
+          const messages = await hub.chat.inbox({ ...(selfHandle ? { selfHandle } : {}), rooms });
+          return messages.length ? messages : null;
+        }, lifetime).catch((err: unknown) => {
+          if (lifetime.aborted) return null;
+          throw err;
+        });
+        return fresh ? { slug, handle: selfHandle ?? null, messages: fresh } : { slug, messages: [], timedOut: true };
       } finally {
         await releaseLease(workspace, leaseId).catch(() => {});
         await owned.detach().catch(() => {});

@@ -656,6 +656,19 @@ async function* initialAndChanges(session: AttachedSession, signal: AbortSignal 
 }
 
 /**
+ * What `read` finds first: it is asked once subscribed and again after each change, so a change that
+ * arrives while it reads is not missed. Null when `signal` ends the waiting.
+ */
+export async function firstFound<T>(session: AttachedSession, read: () => Promise<T | null>, signal: AbortSignal): Promise<T | null> {
+  for await (const _ of initialAndChanges(session, signal)) {
+    const found = await read();
+    if (found !== null) return found;
+  }
+  session.signal?.throwIfAborted();
+  return null;
+}
+
+/**
  * Pulling the next change is backpressure. Emitted cursors are not processing receipts.
  */
 export async function watchSession(

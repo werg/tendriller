@@ -69,7 +69,9 @@ test('a concurrent cache commit cannot strand a private release during page reco
   };
   const opened = await openPrivateRelease(fake(app), fake(record));
   assert.deepEqual(opened.files.map(f => f.path), ['app.mjs', 'app.css']);
-  assert.deepEqual(calls, [[record.files[0].content.id, 128], [record.files[1].content.id, 32], [record.files[0].content.id, 128]]);
+  // Eager files are read one at a time (parallel reads collide on the cache's one revision), so
+  // the contended file is retried before the next is read
+  assert.deepEqual(calls, [[record.files[0].content.id, 128], [record.files[0].content.id, 128], [record.files[1].content.id, 32]]);
 });
 
 test('release reads bound persistent contention and still reject corrupt or missing content', async () => {

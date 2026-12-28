@@ -445,6 +445,7 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   const mine = admissionExtensions(phone.app);
   const waiting = await mine.methods['admission.state']();
   assert.equal(waiting.waitingForKeys, true);
+  assert.equal(waiting.holdsNoKey, true, 'A new device never held a key of the page');
   assert.equal(waiting.passkeyUnlock, true, 'The devices view offers the passkey');
   await assert.rejects(mine.methods['admission.keyring.unlock']('cd'.repeat(32)), { code: 'KEYRING_NO_MATCH' });
   const unlocked = await mine.methods['admission.keyring.unlock'](secret);
@@ -464,6 +465,7 @@ test('passkey unlock: a keyring the owner set up opens the page on a new device 
   for (const held of [{ ...current, epoch: '0'.repeat(64) }, null]) {
     phone.app.session.getGroupKey = (name: string, epoch?: string) => (epoch === undefined ? held : epoch === current.epoch ? null : getGroupKey(name, epoch));
     assert.deepEqual([await told(0), await told(3_900), await told(4_000)], [[true, false], [true, false], [true, true]]);
+    assert.equal((await admissionState(phone.app, { now })).holdsNoKey, false, 'Waiting for the next key: it holds the earlier ones');
     phone.app.session.getGroupKey = getGroupKey;
     assert.deepEqual(await told(5_000), [false, false]);
   }

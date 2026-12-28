@@ -83,7 +83,7 @@ adds `keyState` and `extensions.history` (`awaiting-admission`, `catching-up`, `
 for a key (`syncError` `MISSING_GROUP_KEY`), or, natively, while it lacks the current key of a group
 it holds. The admission state's `phase` separately reports `waiting-admission`,
 `waiting-approval`, `admitted` or `removed`, and `waitingForKeys` says that a member lacks a
-key. Tell a person only once `keysLate` is true, after a few seconds: a key on its way needs nobody. No participant needs to be reachable for local authoring on an admitted device.
+key. Tell a person only once `keysLate` is true, after a few seconds: a key on its way needs nobody. The exception is a device that never held a key (`holdsNoKey`) on a page whose host keeps none: it is offered Home at once. No participant needs to be reachable for local authoring on an admitted device.
 
 ## Admit devices without distributing secrets
 

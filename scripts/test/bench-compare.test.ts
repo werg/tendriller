@@ -89,3 +89,12 @@ test('a scenario only the live release cannot run is reported, one the candidate
 test('nothing measured on either side is not a pass', () => {
   assert.equal(gate([{}], [{ options: { scenarios: ['cold'] }, scenarios: {} }]).red, true);
 });
+
+test('a download that moves from a Worker to the document is not more bytes; more bytes in all are', () => {
+  const measured = (transferBytes: number, requestBytes: number) => ({
+    options: { scenarios: ['cold'] },
+    scenarios: { cold: { runs: Array.from({ length: 8 }, () => ({ metrics: { transferBytes, requestBytes } })) } },
+  });
+  assert.equal(gate([measured(1_000_000, 2_000_000)], [measured(1_400_000, 1_900_000)]).red, false);
+  assert.equal(gate([measured(1_000_000, 2_000_000)], [measured(1_000_000, 2_400_000)]).red, true);
+});
