@@ -35,8 +35,8 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
 | `/src` | `source` (`chronolog/source`) | **RW** | Live Git source repository (~3 MiB lean UI)! Editable directly in Files `/src` (`Cmd+S` commits!), shell (`rg openWindow /src`, `sed -i ... /src/page.mjs`), or `page_fs_read`/`page_fs_write`, plus `/src/.branches/<branch>/...` and `tendril-build page /src --out /tmp/dist` |
 | `/db` | `db` / `sql` (`chronolog/sql`) | **RW** | Zero-copy demand-paged SQLite at `/db/main.sqlite` — **directly writable** (`sqlite3 /db/main.sqlite "INSERT ..."` auto-commits via `/db/exec`!), Python `sqlite3.connect('/db/main.sqlite')`, live table views at `/db/db/tables/<table>.{jsonl,csv}`, `/db/db/schema.sql`, and inline SQL runner in Files `/db` |
 | `/www` | `$publications` | **RO** | Currently served UI bundle (`cat /www/index.html`, `/www/.branches/<branch>/...`, `/www/.meta.json`) |
-| `/proc` | `proc-tree/*` | **RO** | Live running Chronolog processes (`/proc/<pid>/status.json`, `/proc/<pid>/cmdline`, `/proc/<pid>/stdout`, `/proc/self/info.json`) |
-| `/sys` | All log topics & admitted CAS | **RO/RW** | Live JSON topic state (`/sys/topics/wm.json`, `/sys/topics/os/desktop/state.json`), writable Plan 9 command channel (`/sys/topics/wm/ctl`), `/sys/log/topics.json`, `/sys/cas/<sha256>` |
+| `/proc` | the command's own processes | **RO** | As on Linux (`/proc/<pid>/status`, `/proc/<pid>/cmdline`, `/proc/meminfo`) |
+| `/sys` | All log topics & admitted CAS | **RO/RW** | Live JSON topic state (`/sys/topics/wm.json`, `/sys/topics/os/desktop/state.json`), writable Plan 9 command channel (`/sys/topics/wm/ctl`), `/sys/log/topics.json`, `/sys/cas/<sha256>`, `/sys/info.json`, the OS's processes under `/sys/procs/<number>/` (`status.json`, `cmdline`, `stdout`) |
 
 ## First Turn & Live Conversation Loop (Required)
 

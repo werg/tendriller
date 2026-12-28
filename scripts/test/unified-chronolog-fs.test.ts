@@ -2,7 +2,7 @@
 //   - /db  (zero-copy MerklePageFile /db/main.sqlite read by real sqlite3.wasm, tables/*.{jsonl,csv}, schema.sql, writable /db/exec)
 //   - /src (read-write Git source repo backed by real chronolog/source, auto-commit, and direct page_build pageDir="auto")
 //   - /sys (live topic JSON + writable /sys/topics/wm/ctl applied via wm.applyFrom)
-//   - /proc (/proc/self/info.json)
+//   - /sys (/sys/info.json)
 //   - page_fs + page_os_exec automatic write-topic inference
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -186,7 +186,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const builtPageJs = new TextDecoder().decode(builtPageEntry.bytes);
   assert.match(builtPageJs, /unified \/src v2/u);
 
-  // 3. /sys & /proc: Read live topics & dispatch atomic wm command via `/sys/topics/wm/ctl`
+  // 3. /sys: Read live topics & dispatch atomic wm command via `/sys/topics/wm/ctl`
   await pageFsOp(app, {
     op: 'write',
     path: '/sys/topics/wm/ctl',
@@ -197,7 +197,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const parsedWm = JSON.parse(wmJson.content ?? '{}') as { desktopMeta?: { name?: string } };
   assert.equal(parsedWm.desktopMeta?.name, 'Plan 9 Unified VM');
 
-  const procInfo = await pageFsOp(app, { op: 'read', path: '/proc/self/info.json', topic: 'os/desktop' });
+  const procInfo = await pageFsOp(app, { op: 'read', path: '/sys/info.json', topic: 'os/desktop' });
   const parsedProc = JSON.parse(procInfo.content ?? '{}') as { sourceTopic?: string; dbTopics?: string[] };
   assert.equal(parsedProc.sourceTopic, 'source');
   assert.deepEqual(parsedProc.dbTopics, ['db']);
