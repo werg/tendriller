@@ -561,7 +561,11 @@ export function createDesktopTrust({ session, demand, windows = () => [], doc = 
   windows?: () => readonly TrustWindow[];
   doc?: Document;
 }) {
-  const me = () => session()?.publicKeyHex ?? null;
+  // Who signed a result is a principal, never the device's signing key
+  const me = () => {
+    const s = session() as { id?: string; identity?: { id?: string }; publicKeyHex?: string } | null | undefined;
+    return s?.identity?.id ?? s?.id ?? s?.publicKeyHex ?? null;
+  };
   let tray: HTMLButtonElement | null = null;
   const name = (key: string) => keyName(key, { me: me() });
   const submitted = new Set<string>();

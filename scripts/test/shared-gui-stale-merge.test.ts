@@ -37,12 +37,13 @@ const tick = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0))
 let pages = 0;
 
 // One shared window on a log that orders saves: a save on a head that moved is refused as stale
-async function desktop(initial: Record<string, unknown> = { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3' } }, { unsettled = false } = {}) {
+async function desktop(initial: Record<string, unknown> = { cells: { a: 'x = 1', b: 'y = 2', c: 'z = 3' } }, { unsettled = false, seats, identity }: { unsettled?: boolean; seats?: ({ author: string } | null)[]; identity?: { id: string; publicKey: string } } = {}) {
   const page = 'stale-merge-' + ++pages;
   const blobs = new Map<string, Uint8Array>();
   const log: PointRecord[] = [];
   const submitted: { point: PointRecord; accepted: boolean; outcome: { outcome: 'accepted' | 'rejected'; rejectionCode?: string } }[] = [];
   const session = {
+    ...(identity && { identity }),
     content: {
       unpublished: 0,
       async put(bytes: Uint8Array) {
@@ -88,7 +89,7 @@ async function desktop(initial: Record<string, unknown> = { cells: { a: 'x = 1',
       content,
     });
   }
-  const win = () => ({ id: 'gui-notes', kind: 'gui', appName: app.id, build: app.build, title: app.title, epoch: 1, points: structuredClone(log) }) as unknown as Parameters<ReturnType<typeof sharedGui>['mount']>[1] & { appName: string; build: string; points: typeof log };
+  const win = () => ({ id: 'gui-notes', kind: 'gui', appName: app.id, build: app.build, title: app.title, epoch: 1, points: structuredClone(log), ...(seats && { seats }) }) as unknown as Parameters<ReturnType<typeof sharedGui>['mount']>[1] & { appName: string; build: string; points: typeof log };
   const statuses: ({ text?: string } | null | undefined)[] = [];
   const validated: { bytes: Uint8Array; route: unknown }[] = [];
   const shown: { reopen: Uint8Array }[] = [];
@@ -132,7 +133,7 @@ async function desktop(initial: Record<string, unknown> = { cells: { a: 'x = 1',
   await land('base', initial, null);
   handle = gui.mount(fake<HTMLElement>({ textContent: '' }), win(), next => statuses.push(next));
   const { saves, branch } = await mounted;
-  return { saves, branch, land, log, submitted, statuses, validated, shown, deviceSaves: appSaves(page), update: () => handle?.update(win()) };
+  return { options: await mounted, saves, branch, land, log, submitted, statuses, validated, shown, deviceSaves: appSaves(page), update: () => handle?.update(win()) };
 }
 
 interface SaveResult {
@@ -327,4 +328,12 @@ test("a superseded save that conflicts with the peer's edit is kept in Apps → 
   assert.equal(others.length, 0);
   assert.equal(copy.recovery?.pending, undefined, 'the copy is offered back');
   assert.deepEqual(parse(await desk.deviceSaves.load(copy, copy.entries.at(-1)!, app)), { cells: { a: 'x = 10', b: 'y = 2', c: 'z = 3' } });
+});
+
+test('a turn-based window tells its app which side is this browser\'s: seats name principals, not signing keys', async () => {
+  // A page session's identity: its principal, and the signing key the principal is a hash of
+  const identity = { id: 'a'.repeat(64), publicKey: 'b'.repeat(3904) };
+  const desk = await desktop({ cells: {} }, { identity, seats: [{ author: identity.id }, { author: 'c'.repeat(64) }] });
+  const { seats } = desk.options as unknown as { seats: () => { mine: boolean; held: boolean }[] };
+  assert.deepEqual(seats().map(seat => [seat.held, seat.mine]), [[true, true], [true, false]]);
 });

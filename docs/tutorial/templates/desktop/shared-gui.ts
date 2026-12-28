@@ -209,6 +209,8 @@ export function sharedGui({
       shown = visible,
       // A merge of a recovered edit needs the app open, on stage or not
       wanted = false;
+    // Seats, like everything else in the log, name a device by its principal, never by its signing key
+    const viewer = () => (session.identity as { id?: string; publicKey?: string } | undefined)?.id ?? session.identity?.publicKey;
     // White and Black (Chess): a writer takes a free side by itself when the board opens, or when it
     // gains write access with the board open; never after it left its side, and never later for
     // someone who already watched with write access (game-lobby.ts `turnSeatClaim`)
@@ -219,7 +221,7 @@ export function sharedGui({
       const can = canWrite();
       const claim = turnSeatClaim({
         seats: latest.seats,
-        me: (session.identity as { id?: string; publicKey?: string } | undefined)?.id ?? session.identity?.publicKey,
+        me: viewer(),
         canWrite: can,
         could: couldWrite,
         stopped: explicitlyLeftSeat,
@@ -809,7 +811,7 @@ export function sharedGui({
           seed: !head && opening?.seed,
           // White and Black in a turn-based window (Chess): auto-claimed seamlessly for writers, still switchable
           ...(latest.seats && {
-            seats: () => frameSeats(latest.seats, session.identity?.publicKey, keyName),
+            seats: () => frameSeats(latest.seats, viewer(), keyName),
             takeSeat: (slot: number, join: boolean) => {
               if (!join) explicitlyLeftSeat = true;
               else explicitlyLeftSeat = false;
