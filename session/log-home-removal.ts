@@ -110,8 +110,7 @@ async function opensAs(secret: Uint8Array, logId: string, keyring: string): Prom
 function reasonOf(error: unknown): { reason: OpenReason; message?: string } {
   const code = codeOf(error);
   const message = String((error as { message?: unknown } | null)?.message ?? error);
-  // Home's list says so before the device's removal is tried
-  if (/only the creator|only a confirmed device of whoever made the page|EXPORT_SIGNERS_INVALID/u.test(message)) return { reason: 'made-here' };
+  if ((error as { madeThePage?: boolean } | null)?.madeThePage) return { reason: 'made-here' };
   if (code === 'HOME_PAGE_PARANOID') return { reason: 'approves' };
   if (code === 'VIEW_SIGNER_REQUIRED') return { reason: 'new-here' };
   if (code === 'HOME_REMOVAL_FIRST') return { reason: 'home-first' };
@@ -120,6 +119,9 @@ function reasonOf(error: unknown): { reason: OpenReason; message?: string } {
   if (code.startsWith('AUTHORITY_')) return { reason: 'refused', message };
   return { reason: 'unreachable', message };
 }
+
+/** What the log answers somebody who may not remove the device that made it. */
+const MAKER_STAYS = new Set(['AUTHORITY_UNAUTHORIZED', 'AUTHORITY_UNCONFIRMED']);
 
 /** What the log answers when another device changed the same keys, or replaced the page's Home keyring, in the same moment. */
 const OVERTAKEN = new Set(['AUTHORITY_MALFORMED', 'AUTHORITY_UNAUTHORIZED', 'HOME_PAGE_UNLINKED', 'HOME_SEAL_UNKNOWN']);
@@ -341,7 +343,16 @@ export function homeRemovalExtensions(
       if (homeDelegationOf(page, app.logId) && app.session.host) await followHomeDelegation(page, app.session.host);
       const { remove, unclear, left } = sortEntries(page, summary, record, known);
       let waits = false;
-      for (const key of remove) waits ||= !(await governed(page, () => page.removeDevice(key))).applied;
+      for (const key of remove) {
+        try {
+          waits ||= !(await governed(page, () => page.removeDevice(key))).applied;
+        } catch (error) {
+          // The device that made the page goes only on the word of one approved there, of no
+          // keyring and no sign-in (Chronolog's AUTHORITY_MODEL.md, "The device that made the page")
+          if (key === page.genesis.creator && MAKER_STAYS.has(codeOf(error))) Object.assign(error as Error, { madeThePage: true });
+          throw error;
+        }
+      }
       const gone = [record.device, ...remove];
       invites += await takeBackInvites(page, (await madeBy(page, gone)).invites);
       return { unclear, left, waits, stays: page.members().some(m => gone.includes(m.principalHex)) };
