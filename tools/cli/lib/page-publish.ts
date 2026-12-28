@@ -407,7 +407,9 @@ async function folderBuildPlan(workspace: Workspace, slug: string, context: Page
   const copy = declaredCopy.filter(file => existsSync(join(source.directory, file)));
   const sharedRuntime = source.manifest?.sharedRuntime === true;
   const compactPage = source.manifest?.compactPage === true;
-  const compactWorker = !sharedRuntime && source.manifest?.compactWorker !== false;
+  // One flat worker.mjs only when asked: it inlines what Chronolog loads on demand (its proof
+  // kernels), which puts it past `file_bytes`, the largest file a release may hold.
+  const compactWorker = !sharedRuntime && source.manifest?.compactWorker === true;
   const publication = pagePublication(source.manifest?.publication);
   return {
     mode: 'bundle',

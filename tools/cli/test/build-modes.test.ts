@@ -5,6 +5,9 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { buildAndPublishWorkspacePage, buildWorkspacePage, inspectPageBuildPlan } from '../lib/page-publish.ts';
 import type { CodedError, Workspace } from '../lib/workspace.ts';
+import { pinnedPageBuild } from '../lib/page-derivation.ts';
+import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/log-service';
+import { RESOURCE_LIMITS } from '../../../contract/limits.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 import { fake } from '../../../scripts/test/helpers/fake.ts';
 
@@ -163,4 +166,24 @@ export async function buildPage(_page, { output }) {
   assert.equal(res.build.mode, 'external');
   assert.equal(res.build.verifiable, false);
   assert.equal(readFileSync(join(pageDir, 'dist/index.html'), 'utf8'), '<!doctype html><h1>External build</h1>');
+});
+
+test('a page with a Worker builds, as source publish does, into files the host takes (none past file_bytes)', async (t) => {
+  const { workspace, pageDir } = makeWorkspace(t, 'std-worker', {
+    'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'std-worker', entry: 'page.mjs', html: 'index.html' }),
+    'domain.mjs': 'export const definition = { id: "std-worker", version: "1", commands: {}, queries: {} }; export const imports = {}; export const topics = {};\n',
+    'index.html': '<!doctype html><html><head></head><body><script type="module" src="./page.mjs"></script></body></html>\n',
+    'page.mjs': 'document.body.dataset.ready = "1";\n',
+  });
+  const plan = await inspectPageBuildPlan(workspace, 'std-worker');
+  assert.equal(plan.mode, 'bundle');
+  if (plan.mode !== 'bundle') return;
+  const names = ['tendril.json', 'domain.mjs', 'index.html', 'page.mjs'];
+  const build = await pinnedPageBuild({
+    cas: new ContentAddressedStore({ store: new MemoryBytesStore() }),
+    commitFiles: new Map(names.map(name => [name, new Uint8Array(readFileSync(join(pageDir, name)))])),
+    mode: 'bundle', params: plan.params, collect: plan.collect,
+  });
+  assert.ok(build.files.has('worker.mjs'));
+  assert.deepEqual([...build.files].filter(([, bytes]) => bytes.byteLength > RESOURCE_LIMITS.file_bytes).map(([path, bytes]) => `${path}: ${bytes.byteLength}`), []);
 });
