@@ -1005,6 +1005,8 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
             status: document.getElementById('status')?.textContent ?? null,
             traffic: dw.peerTraffic,
             notices: dw.fixtureNotices,
+            // Which of this page's writes were refused, and why
+            refused: [...document.querySelectorAll('#refused-list li')].map(li => li.textContent),
             previews: [...document.querySelectorAll('.wm-viewers,.proc-status,.canvas-status')].map(e=>e.textContent),
             canvasMeta: document.querySelector('.canvas-meta')?.textContent ?? null,
             wins: [...document.querySelectorAll('.wm-window')].map(el => {
@@ -1388,6 +1390,8 @@ async function checkLifeTogether(a: Page, b: Page): Promise<void> {
   await view(b).locator('.sim-feed li', { hasText: / paused$/u }).waitFor({ timeout: 20000 });
   const sealed = Number((await simData(a, app)).tick);
   await expect.poll(async () => (JSON.parse((await simData(b, app)).players ?? '[{}]') as { alive: number }[])[0].alive, { timeout: 20000 }).toBeGreaterThan(5);
+  // Neither lost its seat: nobody pressed Stop playing, and a watcher's Verify compares less than a player's
+  for (const [who, tab] of [['A', a], ['B', b]] as const) assert.ok(await seatOf(tab) >= 0, `${who} still sits: ${await view(tab).locator('.sim-feed').innerText().catch(() => '')}`);
   console.log('Life: both come to what the log says', await agreeOnLog(a, b, app, sealed));
   // Resumed on both boards, so whoever reads `paused` next does not read the old pause
   await view(a).locator('[data-sim="pause"]').click();
