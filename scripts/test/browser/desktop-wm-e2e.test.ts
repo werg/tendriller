@@ -172,8 +172,14 @@ async function launch(page: Page, selector: string, options?: Parameters<Locator
 }
 // In a Shared VM a launcher opens shared; its context menu (right-click) opens it privately instead
 async function launchPrivately(page: Page, selector: string): Promise<void> {
-  await (await inDrawer(page, selector)).click({ button: 'right' });
-  await page.locator('.wm-menu [data-item="open-private"]').click();
+  const item = page.locator('.wm-menu [data-item="open-private"]');
+  // The menu is offered once the workspace has opened and says this device may write: just after a
+  // reload a right-click still does nothing, so it is made again
+  await expect(async () => {
+    await (await inDrawer(page, selector)).click({ button: 'right' });
+    await expect(item).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+  await item.click();
 }
 // An item of a window's ⋯ menu (window-menu.mjs): History, Undo my edit, Share a copy…
 // (retried: an item such as Undo my edit appears once the window's own edit has settled)
@@ -1371,7 +1377,13 @@ async function checkLifeTogether(a: Page, b: Page): Promise<void> {
   // B's pointer shows on A's board (window presence), and A's feed says who paused and stamped
   await b.mouse.move(target.x + target.width * 0.4, target.y + target.height * 0.6);
   await a.locator('.wm-window.shared[data-app-name="life"] .live-cursor').first().waitFor({ timeout: 20000 });
-  await view(a).locator('.sim-feed li', { hasText: 'stamped a glider' }).waitFor({ timeout: 20000 });
+  await view(a).locator('.sim-feed li', { hasText: 'stamped a glider' }).waitFor({ timeout: 20000 }).catch(async (error: unknown) => {
+    // Whether A ran past the tick B stamped at (`rollback`): a late input is run again without its events
+    for (const [who, tab] of [['A', a], ['B', b]] as const) {
+      console.error(`Life ${who}:`, await simData(tab, app), await view(tab).locator('.sim-feed').innerText().catch(() => ''));
+    }
+    throw error;
+  });
   // The feed is the board's one place for who did what: B hears that A paused it
   await view(b).locator('.sim-feed li', { hasText: / paused$/u }).waitFor({ timeout: 20000 });
   const sealed = Number((await simData(a, app)).tick);
