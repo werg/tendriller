@@ -7,7 +7,7 @@ import { linkBuiltPackages } from './lib/link-packages.ts';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, readdirSync, existsSync, copyFileSync } from 'node:fs';
-import { resolve, join, basename } from 'node:path';
+import { resolve, join, basename, dirname } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
@@ -104,11 +104,15 @@ const deviceIds: Plugin = {
   },
 };
 
-async function bundle(source: string, target: string, plugins: Plugin[] = []): Promise<void> {
+async function bundle(source: string, target: string, plugins: Plugin[] = [], split = false): Promise<void> {
   const result = await build({
     absWorkingDir: root,
     entryPoints: [join(root, source)],
-    outfile: join(out, target),
+    // Split, what a command imports only when used stays in a file of its own, with that code's static
+    // imports: in one file they would all move to the top and load before any command runs
+    ...(split
+      ? { outdir: join(out, dirname(target)), entryNames: '[name]', chunkNames: '[name]-[hash]', outExtension: { '.js': '.mjs' }, splitting: true }
+      : { outfile: join(out, target) }),
     bundle: true,
     platform: 'node',
     format: 'esm',
@@ -201,7 +205,7 @@ await bundle('tools/cli/lib/cli.ts', 'lib/cli.mjs', [
       builder.onResolve({ filter: /^\.\/shared-browser-companion\.mjs$/ }, args => ({ path: args.path, external: true }));
     },
   },
-]);
+], true);
 await bundle('tools/cli/lib/git-remote.ts', 'lib/git-remote.mjs');
 const entries: Record<string, string> = {
   tendril: 'cli/bin/tendril.ts',
