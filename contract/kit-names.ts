@@ -65,7 +65,7 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/previews': 'PREVIEW_MAX_BYTES previewAttachment previewOfWrite sessionPreviews showPreview validPreview',
   '@tendriller/kit/helpers/private-app-loader': 'PRIVATE_RELEASE_PENDING REMEMBERED_RELEASES bootPrivateApp followPrivateRelease openReadableRelease readDecryptedPublications releaseModules rememberRelease rememberedReleases waitForEncryptedPublication',
   '@tendriller/kit/helpers/private-shell': 'bootPrivateShell',
-  '@tendriller/kit/helpers/process-scheduler': 'processScheduler processWake wakeableHere withDescendants',
+  '@tendriller/kit/helpers/process-scheduler': 'processScheduler processWake waitsForAccount wakeableHere withDescendants writerWait',
   '@tendriller/kit/helpers/project-hub': 'HUB_MACHINE_SIGNAL_TOPIC HUB_TOPIC createProjectHub deriveHubView hubAgentAliases isHubRunnerId machineLiveMs projectHubCommands projectHubImports projectHubQueries projectHubReducerSource projectHubTopics readAgentFeed resolveHubIdentity shapeHubView',
   '@tendriller/kit/helpers/proposals': 'SQL_PROPOSALS_IMPORTS SQL_PROPOSALS_MODULE approveSqlProposal dismissSqlProposal listPendingProposals proposeSqlBranch sqlProposals summarizeDiff',
   '@tendriller/kit/helpers/public-links': 'pageLinkKey refuseLinkKey',

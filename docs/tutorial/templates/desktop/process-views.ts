@@ -4,7 +4,7 @@ import { isCookedLineTty, shouldCommitSharedResize, shouldRebaseLineInput, slimP
 import { followOutput, outputLength, type FollowedOutput } from '@chronolog/wasm-os/run-output';
 import type { LogOperation } from '@chronolog/peer-session';
 import { createCanvasAppView } from '@tendriller/kit/helpers/canvas-view';
-import { processWake } from '@tendriller/kit/helpers/process-scheduler';
+import { processWake, writerWait } from '@tendriller/kit/helpers/process-scheduler';
 import { createSilenceWatch, silenceKey, type SilenceWatch } from '@tendriller/kit/helpers/silent-steps';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
@@ -61,6 +61,10 @@ export interface DesktopProcessViewsOptions {
   activity?: DesktopContext['activity'] | null;
   /** A window begins, or ceases, to step its shared process. */
   onStepping?: (win: ProcWindow, stepping: boolean) => unknown;
+  /** The account that what this device signs counts for: a program that waits for it is stepped here. */
+  account?: () => string | null | undefined;
+  /** How an account is shown to people. */
+  accountName?: (account: string) => string;
 }
 
 interface WindowDraftOptions {
@@ -88,6 +92,8 @@ export function desktopProcessViews({
   silence = createSilenceWatch(),
   revealWindow = () => {},
   openBrowserUrl = undefined,
+  account = () => null,
+  accountName,
 }: DesktopProcessViewsOptions) {
   // A private window's input is nobody else's to see, so there is nothing to hold back
   const stagedFor = (win: ProcWindow) => Boolean(!win.isLocal && previewUntilDone());
@@ -121,6 +127,21 @@ export function desktopProcessViews({
   const rowFor = (body: HTMLElement, draft: () => ProcessDraft) => draftRow(body, {
     onDone: () => draft().flush({ done: true }), onDiscard: () => draft().discard(), onDismiss: () => draft().dismiss(),
   });
+
+  /** A line at a window whose program waits for somebody else's device. A terminal's job has its own line. */
+  const writerRow = (win: ProcWindow, body: HTMLElement) => {
+    const row = document.createElement('div');
+    row.className = 'pane-row process-draft writer-wait';
+    row.setAttribute('role', 'status');
+    row.hidden = true;
+    body.append(row);
+    return () => {
+      const wait = win.job ? null : writerWait(procOf(win), account(), accountName, { local: Boolean(win.isLocal) });
+      row.hidden = !wait;
+      // Told once: a status region reads out every change
+      if (wait && row.textContent !== wait.text) row.textContent = wait.text;
+    };
+  };
 
   function mountTuiBody(win: ProcWindow, body: HTMLElement, { onSyncStatus = null, group = null }: BodyOptions = {}) {
     let destroyed = false;
@@ -520,6 +541,7 @@ export function desktopProcessViews({
     });
 
     let coprocessor: ReturnType<typeof createProcessCoprocessor> | null = null;
+    let coprocessorAccount: string | null = null;
     const endCoprocessor = () => {
       if (!coprocessor) return;
       coprocessor.stop();
@@ -564,15 +586,21 @@ export function desktopProcessViews({
       },
     });
     body.append(silent.row);
+    const showWriterWait = writerRow(win, body);
     const ensureCoprocessor = (proc: ProcRecord) => {
       if (destroyed || win.isLocal || scrubber?.historical || !canWrite()) return;
-      if (!processLiveStatus(proc).cooperative) {
+      const me = account() ?? null;
+      // It was made for whoever this device signed for then
+      if (coprocessor && coprocessorAccount !== me) endCoprocessor();
+      if (!processLiveStatus(proc, { deviceKey: null, ...(me && { account: me }) }).cooperative) {
         if (!coprocNotice.hidden && proc?.status !== 'yielded') coprocNotice.hidden = true;
         return;
       }
       if (!silence.mayStep(silenceKey(win, win.pid), proc)) return;
       if (!coprocessor) {
+        coprocessorAccount = me;
         coprocessor = createProcessCoprocessor({
+          ...(me && { account: me }),
           pid: win.pid,
           peerId: tabId,
           by: shortWho(),
@@ -585,7 +613,7 @@ export function desktopProcessViews({
           async stepProc(_pid, curProc, signal, quantumFuel) {
             if (destroyed || !canWrite() || signal?.aborted) return { stepped: false, yielded: false, proc: curProc };
             // Fenced to the step it resumes: another device's step that came first refuses this one
-            const wake = processWake(curProc, Date.now());
+            const wake = processWake(curProc, Date.now(), account() ?? null);
             if (!wake?.args || !silence.mayStep(silenceKey(win, win.pid), curProc)) return { stepped: false, yielded: false, proc: curProc };
             try {
               await jobFor(win).submitBatch([stepUpdate(win.procTopic, { ...wake.args, ...(quantumFuel !== undefined && { quantumFuel }) })],
@@ -639,8 +667,9 @@ export function desktopProcessViews({
       update() {
         const proc = procOf(win);
         if (!proc) return;
+        showWriterWait();
         const reqId = proc.frame?.request?.id ?? '';
-        const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${outputLength(proc)}:${proc.stepHistory?.length ?? 0}:${proc.tty?.cols ?? 0}x${proc.tty?.rows ?? 0}:${reqId}:${proc.httpRequest ? '1' : '0'}`;
+        const sig = `${account() ?? ''}:${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${outputLength(proc)}:${proc.stepHistory?.length ?? 0}:${proc.tty?.cols ?? 0}x${proc.tty?.rows ?? 0}:${reqId}:${proc.httpRequest ? '1' : '0'}`;
         // A child may read what is typed here: its steps leave this process as it was
         if (sig === lastProcSig) return draft.changed();
         lastProcSig = sig;
@@ -704,6 +733,7 @@ export function desktopProcessViews({
 
     const silent = silenceNotice({ win, silence, tree: () => treeOf(win), stop: pid => jobFor(win).submitBatch([stopUpdate(win.procTopic, pid)], {}) });
     body.append(silent.row);
+    const showWriterWait = writerRow(win, body);
 
     let lastCanvasSig = '';
     scrubber = scrubberFor(win, body, proc => {
@@ -729,6 +759,7 @@ export function desktopProcessViews({
       update() {
         const proc = procOf(win);
         if (!proc) return;
+        showWriterWait();
         const sig = `${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${proc.nextDeadlineMs ?? ''}:${proc.stepHistory?.length ?? 0}:${proc.frame?.count ?? 0}`;
         if (sig !== lastCanvasSig) {
           lastCanvasSig = sig;
@@ -771,6 +802,7 @@ export function desktopProcessViews({
 
     const staged = stagedFor(win);
     const row = rowFor(body, () => draft);
+    const showWriterWait = writerRow(win, body);
     const draft = openDraft(win, {
       staged,
       onShown: (proc, { open }) => {
@@ -798,6 +830,7 @@ export function desktopProcessViews({
       update() {
         const proc = procOf(win);
         if (!proc) return;
+        showWriterWait();
         scrubbed().update(proc);
         draft.changed();
       },

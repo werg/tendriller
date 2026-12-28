@@ -278,6 +278,9 @@ export interface DesktopContext {
   mountTuiBody: ReturnType<Runtime['desktopProcessViews']>['mountTuiBody'];
   nudgeEgress: () => { ready: boolean; activeCount: number };
   wheelNames: ReturnType<typeof wheelhouseReader>;
+  /** The account that what this device signs counts for, and how one is shown (`waitsFor`). */
+  myAccount: () => string | null;
+  accountName: (account: string) => string;
   activity: ReturnType<typeof createActivityTracker>;
   admissionCache: ReturnType<typeof createAdmissionCache> | null;
   /** Shared and private ones. */
@@ -687,14 +690,17 @@ const boot = async () => {
     if (!isLocal) await live.refresh();
   }
   const localClock = processScheduler({
+    account: () => myAccount(),
     // The scheduler names a process's tree.
     dispatch: (args, _signal, topic) => dispatchWake({ ...args }, true, topic as string),
     onError: e => console.warn('Private continuation', e.message),
   });
   const sharedClock = processScheduler({
+    account: () => myAccount(),
     delay: 450,
     dispatch: (args, _signal, topic) => dispatchWake({ ...args }, false, topic as string),
-    onError: e => { if (!/continuation_fenced|deadline_not_due|terminated/.test(e.message)) console.warn('Shared continuation', e.message); },
+    // `input_pending`: another device of this account sent the awaited step first
+    onError: e => { if (!/continuation_fenced|deadline_not_due|input_pending|terminated/.test(e.message)) console.warn('Shared continuation', e.message); },
   });
   // The shared processes whose windows this tab shows (syncWindows keeps it).
   // By proc-tree topic.
@@ -713,7 +719,7 @@ const boot = async () => {
     // background processes are folded from their signed steps and never run here.
     const mine: Record<string, ListedProc> = Object.create(null);
     for (const [procTopic, tree] of Object.entries(snapshot.trees ?? {})) {
-      const active = wakeableHere(tree, { shown: shownPids.get(procTopic), stepped: [...steppedByWindow].filter(w => w.procTopic === procTopic).map(w => String(w.pid)), publicKeyHex: myDeviceId() ?? null, principal: names?.account ?? null });
+      const active = wakeableHere(tree, { shown: shownPids.get(procTopic), stepped: [...steppedByWindow].filter(w => w.procTopic === procTopic).map(w => String(w.pid)), publicKeyHex: myDeviceId() ?? null, principal: names?.account ?? null, account: myAccount() });
       for (const proc of Object.values(active)) if (silence.mayStep(silenceKey({ procTopic }, String(proc.pid)), proc)) mine[procTopic + '/' + proc.pid] = { ...proc, procTopic };
     }
     sharedClock.update(visible && canWrite() ? mine : {});
@@ -845,6 +851,14 @@ const boot = async () => {
   const procRunning = (proc: { status?: string } | null | undefined) => Boolean(proc) && !['exited', 'killed'].includes(proc?.status ?? '');
   const myDeviceId = () => (session?.identity as { id?: string } | undefined)?.id ?? (session as { id?: string } | undefined)?.id ?? session?.publicKeyHex;
   const myPrincipal = () => names?.account || myDeviceId();
+  // As a process's `waitsFor` names it: the account on this device's member entry (a member who joined without one has
+  // its key's id), else what a signed-in guest writes under, else the key's id
+  const myAccount = (): string | null => {
+    const own = admissionCache?.get()?.members?.find(member => member.self);
+    return (own ? own.accountId ?? own.principalId : names?.account || myDeviceId()) ?? null;
+  };
+  const accountName = (account: string): string => admissionCache?.get()?.members?.find(member => member.accountId === account || member.principalId === account)?.label ??
+    (/^[0-9a-f]{64}$/iu.test(account) ? keyName(account) : 'another person');
   // What the room may know this person by: a member admitted by device key owns windows as that key, signed in or not
   const myKeys = (): Set<unknown> => new Set([myPrincipal(), myDeviceId(), session?.publicKeyHex, session?.identity?.publicKey].filter(Boolean));
   function closeRestriction(win: PageWindow) {
@@ -1455,6 +1469,8 @@ const boot = async () => {
     syncWindows: () => syncWindows(),
     get terminalJobUpdates() { return terminalJobUpdates; },
     wheelNames,
+    myAccount,
+    accountName,
   });
 
   const mountProcsBody = createProcsWindowMounter({
@@ -1481,6 +1497,8 @@ const boot = async () => {
     procRunning,
     reportError,
     sharedProcesses: () => (herePlace() ? [] : sharedProcesses()),
+    myAccount,
+    accountName,
     submitShared,
   });
 
@@ -3379,7 +3397,7 @@ const boot = async () => {
       procOf, treeOf, jobFor, refreshFor, scrubberFor,
       revealWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); },
       openBrowserUrl: (url, options) => openBrowserUrl(url, options),
-      activity, onStepping, silence,
+      activity, onStepping, silence, account: myAccount, accountName,
     }));
     const kernelTopics = new Map();
     makeKernels = place => {
@@ -3409,6 +3427,7 @@ const boot = async () => {
       // Comparison forks left running are found among this device's forks (notebook-host.ts).
       list: async mode => Object.fromEntries((mode === 'private' ? localProcesses(place) : sharedProcesses()).map(p => [p.pid, p])),
       deviceKey: () => myDeviceId() ?? null,
+      account: () => myAccount(),
       // Bytes of the Python image and packages a cold kernel start downloads (shown under the cell).
       onContentProgress: (_mode, listener) => session.onContentProgress?.(listener) ?? (() => {}),
       signals: (session.signals ?? null) as unknown as NotebookOptions['signals'],
@@ -3882,6 +3901,8 @@ const boot = async () => {
         const admission = ensured as Exclude<typeof ensured, void> | undefined;
         names = pageName ?? null;
         nameHome?.update(names);
+        // What waits for this account is due, and only now may it be known
+        scheduleProcesses();
         egress?.setOwner(myPrincipal());
         administrator = Boolean(admission?.administrator);
         welcomeCopy?.syncRole();

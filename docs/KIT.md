@@ -142,7 +142,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/private-shell`** Generic public boot shell for Tendriller encrypted private pages.
   `bootPrivateShell`
 - **`@tendriller/kit/helpers/process-scheduler`** A wakeup is a request to resume a specific continuation.
-  `processScheduler`, `processWake`, `wakeableHere`, `withDescendants`
+  `processScheduler`, `processWake`, `waitsForAccount`, `wakeableHere`, `withDescendants`, `writerWait`
 - **`@tendriller/kit/helpers/project-hub`**
   `HUB_MACHINE_SIGNAL_TOPIC`, `HUB_TOPIC`, `createProjectHub`, `deriveHubView`, `hubAgentAliases`, `isHubRunnerId`, `machineLiveMs`, `projectHubCommands`, `projectHubImports`, `projectHubQueries`, `projectHubReducerSource`, `projectHubTopics`, `readAgentFeed`, `resolveHubIdentity`, `shapeHubView`
 - **`@tendriller/kit/helpers/proposals`**

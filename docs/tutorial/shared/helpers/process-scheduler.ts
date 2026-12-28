@@ -5,12 +5,12 @@ import type { ProcFence, ProcRecord } from '@chronolog/wasm-os/shapes';
 
 export type { ProcRecord };
 /** A process as a scheduler holds it: its record, and the topic it is in when its caller says. */
-export type ScheduledProc = Partial<ProcRecord> & { procTopic?: string };
+export type ScheduledProc = Partial<ProcRecord> & { procTopic?: string; waitsFor?: readonly string[] };
 
 export interface WakeArgs {
   pid: string | undefined;
-  /** What the step has to find. */
-  fence: ProcFence;
+  /** What the step has to find. None for a step that waits for this device's account. */
+  fence?: ProcFence;
   deadlineMs?: number;
   quantumFuel?: number;
 }
@@ -71,6 +71,8 @@ export interface ProcessWake {
   args?: WakeArgs;
   key?: string;
   at?: number;
+  /** The job waits for this device's account: another device of it may have sent this step first. */
+  awaited?: boolean;
 }
 
 export interface ProcessSchedulerOptions {
@@ -78,6 +80,8 @@ export interface ProcessSchedulerOptions {
   onError: (error: Error) => void;
   now?: () => number;
   delay?: number;
+  /** The account that what this device signs counts for: what waits for it is due at once. */
+  account?: () => string | null | undefined;
   set?: (run: () => void, ms: number) => unknown;
   /** takes whatever `set` returned */
   clear?: (timer: unknown) => void;
@@ -92,7 +96,39 @@ interface RetryContext {
   again: () => void;
 }
 
-export function processWake(proc: ScheduledProc | null | undefined, now: number): ProcessWake | null {
+/**
+ * Whether processes of a job wait for a step that a device of `account` signs (`waitsFor`). A step's writes go out as
+ * its signer's, so nobody else's step moves them.
+ */
+export const waitsForAccount = (proc: ScheduledProc | null | undefined, account: string | null | undefined): boolean =>
+  typeof account === 'string' && proc?.status !== 'exited' && proc?.status !== 'killed' && proc?.waitsFor?.includes(account) === true;
+
+/**
+ * What to tell whoever looks at a job that waits, whole (`blocked`) or in part, for somebody else's device, else null.
+ * `nameOf` names an account; an account's id is not for show.
+ */
+export function writerWait(
+  proc: ScheduledProc | null | undefined,
+  account: string | null | undefined,
+  nameOf: (account: string) => string = () => 'another person',
+  /** A private copy: their device cannot see it, so nothing of it goes on there. */
+  { local = false }: { local?: boolean } = {},
+): { blocked: boolean; text: string } | null {
+  if (!proc?.waitsFor?.length || proc.status === 'exited' || proc.status === 'killed') return null;
+  const blocked = proc.status === 'waiting' && String(proc.waitReason) === 'writer';
+  // Waiting for this device's account too: its step is under way
+  if (blocked && waitsForAccount(proc, account)) return null;
+  const whose = [...new Set(proc.waitsFor.filter(other => other !== account).map(nameOf))].join(' and ');
+  if (!whose) return null;
+  const then = local ? 'Their device cannot see this private copy: start your own here.' : 'It goes on by itself when they have it open.';
+  return { blocked, text: `${blocked ? 'Waiting' : 'Part of it waits'} for ${whose}'s device. ${then}` };
+}
+
+export function processWake(proc: ScheduledProc | null | undefined, now: number, account: string | null = null): ProcessWake | null {
+  // At once and without a fence: no other device's step can move what waits, and one in between must not refuse this one
+  if (proc && waitsForAccount(proc, account)) {
+    return { args: { pid: proc.pid }, key: JSON.stringify([proc.pid, proc.incarnation, 'writer', proc.step, proc.checkpointRoot]), awaited: true };
+  }
   const c = proc?.pendingContinuation;
   if (
     !c ||
@@ -135,8 +171,8 @@ export function withDescendants(procs: Readonly<Record<string, Partial<ProcRecor
  * Lazy by default: the shared processes this device wakes. A device runs a process's next step only
  * while it shows the process's window or a window of one of its ancestors (`shown`, pids: a shell's
  * foreground job runs where the shell is shown), or when the process is its own: it started it
- * (`ownerKey`, the signing key) or its account did (`owner`). Every other device folds the steps
- * whoever runs them signs, and runs nothing.
+ * (`ownerKey`, the signing key) or its account did (`owner`), or when it waits for `account`
+ * (`waitsFor`). Every other device folds the steps whoever runs them signs, and runs nothing.
  *
  * `stepped` are the pids whose windows step them here (the coprocessor in process-views.mjs): two
  * steppers would each submit every step, and one of the two is refused.
@@ -148,21 +184,24 @@ export function wakeableHere<P extends Partial<ProcRecord>>(
     stepped = [],
     publicKeyHex = null,
     principal = null,
+    account = null,
   }: {
     shown?: Iterable<string>;
     stepped?: readonly string[];
     publicKeyHex?: string | null;
     principal?: string | null;
+    account?: string | null;
   } = {},
 ): Record<string, P> {
   const all = procs ?? ({} as Record<string, P>);
   const seen = withDescendants(all, shown);
   const out: Record<string, P> = {};
   for (const [pid, proc] of Object.entries(all)) {
-    // The window's stepper runs a yielded process on; a deadline or a queued input is still woken here
-    if (proc?.status === 'yielded' && stepped.includes(pid)) continue;
+    // The window's stepper runs a yielded or awaited process on; a deadline or a queued input is still woken here
+    const awaited = waitsForAccount(proc, account);
+    if ((proc?.status === 'yielded' || awaited) && stepped.includes(pid)) continue;
     const own = (publicKeyHex !== null && proc?.ownerKey === publicKeyHex) || (principal !== null && proc?.owner === principal);
-    if (own || seen.has(pid)) out[pid] = proc;
+    if (own || awaited || seen.has(pid)) out[pid] = proc;
   }
   return out;
 }
@@ -172,6 +211,7 @@ export function processScheduler({
   onError,
   now = Date.now,
   delay = 0,
+  account,
   set = setTimeout,
   // takes what the default `set` returns
   clear = clearTimeout as (timer: unknown) => void,
@@ -205,7 +245,7 @@ export function processScheduler({
     refusals.keep(lanes);
     slices.keep(lanes);
     for (const [key, proc] of Object.entries(procs)) {
-      const wake = processWake(proc, time);
+      const wake = processWake(proc, time, account?.() ?? null);
       if (wake?.at !== undefined) at = Math.min(at, wake.at);
       if (wake?.args && !lanes.has(key)) lanes.set(key, dispatchLatest(key, onError, retry));
       const made = making.get(key);

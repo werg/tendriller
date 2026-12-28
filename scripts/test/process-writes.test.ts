@@ -32,7 +32,7 @@ test('a window steps its long program alone, and the scheduler goes on when the 
   let shown = true;
   const take = async (by: string, args: WakeArgs) => {
     await null;
-    assert.equal(args.fence.consumedStepId, `s${proc.step}`, `a step of ${by} is the next one`);
+    assert.equal(args.fence?.consumedStepId, `s${proc.step}`, `a step of ${by} is the next one`);
     const step = proc.step + 1;
     steps.push({ step, by });
     proc = fake<ProcRecord>({

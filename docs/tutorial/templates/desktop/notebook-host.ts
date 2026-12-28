@@ -10,6 +10,7 @@ import {
   type KernelProc, type KernelProcs, type KernelName, type KernelUpdate, type KernelTransport, type KernelReply, type KernelStream, type KernelError, type OnKernelProgress,
 } from '@chronolog/wasm-os/notebook-kernel';
 import { createAheadTrials } from './start-ahead.ts';
+import { waitsForAccount } from '@tendriller/kit/helpers/process-scheduler';
 import { failsAlways } from '@chronolog/wasm-os/step-refusals';
 import { externalizeOutputs, outputValue } from '@chronolog/wasm-os/notebook-outputs';
 import type { stepOutputReader } from '@chronolog/wasm-os/run-output';
@@ -274,6 +275,8 @@ export interface NotebookKernelsOptions {
   now?: () => number;
   list?: ((mode: Mode) => Promise<Record<string, Partial<KernelProc>> | null | undefined>) | null;
   deviceKey?: ((mode: Mode) => unknown) | null;
+  /** The account that what this device signs counts for: a kernel that waits for it is stepped here. */
+  account?: () => string | null | undefined;
   onError?: (error: unknown, operation: string) => unknown;
   onContentProgress?: ((mode: Mode, listener: (read: { ref: string; received: number; total?: number | null; done?: boolean }) => void) => (() => void) | null | undefined) | null;
   signals?: PageSignals | null;
@@ -286,8 +289,13 @@ export function notebookKernels({
   programs, read, simulate, submit, permissions = async () => undefined, topic = 'procs', topicFor = () => topic, onTree = () => {},
   writeFiles = null, readFile = null, printed = () => async proc => proc, who = () => null, trust = null, checks = null, now = () => Date.now(), list = null, deviceKey = null,
   onError = (error, operation) => console.warn(operation, error),
-  onContentProgress = null, signals = null, rootPidFor = pid => pid, autoCoprocess = false, leaseMs = 2500,
+  onContentProgress = null, signals = null, rootPidFor = pid => pid, autoCoprocess = false, leaseMs = 2500, account = () => null,
 }: NotebookKernelsOptions) {
+  /** Whether a kernel waits for a step this device signs: a step's writes go out as its signer's. */
+  const mine = (proc: KernelProc | null | undefined) => waitsForAccount(proc, account() ?? null);
+  // Another device of this account, or an earlier tick, moved it first
+  const movedAlready = (error: unknown) => (error as KernelError | null | undefined)?.code === 'kernel:stale' ||
+    /proc:input_pending/u.test(String((error as KernelError | null | undefined)?.reason ?? ''));
   // The operations this tab signed: its device ran them.
   const signedHere = new Set<unknown>();
   // Counts the changes of what this browser checked (`kernelFor.trustChanged`): the status it pushes carries
@@ -449,13 +457,15 @@ export function notebookKernels({
         if (pending) { pending = false; schedule(0); }
       }
       if (stopped || stepping || !mayAutoCoprocess() || activeRuns.has('shared:' + pid)) return;
-      if (!proc || proc.status !== 'yielded') {
+      const awaited = mine(proc);
+      if (!proc || (proc.status !== 'yielded' && !awaited)) {
         remoteLeases.delete(pid);
         stepsTaken = 0;
         return;
       }
       if (stepsTaken >= MAX_COOP_QUANTA || sameKernelState(failed, kernelBasis(proc, pid))) return;
-      const lease = remoteLeases.get(pid);
+      // Another device's lease holds nothing back that only this account's step moves
+      const lease = awaited ? undefined : remoteLeases.get(pid);
       const t = now();
       if (lease && lease.step === proc.step && t < lease.leaseUntil) {
         schedule((lease.leaseUntil - t) + backupDelayMs(proc.step));
@@ -477,10 +487,10 @@ export function notebookKernels({
         const next = nextProcs?.[pid] ?? (await read('shared', pid)).proc ?? null;
         stepsTaken += 1;
         void pushStatus('shared', pid);
-        if (next?.status === 'yielded' && !stopped) schedule(0);
+        if ((next?.status === 'yielded' || mine(next)) && !stopped) schedule(0);
         else sendSignal(pid, { status: 'idle', step: next?.step ?? claimedStep, by });
       } catch (error) {
-        if ((error as KernelError | null | undefined)?.code === 'kernel:stale' && !stopped) schedule(0);
+        if (movedAlready(error) && !stopped) schedule(0);
         else if (!stopped) {
           if (failsAlways(error as Error)) failed = kernelBasis(proc, pid);
           onError(error, 'Stepping shared kernel');
@@ -651,8 +661,10 @@ export function notebookKernels({
     const myKey = typeof deviceKey === 'function' ? await deviceKey(mode) : null;
     const isEnded = proc.status === 'exited' || proc.status === 'killed';
     const isHttp = waitingForHttp(proc);
-    const isYielded = proc.status === 'yielded';
-    const state = isEnded ? 'ended' : isHttp ? 'waiting_http' : isYielded ? 'yielded' : 'idle';
+    // One this device's account is awaited for goes on here, so it is shown as one that does
+    const isYielded = proc.status === 'yielded' || mine(proc);
+    const waitsForOther = !isYielded && String(proc.waitReason) === 'writer';
+    const state = isEnded ? 'ended' : isHttp ? 'waiting_http' : isYielded ? 'yielded' : waitsForOther ? 'waiting_writer' : 'idle';
     const waitingForOtherOwner = Boolean(isHttp && typeof myKey === 'string' && myKey && ownerKey && ownerKey !== myKey);
     let waiting: string | null = null;
     if (isHttp) {
@@ -662,7 +674,7 @@ export function notebookKernels({
         waiting = decodeURIComponent(String(lastFetch.url).split(/[?#]/u)[0]?.split('/').filter(Boolean).at(-1) ?? (lastFetch.url as string));
       }
     }
-    const { streams, activeCell } = (isYielded || isHttp) ? extractLiveStreams(proc) : { streams: [], activeCell: null };
+    const { streams, activeCell } = (isYielded || isHttp || waitsForOther) ? extractLiveStreams(proc) : { streams: [], activeCell: null };
     const localCoop = mode === 'shared' && coprocessors.get(found)?.active ? { by: 'this device' } : null;
     const remoteLease = mode === 'shared' && remoteLeases.get(found);
     const activeRemoteCoop = remoteLease && remoteLease.step === basis?.step && now() < remoteLease.leaseUntil
@@ -670,7 +682,7 @@ export function notebookKernels({
     if (mode === 'shared' && isYielded && statusListeners.has('shared:' + pid)) ensureAutoCoprocessor(found);
     return {
       state, pid: basis?.pid ?? pid, step: basis?.step ?? null, checkpointRoot: basis?.checkpointRoot ?? null,
-      incarnation: basis?.incarnation ?? null, ownerKey, canContinue: isYielded && !kernelPending(proc), waitingForOtherOwner, waiting,
+      incarnation: basis?.incarnation ?? null, ownerKey, canContinue: proc.status === 'yielded' && !kernelPending(proc), waitingForOtherOwner, waiting,
       running: currentRunner(mode, pid, winId),
       ...(localCoop || activeRemoteCoop ? { coprocessing: localCoop ?? activeRemoteCoop } : {}),
       ...(streams.length > 0 ? { streams, ...(activeCell && { activeCell }) } : {}),
@@ -710,6 +722,8 @@ export function notebookKernels({
       return proc === (procs[pid] ?? null) ? procs : { ...procs, [pid]: proc as KernelProc };
     };
     return {
+      // Spread: the pinned types learn of it with wasm-os 0.21
+      ...{ account: () => account() ?? undefined },
       async get(pid) { return whole((await read(mode, pid)).proc ?? null); },
       async ahead(updates, { signal = null }) {
         const pid = updates[0]?.input.arguments.pid;
@@ -796,8 +810,14 @@ export function notebookKernels({
             const stuck = { requests: waiting ? 1 : 0, wheels: [], bytes: 0, waiting, failed: [], waitingForOtherOwner: true };
             onProgress?.(stuck);
           }
+          // A run waits for this account's own step, and the coprocessor stands aside while it is under way
+          if (String(proc?.waitReason) === 'writer' && mine(proc)) {
+            if (signal?.aborted) throw interrupted();
+            try { await this.apply(kernelUpdates.step({ topic, pid }), { expected: kernelBasis(proc, pid), signal, check: () => {} }); }
+            catch (error) { if (!movedAlready(error)) throw error; }
+          }
           // Waiting for the owner's HTTP receipt or for its processes, which this device's scheduler steps.
-          if (!kernelPending(proc)) return whole(proc);
+          else if (!kernelPending(proc)) return whole(proc);
           if (signal?.aborted) throw interrupted();
           await new Promise(resolve => setTimeout(resolve, 250));
         }

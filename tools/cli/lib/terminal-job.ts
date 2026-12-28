@@ -9,7 +9,7 @@ import { guestsOf } from '../../../dist/kit/helpers/local-sandbox.mjs';
 import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
 import type { FollowedOutput } from '@chronolog/wasm-os/run-output';
 import { StringDecoder } from 'node:string_decoder';
-import { processWake } from '../../../dist/kit/helpers/process-scheduler.mjs';
+import { processWake, writerWait } from '../../../dist/kit/helpers/process-scheduler.mjs';
 import { createSilenceWatch, silentWords } from '../../../dist/kit/helpers/silent-steps.mjs';
 import { roomProcessPermissions, terminalJobUpdates } from '../../../dist/kit/helpers/proc-operation.mjs';
 import type { JobWindow } from '../../../dist/kit/helpers/proc-operation.mjs';
@@ -36,6 +36,22 @@ export interface TerminalSession {
   operations: PageOwnerSession['operations'];
   interests?: PageOwnerSession['interests'];
   extensions: { call(name: string, args: unknown[]): Promise<unknown> };
+}
+
+/**
+ * The account that what this session signs counts for, as a process's `waitsFor` names it, and the
+ * names of the page's members.
+ */
+async function signingAccount(session: TerminalSession): Promise<{ account: string | null; nameOf: (account: string) => string }> {
+  const call = (name: string) => Promise.resolve().then(() => session.extensions.call(name, [])).catch(() => null);
+  const admission = await call('admission.state') as {
+    principalId?: string; members?: readonly { principalId: string; accountId?: string | null; label?: string | null; self?: boolean }[];
+  } | null;
+  const own = admission?.members?.find(member => member.self);
+  // A guest is no member: it writes under the account it signed in with
+  const account = own ? own.accountId ?? own.principalId
+    : ((await call('name.state')) as { account?: string | null } | null)?.account ?? admission?.principalId ?? null;
+  return { account, nameOf: other => admission?.members?.find(member => member.accountId === other || member.principalId === other)?.label ?? 'another person' };
 }
 
 /** A window of the Desktop's `wm` topic. */
@@ -329,6 +345,9 @@ async function runCommandJob(
   function resize(): void { grid?.reset(); resized = true; changes.notify(); }
   function detach(): void { detached = true; changes.notify(); }
   const raw = stdin.isRaw;
+  const { account, nameOf } = await signingAccount(session);
+  /** Whose device the person was last told the job waits for. */
+  let told = '';
   stdin.setRawMode(true);
   stdin.on('data', receive).once('end', detach);
   out.on('resize', resize);
@@ -353,7 +372,11 @@ async function runCommandJob(
       }
       if (finished(proc)) return { exitCode: proc.exitCode ?? 1 };
       input.changed();
-      const due = processWake(proc, Date.now());
+      const due = processWake(proc, Date.now(), account);
+      const waits = writerWait(proc, account, nameOf);
+      // Said once, and again only for somebody else: without it the terminal looks stuck
+      if (waits?.blocked && waits.text !== told) out.write('\r\n' + displayBytes(waits.text) + ' Ctrl-] detaches.\r\n');
+      told = waits?.blocked ? waits.text : '';
       const paused = silence.paused(pid);
       const wake = due?.args && !silence.mayStep(pid, proc) ? null : due;
       if (silence.paused(pid) && !paused) {
@@ -365,8 +388,13 @@ async function runCommandJob(
       }
       if (wake?.args || resized) gridReady = false;
       if (wake?.args) {
-        await send([update(procTopic, 'step', wake.args)]);
-        silence.stepped(pid);
+        try {
+          await send([update(procTopic, 'step', wake.args)]);
+          silence.stepped(pid);
+        } catch (error) {
+          // Another device of this account sent the awaited step first
+          if (!wake.awaited || !/proc:(input_pending|terminated)/u.test((error as Error).message)) throw error;
+        }
       }
       // Never with text that waits here: it would take it along before its Enter
       else if (resized && !line && !input.open.length) {

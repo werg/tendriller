@@ -323,6 +323,8 @@ The agent registers only its earliest deadline with the Durable Object using `PO
 
 Keep the agent connected for on-time wakes. Notifications use the existing best-effort hub. Startup and reconnection recover overdue work. Clocks, host load and alarm coalescing can delay execution. The host learns the next deadline even for a private page. A host cannot sign a resumption on the agent's behalf.
 
+A step's writes go out as its signer's, so a process that writes for another account waits for a step that a device of that account signs (`waitsFor`, `waitReason: 'writer'`). The account is the member's `accountId` in `admission.state` (else its principal ID), or a signed-in guest's `account` in `name.state`. A page that schedules its own processes passes it to `processScheduler`, `wakeableHere` and `createProcessCoprocessor`, and shows `writerWait` to everybody else. The agent takes such a step at once for a listed PID that waits for its own account.
+
 A timer with queued input requests an immediate alarm. The agent delivers the inbox instead of adding a timer message. When a process exits with staged VFS writes, the agent applies them in the same fact only for its own processes and the page's `vfs` drive.
 
 ## Opt into verified compute on a public page

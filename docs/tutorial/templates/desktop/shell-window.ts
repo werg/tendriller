@@ -7,6 +7,7 @@ import { followOutput, outputLength } from '@chronolog/wasm-os/run-output';
 import type { ProcRecord } from '@chronolog/wasm-os/shapes';
 import { shouldFocusJob } from './startup.ts';
 import { savesData } from '@tendriller/kit/helpers/demand';
+import { writerWait } from '@tendriller/kit/helpers/process-scheduler';
 import { launchSharedTerminalJob } from './terminal-launcher.ts';
 import { toast } from './desktop-design.ts';
 import { displayTitle } from './desktop-icons.ts';
@@ -23,7 +24,11 @@ import { programs } from '@tendriller/kit/helpers/terminal-who';
 
 export type { DesktopContext, DesktopWindow, ProcRecord, DesktopOs };
 /** Who is asking: this device's keys, and how a key is named. */
-export type Asker = { pid?: string; me?: readonly (string | null | undefined)[]; who?: (key: unknown) => string };
+export type Asker = {
+  pid?: string; me?: readonly (string | null | undefined)[]; who?: (key: unknown) => string;
+  /** The account this device signs for, how an account is shown, and whether the job is in a private copy. */
+  account?: string | null; accountName?: (account: string) => string; local?: boolean;
+};
 
 /** What a command's block in the terminal says: its output, then its errors in red, or why it was refused. */
 export const answerBlock = (res: { accepted?: boolean; stdout?: string; stderr?: string; reason?: string | null }) => res.accepted
@@ -51,7 +56,19 @@ const someoneElsesProgram = (proc: ProcRecord | null | undefined, me: Asker['me'
  * Surfaces HTTP egress waits (with origin and whether another peer owns the prompt)
  * and cooperative multi-quantum compute progress across all effectful WASI tools.
  */
-export function describeRunningJob(proc: ProcRecord | null | undefined, { pid = '', me = [], who = keyName }: Asker = {}): string {
+export function describeRunningJob(proc: ProcRecord | null | undefined, asker: Asker = {}): string {
+  const wait = writerWait(proc, asker.account, asker.accountName, { local: asker.local ?? false });
+  const line = runningLine(proc, asker);
+  if (!wait) return line;
+  // Nothing of it runs, so no line that says it does
+  return wait.blocked ? `${programOf(proc, asker.pid)} · ${wait.text}` : `${line} ${wait.text}`;
+}
+
+const programOf = (proc: ProcRecord | null | undefined, pid = ''): string => (Array.isArray(proc?.argv) && proc.argv[0]
+  ? (String(proc.argv[0]).split('/').pop() as string) // split answers at least one
+  : String(pid || 'program').split('-')[0] || 'program').slice(0, 32);
+
+function runningLine(proc: ProcRecord | null | undefined, { pid = '', me = [], who = keyName }: Asker): string {
   const rawProg = Array.isArray(proc?.argv) && proc.argv[0]
     ? (String(proc.argv[0]).split('/').pop() as string) // split answers at least one
     : String(pid || 'program').split('-')[0] || 'program';
@@ -131,7 +148,12 @@ export function classifyShellLine<E extends { argv?: readonly string[] | null }>
  * Returns `null` for healthy or interactive-stdin processes, or an actionable plain-English
  * notice `{ message, action }` so stalled network/compute jobs never leave a blank silent terminal.
  */
-export function diagnoseStalledJob(proc: ProcRecord | null | undefined, { pid = '', elapsedMs = 0, me = [], who = keyName }: Asker & { elapsedMs?: number } = {}) {
+export function diagnoseStalledJob(proc: ProcRecord | null | undefined, { pid = '', elapsedMs = 0, me = [], who = keyName, account, accountName, local = false }: Asker & { elapsedMs?: number } = {}) {
+  const wait = writerWait(proc, account, accountName, { local });
+  if (wait?.blocked) {
+    return elapsedMs < 15_000 ? null
+      : { message: `Still waiting · ${Math.round(elapsedMs / 1000)}s. ${wait.text} Click Back to shell to keep working, or Stop.`, action: 'stop' };
+  }
   const live = processLiveStatus(proc);
   const rawProg = Array.isArray(proc?.argv) && proc.argv[0]
     ? (String(proc.argv[0]).split('/').pop() as string) // split answers at least one
@@ -165,7 +187,7 @@ export type ShellWindowContext = Pick<
   | 'previewLaunch' | 'processTreeTopic' | 'progress' | 'reportError' | 'roomProcessPermissions'
   | 'aheadTrials' | 'scheduleShellWarm' | 'startProcApp'
   | 'submitLocalProcBatch' | 'submitShared' | 'syncWindows'
-  | 'terminalJobUpdates' | 'wheelNames'
+  | 'terminalJobUpdates' | 'wheelNames' | 'myAccount' | 'accountName'
 >;
 
 /**
@@ -220,6 +242,8 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       syncWindows,
       terminalJobUpdates,
       wheelNames,
+      myAccount,
+      accountName,
     } = ctx;
 
     let cwd = '/mnt/shared';
@@ -789,6 +813,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         // A process is owned by a principal (`identity.id`)
         return [(activeSession?.identity as { id?: string } | undefined)?.id, activeSession?.publicKeyHex].filter(Boolean) as string[];
       };
+      const asAccount = () => ({ account: myAccount(), accountName, local: Boolean(win.isLocal) });
       const progressSigOf = (proc: ProcRecord | null | undefined) => `${proc?.step ?? -1}:${proc?.status ?? ''}:${proc?.waitReason ?? ''}:${outputLength(proc)}:${proc?.httpRequest?.id ?? ''}`;
       const checkJobHealth = (proc: ProcRecord | null | undefined) => {
         const sig = progressSigOf(proc);
@@ -799,7 +824,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           retryNetBtn.hidden = true;
           return;
         }
-        const diag = diagnoseStalledJob(proc, { pid, elapsedMs: Date.now() - lastProgressAt, me: myIds() });
+        const diag = diagnoseStalledJob(proc, { pid, elapsedMs: Date.now() - lastProgressAt, me: myIds(), ...asAccount() });
         if (!diag) {
           stallBanner.hidden = true;
           retryNetBtn.hidden = true;
@@ -810,7 +835,8 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         stallBanner.hidden = false;
       };
       const updateJobLabel = (proc: ProcRecord | null | undefined) => {
-        label.textContent = describeRunningJob(proc, { pid, me: myIds() });
+        label.textContent = describeRunningJob(proc, { pid, me: myIds(), ...asAccount() });
+        label.title = `${pid} · ${label.textContent}`;
         checkJobHealth(proc);
       };
       updateJobLabel(jobProc(pid));
@@ -1073,7 +1099,7 @@ export type ProcsWindowContext = Pick<
   DesktopContext,
   | 'allWindows' | 'command' | 'forkProcWindow' | 'getLive' | 'localJob' | 'localProcesses'
   | 'openRunningWindow' | 'procRunning' | 'reportError' | 'runningIndex' | 'setShowAll'
-  | 'sharedProcesses' | 'showingAll' | 'submitShared' | 'unlistedCount'
+  | 'sharedProcesses' | 'showingAll' | 'submitShared' | 'unlistedCount' | 'myAccount' | 'accountName'
 >;
 
 /** Create the Desktop Processes table window body mounter (`mountProcsBody`). */
@@ -1095,7 +1121,13 @@ export function createProcsWindowMounter(ctx: ProcsWindowContext) {
       showingAll,
       submitShared,
       unlistedCount,
+      myAccount,
+      accountName,
     } = ctx;
+    /** What a process waits for, as a person reads it: `writer` is a device of an account. */
+    const waitingFor = (p: ProcRecord & { waitsFor?: readonly string[] }) => String(p.waitReason) !== 'writer'
+      ? String(p.waitReason ?? '—')
+      : (p.waitsFor ?? []).map(account => account === myAccount() ? 'your device' : `${accountName(account)}'s device`).join(', ') || 'another device';
     // End a process no window shows: the signal closeWindowAndProcess sends, and the index forgets
     // it in the same fact. A denial is told as any refusal. One that ended unseen has nothing to
     // signal: then the index forgets it alone.
@@ -1167,7 +1199,7 @@ export function createProcsWindowMounter(ctx: ProcsWindowContext) {
           const shown = windows.find(w => w.pid === p.pid && w.procTopic === p.procTopic && w.isLocal === p.isLocal);
           for (const val of [
             String(p.pid ?? ''), p.isLocal ? 'Local' : 'Shared', String(p.status ?? ''), String(p.step ?? 0),
-            String(p.waitReason ?? '—'), shown ? displayTitle(shown) : 'None',
+            waitingFor(p), shown ? displayTitle(shown) : 'None',
           ]) {
             const td = document.createElement('td');
             td.textContent = val;

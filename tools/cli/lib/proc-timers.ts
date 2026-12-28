@@ -17,6 +17,11 @@ export interface ProcRow {
   nextDeadlineMs?: number;
   inboxLen?: number;
   inbox?: unknown[];
+  /** Whose devices have to sign a step before some of the job goes on. */
+  waitsFor?: readonly string[];
+  step?: number;
+  incarnation?: unknown;
+  checkpointRoot?: string;
   pendingContinuation?: {
     stepId?: string;
     incarnation?: unknown;
@@ -33,7 +38,7 @@ interface TimerItem {
   args: {
     pid: string;
     deadlineMs?: number;
-    fence: ProcFence;
+    fence?: ProcFence;
   };
   operationId: string;
   at: number;
@@ -52,6 +57,16 @@ function selectedTimers(config: string, pageId: string): Map<string, Set<string>
     pids.add(pid);
   }
   return topics;
+}
+
+/**
+ * The step a job waits for from this agent's account: at once, and without a fence, since no other
+ * account's step moves it. A step another device of the account sent first is refused.
+ */
+function awaitedStep(topic: string, proc: ProcRow): TimerItem {
+  const args = { pid: proc.pid };
+  const operationId = 'timer.' + createHash('sha256').update(JSON.stringify([topic, args, proc.incarnation, proc.step, proc.checkpointRoot])).digest('hex');
+  return { topic, args, operationId, at: 0 };
 }
 
 function timer(topic: string, row: ProcRow): TimerItem | null {
@@ -102,8 +117,15 @@ export function createProcessTimers({
     for (const [topic, pids] of topics) {
       if (!live.session.hasTopic(topic)) continue;
       const tree = (await live.query(topic, { query: 'tree', arguments: {} })) as (ProcRow & { pid: string })[] | null | undefined;
+      const account = live.session.authority?.latest()?.registers.accounts.get(live.id) ?? live.id;
       for (const row of tree ?? []) {
         if (!pids.has(row.pid)) continue;
+        if (row.lifecycle === 'resident' && row.status !== 'exited' && row.status !== 'killed' && row.waitsFor?.includes(account)) {
+          const detail = (await live.query(topic, { query: 'get', arguments: { pid: row.pid } })) as ProcRow | null | undefined;
+          if (!detail) throw new Error('proc_tree_changed');
+          items.push(awaitedStep(topic, detail));
+          continue;
+        }
         // Some proc-tree versions omit inboxLen from tree summaries. Only
         // query the assigned PID locally, for the same continuation.
         let inboxLen = row.inboxLen;

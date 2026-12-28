@@ -1649,7 +1649,18 @@ function parseKernelFramesLocal(stdout: string | undefined): KernelFrame[] {
   return frames;
 }
 
-function summarizeKernelProc(proc: ProcRecord | null | undefined, pid: string | null, deviceKey: string | null = null) {
+/** The account that what a session signs counts for, as a process's `waitsFor` names it; null where it cannot be read. */
+function signingAccount(session: SandboxSession & { readonly id?: string }): string | null {
+  if (typeof session.id !== 'string') return null;
+  const registers = (session.session?.authority ?? session.authority)?.latest()?.registers as { readonly accounts?: ReadonlyMap<string, string> } | null | undefined;
+  return registers?.accounts?.get(session.id) ?? session.id;
+}
+
+/** The accounts whose device's step some of a process's job waits for: a step's writes go out as its signer's. */
+const awaitedAccounts = (proc: ProcRecord | null | undefined): readonly string[] =>
+  proc?.status === 'exited' || proc?.status === 'killed' ? [] : (proc as { waitsFor?: readonly string[] } | null | undefined)?.waitsFor ?? [];
+
+function summarizeKernelProc(proc: ProcRecord | null | undefined, pid: string | null, deviceKey: string | null = null, account: string | null = null) {
   if (!proc || typeof proc !== 'object') {
     return { state: 'missing', pid: pid ?? null, step: null, checkpointRoot: null, ownerKey: null, canContinue: false, waitingForOtherOwner: false, waiting: null };
   }
@@ -1657,8 +1668,10 @@ function summarizeKernelProc(proc: ProcRecord | null | undefined, pid: string | 
   const isEnded = proc.status === 'exited' || proc.status === 'killed';
   const isHttp = proc.status === 'waiting' && String(proc.waitReason ?? '').startsWith('http:');
   const isPipe = proc.status === 'waiting' && proc.waitReason === 'pipe';
-  const isYielded = proc.status === 'yielded';
-  const state = isEnded ? 'ended' : isHttp ? 'waiting_http' : isPipe ? 'waiting_pipe' : isYielded ? 'yielded' : 'idle';
+  const waitsFor = awaitedAccounts(proc);
+  const isYielded = proc.status === 'yielded' || (account !== null && waitsFor.includes(account));
+  const isWriter = proc.status === 'waiting' && String(proc.waitReason) === 'writer';
+  const state = isEnded ? 'ended' : isHttp ? 'waiting_http' : isPipe ? 'waiting_pipe' : isYielded ? 'yielded' : isWriter ? 'waiting_writer' : 'idle';
   const waitingForOtherOwner = Boolean(isHttp && typeof deviceKey === 'string' && deviceKey && ownerKey && ownerKey !== deviceKey);
   let waiting = null;
   if (isHttp) {
@@ -1680,6 +1693,8 @@ function summarizeKernelProc(proc: ProcRecord | null | undefined, pid: string | 
     canContinue: isYielded,
     waitingForOtherOwner,
     waiting,
+    // Whose devices have to take the job further, when its state is `waiting_writer`
+    ...(waitsFor.length ? { waitsFor } : {}),
   };
 }
 
@@ -1700,18 +1715,21 @@ export async function notebookSandboxOp(session: SandboxSession, {
   maxQuanta = 8,
   topic = 'procs',
   deviceKey = null,
-}: { op?: string; pid?: string | null; cell?: string; source?: string; childPid?: string | null; maxQuanta?: number; topic?: string; deviceKey?: string | null } = {}) {
+  account = signingAccount(session),
+}: { op?: string; pid?: string | null; cell?: string; source?: string; childPid?: string | null; maxQuanta?: number; topic?: string; deviceKey?: string | null; account?: string | null } = {}) {
+  /** Whether a step by this session takes the kernel on: it has more to run, or waits for this account. */
+  const goesOn = (proc: ProcRecord | null | undefined) => proc?.status === 'yielded' || (account !== null && awaitedAccounts(proc).includes(account));
   const getProc = async (id: string) => (await session.query(topic, { query: 'get', arguments: { pid: id } }) as ProcRecord | null);
   if (op === 'status') {
     if (typeof pid === 'string' && pid.trim()) {
       if (!SAFE_PID.test(pid)) throw Object.assign(new Error('Invalid kernel pid.'), { code: 'invalid_pid' });
-      return summarizeKernelProc(await getProc(pid), pid, deviceKey);
+      return summarizeKernelProc(await getProc(pid), pid, deviceKey, account);
     }
     const tree = (await session.query(topic, { query: 'tree', arguments: {} }).catch(() => null) as { procs?: Readonly<Record<string, ProcRecord>> } | null);
     const procs = tree?.procs && typeof tree.procs === 'object' ? tree.procs : {};
     const kernels = Object.entries(procs)
       .filter(([id, p]) => id.startsWith('nb-') || parseKernelFramesLocal(p?.stdout).length > 0)
-      .map(([id, p]) => summarizeKernelProc(p, id, deviceKey));
+      .map(([id, p]) => summarizeKernelProc(p, id, deviceKey, account));
     return { kernels };
   }
   if (!pid || !SAFE_PID.test(pid)) throw Object.assign(new Error('A valid kernel pid is required.'), { code: 'invalid_pid' });
@@ -1740,14 +1758,14 @@ export async function notebookSandboxOp(session: SandboxSession, {
     const done = await submission.materialized();
     if (typeof session.sync === 'function') await session.sync();
     if (done.outcome !== 'accepted') throw Object.assign(new Error(`Kernel fork refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'fork_refused' });
-    return { forkedFrom: pid, kernel: summarizeKernelProc(await getProc(nextPid), nextPid, deviceKey) };
+    return { forkedFrom: pid, kernel: summarizeKernelProc(await getProc(nextPid), nextPid, deviceKey, account) };
   }
   const quanta = Math.max(1, Math.min(16, Number.isSafeInteger(maxQuanta) ? maxQuanta : 8));
   if (op === 'continue') {
     let proc = await getProc(pid);
     if (!proc) throw Object.assign(new Error(`Kernel process not found: ${pid}`), { code: 'kernel_missing' });
     let steps = 0;
-    while (proc?.status === 'yielded' && steps < quanta) {
+    while (goesOn(proc) && steps < quanta) {
       const sub = await session.submit({
         operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
@@ -1759,7 +1777,7 @@ export async function notebookSandboxOp(session: SandboxSession, {
       proc = await getProc(pid);
     }
     const lastReply = parseKernelFramesLocal(proc?.stdout).findLast(f => f.type === 'execute_reply') ?? null;
-    return { kernel: summarizeKernelProc(proc, pid, deviceKey), steps, reply: lastReply };
+    return { kernel: summarizeKernelProc(proc, pid, deviceKey, account), steps, reply: lastReply };
   }
   if (op === 'run') {
     if (typeof source !== 'string') throw Object.assign(new Error('source must be a string.'), { code: 'invalid_request' });
@@ -1777,7 +1795,7 @@ export async function notebookSandboxOp(session: SandboxSession, {
     if (done.outcome !== 'accepted') throw Object.assign(new Error(`Kernel run refused: ${done.rejectionCode ?? 'refused'}`), { code: done.rejectionCode ?? 'run_refused' });
     let after = await getProc(pid);
     let steps = 1;
-    while (after?.status === 'yielded' && steps < quanta) {
+    while (goesOn(after) && steps < quanta) {
       const stepSub = await session.submit({
         operationId: `nb-step.${globalThis.crypto.randomUUID()}`,
         updates: [{ topic, command: 'step', input: { command: 'step', arguments: { pid } } }],
@@ -1790,7 +1808,7 @@ export async function notebookSandboxOp(session: SandboxSession, {
     }
     const replyIn = (text: string | undefined) => parseKernelFramesLocal(text).findLast(f => f.type === 'execute_reply' && f.id === requestId);
     const reply = replyIn(after?.stdout) ?? replyIn(await readStepOutput((session as unknown as Parameters<typeof readStepOutput>[0]), topic, after)) ?? null;
-    return { requestId, steps, kernel: summarizeKernelProc(after, pid, deviceKey), reply };
+    return { requestId, steps, kernel: summarizeKernelProc(after, pid, deviceKey, account), reply };
   }
   throw Object.assign(new Error(`Unknown notebook op: ${String(op)}`), { code: 'invalid_request' });
 }
