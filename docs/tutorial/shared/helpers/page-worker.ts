@@ -16,7 +16,7 @@ import {
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import type { SettlementPolicy } from '@chronolog/peer-session/log-service';
-import type { ApplicationDefinition, LogBranch, ReducerSandbox } from '@chronolog/peer-session';
+import type { ApplicationDefinition, LogBranch } from '@chronolog/peer-session';
 import type { QuickJsSandbox } from '@chronolog/peer-session/sandbox';
 import { serveBrowserOwner, TAB_OWNER_PROTOCOL } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
@@ -32,6 +32,7 @@ import { browserProfileId } from './browser-profile.ts';
 import { pageApiBase } from './page-api.ts';
 import { countingFetch, lazyCounters } from './lazy-counters.ts';
 import { demandExtensions } from './demand-worker.ts';
+import { createLazySandbox, loadedOnce } from './lazy-sandbox.ts';
 import { savesData } from './demand.ts';
 import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.ts';
 import type { PageConfiguration } from './boot-fetch.ts';
@@ -286,45 +287,15 @@ const quickJsUrl = quickJsWasmUrl as unknown as string;
 // Only eager-compile QuickJS WASM inside a Worker scope (never when `@tendriller/kit`
 // re-exports `servePageWorker` on the main Window thread).
 const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'undefined';
-let quickJsWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
+const quickJsWasm = loadedOnce(() => span('worker:quickjs-compile', () => compileWasm(quickJsUrl)));
 // Precompile ML-DSA-65 WASM eagerly alongside QuickJS so log open never stalls on crypto init.
 let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
 // Eagerly start loading QuickJsSandbox in the background without blocking openLogPage/boot.
-let sandboxModPromise: Promise<typeof import('@chronolog/peer-session/sandbox')> | null =
-  (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : import('@chronolog/peer-session/sandbox');
-
-/**
- * Lazy `ReducerSandbox` proxy: allows `openLogPage` (`pageInfo`, `attest`, `selfAdmit`, `boot`)
- * to start immediately while `quickjs-ng.wasm` and `@chronolog/peer-session/sandbox` finish
- * streaming and compiling in parallel. Only awaits QuickJS when the first reducer `invoke` runs.
- */
-function createLazySandbox(
-  loadReal: () => Promise<QuickJsSandbox>,
-  builtins: ReturnType<typeof createBuiltinRuntime>,
-): ReducerSandbox & { readonly builtins: ReturnType<typeof createBuiltinRuntime>; readonly resolve: () => Promise<QuickJsSandbox> } {
-  let real: QuickJsSandbox | null = null;
-  let pending: Promise<QuickJsSandbox> | null = null;
-  let isDisposed = false;
-  const ensure = (): Promise<QuickJsSandbox> => {
-    if (real) return Promise.resolve(real);
-    pending ??= loadReal().then(instance => {
-      if (isDisposed) { instance.dispose(); throw new Error('SANDBOX_DISPOSED'); }
-      real = instance;
-      return instance;
-    });
-    return pending;
-  };
-  return {
-    get sqliteBuiltinId() { return real?.sqliteBuiltinId ?? null; },
-    get disposed() { return isDisposed || (real?.disposed ?? false); },
-    builtins,
-    resolve: ensure,
-    async invoke(input) { return (await ensure()).invoke(input); },
-    dispose() {
-      isDisposed = true;
-      if (real) real.dispose();
-    },
-  };
+const sandboxModule = loadedOnce(() => import('@chronolog/peer-session/sandbox'));
+// A failure here is met again, and tried again, by the first reducer call
+if (!REDUCER_WORKER && IN_WORKER_SCOPE) {
+  void quickJsWasm().catch(() => {});
+  void sandboxModule().catch(() => {});
 }
 
 const LAZY_FORK_ACCESS = Object.freeze({
@@ -611,9 +582,9 @@ export function servePageWorker({
             }
             return info;
           });
-          quickJsWasmPromise ??= span('worker:quickjs-compile', () => compileWasm(quickJsUrl));
+          void quickJsWasm().catch(() => {});
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
-          sandboxModPromise ??= import('@chronolog/peer-session/sandbox');
+          void sandboxModule().catch(() => {});
           // Do NOT block `openLogPage` (`pageInfo`, `attest`, `selfAdmit`, `boot`) on QuickJS
           // module/WASM downloads: only await IndexedDB + ML-DSA while QuickJS streams & compiles
           // in the background behind `createLazySandbox`.
@@ -624,11 +595,10 @@ export function servePageWorker({
           void store.get(SQLITE_HINT_KEY).then(hint => { if (hint) prewarmSqliteIfHinted(); }).catch(() => {});
           try {
             const builtins = workerBuiltins();
-            const qjsReady = Promise.all([quickJsWasmPromise, sandboxModPromise]);
             // Each log has one of its own: a session disposes its sandbox when it closes
             const makeRealSandbox = async () => {
-              const [quickJsWasm, { QuickJsSandbox }] = await qjsReady;
-              return new QuickJsSandbox({ wasmModule: quickJsWasm, builtins });
+              const [wasmModule, { QuickJsSandbox }] = await Promise.all([quickJsWasm(), sandboxModule()]);
+              return new QuickJsSandbox({ wasmModule, builtins });
             };
             const makeSandbox = () => createLazySandbox(makeRealSandbox, builtins);
             const sandbox = makeSandbox();
