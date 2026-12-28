@@ -645,25 +645,15 @@ export function servePageWorker({
             }
             // Browser-first lazy Chronolog OS setup: when the browser itself just created a brand-new
             // page log (and sandbox is not opted out), bind `source`, `vfs`, `procs`, and `os/dev`
-            // referencing the host's shared OS image in the background (0 OS bytes uploaded).
-            // Defer importing `browser-os-setup.ts` briefly unless `upstreamStart` needs it
-            // immediately, so first-open renders the app UI without bandwidth contention.
+            // referencing the host's shared OS image in the background (0 OS bytes uploaded). It goes
+            // at once: only the first open of a new log does this, and one closed early would never.
             const upstreamStart = configuration.upstreamStart as { log?: unknown } | undefined;
             let provisioned: Promise<unknown> = Promise.resolve();
-            let cancelProvisionDelay = () => {};
             if (opened.created && configuration.sandbox !== false && !effHome) {
-              const startProvision = () => import('./browser-os-setup.ts')
+              provisioned = import('./browser-os-setup.ts')
                 .then(({ provisionBrowserOsFromHost }) => provisionBrowserOsFromHost(opened.app, { base }))
                 .then(res => { if (res?.provisioned) mark('worker:browser-os-provisioned', res); })
                 .catch(error => mark('worker:browser-os-skipped', { error: error?.code ?? String(error?.message ?? error) }));
-              if (upstreamStart?.log) {
-                provisioned = startProvision();
-              } else {
-                provisioned = new Promise<void>(resolve => {
-                  const timer = setTimeout(() => { cancelProvisionDelay = () => {}; void startProvision().finally(resolve); }, 1_500);
-                  cancelProvisionDelay = () => { clearTimeout(timer); resolve(); };
-                });
-              }
             }
             // Chronolog's boot work so far (QuickJS calls, SQLite, CBOR, hashing), which the
             // performance gate holds to budgets
@@ -715,10 +705,12 @@ export function servePageWorker({
             // Which heavy builtin a fold waits on, for the tab's loading line
             const loading = builtinExtensions(opened.app);
             let follower: ReturnType<typeof import('@tendriller/core/log-forks').forkExtensions>['follower'] = null;
+            let closed = false;
             if ((opened.app.genesis.origin || configuration.forkHandoff) && opened.app.can('admin')) {
               void ensureForks().then(loaded => {
                 follower = loaded.follower;
-                if (!follower) return;
+                // The page may have closed while the module came: then nothing starts to follow
+                if (!follower || closed) return void follower?.close().catch(() => {});
                 let timer: ReturnType<typeof setTimeout> | undefined;
                 let wait = FOLLOW_INTERVAL_MS, stopped = false;
                 const follow = async () => {
@@ -849,7 +841,7 @@ export function servePageWorker({
                 : { extensions: owned }),
               onWake() { void opened.app.sync().catch(() => {}); if (follower && opened.app.can('admin')) void follower.follow().catch(() => {}); },
               async close() {
-                cancelProvisionDelay(); stopPrewarm(); stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
+                closed = true; stopPrewarm(); stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
                 for (const fn of dynamicClosers) await Promise.resolve().then(fn).catch(() => {});
                 await Promise.resolve(page.close?.()).catch(() => {}); await (local?.close?.() as Promise<unknown> | undefined)?.catch(() => {}); rtc.close(); await follower?.close().catch(() => {}); store.close?.();
               },
