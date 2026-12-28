@@ -4,7 +4,7 @@
 
 Tendriller **Cloud Agents** replace the legacy single-shot, Qwen2.5-only `@cloud` public demo endpoint with **account-owned, multi-tendril, crash-resilient AI agents** powered by **`@earendil-works/pi-durable`** and **`@earendil-works/pi-ai`** running inside dedicated SQLite-backed Cloudflare Durable Objects (`CloudAgent`).
 
-A user configures one or more named agents (`@handle`, persona/instructions, model provider, model ID, thinking level, turn budgets) under their Tendriller account and attaches each agent to **one or more Tendrils** with explicit per-attachment capabilities and trigger policies. Each attached agent receives full access to Chronolog state, SQL, Git source, Chronolog OS terminal/filesystem/build, Desktop apps, and external OAuth connections through Tendriller's hosted MCP execution layer.
+A user configures one or more named agents (`@handle`, persona/instructions, model provider, model ID, thinking level, turn budgets) under their Tendriller account and attaches each agent to **one or more Tendrils** with explicit per-attachment capabilities and trigger policies. An attached agent reads and writes the page's state, SQL, chat and files, opens Desktop apps and reads and commits source, within its capabilities, through Tendriller's hosted MCP execution layer. It cannot run the page's programs (shell, Python, builds, tests): a Worker compiles no Wasm, so those run on a member's device.
 
 ---
 
@@ -48,17 +48,19 @@ Two seamlessly combined provider modes:
    - `openai-compatible` (any custom base URL + API key: Groq, Fireworks, Together, DeepSeek, Moonshot/Kimi, local Ollama tunnel)
 
 ### 4. Full Tendriller & Chronolog OS Tool Bridge
-Instead of duplicating Chronolog execution logic, `CloudAgent` registers a `pi-durable` `Extension` (`tendriller`) that calls into attached `Tendril` Durable Objects via an **internal DO-to-DO participant RPC** (`/cloud-agent/mcp`), reusing the exact `withHostedLogSession` + QuickJS-NG WASM + SQLite-CAS + Chronolog OS engine used by hosted `/mcp`:
+Instead of duplicating Chronolog execution logic, `CloudAgent` registers a `pi-durable` `Extension` (`tendriller`) that calls into attached `Tendril` Durable Objects via an **internal DO-to-DO RPC** (`/cloud-agent/tool`), which opens the page's log as the agent's own identity (`withCloudAgentLogSession`):
 
 | Category | Tools | Capability Gate |
 | --- | --- | --- |
-| **Cross-Tendril & Account** | `list_attached_tendrils`, `create_page`, `describe_application`, `agents_list`, `announce_presence` | `read` / `createPages` |
+| **Cross-Tendril & Account** | `list_attached_tendrils`, `describe_application`, `agents_list`, `create_page` | `read` / `createPages` |
 | **Chronolog State & SQL** | `query_application`, `query_sql`, `call_application_command`, `read_application_events` | `read` / `write` |
 | **Page Chat & Coordination** | `agent_feed`, `agent_message` | `read` / `write` |
-| **Chronolog OS & Terminal** | `page_os_exec`, `page_fs_read`, `page_fs_write`, `page_fork_and_test`, `page_build`, `page_env_read`, `page_env_write`, `page_notebook`, `page_notebook_read` | `os` (+ `publish` for `page_build` publish) |
-| **Chronolog Desktop** | `desktop_snapshot`, `desktop_open_app`, `desktop_draw_excalidraw`, `desktop_notebook_run` | `desktop` |
-| **Self-Hosted Git Source** | `source_refs`, `source_branches`, `source_tree`, `source_read`, `source_log`, `source_diff`, `source_commit`, `source_check`, `source_publication` | `source` |
-| **External OAuth** | `list_external_connections`, `invoke_external_connection` | `read` / `write` |
+| **Page Files, Notebooks & Processes** | `page_fs_read`, `page_fs_write`, `page_notebook_read`, `page_notebook_run`, `page_proc_debug`, `page_env_read`, `page_env_write`, `page_tool_run` | `os`, with `read` / `write` |
+| **Chronolog Desktop** | `desktop_snapshot`, `desktop_open_app`, `desktop_draw_excalidraw` | `desktop`, with `read` / `write` |
+| **Self-Hosted Git Source** | `source_refs`, `source_branches`, `source_tree`, `source_read`, `source_log`, `source_diff`, `source_commit`, `source_publication` | `source`, with `read` / `write` |
+| **External OAuth** | `list_external_connections` | (account) |
+
+**No programs run here.** `page_os_exec`, `page_build`, `page_fork_and_test`, `page_test`, `page_machine_fork`, `source_check` and `desktop_notebook_run` are not offered (`PROGRAM_TOOLS`, `contract/page-mcp.ts`): the agent asks someone on the page to run them. `page_notebook_run` is offered, but running or continuing a cell steps a Python process, which the same limit stops.
 
 **MCP gap closed:** `create_page` is also added to hosted `/mcp` so both external MCP assistants and internal `CloudAgent` DOs can provision new pages under the linked account from starter templates.
 
