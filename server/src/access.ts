@@ -17,6 +17,14 @@ export function isTransitoryRoom(t: Tendril): boolean {
     && t.db.get<number | null>('unclaimed_since', null) === null;
 }
 
+/**
+ * Whether the host explicitly gates this room behind an invite link (`room_visibility === 'closed'`).
+ * Overrides `@anyone: reader` mirrored from the log so bare URLs never leak link-gated rooms.
+ */
+export function isLinkGatedRoom(t: Tendril): boolean {
+  return t.db.get<string | null>('room_visibility', null) === 'closed';
+}
+
 export const AGENT_SCOPES = ['host:read', 'host:manage', 'participants:connect', 'control:write', 'publication:write', 'notifications:send'] as const;
 /**
  * Owner-granted collaborator agent: participates in chat and data writes without page management,

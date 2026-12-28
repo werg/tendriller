@@ -8,6 +8,7 @@ import { loadPublicConfiguration } from './boot-fetch.ts';
 import { bootPrivateApp, waitForEncryptedPublication } from './private-app-loader.ts';
 import { observeAdmission } from '../connection.ts';
 import { waitingApprovalWords } from './approval-words.ts';
+import { formatOpeningStage } from './workspace-mode.ts';
 
 export interface BootPrivateShellOptions {
   baseUrl?: string | URL;
@@ -67,6 +68,11 @@ export async function bootPrivateShell({
       onProgress: ({ elapsedMs, stage }) => {
         if (stage === 'creating-log') {
           setShellStatus('Setting up your encrypted page…', 'Creating your private page log and keys on this device…');
+          return;
+        }
+        if (stage === 'waiting-for-source' || stage === 'receiving-seed' || stage === 'opening-seed') {
+          const text = formatOpeningStage(stage, elapsedMs, true);
+          setShellStatus('Opening encrypted page…', text[0]!.toUpperCase() + text.slice(1) + '…');
           return;
         }
         setShellStatus('Opening encrypted page…', 'Preparing your device session · ' + Math.floor(elapsedMs / 1000) + ' s');

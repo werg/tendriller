@@ -148,11 +148,11 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const publicFork = element('input', { id: `${prefix}-public-fork`, type: 'checkbox', checked: isPublicParent });
   const publicForkField = element('div', { className: 'field' },
     element('label', { htmlFor: publicFork.id }, publicFork, ' List as a public fork on this page'),
-    element('p', { className: 'hint', textContent: 'Only public forks are listed. Visitors of this page can see its name, description, and open it right away. Uncheck for a private copy.' }));
+    element('p', { className: 'hint', textContent: 'Only public forks are listed. Visitors of this page can see its name, description, and open it right away. Uncheck for an unlisted invite-only copy (people with the link).' }));
   const publicWrite = element('input', { id: `${prefix}-public-write`, type: 'checkbox', checked: true });
   const publicWriteField = element('div', { className: 'field', hidden: !publicFork.checked, style: 'margin-left:1.35rem;padding-left:.75rem;border-left:2px solid var(--ds-line)' },
     element('label', { htmlFor: publicWrite.id }, publicWrite, ' Allow anonymous shared participation'),
-    element('p', { className: 'hint', textContent: 'Visitors can type, draw, and run apps live together without signing in. Uncheck for read-only + private sandbox mode.' }));
+    element('p', { className: 'hint', textContent: 'Visitors can type, draw, and run apps live together without signing in. Uncheck for read-only viewing (each visitor’s edits stay in their own browser).' }));
   publicFork.addEventListener('change', () => {
     publicWriteField.hidden = !publicFork.checked;
   });
@@ -174,7 +174,7 @@ export function mountPageForks({ root, session, configuration, onFork, onBluepri
   const DATA_LABELS: Record<string, string> = { state: 'current data', clean: 'starts clean', follow: 'follows this page' };
   const describeChoices = () => {
     const data = DATA_LABELS[starter.value] ?? 'current data';
-    chosen.textContent = `· ${data} · ${publicFork.checked ? (publicWrite.checked ? 'listed, anyone can join in' : 'listed, read-only') : 'private'}`;
+    chosen.textContent = `· ${data} · ${publicFork.checked ? (publicWrite.checked ? 'listed, anyone can join in' : 'listed, read-only') : 'unlisted (link only)'}`;
   };
   const options = element('details', { className: 'options' },
     element('summary', {}, 'Options', chosen),

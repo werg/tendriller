@@ -59,6 +59,7 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['kit-tunnel', '@tendriller/kit/helpers/tunnel', 'kit', 'helpers/tunnel'],
   ['kit-upstream-upgrade', '@tendriller/kit/helpers/upstream-upgrade', 'kit', 'helpers/upstream-upgrade'],
   ['kit-visibility', '@tendriller/kit/helpers/visibility', 'kit', 'helpers/visibility'],
+  ['kit-workspace-mode', '@tendriller/kit/helpers/workspace-mode', 'kit', 'helpers/workspace-mode'],
   ['kit-media-panel', '@tendriller/kit/media/panel', 'kit', 'media/panel'],
   ['kit-media-call-room', '@tendriller/kit/media/call-room', 'kit', 'media/call-room'],
   ['kit-media-camera', '@tendriller/kit/media/camera', 'kit', 'media/camera'],

@@ -152,25 +152,36 @@ export function popoverRight({ viewport, triggerRight, width, margin = 8 }: {
 }
 
 /** The words the session chip shows for its mode (the chip's label span). */
-export const sessionChipLabel = (shared: unknown): string => (shared ? 'Shared VM' : 'Private VM');
+export function sessionChipLabel(shared: unknown): string {
+  if (shared === 'shared-link') return 'Invite-only VM';
+  if (shared === 'shared-open') return 'Public Shared VM';
+  if (shared === 'personal') return 'Personal';
+  return shared ? 'Shared VM' : 'Personal';
+}
 
 /**
  * The session chip's accessible name. WCAG 2.5.3 (Label in Name): it contains the words the chip
- * shows, in their order, so a person who says what they see ("Shared VM", "Share") reaches it
- * and a screen reader says what the eye reads first. A Private VM chip also shows its Share cue,
- * so the name carries "Private VM · Share"; the detail the dot and avatars carry follows: how many
- * are here, and a degraded connection. The avatars' initials are drawn by CSS (they are not words
- * of the label, and a checker that counts hidden decoration would find them missing here).
+ * shows, in their order, so a person who says what they see ("Public Shared VM", "Invite-only VM",
+ * "Personal", "Share") reaches it and a screen reader says what the eye reads first.
  */
-export function sessionChipName({ shared, online = 1, cap = null, degraded = '' }: {
+export function sessionChipName({ shared, online = 1, cap = null, degraded = '', readOnly = false }: {
   shared?: unknown;
   online?: number;
   cap?: number | null;
   degraded?: string;
+  readOnly?: boolean;
 } = {}): string {
+  const isShared = shared === true || shared === 'shared-link' || shared === 'shared-open';
+  const label = sessionChipLabel(shared);
   const here = `${online}${cap ? ` of ${cap}` : ''} ${online === 1 && !cap ? 'person' : 'people'} here`;
-  return [shared ? `${sessionChipLabel(true)} · ${here}` : `${sessionChipLabel(false)} · Share · saved in this browser`,
-    degraded ? `connection: ${degraded}` : ''].filter(Boolean).join(' · ');
+  const base = !isShared
+    ? `${label} · Share · saved in this browser only`
+    : readOnly
+      ? `${label} · Read-only · ${here}`
+      : shared === 'shared-link'
+        ? `${label} · unlisted link · ${here}`
+        : `${label} · ${here}`;
+  return [base, degraded ? `connection: ${degraded}` : ''].filter(Boolean).join(' · ');
 }
 
 // What a popover focuses when it opens: its first button or link, never a text field (a phone

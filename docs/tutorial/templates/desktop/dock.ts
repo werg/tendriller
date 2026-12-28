@@ -188,13 +188,13 @@ export function mountDesktopDock({
       run: () => button.click(),
     });
     const items = launchers.map(appItem);
-    // In a Shared VM an app opens shared; its "· private" row opens it in this browser instead
+    // In a Shared VM an app opens shared; its "· local" row opens it in this browser only
     for (const button of launchers) {
       const run = openPrivately(button);
-      if (run) items.push({ ...appItem(button), label: appItem(button).label + ' · private', hint: 'Open privately', run });
+      if (run) items.push({ ...appItem(button), label: appItem(button).label + ' · local', hint: 'This browser only', run });
     }
     const allWins = getWindows();
-    if (openSharedRooms) items.push({ cat: 'Action', icon: 'rooms', label: 'Shared VMs · Join or Launch', hint: 'Multiplayer VM', run: () => openSharedRooms() });
+    if (openSharedRooms) items.push({ cat: 'Action', icon: 'rooms', label: 'Shared VMs · Public or Invite-only', hint: 'Multiplayer VM', run: () => openSharedRooms() });
     if (openEditDesktop) items.push({ cat: 'Action', icon: 'remix', label: 'Edit Desktop Live · Customize & Rebuild /src', hint: 'Self-hosting', run: () => openEditDesktop() });
     if (openNixPackages) items.push({ cat: 'Action', icon: 'app', label: 'Nix Packages · Browse & Install Wasm Tools', hint: 'nixpkgs', run: () => openNixPackages() });
     if (openCustomize) items.push({ cat: 'Action', icon: 'palette', label: 'Customize OS · Wallpaper, Theme & Name', hint: 'Appearance', run: () => openCustomize() });

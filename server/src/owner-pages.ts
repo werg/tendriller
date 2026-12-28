@@ -313,7 +313,7 @@ export async function allocateTransitoryFork(env: Env, sourceId: string, request
         request.applicationId,
         expiresAt,
         request.visibility === 'open' ? 1 : 0,
-        JSON.stringify({ parent_id: request.parentId }),
+        JSON.stringify({ parent_id: request.parentId, room_visibility: request.visibility }),
       ).run();
       indexed = true;
 

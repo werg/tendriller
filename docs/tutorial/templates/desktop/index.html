@@ -1885,6 +1885,18 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 .sb-chip-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .sb-session-dot { width: 7px; height: 7px; border-radius: 99px; flex: none; background: var(--os-muted); }
 #sb-session[data-mode=shared] .sb-session-dot { background: var(--os-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--os-ok) 22%, transparent); }
+#sb-session[data-vm-kind=shared-link] .sb-session-dot { background: var(--os-warn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--os-warn) 22%, transparent); }
+#sb-session[data-read-only=true] .sb-session-share { display: none; }
+.boot-error-banner {
+  position: fixed; left: 50%; bottom: 56px; transform: translateX(-50%); z-index: 1200;
+  width: min(560px, calc(100vw - 24px)); display: grid; gap: 6px; padding: 12px 14px;
+  border-radius: 12px; border: 1px solid color-mix(in srgb, var(--os-danger) 48%, var(--os-line));
+  background: var(--os-surface); color: var(--os-ink); box-shadow: var(--panel-shadow);
+  font: 500 13px/1.4 var(--os-font-sans);
+}
+.boot-error-banner strong { color: var(--os-danger); font-size: 13.5px; }
+.boot-error-banner small { color: var(--os-muted); font-family: var(--os-font-mono); font-size: 11px; }
+.boot-error-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
 .sb-session-share { color: var(--os-muted); font-weight: 600; padding-left: 7px; border-left: 1px solid var(--os-line-strong); }
 #sb-session[data-mode=shared] .sb-session-share { display: none; }
 .sb-avatars { display: inline-flex; align-items: center; flex: none; }
@@ -2147,10 +2159,10 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <div class="sb-tray">
           <a class="sb-project" href="https://github.com/werg/chronolog-os" target="_blank" rel="noopener" title="Chronolog OS on GitHub" aria-label="Chronolog OS on GitHub" data-demo-only hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.6.07-.6 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.64-1.34-2.22-.25-4.56-1.11-4.56-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.69-4.57 4.94.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2z"/></svg><span>GitHub</span></a>
           <a class="sb-project" href="https://tendriller.dev/" target="_blank" rel="noopener" title="tendriller.dev: build and share your own page" aria-label="tendriller.dev" data-demo-only hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 21V9M12 13c0-4 3-6 8-6 0 4-3 6-8 6zM12 10C12 6 9 4 4 4c0 4 3 6 8 6z"/></svg><span>tendriller.dev</span></a>
-          <span id="status" role="status">Opening private desktop…</span>
-          <button type="button" class="sb-chip" id="sb-session" popovertarget="people-pop" data-mode="private" aria-label="Private VM · Share · saved in this browser" title="Private VM · saved in this browser">
+          <span id="status" role="status">Opening workspace…</span>
+          <button type="button" class="sb-chip" id="sb-session" popovertarget="people-pop" data-mode="private" data-vm-kind="personal" aria-label="Connecting… · workspace mode loading" title="Connecting to workspace…">
             <span class="sb-session-dot" aria-hidden="true"></span>
-            <span class="sb-chip-text" id="sb-session-label">Private VM</span>
+            <span class="sb-chip-text" id="sb-session-label">Connecting…</span>
             <span class="sb-avatars" id="sb-session-avatars" aria-hidden="true"></span>
             <span class="sb-session-share" aria-hidden="true">Share</span>
             <span class="sb-net-warn" aria-hidden="true"></span>
@@ -2185,7 +2197,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
       <div id="stopped-pop" class="sb-pop" popover aria-labelledby="stopped-title"></div>
       <div id="os-update-pop" class="sb-pop" popover aria-labelledby="os-update-title"></div>
       <div id="people-pop" class="sb-pop" popover aria-labelledby="session-pop-title">
-        <h3 id="session-pop-title"><span id="session-pop-name">Private VM</span><small id="session-pop-sub">Saved in this browser. Only you see it.</small></h3>
+        <h3 id="session-pop-title"><span id="session-pop-name">Personal (this browser)</span><small id="session-pop-sub">Saved in this browser only. Nobody else sees it.</small></h3>
         <div class="pop-actions" data-private-only>
           <button type="button" class="primary" id="session-share">Share: launch or join a Shared VM</button>
         </div>
@@ -2262,7 +2274,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <div class="cust-actions">
             <button type="button" class="os-btn sm" id="instance-vis-toggle" hidden>Visibility: Open</button>
             <button type="button" class="os-btn sm" id="instance-claim-vm" hidden title="Make a permanent copy of this VM that you own, with your files">Keep as my VM</button>
-            <button type="button" class="os-btn sm danger" id="instance-reset-private" hidden title="Clear your local persisted changes and restore a fresh private VM">Reset private VM</button>
+            <button type="button" class="os-btn sm danger" id="instance-reset-private" hidden title="Clear your browser-local changes and restore a fresh personal desktop">Reset personal desktop</button>
           </div>
         </div>
         <div class="pop-row pop-stack" id="page-options-row" data-panel-only="settings" hidden>
@@ -2367,7 +2379,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <p class="drawer-empty" id="drawer-empty" hidden>No apps match your search.</p>
           </div>
           <footer class="drawer-foot">
-            <small id="local-app-status" role="status">Shared windows are visible to everyone in this Shared VM. Private windows stay in this browser.</small>
+            <small id="local-app-status" role="status">Shared windows sync with everyone in this Shared VM. Local windows stay in this browser only.</small>
           </footer>
         </aside>
       </div>
@@ -2455,7 +2467,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                 <div class="gui-intro">
                   <div class="gui-intro-copy">
                     <h3 data-copy="welcome.apps.title">Apps in this demo</h3>
-                    <span id="welcome-scope" data-copy="welcome.apps.scope">Your private VM is saved locally in this browser. Launch a Shared VM anytime to collaborate live.</span>
+                    <span id="welcome-scope" data-copy="welcome.apps.scope">Saved in this browser only — nobody else sees it. Launch a Public or Invite-only Shared VM anytime.</span>
                   </div>
                   <div class="peer-tools" aria-label="Collaborate with another peer">
                     <a id="welcome-second-tab" class="peer-tool" data-shared-only href="./" target="_blank" rel="noopener">Open 2nd peer tab ↗</a>
@@ -2668,12 +2680,21 @@ const trial = await box.fork({ label: 'experiment' }) // CoW branch</pre>
 
             <footer class="site-foot">
               <span>Chronolog OS · Built on <a class="inline-anchor" href="https://github.com/werg/chronolog" target="_blank" rel="noopener">Chronolog</a> and <a class="inline-anchor" href="https://tendriller.dev/" target="_blank" rel="noopener">Tendriller</a> · <a class="inline-anchor" href="#build-your-own">Use it in your own app</a></span>
-              <span data-copy="welcome.footer.right">Shared windows sync across the VM. Private windows stay in your browser.</span>
+              <span data-copy="welcome.footer.right">Shared windows sync across the VM. Local windows stay in this browser only.</span>
             </footer>
           </div>
         </section>
   </div>
 
+  <div id="boot-error" class="boot-error-banner" role="alert" hidden>
+    <strong id="boot-error-title">Could not open this workspace.</strong>
+    <span id="boot-error-body"></span>
+    <small id="boot-error-code" hidden></small>
+    <div class="boot-error-actions">
+      <button type="button" class="os-btn sm primary" id="boot-error-retry">Reload</button>
+      <button type="button" class="os-btn sm" id="boot-error-dismiss">Dismiss</button>
+    </div>
+  </div>
   <div id="cmd-palette" hidden role="dialog" aria-label="Quick Command Palette">
     <div class="palette-box">
       <input id="palette-input" class="palette-input" type="search" data-tendril-ephemeral placeholder="Search apps, actions and files…" autocomplete="off" spellcheck="false">

@@ -138,10 +138,20 @@ export async function readDesktopProcessBasis(
 }
 
 // A cold owner can attach before the first pull has delivered the room's
-// window manager. Reuse an existing snapshot and retry only that missing binding.
+// window manager. Reuse an existing snapshot and retry only that missing binding,
+// with visible progress and a bounded deadline so a broken room never hangs silently.
 export async function initialDesktopSnapshot<T>(
   live: { ready(): Promise<T>; refresh(): Promise<T>; subscribe(listener: (value: T) => unknown): () => unknown },
   session: { sync(): Promise<unknown> },
+  {
+    timeoutMs = 45_000,
+    onStatus = null,
+    lastError = null,
+  }: {
+    timeoutMs?: number;
+    onStatus?: ((message: string) => unknown) | null;
+    lastError?: (() => string | null | undefined) | null;
+  } = {},
 ): Promise<T> {
   const unbound = (error: unknown) => (error as Error | undefined)?.message === 'UNKNOWN_TOPIC:wm';
   try {
@@ -149,6 +159,7 @@ export async function initialDesktopSnapshot<T>(
   } catch (error) {
     if (!unbound(error)) throw error;
   }
+  onStatus?.('syncing workspace state');
   await session.sync();
   try {
     return await live.refresh();
@@ -156,17 +167,42 @@ export async function initialDesktopSnapshot<T>(
     if (!unbound(error)) throw error;
   }
   // One sync did not bring the page's window manager yet (a cold visitor's replica is still
-  // catching up). The live view reads again on every change, so its first snapshot is the
-  // Desktop's first: wait for it rather than failing the boot (that would cancel queued launches).
-  return new Promise(resolve => {
+  // catching up). Wait for the live view's first snapshot, reporting progress and failing clearly
+  // after timeoutMs instead of hanging forever.
+  const startedAt = Date.now();
+  onStatus?.('waiting for workspace state');
+  return new Promise((resolve, reject) => {
     let stop: (() => unknown) | null = null;
     let done = false;
+    const progressTimer = setInterval(() => {
+      if (done) return;
+      const secs = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+      onStatus?.(`waiting for workspace state (${secs}s)`);
+    }, 5_000);
+    const deadline = setTimeout(() => {
+      if (done) return;
+      done = true;
+      clearInterval(progressTimer);
+      stop?.();
+      const detail = lastError?.();
+      const suffix = detail ? ` (${detail})` : ' (UNKNOWN_TOPIC:wm)';
+      reject(Object.assign(
+        new Error(`The workspace window manager (wm) did not appear within ${Math.round(timeoutMs / 1000)}s${suffix}.`),
+        { code: 'WORKSPACE_SNAPSHOT_TIMEOUT' },
+      ));
+    }, timeoutMs);
     stop = live.subscribe(snap => {
       if (done || !snap) return;
       done = true;
+      clearInterval(progressTimer);
+      clearTimeout(deadline);
       stop?.();
       resolve(snap);
     });
-    if (done) stop?.();
+    if (done) {
+      clearInterval(progressTimer);
+      clearTimeout(deadline);
+      stop?.();
+    }
   });
 }

@@ -49,6 +49,11 @@ export interface PageConfiguration {
     goal?: string;
     description?: string;
     question?: string;
+    transitoryRoom?: boolean;
+    initialScope?: 'shared' | 'private';
+    roomVisibility?: 'open' | 'closed';
+    demoMode?: boolean;
+    participantCap?: number;
     [name: string]: unknown;
   };
   worker?: PageWorkerConfiguration;

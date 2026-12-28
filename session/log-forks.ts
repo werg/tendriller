@@ -1328,11 +1328,13 @@ export async function receiveForkSeed({
   identity,
   signal,
   timeoutMs = 110_000,
+  onProgress,
 }: {
   configuration: ForkConfiguration;
   identity: ForkIdentity;
   signal?: AbortSignal;
   timeoutMs?: number;
+  onProgress?: (stage: 'waiting-for-source' | 'receiving-seed' | 'opening-seed') => void;
 }): Promise<ForkSeed> {
   const handoff = handoffOf(configuration);
   if (!handoff) throw refused('PAGE_FORK_HANDOFF_INVALID', 'PAGE_FORK_HANDOFF_INVALID');
@@ -1371,17 +1373,26 @@ export async function receiveForkSeed({
       );
       channel.onmessage = async ({ data }) => {
         if (
-          opening ||
           data?.protocol !== HANDOFF_PROTOCOL ||
-          data.type !== 'package' ||
           data.requestId !== handoff.requestId ||
           data.applicationId !== configuration.applicationId
         ) {
           return;
         }
+        if (data.type === 'error') {
+          const code = typeof data.code === 'string' && data.code ? data.code : 'PAGE_FORK_PREPARE_FAILED';
+          const message = typeof data.message === 'string' && data.message ? data.message : 'The source page failed to prepare this copy.';
+          finish(refused(code, message));
+          return;
+        }
+        if (opening || data.type !== 'package') {
+          return;
+        }
         opening = true;
         try {
+          onProgress?.('receiving-seed');
           const seed = await openForkSeed(data.sealed, identity, `${handoff.requestId}/${identity.publicKeyHex}`);
+          onProgress?.('opening-seed');
           const expectedStarter = handoff.starter === 'follow' ? 'state' : handoff.starter;
           if (seed.parentLogId !== handoff.parentLogId || seed.starter !== expectedStarter) {
             throw refused('PAGE_FORK_IDENTITY_MISMATCH', 'The copy does not match this page’s request.');
@@ -1393,7 +1404,10 @@ export async function receiveForkSeed({
       };
       signal?.addEventListener('abort', aborted, { once: true });
       if (signal?.aborted) aborted();
-      else channel.postMessage(keys);
+      else {
+        channel.postMessage(keys);
+        onProgress?.('waiting-for-source');
+      }
     });
   } finally {
     channel.close();

@@ -307,8 +307,8 @@ export function createAgentConnectGuide({
 
   // Private desktop: agents work in a Shared VM
   const privateView = make('section', null, 'connect-private');
-  const privateText = make('p', 'Agents work in a Shared VM. Move this private desktop into one; your files, theme and name come along.');
-  const promoteBtn = button('Move to a Shared VM', () => void promote(), 'os-btn primary');
+  const privateText = make('p', 'Agents connect to a Shared VM. Move this personal (browser-local) desktop into an invite-only Shared VM; your files, theme and name come along.');
+  const promoteBtn = button('Move to an invite-only Shared VM', () => void promote(), 'os-btn primary');
   const privateStatus = make('p', '', 'connect-status');
   privateStatus.setAttribute('role', 'status');
   privateView.append(privateText, promoteBtn, privateStatus);

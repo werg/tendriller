@@ -61,7 +61,7 @@ export function openNixPackagesDialog({ installedPackages, runInTerminal, isShar
   intro.style.cssText = 'margin:0;font-size:13px;color:var(--os-muted)';
   intro.textContent = isShared()
     ? `${installed.size} WASI packages installed in this Shared VM. Install more from nixpkgs with 1 click (via pkg add).`
-    : `${installed.size} WASI packages ready in this Private VM. Launch a Shared VM to install extra nixpkgs tools via pkg add.`;
+    : `${installed.size} WASI packages ready in your personal (browser-local) desktop. Launch a Shared VM to install extra nixpkgs tools via pkg add.`;
 
   const search = document.createElement('input');
   search.type = 'search';

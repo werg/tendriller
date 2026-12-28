@@ -97,6 +97,7 @@ export const KIT_FILES = Object.freeze({
   '@tendriller/kit/helpers/visibility': 'mountVisibilityLabel visibilityLabel visibilityTarget',
   '@tendriller/kit/helpers/wasm-builder': 'BUILD_RECEIPT_FORMAT DERIVATION_FORMAT STARTER_BUILD_APPS canonicalJson compileAppInSandbox createDerivationDescriptor executableBytes publishCompiledRoomApp sha256Hex stageOutputs stripWasmCustomSections validateCompiledWasmAbi',
   '@tendriller/kit/helpers/window-group': 'DEFAULT_RELAY_MIN_INTERVAL_MS createOrderedLane joinProcessGroup joinSimulationGroup joinWindowGroup processGroupRoot windowGroupTopic',
+  '@tendriller/kit/helpers/workspace-mode': 'describeBootFailure formatOpeningStage isPrivateFirstDemoConfig isSharedRoomConfig isTransitoryRoomConfig openingPrefixForConfig resolveWorkspaceMode roomVisibilityOf shouldDeferInitialLaunch',
   '@tendriller/kit/helpers/xterm-terminal': 'createTerminalWidget createXtermTerminal extractOpenUrls',
   '@tendriller/kit/media/call-room': 'MESH_VIDEO_SENDERS adaptiveVideoConstraints createDirectTransport createMediaRoom',
   '@tendriller/kit/media/camera': 'createCameraController',
