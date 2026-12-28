@@ -713,8 +713,8 @@ async function connect() {
     window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
     window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
     window.tendril.transport.install(session);
-    // Defer `devices-view` (198 KB / 62 KB br) off the cold-open critical path; loaded on demand
-    // when opening "Devices & access" or whenever admission needs user attention.
+    // `devices-view` (198 KB / 62 KB br) stays off the cold-open critical path: it loads with the
+    // other panels after the first render, or at once when admission needs the person.
     mediaUrls = createMediaUrlCache(session);
     agent = createAgentSuggestions(session);
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });
@@ -745,6 +745,7 @@ async function connect() {
         Object.assign(window, { appRequests }); // for the page's console and the network checks
       }).catch(() => {}),
       ensureMedia(),
+      ensureDevices(),
     ]);
   } catch (error) { openError = errorMessage(error) ?? null; renderConnection(); }
 }
