@@ -94,6 +94,14 @@ const sourceReaders: Plugin = {
   },
 };
 
+// The loader of Chronolog OS's commands is core's, like every module that needs the application's own Chronolog
+const osCommands: Plugin = {
+  name: 'os-commands',
+  setup(builder) {
+    builder.onResolve({ filter: /(?:^|\/)os-run\.(?:ts|mjs)$/ }, () => ({ path: '@tendriller/core/os-run', external: true }));
+  },
+};
+
 // What makes a device's id from its key is a few lines of Chronolog's: bundled, so that a command that
 // opens no session starts without Chronolog installed.
 const deviceIds: Plugin = {
@@ -138,12 +146,13 @@ async function bundle(source: string, target: string, plugins: Plugin[] = [], sp
       '@tendriller/core/upstream',
       '@tendriller/core/publication',
       '@tendriller/core/sandbox-build',
+      '@tendriller/core/os-run',
       '@tendriller/core/os-bridge',
       '@tendriller/core/view-protocol',
       '@tendriller/kit',
       '@tendriller/kit/*',
     ],
-    plugins: [embeddedRuntime, sourceReaders, deviceIds, ...plugins],
+    plugins: [embeddedRuntime, sourceReaders, osCommands, deviceIds, ...plugins],
     banner: { js: "import {createRequire as bundleRequire} from 'node:module'; const require=bundleRequire(import.meta.url);" },
   });
   for (const input of Object.keys(result.metafile.inputs)) inputs.add(input);

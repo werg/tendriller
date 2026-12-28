@@ -1,11 +1,11 @@
 // Local page-log tools. Branch handles belong to one authenticated attachment, never a slug
 // or global daemon. A branch is an in-memory log fork, distinct from a published UI branch.
 
-import { submitRun } from '../../../contract/os-run.ts';
-
-type OsApp = Parameters<typeof submitRun>[0];
+// Loaded when a command is run: it brings Chronolog OS (the built tools take it from `@tendriller/core`)
+type SubmitRun = typeof import('../../../contract/os-run.ts').submitRun;
+type OsApp = Parameters<SubmitRun>[0];
 /** One write, of the page or of a fork. */
-type RunWrite = Parameters<typeof submitRun>[1];
+type RunWrite = Parameters<SubmitRun>[1];
 
 /** The JSON Schema the tool arguments are declared in (the parts `matches` reads). */
 export interface Schema {
@@ -337,6 +337,7 @@ async function run(
     const sync = () => session.sync().then(() => true, () => false);
     if (key === 'page_branch_run') {
       // A command that installs packages goes out again with them, under an ID made from this one
+      const { submitRun } = await import('../../../contract/os-run.ts');
       const { operationId, outcome, rejectionCode, record } = await submitRun(session as unknown as OsApp, write);
       return { topic, operationId, preview: false, synced: await sync(), materialized: { outcome, rejectionCode }, result: record?.result ?? null };
     }
@@ -352,6 +353,7 @@ async function run(
       query: fork.query.bind(fork), readView: fork.readView.bind(fork), simulate: fork.simulate.bind(fork),
       submit: async (write: RunWrite) => stage(entry, topic, write, await fork.submit(write)),
     } : session;
+    const { submitRun } = await import('../../../contract/os-run.ts');
     result = await submitRun(app as unknown as OsApp, { operationId: operationId ?? `os.${crypto.randomUUID()}`, updates }, { preview: !entry });
   } else {
     const write = { operationId: operationId ?? crypto.randomUUID(), updates };

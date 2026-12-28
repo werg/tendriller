@@ -1,7 +1,7 @@
 // The declarations @tendriller/core, kit, runtime and tools ship, generated from their TypeScript
 // source (tsconfig.types.json there and in runtime/ and tools/): the only place a type is written.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 
 const declarations = (directory: string): string[] =>
@@ -66,6 +66,8 @@ export function writePackageTypes({ root, sdk, kit }: { root: string; sdk: strin
   );
   const core = coreModules(sdk);
   copyDeclarationsAsDmts(join(out, 'contract'), sdk);
+  // The OS loader's are written by hand: what the compiler emits names Chronolog OS, which who uses the SDK doesn't install
+  copyFileSync(join(root, 'contract/os-run-types.d.mts'), join(sdk, 'os-run.d.mts'));
   // contract/ ships at the package root (scripts/build.ts moves the modules the same way)
   copyDeclarationsAsDmts(join(out, 'session'), join(sdk, 'session'), text =>
     text.replaceAll(/(['"])\.\.\/contract\//gu, '$1../'),
