@@ -1342,22 +1342,10 @@ async function buildEngine(): Promise<void> {
       wasmSources.set(name, source);
     },
   });
-  // Chronolog OS 0.19 takes one JSON helper in its HTTP egress from Chronolog's browser entry, a
-  // standalone build that would give the Worker a second copy of the session. The main entry has the
-  // same helper; the next Chronolog OS imports it from there, and this goes with the pin.
-  const osFromMainEntry: Plugin = {
-    name: 'os-from-main-entry',
-    setup(builder) {
-      builder.onResolve({ filter: /^@chronolog\/peer-session\/browser$/ }, args =>
-        /[\\/]@chronolog[\\/]wasm-os[\\/]/.test(args.importer)
-          ? builder.resolve('@chronolog/peer-session', { kind: args.kind, resolveDir: args.resolveDir })
-          : undefined);
-    },
-  };
   const result = await build({
     entryPoints: [join(root, 'server/src/index.ts')],
     outfile: join(dist, 'engine/worker.mjs'),
-    plugins: [releaseIdentity, wasmBundlePlugin, noNodeDynamicImports, noContinuationCompiler, osFromMainEntry],
+    plugins: [releaseIdentity, wasmBundlePlugin, noNodeDynamicImports, noContinuationCompiler],
     bundle: true,
     platform: 'browser',
     conditions: ['workerd', 'worker', 'browser', 'import', 'default'],
