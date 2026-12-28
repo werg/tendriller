@@ -25,7 +25,7 @@ export interface HomePageJson {
 export interface HomeListFailure { readonly code: string | null; readonly message: string }
 
 /** Why a page, or Home, still has a device being removed. */
-export type OpenReason = 'waiting' | 'approves' | 'quorum' | 'unclear' | 'unreachable' | 'unlinked' | 'made-here' | 'new-here' | 'home-first' | 'refused' | 'relink' | 'unkeyed';
+export type OpenReason = 'waiting' | 'approves' | 'quorum' | 'unclear' | 'unreachable' | 'unlinked' | 'made-here' | 'new-here' | 'home-first' | 'refused' | 'relink' | 'turned-down' | 'unkeyed';
 /** An entry of a page nobody can match to a device yet. */
 export interface UnclearEntry { readonly publicKey: string; readonly browser: string | null; readonly label: string; readonly notedAtMs: number | null }
 export interface ListedPage { readonly id: string; readonly title: string | null; readonly url: string }

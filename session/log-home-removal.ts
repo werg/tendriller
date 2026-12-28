@@ -445,7 +445,7 @@ export function homeRemovalExtensions(
     };
     /** Where several approve a new keyring. `sponsors`: what Home has of the keyrings on the page. */
     const byApproval = async (sponsors: readonly Uint8Array[]): Promise<Omit<RemovalPage, 'pageId' | 'url' | 'title'>> => {
-      const { value, waits } = await relinkByApproval({
+      const { value, waits, declined } = await relinkByApproval({
         logId,
         account: own() as string,
         inboxKey,
@@ -461,7 +461,7 @@ export function homeRemovalExtensions(
       });
       const outcome = told(value);
       if (!inboxKey) return { ...outcome, state: 'open', reason: 'home-first' };
-      return waits && outcome.state === 'done' ? { ...outcome, state: 'open', reason: 'relink' } : outcome;
+      return waits && outcome.state === 'done' ? { ...outcome, state: 'open', reason: declined ? 'turned-down' : 'relink' } : outcome;
     };
     if (proposedOf(logId)) {
       // Cut off before the proposer was confirmed, the old keyring still does it: Home has it in its directory or by the seal

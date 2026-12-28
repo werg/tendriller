@@ -364,12 +364,15 @@ export function mountConnectedPageAccess(
       else if (again) void countKept();
       const nodes: (Node | string)[] = [];
       if (!access.logId) { body.replaceChildren(h('p.ds-muted', { style: 'margin:0' }, 'This page has no log yet: open it once.')); return; }
+      if (access.awaitsApproval) {
+        nodes.push(h('p.ds-muted', { style: 'margin:0' }, access.approvalDeclined
+          ? 'The others who approve changes there did not confirm Home’s new key. “Try again” under Devices asks them once more.'
+          : 'Home’s new key for this page waits for approval: somebody else who approves changes there has to confirm it, on the page under Devices and access.'));
+      }
       if (!managed) {
         nodes.push(h('p.ds-muted', { style: 'margin:0' }, paranoid
           ? 'This page requires approval for every device (paranoid mode). Approve and remove devices from one of its approved devices.'
-          : access.awaitsApproval
-            ? 'Home’s new key for this page waits for approval: somebody else who approves changes there has to confirm it, on the page under Devices and access.'
-            : 'This page is not linked to your Home yet. Open it once on a device that manages it; it links itself.'));
+          : 'This page is not linked to your Home yet. Open it once on a device that manages it; it links itself.'));
         if (page.url) nodes.push(h('a.ds-btn.secondary.sm', { href: page.url, target: '_blank', rel: 'noopener' }, 'Open the page'));
       }
       // Agents asking to publish and read one of its private areas

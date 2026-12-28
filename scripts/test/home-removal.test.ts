@@ -674,10 +674,10 @@ test('where several people approve, the old Home key goes at once and Home manag
   assert.deepEqual(states(again), { pagepagepage: 'open: relink' });
   await openOn(page, { account: OWNER, browser: PHONE }, { privateLog: true }, mine.store);
   assert.deepEqual([(await asked()).map(p => p.proposalId), present(page.seal.seal).keyring, present(directory().proposed)[logId].secret], [proposals.map(p => p.proposalId), seal.keyring, waiting]);
-  // Home says what it waits for
+  // Home says what it waits for, and manages the page meanwhile as the device it proposed by
   const access = await phone.methods['homePages.access'](page.id) as { managedByHome: boolean; awaitsApproval: boolean };
-  assert.deepEqual([access.managedByHome, access.awaitsApproval], [false, true]);
-  await assert.rejects(phone.methods['homePages.invite'](page.id, { role: 'writer' }), /waits for approval/);
+  assert.deepEqual([access.managedByHome, access.awaitsApproval], [true, true]);
+  assert.ok(((await phone.methods['homePages.invite'](page.id, { role: 'writer' })) as { fragment?: string }).fragment, 'it acts before the new key has its rights');
 
   assert.equal((await partner.app.endorse(proposals[0].proposalId)).applied, true);
   // The next opening of Home sees it by itself
@@ -690,6 +690,35 @@ test('where several people approve, the old Home key goes at once and Home manag
   const managed = await reopened.methods['homePages.access'](page.id) as { managedByHome: boolean; awaitsApproval: boolean };
   assert.deepEqual([managed.managedByHome, managed.awaitsApproval], [true, false]);
   assert.ok(((await reopened.methods['homePages.invite'](page.id, { role: 'writer' })) as { fragment?: string }).fragment, 'and acts on the page as the new keyring');
+});
+
+test('where several people approve, a new Home key they do not confirm is reported as turned down and asked again only at Try again', { timeout: 120_000 }, async () => {
+  const { world, page, phone, laptop, mine, lost, partner, logId, directory, asked, remove } = await quorumPage();
+  await remove(laptop.app.publicKeyHex, lost.map(d => d.app.id));
+  const [first] = await asked();
+  const kept = present(directory().proposed)[logId].secret;
+  await mine.app.sync();
+  await mine.app.withdrawProposal(first.proposalId);
+  await until(async () => (await asked()).length === 0, 'the proposal is gone');
+  // The next opening of Home sees it, and puts nothing to anybody by itself
+  await phone.app.close();
+  const reopened = await openHome(world, PHONE, phone.store);
+  const removal = async () => ((await reopened.methods['homeRemoval.state']()) as { removals: Array<{ running: boolean; pages: PageRemovalView[] }> }).removals[0];
+  const reason = async () => (await removal())?.pages.map(p => p.reason);
+  // Home has written what it found once the run is over
+  await until(async () => { const now = await removal(); return now?.running === false && now.pages[0]?.reason === 'turned-down'; }, () => reopened.methods['homeRemoval.state']());
+  assert.deepEqual(await asked(), []);
+  const access = await reopened.methods['homePages.access'](page.id) as { managedByHome: boolean; awaitsApproval: boolean; approvalDeclined: boolean };
+  assert.deepEqual([access.managedByHome, access.awaitsApproval, access.approvalDeclined], [true, true, true]);
+  assert.ok(((await reopened.methods['homePages.invite'](page.id, { role: 'writer' })) as { fragment?: string }).fragment);
+  // Try again asks once more, for the same key
+  await reopened.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
+  const [second, ...more] = await asked();
+  const now = () => (reopened.app.topic('access') as { proposed?: Record<string, { secret: string }> }).proposed?.[logId]?.secret;
+  assert.deepEqual([second && second.proposalId !== first.proposalId, more.length, now(), await reason()], [true, 0, kept, ['relink']]);
+  assert.equal((await partner.app.endorse(second.proposalId)).applied, true);
+  await reopened.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
+  assert.deepEqual(((await reopened.methods['homeRemoval.state']()) as { removals: unknown[] }).removals, []);
 });
 
 test('where several people approve, another removal while the new Home key waits puts another one to them', { timeout: 120_000 }, async () => {

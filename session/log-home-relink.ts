@@ -4,7 +4,8 @@
 // person takes back their own at once. So the old keyring goes first: whoever knows its secret can do
 // nothing with it from then on. The new one is proposed, and Home manages the page again once it is
 // approved. A keyring proposes nothing, so Home makes a device of the owner for it (`homeProposer`),
-// which the old keyring confirms. It stays until the proposal is decided, since its yes is the owner's.
+// which the old keyring confirms. It stays until the new keyring is on the log, since its yes is the
+// owner's, and Home manages the page through it meanwhile.
 //
 // Home's private directory keeps the new keyring's secret from before anything is done with it
 // (`ProposedKeyring`); the proposer's key derives from the same secret. Each step is safe to do again.
@@ -83,9 +84,10 @@ const proposedKeyrings = (assertions: readonly { readonly relation: string }[]):
 
 /**
  * Take back every Home keyring of the page but the new one, act on the page as the owner's device, and
- * put the new one to the approvers unless it is put to them already. `waits`: they have not decided.
+ * put the new one to the approvers unless it is put to them already. `waits`: the new one is not on the
+ * log; `declined`: nothing waits there either, the approvers turned it down or its time ran out.
  */
-export async function relinkByApproval<T>(options: RelinkOptions<T>): Promise<{ readonly value: T; readonly waits: boolean }> {
+export async function relinkByApproval<T>(options: RelinkOptions<T>): Promise<{ readonly value: T; readonly waits: boolean; readonly declined?: boolean }> {
   const { logId, account, inboxKey, kept, keep, open, seal, act, adopt } = options;
   const inbox = inboxKey && await homeInboxId(inboxKey);
   let entry = kept();
@@ -182,9 +184,14 @@ export async function relinkByApproval<T>(options: RelinkOptions<T>): Promise<{ 
       entry = { ...entry, asked: true };
       await keep(entry);
     }
+    // Put to them in a run that ended before it could say so
+    if (!entry.asked && pending()) {
+      entry = { ...entry, asked: true };
+      await keep(entry);
+    }
     // This session goes with its keys: the proposer must find those it made for the page
     await confirmMemberKeys(page, page.publicKeyHex);
-    if (!onLog()) return { value, waits: true };
+    if (!onLog()) return { value, waits: true, declined: entry.asked && !pending() };
     await adopt(entry.secret);
     await keep(null);
     await submitAssertions(page, [{ relation: 'revoke_device', principalHex: page.id }]);

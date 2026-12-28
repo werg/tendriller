@@ -29,6 +29,7 @@ import { homeKeyringIdentity, homeSealRoute, openHomeSeal, renewHomeKeyring, ret
 import type { HomeSeal, HomeSealRef } from './log-home-keyring.ts';
 import { homeRemovalExtensions } from './log-home-removal.ts';
 import type { RemovalRecord, SignOut } from './log-home-removal.ts';
+import { homeProposer } from './log-home-relink.ts';
 import type { ProposedKeyring } from './log-home-relink.ts';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions, homeGuardianRoutes } from './log-home-guardians.ts';
 import type { HomeGuardianRoutes } from './log-home-guardians.ts';
@@ -691,7 +692,11 @@ export function homeExtensions(
       const id = await identityOf(hexToBytes(waiting));
       if (members.some(m => m.publicKey === id.id)) return id;
       wipe(id);
-      throw refused('HOME_PAGE_WAITS', 'Home’s new key for this page waits for approval: somebody else who approves changes there has to confirm it.');
+      // Until the approvers give the new keyring its rights, the device Home proposed it by has the person's own
+      const proposer = homeProposer(waiting, logId);
+      if (members.some(m => m.publicKey === proposer.id)) return proposer;
+      wipe(proposer);
+      throw refused('HOME_PAGE_WAITS', 'Home’s new key for this page is not on it yet. It gets there as this removal goes on: try again under Devices.');
     }
     const kept = links()[logId]?.secret;
     if (kept) {
@@ -798,10 +803,19 @@ export function homeExtensions(
       // Whether it follows the team's roster too (an organization's Home and its pages)
       const r = summary.rosterDelegation ?? null;
       const followsRoster = r && r.sourceLogId === rosterDelegationOf(app)?.sourceLogId ? r : null;
-      const managedByHome = Boolean(summary.homeLinked && summary.admissionMode !== 'approval');
-      /** Home's new key waits for the page's approvers. */
-      const awaitsApproval = !managedByHome && Boolean(summary.logId && proposed()[summary.logId]);
-      return { ...summary, managedByHome, awaitsApproval, followsHome, followsRoster };
+      const linked = Boolean(summary.homeLinked && summary.admissionMode !== 'approval');
+      const waiting = !linked && summary.logId ? proposed()[summary.logId]?.secret : undefined;
+      /** Whether the device Home proposed its new keyring by is on the page: Home acts through it. */
+      let through = false;
+      if (waiting && summary.logId) {
+        const proposer = homeProposer(waiting, summary.logId);
+        through = Boolean(summary.members?.some(m => m.publicKey === proposer.id));
+        wipe(proposer);
+      }
+      /** Home's new key is not yet given: the page's approvers have it, or turned it down. */
+      const awaitsApproval = Boolean(waiting);
+      const approvalDeclined = awaitsApproval && Object.values(removals()).some(r => r.open?.some(p => p.id === pageId && p.reason === 'turned-down'));
+      return { ...summary, managedByHome: linked || through, awaitsApproval, approvalDeclined, followsHome, followsRoster };
     },
     /** Let a device that asked to join in (with its account's role, or `role`). */
     'homePages.approve': (pageId: string, publicKey: string, role?: RoleInput) =>
