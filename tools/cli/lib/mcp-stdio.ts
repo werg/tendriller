@@ -31,7 +31,7 @@ import type { PageFilters } from './page-lifecycle.ts';
 import { RELEASE_ADVISORY_ID } from './release-channels.ts';
 import type { WasmPageExecutor } from './runtime-bundle.ts';
 import type { workspaceRuntime } from './sandbox-build.ts';
-import { refusedWritesOf } from './session.ts';
+import { firstFound, refusedWritesOf } from './session.ts';
 import { isStudioTool, runStudioTool, studioTools } from './studio-tools.ts';
 import type { workspaceBroadcastFeed } from './system-broadcasts.ts';
 import type { createWasmPageExecutor } from './wasm-page-build.ts';
@@ -1090,24 +1090,29 @@ async function listenForLocalMessages({
     const waitSignal = signal ? AbortSignal.any([signal, waitDeadline]) : waitDeadline;
     if (typeof session?.changes === 'function') {
       try {
-        for await (const _change of session.changes({ signal: waitSignal })) {
-          if (!first.supported) {
-            const elapsedSeconds = (Date.now() - startedAt) / 1000;
-            const text = formatListenText({ status: 'activity', pageLabel, targetArg, after: state.lastKey ?? '', elapsedSeconds });
-            return {
-              status: 'activity',
-              text,
-              structured: { page, status: 'activity', messages: [], after: state.lastKey ?? '', elapsedSeconds: Math.round(elapsedSeconds) },
-            };
-          }
-          const next = await checkFeed();
-          if (next.messages.length > 0) {
+        if (first.supported) {
+          // Reads once subscribed: a message that arrived while the first read ran is found too
+          const next = await firstFound(session, async () => {
+            const read = await checkFeed();
+            return read.messages.length > 0 ? read : null;
+          }, waitSignal);
+          if (next) {
             const elapsedSeconds = (Date.now() - startedAt) / 1000;
             const text = formatListenText({ status: 'messages', pageLabel, targetArg, messages: next.messages, after: next.after, elapsedSeconds });
             return {
               status: 'messages',
               text,
               structured: { page, status: 'messages', messages: next.messages, after: next.after, elapsedSeconds: Math.round(elapsedSeconds) },
+            };
+          }
+        } else {
+          for await (const _change of session.changes({ signal: waitSignal })) {
+            const elapsedSeconds = (Date.now() - startedAt) / 1000;
+            const text = formatListenText({ status: 'activity', pageLabel, targetArg, after: state.lastKey ?? '', elapsedSeconds });
+            return {
+              status: 'activity',
+              text,
+              structured: { page, status: 'activity', messages: [], after: state.lastKey ?? '', elapsedSeconds: Math.round(elapsedSeconds) },
             };
           }
         }

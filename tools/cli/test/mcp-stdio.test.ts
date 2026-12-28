@@ -339,6 +339,41 @@ test('wait_for_messages and agent_message listenAfter hold the listen loop witho
   assert.equal(goodbye.structuredContent.listened, false);
 });
 
+test('wait_for_messages answers with a message that arrives while it reads the feed', async () => {
+  const human = 'b'.repeat(64);
+  const feed: FeedMessage[] = [{ author: human, fromHandle: 'alice', operationId: 'old-1', atMs: 1000, channel: 'chat', room: 'main', text: 'older history' }];
+  // A notice reaches only who is subscribed when it is sent
+  const listeners = new Set<() => void>();
+  let reads = 0;
+  const session = {
+    identity: { publicKey: 'a'.repeat(64) },
+    async query() {
+      const value = { messages: [...feed], activity: [] };
+      if (++reads === 1) {
+        feed.push({ author: human, fromHandle: 'alice', operationId: 'msg-2', atMs: 2000, channel: 'chat', room: 'main', text: 'while you read' });
+        for (const wake of [...listeners]) wake();
+      }
+      return { value };
+    },
+    async *changes({ signal }: { signal?: AbortSignal }) {
+      let queued = 0, wake = () => {};
+      const notice = () => { queued++; wake(); };
+      const end = () => wake();
+      listeners.add(notice);
+      signal?.addEventListener('abort', end, { once: true });
+      try {
+        while (!signal?.aborted) {
+          if (queued) { queued--; yield { kind: 'change' }; }
+          else await new Promise<void>(resolve => { wake = resolve; });
+        }
+      } finally { listeners.delete(notice); }
+    },
+  };
+  const waited = mcpResult<{ status: string; messages: { text: string }[] }>(await mcp({ session }, call('wait_for_messages', { timeoutSeconds: 1 })));
+  assert.equal(waited.structuredContent.status, 'messages');
+  assert.deepEqual(waited.structuredContent.messages.map(m => m.text), ['while you read']);
+});
+
 test('a server of one page needs no page argument and takes no other page', async () => {
   const opened: string[] = [];
   const pages = fake<McpPages>({
