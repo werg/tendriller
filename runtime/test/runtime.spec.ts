@@ -84,7 +84,10 @@ test('open tabs keep the code graph of their release; reloads open the latest; a
   fixture.version = 2; fixture.html = '<h1 id="h">Page B</h1><script src="app.js"></script>';
   fixture.files['app.js'] = { type: 'text/javascript', body: "window.__app = 'B';" };
   fixture.files['lazy.js'] = { type: 'text/javascript', body: "window.__lazy = 'B';" };
-  const next = await context.newPage(); await open(next, fixture); expect(await savedForOffline(next)).toBe('2');
+  const next = await context.newPage(); await open(next, fixture);
+  // A new tab may open the saved release first and then switches by itself, which is a reload: wait it out
+  await next.waitForFunction(() => window.tendril?.version === 2);
+  expect(await savedForOffline(next)).toBe('2');
   expect(await page.evaluate(() => window.tendril.version)).toBe(1);
   const pinned = await context.newPage();
   await pinned.goto(mock.url(fixture) + '_publications/1/index.html'); await pinned.waitForFunction(() => !!window.tendril);
