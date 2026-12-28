@@ -294,7 +294,9 @@ const detail = mountSheet({
       if (n.source) {
         const img = el('img', { alt: firstLine(n), style: 'width:100%;border-radius:14px;background:var(--ds-surface-2);min-height:8rem;object-fit:cover' });
         const frame = el('div.sheet-section', img);
-        image = ensureMediaUrls().then(cache => cache?.resolve(n.source!.reference)).then(url => { if (url) img.src = url; else frame.remove(); }).catch(() => frame.replaceChildren(el('p.status-line', 'The photo hasn’t reached this device yet. It loads when someone who has it is online.')));
+        // Before the session is there (the sheet drawn from this device's saved copy) the frame waits:
+        // `detail.refresh()` after connecting draws it again
+        image = ensureMediaUrls().then(cache => cache?.resolve(n.source!.reference).then(url => { if (url) img.src = url; else frame.remove(); })).catch(() => frame.replaceChildren(el('p.status-line', 'The photo hasn’t reached this device yet. It loads when someone who has it is online.')));
         body.append(frame);
       }
       // The first line is the sheet's title; the body is everything after it.
