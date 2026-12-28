@@ -14,8 +14,10 @@ async function buildLogBundle(): Promise<string> {
       resolveDir: process.cwd(),
       loader: 'js',
     },
-    // One file: without the compiler that only builds programs, which a page loads apart, and small enough to publish
-    bundle: true, minify: true, external: ['binaryen'], write: false, format: 'esm', platform: 'browser', target: 'es2022',
+    // One file: without the compiler that only builds programs, and without the proof kernels, which
+    // a page loads on demand and nothing here proves or checks. With them inlined the file comes past
+    // the largest a release may hold.
+    bundle: true, minify: true, external: ['binaryen', './wasm-native-*'], write: false, format: 'esm', platform: 'browser', target: 'es2022',
   })).outputFiles[0]!.text;
   return cachedLogBundle;
 }

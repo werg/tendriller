@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runBuildTool } from '../lib/sandbox-build.ts';
+import { uploadReleaseAssets } from '../../../session/publication.ts';
+import { RESOURCE_LIMITS } from '../../../contract/limits.ts';
 import { handleMcpBuildTool } from '../lib/mcp-build-handlers.ts';
 import { fake } from '../../../scripts/test/helpers/fake.ts';
 import { carrying } from '../../../scripts/test/helpers/present.ts';
@@ -88,4 +90,16 @@ test('an attached page with an OS bound builds a ref in its log; one without tak
   }), pages: fake({ buildContext: async () => { throw Error('BUILT_ISOLATED'); } }) });
   await assert.rejects(call({ 'os/commons': { module: 'm' } }), /No source commit at feature/);
   await assert.rejects(call({ notes: { module: 'm' } }), /BUILT_ISOLATED/);
+});
+
+test('a release file past the host’s limit is named before anything is sent', async () => {
+  const sent: unknown[] = [];
+  const size = RESOURCE_LIMITS.file_bytes + 1;
+  await assert.rejects(uploadReleaseAssets(async (_path, init) => {
+    sent.push(init?.body);
+    return { missing: ['a'.repeat(64)] };
+  }, [{ path: 'worker.mjs', hash: 'a'.repeat(64), size, type: 'text/javascript' }], [{ hash: 'a'.repeat(64), bytes: '' }]),
+  { code: 'release_assets_too_large', message: /^worker\.mjs is 8388609 bytes/u });
+  // Only the question which files the host lacks
+  assert.deepEqual(sent, [{ have: ['a'.repeat(64)] }]);
 });

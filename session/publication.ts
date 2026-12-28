@@ -10,6 +10,7 @@
 
 import type { AuthorityAssertion, BranchPolicy as LogBranchPolicy } from '@chronolog/peer-session/log-service';
 import { canonicalRouteKey } from '../contract/principal.ts';
+import { RESOURCE_LIMITS } from '../contract/limits.ts';
 import type { Tracer } from '../contract/index-types.d.mts';
 import type { PreparedPublication } from '../contract/sandbox-tools-types.d.mts';
 import type { LogApplicationSession, OwnerAccess } from './log-primitives.ts';
@@ -183,6 +184,11 @@ export async function uploadReleaseAssets(
     request('/log/assets', { method: 'POST', body: { have: assets.map((a) => a.hash) } }),
   )) as { readonly missing?: readonly string[] };
   const wanted = new Set(missing);
+  // The host takes no larger file, and resets a request that carries one: say which it is
+  const large = files.find((f) => wanted.has(f.hash) && f.size > RESOURCE_LIMITS.file_bytes);
+  if (large) {
+    throw Object.assign(new Error(`${large.path} is ${large.size} bytes; a published file holds at most ${RESOURCE_LIMITS.file_bytes}. Split it.`), { code: 'release_assets_too_large' });
+  }
   let batch: { hash: string; bytes: string; type: string }[] = [];
   let bytes = 0;
   let uploaded = 0;
