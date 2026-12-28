@@ -88,7 +88,9 @@ export const LIVE_GAMES: Readonly<Record<string, LiveGame | undefined>> = Object
     title: 'Game of Life',
     intro: 'One board for everybody: draw on it, stamp patterns, and watch it grow.',
     seats: 4,
-    pace: { hz: 12, delay: 1, segment: 240, every: 1, window: 24, predict: 'neutral' },
+    // A peer may run up to 2 ticks behind before its clock catches up. An input that arrives after its
+    // tick was run is run again without its event, and the feed never says who did it: so 3 ticks ahead
+    pace: { hz: 12, delay: 3, segment: 240, every: 1, window: 24, predict: 'neutral' },
     args: ['--seats', '4'],
     env: {},
     credits: ['LICENSE.txt', 'TOOLCHAIN-NOTICES.txt'],

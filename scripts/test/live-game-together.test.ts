@@ -38,7 +38,7 @@ class ChannelWorker {
 
 interface Signal { readonly via: 'peer'; readonly authorId: string; readonly payload: unknown }
 /** The links between the devices, and who has the game open. */
-function links() {
+function links(latency: number) {
   const open = new Map<string, Set<(signal: Signal) => void>>();
   return {
     of(app: LogApplicationSession): LogApplicationSession {
@@ -56,7 +56,7 @@ function links() {
           }
         },
         send: async (_topic: string, payload: unknown, { to }: { to?: string }) => {
-          for (const [id, hear] of open) if (id !== app.id && (to === undefined || to === id)) for (const one of hear) setTimeout(one, 1, { via: 'peer', authorId: app.id, payload: structuredClone(payload) });
+          for (const [id, hear] of open) if (id !== app.id && (to === undefined || to === id)) for (const one of hear) setTimeout(one, latency, { via: 'peer', authorId: app.id, payload: structuredClone(payload) });
           return 1;
         },
       };
@@ -73,12 +73,12 @@ function links() {
   };
 }
 
-async function desktop(t: TestContext) {
+async function desktop(t: TestContext, latency = 1) {
   const before = globalThis.Worker;
   Object.assign(globalThis, { Worker: ChannelWorker });
   t.after(() => { Object.assign(globalThis, { Worker: before }); });
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const creator = createLogIdentity(), between = links();
+  const creator = createLogIdentity(), between = links(latency);
   const genesis = await createLog(host, { creator, settings: pageLogSettings(fake({ topics: { ...topics, 'proc-tree/*': {} }, privateLog: false })) });
   const session = async (identity = createLogIdentity()) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, prefetch: false, derive: { policy: { mode: 'execute' } } });
@@ -99,6 +99,7 @@ async function desktop(t: TestContext) {
     const app = await session(), runs = liveRuns({ app: between.of(app), privateBranch: () => Promise.reject(new Error('No private workspace here')) });
     t.after(() => runs.closeAll());
     let at: RunStep['at'] | null = null, shown: Record<string, unknown> = {}, steps = 0, acted = 0;
+    const events: unknown[] = [];
     const seating = boardSeating(app.id);
     const live = async () => present(await app.query(TOPIC, { query: 'live', arguments: {} }) as LiveTree | null);
     return {
@@ -106,6 +107,8 @@ async function desktop(t: TestContext) {
       get at() { return present(at); },
       get shown() { return shown; },
       get steps() { return steps; },
+      /** Who did what, as the runs told it: what the page's feed is made of. */
+      events,
       seats: async () => { await app.sync(); return (await live()).seats.map(seat => seat?.key ?? null); },
       start: () => runs.start({ run: 'run', place: PLACE, refs: [descriptorRef], updates: [
         ...startCommands(game, { pid: 'life-1', descriptorRef, permissions: { compute: 'anyone', deliver: 'anyone' } }).map(({ command, arguments: args }) => update(TOPIC, command, args)),
@@ -130,6 +133,7 @@ async function desktop(t: TestContext) {
         if (step.at.tick > here.tick && input !== NONE) acted = step.at.tick + game.pace.delay;
         ({ at } = step);
         if (step.out?.picture) ({ shown } = step.out.picture);
+        if (step.out) events.push(...step.out.events);
         return true;
       },
       close: () => runs.close({ run: 'run' }),
@@ -233,6 +237,24 @@ test('two start the board at the same moment: the log takes one start, and whoev
   await press(ada, op('clear', 1));
   await until('Ada clears the board', () => ada.shown.alive === 0, () => ada.frame());
   assert.equal(others[ada.at.seat - 1], ada.app.id);
+});
+
+test("the feed names what the other player did though their words take 100 ms to arrive", { timeout: 90_000 }, async t => {
+  const { page } = await desktop(t, 100), ada = await page(), bob = await page();
+  await ada.start();
+  await ada.open();
+  await bob.app.sync();
+  await bob.open();
+  // Without `run`: in one process the two would take each other's seat lock, as two tabs of one device do
+  await bob.runs.seat({ place: PLACE });
+  await bob.app.sync();
+  await ada.app.sync();
+  assert.deepEqual(await ada.seats(), [ada.app.id, bob.app.id, null, null]);
+  const adas = () => ada.frame(NONE, [bob.app.id]), bobs = () => bob.frame(NONE, [ada.app.id]);
+  await until('Bob sits and the two play on', () => bob.at.seat === 1 && ada.at.tick > 24 && bob.at.tick > 24, adas, bobs);
+  await press(bob, op('clear', 1), [ada.app.id], adas);
+  await until('Ada has the cleared board', () => ada.shown.alive === 0, adas, bobs);
+  assert.deepEqual(ada.events, [{ seat: 1, op: LIFE_OPS.clear, x: 0 }]);
 });
 
 test('a device without memory for the game says so instead of loading for good, and starts it once there is some', { timeout: 90_000 }, async t => {
