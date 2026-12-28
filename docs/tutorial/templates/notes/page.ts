@@ -772,6 +772,8 @@ async function connect() {
         const mounted = mountDevTelemetry({ session: activeSession, runtime: window.tendril });
         telemetry = mounted;
         unregisterFlush = onFlush(() => mounted.sendSnapshot());
+        // The machine-readable report (#tendriller-diagnostics) is there whether or not its sheet was opened
+        void ensureDiagnostics();
       }).catch(() => {}),
       import('@tendriller/kit/helpers/signal-request').then(({ createSignalRequests }) => {
         if (shutDown) return;
