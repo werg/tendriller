@@ -1,6 +1,6 @@
 'use strict';
 // Self-contained Node.js SEA launcher for `tendril`, `git-remote-tendril`, and `tendril-preview`.
-// Hydrates the embedded gzipped runtime archive once into a content-addressed cache directory
+// Hydrates the embedded Brotli-compressed runtime archive once into a content-addressed cache directory
 // (pure Node built-ins, zero external `tar` or `npm` required), wires an ESM fallback resolver
 // so workspaces without `node_modules` can import `@tendriller/*` and `@chronolog/*`, and
 // dispatches multi-call entrypoints plus internal `esbuild-wasm` child service invocations.
@@ -57,7 +57,7 @@ if (require.main === module || sea.isSea()) {
   }
 }
 
-module.exports = { esbuildServiceScript, privateDirectory, ensurePrivateDirectory, extractTarGz };
+module.exports = { esbuildServiceScript, privateDirectory, ensurePrivateDirectory, extractRuntime };
 
 function defaultCacheRoot() {
   if (process.env.TENDRIL_SEA_CACHE_DIR) return path.resolve(process.env.TENDRIL_SEA_CACHE_DIR);
@@ -93,9 +93,9 @@ function ensurePrivateDirectory(dir) {
   return privateDirectory(dir);
 }
 
-/** Pure-JS POSIX ustar tar.gz extractor (zero external `tar` binary). */
-function extractTarGz(gzBytes, destination) {
-  const tar = zlib.gunzipSync(gzBytes, { maxOutputLength: 256 * 1024 * 1024 });
+/** Pure-JS extractor of the runtime, a Brotli-compressed POSIX ustar (zero external `tar` binary). */
+function extractRuntime(packed, destination) {
+  const tar = zlib.brotliDecompressSync(packed, { maxOutputLength: 256 * 1024 * 1024 });
   const root = path.resolve(destination);
   fs.mkdirSync(root, { recursive: true });
   let offset = 0;
@@ -151,8 +151,8 @@ function hydrateRuntime() {
   if (!sea.isSea()) {
     throw new Error('launcher.cjs must be executed as a Node.js Single Executable Application.');
   }
-  const gzBytes = Buffer.from(sea.getRawAsset('runtime.tgz'));
-  const digest = crypto.createHash('sha256').update(gzBytes).digest('hex');
+  const packed = Buffer.from(sea.getRawAsset('runtime.tar.br'));
+  const digest = crypto.createHash('sha256').update(packed).digest('hex');
   let cacheRoot = defaultCacheRoot();
   if (cacheRoot !== null && !ensurePrivateDirectory(cacheRoot)) {
     process.stderr.write(`tendril-sea: ignoring cache ${cacheRoot} (not a directory only this user can write)\n`);
@@ -162,7 +162,7 @@ function hydrateRuntime() {
     // No private cache: extract into a fresh 0700 directory of this run (mkdtemp), never a shared path.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tendriller-sea-'));
     process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} });
-    extractTarGz(gzBytes, dir);
+    extractRuntime(packed, dir);
     return { cacheDir: dir, digest };
   }
   const targetDir = path.join(cacheRoot, `rt-${digest.slice(0, 16)}`);
@@ -178,7 +178,7 @@ function hydrateRuntime() {
 
   const stageDir = fs.mkdtempSync(path.join(cacheRoot, `.stage-${digest.slice(0, 12)}-`));
   try {
-    extractTarGz(gzBytes, stageDir);
+    extractRuntime(packed, stageDir);
     fs.writeFileSync(path.join(stageDir, '.ready'), `${digest}\n`, { mode: 0o644 });
     try {
       fs.renameSync(stageDir, targetDir);

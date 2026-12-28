@@ -16,6 +16,7 @@ import { chronologArchives } from './lib/chronolog-archives.ts';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
+import { brotliCompressSync, constants as zlibConstants, gunzipSync } from 'node:zlib';
 import { packTarGz, unpackTarGz } from '../contract/archive.ts';
 import { extractVerifiedTarGz } from '../contract/release-verify.ts';
 import { SEA_PLATFORMS, fetchPinnedNode, readSeaNodePin, sha256Hex, type SeaNodePin } from './sea-node-pin.ts';
@@ -190,14 +191,32 @@ export async function stageSeaRuntime({ dist, components, lock, directory, cache
   return { packages: [...Object.values(SEA_INPUT_PACKAGES), ...wanted.keys()] };
 }
 
-/** A deterministic gzip tar of a directory tree (what the launcher hydrates). */
-function packDirectory(directory: string): Buffer {
+/** The compressed runtime by the SHA-256 of its tar: every platform embeds the same one. */
+const packedRuntimes = new Map<string, Buffer>();
+
+/**
+ * A directory tree as the executable embeds it and the launcher hydrates it: a deterministic tar, Brotli-compressed at quality 11.
+ * Gzip left the linux executables over the 64 MiB release bound; Brotli makes the runtime a third smaller and takes minutes to do
+ * it, so one build compresses it once.
+ */
+export function packSeaRuntime(directory: string): Buffer {
   const entries = listFiles(directory).sort().map(path => ({
     path,
     bytes: readFileSync(join(directory, path)),
     mode: (statSync(join(directory, path)).mode & 0o111) ? 0o755 : 0o644,
   }));
-  return Buffer.from(packTarGz(entries));
+  const tar = gunzipSync(packTarGz(entries));
+  const digest = sha256Hex(tar);
+  let packed = packedRuntimes.get(digest);
+  if (!packed) {
+    packed = brotliCompressSync(tar, { params: {
+      [zlibConstants.BROTLI_PARAM_QUALITY]: zlibConstants.BROTLI_MAX_QUALITY,
+      [zlibConstants.BROTLI_PARAM_LGWIN]: zlibConstants.BROTLI_MAX_WINDOW_BITS,
+      [zlibConstants.BROTLI_PARAM_SIZE_HINT]: tar.length,
+    } });
+    packedRuntimes.set(digest, packed);
+  }
+  return packed;
 }
 
 /**
@@ -237,8 +256,8 @@ export async function buildSeaAsset({
     const work = join(stage, 'work');
     mkdirSync(work, { recursive: true });
     await stageSeaRuntime({ dist, components, lock, directory: runtimeDirectory, cacheDirectory, fetcher });
-    const runtime = packDirectory(runtimeDirectory);
-    writeFileSync(join(work, 'runtime.tgz'), runtime);
+    const runtime = packSeaRuntime(runtimeDirectory);
+    writeFileSync(join(work, 'runtime.tar.br'), runtime);
     const [targetPlatform, targetArch] = platform.split('-');
     nodeBinary ??= await fetchPinnedNode(pin, platform, { cacheDirectory, fetcher });
     if (!nodeBinary.includes(Buffer.from(SEA_SENTINEL, 'ascii'))) throw fail('sea_node_mismatch', `The pinned Node for ${platform} has no SEA fuse.`);
@@ -265,7 +284,7 @@ export async function buildSeaAsset({
       disableExperimentalSEAWarning: true,
       useSnapshot: false,
       useCodeCache: false,
-      assets: { 'runtime.tgz': join(work, 'runtime.tgz') },
+      assets: { 'runtime.tar.br': join(work, 'runtime.tar.br') },
     }, null, 2) + '\n');
     execFileSync(blobNode, ['--experimental-sea-config', config], { stdio: 'inherit' });
     if (targetPlatform === 'darwin' && process.platform === 'darwin') execFileSync('codesign', ['--remove-signature', binary], { stdio: 'inherit' });
