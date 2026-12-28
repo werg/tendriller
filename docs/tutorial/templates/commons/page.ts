@@ -4,11 +4,13 @@ import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import type { BrowserPageConfiguration } from '@tendriller/core/browser-owner';
 import type { SandboxBuildResult } from '@tendriller/core/sandbox-build';
 import type { LogReadView } from '@chronolog/peer-session';
+import type { OsRunOptions } from '@tendriller/core/os-bridge';
+type OsRunBranch = NonNullable<OsRunOptions['branch']>;
 // Build, preview and publish load their code on first use, not for every reader
 const loadBuildTools = () => Promise.all([import('@tendriller/core/os-bridge'), import('@tendriller/core/sandbox-build')])
   .then(([bridge, build]) => ({ ...bridge, ...build }));
-const loadOs = () => import('@chronolog/wasm-os/browser');
-type OsApp = Parameters<Awaited<ReturnType<typeof loadOs>>['runOnOs']>[0];
+// A machine's commands run through the SDK's OS bridge: the page installs no OS of its own
+const loadOs = () => import('@tendriller/core/os-bridge');
 import { createLiveView } from '@chronolog/peer-session/browser';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
@@ -551,20 +553,25 @@ async function boot() {
     return sourceBound;
   }
 
+  const bridgeOf = async (name: string) => {
+    const { createOsBridge } = await loadOs();
+    return createOsBridge(session as unknown as Parameters<typeof createOsBridge>[0], { topic: topicOf(name) });
+  };
+
   async function runOnMachine(name: string, cmd: string) {
     const cwd = cwdOf(name);
     const operationId = `os.${crypto.randomUUID()}`;
-    const asked = { name, cmd, cwd, operationId, ...(await hasSource() ? { writes: [SOURCE_TOPIC] } : {}) };
+    const asked = { cwd, operationId, ...(await hasSource() ? { writes: [SOURCE_TOPIC] } : {}) };
     if (mode === 'local') {
       const entry: Entry = { id: operationId, pending: true, error: null, result: null, command: { text: cmd, cwd }, user: myName, at: Date.now(), mine: true };
       localEntries.push(entry); render();
       try {
-        const [branch, { runOnOs }] = await Promise.all([ensureLocalBranch(), loadOs()]);
-        const { result, code } = await runOnOs(branch as unknown as OsApp, asked);
+        const [branch, os] = await Promise.all([ensureLocalBranch(), bridgeOf(name)]);
+        const done = await os.run(cmd, { ...asked, branch: branch as unknown as OsRunBranch });
         entry.pending = false;
-        if (result === undefined) entry.error = explain({ code: String(code).split(': ')[0], message: code });
+        if (!done.accepted) entry.error = explain({ code: String(done.reason).split(': ')[0], message: done.reason });
         else {
-          entry.result = result as CommandResult;
+          entry.result = done as CommandResult;
           const moved = splitCwd(entry.result).cwd;
           if (moved) localStorage.setItem(cwdKey(name), moved);
         }
@@ -579,12 +586,11 @@ async function boot() {
     runs.push(run); keepRuns(); render();
     try {
       // One that changed nothing is answered here and leaves nothing on the page
-      const { runOnOs } = await loadOs();
-      const done = await runOnOs(session as unknown as OsApp, asked);
-      run.operationId = done.operationId;
-      if (done.result === undefined) run.error = explain({ code: String(done.code ?? 'refused').split(': ')[0], message: done.code });
+      const done = await (await bridgeOf(name)).run(cmd, asked);
+      run.operationId = done.operationId ?? operationId;
+      if (!done.accepted) run.error = explain({ code: String(done.reason ?? 'refused').split(': ')[0], message: done.reason });
       else if (!done.stored) {
-        run.ephemeralResult = done.result as CommandResult;
+        run.ephemeralResult = done as CommandResult;
         const moved = splitCwd(run.ephemeralResult).cwd;
         if (moved) localStorage.setItem(cwdKey(name), moved);
         keepRuns(); render();

@@ -12,6 +12,17 @@ export interface OsWriteOutcome {
   readonly outcomes?: readonly { readonly outcome: string; readonly reason?: string | null }[];
 }
 export interface OsOperation { materialized(options?: { readonly signal?: AbortSignal }): Promise<OsWriteOutcome> }
+/** What a process write came to, as this device folded it: Chronolog OS's `Written`, named without the OS. */
+export interface OsWritten extends OsWriteOutcome {
+  readonly operationId: string;
+  /** The id its programs saw, where the log holds it. */
+  readonly opId: string | null;
+  readonly stored: boolean;
+  readonly accepted: boolean;
+  readonly outcome: 'accepted' | 'rejected';
+  readonly reason: string | null;
+  readonly rejectionCode: string | null;
+}
 /** One pinned revision of the page's topics. */
 export interface OsReadView {
   readonly revision?: { readonly stateRoot?: string };
@@ -106,6 +117,8 @@ export interface OsRunOptions {
   /** Parse the output as JSON (`json` of the result). */
   readonly json?: boolean;
   readonly operationId?: string;
+  /** Topics besides the OS's own that the command may write. */
+  readonly writes?: readonly string[];
   /** Commands of other topics in the same write, after the run: a record of it, or what takes its output. Refused with it, or it with them. */
   readonly also?: LogSubmission['updates'];
   /**

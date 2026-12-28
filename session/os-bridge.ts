@@ -44,6 +44,7 @@ import type {
   VfsRevision,
   VfsStat,
   VfsWriteOptions,
+  OsWritten,
 } from './os-bridge-types.d.mts';
 import type { PageBuildSession } from './sandbox-build.ts';
 
@@ -60,6 +61,7 @@ export type {
   OsRunResult,
   OsSession,
   OsWriteOutcome,
+  OsWritten,
   ProcMessage,
   ProcSpawn,
   ProcSubmitOptions,
@@ -719,7 +721,7 @@ export function createOsBridge(
   /** Run a command: one that changed nothing is answered here (`stored: false`), any other is one write of the log. */
   const run = async (
     cmd: string,
-    { cwd = '/mnt/shared', env = null, preview = false, branch = null, json = false, operationId, also, signal = null, terminal = null }: OsRunOptions = {},
+    { cwd = '/mnt/shared', env = null, preview = false, branch = null, json = false, operationId, writes, also, signal = null, terminal = null }: OsRunOptions = {},
   ): Promise<OsRunResult> => {
     const { runOnOs } = await import('../contract/os-run.ts');
     const done = await runOnOs((branch ?? session) as unknown as Parameters<typeof runOnOs>[0], {
@@ -729,6 +731,7 @@ export function createOsBridge(
       env: { ...(asksForRoot(String(cmd)) ? ROOT_VOTE_ENV : {}), ...env },
       preview,
       ...(operationId === undefined ? {} : { operationId }),
+      ...(writes ? { writes } : {}),
       ...(also ? { also } : {}),
       ...(signal ? { signal } : {}),
     });
@@ -768,8 +771,8 @@ export function createOsBridge(
   const procSubmit = async (
     updates: readonly ProcUpdate[],
     { operationId = null, expects = undefined, signal = undefined }: ProcSubmitOptions = {},
-  ) => {
-    const { write } = await import('@chronolog/wasm-os/operation');
+  ): Promise<OsWritten> => {
+    const { write } = await import('../contract/os-run.ts');
     const id = operationId ?? `proc.${crypto.randomUUID()}`;
     const done = await write(session as unknown as Parameters<typeof write>[0], {
       operationId: id,

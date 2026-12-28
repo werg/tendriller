@@ -222,7 +222,7 @@ export async function invokeLogTool(session: SandboxSession, {
     if (run.stored) await session.sync?.();
     return { preview, topic, ...run };
   }
-  const { refusalReason, write } = await import('@chronolog/wasm-os/operation');
+  const { refusalReason, write } = await import('./os-run.ts');
   const isProcTree = ['spawn', 'step', 'deliver', 'signal', 'fork'].includes(command);
   const updates = [{ topic, command, input: isProcTree && input !== undefined && input.command === undefined ? { command, arguments: input } : input ?? {} }];
   if (preview) {
