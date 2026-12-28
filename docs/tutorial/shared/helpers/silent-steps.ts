@@ -15,10 +15,10 @@ export interface SilentCost {
 }
 
 /**
- * Steps in a row, of up to 1e9 instructions each. The longest silent work we measured (evaluating a
- * large Nix package) takes about 60, a big compilation 20. An endless loop gets here after 20
- * minutes with 50 MB kept if it changes little memory, and after 3 hours with 4 GB if it rewrites
- * 16 MB in each step.
+ * Steps in a row. A step is as long as a person may wait by this device's clock (4 s, from 1e9 to
+ * 16e9 instructions: process-scheduler.ts), so an endless loop gets here after about two hours; what
+ * it keeps is bounded by the number of steps. The longest silent work we measured (evaluating a large
+ * Nix package) takes about 60e9 instructions, a big compilation 20e9.
  */
 export const SILENT_STEPS = 2000;
 

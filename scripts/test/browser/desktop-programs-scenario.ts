@@ -57,8 +57,10 @@ export async function checkPrograms(page: Page, { launch, launchPrivately }: Pro
   await typeCommand(page, shared.locator('.xterm:visible').first(), 'exit(3)');
   await ends(shared, 'python3', 3);
 
-  // The page asks after 8 steps instead of 2,000. In a private window nobody else steps the program
-  await page.evaluate(key => localStorage.setItem(key, '8'), SILENT_STEPS_KEY);
+  // The page asks after one step instead of 2,000. In a local window nobody else steps the program. A step
+  // grows with the device's speed, so only the first one has a known size: a program longer than that is
+  // asked about on any device
+  await page.evaluate(key => localStorage.setItem(key, '1'), SILENT_STEPS_KEY);
   await page.reload();
   await page.waitForFunction(() => typeof (window as unknown as ProgramsFixtureWindow).fixtureFile === 'function');
   await launchPrivately(page, '#open-local-shell');
@@ -84,7 +86,7 @@ export async function checkPrograms(page: Page, { launch, launchPrivately }: Pro
     pauses++;
     // A step already on its way when the limit is reached still runs and is counted
     const steps = Number(/without any output\. So far it took ([\d,]+) steps/u.exec(await notice.innerText())?.[1].replaceAll(',', ''));
-    assert.ok(steps >= counted + 8 && steps <= counted + 9, `it asks 8 steps on: ${counted}, then ${steps}`);
+    assert.ok(steps >= counted + 1 && steps <= counted + 2, `it asks one step on: ${counted}, then ${steps}`);
     counted = steps;
     await notice.getByRole('button', { name: 'Keep running' }).click();
     await expect(notice).toBeHidden({ timeout: 5_000 });
