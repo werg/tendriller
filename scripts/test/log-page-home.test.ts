@@ -588,6 +588,30 @@ test('Home stands in for a keyring when the owner\'s device links the page right
   await phone.app.close();
 });
 
+test('a page opened before its owner had a Home links itself once Home publishes its key, without a reload; with no Home on its way it asks no more', { timeout: 120_000 }, async () => {
+  const builtins = createBuiltinRuntime();
+  const { createWrapKeyPair } = await import('@chronolog/peer-session');
+  const inbox = await createWrapKeyPair();
+  const open = async (coming: boolean) => {
+    const host = pageHost(), asked = { pages: 0 }, fetch = host.fetchAs('acct:owner');
+    host.setHomeComing(coming);
+    const page = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, builtins, syncIntervalMs: 0,
+      fetch: (input, init) => { if (new URL(input instanceof Request ? input.url : input).pathname === '/_tendril/log/page') asked.pages += 1; return fetch(input, init); } });
+    await page.background;
+    return { host, page, asked };
+  };
+  const waiting = await open(true), apart = await open(false);
+  assert.equal(waiting.host.homeSeal, null, 'no Home yet');
+  // Home is made while both pages stay open
+  for (const { host } of [waiting, apart]) { host.setHomeInbox(inbox.publicKey); host.setHomeComing(false); }
+  for (let i = 0; i < 100 && !waiting.page.app.keyrings({ scope: 'home' }).length; i++) await new Promise(r => setTimeout(r, 200));
+  assert.ok(waiting.host.homeSeal, 'the page sealed its Home keyring secret to Home');
+  assert.equal(waiting.page.app.keyrings({ scope: 'home' }).length, 1, 'and admitted the keyring');
+  assert.deepEqual([apart.host.homeSeal, apart.asked.pages], [null, 1], 'a page told of no Home on its way does not ask again');
+  await waiting.page.app.close();
+  await apart.page.app.close();
+});
+
 test('Home has one keyring per page: an agent and the owner\'s browser linking at once agree on the host\'s seal, and opening twice in one session links once', { timeout: 180_000 }, async () => {
   const builtins = createBuiltinRuntime();
   const { createWrapKeyPair } = await import('@chronolog/peer-session');

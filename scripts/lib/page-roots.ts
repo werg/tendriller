@@ -23,39 +23,48 @@ function readModuleAst(file: string): EstreeProgram {
   return parse(code, { ecmaVersion: 'latest', sourceType: 'module' }) as unknown as EstreeProgram;
 }
 
+/** The SDK entry files that `files` and the template's own modules they import name, not counting what they load later. */
+function entriesOf(files: readonly string[]): string[] {
+  const map = buildSdkImportmap('.');
+  const entries = new Set<string>();
+  const seen = new Set<string>();
+  const visit = (file: string): void => {
+    if (seen.has(file) || !existsSync(file)) return;
+    seen.add(file);
+    for (const node of readModuleAst(file).body) {
+      const specifier = node.source?.value;
+      if (typeof specifier !== 'string') continue;
+      if (specifier.startsWith('.')) {
+        const target = resolve(dirname(file), specifier);
+        if (existsSync(target)) visit(target);
+        else if (target.endsWith('.mjs')) {
+          const tsTarget = target.slice(0, -4) + '.ts';
+          if (existsSync(tsTarget)) visit(tsTarget);
+        }
+      } else if (map[specifier]) {
+        entries.add(map[specifier].slice(2));
+      }
+    }
+  };
+  files.forEach(visit);
+  return [...entries];
+}
+
 /**
  * For each kind of realm in `templates`, the SDK entry files it imports at once.
  */
 export function pageRoots(templates: string): string[][] {
-  const map = buildSdkImportmap('.');
   const roots: string[][] = [['kit-page-worker.mjs']];
   for (const template of readdirSync(templates).sort()) {
     const tsPage = join(templates, template, 'page.ts');
     const mjsPage = join(templates, template, 'page.mjs');
-    const page = existsSync(tsPage) ? tsPage : mjsPage;
-    if (!existsSync(page)) continue;
-    const entries = new Set<string>();
-    const seen = new Set<string>();
-    const visit = (file: string): void => {
-      if (seen.has(file) || !existsSync(file)) return;
-      seen.add(file);
-      for (const node of readModuleAst(file).body) {
-        const specifier = node.source?.value;
-        if (typeof specifier !== 'string') continue;
-        if (specifier.startsWith('.')) {
-          const target = resolve(dirname(file), specifier);
-          if (existsSync(target)) visit(target);
-          else if (target.endsWith('.mjs')) {
-            const tsTarget = target.slice(0, -4) + '.ts';
-            if (existsSync(tsTarget)) visit(tsTarget);
-          }
-        } else if (map[specifier]) {
-          entries.add(map[specifier].slice(2));
-        }
-      }
-    };
-    visit(page);
-    if (entries.size) roots.push([...entries]);
+    const entries = entriesOf([existsSync(tsPage) ? tsPage : mjsPage]);
+    if (entries.length) roots.push(entries);
   }
   return roots;
+}
+
+/** All that an app made from `template` imports before it draws: its page and its programs' module. */
+export function appEntries(templates: string, template: string): string[] {
+  return entriesOf(['page.ts', 'domain.ts'].map(file => join(templates, template, file))).sort();
 }

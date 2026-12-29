@@ -37,15 +37,21 @@ export interface PageOwner {
   readonly may: boolean;
   /** What this page links to its owner's Home with: Home's inbox key, if Home published one. Home itself has none: only what Home holds could open that link. */
   readonly homeInbox: string | null;
+  /**
+   * No inbox key yet, but the account chose a Home: it is still being set up, or about to publish
+   * its key. A page that is open asks again, so that it links without a reload.
+   */
+  readonly homeComing: boolean;
 }
 
 /** Asked whenever the owner opens the page, so in one statement. */
 export async function pageOwner(t: Tendril): Promise<PageOwner> {
-  const row = await t.env.ACCOUNTS.prepare(`SELECT o.id, o.host_keys,
+  const row = await t.env.ACCOUNTS.prepare(`SELECT o.id, o.host_keys, o.access_mode,
       (SELECT h.inbox_key FROM home_tendrils h JOIN tendrils t ON t.id = h.tendril_id WHERE h.scope_kind = 'account' AND h.scope_id = ?2 AND h.tendril_id != ?1) AS inbox_key
-    FROM (SELECT 1) LEFT JOIN (SELECT a.id, a.host_keys FROM tendrils p JOIN accounts a ON a.id = p.owner_account WHERE p.id = ?1 AND p.owner_team_id IS NULL) o`,
-  ).bind(t.tid, t.db.get<string | null>('owner_account', null)).first<{ id: string | null; host_keys: HostKeys | null; inbox_key: string | null }>();
-  return { person: row?.id ?? null, may: (row?.host_keys ?? 'kept') === 'kept', homeInbox: publishedInboxKey(row?.inbox_key) };
+    FROM (SELECT 1) LEFT JOIN (SELECT a.id, a.host_keys, a.access_mode FROM tendrils p JOIN accounts a ON a.id = p.owner_account WHERE p.id = ?1 AND p.owner_team_id IS NULL) o`,
+  ).bind(t.tid, t.db.get<string | null>('owner_account', null)).first<{ id: string | null; host_keys: HostKeys | null; access_mode: string | null; inbox_key: string | null }>();
+  const homeInbox = publishedInboxKey(row?.inbox_key);
+  return { person: row?.id ?? null, may: (row?.host_keys ?? 'kept') === 'kept', homeInbox, homeComing: homeInbox === null && (row?.access_mode === 'setting-up' || row?.access_mode === 'unified') };
 }
 
 /** The same for opening a page, which waits for no answer: null when the accounts can't be asked now. */

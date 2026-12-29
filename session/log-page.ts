@@ -1299,14 +1299,16 @@ export async function openLogPage({
     const askPage = () => (pageInfo ? pageInfo() : fetchPageLog(base, { fetch: doFetch, signal }));
     /** Link the page to Home and its team's roster. Answers whether that waits for something. */
     const linkWaits = async (info: PageLogInfo): Promise<boolean> => {
-      if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return false;
+      // The owner's Home may be made, or publish its inbox key, only after this page opened
+      const coming = Boolean(info?.homeComing);
+      if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return coming;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource, ...(info.ownerTeamId ? { teamId: info.ownerTeamId } : {}) } : null;
       // Home's keyrings are owners: only a device that governs the page links it. The owner's devices
       // wait to govern; an agent links only the page it created, until it gives it to its owner
       const out = await linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin: info.role === 'owner' });
       // Also while Home (or the team's roster) has not published its list yet, as in the moment after Home is made
-      return [out, out?.delegation, out?.roster].some(part => part?.pending === true);
+      return coming || [out, out?.delegation, out?.roster].some(part => part?.pending === true);
     };
     // What the host offers now. One it keeps only until Home opens the page ends as soon as Home does;
     // answers whether that is a moment away: Home's keyring is on the log, its keys still on their way
@@ -1320,15 +1322,18 @@ export async function openLogPage({
     let linkRetry: Promise<void> | null = null;
     const linkLater = (info: PageLogInfo): void => {
       linkRetry ??= (async () => {
-        let central = info.centralAccess?.untilLinked === true;
+        let latest = info, central = info.centralAccess?.untilLinked === true;
         // Exponential backoff (3 s -> 6 s -> 12 s -> 24 s -> 48 s -> 60 s cap) instead of 200 fixed 3 s polls.
         const maxAttempts = 20;
         for (let tries = 0; tries < maxAttempts && !closed(); tries++) {
-          const delayMs = Math.min(60_000, 3_000 * (2 ** Math.min(tries, 5)));
+          // A Home on its way is one a person is setting up now: look again sooner than for the rest
+          const delayMs = Math.min(latest.homeComing ? 15_000 : 60_000, 3_000 * (2 ** Math.min(tries, 5)));
           await new Promise(resolve => setTimeout(resolve, delayMs));
           if (closed()) break;
-          const waits = await linkWaits(info).catch(() => false);
-          if (central && app.keyrings({ scope: 'home' }).length) await step('central-access', async () => { central = await keepCentral(info); });
+          // What the host said before Home had its inbox key never gets it: ask again
+          if (latest.homeComing) latest = await askPage().catch(() => latest);
+          const waits = await linkWaits(latest).catch(() => false);
+          if (central && app.keyrings({ scope: 'home' }).length) await step('central-access', async () => { central = await keepCentral(latest); });
           else if (!waits) break;
           if (!waits && !central) break;
         }

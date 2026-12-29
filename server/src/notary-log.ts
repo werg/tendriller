@@ -697,7 +697,7 @@ export async function handleStatelessLogRoute(
         central
       ) {
         // On a page with central access, a join's answer waits for the keys the host's keyring seals
-        // the new device (central-access.ts `centralKeysFor`): it reads at once, with nobody else online
+        // the new device (central-access.ts `centralKeysForJoin`): it reads at once, with nobody else online
         const keysFor = central && joiner !== null && res.ok ? joiner : null;
         const sync = await room(env, tid, 'sync-authority', {
           method: 'POST',
