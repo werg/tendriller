@@ -182,7 +182,6 @@ export async function upsertPageAiConfig(
   const allowModelOverride = input.allowModelOverride === false ? 0 : 1;
   const now = Date.now();
 
-  // The table still has a `default_image_model` column, with a default. Nothing reads or writes it.
   await env.ACCOUNTS.prepare(
     `INSERT INTO page_ai_configs
       (page_id, account_id, enabled, provider, default_chat_model, default_decide_model, default_embed_model, default_audio_model, tasks_json, caller_policy, daily_unit_cap, allow_model_override, created_at, updated_at)
@@ -322,10 +321,6 @@ export async function handlePageAi(
   if (req.method !== "GET" && req.method !== "POST") {
     throw new HttpError(405, "method_not_allowed");
   }
-  // Pages published before keep calling this until they are published again
-  if (req.method === "POST" && (taskSlug === "image" || taskSlug === "images")) {
-    throw new HttpError(410, "image_generation_removed", "Tendriller no longer generates images. Remove the ai.image() call from this page; the other AI tasks still work.");
-  }
   if (await pageLogParanoid(t)) {
     if (req.method === "GET") {
       return json({ available: false, reason: "paranoid_mode" });
@@ -389,7 +384,7 @@ export async function handlePageAi(
       models: {
         chat: row.default_chat_model,
         decide: row.default_decide_model,
-          embed: row.default_embed_model,
+        embed: row.default_embed_model,
         audio: row.default_audio_model,
       },
       catalog: PAGE_AI_CURATED_MODELS,

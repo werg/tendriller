@@ -223,32 +223,16 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
         quality: { type: "score", score: 8.5 },
       });
 
-      // 3. Image generation is gone: settings saved with an image model work without it, and the old route says so
-      await env.ACCOUNTS.prepare("UPDATE page_ai_configs SET default_image_model = ?, tasks_json = ? WHERE page_id = ?")
-        .bind("@cf/leonardo/lucid-origin", JSON.stringify({ chat: true, decide: true, image: true, embed: true, audio: true }), h.id).run();
-      const saved = await kit.status();
-      expect(saved).toMatchObject({ available: true, tasks: { chat: true, decide: true, embed: true, audio: true } });
-      expect(JSON.stringify(saved)).not.toMatch(/image|flux|lucid/iu);
-      const calls = aiMock.mock.calls.length;
-      const removed = await req(`${base}_tendril/ai/image`, {
-        method: "POST",
-        headers: { Origin: origin, "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: "Warm botanical icon of a sprouting tendril" }),
-      });
-      expect(removed.status).toBe(410);
-      expect(await errorCode(removed)).toBe("image_generation_removed");
-      expect(aiMock.mock.calls.length).toBe(calls);
-
-      // 4. Embeddings for sqlite-vec (1 unit)
+      // 3. Embeddings for sqlite-vec (1 unit)
       const embOut = await kit.embed(["chronolog", "tendriller"]);
       expect(embOut).toMatchObject({ ok: true, dimensions: 4, unitsCharged: 1 });
       expect(embOut.embeddings).toHaveLength(2);
 
-      // 5. Audio transcription (1 unit)
+      // 4. Audio transcription (1 unit)
       const audioOut = await kit.transcribe(new Uint8Array([1, 2, 3, 4, 5]), { mimeType: "audio/webm" });
       expect(audioOut).toMatchObject({ ok: true, text: "Buy oat milk and apples.", language: "en", unitsCharged: 1 });
 
-      // 6. Large 64k-input / 4k-output call scales proportionally (4 units -> protects margin!)
+      // 5. Large 64k-input / 4k-output call scales proportionally (4 units -> protects margin!)
       const bigOut = await kit.json({ prompt: "BIG_CONTEXT_TEST" });
       expect(bigOut.unitsCharged).toBe(4);
 

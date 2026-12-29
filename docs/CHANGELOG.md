@@ -37,10 +37,8 @@ Core `0.3.0-rc.17` · Slug `2026-12-29-no-image-generation` · Changelog only
 Gone:
 
 - `image()` of `createPageAi()`, and the type `PageAiImageInput`.
-- `POST /_tendril/ai/image`: it answers 410 `image_generation_removed`, so a page published before gets a clear error.
-- `imageModel` in the account action `page.ai.configure`, and the `image` task and models in the Page AI settings. Saved settings keep working without them.
-
-Images already saved on a page stay.
+- `POST /_tendril/ai/image`.
+- `imageModel` in the account action `page.ai.configure`, and the `image` task and models in the Page AI settings.
 
 Reference: [/docs/AI_COMPUTE.md](https://tendriller.dev/docs/AI_COMPUTE.md)
 
