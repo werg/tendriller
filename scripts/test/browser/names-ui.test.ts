@@ -269,6 +269,31 @@ test('the first-connect notice says how you appear; Edit works in place; any ans
   }
 });
 
+test('what lies under the first-connect notice can be scrolled clear of it and clicked', async () => {
+  const { context, page, errors } = await open(browser);
+  try {
+  await page.setViewportSize({ width: 390, height: 600 });
+  await page.evaluate(() => {
+    for (let i = 0; i < 20; i++) {
+      const row = document.createElement('button');
+      row.textContent = 'row ' + i;
+      row.style.cssText = 'display:block;width:100%;height:48px';
+      row.addEventListener('click', () => { document.title = row.textContent!; });
+      document.body.append(row);
+    }
+    (window as unknown as NamesWindow).ui.watchNameNotice((window as unknown as NamesWindow).extensions);
+  });
+  await page.locator('[data-tendril-name-notice] [data-action="keep"]').waitFor();
+  await page.getByRole('button', { name: 'row 19' }).click({ timeout: 5000 });
+  assert.equal(await page.title(), 'row 19', 'the last row is clicked while the notice still shows');
+  assert.equal(await page.locator('[data-tendril-name-notice]').count(), 1);
+  await page.locator('[data-tendril-name-notice] [data-action="keep"]').click();
+  await page.locator('[data-tendril-name-notice]').waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => getComputedStyle(document.body, '::after').content), 'none', 'an answered notice leaves no room behind');
+  assert.deepEqual(errors, []);
+  } finally { await context.close(); }
+});
+
 test('the members list names people who chose a name and shows the rest as Anonymous; your own line sits on your row', async () => {
   const { context, page, errors } = await open(browser);
   try {

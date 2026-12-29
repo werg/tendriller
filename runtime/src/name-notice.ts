@@ -63,8 +63,8 @@ export function watchNameNotice(
   const call = extensions.call?.bind(extensions);
   if (typeof call !== "function" || typeof document === "undefined") return () => {};
   // `shown` leaves with its measured height, which the page's other notices stand above
-  const away = () => { shown?.remove(); shown = null; document.documentElement?.style?.removeProperty(NOTICE_HEIGHT); };
-  let shown: HTMLElement | null = null, done = false, checking = false;
+  const away = () => { shown?.remove(); room?.remove(); shown = room = null; document.documentElement?.style?.removeProperty(NOTICE_HEIGHT); };
+  let shown: HTMLElement | null = null, room: HTMLElement | null = null, done = false, checking = false;
   // A page that asks for the name itself (`tendril.hostUi.configure({ nameNotice: "page" })`) gets
   // no notice; one shown before the page said so goes away unanswered (the page asks instead).
   const pageAsks = () => hostUi?.settings.nameNotice === "page";
@@ -78,7 +78,10 @@ export function watchNameNotice(
     try {
       const state = await call("name.state", []) as NameNoticeState | null;
       if (pageAsks()) return;
-      if (showsNameNotice(state)) shown = showNameNotice(state!, call, () => { done = true; away(); });
+      if (showsNameNotice(state)) {
+        shown = showNameNotice(state!, call, () => { done = true; away(); });
+        room = makeRoom();
+      }
       else if (state?.acknowledged || state?.mode === "agent") done = true;
     } catch { /* A page without names shows no notice. */ } finally { checking = false; }
   };
@@ -94,6 +97,17 @@ export function watchNameNotice(
 
 /** The notice's height with the gap above it, for the notices above it (session/page-notices.mjs). */
 const NOTICE_HEIGHT = "--tendril-name-notice-height";
+
+/**
+ * The notice floats over the page's bottom edge: while it shows, the page ends that much later, so
+ * whatever is under it can be scrolled clear of it.
+ */
+function makeRoom(): HTMLElement {
+  const style = document.createElement("style");
+  style.textContent = `html{scroll-padding-bottom:calc(var(${NOTICE_HEIGHT},0px) + 12px)}body::after{content:"";display:block;height:calc(var(${NOTICE_HEIGHT},0px) + 12px)}`;
+  document.head.append(style);
+  return style;
+}
 
 function showNameNotice(initial: NameNoticeState, call: Call, finish: () => void): HTMLElement {
   const holder = document.createElement("div");
