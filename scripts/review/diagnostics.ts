@@ -23,6 +23,7 @@ export interface ReviewErrorSummary {
   name: string;
   httpStatus?: number;
   assertion?: boolean;
+  step?: string;
 }
 
 export interface ReviewResponseEntry {
@@ -77,12 +78,16 @@ const mcpCodes = new Set([
 export const reviewMcpCode = (code: unknown): string | undefined =>
   typeof code === 'string' ? (mcpCodes.has(code) ? code : 'redacted') : undefined;
 
+const FIXTURE_STEP = /^fixture_step_(?:setup|init|build|publish)$/u;
+
 export const reviewError = (error: unknown): ReviewErrorSummary => {
   const err = error as { name?: unknown; status?: unknown; code?: unknown } | null | undefined;
   return {
     name: typeof err?.name === 'string' && names.has(err.name) ? err.name : 'Error',
     ...(typeof err?.status === 'number' && Number.isInteger(err.status) && err.status >= 100 && err.status <= 599 ? { httpStatus: err.status } : {}),
     ...(err?.code === 'ERR_ASSERTION' ? { assertion: true } : {}),
+    // Which of the fixture's own commands failed: a fixed word, unlike anything it printed
+    ...(typeof err?.code === 'string' && FIXTURE_STEP.test(err.code) ? { step: err.code.slice('fixture_step_'.length) } : {}),
   };
 };
 

@@ -89,3 +89,8 @@ test('claim quota and rate errors retain allowlisted codes and numeric limits, n
   await d.capture(fake<AttachPage>(page as unknown as AttachPage));
   assert(!JSON.stringify(d.snapshot()).includes('PRIVATE'));
 });
+
+test('a failed fixture command is recorded by its name and nothing it said', () => {
+  assert.deepEqual(reviewError(Object.assign(Error('PRIVATE_OUTPUT'), { code: 'fixture_step_build' })), { name: 'Error', step: 'build' });
+  assert.deepEqual(reviewError(Object.assign(Error('x'), { code: 'fixture_step_PRIVATE_CODE' })), { name: 'Error' });
+});
