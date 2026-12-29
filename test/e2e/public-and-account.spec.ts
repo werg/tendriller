@@ -267,8 +267,9 @@ test('GDPR account data export and permanent account deletion work cleanly', asy
 
 test('a page opened at an earlier version still offers the way to the latest', async ({ page }) => {
   const handle = await createPage();
-  const release = (name: string) => publishFiles(handle, { 'index.html': { type: 'text/html',
-    body: `<!doctype html><html lang="en"><meta charset="utf-8"><title>Versions</title><main><h1>${name}</h1></main></html>` } });
+  // With a script of its own that never says it is ready, as many pages have
+  const release = (name: string) => publishFiles(handle, { 'app.mjs': { type: 'text/javascript', body: 'export {};' }, 'index.html': { type: 'text/html',
+    body: `<!doctype html><html lang="en"><meta charset="utf-8"><title>Versions</title><main><h1>${name}</h1></main><script type="module" src="app.mjs"></script></html>` } });
   const first = await release('First release');
   await signInFixture(page.context());
   await openClaimed(page, handle);
@@ -280,7 +281,7 @@ test('a page opened at an earlier version still offers the way to the latest', a
   await page.reload();
   await expect(page.getByRole('heading')).toHaveText('First release');
   // The button's name says as well that there is a newer version
-  await page.getByRole('button', { name: /^Page options/ }).click();
+  await page.getByRole('button', { name: /^Page options/ }).click({ timeout: 8_000 });
   await page.getByRole('link', { name: 'Open latest version' }).click();
   await expect(page.getByRole('heading')).toHaveText('Second release');
 });

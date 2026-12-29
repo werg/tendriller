@@ -207,6 +207,8 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   await expect(page.getByRole('heading')).toHaveText('First signed release');
   await runtimeRan(page);
   expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(true);
+  // Scripts the served page has beyond what was published, e.g. ones the host's CDN adds
+  console.log('module scripts:', await page.evaluate(() => [...document.querySelectorAll('script[type="module"]')].map(script => (script as HTMLScriptElement).src.replace(/\/s\/[a-z2-7]+/gu, '/s/…') || 'inline').join(' ') || 'none'));
   await page.reload();
   await expect(page.getByRole('heading')).toHaveText('First signed release');
   // The button's name says as well that there is a newer version

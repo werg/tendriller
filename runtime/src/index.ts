@@ -67,14 +67,22 @@ function scheduleUtilityMount(config: TendrilConfig, api: RuntimeApi): void {
     setTimeout(load, 50);
   };
   api.on("ready", onReady);
-  // Static pages without a module app never call tendril.ready(); mount utility once idle.
-  // Module pages still get a bounded fallback in case an app never signals ready.
-  const scheduleFallback = () => {
-    const hasModuleApp = typeof document !== "undefined" && document.querySelector('script[type="module"]') !== null;
-    fallbackTimer = setTimeout(load, hasModuleApp ? 15_000 : 1_500);
+  // Many pages never call tendril.ready(): their menu comes once the page has loaded, whatever
+  // scripts it has. The long timer is for a page whose load never ends.
+  if (typeof document === "undefined") {
+    fallbackTimer = setTimeout(load, 1_500);
+    return;
+  }
+  const afterLoad = () => {
+    if (started) return;
+    if (fallbackTimer !== null) clearTimeout(fallbackTimer);
+    fallbackTimer = setTimeout(load, 1_500);
   };
-  if (typeof document === "undefined" || document.readyState !== "loading") scheduleFallback();
-  else document.addEventListener("DOMContentLoaded", scheduleFallback, { once: true });
+  if (document.readyState === "complete") afterLoad();
+  else {
+    fallbackTimer = setTimeout(load, 15_000);
+    window.addEventListener("load", afterLoad, { once: true });
+  }
 }
 
 // First, so a page module script that fails to load is retried even if the rest of boot throws.
