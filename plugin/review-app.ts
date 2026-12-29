@@ -67,7 +67,10 @@ if (mode === 'build') {
     const common = {
       absWorkingDir: root,
       bundle: true,
-      splitting: false,
+      // What the worker loads only on demand stays in files of its own: in one, it is over a published file's limit
+      splitting: true,
+      outExtension: { '.js': '.mjs' },
+      chunkNames: 'chunks/[name]-[hash]',
       minify: true,
       format: 'esm',
       platform: 'browser',
@@ -78,10 +81,7 @@ if (mode === 'build') {
     };
     const pageEntry = existsSync(join(root, 'review-page.ts')) ? 'review-page.ts' : 'review-page.mjs';
     const workerEntry = existsSync(join(root, 'review-worker.ts')) ? 'review-worker.ts' : 'review-worker.mjs';
-    await Promise.all([
-      build({ ...common, entryPoints: [pageEntry], outfile: fileURLToPath(new URL('page.mjs', output)) }),
-      build({ ...common, entryPoints: [workerEntry], outfile: fileURLToPath(new URL('worker.mjs', output)) }),
-    ]);
+    await build({ ...common, entryPoints: { page: pageEntry, worker: workerEntry }, outdir: fileURLToPath(output) });
   } catch (error) { await rm(output, { recursive: true, force: true }); throw error; }
   console.log('Built the complete page/ graph. Publish it before the owner browser key exists.');
   process.exit(0);
