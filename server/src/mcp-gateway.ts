@@ -492,6 +492,15 @@ const tools = [
     'applications:read',
     { ...app, ref: { type: 'string', minLength: 1, maxLength: 256, description: 'A branch, tag or commit. The default branch when left out.' } },
     ['applicationId']),
+  tool('page_templates', 'List the templates a new page can start from: what each is for, and the settings it takes.', null, {}, []),
+  tool('page_start', 'Start a page that has no source yet as a copy of a template: its files are committed as the page’s source, to change and then publish.',
+    'applications:write',
+    {
+      ...app,
+      template: { type: 'string', minLength: 1, maxLength: 64, description: 'A template, as page_templates names them.' },
+      params: { type: 'object', maxProperties: 64, description: 'Settings of the template. Its title is the page’s name when left out.' },
+    },
+    ['applicationId', 'template'], false),
   tool('page_publish', 'Build a page from its source and publish it: everyone who may visit the page gets it. What is wrong with the source is listed by file and line, and then nothing is published. A changed program of a topic takes effect when the owner or an administrator next opens the page.',
     'applications:write',
     {
@@ -1248,6 +1257,11 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         const releaseChannel = await channelNotices(env, audience ? [audience] : ['mcp', 'agents']).catch(() => null);
         return complete(toolResult({ scope: 'host-local', issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq,
           broadcasts: feed.broadcasts, ...(releaseChannel ? { releaseChannel } : {}) }));
+      }
+      if (params.name === 'page_templates') {
+        fields(params, ['name', 'arguments'], ['name']);
+        if (!env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+        return complete(toolResult({ templates: (await env.SHELL_RUNNER.templates()).map(({ files, digest: _digest, ...about }) => ({ ...about, files: Object.keys(files) })) }));
       }
       if (params.name === 'get_changelog') {
         fields(params, ['name', 'arguments'], ['name']);

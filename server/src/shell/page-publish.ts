@@ -6,6 +6,7 @@ import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { givesPublishing } from '../../../contract/assistant-publishing.ts';
 import type { PageBuildProblem } from '../../../contract/page-build.ts';
 import { assertNoOwnerLinks } from '../../../contract/owner-links.ts';
+import { readOrigin } from '../../../contract/page-template.ts';
 import { mayPublishPrivately, privateReleaseHistory, readPrivateReleases, restorePrivateRelease } from '../../../contract/private-publication.ts';
 import { logReleaseHistory, mayPublishBranch, preparePublication, publicationType, type PageHostRequest } from '../../../contract/publication.ts';
 import { asLogSession, isPrivateSession, publishSandboxBuild, type PageBuildSession, type PublishSandboxBuildOptions } from '../../../contract/sandbox-publish.ts';
@@ -102,10 +103,12 @@ export async function buildRelease(runner: ShellRunnerBinding, source: PageSourc
   const manifest = readManifest(source.files), { privateApp: _shell, params: said, ...kept } = before;
   if (manifest.encrypted === false && base.privateApp) throw onDevice('This private page publishes its app for everybody to read.');
   if (manifest.encrypted === true && !base.privateApp) throw new HttpError(409, 'encrypted_publication_unsupported', 'This page is public, so it has no encrypted release. Take "publication" out of its tendril.json.');
-  const params = { ...(isPlainObject(said) ? said : {}), ...base.params };
+  // Its settings are its source's where that says them, as on every device that builds it
+  const origin = readOrigin(new TextDecoder().decode(source.files.get('origin.json')));
+  const params = origin?.params ?? { ...(isPlainObject(said) ? said : {}), ...base.params };
   // `$signer.publicKey` names the device that made the page, which its releases go on naming
   const own = Object.fromEntries(Object.entries(manifest.configuration).map(([name, value]) => [name, value === '$signer.publicKey' ? kept[name] ?? as.publisher : value]));
-  const configuration = { ...kept, ...own, ...as.identity, ...(!base.privateApp && Object.keys(params).length > 0 ? { params } : {}) };
+  const configuration = { ...kept, ...own, ...as.identity, ...(origin ? { template: origin.template } : {}), ...(!base.privateApp && Object.keys(params).length > 0 ? { params } : {}) };
   // Whoever may open the page reads this, on a private page too
   assertNoOwnerLinks(configuration, { secrets: [as.linkKey] });
   const { ok, problems, built } = await runner.build(source.files, base.privateApp ? undefined : { configuration, pageName: as.name, params });

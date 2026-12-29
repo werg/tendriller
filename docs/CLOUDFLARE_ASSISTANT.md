@@ -110,7 +110,10 @@ connection's raw read right, or raw write right to keep anything, as `page_vfs_r
   is kept after that.
 - **Limits:** 20 seconds a run, and 48 MB for each program. A run that ends without an answer changes nothing: it is
   tried before it is written to the page's log.
-- **A new page** that an assistant made begins with its first `tendril source commit`, which has the page's `tendril.json`
+- **Templates:** `tendril page start notes` commits a template's files as the source of a page that has none yet, with its
+  settings in `origin.json`. `tendril page templates` lists those that need nothing but their own source (`TEMPLATES`,
+  `scripts/shell-programs.ts`). The CLI has the others.
+- **A new page** that an assistant made begins with that or its first `tendril source commit`, which has the page's `tendril.json`
   (`server/src/hosted-page-log.ts`). The connection's device makes the page's log and hands it to the owner's account in
   the log's first fact, with the keys sealed for the host's central access and the owner's Home. It gives the source and
   the releases their programs, and is a writer that publishes from then on. So the page can be published before anybody

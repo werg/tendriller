@@ -14,6 +14,7 @@ import { route } from '../src/router';
 import { publishingRights } from '../../contract/assistant-publishing.ts';
 import { capturePrivateReleases, readPrivateReleases } from '../../contract/private-publication.ts';
 import { preparePublication, publicationType } from '../../contract/publication.ts';
+import { readOrigin, type PageTemplate } from '../../contract/page-template.ts';
 import type { ShellRunnerBinding } from '../src/shell/lane.ts';
 import { pageOwnerExtensions } from '../../session/log-admission.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
@@ -87,6 +88,10 @@ async function stateNotes(device: Device, h: Handle) {
   expect(answer.ok, await answer.clone().text()).toBe(true);
 }
 
+/** A template, as the runner has them (scripts/shell-programs.ts). */
+const LIST: PageTemplate = { name: 'list', version: '1.2.0', digest: 'd'.repeat(64), title: 'List', description: 'A list.', choose: ['a list'],
+  params: { title: { type: 'string', default: 'List' }, rows: { type: 'number', default: 3 } },
+  files: { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'list' }), 'index.html': '<!doctype html><head></head><body>list</body>', 'page.mjs': 'export {};' } };
 /** Builds the page's source: the shell runner, a Worker of its own (scripts/test/shell-runner.test.ts), packing the files as they are. */
 async function buildsIn(id: string) {
   const build: ShellRunnerBinding['build'] = async (files, release) => {
@@ -96,7 +101,7 @@ async function buildsIn(id: string) {
     const { files: listed, assets, treeRoot } = await preparePublication(entries);
     return { ok: true, problems: [], built: { ok: true, protocol: 'test', topic: '', pageDir: '/page', preview: true, buildMs: 1, entry: 'index.html', html: 'index.html', treeRoot, files: listed, assets, entries } };
   };
-  await inDO(id, t => { t.env.SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, build }; });
+  await inDO(id, t => { t.env.SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, build, templates: async () => [LIST] }; });
   restore.push(() => inDO(id, t => { delete t.env.SHELL_RUNNER; }));
 }
 /** Commits a page that says `html` as the assistant does, on top of what it committed before. */
@@ -164,6 +169,24 @@ describe('a page an assistant made', () => {
     await commit('bread');
     expect((await maker.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
     await close(page); await close(home);
+  });
+
+  it('starts from a template, with its settings, and only while it has no source', { timeout: 60_000 }, async () => {
+    const h = await create(), owner = ownerOf(h), a = await connect(owner, 'picked');
+    const made = (await a.tool('create_page', { name: 'Shopping' })).value as { id: string; application: { id: string } }, applicationId = made.application.id;
+    await configured(made.id);
+    await buildsIn(made.id);
+    const start = (more: object) => a.tool('page_start', { applicationId, template: 'list', ...more });
+    expect((await start({ template: 'gone' })).error).toContain('template_unknown');
+    expect((await start({ params: { rows: 'many' } })).error).toContain('template_param_invalid');
+    expect(await inDO(made.id, t => pageLogId(t))).toBeNull();
+    const started = await start({ params: { rows: 5 } });
+    expect(started.error).toBeNull();
+    expect(started.value).toMatchObject({ template: 'list', files: expect.arrayContaining(['index.html', 'origin.json']), commitSha: expect.any(String) });
+    const origin = readOrigin((await a.tool('source_read', { applicationId, path: 'origin.json' })).value.content);
+    expect(origin).toEqual({ template: { name: 'list', version: '1.2.0' }, params: { title: 'Shopping', rows: 5 } });
+    expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
+    expect((await start({})).error).toContain('page_has_source');
   });
 
   it('is begun by its owner’s device where the account makes pages paranoid, as is one that no assistant made', async () => {

@@ -10,7 +10,7 @@ const HOSTED: Record<string, string> = {
   guide: 'guide', service: 'page connected', broadcasts: 'guide notices', changelog: 'guide changelog', feedback: 'feedback',
   connect: 'page connected', status: 'account show', pages: 'page list',
   'page new': 'page new', 'page list': 'page list', 'page info': 'page show', 'page errors': 'page errors', 'page archive': 'page archive',
-  'page restore': 'page restore', 'page pin': 'page pin', 'page unpin': 'page unpin', 'page build': 'page check', 'page publish': 'page publish', 'source publish': 'page publish', 'page devices': 'people list',
+  'page restore': 'page restore', 'page pin': 'page pin', 'page unpin': 'page unpin', 'page build': 'page check', 'page publish': 'page publish', 'template list': 'page templates', 'template show': 'page templates', 'source publish': 'page publish', 'page devices': 'people list',
   'page fork': 'account action', 'page subdomain': 'account action', 'page grant': 'account action', 'page purge-rooms': 'account action',
   'source status': 'source published', 'source refs': 'source refs', 'source tree': 'source tree', 'source log': 'source log', 'source diff': 'source diff',
   'source read': 'source read', 'source push': 'source commit', 'source branches': 'source branch list', 'source upstreams': 'source upstream list',
@@ -34,7 +34,7 @@ const NOT_NEEDED: Record<string, readonly string[]> = {
   'sets up, checks or runs software on this computer': [
     'probe', 'readiness', 'handoff *', 'upgrade', 'verify', 'host *', 'bench', 'up', 'up down', 'context *', 'mcp-stdio', 'agent run', 'self', 'self endpoints', 'self doctor', 'self status',
   ],
-  'a workspace is a folder on this computer': ['workspace *', 'page init', 'page handle', 'page eject'],
+  'a workspace is a folder on this computer': ['workspace *', 'template new', 'template install', 'template update', 'page init', 'page handle', 'page eject'],
   'shares a site or port of this computer': ['share', 'share *', 'tunnel *'],
   'moves files between the page and a folder or Git on this computer': ['source checkout', 'source export', 'source remotes', 'source mirror', 'git'],
   'signs a device in with a code; the connector signs in by itself': ['join', 'page join'],
@@ -54,7 +54,7 @@ const MISSING: Record<string, readonly string[]> = {
     'page retention', 'page paranoid', 'page owner-grant', 'page invite', 'page revoke-invite', 'page checkpoint', 'info meta',
   ],
   'a right to notify people': ['notify'],
-  'work on the host only': ['page follow', 'page merge', 'page export', 'template *', 'forks', 'simulate', 'signal', 'blueprint export', 'content put', 'content get', 'activity', 'admission name'],
+  'work on the host only': ['page follow', 'page merge', 'page export', 'template sources', 'template search', 'template publish', 'forks', 'simulate', 'signal', 'blueprint export', 'content put', 'content get', 'activity', 'admission name'],
 };
 
 /** The commands a usage text names: the words before the first argument, with `a|b` spelled out and ` | b` under the same group. */

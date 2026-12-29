@@ -77,6 +77,7 @@ import { readBrowserErrors, readPeople, readReleases } from './mcp-page-reads';
 import { checkPageSource, readPageSource } from './shell/page-check';
 import { buildRelease, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack } from './shell/page-publish';
 import { publishingHost, readConfiguration, releaseUrl, requirePublishingAllowed } from './publishing-host';
+import { templateFiles } from '../../contract/page-template.ts';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
 import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
@@ -609,10 +610,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     t.ctx.waitUntil(recordAccountUsage(t.env, principal.account, { mcpCalls: 1 }, t.now(), { mcpComplimentary }));
   };
 
+  /** The files that this call commits as the page's source. */
+  let committed: unknown = params.patch;
   const definition = pageDefinition(t) as ApplicationDefinition | null;
   /** Run `work` with this connection's session on the page log, bound to the page's definition. */
   const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>, programs = false, held: HeldSignals | null = null): Promise<T> => {
-    const starts = pageLogId(t) === null && method === 'source_commit';
+    const starts = pageLogId(t) === null && (method === 'source_commit' || method === 'page_start');
     if (pageLogId(t) === null && !starts) throw new HttpError(409, 'application_uninitialized', NO_LOG);
     const ensureCurrent = () => {
       const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
@@ -636,7 +639,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
       try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
     }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
-      ...(starts ? { start: async (identity, accountId) => startHostedPageLog(t, identity, accountId, { manifest: committedManifest(params.patch), assistants: await assistantLogAccounts(t) }) } : {}) }).catch(error => { throw namedError(error); });
+      ...(starts ? { start: async (identity, accountId) => startHostedPageLog(t, identity, accountId, { manifest: committedManifest(committed), assistants: await assistantLogAccounts(t) }) } : {}) }).catch(error => { throw namedError(error); });
   };
 
   if (method === 'agents_list') {
@@ -925,6 +928,29 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const ref = params.ref === undefined ? undefined : string(params.ref, 256);
     const source = await t.serializeMcp(() => hosted(({ app }) => readPageSource(hostedSource(app), ref)));
     return json({ value: await checkPageSource(runner, source) });
+  }
+  if (method === 'page_start') {
+    await checkGrant('applications:write');
+    await requireWritesOpen(t.env);
+    if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+    requireRawAccess('write');
+    if (!t.env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+    meterCall();
+    const name = string(params.template, 64), templates = await t.env.SHELL_RUNNER.templates(), template = templates.find(at => at.name === name);
+    if (!template) throw new HttpError(404, 'template_unknown', `There is no template ${name} here. There are: ${templates.map(at => at.name).join(', ')}. The CLI has more.`);
+    const settings = params.params ?? {};
+    if (!isPlainObject(settings)) throw new HttpError(400, 'bad_request', 'params is an object of the template’s settings.');
+    let patch: Record<string, string>;
+    try { patch = templateFiles(template, settings, t.db.get<string>('name', '') ?? '', new Date(t.now()).toISOString()); }
+    catch (error) { throw new HttpError(400, 'template_param_invalid', error instanceof Error ? error.message : String(error)); }
+    committed = patch;
+    const author = { name: conn.handle || 'Tendriller MCP', email: `${conn.handle || 'mcp'}@tendriller.local` };
+    const value = await t.serializeMcp(() => hosted(async ({ app }) => {
+      const { refs } = await runSource(t, app, 'source_refs', {}, author, ent.quotas.mcpSandboxTimeoutMs) as { readonly refs: readonly unknown[] };
+      if (refs.length > 0) throw new HttpError(409, 'page_has_source', 'This page has a source already, and a template would replace it. Make another page to start from the template.');
+      return runSource(t, app, 'source_commit', { patch, ref: 'refs/heads/main', message: `Start from the ${name} template`, operationId: crypto.randomUUID() }, author, ent.quotas.mcpSandboxTimeoutMs);
+    }));
+    return json({ value: { template: name, files: Object.keys(patch), ...value as object } });
   }
   if (method === 'page_publish' || method === 'page_rollback') {
     await checkGrant('applications:write');

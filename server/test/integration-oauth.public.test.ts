@@ -752,7 +752,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   // Not offered before this server runs a page's shell
   expect(names).not.toContain('change');
   // On a server that does, they are listed, and a page without a shell of its own says so
-  const SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, build: async () => ({ ok: true, problems: [], built: null }) };
+  const SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, templates: async () => [], build: async () => ({ ok: true, problems: [], built: null }) };
   const shelled = { ...f.settings, SHELL_RUNNER };
   await inDO(f.page.id, d => { d.env.SHELL_RUNNER = SHELL_RUNNER; });
   const listing = await request('/mcp', shelled, { method: 'POST', headers: { Authorization: `Bearer ${issued.access_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },

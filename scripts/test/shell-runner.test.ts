@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
+import { templateFiles, type PageTemplate } from '../../contract/page-template.ts';
 import { build } from '../lib/esbuild.ts';
 import { noContinuationCompiler } from '../lib/no-compiler.ts';
 import { packedEngineModules } from '../packed-engine-modules.ts';
@@ -56,7 +57,8 @@ async function page(env, bytes, tools, image, lanes, name) {
 }
 export default {
   async fetch(request, env) {
-    const { shell, tools, image, runs, source, release } = await request.json();
+    const { shell, tools, image, runs, source, release, list } = await request.json();
+    if (list) return Response.json(await env.SHELL_RUNNER.templates());
     if (release) {
       const { ok, built } = await env.SHELL_RUNNER.build(new Map(Object.entries(source).map(([path, text]) => [path, new TextEncoder().encode(text)])), release);
       return Response.json({ ok, files: Object.fromEntries((built?.entries ?? []).map(({ path, bytes }) => [path, new TextDecoder().decode(bytes)])) });
@@ -206,4 +208,12 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   assert.deepEqual([released.ok, released.files['configuration.json'], /<title>Shop<\/title>/u.test(released.files['index.html'] ?? '')], [true, '{"pageId":"p1"}', true], JSON.stringify(released).slice(0, 2000));
   const bad = await check({ ...source, 'page.ts': 'const said = ;\n' });
   assert.deepEqual([bad.ok, bad.problems.map(({ path, line, code }) => [path, line, code])], [false, [['page.ts', 1, 'syntax_error']]]);
+
+  // It has the templates that a page can start from, and each builds as it is
+  const templates = await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ list: true }) })).json() as PageTemplate[];
+  assert.deepEqual(templates.map(({ name }) => name), ['notes', 'session']);
+  for (const template of templates) {
+    const { ok, problems } = await check(templateFiles(template, {}, 'My page', '2026-12-29T00:00:00.000Z'));
+    assert.deepEqual([ok, problems], [true, []], template.name);
+  }
 });

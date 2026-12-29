@@ -1,12 +1,14 @@
 // What the shell runner Worker is built with (server/src/shell/runner.ts): the page's shell and the
 // programs beside it, prepared as a page's devices prepare them, since a Worker cannot.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import type { Plugin } from 'esbuild';
 import { prebuildProgram, runtimeModules } from '@chronolog/peer-session/kernel';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
+import type { PageTemplate } from '../contract/page-template.ts';
+import { templateDigest, validateManifest } from '../tools/cli/lib/template-registry.ts';
 import { build } from './lib/esbuild.ts';
 import { noContinuationCompiler } from './lib/no-compiler.ts';
 
@@ -44,6 +46,23 @@ export const PROGRAMS: Readonly<Record<string, string>> = {
   which: `${NIX}/which/bin/which`,
 };
 
+/**
+ * The templates that need nothing but their own source: the others come with programs, apps or modules that a device
+ * of the page puts there.
+ */
+const TEMPLATES = ['notes', 'session'];
+
+async function pageTemplates(root: string): Promise<PageTemplate[]> {
+  return Promise.all(TEMPLATES.map(async name => {
+    const directory = join(root, 'docs/tutorial/templates', name);
+    const { version, title, description, choose = [], params = {} } = validateManifest(JSON.parse(readFileSync(join(directory, 'template.json'), 'utf8')), name);
+    const files = readdirSync(directory, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile() && entry.name !== 'template.json')
+      .map(entry => relative(directory, join(entry.parentPath, entry.name)).replaceAll('\\', '/')).sort();
+    return { name, version, digest: await templateDigest(root, [name], { chainDirs: [directory] }), title, description, choose, params,
+      files: Object.fromEntries(files.map(path => [path, readFileSync(join(directory, path), 'utf8')])) };
+  }));
+}
+
 /** The files beside worker.mjs, by the type that a Worker loads each as. */
 export interface ShellAssets {
   readonly wasm: readonly string[];
@@ -65,7 +84,7 @@ function shellPrograms(root: string, outDir: string, wasm: string[], data: strin
     setup(builder) {
       builder.onResolve({ filter: /^tendriller:shell-programs$/ }, ({ path }) => ({ path, namespace: 'shell-programs' }));
       builder.onResolve({ filter: /^\.\//, namespace: 'shell-programs' }, ({ path }) => ({ path, external: true }));
-      builder.onLoad({ filter: /.*/, namespace: 'shell-programs' }, () => {
+      builder.onLoad({ filter: /.*/, namespace: 'shell-programs' }, async () => {
         const imports: string[] = [], modules: string[] = [], programs: string[] = [];
         const add = (source: string): string => {
           const name = `m${imports.length}`;
@@ -89,7 +108,7 @@ function shellPrograms(root: string, outDir: string, wasm: string[], data: strin
         }
         // A run needs one or two of the builds: each stays packed until then
         imports.push("import { inflateRawSync } from 'node:zlib';", 'const packed = bytes => { let build; return () => (build ??= new Uint8Array(inflateRawSync(bytes))); };');
-        return { loader: 'js', contents: `${imports.join('\n')}\nexport const modules = { ${modules.join(', ')} };\nexport const programs = [${programs.join(', ')}];\n` };
+        return { loader: 'js', contents: `${imports.join('\n')}\nexport const modules = { ${modules.join(', ')} };\nexport const programs = [${programs.join(', ')}];\nexport const templates = ${JSON.stringify(await pageTemplates(root))};\n` };
       });
     },
   };
