@@ -90,6 +90,8 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   page_people: 'List the people on a page',
   page_errors: 'Read errors from browsers',
   page_releases: 'List a page’s releases',
+  page_publish: 'Publish a page from its source',
+  page_rollback: 'Give visitors an earlier release again',
   page_build: 'Build a page',
   page_test: 'Test a page',
   page_preview: 'Publish a page preview branch',

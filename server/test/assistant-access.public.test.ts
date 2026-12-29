@@ -8,8 +8,14 @@ import { assistantHandle } from '../src/assistant-access';
 import { challengeFor } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
 import { pageLogId } from '../src/log-service';
+import { storedFileImmutable } from '../src/shared-files';
+import { hostedReducerSandbox } from '../src/mcp-log-session';
 import { route } from '../src/router';
 import { publishingRights } from '../../contract/assistant-publishing.ts';
+import { capturePrivateReleases, readPrivateReleases } from '../../contract/private-publication.ts';
+import { preparePublication, publicationType } from '../../contract/publication.ts';
+import type { ShellRunnerBinding } from '../src/shell/lane.ts';
+import { pageOwnerExtensions } from '../../session/log-admission.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
 import { create, inDO, type Handle } from './helpers';
@@ -80,6 +86,30 @@ async function stateNotes(device: Device, h: Handle) {
   const answer = await device.fetch(new URL('_tendril/log/definition', device.at.base).href, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ definition: { id, version, commands, queries } }) });
   expect(answer.ok, await answer.clone().text()).toBe(true);
 }
+
+/** Builds the page's source: the shell runner, a Worker of its own (scripts/test/shell-runner.test.ts), packing the files as they are. */
+async function buildsIn(id: string) {
+  const build: ShellRunnerBinding['build'] = async (files, release) => {
+    if (new TextDecoder().decode(files.get('index.html')).includes('broken')) return { ok: false, problems: [{ path: 'index.html', line: 1, code: 'syntax_error', message: 'Unexpected end' }], built: null };
+    const said = release?.configuration ? [['configuration.json', new TextEncoder().encode(JSON.stringify(release.configuration))] as const] : [];
+    const entries = [...files, ...said].filter(([path]) => path !== 'tendril.json').map(([path, bytes]) => ({ path, bytes, type: publicationType(path) }));
+    const { files: listed, assets, treeRoot } = await preparePublication(entries);
+    return { ok: true, problems: [], built: { ok: true, protocol: 'test', topic: '', pageDir: '/page', preview: true, buildMs: 1, entry: 'index.html', html: 'index.html', treeRoot, files: listed, assets, entries } };
+  };
+  await inDO(id, t => { t.env.SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, build }; });
+  restore.push(() => inDO(id, t => { delete t.env.SHELL_RUNNER; }));
+}
+/** Commits a page that says `html` as the assistant does, on top of what it committed before. */
+const committer = (a: Assistant, applicationId: string) => {
+  const last = new Map<string, string>();
+  return async (html: string, branch = 'main', more: Record<string, string> = {}): Promise<string> => {
+    const before = last.get(branch), done = await a.tool('source_commit', { applicationId, ref: `refs/heads/${branch}`, message: html, operationId: crypto.randomUUID(), ...(before ? { expectedOldSha: before } : {}),
+      patch: { 'index.html': `<!doctype html><head></head><body>${html}</body>`, 'page.mjs': 'export {};', ...more } });
+    expect(done.error).toBeNull();
+    last.set(branch, done.value.commitSha as string);
+    return done.value.commitSha as string;
+  };
+};
 
 describe('a page an assistant made', () => {
   it('is open to every assistant of its owner, those connected later too, and to nobody else’s', { timeout: 60_000 }, async () => {
@@ -192,6 +222,60 @@ describe('the choice at sign-in', () => {
   });
 });
 
+describe('a public page', () => {
+  it('is published from its source for everyone, keeps what its releases say of it, and has a preview beside it', { timeout: 120_000 }, async () => {
+    const h = await create(), owner = ownerOf(h), applicationId = await appId(h);
+    await configured(h.id);
+    await buildsIn(h.id);
+    const as = { privateLog: false, sandbox: hostedReducerSandbox() };
+    let page = await open(await enter(h, owner), as);
+    await page.background;
+    await stateNotes(page, h);
+    await (pageOwnerExtensions(page.app).methods as unknown as Record<string, () => Promise<unknown>>)['source.init']!();
+    await page.app.sync();
+    const a = await connect(owner, 'all'), commit = committer(a, applicationId), publish = (more: object = {}) => a.tool('page_publish', { applicationId, ...more });
+    const openAgain = async () => { const { store } = page; await close(page); page = await open(await enter(h, owner), { ...as, store }); await page.background; };
+    // Opened once, it lets the assistant in; opened again, it confirms the device that came with its first call
+    await openAgain();
+    await commit('one', 'main', { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', configuration: { color: 'green' } }) });
+    expect((await publish()).error).toContain('publish_not_ready');
+    await openAgain();
+
+    const first = await publish();
+    expect(first.error).toBeNull();
+    const url = await inDO(h.id, t => t.barePageUrl());
+    expect(first.value).toMatchObject({ ok: true, url });
+    await page.app.sync();
+    const files = (branch = 'main') => page.app.releases()[branch]!.files;
+    expect(Object.keys(files()).sort()).toEqual(['configuration.json', 'index.html', 'page.mjs', 'tendriller-build.json']);
+    const said = () => { const { hash } = files()['configuration.json']!; return inDO(h.id, async t => (await storedFileImmutable(t.env, t.tid, hash, { sha256: hash, context: t.ctx }))!.json()); };
+    expect(await said()).toMatchObject({ color: 'green', applicationId, page_url: url, pageId: h.id });
+
+    // The next release keeps what this one says, and visitors never get a branch that is not main
+    await commit('two');
+    expect((await publish()).value).toMatchObject({ ok: true });
+    await page.app.sync();
+    expect(await said()).toMatchObject({ color: 'green' });
+    const main = page.app.releases().main!.treeRoot;
+    await commit('draft', 'preview');
+    expect((await publish({ branch: 'preview' })).value).toMatchObject({ ok: true, url: `${url}~preview/` });
+    await page.app.sync();
+    expect([page.app.releases().main!.treeRoot, Object.keys(page.app.releases()).sort()]).toEqual([main, ['main', 'preview']]);
+    expect((await publish({ ref: 'preview' })).error).toContain('publish_ref_invalid');
+    expect((await publish({ branch: 'other', ref: 'preview' })).error).toContain('publish_not_permitted');
+
+    const back = await a.tool('page_rollback', { applicationId, revision: 1 });
+    expect(back.error).toBeNull();
+    await page.app.sync();
+    expect(page.app.releases().main!.treeRoot).toBe(first.value.treeRoot);
+    expect((await a.tool('page_rollback', { applicationId, revision: 99 })).error).toContain('release_unknown');
+    // A page that is built by a script of its own needs a computer
+    await commit('three', 'main', { 'build.mjs': '' });
+    expect((await publish()).error).toContain('needs_own_device');
+    await close(page);
+  });
+});
+
 describe('a private page that follows its owner’s Home', () => {
   it('Home lets an assistant in with nobody opening the page; it reads and writes there, and taking the choice back ends it', { timeout: 120_000 }, async () => {
     const { p, owner, home, page } = await homeAndPage();
@@ -275,6 +359,58 @@ describe('a private page that follows its owner’s Home', () => {
     await again.app.sync();
     expect(rights(again)).toEqual(all);
     await close(again); await close(home);
+  });
+
+  it('publishes a page from its source, says what is wrong with it, and takes a release back', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page: made } = await homeAndPage(), applicationId = await appId(p);
+    // With SQLite, which the page's source is kept in
+    await close(made);
+    const page = await open(await enter(p, owner), { store: made.store, sandbox: hostedReducerSandbox() });
+    await page.background;
+    await configured(p.id);
+    await buildsIn(p.id);
+    await stateNotes(page, p);
+    await (pageOwnerExtensions(page.app).methods as unknown as Record<string, () => Promise<unknown>>)['source.init']!();
+    const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' });
+    await home.home['homeAssistants.letIn']!();
+    const commit = committer(a, applicationId);
+    const one = await commit('one');
+    // Its first call brought its device, which nobody confirmed yet
+    expect((await a.tool('page_publish', { applicationId })).error).toContain('publish_not_ready');
+    await home.home['homeAssistants.letIn']!();
+
+    const first = await a.tool('page_publish', { applicationId });
+    expect(first.error).toBeNull();
+    expect(first.value).toMatchObject({ ok: true, branch: 'main', commitSha: one, url: expect.stringContaining(p.id) });
+    await page.app.sync();
+    const now = () => readPrivateReleases(page.app).default!.branches.main!.current;
+    expect(now().treeRoot).toBe(first.value.treeRoot);
+    expect((await capturePrivateReleases(page.app)).releases.flatMap(r => r.files).map(f => new TextDecoder().decode(f.bytes)).join()).toContain('one');
+    // What everyone may read is the page's shell alone
+    expect(Object.keys(page.app.releases().main!.files)).toContain('shell.mjs');
+    const shell = page.app.releases().main!.treeRoot;
+
+    await commit('broken');
+    expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: false, problems: [{ path: 'index.html', line: 1, message: 'Unexpected end' }] });
+    await commit('two');
+    expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
+    await page.app.sync();
+    expect(now().treeRoot).not.toBe(first.value.treeRoot);
+    expect(page.app.releases().main!.treeRoot).toBe(shell);
+    const listed = await a.tool('page_releases', { applicationId });
+    expect(listed.value).toMatchObject({ serving: 2, releases: [{ revision: 2 }, { revision: 1, treeRoot: first.value.treeRoot }] });
+
+    const back = await a.tool('page_rollback', { applicationId });
+    expect(back.error).toBeNull();
+    expect(back.value).toMatchObject({ from: 1, treeRoot: first.value.treeRoot });
+    await page.app.sync();
+    expect([now().treeRoot, readPrivateReleases(page.app).default!.branches.main!.revision]).toEqual([first.value.treeRoot, 3]);
+
+    // One that only reads never does, nor one whose owner has yet to allow it
+    expect((await reads.tool('page_publish', { applicationId })).error).not.toBeNull();
+    await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
+    for (const name of ['page_publish', 'page_rollback']) expect((await a.tool(name, { applicationId })).error).toContain('publish_not_allowed');
+    await close(page); await close(home);
   });
 
   it('the owner’s own device lets it in as it opens the page, a reading one as a reader, and one taken off stays off', { timeout: 120_000 }, async () => {

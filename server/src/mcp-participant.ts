@@ -44,7 +44,7 @@ import {
 } from '../../contract/sandbox-mcp.ts';
 import { changeEventSubscription } from './mcp-events';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
-import { heldSignals, pageLogId, pageLogParanoid } from './log-service';
+import { heldSignals, pageLogId, pageLogParanoid, serveSettledReleases } from './log-service';
 import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
@@ -74,6 +74,8 @@ import { MAX_LINE, NO_SHELL } from './mcp-commands';
 import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
 import { readBrowserErrors, readPeople, readReleases } from './mcp-page-reads';
 import { checkPageSource, readPageSource } from './shell/page-check';
+import { buildRelease, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack } from './shell/page-publish';
+import { publishingHost, readConfiguration, releaseUrl, requirePublishingAllowed } from './publishing-host';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
 import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
@@ -889,7 +891,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     requireRawAccess('read');
     meterCall();
     const branch = params.branch === undefined ? 'main' : string(params.branch, 128);
-    return json({ value: await t.serializeMcp(() => hosted(async ({ app }) => method === 'page_people' ? readPeople(app, conn.public_key, new Map(pageAgents(t).agents.map(({ id, handle }) => [id, `@${handle}`]))) : readReleases(app, branch))) });
+    return json({ value: await t.serializeMcp(() => hosted<unknown>(async ({ app }) => method === 'page_people' ? readPeople(app, conn.public_key, new Map(pageAgents(t).agents.map(({ id, handle }) => [id, `@${handle}`]))) : readReleases(app, branch))) });
   }
   if (method === 'page_errors') {
     await checkGrant('applications:read');
@@ -914,6 +916,37 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const ref = params.ref === undefined ? undefined : string(params.ref, 256);
     const source = await t.serializeMcp(() => hosted(({ app }) => readPageSource(hostedSource(app), ref)));
     return json({ value: await checkPageSource(runner, source) });
+  }
+  if (method === 'page_publish' || method === 'page_rollback') {
+    await checkGrant('applications:write');
+    await requireWritesOpen(t.env);
+    if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+    requireRawAccess('write');
+    await requirePublishingAllowed(t.env, principal.grant);
+    const runner = t.env.SHELL_RUNNER;
+    if (method === 'page_publish' && !runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+    meterCall();
+    const branch = publicationBranch(params.branch === undefined ? 'main' : string(params.branch, 48));
+    const host = publishingHost(t, principal.account);
+    if (method === 'page_rollback') {
+      const revision = params.revision;
+      if (revision !== undefined && (!Number.isSafeInteger(revision) || (revision as number) < 1)) throw new HttpError(400, 'bad_request', 'A release is named by its number: see tendril page releases.');
+      const { back, privateApp } = await t.serializeMcp(() => hosted(async ({ app }) => ({ back: await rollBack(app, branch, revision as number | undefined, host), privateApp: !allPublic(app.genesis) })));
+      await serveSettledReleases(t);
+      return json({ value: { ...back, url: releaseUrl(t, branch, privateApp) } });
+    }
+    const ref = params.ref === undefined ? undefined : string(params.ref, 256);
+    // What people get by the page's own address is what its source branch holds, where that asks for a review too
+    if (ref !== undefined && branch === 'main') throw new HttpError(400, 'publish_ref_invalid', 'main is published from the default source branch: commit or merge there first. To try another commit, publish it on another branch, such as preview.');
+    const { source, base } = await t.serializeMcp(() => hosted(async ({ app }) => {
+      requirePublishing(app, branch);
+      return { source: await readPageSource(hostedSource(app), ref ?? (branch === 'main' ? undefined : branch)), base: releaseBase(app) };
+    }));
+    const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base));
+    if (!built.release) return json({ value: { ok: false, branch, commitSha: source.commitSha, problems: built.problems } });
+    const published = await t.serializeMcp(() => hosted(({ app }) => publishRelease(app, built.release!, branch, host)));
+    await serveSettledReleases(t);
+    return json({ value: { ok: true, branch, commitSha: source.commitSha, ...published, url: releaseUrl(t, branch, base.privateApp) } });
   }
   if (method === SHELL_METHOD) {
     const keep = params.keep === true;

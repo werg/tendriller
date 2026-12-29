@@ -492,6 +492,22 @@ const tools = [
     'applications:read',
     { ...app, ref: { type: 'string', minLength: 1, maxLength: 256, description: 'A branch, tag or commit. The default branch when left out.' } },
     ['applicationId']),
+  tool('page_publish', 'Build a page from its source and publish it: everyone who may visit the page gets it. What is wrong with the source is listed by file and line, and then nothing is published.',
+    'applications:write',
+    {
+      ...app,
+      branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', description: 'main (when left out) is what visitors get, built from the default source branch. Another one, such as preview, is built from the source branch of that name.' },
+      ref: { type: 'string', minLength: 1, maxLength: 256, description: 'What to build another branch than main from: a source branch, tag or commit.' },
+    },
+    ['applicationId'], false),
+  tool('page_rollback', 'Give visitors an earlier release of a page again. It is published as a new release, and the source stays as it is.',
+    'applications:write',
+    {
+      ...app,
+      revision: { type: 'integer', minimum: 1, description: 'The release, as page_releases numbers them. The one before the current one when left out.' },
+      branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', description: 'The branch, main when left out.' },
+    },
+    ['applicationId'], false),
   tool('page_build', 'Build, lint, AST-inspect, and optionally publish a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local CLI or downloads. Supports building directly from /src (the mounted Git source repo), /mnt/shared/app, or pageDir: "auto". Defaults to preview: true on an isolated branch; pass publishBranch to store built assets and publish a signed release to $publications.',
     'applications:write',
     {

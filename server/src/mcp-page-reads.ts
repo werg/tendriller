@@ -2,7 +2,9 @@
 import { ANYONE, PAGE, SIGNED_IN } from '@chronolog/peer-session';
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import { normalizePageErrorPayload, PAGE_ERROR_SIGNAL_TOPIC, type PageError } from '../../contract/page-errors.ts';
+import { privateReleaseHistory, readPrivateReleases } from '../../contract/private-publication.ts';
 import { logReleaseHistory } from '../../contract/publication.ts';
+import { allPublic } from '../../contract/topic-readers.ts';
 
 /** An agent program's account, and a hosted assistant's. */
 const AGENT = /^(?:agent|mcp):/u;
@@ -43,12 +45,15 @@ export function readPeople(app: LogApplicationSession, ownKey: string, handles: 
   };
 }
 
-/** A branch's releases, newest first. `serving`: the one visitors get now, none after it was withdrawn. */
-export function readReleases(app: LogApplicationSession, branch: string) {
+/** A branch's releases, newest first. `serving`: the one visitors get now, none after it was withdrawn. A private page's are its app's, whose files only its members read. */
+export async function readReleases(app: LogApplicationSession, branch: string) {
+  const size = (files: Iterable<{ readonly size: number }>): number => [...files].reduce((sum, file) => sum + file.size, 0);
+  if (!allPublic(app.genesis)) {
+    const releases = (await privateReleaseHistory(app, { branch })).map(({ revision, treeRoot, entry, files, publishedAtMs }) => ({ revision, treeRoot, entry, publishedAt: publishedAtMs, files: files.length, size: size(files) })).reverse();
+    return { branch, serving: readPrivateReleases(app).default?.branches[branch]?.revision ?? null, releases };
+  }
   const now = app.releases()[branch] ?? null;
-  const releases = logReleaseHistory(app, branch).map(({ revision, treeRoot, entry, files, author }) => ({
-    revision, treeRoot, entry, author, files: Object.keys(files).length, size: Object.values(files).reduce((sum, file) => sum + file.size, 0),
-  })).reverse();
+  const releases = logReleaseHistory(app, branch).map(({ revision, treeRoot, entry, files, author }) => ({ revision, treeRoot, entry, author, files: Object.keys(files).length, size: size(Object.values(files)) })).reverse();
   const last = releases[0];
   return { branch, serving: now !== null && last?.treeRoot === now.treeRoot ? last.revision : null, releases };
 }

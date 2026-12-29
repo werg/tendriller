@@ -190,7 +190,7 @@ export function interpolateHtml(text: string | null | undefined, params: Record<
 }
 
 /** A JSON value with its objects' keys sorted. */
-function sortJsonKeys<T>(value: T): T {
+export function sortJsonKeys<T>(value: T): T {
   if (Array.isArray(value)) return value.map(sortJsonKeys) as T;
   if (!value || typeof value !== 'object') return value;
   const fields = value as Record<string, unknown>;

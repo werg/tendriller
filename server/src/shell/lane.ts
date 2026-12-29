@@ -1,13 +1,13 @@
 // The engine's side of the shell runner (server/src/shell/runner.ts): a hosted session runs the
 // page's programs there, as a browser runs them on a worker of its own.
 import { createWasiRunLane, type WasiRunLane } from '@chronolog/peer-session/kernel';
-import type { PageBuild } from '../../../contract/page-build.ts';
+import type { PageBuild, PageBuildOptions } from '../../../contract/page-build.ts';
 
 interface ShellPort extends Partial<Disposable> { post(message: unknown): Promise<void>; close(): Promise<void> }
 /** The `SHELL_RUNNER` binding: a host deployed without that Worker has none, and runs no programs. */
 export interface ShellRunnerBinding {
   open(receive: (message: unknown) => void): Promise<ShellPort>;
-  build(files: ReadonlyMap<string, Uint8Array>): Promise<PageBuild>;
+  build(files: ReadonlyMap<string, Uint8Array>, release?: Pick<PageBuildOptions, 'configuration' | 'pageName' | 'params'>): Promise<PageBuild>;
 }
 
 /** A lane for one session, which closes it. Its content stays with the session: another gets another port. */
