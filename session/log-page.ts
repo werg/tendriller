@@ -42,6 +42,8 @@ import { retireInviteKeyrings } from './log-invite-keyring.ts';
 import { pageNames, pageNameTarget } from './log-names.ts';
 import type { PageNameChoiceInput, PageNameInfo } from './log-names.ts';
 import { createIcePolicy, pageIceFetch } from './ice-policy.ts';
+import { createPageFetch } from './page-fetch.ts';
+import { joinAgainWithoutKeys } from './log-rejoin.ts';
 import { mark } from './timeline.ts';
 import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, nameInvitedAccounts, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.ts';
 import type { FetchDepartures, InviteEmail } from './log-admission.ts';
@@ -128,7 +130,7 @@ export async function deviceLogIdentity(store: BytesStore): Promise<LogPrincipal
 }
 
 /** A fetch that never reached the host (offline, DNS, reset), as opposed to a host's refusal. */
-const unreachable = (error: (Caught & { readonly name?: string; readonly status?: number }) | null | undefined): boolean => error?.name === 'TypeError' || error?.name === 'NetworkError'
+const unreachable = (error: (Caught & { readonly name?: string; readonly status?: number }) | null | undefined): boolean => error?.name === 'TypeError' || error?.name === 'NetworkError' || error?.code === 'host_timeout'
   || /^LOG_SERVICE_UNREACHABLE/u.test(String(error?.message ?? '')) || [502, 503, 504].includes(error?.status ?? 0)
   || (typeof navigator !== 'undefined' && navigator.onLine === false);
 
@@ -258,7 +260,7 @@ export function pageDerive(derive: PageDeriveSetting): DeriveOptions | null {
  * The page's log as its host knows it, and who the caller is to the page.
  */
 export async function fetchPageLog(base: string | URL, { fetch: doFetch = fetch, signal }: { readonly fetch?: typeof fetch; readonly signal?: AbortSignal } = {}): Promise<PageLogInfo> {
-  return (await readJson(await doFetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) }))) as PageLogInfo;
+  return (await readJson(await createPageFetch({ fetch: doFetch, signal })(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store' }))) as PageLogInfo;
 }
 
 // The standard builders program: no writer supplies a replay verdict (Chronolog's has no `prove`).
@@ -751,7 +753,8 @@ export async function openLogPage({
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
   // Chronolog marks hash-addressed public content GETs cacheable.
-  const pageFetch: typeof fetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
+  const asking = createPageFetch({ fetch: doFetch, signal });
+  const pageFetch: typeof fetch = (input, init = {}) => asking(input, { credentials: 'same-origin', cache: 'no-store', ...init });
   // Bind a log invite to an email address on the host (`admission.invite` with an email binding)
   const inviteEmail: InviteEmail = givenInviteEmail ?? (async (body: Parameters<InviteEmail>[0]) => (await readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -1360,6 +1363,11 @@ export async function openLogPage({
         await keepInStep(firstSeal ? { ...page, homeSeal: firstSeal } : page);
       })(),
     ]).then(() => ({ failures: failures.slice() }));
+    // A join that others never counted leaves this device in without a key: it joins again
+    if (account && !page.invite && !allPublic(genesis)) void step('join-again', () => joinAgainWithoutKeys(app, async () => {
+      const displayName = await names.joinName();
+      await app.join({ accountId: account, attestation: await signIn(), ...(displayName !== undefined ? { displayName } : {}) });
+    }));
     let handoverDone: Promise<void> | null = null;
     const finishHandover = async () => {
       handoverDeferred = false;

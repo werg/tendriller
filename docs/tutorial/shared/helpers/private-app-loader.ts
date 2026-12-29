@@ -279,11 +279,21 @@ export async function readDecryptedPublications(session: PageSession): Promise<P
 
 /**
  * Wait until at least one decrypted publication is available in the group's `tendriller.releases` topic
- * (or until `timeoutMs` elapses). Emits status hints via `onStatus` while waiting for admission/sync.
+ * (or until `timeoutMs` elapses). Emits status hints via `onStatus` while waiting for admission/sync,
+ * and what goes wrong meanwhile via `onTrouble`: a list that fails or gets no answer, a sync that failed.
  */
 export async function waitForEncryptedPublication(
   session: PageSession,
-  { timeoutMs = 60_000, onStatus }: { timeoutMs?: number; onStatus?: (hint: string) => void } = {},
+  { timeoutMs = 60_000, onStatus, onTrouble, probeMs = 5_000, answerMs = 15_000 }: {
+    timeoutMs?: number;
+    /** `waits`: only a person or another device can end this wait. */
+    onStatus?: (hint: string, waits: boolean) => void;
+    onTrouble?: (error: unknown) => void;
+    /** How often it looks without being told of a change: a change that nobody reported is found then. */
+    readonly probeMs?: number;
+    /** After how long the Worker's answer is no longer waited for. */
+    readonly answerMs?: number;
+  } = {},
 ): Promise<Publications | null> {
   return new Promise(resolve => {
     let settled = false;
@@ -304,21 +314,38 @@ export async function waitForEncryptedPublication(
       do {
         dirty = false;
         try {
-          const { publicationsByGroup, ...listCtx } = await readPrivateList(session);
+          // An answer that never comes must not stop the next look
+          let late: ReturnType<typeof setTimeout> | undefined;
+          const { publicationsByGroup, ...listCtx } = await Promise.race([
+            readPrivateList(session),
+            new Promise<never>((_, reject) => { late = setTimeout(() => reject(Object.assign(new Error('The page’s Worker did not answer'), { code: 'OWNER_UNREACHABLE' })), answerMs); }),
+          ]).finally(() => clearTimeout(late));
           const idCtx = resolveIdentityContext(session, listCtx);
           if (resolveEncryptedBranch({ publicationsByGroup, ...idCtx, fragmentBranch: parseFragmentBranch() })) {
             finish(publicationsByGroup);
           }
-        } catch { /* Retry when state or connectivity changes. */ }
+        } catch (error) {
+          // The next look, by a change or by the clock, tries again
+          if (!settled) onTrouble?.(error);
+        }
       } while (dirty && !settled);
       checking = false;
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
     submit(() => clearTimeout(timer));
+    const looking = setInterval(() => { void probe(); }, probeMs);
+    submit(() => clearInterval(looking));
     // A release becomes readable only through a fold (onChange: new facts, or the group key that
     // decrypts them), a status change or an admission step; each one probes again.
     submit(session.onChange?.(probe));
-    submit(session.onStatus?.(probe));
+    let told: string | null = null;
+    const syncTrouble = (status: { readonly syncError?: string | null } | null | undefined): void => {
+      const error = status?.syncError ?? null;
+      if (error !== told && error && !settled) onTrouble?.(new Error(error));
+      told = error;
+    };
+    submit(session.onStatus?.(status => { syncTrouble(status as { syncError?: string | null }); void probe(); }));
+    syncTrouble(session.status as { syncError?: string | null } | undefined);
     submit(session.extensions?.subscribe?.(value => {
       const message = value as { topic?: unknown; state?: { phase?: string; waitingForKeys?: boolean; approval?: ApprovalNeeded | null } } | null | undefined;
       if (message?.topic !== 'admission') return;
@@ -331,7 +358,7 @@ export async function waitForEncryptedPublication(
         removed: 'This browser was removed from the page.',
       };
       const hint = hints[key ?? ''];
-      if (hint) onStatus?.(hint);
+      if (hint) onStatus?.(hint, key !== 'waiting-keys');
       void probe();
     }));
     const abort = () => finish(null);

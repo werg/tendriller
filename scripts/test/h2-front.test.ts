@@ -66,3 +66,30 @@ test('brotli is asked for first only where the measured build holds a copy, as p
   assert.equal(await asked('/_tendril/sdk/chunks/y.mjs'), 'gzip, deflate, br');
   assert.equal(await asked('/_tendril/sdk/chunks/x.mjs', 'gzip'), 'gzip');
 });
+
+test('a host can be made slow or faulty for some requests', async t => {
+  const { key, cert } = await localhostCertificate();
+  const upstream = https.createServer({ key, cert }, (req, res) => { req.resume(); res.end('answer'); });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const address = upstream.address();
+  assert.ok(address && typeof address === 'object');
+  const front = await startH2Front({ upstreamPort: address.port });
+  const client = http2.connect(`https://localhost:${front.port}`, { rejectUnauthorized: false });
+  t.after(async () => { client.destroy(); await front.close(); upstream.close(); upstream.closeAllConnections(); });
+  const get = async (path: string): Promise<{ status: number; ms: number }> => {
+    const began = performance.now(), stream = client.request({ ':path': path });
+    stream.end();
+    const [headers] = await once(stream, 'response') as [http2.IncomingHttpHeaders];
+    for await (const _ of stream);
+    return { status: Number(headers[':status']), ms: performance.now() - began };
+  };
+  let silent = 1;
+  front.setHost({ takesMs: path => (path === '/slow' ? 120 : 0), fault: path => (path === '/busy' ? 503 : path === '/lost' && silent-- > 0 ? 'silent' : undefined) });
+  assert.ok((await get('/slow')).ms >= 115);
+  assert.equal((await get('/busy')).status, 503);
+  assert.equal(await Promise.race([get('/lost').then(() => 'answered'), new Promise(resolve => setTimeout(resolve, 150, 'nothing'))]), 'nothing');
+  assert.equal((await get('/lost')).status, 200, 'only as long as the fault lasts');
+  front.setHost(null);
+  assert.equal((await get('/busy')).status, 200);
+});
