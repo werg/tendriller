@@ -349,6 +349,22 @@ it('a page that was a Home is not opened to assistants again, and one becoming a
   expect(await only()).toEqual([]);
 });
 
+it('tells an assistant a reference, not the words of a fault of the service', async () => {
+  const a = await connect(ownerOf(await create()), 'picked');
+  const broken = { ...settings, ACCOUNTS: new Proxy(env.ACCOUNTS, { get: (db, key) => {
+    if (key === 'prepare') return (sql: string) => { if (sql.includes('LEFT JOIN mcp_connections')) throw new Error('D1_ERROR: no such column: secret_column: SQLITE_ERROR'); return db.prepare(sql); };
+    const value = Reflect.get(db, key) as unknown;
+    return typeof value === 'function' ? value.bind(db) : value;
+  } }) } as Env;
+  const request = new Request(ISSUER + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + a.token, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.19.0.1' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_tendrils', arguments: {} } }) });
+  const answer = await (await route(request, broken)).text();
+  expect(answer).not.toContain('secret_column');
+  expect(answer).toMatch(/Application connection unavailable \(reference [0-9a-f]{8}\)/u);
+  // What is refused on purpose keeps its words
+  expect((await a.tool('agents_list', { applicationId: 'f'.repeat(64) })).error).toContain('This assistant may not use that page');
+});
+
 it('names an assistant after its client, and numbers it while the name is taken', () => {
   expect(assistantHandle('Claude', new Set())).toBe('claude');
   expect(assistantHandle('Claude Code', new Set(['claude-code']))).toBe('claude-code-2');

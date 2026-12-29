@@ -6,6 +6,7 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import { ContractError } from '../../contract/index.ts';
 import { isStopError, type StoppedCommand } from '../../contract/page-stops.ts';
+import { fault, knownCode } from './mcp-errors';
 import { HttpError } from './http';
 
 /** What V8 says in a Worker about any program a page brings. */
@@ -28,13 +29,12 @@ export function readsBehind(app: LogApplicationSession): string | null {
 
 /**
  * `error` with its own code and words: the caller acts for a member of the page, and "Internal server
- * error" would leave them nothing to act on.
+ * error" would leave them nothing to act on. A fault of this service is told only by its reference.
  */
 export function namedError(error: unknown): unknown {
   if (!(error instanceof Error) || error instanceof HttpError || error instanceof ContractError) return error;
-  const own = (error as { code?: unknown }).code;
-  if (typeof own !== 'string') console.error('hosted call failed', error);
-  const code = typeof own === 'string' ? own : 'mcp_error';
+  const code = knownCode(error);
+  if (code === null) return fault(error);
   return new HttpError(code.endsWith('not_found') ? 404 : 409, code, error.message || code);
 }
 
