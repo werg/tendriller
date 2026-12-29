@@ -1080,10 +1080,10 @@ export function homeExtensions(
   async function letIn(): Promise<{ letIn: number; unlinked: string[]; failed: { id: string; message: string }[] }> {
     if (!assistants) throw refused('ASSISTANTS_UNAVAILABLE', 'This is not available here.');
     const unlinked: string[] = [], failed: { id: string; message: string }[] = [];
-    let count = 0, grants: readonly string[] = [], after: string | null | undefined = '';
+    let count = 0, at = 0, grants: readonly string[] = [], after: string | null | undefined = '';
     do {
-      const { grants: unseen = [], pages: waiting = [], next }: AssistantsAnswer = await assistants({ after });
-      grants = after === '' ? unseen : grants;
+      const { at: asked = 0, grants: unseen = [], pages: waiting = [], next }: AssistantsAnswer = await assistants({ after });
+      if (after === '') { grants = unseen; at = asked; }
       for (const { id, accounts } of waiting) {
         try {
           const done = await actOn(id, ({ page }) => letAssistantsIn(page, accounts));
@@ -1096,10 +1096,15 @@ export function homeExtensions(
       }
       after = next;
     } while (after);
-    if (grants.length && !failed.length) await assistants({ grants });
+    if (grants.length && !failed.length) await assistants({ grants, at });
     return { letIn: count, unlinked, failed };
   }
   let lettingIn: ReturnType<typeof letIn> | null = null;
+  /** One run at a time; whoever asks during one gets a run of their own after it, since the choice may have changed. */
+  const letInNext = () => {
+    const run: ReturnType<typeof letIn> = (lettingIn ?? Promise.resolve()).then(letIn, letIn).finally(() => { if (lettingIn === run) lettingIn = null; });
+    return (lettingIn = run);
+  };
 
   /** One run at a time. */
   let leaving: { readonly whole: ReturnType<typeof leave>; readonly forgotten: ReturnType<typeof leave> } | null = null;
@@ -1290,7 +1295,7 @@ export function homeExtensions(
       },
       /** The host keeps no key from now on (`leave`): answers once it holds none, or with `wait` once every page has its new keys. */
       'hostKeys.leave': (options?: { wait?: boolean }) => leaveHost(options),
-      'homeAssistants.letIn': () => (lettingIn ??= letIn().finally(() => { lettingIn = null; })),
+      'homeAssistants.letIn': letInNext,
       /**
        * Link a page to Home: a new secret for its log (or the one Home keeps for it at the same
        * origin), kept in Home's access group. The page's administrator enrolls the keyring it derives.

@@ -18,7 +18,7 @@
 import { accountSubject, pageGrantsTo } from './log-authority';
 import { activeGrant, scopesOf } from './accounts/oauth-data';
 import { addActivity } from './activity';
-import { AGENT_HANDLE_RE, isGenericAgentHandle, notifyRosterChanged, pageAgents } from './agent-grants';
+import { AGENT_HANDLE_RE, isGenericAgentHandle, notifyRosterChanged, pageAgents, reconcilePrimaryAgent } from './agent-grants';
 import { selectedApplication } from './application';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
 import { centralAccessStatus } from './central-access';
@@ -26,7 +26,8 @@ import { accountHostKeys } from './host-keys';
 import type { Env } from './env';
 import { HttpError, json, readJson } from './http';
 import { pageLogParanoid, pageLogRegisters } from './log-service';
-import { newHostedDevice } from './mcp-log-session';
+import { endEventSubscriptions } from './mcp-events';
+import { deleteHostedDevice, newHostedDevice } from './mcp-log-session';
 import { APP_ID, CONNECTED_PAGE_LIMIT, mcpOAuth, string, type ConnectedApp } from './mcp-shared';
 import type { OAuthConfig } from './accounts/oauth-support';
 import { requireWritesOpen } from './service-state';
@@ -115,16 +116,16 @@ export function assistantHandle(clientName: string, taken: ReadonlySet<string>):
   }
 }
 
-/** Refuse one page more than the owner's plan connects assistants to. */
-export async function requireAssistantPageRoom(t: Tendril, accountId: string): Promise<void> {
-  if (t.db.one('SELECT 1 AS x FROM mcp_connections LIMIT 1')) return;
+/** Refuse one page more than the owner's plan connects assistants to. Answers how many it allows; null: any number, or this page counts already. */
+export async function requireAssistantPageRoom(t: Tendril, accountId: string): Promise<number | null> {
+  if (t.db.one('SELECT 1 AS x FROM mcp_connections LIMIT 1')) return null;
   const ent = await getAccountEntitlements(t.env, accountId, t.now());
   const limit = ent.quotas.mcpPages;
-  if (limit === null) return;
+  if (limit === null) return null;
   const row = await t.env.ACCOUNTS.prepare('SELECT COUNT(DISTINCT page_id) AS n FROM mcp_connections WHERE account_id=? AND page_id!=?')
     .bind(accountId, t.tid).first<{ n: number }>();
   const used = row?.n ?? 0;
-  if (used < limit) return;
+  if (used < limit) return limit;
   throw quotaError({
     env: t.env,
     quota: 'mcp_pages',
@@ -171,7 +172,7 @@ async function connectAssistant(t: Tendril, accountId: string, grantId: string):
   if (central.state === 'off' && hostKeys === 'kept') {
     throw new HttpError(409, 'page_keeps_own_key', 'The owner turned central access off for this page, so no assistant is connected to it on its own. They can connect this one on the page, under Page options, Agents & MCP.');
   }
-  await requireAssistantPageRoom(t, accountId);
+  const limit = await requireAssistantPageRoom(t, accountId);
   const applicationId = selectedApplication(t).id, now = t.now();
   const clientName = oauth!.clients.find(client => client.id === grant.client_id)?.name ?? 'Assistant';
   const { publicKeyHex, sealed } = await newHostedDevice(grant.wrap_public_key, `${t.tid}:${applicationId}:${grantId}`);
@@ -189,16 +190,42 @@ async function connectAssistant(t: Tendril, accountId: string, grantId: string):
     t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
     return held()!;
   });
-  await t.env.ACCOUNTS.prepare(`INSERT INTO mcp_connections(page_id,grant_id,account_id,application_id,handle,public_key,label,created_at,picked)
-    VALUES(?,?,?,?,?,?,?,?,0) ON CONFLICT(page_id,grant_id) DO NOTHING`)
-    .bind(t.tid, grantId, accountId, applicationId, connection.handle, connection.public_key, connection.label, connection.created_at).run();
-  return connection;
+  // Asked again as it is written: meanwhile the owner may have taken it off, or other pages the last place of the plan
+  const [, written] = await t.env.ACCOUNTS.batch<{ connected: number }>([
+    t.env.ACCOUNTS.prepare(`INSERT INTO mcp_connections(page_id,grant_id,account_id,application_id,handle,public_key,label,created_at,picked)
+      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,0 WHERE NOT EXISTS(SELECT 1 FROM mcp_page_opt_outs WHERE page_id=?1 AND grant_id=?2)
+        AND (?9 IS NULL OR (SELECT COUNT(DISTINCT page_id) FROM mcp_connections WHERE account_id=?3 AND page_id!=?1)<?9)
+      ON CONFLICT(page_id,grant_id) DO NOTHING`)
+      .bind(t.tid, grantId, accountId, applicationId, connection.handle, connection.public_key, connection.label, connection.created_at, limit),
+    t.env.ACCOUNTS.prepare('SELECT 1 AS connected FROM mcp_connections WHERE page_id=? AND grant_id=?').bind(t.tid, grantId),
+  ]);
+  if (written!.results.length > 0) return connection;
+  forgetConnection(t, grantId, { by: `mcp:${grantId}`, key: connection.public_key });
+  if (limit !== null) await requireAssistantPageRoom(t, accountId);
+  throw refused();
+}
+
+/** End an assistant's connection on this page: its sealed key, device state and event subscriptions. `key`: only the connection with this key. */
+export function forgetConnection(t: Tendril, grantId: string, { by, key }: { readonly by: string; readonly key?: string }): boolean {
+  return t.transaction(() => {
+    const held = t.db.one<{ handle: string; public_key: string }>('SELECT handle,public_key FROM mcp_connections WHERE grant_id=?', grantId);
+    if (!held || (key !== undefined && held.public_key !== key)) return false;
+    t.db.run('DELETE FROM mcp_connections WHERE grant_id=?', grantId);
+    deleteHostedDevice(t, grantId);
+    endEventSubscriptions(t, grantId);
+    reconcilePrimaryAgent(t);
+    addActivity(t, { kind: 'mcp_disconnect', summary: `Disconnected hosted MCP agent @${held.handle}`, by });
+    t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
+    return true;
+  });
 }
 
 /** An assistant of the account, as the page's owner sees it on the page. */
 export interface PageAssistant {
   readonly id: string; readonly client_id: string; readonly client_name: string; readonly scope: string; readonly wrap_public_key: string;
   readonly created_at: number; readonly expires_at: number;
+  /** The handle it would get here. */
+  readonly handle: string;
   /** Why it may use this page; null: it may not. */
   readonly access: ConnectedApp['access'] | null;
   /** The owner took it off this page. */
@@ -212,13 +239,16 @@ export async function pageAssistants(t: Tendril, oauth: OAuthConfig, accountId: 
         EXISTS(SELECT 1 FROM mcp_page_opt_outs o WHERE o.page_id=t.id AND o.grant_id=g.id) AS off
       FROM integration_oauth_grants g JOIN tendrils t ON t.id=? LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=g.id
       WHERE g.account_id=? AND g.resource=? AND ${LIVE} ORDER BY g.created_at DESC LIMIT 50`)
-      .bind(t.tid, accountId, oauth.resource, Date.now()).all<Omit<PageAssistant, 'client_name' | 'access' | 'taken_off'> & { picked: number | null; made: number; may: number; off: number }>(),
+      .bind(t.tid, accountId, oauth.resource, Date.now()).all<Omit<PageAssistant, 'client_name' | 'handle' | 'access' | 'taken_off'> & { picked: number | null; made: number; may: number; off: number }>(),
     centralAccessStatus(t),
   ]);
   const connectsAlone = central.state !== 'off' || await accountHostKeys(t.env, accountId) !== 'kept';
+  const name = (clientId: string) => oauth.clients.find(client => client.id === clientId)?.name;
+  const taken = new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase()));
   return results.map(({ picked, made, may, off, ...row }) => ({
     ...row,
-    client_name: oauth.clients.find(client => client.id === row.client_id)?.name ?? row.client_id,
+    client_name: name(row.client_id) ?? row.client_id,
+    handle: assistantHandle(name(row.client_id) ?? 'assistant', taken),
     access: picked === 1 ? 'picked' : may !== 1 || picked === null && !connectsAlone ? null : made === 1 ? 'made_by_assistant' : 'all_pages',
     taken_off: off === 1,
   }));
@@ -270,24 +300,24 @@ const PAGES_PER_REQUEST = 40;
 /**
  * `GET|POST account/assistants` on the account's Home, for its owner's browser: the pages where an
  * assistant that may use them waits to be let in.
- * `GET ?after=`: `{ grants, pages: [{ id, accounts }], next }`; `grants` are the ones not looked at since they
+ * `GET ?after=`: `{ at, grants, pages: [{ id, accounts }], next }`; `grants` are the ones not looked at since they
  * were connected or given more, and with none there is nothing to do.
- * `POST { grants }`: Home let them in everywhere it could.
+ * `POST { grants, at }`: Home let them in everywhere it could, as things were at `at`.
  */
 export async function handleAssistants(t: Tendril, req: Request, accountId: string): Promise<Response> {
   const headers = { 'Cache-Control': 'no-store' }, now = Date.now(), db = t.env.ACCOUNTS;
-  const unseen = `g.account_id=? AND g.let_in_at IS NULL AND ${LIVE}`;
+  const unseen = `g.account_id=? AND COALESCE(g.let_in_at,0)<=g.access_at AND ${LIVE}`;
   if (req.method === 'POST') {
-    const { grants } = await readJson<{ grants?: unknown }>(req, 16 * 1024);
-    if (!Array.isArray(grants) || grants.length > 100) throw new HttpError(400, 'bad_request', 'Expected { grants }');
+    const { grants, at } = await readJson<{ grants?: unknown; at?: unknown }>(req, 16 * 1024);
+    if (!Array.isArray(grants) || grants.length > 100 || !Number.isSafeInteger(at) || (at as number) > now) throw new HttpError(400, 'bad_request', 'Expected { grants, at }');
     const ids = grants.map(id => string(id, 128));
-    if (ids.length) await db.batch(ids.map(id => db.prepare('UPDATE integration_oauth_grants SET let_in_at=? WHERE id=? AND account_id=?').bind(now, id, accountId)));
+    if (ids.length) await db.batch(ids.map(id => db.prepare('UPDATE integration_oauth_grants SET let_in_at=? WHERE id=? AND account_id=?').bind(at, id, accountId)));
     return json({ ok: true }, 200, headers);
   }
   if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed', 'GET or POST.');
   const after = new URL(req.url).searchParams.get('after') ?? '';
   const grants = (await db.prepare(`SELECT g.id FROM integration_oauth_grants g WHERE ${unseen} LIMIT 100`).bind(accountId, now).all<{ id: string }>()).results.map(row => row.id);
-  if (!grants.length) return json({ grants, pages: [], next: null }, 200, headers);
+  if (!grants.length) return json({ at: now, grants, pages: [], next: null }, 200, headers);
   const { results } = await db.prepare(`SELECT DISTINCT t.id FROM integration_oauth_grants g JOIN tendrils t ON t.owner_account=g.account_id
     LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=g.id
     WHERE ${unseen} AND t.state='active' AND t.log_id IS NOT NULL AND t.id>? AND ${MAY_USE} ORDER BY t.id LIMIT ?`)
@@ -297,7 +327,7 @@ export async function handleAssistants(t: Tendril, req: Request, accountId: stri
     if (!response.ok) throw new HttpError(503, 'page_unavailable', 'One of your pages did not answer. Try again.');
     return { id, ...await response.json<{ accounts: { accountId: string; role: string }[] }>() };
   }));
-  return json({ grants, pages: pages.filter(p => p.accounts.length > 0), next: results.length === PAGES_PER_REQUEST ? results.at(-1)!.id : null }, 200, headers);
+  return json({ at: now, grants, pages: pages.filter(p => p.accounts.length > 0), next: results.length === PAGES_PER_REQUEST ? results.at(-1)!.id : null }, 200, headers);
 }
 
 /**
@@ -305,20 +335,20 @@ export async function handleAssistants(t: Tendril, req: Request, accountId: stri
  * with it at once (the index no longer names them); each page then forgets its own part.
  */
 export async function setPageAccess(env: Env, accountId: string, grantId: string, access: PageAccess, waitUntil?: (work: Promise<unknown>) => void): Promise<boolean> {
-  const changed = await env.ACCOUNTS.prepare(`UPDATE integration_oauth_grants SET page_access=?, let_in_at=CASE WHEN page_access=? THEN let_in_at ELSE NULL END
-    WHERE id=? AND account_id=? AND revoked_at IS NULL`).bind(access, access, grantId, accountId).run();
+  const changed = await env.ACCOUNTS.prepare(`UPDATE integration_oauth_grants SET access_at=CASE WHEN page_access=?1 THEN access_at ELSE ?2 END, page_access=?1
+    WHERE id=?3 AND account_id=?4 AND revoked_at IS NULL`).bind(access, Date.now(), grantId, accountId).run();
   if ((changed.meta.changes ?? 0) === 0) return false;
   if (access === 'all') return true;
   const { results } = await env.ACCOUNTS.prepare(`DELETE FROM mcp_connections WHERE grant_id=? AND account_id=? AND picked=0
-    AND page_id NOT IN (SELECT id FROM tendrils WHERE made_by_assistant=1) RETURNING page_id`).bind(grantId, accountId).all<{ page_id: string }>();
+    AND page_id NOT IN (SELECT id FROM tendrils WHERE made_by_assistant=1) RETURNING page_id,public_key`).bind(grantId, accountId).all<{ page_id: string; public_key: string }>();
   const forget = (async () => {
     for (let at = 0; at < results.length; at += 10) {
-      await Promise.all(results.slice(at, at + 10).map(async ({ page_id }) => {
+      await Promise.all(results.slice(at, at + 10).map(async ({ page_id, public_key }) => {
         const response = await env.TENDRIL.get(env.TENDRIL.idFromName(page_id)).fetch(new Request('https://tendril.internal/account/mcp-disconnect', {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-account-id': accountId }, body: JSON.stringify({ grant_id: grantId, with_access: true }),
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'x-account-id': accountId }, body: JSON.stringify({ grant_id: grantId, with_access: true, public_key }),
         }));
         await response.body?.cancel();
-        // 404: the page never kept it, or forgot it already
+        // 404: the page never kept it, forgot it already, or its owner has connected it there themselves since
         if (!response.ok && response.status !== 404) console.error('A page kept an assistant it no longer serves', page_id, response.status);
       }));
     }

@@ -10,7 +10,7 @@
     "0053_plan_recut.sql": "96ddbde6041874d1ecea5f97da148cf4b4eb081ae7d261f151fbe79d077c20c2",
     "0054_cloud_agents.sql": "35c848fa182c2d79631291fd595f2efa1d308b01438083af7edfda2ed18c8302",
     "0055_page_ai.sql": "a33f75258805a1754d42583eabfe34b70e8a28a66a79856c0d8dac38ab17b2d8",
-    "0057_assistant_page_access.sql": "63048089ec6b189148bc2857c096d5d58dce3058790a23b4136d3eb4f098e67a"
+    "0057_assistant_page_access.sql": "7e1c5d801cf2a1da74c7e206b5cc2ad354e3c0a80a8a679ed06f29ce64f80f2b"
   },
   "dropped": {}
 }

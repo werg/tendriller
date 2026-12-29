@@ -43,9 +43,9 @@ export interface ShareAgentsSharedState {
   platformsUrl: string;
   mcpGrants: {
     configured: boolean;
-    /** `access`: why it may use this page (null: it may not); `taken_off`: the owner took it off here. */
+    /** `access`: why it may use this page (null: it may not); `taken_off`: the owner took it off here; `handle`: what it would be called here. */
     grants: Array<{ id: string; client_id: string; client_name: string; wrap_public_key: string;
-      access?: 'picked' | 'made_by_assistant' | 'all_pages' | null; taken_off?: boolean }>;
+      handle?: string; access?: 'picked' | 'made_by_assistant' | 'all_pages' | null; taken_off?: boolean }>;
     connections: Array<{ grant_id: string; handle: string; label: string }>;
     /** The address an assistant is given to connect, and where the owner chooses what each may use. */
     connector?: string;
@@ -1248,9 +1248,8 @@ export function createAgentsModal(
         });
         actions.append(discBtn);
       } else if (api.agents?.canConnectMcp) {
-        const defaultHandle = (grant.client_name || grant.client_id || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^[^a-z]+|-+$/g, "") || "assistant";
         const handleInput = el("input", undefined, "input");
-        handleInput.type = "text"; handleInput.value = mcpHandleDrafts.get(grant.id) ?? defaultHandle.slice(0, 32);
+        handleInput.type = "text"; handleInput.value = mcpHandleDrafts.get(grant.id) ?? grant.handle ?? "assistant";
         handleInput.placeholder = "handle (e.g. chatgpt)";
         handleInput.setAttribute("aria-label", `Handle for ${grant.client_name || grant.client_id}`);
         handleInput.style.flex = "1"; handleInput.style.minWidth = "120px";

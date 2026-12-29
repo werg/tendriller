@@ -124,7 +124,7 @@ test.beforeAll(async () => {
               configured: true,
               connector: 'https://service.test/mcp',
               manage: 'https://service.test/oauth/connections',
-              grants: window.assistants ?? [{ id: 'og_1', client_id: 'chatgpt', client_name: 'ChatGPT', wrap_public_key: 'd'.repeat(64), access: mcpConnected ? 'picked' : null, taken_off: false }],
+              grants: window.assistants ?? [{ id: 'og_1', client_id: 'chatgpt', client_name: 'ChatGPT', handle: 'chatgpt', wrap_public_key: 'd'.repeat(64), access: mcpConnected ? 'picked' : null, taken_off: false }],
               connections: mcpConnected ? [{ grant_id: 'og_1', handle: 'chatgpt', label: 'Notes' }] : [],
             });
           }

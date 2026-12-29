@@ -28,8 +28,9 @@ service access to the private topics included in that OAuth grant. The public
     change it at `/oauth/connections`, or in Home under Connections. An assistant
     connected before this choice existed has only the pages picked for it.
   - Neither reaches Home, a team's page, or a Paranoid page. **All my pages** also
-    stops for an account that uses **Only I hold the key**, and neither lets an
-    assistant into a page whose owner turned central access off for it. The owner
+    stops for an account that uses **Only I hold the key**. Where the host does keep
+    the account's keys, neither lets an assistant into a page whose owner turned
+    central access off for that page. The owner
     can still connect it to such a page on the page itself (never on a Paranoid one).
   - An assistant the owner took off a page stays off, whatever the choice, until
     they connect it there again.
@@ -43,7 +44,7 @@ service access to the private topics included in that OAuth grant. The public
   attestation of that account. A device that governs the page gives the account its
   role (writer, or reader for a read-only connection): the page as the owner opens
   it, or their Home, which does it for the pages nobody opens
-  (`session/log-assistants.ts`). Until then its calls answer `page_not_open_yet`
+  that are linked to it (`session/log-assistants.ts`). Until then its calls answer `page_not_open_yet`
   and say what to open. The host's central access key then seals it the page's keys.
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the signing seed with the token's key, opens the

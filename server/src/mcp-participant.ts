@@ -17,16 +17,16 @@ import type { LogApplicationSession, LogOperation } from '@chronolog/peer-sessio
 import type { BytesStore } from '@chronolog/peer-session';
 import { readHistoryEvents } from '../../contract/history-events.ts';
 import { activeGrant } from './accounts/oauth-data';
-import { noteAssistantChoice, pageAssistants, requireAssistantPageRoom } from './assistant-access';
+import { forgetConnection, noteAssistantChoice, pageAssistants, requireAssistantPageRoom } from './assistant-access';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
-import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, validAgentHandle } from './agent-grants';
+import { notifyRosterChanged, pageAgents, validAgentBio, validAgentHandle } from './agent-grants';
 import { selectedApplication } from './application';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { unbase64url } from './mcp-crypto';
 import type { UpstreamContext } from '../../contract/source-upstreams.ts';
 import { withHostedUpstreams } from './source-upstreams';
-import { deleteHostedDevice, hostedReducerSandbox, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession } from './mcp-log-session';
+import { hostedReducerSandbox, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, missingFileApproval, rawAccessAllowed, validComputerInput, writtenFiles } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.ts';
 import { allPublic, readersOf } from '../../contract/topic-readers.ts';
@@ -41,7 +41,7 @@ import {
   isSandboxMcpTool,
   sandboxMcpToolAccess,
 } from '../../contract/sandbox-mcp.ts';
-import { changeEventSubscription, endEventSubscriptions } from './mcp-events';
+import { changeEventSubscription } from './mcp-events';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
 import { pageLogId, pageLogParanoid } from './log-service';
 import { pageDefinition } from './log-definition';
@@ -386,7 +386,7 @@ const KEYS_WAIT_MS = 4_000;
 /** Why an assistant that may use the page can't read it yet, or null: nobody who governs the page has let it in, or handed it the keys. */
 function notLetIn(t: Tendril, app: LogApplicationSession): string | null {
   if (!app.can('read')) {
-    return `This page has not let the assistant in yet. It does as soon as the owner opens their Home (${publicBase(t.env)}/home) or this page once; then try again.`;
+    return `This page has not let the assistant in yet. It does as soon as the owner opens their Home (${publicBase(t.env)}/home), or this page if it is not linked to Home; then try again.`;
   }
   const groups = app.session.authority?.latest().registers.groups;
   if (!app.status.awaitingKeys || !groups?.size || [...groups].some(([group, { currentEpoch }]) => app.session.getGroupKey(group, currentEpoch) !== null)) return null;
@@ -474,21 +474,13 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
   const delMatch = /^mcp\/([A-Za-z0-9_-]{1,128})$/.exec(sub);
   if (delMatch && delMatch[1] && m === 'DELETE') {
     const grantId = delMatch[1];
-    const row = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', grantId);
     // One that may use the page and has not called yet is kept off it the same way
-    if (!row && !await t.env.ACCOUNTS.prepare('SELECT 1 AS x FROM integration_oauth_grants WHERE id=? AND account_id=?').bind(grantId, accountId).first()) {
+    if (!t.db.one('SELECT 1 AS x FROM mcp_connections WHERE grant_id=?', grantId) && !await t.env.ACCOUNTS.prepare('SELECT 1 AS x FROM integration_oauth_grants WHERE id=? AND account_id=?').bind(grantId, accountId).first()) {
       throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');
     }
     // First, so that no call connects it again meanwhile
     await noteAssistantChoice(t.env, t.tid, grantId, true);
-    if (row) t.transaction(() => {
-      t.db.run('DELETE FROM mcp_connections WHERE grant_id=?', grantId);
-      deleteHostedDevice(t, grantId);
-      endEventSubscriptions(t, grantId);
-      reconcilePrimaryAgent(t);
-      addActivity(t, { kind: 'mcp_disconnect', summary: `Disconnected hosted MCP agent @${row.handle}`, by: `owner:${accountId}` });
-      t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
-    });
+    forgetConnection(t, grantId, { by: `owner:${accountId}` });
     return json({ disconnected: true, grant_id: grantId });
   }
 

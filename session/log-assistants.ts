@@ -13,13 +13,14 @@ export const AGENTS_GROUP = 'grp:agents';
 const HOSTED_ACCOUNT = /^mcp:/u;
 
 export interface WaitingAssistant { readonly accountId: string; readonly role: 'writer' | 'reader' }
-/** `grants`: the assistants Home has yet to look at; `next`: where the pages go on, if they do. */
+/** `grants`: the assistants Home has yet to look at, as things were at `at`; `next`: where the pages go on, if they do. */
 export interface AssistantsAnswer {
+  readonly at?: number;
   readonly grants?: readonly string[];
   readonly pages?: readonly { readonly id: string; readonly accounts: readonly WaitingAssistant[] }[];
   readonly next?: string | null;
 }
-export type AssistantsRoute = (input: { readonly after: string } | { readonly grants: readonly string[] }) => Promise<AssistantsAnswer>;
+export type AssistantsRoute = (input: { readonly after: string } | { readonly grants: readonly string[]; readonly at: number }) => Promise<AssistantsAnswer>;
 
 /** Give each of `assistants` its role on this page, taking nobody else's away. Answers how many it let in. */
 export async function letAssistantsIn(app: LogApplicationSession, assistants: readonly WaitingAssistant[]): Promise<number> {

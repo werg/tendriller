@@ -3203,7 +3203,8 @@ let assistantsAsked = false;
 function letAssistantsIn() {
   if (assistantsAsked || !session?.extensions || scopeParam !== 'account' || !admissionState?.administrator) return;
   assistantsAsked = true;
-  void (session.extensions.call('homeAssistants.letIn', []) as Promise<{ letIn: number; failed: { id: string; message: string }[] }>).then(({ failed }) => {
+  void (session.extensions.call('homeAssistants.letIn', []) as Promise<{ letIn: number; failed: { id: string; message: string }[] } | undefined>).then(answer => {
+    const failed = answer?.failed ?? [];
     if (!failed.length) return;
     assistantsAsked = false;
     console.warn('Letting assistants in', failed);

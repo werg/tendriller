@@ -135,7 +135,7 @@ None of these is on the page log yet.
 
 ### Hosted MCP
 
-An assistant reaches a page in one of three ways: an assistant made the page, the owner connected it there, or the owner chose **All my pages** for it at sign-in. Home, team pages and Paranoid pages are never part of the first and third. Recommend **Only pages I pick** when any page holds something an assistant should not read. Connecting an assistant admits it as a member sealed to its OAuth grant's key, so it keeps reading after key rotations. Disconnecting removes it from the roster and rotates the key; an administrator device must be online to do that. See the [MCP agent guide](MCP_AGENT_GUIDE.md).
+An assistant reaches a page in one of three ways: an assistant made the page, the owner connected it there, or the owner chose **All my pages** for it at sign-in. Home, team pages and Paranoid pages are never part of the first and third. **Only pages I pick** keeps an assistant from pages that people made and did not connect it to. It does not cover a page that an assistant made: every assistant of the account may use that one, so take each off it that should not. Make a page that no assistant may ever read Paranoid. Connecting an assistant admits it as a member sealed to its OAuth grant's key, so it keeps reading after key rotations. Disconnecting removes it from the roster and rotates the key; an administrator device must be online to do that. See the [MCP agent guide](MCP_AGENT_GUIDE.md).
 
 ## Trust boundaries (say these plainly)
 

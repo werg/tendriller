@@ -147,6 +147,10 @@ describe('the choice at sign-in', () => {
     expect((await connect(owner, 'all')).consent).toMatch(/value="all" required checked/u);
     // A client that reads no page has nothing to choose
     expect((await connect(owner, null, { scope: 'tendrils:list' })).consent).not.toContain('All my pages');
+    // Nor does it get all pages by asking for them all the same
+    const verifier = 'w'.repeat(50), form2 = await (await call('/oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: 'chatgpt', redirect_uri: CLIENTS.chatgpt, resource: RESOURCE,
+      scope: 'applications:write tendrils:list', code_challenge_method: 'S256', code_challenge: await challengeFor(verifier), state: 'state' }), { headers: { Cookie: a.cookie } })).text();
+    expect((await form('/oauth/authorize', a.cookie, { intent: intentIn(form2), decision: 'allow', access: 'all' })).status).toBe(400);
     const refused = await form('/oauth/authorize', a.cookie, { intent: 'x', decision: 'allow', access: 'everything' });
     expect(refused.status).toBeGreaterThanOrEqual(400);
   });
@@ -192,14 +196,15 @@ describe('a private page that follows its owner’s Home', () => {
     expect(wrote.error).toBeNull();
     expect(wrote.value.materialized).toMatchObject({ outcome: 'accepted' });
     // Looked at once: Home has nothing left to do until somebody is connected or given more
-    const unseen = () => env.ACCOUNTS.prepare('SELECT let_in_at FROM integration_oauth_grants WHERE id=?').bind(a.grant).first<number>('let_in_at');
-    expect(await unseen()).toBeGreaterThan(0);
+    const unseen = () => env.ACCOUNTS.prepare('SELECT COALESCE(let_in_at,0)<=access_at AS unseen FROM integration_oauth_grants WHERE id=?').bind(a.grant).first<number>('unseen');
+    expect(await unseen()).toBe(0);
 
     const html = await (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
     expect((await form('/oauth/connections', a.cookie, { intent: intentIn(html), grant_id: a.grant, access: 'picked' })).status).toBe(303);
     expect((await a.tool('query_application', { applicationId, query: 'notes', input: null })).error).toContain('application_not_connected');
     expect(await inDO(p.id, t => t.db.all('SELECT grant_id FROM mcp_connections'))).toEqual([]);
     // The owner's device takes it off the page's log as it opens, and replaces the page's keys
+    expect(await unseen()).toBe(1);
     const back = await open(await enter(p, owner), { store: page.store });
     await back.background;
     await until(back, 'the assistant is gone', () => !back.app.members().some(m => m.accountId === `mcp:${a.grant}`));

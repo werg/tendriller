@@ -83,6 +83,8 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
   // A form without the choice (or one that never offered it) gives nothing beyond the pages they pick
   const access = params.get('access') ?? 'picked';
   if (!isPageAccess(access)) reject('invalid_request', 'Choose which pages this client may use');
+  // "All my pages" only where the form offered it
+  if (access === 'all' && (!(value.scope as string).split(' ').includes('applications:read') || await accountHostKeys(env, browser!.id) !== 'kept')) reject('invalid_request', 'This client cannot use all your pages');
   if (params.get('decision') === 'deny') return authorizationRedirect(config, value.uri as string, value.state as string, { error: 'access_denied' });
   const now = Date.now(), grantId = 'og_' + randomToken(), code = randomToken(), codeHash = await sha256Hex(code);
   const ttl = client!.allowRefresh ? config.grantTtlSeconds : config.accessTokenTtlSeconds;

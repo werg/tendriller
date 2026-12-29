@@ -34,7 +34,7 @@ export function claudeConnectorPage(base: string): Response {
 <h2>Set it up</h2>
 <ol>
 <li>In Claude, open the connector settings. Choose ${name}, or add a custom connector with the address <code>${address}</code>. In Claude Code, run <code>claude mcp add --transport http tendriller ${address}</code>.</li>
-<li>Sign in with your GitHub or Google account when Claude asks, choose which pages it may use and press <strong>Allow access</strong>. With <strong>All my pages</strong>, Claude can read and change every page of yours. With <strong>Only pages I pick</strong>, you connect each page yourself. A new account is free.</li>
+<li>Sign in with your GitHub or Google account when Claude asks, choose which pages it may use and press <strong>Allow access</strong>. With <strong>All my pages</strong>, Claude can read and change every page of yours except your Home, your teams’ pages and pages set to Paranoid. With <strong>Only pages I pick</strong>, you connect each page yourself. A new account is free.</li>
 <li>Pages that Claude makes work at once. To connect another page yourself, open it and go to <strong>Page options</strong>, <strong>Agents &amp; MCP</strong>, <strong>Hosted MCP</strong>. Next to Claude, press <strong>Connect to this page</strong>. Claude can then read the page and make changes on it.</li>
 </ol>
 <h2>Things to ask</h2>
