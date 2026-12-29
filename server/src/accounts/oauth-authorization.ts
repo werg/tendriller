@@ -17,7 +17,7 @@ const descriptions: Record<string, string> = {
   'tendrils:list': 'List pages your account can access, and see when someone writes on them',
   'tendrils:create': 'Create a page for your verified account email',
   'applications:read': 'Read the pages it may use',
-  'applications:write': 'Change the pages it may use, and publish them to everyone who visits',
+  'applications:write': 'Change the pages it may use, and publish them to everyone who visits. On a page it publishes, it can do whatever you can there',
   'pages:publish': 'Publish the pages it may change',
 };
 export function requestedScopes(raw: string | null, permitted: string[]): string[] {
