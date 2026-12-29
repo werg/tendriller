@@ -58,7 +58,7 @@ service access to the private topics included in that OAuth grant. The public
   A release runs as the page, in the browser of whoever opens it. In the owner's it has their session there and the
   page's keys, so code that an assistant publishes can do on that page whatever its owner can: connect an assistant
   again that they took off, for one. It reaches no other page. Taking the assistant off does not take its release back:
-  `tendril page rollback` or a new publication does. The sign-in screen says so in one sentence.
+  publishing the page again does. The sign-in screen says so in one sentence.
 
   It gets no such right when it only reads, when its owner chose the commands it may run, or where several
   people confirm who owns or administers the page. The sign-in screen says that changing includes publishing. A
