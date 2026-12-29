@@ -166,6 +166,22 @@ describe('a page an assistant made', () => {
     await close(page); await close(home);
   });
 
+  it('is begun by its owner’s device where the account makes pages paranoid, as is one that no assistant made', async () => {
+    const h = await create(), owner = ownerOf(h), a = await connect(owner, 'picked');
+    const made = (await a.tool('create_page', { name: 'Diary' })).value as { id: string; application: { id: string } }, manifest = { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'diary' }) };
+    await configured(made.id);
+    const begin = async () => (await a.tool('source_commit', { applicationId: made.application.id, ref: 'refs/heads/main', message: 'First', patch: manifest, operationId: crypto.randomUUID() })).error;
+    const set = (sql: string) => env.ACCOUNTS.prepare(sql).bind(owner.account).run();
+    await set('UPDATE accounts SET default_paranoid=1 WHERE id=?');
+    expect(await begin()).toContain('paranoid_hosted_mcp');
+    expect(await inDO(made.id, t => pageLogId(t))).toBeNull();
+    // A page nobody made for an assistant is its owner's to begin
+    await set('UPDATE accounts SET default_paranoid=0 WHERE id=?');
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET made_by_assistant=0 WHERE id=?').bind(made.id).run();
+    const picks = await connect(owner, 'all');
+    expect((await picks.tool('source_commit', { applicationId: made.application.id, ref: 'refs/heads/main', message: 'First', patch: manifest, operationId: 'x' })).error).toContain('application_uninitialized');
+  });
+
   it('stays closed while it is archived or a team’s, and counts toward the pages of the plan', async () => {
     const a = await connect(ownerOf(await create()), 'picked');
     const made = (await a.tool('create_page', { name: 'Plans' })).value as { id: string; application: { id: string } };

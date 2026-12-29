@@ -83,6 +83,7 @@ Over MCP, the tools `read`, `change` and `manage` take a line of shell in the pa
 
 - `read`, `change` and `manage` run a line such as `rg -l TODO /src | wc -l` or `tendril data query items | jq length`. `tendril help` lists the commands. Only `change` and `manage` keep what a line writes, and only `manage` deletes.
 - `tendril page check` says what is wrong with a page's source by file and line. `tendril page publish` publishes it, `tendril page publish preview` publishes the source branch `preview` beside it, and `tendril page rollback` gives visitors an earlier release again.
+- A page that an assistant made with `create_page` begins with its first `tendril source commit`, which has its `tendril.json`. The assistant can publish it before anybody opened it.
 - `tendril page releases`, `tendril page errors` and `tendril people list` show a page's releases, what went wrong in open browsers and who is on the page.
 - An assistant that may change a page may publish it. One connected before that waits until its owner allows it once, at `/oauth/connections`.
 - The earlier tools stay as they are.
