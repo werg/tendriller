@@ -202,10 +202,9 @@ host capabilities and permissions, not the product name alone:
 Inspect the tools and execution surface available in the **current host**, along
 with authentication, owner-approved application events and the intended thread.
 Report the selected route before presenting an unattended assistant as ready.
-The public setup response's `conversationWake: "not-established"` is a boundary
-notice: the server cannot discover or attest a surrounding host's thread delivery
-from an OAuth grant. Its `conversationGuide` points here on the selected service
-origin.
+Linking an account does not establish delivery: the server cannot discover or
+attest a surrounding host's thread delivery from an OAuth grant. The public setup
+response's `conversationGuide` points here on the selected service origin.
 
 | Actual host capability | Route | Same-conversation claim |
 | --- | --- | --- |
