@@ -6,6 +6,7 @@ import { sealTokenWrapKey, unbase64url, unsealTokenWrapKey } from '../mcp-crypto
 import { activeGrant, cleanup, postOnly, registeredGrant, revokeGrant, type OAuthGrant } from './oauth-data';
 import { requestedScopes } from './oauth-authorization';
 import { redirectRegistered } from './oauth-known-clients';
+import { openClient, openClientHost } from './oauth-open-clients';
 import { checkVerifier, form, oauthJson, randomToken, reject, signAccessToken, text, type OAuthClient, type OAuthConfig } from './oauth-support';
 
 async function clientIdentity(req: Request, params: URLSearchParams, config: OAuthConfig): Promise<OAuthClient> {
@@ -25,7 +26,7 @@ async function clientIdentity(req: Request, params: URLSearchParams, config: OAu
       id = supplied;
     } catch { reject('invalid_client', 'Invalid client authentication', 401); }
   }
-  const client = config.clients.find(value => value.id === id);
+  const client = config.clients.find(value => value.id === id) ?? (openClientHost(config, id) === null ? undefined : openClient(config, id!, '', []));
   if (!client || client.tokenEndpointAuthMethod === 'none' && authorization !== null ||
       client.tokenEndpointAuthMethod === 'client_secret_basic' && (secret === undefined || secret.length < 32 || secret.length > 512 ||
         !safeEqual(await sha256Hex(secret), client.clientSecretSha256!))) reject('invalid_client', 'Invalid client authentication', 401);
@@ -85,7 +86,8 @@ export async function tokenEndpoint(req: Request, env: Env, config: OAuthConfig)
   const type = params.get('grant_type');
   if (type === 'authorization_code') {
     const raw = text(params.get('code'), 'authorization code', 128), hash = await sha256Hex(raw), uri = params.get('redirect_uri');
-    if (!uri || !redirectRegistered(client, uri)) reject('invalid_grant', 'Invalid authorization code or redirect URI');
+    // An open client's callback was checked against its document when the code was issued for it (compared below)
+    if (!uri || !redirectRegistered(client, uri) && openClientHost(config, client.id) === null) reject('invalid_grant', 'Invalid authorization code or redirect URI');
     const code = await env.ACCOUNTS.prepare('SELECT grant_id,redirect_uri,challenge,sealed_wrap_key,expires_at,used_at FROM integration_oauth_codes WHERE hash=?')
       .bind(hash).first<{ grant_id: string; redirect_uri: string; challenge: string; sealed_wrap_key: string | null; expires_at: number; used_at: number | null }>();
     const grant = code && await activeGrant(env, config, code.grant_id);
