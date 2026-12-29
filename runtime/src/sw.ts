@@ -955,12 +955,18 @@ const STATIC_ORIGIN = (() => {
 })();
 let sharedOriginUsed = false;
 
-/** An SDK chunk, named by its content, as the browser's HTTP cache or the shared origin has it; null: ask this page's host. */
+/**
+ * An SDK chunk, named by its content, as the browser's HTTP cache or the shared origin has it; null: ask this page's host.
+ * A response of its own, without the shared origin's address: a module's relative imports go by its response's address,
+ * so they would leave this page's origin, past this worker's cache, and a chunk would run once for each origin.
+ */
 async function fromSharedOrigin(sdkPath: string): Promise<Response | null> {
   if (!sharedOriginUsed || !STATIC_ORIGIN) return null;
   try {
     const response = await fetch(`${STATIC_ORIGIN}/_tendril/sdk/${sdkPath}`, { cache: "force-cache", credentials: "same-origin" });
-    if (response.ok && !response.redirected && /javascript/i.test(response.headers.get("Content-Type") ?? "")) return response;
+    if (response.ok && !response.redirected && /javascript/i.test(response.headers.get("Content-Type") ?? "")) {
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    }
     await response.body?.cancel();
   } catch { /* This page's own host has it too. */ }
   return null;
