@@ -36,7 +36,8 @@ function scheduleUtilityMount(config: TendrilConfig, api: RuntimeApi): void {
       .then(mod => {
         if (typeof mod?.mountUtility === "function") disposeUtility = mod.mountUtility(api, { engaged });
       })
-      .catch(() => {});
+      // The page works without its menu, but nobody should have to guess why there is none
+      .catch(error => console.warn("Tendriller: the page menu did not load", error));
   };
   api.local.onClose(() => {
     started = true;

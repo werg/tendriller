@@ -77,6 +77,23 @@ async function createPage(name: string, intendedOwner = owner.email): Promise<Ha
   return handle;
 }
 
+/** A published page shows its HTML before the runtime, which comes from the shared static origin, has run. */
+const runtimeRan = (page: Page) => page.waitForFunction(() => 'tendril' in window);
+
+/** What a page had when its menu did not come up, without the page's key. */
+async function menuState(page: Page): Promise<string> {
+  const state = await page.evaluate(async () => {
+    const at = window as unknown as { tendril?: { identity?: { role?: string } }; __TENDRIL__?: { sharedRuntimeBase?: string } };
+    const base = at.__TENDRIL__?.sharedRuntimeBase;
+    const load = base ? await import(new URL('utility.mjs', base).href).then(() => 'loads', error => String(error)) : 'no shared runtime';
+    return JSON.stringify({ role: at.tendril?.identity?.role, runtime: Boolean(at.tendril), load, sw: navigator.serviceWorker.controller !== null,
+      menu: document.querySelector('tendril-utility') !== null,
+      buttons: [...document.querySelector('tendril-utility')?.shadowRoot?.querySelectorAll('nav button') ?? []].map(button => [button.getAttribute('aria-label'), (button as HTMLElement).hidden]),
+      resources: performance.getEntriesByType('resource').map(entry => entry.name).filter(name => /utility|tendril\.js/u.test(name)) });
+  });
+  return state.replace(/\/s\/[a-z2-7]+/gu, '/s/…');
+}
+
 async function openHoldingPage(page: Page, handle: Handle) {
   await page.goto(handle.page_url);
   await expect(page.getByRole('heading')).toHaveText(/is getting ready/);
@@ -145,6 +162,9 @@ test('owner claim, reconnect for pushed first publication and live invitations',
     await anonymous.close();
   }
 
+  const said: string[] = [];
+  page.on('console', message => { if (message.type() === 'warning' || message.type() === 'error') said.push(message.text()); });
+  page.on('pageerror', error => said.push(String(error)));
   let connections = 0, checks = 0;
   const messages: Array<string | Buffer> = [];
   await page.routeWebSocket(url => url.pathname.endsWith('/_tendril/publication-ready'), route => {
@@ -170,6 +190,7 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   expect(checks).toBe(1);
   expect((await client(handle).info() as { version?: { current?: number } }).version?.current).toBe(release.version);
 
+  await runtimeRan(page);
   expect(await page.evaluate(() => 'peers' in (window as unknown as { tendril: { host: Record<string, unknown> } }).tendril.host)).toBe(false);
 
   const canonicalBase = await page.evaluate(() => (window as unknown as { tendril: { identity: { base: string } } }).tendril.identity.base);
@@ -177,17 +198,22 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   await expect(page.getByRole('heading')).toHaveText('Second signed release', { timeout: 15_000 });
   await page.reload();
   await expect(page.getByRole('heading')).toHaveText('Second signed release');
+  await runtimeRan(page);
   expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(false);
 
   // Only an explicitly versioned URL retains the old release. Its standard menu
   // must still offer a return to the latest selected release.
   await page.goto(new URL(`_publications/${release.version}/`, canonicalBase).href);
   await expect(page.getByRole('heading')).toHaveText('First signed release');
+  await runtimeRan(page);
   expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(true);
   await page.reload();
   await expect(page.getByRole('heading')).toHaveText('First signed release');
   // The button's name says as well that there is a newer version
-  await page.getByRole('button', { name: /^Page options/ }).click();
+  await page.getByRole('button', { name: /^Page options/ }).click().catch(async error => {
+    console.log(await menuState(page).catch(String), JSON.stringify(said).replace(/\/s\/[a-z2-7]+/gu, '/s/…'));
+    throw error;
+  });
   await page.getByRole('link', { name: 'Open latest version' }).click();
   await expect(page.getByRole('heading')).toHaveText('Second signed release');
 });
