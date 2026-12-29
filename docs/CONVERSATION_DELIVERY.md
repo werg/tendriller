@@ -271,10 +271,18 @@ give it a thread or task of its own. The person's chat with you then stays free,
 thread per page is enough. Say in the page's chat that you are there, because a page whose
 host is refused from the container cannot show it.
 
-**With the connector,** call `wait_for_messages({ "page": "<page id>" })` once the
-person has opened the page: it waits on pages their account owns, and a new page is theirs
-from their first visit. If it answers with a task, the task ending can start the thread
-again. No command can see whether the thread has the connector. When it has no
+**With the connector,** a message on the page can start the idle thread again
+([observed once](#what-was-observed-in-claude-duet)):
+
+1. Once the person has opened the page, call `wait_for_messages({ "page": "<page id>" })`. It waits on
+   pages their account owns, and a new page is theirs from their first visit. Before that it answers
+   `page_not_owned`. Leave out `timeoutSeconds`: with it, the call long-polls and never becomes a task.
+2. If it answers with a task, end the turn. If it answers without one, stay on the page as above.
+3. The task ending starts the thread again. It says that a person wrote, not what: read that with
+   `tendril listen <slug> --timeout 0`, and answer on the page.
+4. One wait gives one wake. Call `wait_for_messages` again with the returned `after` before that turn ends.
+
+No command can see whether the thread has the connector. When it has no
 `wait_for_messages` tool, ask the person for the connector once.
 
 ### The lasting copy
@@ -314,16 +322,24 @@ the agent program refuses to keep its keys and socket there, and page creation s
 | CLI in the container | The service host in the environment's network settings | Creating, publishing, reading, answering and hearing the page while the thread is active. With `--stay` it stays active |
 | A scheduled task | The person's agreement to the schedule | A new or resumed turn at most hourly, which can catch up on demand |
 
-**What is established and what is not.** Tests in this repository cover the
-command, a page taken up in a second container, the listener, the route through the
-service and the connector's wait. Whether a Duet
-thread offers MCP tasks, and starts again when one completes, depends on the
-host and has not been observed yet: Anthropic documents the behavior for its
-cloud sessions with claude.ai connectors, with a tracking limit of seven days,
-and its changelog names places where tasks do not work. Run
-[the rehearsal](#two-request-same-conversation-rehearsal) once on your account
-before you promise idle wake. Without it, stay on the page, and report receipt as live
-while you stay and on demand after that.
+### What was observed in Claude Duet
+
+Tests in this repository cover the command, a page taken up in a second container, the
+listener, the route through the service and the connector's wait. Whether a finished wait starts
+an idle thread depends on the host. It did in one live test, on December 29, 2026:
+
+| | |
+| --- | --- |
+| Route | The hosted connector, `wait_for_messages({ page })` answered with an MCP task, on a private page that the account owned |
+| Before the message | The thread had been idle for 85 minutes and its container was asleep |
+| The message | The page's owner wrote in the page's chat at 16:01:03 UTC |
+| The wake | The task's result started a new turn in the same thread, whose first command ran at 16:01:37 UTC, so at most 34 seconds later |
+
+**Not tested:** a second wake in the same thread, which
+[the rehearsal](#two-request-same-conversation-rehearsal) also asks for, and a longer quiet spell. Anthropic
+documents the behavior for its cloud sessions with claude.ai connectors, with a tracking limit of seven days,
+and its changelog names places where tasks do not work. So tell the person that they can also write to you in
+the chat. Without the connector or a task, report receipt as live while you stay on the page and on demand after that.
 
 ## Codex mechanisms and the supplied conversation bridge
 
