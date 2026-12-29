@@ -106,7 +106,7 @@ const loadKernel = () => Promise.all([import('@chronolog/peer-session/kernel'), 
   .then(([k, source]) => ({ ...k, readPublicSourceTree: source.readPublicSourceTree }));
 const kernel = () => chronolog ??= loadKernel();
 
-export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v7';
+export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v8';
 export const PAGE_LOCK_FORMAT = 'tendriller-page-lock/v1';
 
 const encoder = new TextEncoder();
@@ -512,11 +512,14 @@ async function bundlePage(
       out.set(path, bytes);
     }
   };
-  // Keep shared chunks beside both entries so import.meta.url also resolves copied assets.
-  // Let esbuild assign one content-addressed URL to code needed by both
-  // realms. SDK externals require flat entries with their original base URL.
-  const combined = options.splitting && params.sharedRuntime
-    ? await esbuild.build({ ...options, chunkNames: 'runtime-[name]-[hash]', entryPoints: { page: entries.page, worker: entries.worker } })
+  // Let esbuild assign one content-addressed URL to code that both the page and its Worker need, so a
+  // visit downloads it once. Built apart, a Desktop fetched 2 MB of the session twice. A flat entry
+  // (`compactPage`, `compactWorker`) shares nothing, and SDK externals require flat entries with their
+  // original base URL. A sharedRuntime page keeps its chunks beside both entries, so that
+  // import.meta.url also resolves copied assets.
+  const chunkPrefix = params.sharedRuntime ? 'runtime-' : 'chunks/';
+  const combined = options.splitting && !params.compactPage && !params.compactWorker
+    ? await esbuild.build({ ...options, chunkNames: `${chunkPrefix}[name]-[hash]`, entryPoints: { page: entries.page, worker: entries.worker } })
     : null;
   const [page, worker] = combined ? [combined, combined] : await Promise.all([
     esbuild.build({ ...pageOptions, splitting: options.splitting && !params.compactPage, entryPoints: { page: entries.page } }),
@@ -528,18 +531,23 @@ async function bundlePage(
     const bytes = vfs.get(clean) ?? vfs.get(`/${clean}`);
     return bytes ? decoder.decode(bytes) : '';
   });
-  const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs', lazyTargets);
+  // The Worker names the session's chunks in its first wave. A sharedRuntime page leaves them out
+  const eager = params.sharedRuntime ? [] : sessionChunks(workerOutputs, 'worker.mjs', lazyTargets);
+  const withEager = (files: BuildFiles): void => {
+    if (eager.length) files.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(files.get('worker.mjs'))));
+  };
   if (combined) {
     const combinedFiles: BuildFiles = new Map();
     collectTo(combinedFiles, combined);
-    await groupBundleChunks(combinedFiles, { entries: ['page.mjs', 'worker.mjs'], roots: [['page.mjs'], ['worker.mjs']], esbuild, chunkPrefix: 'runtime-' });
+    withEager(combinedFiles);
+    await groupBundleChunks(combinedFiles, { entries: ['page.mjs', 'worker.mjs'], roots: [['page.mjs'], ['worker.mjs']], esbuild, chunkPrefix });
     mergeMap(combinedFiles);
   } else {
     const pageFiles: BuildFiles = new Map();
     const workerFiles: BuildFiles = new Map();
     collectTo(pageFiles, page);
     collectTo(workerFiles, worker);
-    if (eager.length) workerFiles.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(workerFiles.get('worker.mjs'))));
+    withEager(workerFiles);
     await Promise.all([
       options.splitting && !params.compactPage
         ? groupBundleChunks(pageFiles, { entries: ['page.mjs'], roots: [['page.mjs']], esbuild, chunkPrefix: 'chunks/' })

@@ -272,6 +272,38 @@ test('page-derivation preserves /*! @chronolog-lazy */ imports and rewrites root
   }
 });
 
+test('the page and its Worker load the code they both import from one URL; a flat Worker shares nothing', async () => {
+  const dir = ownedTempDir('page-build-shared-');
+  try {
+    const src = join(dir, 'src');
+    await mkdir(src, { recursive: true });
+    const files: Record<string, string> = {
+      'index.html': '<!doctype html><html><head><meta charset="utf-8"><title>shared</title></head><body></body></html>',
+      'both.mjs': "export const both = () => 'code both of them run';",
+      'page.mjs': "import { both } from './both.mjs'; globalThis.fromPage = both();",
+      'worker.mjs': "import { both } from './both.mjs'; self.fromWorker = both();",
+    };
+    for (const [name, body] of Object.entries(files)) await writeFile(join(src, name), body);
+    const build = async (name: string, params: Record<string, unknown>) => {
+      const out = join(dir, name);
+      await buildPageDirectory(fake({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {}, ...params } }));
+      const boot = JSON.parse(await readFile(join(out, 'tendriller-boot.json'), 'utf8')) as BootHints;
+      const holds = async (path: string) => (await readFile(join(out, path), 'utf8')).includes('code both of them run');
+      const holding = [];
+      for (const path of new Set([...boot.modules, ...boot.workerModules])) if (await holds(path)) holding.push(path);
+      return { boot, holding };
+    };
+    const together = await build('together', {});
+    assert.equal(together.holding.length, 1, `one copy: ${together.holding.join(', ')}`);
+    assert.ok(together.boot.modules.includes(together.holding[0]!) && together.boot.workerModules.includes(together.holding[0]!));
+    const flat = await build('flat', { compactWorker: true });
+    assert.deepEqual(flat.boot.workerModules, ['worker.mjs']);
+    assert.equal(flat.holding.length, 2, 'a flat entry has its own copy');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('groupBundleChunks collapses multi-chunk eager and lazy-subgraph explosions while keeping lazy imports split', async () => {
   const dir = ownedTempDir('page-build-group-');
   try {
@@ -305,9 +337,10 @@ test('groupBundleChunks collapses multi-chunk eager and lazy-subgraph explosions
     await buildPageDirectory(fake({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {} } }));
 
     const boot = JSON.parse(await readFile(join(out, 'tendriller-boot.json'), 'utf8')) as BootHints;
-    // All 4 eager micro-chunks collapse into 1 single group chunk -> boot.modules has exactly 2 entries!
-    assert.equal(boot.modules.length, 2, `expected page.mjs + 1 eager group chunk, got: ${boot.modules.join(', ')}`);
-    assert.match(boot.modules[1], /^chunks\/group-[A-F0-9]+\.mjs$/u);
+    // The 4 eager micro-chunks collapse into the page's own group; e1, which the Worker imports too, keeps
+    // the one URL both load
+    assert.equal(boot.modules.length, 3, `expected page.mjs, its group and the chunk it shares: ${boot.modules.join(', ')}`);
+    assert.equal(boot.modules.filter(path => boot.workerModules.includes(path)).length, 1);
 
     // Lazy session.mjs stays dynamic and its 4 lazy-only micro-chunks collapse into 1 group chunk!
     const pageSrc = await readFile(join(out, 'page.mjs'), 'utf8');
