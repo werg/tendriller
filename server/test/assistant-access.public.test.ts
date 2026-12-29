@@ -160,6 +160,11 @@ describe('a page an assistant made', () => {
     expect(publishingRights(regs(), `acct:${assistant}`).lacking).toEqual([]);
     // Another assistant of the account was let in as the page began
     expect((await other.tool('source_log', { applicationId })).value.commits).toHaveLength(1);
+    // Its app's own topics got their programs from the owner's device as it opened, and hold what people write
+    await write(page, 'eggs');
+    expect(texts(page)).toEqual(['eggs']);
+    await stateNotes(page, { ...h, id: made.id });
+    expect(JSON.stringify((await maker.tool('query_application', { applicationId, query: 'notes', input: null })).value)).toContain('eggs');
     // And its maker goes on
     await commit('bread');
     expect((await maker.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
