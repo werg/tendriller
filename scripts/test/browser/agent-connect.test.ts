@@ -196,7 +196,7 @@ test('an agent on a second machine asks, the owner approves in the browser, and 
   const [opened] = await Promise.all([context.waitForEvent('page'), tab.getByRole('link', { name: 'Open Shared notes' }).click()]);
   const connected = await waiting;
   assert.equal(connected.code, 0, connected.stderr);
-  assert.equal(connected.value?.can_publish, true, JSON.stringify(connected.value) + opened.url() + await opened.evaluate(() => document.body.innerText.slice(0, 500)));
+  assert.equal(connected.value?.can_publish, true, connected.stderr + JSON.stringify(connected.value) + opened.url() + await opened.evaluate(() => document.body.innerText.slice(0, 500)));
   assert.deepEqual([connected.value?.state, connected.value?.source?.source, connected.value?.source?.template], ['connected', 'template', 'notes'], JSON.stringify(connected.value));
 
   const slug = connected.value!.context!;

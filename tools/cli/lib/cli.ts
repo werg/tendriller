@@ -612,7 +612,10 @@ async function connectCommand(args: string[], flags: Flags, { workspaceDir, sign
       page_url: joinedResult.page?.page_url ?? joinedResult.page_url }, { signal }) : null;
     const attached = await attachJoined({ root, joinedResult, joinedSlug: slug, flags, signal });
     // Admin devices that are online give the role within seconds; publishing waits for it again if not
-    const mayPublish = slug && source ? await ensurePublishRole(await openWorkspace({ root }), slug, { waitMs: 20_000, required: false, signal }).catch(() => false) : false;
+    const mayPublish = slug && source ? await ensurePublishRole(await openWorkspace({ root }), slug, { waitMs: 20_000, required: false, signal }).catch((error: unknown) => {
+      process.stderr.write(`Could not check the publishing role: ${error instanceof Error ? error.message : String(error)}\n`);
+      return false;
+    }) : false;
     if (source && !mayPublish) source.next = `Ask the owner to open the page signed in and leave it open: one of their devices has to give this agent its publishing role. ${source.next ?? ''}`.trim();
     return { state: 'connected', ...attached, ...(source ? { can_publish: mayPublish, source, ...(source.next ? { next: source.next } : {}) } : {}) };
   };

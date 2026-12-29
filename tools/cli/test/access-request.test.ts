@@ -266,6 +266,11 @@ test('publishing from a machine that joined waits for its role, and says who giv
   const later = world([false, false, true]);
   assert.equal(await ensurePublishRole(later.workspace, 'garden', { ...later.options, waitMs: 5_000 }), true);
   assert.deepEqual(later.seen, { opened: 1, detached: 1, notes: 1 });
+  // Opening the page here may take longer than the wait itself: the role's device still gets the whole wait
+  const slow = world([false, true]);
+  const open = slow.options.open!;
+  const late = (async (...args: Parameters<typeof open>) => { await new Promise(done => setTimeout(done, 40)); return open(...args); }) as typeof open;
+  assert.equal(await ensurePublishRole(slow.workspace, 'garden', { ...slow.options, open: late, waitMs: 20 }), true);
   const never = world([false]);
   await assert.rejects(
     ensurePublishRole(never.workspace, 'garden', { ...never.options, waitMs: 5 }),

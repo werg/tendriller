@@ -734,8 +734,9 @@ export async function ensurePublishRole(
   if ((await page.readPrivate('initialized.json', true) as { joined?: boolean } | null)?.joined !== true) return true;
   if (typeof (await page.host.request('/log/page', { signal }) as { logId?: unknown } | undefined)?.logId !== 'string') return true;
   const address = `${page.service}/auth/page?tendril=${page.page.id}&bare=1`;
-  const deadline = Date.now() + waitMs;
   const owned = await open(workspace, slug, page, { signal });
+  // The wait is for the other device's answer: however long opening the page here took, it gets all of it
+  const deadline = Date.now() + waitMs;
   try {
     for (let noted = false; ; noted = true) {
       const state = await owned.session.extensions?.call('admission.refresh', []) as { canAdmit?: boolean } | null;
