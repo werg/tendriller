@@ -36,7 +36,6 @@ import { groupBundleChunks, staticMjsImportsOf } from './group-bundle-chunks.ts'
 import {
   BOOT_HINTS_FILE,
   SOURCE_MODULE_EXT_RE,
-  assertNoOwnerLinks,
   guessAssetType,
   pageBootHints,
   pageConfiguration,
@@ -46,7 +45,6 @@ import {
 } from './page-config.ts';
 export {
   BOOT_HINTS_FILE,
-  assertNoOwnerLinks,
   guessAssetType,
   pageBootHints,
   pageConfiguration,
