@@ -23,9 +23,12 @@ export function openClientHost(config: OAuthConfig, id: string | null): string |
   if (url.protocol !== 'https:' || url.href !== id || url.pathname === '/' || url.username || url.password || id.includes('#') || url.port || url.hostname.endsWith('.')) return null;
   try { assertSafeExternalHost(url.hostname); } catch { return null; }
   // A page here can serve any file its author likes, under an address that looks like the service's own
-  if (config.openClients.ownHosts.some(host => url.hostname === host || url.hostname.endsWith('.' + host))) return null;
+  if (config.ownHosts.some(host => url.hostname === host || url.hostname.endsWith('.' + host))) return null;
   return url.hostname;
 }
+
+/** Whether an ID is one this host gives an assistant that registers itself (oauth-registration.ts), and those may sign in. */
+export const registeredItself = (config: OAuthConfig, id: string | null): id is string => config.clientRegistration && id !== null && /^reg_[A-Za-z0-9_-]{22}$/u.test(id);
 
 /** An open client with what its document said: the callbacks it may use now, and the name it gives itself. */
 export const openClient = (config: OAuthConfig, id: string, name: string, redirectUris: string[]): OAuthClient => ({
@@ -33,7 +36,7 @@ export const openClient = (config: OAuthConfig, id: string, name: string, redire
 });
 
 /** The name a client gives itself, as one short plain line. */
-function shownName(value: unknown, host: string): string {
+export function shownName(value: unknown, host: string): string {
   const name = typeof value === 'string' ? value.slice(0, 1000).normalize('NFKC').replace(/[\p{C}\p{Z}]+/gu, ' ').trim() : '';
   return [...name].slice(0, NAME_MAX).join('') || host;
 }
@@ -71,14 +74,26 @@ export async function readOpenClient(config: OAuthConfig, id: string): Promise<O
   }
 }
 
+/** What a grant says of a client the operator did not register: the name it gave itself, and where a self-registered one returned to ('app': a program on the person's own computer). */
+export interface GrantClient { readonly client_id: string; readonly client_name: string | null; readonly client_callback: string | null }
+
 /** What an assistant is called: its registered name, or the one it gave itself. */
-export const clientName = (config: Pick<OAuthConfig, 'clients'>, grant: { readonly client_id: string; readonly client_name: string | null }): string =>
+export const clientName = (config: Pick<OAuthConfig, 'clients'>, grant: Pick<GrantClient, 'client_id' | 'client_name'>): string =>
   config.clients.find(client => client.id === grant.client_id)?.name ?? grant.client_name ?? grant.client_id;
 
-/** As `clientName`, with the web address of one nobody here checked: anyone can call theirs "Claude". */
-export function clientLabel(config: Pick<OAuthConfig, 'clients'>, grant: { readonly client_id: string; readonly client_name: string | null }): string {
+/** As `clientName`, with what is known of one nobody here checked, since anyone can call theirs "Claude": its web address, or that it has none. */
+export function clientLabel(config: Pick<OAuthConfig, 'clients'>, grant: GrantClient): string {
   const name = clientName(config, grant);
   if (grant.client_name === null || config.clients.some(client => client.id === grant.client_id)) return name;
+  if (grant.client_callback !== null) return `${name} (unverified${grant.client_callback === 'app' ? ' app' : `, ${grant.client_callback}`})`;
   const { hostname } = new URL(grant.client_id);
   return name === hostname ? name : `${name} (${hostname})`;
+}
+
+/** The name an assistant's handle on a page is made from: not that of a registered one, where another only calls itself so. */
+export function handleName(config: Pick<OAuthConfig, 'clients'>, grant: Pick<GrantClient, 'client_id' | 'client_name'>): string {
+  const name = clientName(config, grant), plain = (value: string) => value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/gu, '');
+  const borrowed = !config.clients.some(client => client.id === grant.client_id) &&
+    config.clients.some(client => plain(client.name) !== '' && plain(name).includes(plain(client.name)));
+  return borrowed ? 'assistant' : name;
 }

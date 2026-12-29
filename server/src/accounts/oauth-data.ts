@@ -4,7 +4,8 @@ import { sha256Hex } from '../ids';
 import { serviceSession } from './auth';
 import { readSessionCookie } from './local-auth';
 import { testAccountEnabled } from './test-access';
-import { openClient, openClientHost } from './oauth-open-clients';
+import { openClient, openClientHost, registeredItself } from './oauth-open-clients';
+import { forgetUnusedClients } from './oauth-registration';
 import { object, oauthJson, randomToken, reject, type OAuthConfig } from './oauth-support';
 
 const schemaChecks = new WeakMap<Env, { until: number; task: Promise<void> }>();
@@ -23,7 +24,7 @@ export async function ensureOAuthSchema(env: Env): Promise<void> {
   return cached.task;
 }
 
-export interface OAuthGrant { id: string; account_id: string; client_id: string; client_name: string | null; resource: string; scope: string; wrap_public_key: string; delegation: 'scoped' | 'review' | 'trusted'; page_access: 'all' | 'picked'; may_publish: 0 | 1; created_at: number; expires_at: number; revoked_at: number | null }
+export interface OAuthGrant { id: string; account_id: string; client_id: string; client_name: string | null; client_callback: string | null; resource: string; scope: string; wrap_public_key: string; delegation: 'scoped' | 'review' | 'trusted'; page_access: 'all' | 'picked'; may_publish: 0 | 1; created_at: number; expires_at: number; revoked_at: number | null }
 export const scopesOf = (grant: Pick<OAuthGrant, 'scope'>): string[] => grant.scope ? grant.scope.split(' ') : [];
 export async function activeAccount(env: Env, subject: string): Promise<boolean> {
   if (!testAccountEnabled(env, subject)) return false;
@@ -38,7 +39,7 @@ export async function activeGrant(env: Env, config: OAuthConfig, id: string, sub
 }
 export function registeredGrant(config: OAuthConfig, grant: Pick<OAuthGrant, 'client_id' | 'scope'>): boolean {
   const client = config.clients.find(value => value.id === grant.client_id) ??
-    (openClientHost(config, grant.client_id) === null ? null : openClient(config, grant.client_id, '', []));
+    (openClientHost(config, grant.client_id) === null && !registeredItself(config, grant.client_id) ? null : openClient(config, grant.client_id, '', []));
   return !!client && scopesOf(grant).every(scope => client.scopes.includes(scope));
 }
 export async function revokeGrant(env: Env, id: string): Promise<void> {
@@ -52,6 +53,7 @@ export async function cleanup(env: Env): Promise<void> {
     // An expired, never-exchanged code must not keep its sealed wrap private key.
     env.ACCOUNTS.prepare('DELETE FROM integration_oauth_codes WHERE expires_at<=?').bind(now),
     env.ACCOUNTS.prepare('DELETE FROM integration_oauth_grants WHERE expires_at<=? OR revoked_at<?').bind(now, now - 600000),
+    forgetUnusedClients(env, now),
   ]);
 }
 export async function browserIdentity(req: Request, env: Env): Promise<{ id: string; sessionHash: string; email: string | null } | null> {

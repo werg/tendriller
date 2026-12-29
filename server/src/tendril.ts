@@ -397,8 +397,9 @@ export class Tendril extends DurableObject<Env> {
         await this.destroy();
         return new Response(null, { status: 204 });
       }
-      // Internal / asset routes that never depend on projected notary state skip the R2 manifest read.
-      if (['/log/check-link', '/log/anchor-due', '/log/guest-upload'].includes(url.pathname)) return await handleNotaryControl(this, req, url.pathname);
+      // Internal / asset routes that never depend on projected notary state skip the R2 manifest read
+      // (`sync-authority` reads it itself, after the answer to a join).
+      if (['/log/check-link', '/log/anchor-due', '/log/guest-upload', '/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this, req, url.pathname);
       if (kind === "upstream" && url.pathname === "/upstream/notify" && req.method === "POST") {
         return await handleUpstreamNotify(this, req);
       }
@@ -411,7 +412,7 @@ export class Tendril extends DurableObject<Env> {
         return await serveIconBlob(this, tag, file, req.method === "HEAD");
       }
       await refreshNotaryProjection(this);
-      if (['/log/check-session','/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
+      if (url.pathname === '/log/check-session') return await handleNotaryControl(this,req,url.pathname);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
       }

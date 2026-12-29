@@ -164,6 +164,13 @@ export interface ParanoiaNotice {
 export interface RuntimeBootHints {
   readonly worker: string;
   readonly wasm: readonly string[];
+  /** The shared SDK files a private page loads before it shows anything, under `base` (scripts/lib/page-boot.ts). */
+  readonly shared?: {
+    readonly base: string;
+    readonly shell: readonly string[];
+    readonly worker: readonly string[];
+    readonly app: readonly string[];
+  };
 }
 /** Published branch metadata injected by the host on multi-branch pages. */
 export interface BranchRuntimeInfo {

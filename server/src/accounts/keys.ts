@@ -157,7 +157,7 @@ export function renderRecoveryBody(view: RecoveryView): { body: string; script: 
   return { body, script };
 }
 
-export async function dashboard(req: Request, env: Env, url: URL): Promise<Response> {
+export async function dashboard(req: Request, env: Env, url: URL, context?: Pick<ExecutionContext, 'waitUntil'>): Promise<Response> {
   const session = await serviceSession(req, env, true, true);
   if (!session || !env.ACCOUNTS) {
     return new Response(null, { status: 302, headers: { Location: `/auth?return_to=${encodeURIComponent(url.pathname + url.search)}` } });
@@ -210,7 +210,7 @@ export async function dashboard(req: Request, env: Env, url: URL): Promise<Respo
   };
 
   if (url.pathname === "/dashboard/pages" || url.pathname === "/dashboard/access" || url.pathname === "/dashboard/access/finish") {
-    try { return await accessPage(req, env, session.accountId, url, sameOrigin); }
+    try { return await accessPage(req, env, session.accountId, url, sameOrigin, context); }
     catch (error) { return toErrorResponse(error); }
   }
 

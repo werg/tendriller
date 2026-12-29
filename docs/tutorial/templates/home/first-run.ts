@@ -201,9 +201,7 @@ export async function startSetup(
         configuration: current.configuration || { serviceOrigin: finish.origin },
         onComplete(method: string) {
           // Prepare linking while the service records the chosen method.
-          if (flow !== 'home') {
-            inbox ??= device.then(admitted => admitted?.session.extensions?.call('homeInbox.ensure', [])).catch(() => {});
-          }
+          inbox ??= device.then(admitted => admitted?.session.extensions?.call('homeInbox.ensure', [])).catch(() => {});
           return accountPost('./_tendril/account/access/complete', { method });
         },
       });
@@ -211,22 +209,21 @@ export async function startSetup(
       // The Home dashboard publishes its own inbox key after reading the
       // directory. Skipping setup must not block on a device still opening.
       if (!completed) return await leave();
+      // Publish Home's inbox key before going on, so the pages the visitor came for, or goes straight
+      // back to, link to Home on their own. Best effort and bounded: nothing waits long on it.
+      const soon = (work: Promise<unknown> | undefined) => Promise.race([work, new Promise<void>(resolve => setTimeout(resolve, 8000))]);
       if (flow === 'home') {
         card.replaceChildren(heading, el('p.ds-muted', { role: 'status' }, 'Opening your directory…'), progress);
+        await soon(inbox);
         return await leave();
       }
-      // Publish Home's inbox key before leaving, so the page the visitor came for links to Home on
-      // its own. Best effort and bounded: the destination never waits long on it.
       card.replaceChildren(
         el('div.home-setup-progress', { ariaHidden: 'true' }, el('span.home-setup-dot')),
         el('h1', `Opening ${destination}`),
         el('p.ds-muted', { role: 'status' }, 'Finishing setup…'),
       );
       const programs = device.then(admitted => admitted?.session.extensions?.call('home.ready', [])).catch(() => {});
-      await Promise.race([
-        Promise.all([inbox, programs]),
-        new Promise<void>(resolve => setTimeout(resolve, 8000)),
-      ]);
+      await soon(Promise.all([inbox, programs]));
     }
     await leave();
   } catch (error) {
