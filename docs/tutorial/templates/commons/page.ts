@@ -223,9 +223,12 @@ async function boot() {
     return localBranch;
   };
   const resetLocalBranch = async () => {
-    if (localBranch) { await localBranch.close().catch(() => {}); localBranch = null; }
+    // The branch is gone for this tab at once; closing it may take longer
+    const branch = localBranch;
+    localBranch = null;
     localEntries = [];
     render();
+    await branch?.close().catch(() => {});
   };
   const publishLocalBranch = async () => {
     if (!localBranch || localBranch.pending.length === 0 || localBusy) return;
