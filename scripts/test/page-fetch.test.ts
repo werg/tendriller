@@ -100,3 +100,19 @@ test('a write is sent once, and both the caller’s signal and the session’s e
     }
   }
 });
+
+test('a refusal for good is not asked again while its words are late', async () => {
+  const stalled = (status: number, headers: Record<string, string> = {}) => () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{')); } }), { status, headers });
+  for (const refusal of [stalled(403), stalled(429, { 'Retry-After': '120' }), stalled(503, { 'Retry-After': '120' })]) {
+    const { fetch, asked } = host(refusal);
+    const answer = await createPageFetch({ fetch, timings })(at('page'));
+    assert.equal(answer.status, refusal().status);
+    assert.equal(answer.headers.get('Retry-After'), refusal().headers.get('Retry-After'));
+    assert.equal(asked.length, 1);
+  }
+  // Also when the question was already asked twice: the other request is given up
+  const { fetch, asked } = host('silent', stalled(403));
+  assert.equal((await createPageFetch({ fetch, timings })(at('keys'))).status, 403);
+  assert.equal(asked.length, 2);
+  assert.equal(asked[0]!.init.signal?.aborted, true);
+});

@@ -119,7 +119,7 @@ export async function bootPrivateShell({
       },
       onRetry: ({ delayMs, error }) => {
         setShellStatus('Reconnecting…', `Trying again in ${Math.ceil(delayMs / 1000)} s…`);
-        watch.trouble(error);
+        watch.restarted(error);
       },
       onService: wait => watch.service(wait),
     });
@@ -217,6 +217,9 @@ export async function bootPrivateShell({
         }
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
+      // The session closed under a page that never opened. One that the person leaves does not get past this wait
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      watch.failed({ code: 'session_closed' });
     } finally { unsubUnlock(); cleanupUnlockDevices(); }
   } catch (err) {
     watch.failed(err);

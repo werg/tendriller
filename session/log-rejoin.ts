@@ -20,7 +20,7 @@ export function lacksEveryKey(app: RejoiningApp): boolean {
   return groups.length > 0 && groups.every(([group, g]) => [...g.epochs.keys()].every(epoch => app.session.getGroupKey(group, epoch) === null));
 }
 
-/** Joins again (`join`) while this member has never got a key. Ends by itself with the first key, the last try or the page. */
+/** Joins again (`join`) while this member has never got a key. Ends by itself with the first key, the last try or the page; throws if the last try failed. */
 export async function joinAgainWithoutKeys(
   app: RejoiningApp,
   join: () => Promise<unknown>,
@@ -30,14 +30,16 @@ export async function joinAgainWithoutKeys(
   } = {},
 ): Promise<number> {
   const waiting = (): boolean => app.status.phase !== 'closed' && app.isMember() && lacksEveryKey(app);
-  let tries = 0;
+  let tries = 0, failed: { readonly error: unknown } | null = null;
   for (; waiting(); tries++) {
     const next = (app.keyrings({ scope: 'central' }).length > 0 ? waits.central : waits.others)[tries];
     if (next === undefined) break;
     await wait(next);
     if (!waiting()) break;
     mark('log-page:join-again', { tries: tries + 1 });
-    await join();
+    // One that did not get through (no connection, a busy host) is no reason to stop: the next one may
+    failed = await join().then(() => null, (error: unknown) => ({ error }));
   }
+  if (failed && waiting()) throw failed.error;
   return tries;
 }

@@ -33,6 +33,8 @@ export interface OpeningWatch {
   service(wait: ServiceWait): void;
   /** Something on the way in went wrong and is tried again by itself. */
   trouble(error: unknown): void;
+  /** The page's session failed and starts over: what the old one still asked gets no answer any more. */
+  restarted(error: unknown): void;
   /** The way in ends here, unless the person tries again. */
   failed(error: unknown): void;
   /** The page is open, or left: nothing is shown any more. */
@@ -56,11 +58,19 @@ const ASKED: Readonly<Record<string, string>> = {
   holdsContent: 'saving this page’s data',
 };
 
+/**
+ * A code made of words (`host_timeout`, `QuotaExceededError`, `http_503`). A key, a token or an id
+ * is none, whoever put it there: its letters and digits mix, or it has no end of a word.
+ */
+const isCode = (text: string): boolean => text.length <= 64
+  && /^[A-Za-z]/u.test(text)
+  && text.split(/[_-]/u).every(word => /^(?:[A-Z]{1,24}|[a-z]{1,24}|(?:[A-Z][a-z]{1,15}){1,5}|[0-9]{1,3})$/u.test(word));
+
 /** A short code that is safe to show and to keep, or null. */
 export function codeOfFailure(error: unknown): string | null {
   const { code, message, name } = (typeof error === 'object' && error !== null ? error : { message: error }) as { code?: unknown; message?: unknown; name?: unknown };
   for (const candidate of [code, /^([A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)(?::|$)/u.exec(String(message ?? ''))?.[1], name]) {
-    if (typeof candidate === 'string' && candidate !== 'Error' && /^[A-Za-z][A-Za-z0-9_-]{1,63}$/u.test(candidate)) return candidate;
+    if (typeof candidate === 'string' && candidate !== 'Error' && isCode(candidate)) return candidate;
   }
   return null;
 }
@@ -73,6 +83,7 @@ export function failureWords(error: unknown): string {
   if (code === 'host_unavailable' || code === 'LOG_SERVICE_UNREACHABLE' || /^http_5/u.test(code)) return 'The page service is busy or had a fault.';
   if (code === 'rate_limited' || code === 'LOG_SERVICE_RATE_LIMITED') return 'This device asked the page service too often. Wait a minute.';
   if (code === 'session_expired' || code === 'browser_account_required' || code === 'unauthorized') return 'Your sign-in ended. Load the page again to sign in.';
+  if (code === 'session_closed') return 'This page’s connection to your saved data ended.';
   if (code === 'PAGE_LOG_MISSING') return 'This page is not set up yet. Its owner has to open it once first.';
   if (code === 'WORKER_LOAD_FAILED') return 'A part of this page did not load. Check your connection.';
   if (code === 'BOOT_TIMEOUT' || code === 'CONNECT_TIMEOUT') return 'This browser took too long to start the page.';
@@ -86,7 +97,8 @@ const SLOW_MS = 12_000, STUCK_MS = 45_000;
 
 export function createOpeningWatch({ show, report, again = () => location.reload(), slowMs = SLOW_MS, stuckMs = STUCK_MS }: OpeningWatchOptions): OpeningWatch {
   let at: { readonly name: string; readonly heading: string; readonly detail: string } | null = null;
-  let trouble: string | null = null, ended = false;
+  /** What is wrong with the step itself, and with the host's answers: an answer ends only the second. */
+  let own: string | null = null, hosts: string | null = null, ended = false;
   let slow: ReturnType<typeof setTimeout> | undefined, stuck: ReturnType<typeof setTimeout> | undefined;
   /** The questions the host has not answered yet, by what they are for. */
   const waiting = new Set<string>();
@@ -100,9 +112,17 @@ export function createOpeningWatch({ show, report, again = () => location.reload
     try { report(Object.assign(new Error(message), { code }), context); } catch { /* A page that cannot keep it still says it. */ }
   };
   const draw = (): void => {
+    const trouble = own ?? hosts;
     if (at && !ended) show({ heading: at.heading, detail: at.detail, ...(trouble ? { trouble, action } : {}) });
   };
-  const say = (words: string | null): void => { if (words !== trouble) { trouble = words; draw(); } };
+  const say = (words: string): void => { if (words !== own) { own = words; draw(); } };
+  const sayOfHost = (words: string | null): void => { if (words !== hosts) { hosts = words; draw(); } };
+  const troubled = (error: unknown): void => {
+    const code = codeOfFailure(error) ?? '', words = failureWords(error);
+    // A missing answer is the host's trouble: it ends with the next answer
+    (/^(?:host_|http_|LOG_SERVICE_)/u.test(code) ? sayOfHost : say)(`${words} The page goes on trying.`);
+    keep(code || 'opening_trouble', words);
+  };
   return {
     step(name, heading, detail, { waits = false } = {}) {
       if (ended) return;
@@ -111,9 +131,10 @@ export function createOpeningWatch({ show, report, again = () => location.reload
       at = { name, heading, detail };
       if (moved) {
         stop();
-        if (waiting.size === 0) trouble = null;
+        own = null;
+        if (waiting.size === 0) hosts = null;
         if (!waits) {
-          slow = setTimeout(() => { if (!trouble) say('This takes longer than usual. The page goes on trying.'); }, slowMs);
+          slow = setTimeout(() => { if (!own && !hosts) say('This takes longer than usual. The page goes on trying.'); }, slowMs);
           stuck = setTimeout(() => {
             say('This step has not finished. You can wait, or load the page again.');
             keep('opening_stalled', `Opening the page did not get past “${name}” in ${Math.round(stuckMs / 1000)} s`);
@@ -127,20 +148,23 @@ export function createOpeningWatch({ show, report, again = () => location.reload
       const what = ASKED[wait.step];
       if (wait.state === 'answered') {
         waiting.delete(wait.step);
-        if (waiting.size === 0) say(null);
+        if (waiting.size === 0) sayOfHost(null);
         return;
       }
       waiting.add(wait.step);
-      if (wait.state === 'slow') return say(`The page service is slow to answer${what ? ` (${what})` : ''}. Asking again…`);
+      if (wait.state === 'slow') return sayOfHost(`The page service is slow to answer${what ? ` (${what})` : ''}. Asking again…`);
       const words = failureWords({ code: wait.code });
-      say(`${words} It was asked for: ${what ?? 'this page'}. The page goes on trying.`);
+      sayOfHost(`${words} It was asked for: ${what ?? 'this page'}. The page goes on trying.`);
       keep(codeOfFailure({ code: wait.code }) ?? 'host_unavailable', `${words} (${wait.step}, ${Math.round(wait.waitedMs / 1000)} s)`);
     },
     trouble(error) {
+      if (!ended) troubled(error);
+    },
+    restarted(error) {
       if (ended) return;
-      const words = failureWords(error);
-      say(`${words} The page goes on trying.`);
-      keep(codeOfFailure(error) ?? 'opening_trouble', words);
+      waiting.clear();
+      hosts = null;
+      troubled(error);
     },
     failed(error) {
       if (ended) return;

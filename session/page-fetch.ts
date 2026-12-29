@@ -97,7 +97,7 @@ export function createPageFetch({ fetch: doFetch, signal: session, timings }: Pa
     if (step === null || !ASK_AGAIN.has(step)) return doFetch(input, { ...init, ...(ends ? { signal: ends } : {}) });
     return new Promise<Response>((resolve, reject) => {
       const begun = Date.now(), requests = new Set<AbortController>();
-      let asked = 0, slow = false, settled = false;
+      let asked = 0, slow = false, settled = false, final = false;
       let quiet: ReturnType<typeof setTimeout> | undefined, notice: ReturnType<typeof setTimeout> | undefined, pause: ReturnType<typeof setTimeout> | undefined;
       const settle = (end: () => void): void => {
         if (settled) return;
@@ -126,14 +126,24 @@ export function createPageFetch({ fetch: doFetch, signal: session, timings }: Pa
         }, last ? giveUpMs : againMs[asked - 1]);
         if (!slow) sayAfter();
       };
+      /** The host refused for good: its answer counts, without its words if they do not come. */
+      const finish = async (refusal: Response, from: AbortController): Promise<void> => {
+        final = true;
+        clearTimeout(pause);
+        for (const request of requests) if (request !== from) request.abort();
+        const wordless = (): void => answered(new Response(null, { status: refusal.status, statusText: refusal.statusText, headers: refusal.headers }));
+        const wait = (): void => { clearTimeout(quiet); quiet = setTimeout(wordless, giveUpMs); };
+        wait();
+        try { answered(await whole(refusal, wait)); } catch { wordless(); }
+      };
       const ask = (): void => {
-        if (settled) return;
+        if (settled || final) return;
         const request = new AbortController(), turn = asked++;
         requests.add(request);
         heard();
         const refused = (code: string, end: () => void): void => {
           requests.delete(request);
-          if (settled || requests.size > 0) return;
+          if (settled || final || requests.size > 0) return;
           // Without a connection an open goes on from what this device holds: it is not kept waiting
           if (turn >= pauseMs.length || asked > againMs.length || (code === 'host_unreachable' && offline())) return failed(code, end);
           clearTimeout(quiet);
@@ -141,9 +151,14 @@ export function createPageFetch({ fetch: doFetch, signal: session, timings }: Pa
         };
         void (async () => {
           // Again past the HTTP cache: a browser holds a second request for an address back until the first has its answer
-          const response = await whole(await doFetch(input, { ...init, ...(turn > 0 ? { cache: 'no-store' as const } : {}), signal: request.signal }), heard);
+          const began = await doFetch(input, { ...init, ...(turn > 0 ? { cache: 'no-store' as const } : {}), signal: request.signal });
+          if (settled) return;
           // One that says when to come back is the caller's to follow
-          if (mayPass(response.status) && !response.headers.has('Retry-After')) refused(`http_${response.status}`, () => resolve(response));
+          const passes = mayPass(began.status) && !began.headers.has('Retry-After');
+          // What the host says for good is not asked again, however long its words take
+          if (!began.ok && !passes) return finish(began, request);
+          const response = await whole(began, heard);
+          if (passes) refused(`http_${response.status}`, () => resolve(response));
           else answered(response);
         })().catch(error => { if (!settled) refused('host_unreachable', () => reject(error)); });
       };
