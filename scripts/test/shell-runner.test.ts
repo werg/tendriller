@@ -37,8 +37,9 @@ async function page(env, bytes, tools, image, lanes, name) {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() }), owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, creatorAccountId: 'owner' });
   const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })], prefetch: false });
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, builtins, prefetch: false,
+  const open = () => LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, builtins, prefetch: false,
     sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), derive: { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, runLane: lane } });
+  const app = await open();
   lanes.push(lane);
   await app.sync();
   const std = await seedStandardModules(app.cas);
@@ -50,7 +51,7 @@ async function page(env, bytes, tools, image, lanes, name) {
     packages[tool] = (await putWasiToolPackage(app.cas, { name: tool, version: '1', wasmBytes, limits, builds: await pinnedWasiToolBuilds(image.index, wasmBytes, limits) })).ref;
   }
   await createOsFromBytes(app, { name: 'dev', drive: 'vfs', shellWasmBytes, packages });
-  return app;
+  return { app, open };
 }
 export default {
   async fetch(request, env) {
@@ -58,11 +59,14 @@ export default {
     const bytes = bytesOf(shell), pages = {}, lanes = [];
     const answers = [];
     for (const together of runs) answers.push(...await Promise.all(together.map(async ([name, cmd, options]) => {
-      const app = await (pages[name] ??= page(env, bytes, tools, image, lanes, name));
+      const at = await (pages[name] ??= page(env, bytes, tools, image, lanes, name));
+      // As the engine does for each call: a new session, which has only what the log gives it
+      if (options?.anew) { await at.app.close(); at.app = await at.open(); await at.app.sync(); }
+      const app = at.app;
       try { return await runPageShell(app, { topic: 'os/dev', cmd, keep: true, timeoutMs: 20_000, ...options }); }
       catch (error) { return { error: String(error?.message ?? error), code: error?.code ?? null, stops: app.session.interruptedFolds.size }; }
     })));
-    for (const app of Object.values(pages)) await (await app).close();
+    for (const at of Object.values(pages)) await (await at).app.close();
     for (const lane of lanes) lane.close();
     return Response.json(answers);
   },
@@ -146,6 +150,15 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   assert.deepEqual(programs, ran('[1,2]\n1\n/mnt/x.txt\n'));
 
   assert.deepEqual([tour?.stdout, tour?.stderr], ['1\nb\nc\n2\n> c\nsame\nc\nf\n3\n3\nYgphCmMK\n620a610a630a\n/pkg/awk\n', '']);
+
+  // What a line leaves is there for the next, whose session is a new one: also what is long to fetch
+  const [, small, large] = await ask(
+    [['a', 'echo kept > /mnt/k.txt; git init -q /mnt/r; head -c 3000000 /dev/zero | tr "\\0" x > /mnt/big.txt']],
+    [['a', 'cat /mnt/k.txt; wc -c < /mnt/big.txt; echo more >> /mnt/k.txt', { anew: true }]],
+    [['a', 'cat /mnt/k.txt; ls /mnt', { anew: true }]],
+  );
+  assert.deepEqual([small?.stdout, small?.files], ['kept\n3000000\n', ['/mnt/k.txt']], JSON.stringify(small));
+  assert.equal(large?.stdout, 'kept\nmore\nbig.txt\nk.txt\nr\n', JSON.stringify(large));
 
   // Another page sees nothing of it, one after the other and at the same time
   const [, other, first, second] = await ask(
