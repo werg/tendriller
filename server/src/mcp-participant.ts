@@ -461,7 +461,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
       VALUES(?,?,?,?,?,?,?,?,1)
       ON CONFLICT(page_id,grant_id) DO UPDATE SET handle=excluded.handle,public_key=excluded.public_key,label=excluded.label,picked=1`)
       .bind(t.tid, grantId, accountId, applicationId, handle, publicKey, label, now).run();
-    await noteAssistantChoice(t.env, t.tid, grantId, false);
+    await noteAssistantChoice(t, grantId, false);
     return json({ connected: true, grant_id: grantId, agent_id: `mcp:${grantId}`, handle, bio, public_key: publicKey, label, capabilities }, 201);
   }
 
@@ -473,7 +473,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
       throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');
     }
     // First, so that no call connects it again meanwhile
-    await noteAssistantChoice(t.env, t.tid, grantId, true);
+    await noteAssistantChoice(t, grantId, true);
     forgetConnection(t, grantId, { by: `owner:${accountId}` });
     return json({ disconnected: true, grant_id: grantId });
   }
