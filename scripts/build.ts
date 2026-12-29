@@ -398,6 +398,7 @@ export async function buildPublicArtifacts() {
       './broadcasts': { types: './broadcasts.d.mts', default: './broadcasts.mjs' },
       './key-envelope': { types: './key-envelope.d.mts', default: './key-envelope.mjs' },
       './page-template': { types: './page-template.d.mts', default: './page-template.mjs' },
+      './owner-links': { types: './owner-links.d.mts', default: './owner-links.mjs' },
       './connections': { types: './connections.d.mts', default: './connections.mjs' },
       './contract': { types: './index.d.mts', default: './index.mjs' },
       './onboarding': { types: './onboarding.d.mts', default: './onboarding.mjs' },
