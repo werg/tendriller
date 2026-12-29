@@ -973,8 +973,11 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // before it can show anything. Asked for only when the log names it, it arrives last of all; asked
   // for with the document, it shares the line with the program files.
   const sharedRuntimeWasm = [sharedWasm("quickjs-ng"), ...(knownPageBuiltins(t).includes("chronolog:sqlite") ? [sharedWasm("sqlite-cas")] : [])];
+  // A private page's shell is one import into the shared SDK, and so is its Worker
+  const shared = boot?.modules.includes("shell.mjs") && !index!.verified
+    ? { base: `${staticOrigin ?? ""}/_tendril/sdk/`, ...runtimeRelease.pageBoot } : undefined;
   const runtimeBootHints = rawRuntimeBoot
-    ? (rawRuntimeBoot.wasm.length > 0 ? rawRuntimeBoot : { ...rawRuntimeBoot, wasm: sharedRuntimeWasm })
+    ? { ...rawRuntimeBoot, ...(rawRuntimeBoot.wasm.length > 0 ? {} : { wasm: sharedRuntimeWasm }), ...(shared ? { shared } : {}) }
     : undefined;
   const rasterIcon = rasterFavicon(t, base);
   const brand = branding();

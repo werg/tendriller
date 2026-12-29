@@ -70,6 +70,21 @@ const thrownText = (error: unknown): string => {
   return String(code ?? message ?? error) + ' ' + String(message ?? '');
 };
 
+/**
+ * Load what the page's app will most likely import while this device is let in: the app itself is
+ * readable only after that, and its imports would then come one after the other. By the addresses
+ * that its import map gives them, and that those files give their own imports.
+ */
+function loadAppImports(): void {
+  const { shared } = (globalThis as { __TENDRIL__?: { boot?: { shared?: { base: string; app: string[] } } } }).__TENDRIL__?.boot ?? {};
+  for (const file of shared?.app ?? []) {
+    const link = document.createElement('link');
+    link.rel = 'modulepreload';
+    link.href = (file.startsWith('chunks/') ? shared?.base : '/_tendril/sdk/') + file;
+    document.head.append(link);
+  }
+}
+
 /** Boot a private page's public shell: open the Worker, wait for the encrypted release, run it. */
 export async function bootPrivateShell({
   baseUrl = typeof location !== 'undefined' ? location.href : undefined,
@@ -95,6 +110,7 @@ export async function bootPrivateShell({
       at = name;
       setShellStatus('Unlocking encrypted page…', detail);
     };
+    loadAppImports();
     phase('configuration', 'Reading page settings…');
     const configuration = await loadPublicConfiguration({ url: resolvedConfigUrl });
     phase('owner', 'Opening your device’s local copy…');
