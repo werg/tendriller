@@ -1,0 +1,17 @@
+{
+  "slug": "2026-12-29-any-assistant-signs-in",
+  "date": "2026-12-29",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Any assistant that publishes its details can sign in",
+  "summary": "An MCP client with a Client ID Metadata Document, such as VS Code, Codex or a current Cursor, connects to `/mcp` without the operator registering it.",
+  "body": "- The client ID is the HTTPS address of the client's own metadata document, as the MCP authorization specification describes. The sign-in screen shows that address, and that nobody here verified it.\n- Callbacks must be in the document, over HTTPS or on a loopback address at any port. PKCE S256 stays required.\n- On a server of your own, `\"openClients\": false` in `OAUTH_CONFIG_JSON` lets in only registered clients.\n- Dynamic Client Registration is not offered.",
+  "docs_url": "/docs/INTEGRATION_OAUTH.md",
+  "broadcast": true,
+  "severity": "info",
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 30
+}
