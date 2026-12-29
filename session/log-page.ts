@@ -40,7 +40,8 @@ import { firstHomeKeyring, linkPageToHome } from './log-home-keyring.ts';
 import type { HomeSeal, HomeSealRef, HomeSealRoute } from './log-home-keyring.ts';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.ts';
 import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.ts';
-import { AGENTS_GROUP } from './log-assistants.ts';
+import { AGENTS_GROUP, publishingGrants } from './log-assistants.ts';
+import { PUBLISHING_ROLE } from '../contract/assistant-publishing.ts';
 import { firstLockboxes } from './log-member-keys.ts';
 import { retireInviteKeyrings } from './log-invite-keyring.ts';
 import { pageNames, pageNameTarget } from './log-names.ts';
@@ -501,7 +502,8 @@ export async function giveAwayAgentCreation(app: LogApplicationSession, owner: s
  * Keep the page's agents' log roles in step with the host's grants (an admin's device does
  * this). An agent's role follows its scopes: `host:manage` makes it an admin, any other grant a
  * writer and courier (it writes, and its always-on device delivers page keys to new members when
- * no person's device is online); a member's own (sponsored) agent is a writer only. A hosted MCP connection's account is a writer or a reader. Devices
+ * no person's device is online); a member's own (sponsored) agent is a writer only. A hosted MCP connection's account is a writer or a reader,
+ * and a writer publishes the page's branches where the host says so. Devices
  * of an agent or connection that is gone are removed (the host no longer attests them, so they
  * cannot come back) — except the log's creator, which only the creator can remove.
  */
@@ -530,6 +532,13 @@ export async function syncAgentRoles(
   const assertions: AuthorityAssertion[] = [];
   // Under a quorum that covers administrators, an agent's change to or from that role is proposed
   const proposed: AuthorityAssertion[][] = [];
+  const publishers = new Set<string>();
+  for (const h of Array.isArray(hosted) ? hosted : []) if (h?.publishes === true && want.get(h.accountId)?.includes('writer')) publishers.add(accountSubject(h.accountId));
+  assertions.push(...publishingGrants(app, (hosted ?? []).filter(h => publishers.has(accountSubject(h.accountId)))));
+  // One that may not publish any more, or is gone
+  for (const { subject, role, target } of liveGrants(regs)) {
+    if (target.startsWith('branch:') && role === PUBLISHING_ROLE && subject.startsWith(accountSubject('mcp:')) && !publishers.has(subject)) assertions.push({ relation: 'revoke_grant', subject, role, target });
+  }
   const change = (changes: AuthorityAssertion[]): void => {
     if (changes.length === 0) return;
     if (app.quorum?.gated.includes('anchor') && changes.some(a => 'role' in a && a.role === 'admin')) proposed.push(changes);

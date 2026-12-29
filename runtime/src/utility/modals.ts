@@ -43,9 +43,9 @@ export interface ShareAgentsSharedState {
   platformsUrl: string;
   mcpGrants: {
     configured: boolean;
-    /** `access`: why it may use this page (null: it may not); `taken_off`: the owner took it off here; `handle`: what it would be called here. */
-    grants: Array<{ id: string; client_id: string; client_name: string; wrap_public_key: string;
-      handle?: string; access?: 'picked' | 'made_by_assistant' | 'all_pages' | null; taken_off?: boolean }>;
+    /** `access`: why it may use this page (null: it may not); `taken_off`: the owner took it off here; `publishes`: it may publish the pages it may change; `handle`: what it would be called here. */
+    grants: Array<{ id: string; client_id: string; client_name: string; scope?: string; wrap_public_key: string;
+      handle?: string; access?: 'picked' | 'made_by_assistant' | 'all_pages' | null; taken_off?: boolean; publishes?: boolean }>;
     connections: Array<{ grant_id: string; handle: string; label: string }>;
     /** The address an assistant is given to connect, and where the owner chooses what each may use. */
     connector?: string;
@@ -894,7 +894,7 @@ export function createAgentsModal(
   const mcpRefreshBtn = btn("Refresh", "btn sm");
   mcpActionsRow.append(connectionsLink, mcpRefreshBtn);
   mcpBox.append(
-    el("p", "Choose which of your assistants may read and change this page. The hosted MCP server holds this page's keys in memory while it serves the assistant; it doesn't store them. If the assistant asks to be woken by messages, the server also checks each new message to see whether it is for the assistant. It uses the page key it keeps for adding your devices (central access).", "muted"),
+    el("p", "Choose which of your assistants may read and change this page. One that may change it can also publish it, for everybody who visits, and take a release back. The hosted MCP server holds this page's keys in memory while it serves the assistant; it doesn't store them. If the assistant asks to be woken by messages, the server also checks each new message to see whether it is for the assistant. It uses the page key it keeps for adding your devices (central access).", "muted"),
     mcpList,
     extConnBox,
     mcpActionsRow,
@@ -1210,6 +1210,9 @@ export function createAgentsModal(
         : grant.access === "all_pages" ? "You let it use all your pages."
         : grant.taken_off ? "You took it off this page." : null;
       if (why) li.append(el("p", why, "muted"));
+      if ((conn || grant.access) && grant.publishes === false && grant.scope?.split(" ").includes("applications:write")) {
+        li.append(el("p", "It can't publish this page yet, because you connected it before that was part of changing one. You allow it under Choose pages for each assistant.", "muted"));
+      }
       const actions = el("div", undefined, "row");
       if (!conn && grant.access) {
         const offBtn = btn("Take off this page", "btn sm");
