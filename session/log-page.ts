@@ -32,6 +32,7 @@ import type { AuthorityRegisters, Caught, DomainLogGenesis, LogPrincipalIdentity
 import { gatherWrites } from '../contract/content-batch.ts';
 import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.ts';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.ts';
+import { PAGE_HOST_SETTLEMENT } from '../contract/page-log-defaults.ts';
 import { declaredGroups, groupPolicyAssertions, logGroupPolicy } from './log-groups.ts';
 import type { GroupDeclaration, KeyGroupPolicy } from './log-groups.ts';
 import type { ForkSeed } from './log-forks.ts';
@@ -153,13 +154,6 @@ const meshes = (peers: OpenLogPageOptions['peers']): boolean => peers !== false 
 const SETTLEMENT_TIMING = ['quietMs', 'intervalMs', 'maxFutureSkewMs'] as const;
 const settlementWindows = (given: SettlementTiming | null | undefined, takes: (value: unknown) => boolean): SettlementTiming =>
   Object.fromEntries(SETTLEMENT_TIMING.filter(k => takes(given?.[k])).map(k => [k, given?.[k]]));
-
-/**
- * The windows of a page log its host votes on (docs/TIME_AND_FINALITY.md). The host votes
- * at most every 5 s while the log has new entries (nothing while it is idle), and within `quietMs`
- * after the last entry arrives.
- */
-export const PAGE_HOST_SETTLEMENT = Object.freeze({ quietMs: 500, intervalMs: 5_000 });
 
 /**
  * Who anchors a log the page creates, as the host's page setting says (`finality` in `log/page`,
@@ -1499,4 +1493,4 @@ function bytesHex(bytes: Uint8Array): string {
   return out;
 }
 
-export { PAGE_CHECKPOINTS };
+export { PAGE_CHECKPOINTS, PAGE_HOST_SETTLEMENT };
