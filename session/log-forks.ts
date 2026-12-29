@@ -559,6 +559,12 @@ export async function captureForkSeed(
       }
       const b = bindingForTopic(bindings, topic);
       if (!b) continue;
+      // A topic that only its family binds (a process's tree under `proc-tree/*`) cannot be bound by
+      // itself: the copy gets the family, and starts without that topic
+      if (!bindings.has(topic) && familyOf(topic) !== null && bindings.has(familyOf(topic)!)) {
+        skipped.push(topic);
+        continue;
+      }
       const canCarryCas = Boolean(parentUrl) && group === null;
       if (canCarryCas) {
         // Provisioner-bound topics still need their live reducer when they have no seeded data.

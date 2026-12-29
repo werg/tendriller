@@ -850,3 +850,33 @@ test('a remembered private release is sealed under its group\'s key on the devic
   await assert.rejects(guestExt['privatePub.remember']({ release: supervisor, group: secret.group }), { code: 'private_release_group_not_held' });
   for (const s of [guest, owner]) await s.app.close();
 });
+
+test('a copy of a page that has run processes opens: what only the family binding binds stays behind, clean or whole', { timeout: 120_000 }, async t => {
+  const builtins = createBuiltinRuntime(), parentHost = pageHost();
+  // As the process trees are bound: `add` makes a topic of the family on first use
+  const withTrees = { ...topics, 'proc-tree/*': { module: 'app/notes', initialState: [], config: { instanceCommands: ['add'] } } };
+  const open = (host: PageHostInstance, store: MemoryBytesStore, extra: Partial<OpenOptions> = {}): Promise<TestPage> =>
+    openLogPage({ base: BASE, store, imports, topics: withTrees, privateLog: false, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0, ...extra });
+  const parent = await open(parentHost, new MemoryBytesStore());
+  // A new copy reads its parent's public programs from the parent's address
+  t.mock.method(globalThis, 'fetch', parentHost.fetchAs(null));
+  const forks = forkExtensions(parent.app, { configuration: { page_url: `${BASE}/` } }).methods;
+  const add = (page: TestPage, topic: string, text: string) => page.app.write(topic, 'add', { command: 'add', arguments: { text } }).then(sent => sent.finalized()).then(done => assert.equal(done.outcome, 'accepted', `${topic}: ${done.rejectionCode}`));
+  await add(parent, 'notes', 'kept in the copy');
+  // A warm template and a process, each a topic of its own under the family
+  for (const topic of ['proc-tree/tpl-python', 'proc-tree/sh-1']) await add(parent, topic, 'ran here');
+
+  for (const [n, cleanWindows] of [true, false].entries()) {
+    const childStore = new MemoryBytesStore(), target = await deviceLogIdentity(childStore), requestId = `page-fork-trees-${n}`;
+    const request = { requestId, publicKey: target.publicKeyHex, wrapKey: bytesToHex(target.wrapPublicKey), starter: 'state' as const, mode: 'closed' as const, cleanWindows };
+    const { sealed, skipped } = present(await forks['page.branch.prepare'](request));
+    const child = await open(pageHost(), childStore, { forkSeed: () => openForkSeed(sealed, target, `${requestId}/${target.publicKeyHex}`) });
+    assert.deepEqual((child.app.topic('notes') as NoteItem[]).map(note => note.text), ['kept in the copy']);
+    assert.deepEqual([...skipped].sort(), cleanWindows ? [] : ['proc-tree/sh-1', 'proc-tree/tpl-python']);
+    // The copy runs processes of its own under the same family
+    await add(child, 'proc-tree/sh-1', 'ran in the copy');
+    assert.deepEqual((child.app.topic('proc-tree/sh-1') as NoteItem[]).map(note => note.text), ['ran in the copy']);
+    await child.app.close();
+  }
+  await parent.app.close();
+});
