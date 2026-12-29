@@ -97,8 +97,11 @@ export async function checkNotebook(a: Page, b: Page, { launch }: NotebookScenar
   // notebook does, and says her cell shows what his run printed.
   await expect(cell(original(a), 'walk').locator('.ran .trust')).toContainText('output matches', { timeout: 45_000 });
   // The badge is the Desktop's (trustBadge): Bob's browser ran it; Ada's says who signed it and what it checked.
+  // A write goes out before its programs run, so Ada, who is online and has the program, may have run the
+  // step herself; her badge credits Bob's signature all the same.
   await expect(cell(original(b), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', 'ran-here', { timeout: 45_000 });
-  await expect(cell(original(a), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', /^(signed|checked|proved)$/, { timeout: 45_000 });
+  await expect(cell(original(a), 'walk').locator('.ran .trust')).toHaveAttribute('data-state', /^(ran-here|signed|checked|proved)$/, { timeout: 45_000 });
+  await expect(cell(original(a), 'walk').locator('.ran .trust')).toContainText('Signed by ');
 
   // A library this OS does not have says so and names the command that would install it.
   // When the image ships matplotlib (DX12), this cell draws a plot instead: see the CHECK REQUEST.
