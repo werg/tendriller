@@ -942,6 +942,36 @@ sw.addEventListener("message", event => {
 const SDK_CACHE = "tendril-sdk-v1";
 const SDK_PATH_RE = /^\/_tendril\/sdk\/([A-Za-z0-9_./-]+)$/;
 
+/**
+ * The platform's shared static origin (server/src/urls.ts `staticOrigin`): `static` beside this
+ * page's own host. Only that name, and only once a page of this origin asked it for the runtime:
+ * whatever else a document may ask is never taken for the platform's.
+ */
+const STATIC_ORIGIN = (() => {
+  const url = new URL(SCOPE), parent = url.hostname.split(".").slice(1);
+  if (parent.length < 2) return null;
+  url.hostname = ["static", ...parent].join(".");
+  return url.origin;
+})();
+let sharedOriginUsed = false;
+
+/**
+ * An SDK chunk, named by its content, as the browser's HTTP cache or the shared origin has it; null: ask this page's host.
+ * A response of its own, without the shared origin's address: a module's relative imports go by its response's address,
+ * so they would leave this page's origin, past this worker's cache, and a chunk would run once for each origin.
+ */
+async function fromSharedOrigin(sdkPath: string): Promise<Response | null> {
+  if (!sharedOriginUsed || !STATIC_ORIGIN) return null;
+  try {
+    const response = await fetch(`${STATIC_ORIGIN}/_tendril/sdk/${sdkPath}`, { cache: "force-cache", credentials: "same-origin" });
+    if (response.ok && !response.redirected && /javascript/i.test(response.headers.get("Content-Type") ?? "")) {
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    }
+    await response.body?.cancel();
+  } catch { /* This page's own host has it too. */ }
+  return null;
+}
+
 async function sdkAsset(request: Request, sdkPath: string): Promise<Response> {
   const cache = await openCache(SDK_CACHE), key = absolute("/_tendril/sdk/" + sdkPath);
   const immutable = sdkPath.startsWith("chunks/");
@@ -950,7 +980,8 @@ async function sdkAsset(request: Request, sdkPath: string): Promise<Response> {
     if (hit && !noStore(hit)) return hit;
   }
   try {
-    const fetched = await fetchRetrying(request);
+    // The page's first load took its modules from the shared static origin: the browser still has them
+    const fetched = (immutable ? await fromSharedOrigin(sdkPath) : null) ?? await fetchRetrying(request);
     if (!fetched.ok) return fetched;
     const response = fetched.redirected
       ? new Response(fetched.body, { status: fetched.status, statusText: fetched.statusText, headers: fetched.headers })
@@ -985,6 +1016,7 @@ sw.addEventListener("fetch", event => {
   const url = new URL(request.url);
   if (url.origin !== new URL(SCOPE).origin) {
     const shared = request.method === "GET" && !url.search && !url.hash && !request.headers.has("range") ? SHARED_RUNTIME_PATH_RE.exec(url.pathname) : null;
+    if (shared && url.origin === STATIC_ORIGIN) sharedOriginUsed = true;
     if (shared) event.respondWith(sharedRuntime(request, shared[1]!, shared[2]!));
     return;
   }

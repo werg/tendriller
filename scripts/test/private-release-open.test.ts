@@ -17,7 +17,7 @@ interface FakeApp {
     get(ref: string | { id?: string; hash?: string }, options?: { expectedBytes?: number }): Promise<Uint8Array | null>;
   };
   signal?: AbortSignal;
-  cas?: { getRaw(): Promise<null> };
+  cas?: { getMany(hashes: readonly string[]): Promise<({ links: readonly string[] } | null)[]> };
   session?: {
     fetchContent(hashes: readonly string[], opts: unknown, extra?: { links?: boolean }): Promise<number>;
   };
@@ -106,7 +106,7 @@ test('closing a page during cache contention stops recovery before another read'
 test('openPrivateRelease batch-prefetches missing eager roots in one closure RPC and caches decrypted opens', async () => {
   const { app, reads, record } = await release([['app.mjs', 256], ['app.html', 128], ['app.css', 64], ['page.mjs', 512]]);
   const fetched: { hashes: string[]; links: boolean }[] = [];
-  app.cas = { getRaw: async () => null };
+  app.cas = { getMany: async hashes => hashes.map(() => null) };
   app.session = {
     fetchContent: async (hashes, _opts, extra) => {
       fetched.push({ hashes: [...hashes].sort(), links: extra?.links !== false });
@@ -120,4 +120,23 @@ test('openPrivateRelease batch-prefetches missing eager roots in one closure RPC
   assert.equal(fetched[0].links, true);
   assert.equal(fetched[0].hashes.length, 4);
   assert.equal(reads.length, 4, 'each eager file is read and decrypted once');
+});
+
+test('files whose manifests are on the device already are fetched together too, not one by one', async () => {
+  const { app, record } = await release([['app.mjs', 256], ['app.html', 128], ['app.css', 64], ['page.mjs', 512]]);
+  const manifests = new Set(record.files.map(f => f.content.id));
+  const fetched: string[][] = [];
+  app.cas = { getMany: async hashes => hashes.map(hash => (manifests.has(hash) ? { links: [`part-of-${hash}`] } : null)) };
+  app.session = { fetchContent: async hashes => { fetched.push([...hashes].sort()); return hashes.length; } };
+  await openPrivateRelease(fake(app), fake(record));
+  assert.deepEqual(fetched, [[...manifests].map(id => `part-of-${id}`).sort()]);
+});
+
+test('nothing is fetched ahead when every part of the files is on the device', async () => {
+  const { app, record } = await release([['app.mjs', 256], ['app.css', 64]]);
+  let fetched = 0;
+  app.cas = { getMany: async hashes => hashes.map(() => ({ links: [] })) };
+  app.session = { fetchContent: async () => { fetched++; return 0; } };
+  await openPrivateRelease(fake(app), fake(record));
+  assert.equal(fetched, 0);
 });

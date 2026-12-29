@@ -629,6 +629,47 @@ test('publication_refresh bypasses stale-while-revalidate when reload navigation
   assert.match(await (await sw.request('', 'new-tab', true)).text(), /<h1>2<\/h1>/, 'a pruned release is no longer served stale');
 });
 
+test('an SDK chunk the first load took from the shared static origin is read there, not downloaded again', async () => {
+  const first = release('one'), id = first.publication.runtime.id;
+  const shared = 'https://static.pages.example', other = 'https://static.elsewhere.example', page = 'https://abc.pages.example/s/key/';
+  const own = (path: string): string => new URL(`/_tendril/sdk/${path}`, page).href;
+  const asked: string[] = [];
+  const answers = new Map<string, () => Response>([
+    [`${shared}/_tendril/runtime/${id}/tendril.js`, () => new Response('runtime')],
+    [`${other}/_tendril/runtime/${id}/tendril.js`, () => new Response('not the platform')],
+    ...['a', 'b'].map((name): [string, () => Response] => [`${shared}/_tendril/sdk/chunks/${name}.mjs`, () => new Response(`shared ${name}`, { headers: { 'Content-Type': 'text/javascript' } })]),
+    [`${other}/_tendril/sdk/chunks/a.mjs`, () => new Response('not the platform', { headers: { 'Content-Type': 'text/javascript' } })],
+    ...['a', 'b', 'c'].map((name): [string, () => Response] => [own(`chunks/${name}.mjs`), () => new Response(`own ${name}`, { headers: { 'Content-Type': 'text/javascript' } })]),
+  ]);
+  const listeners = new Map<string, (event: unknown) => void>(), stores = new Map<string, Map<string, Response>>();
+  const keyOf = (request: string | Request): string => (typeof request === 'string' ? request : request.url);
+  runInNewContext(built.outputFiles[0]!.text, {
+    URL, Request, Response, Headers, Map, Set, Promise, AbortController, AbortSignal, TextEncoder, TextDecoder, Uint8Array, crypto: webcrypto, setTimeout, clearTimeout, console,
+    caches: {
+      keys: async () => [...stores.keys()], has: async (name: string) => stores.has(name), delete: async (name: string) => stores.delete(name),
+      open: async (name: string) => { const store = stores.get(name) ?? new Map<string, Response>(); stores.set(name, store); return { match: async (request: string | Request) => store.get(keyOf(request))?.clone(), put: async (request: string | Request, response: Response) => { store.set(keyOf(request), response.clone()); }, keys: async () => [...store.keys()].map(url => new Request(url)), delete: async (request: string | Request) => store.delete(keyOf(request)) }; },
+    },
+    fetch: async (request: string | Request) => { const url = keyOf(request); asked.push(url); const answer = answers.get(url); if (!answer) throw new TypeError(`no answer for ${url}`); return Object.defineProperty(answer(), 'url', { value: url }); },
+    self: { location: new URL('/s/key/sw.js', page), registration: { scope: page }, clients: { matchAll: async () => [], get: async () => undefined, claim: async () => {} }, skipWaiting: async () => {}, addEventListener: (type: string, listener: (event: unknown) => void) => { listeners.set(type, listener); } },
+  });
+  const answerTo = async (url: string): Promise<Response> => {
+    let answer: Promise<Response> | undefined;
+    listeners.get('fetch')!({ request: new Request(url), clientId: 'tab', waitUntil() {}, respondWith(response: Promise<Response>) { answer = Promise.resolve(response); } });
+    return answer!;
+  };
+  const read = async (url: string): Promise<string> => (await answerTo(url)).text();
+  await read(`${other}/_tendril/runtime/${id}/tendril.js`);
+  assert.equal(await read(own('chunks/c.mjs')), 'own c', 'a document may ask any origin for anything: only the platform’s own name counts');
+  await read(`${shared}/_tendril/runtime/${id}/tendril.js`);
+  const taken = await answerTo(own('chunks/a.mjs'));
+  assert.equal(await taken.text(), 'shared a');
+  assert.equal(taken.url, '', 'a module’s relative imports go by this address: it names no other origin');
+  assert.equal(await read(own('chunks/a.mjs')), 'shared a');
+  assert.equal(asked.filter(url => url.endsWith('/chunks/a.mjs')).length, 1, 'then it is this device’s own');
+  answers.delete(`${shared}/_tendril/sdk/chunks/b.mjs`);
+  assert.equal(await read(own('chunks/b.mjs')), 'own b', 'without the shared origin the page’s own host answers');
+});
+
 test('shared /_tendril/sdk/ entries refresh online and serve offline while immutable chunks hit cache first', async () => {
   const a = release('1'), net = network(a), sw = await worker(net);
   const entryUrl = new URL('/_tendril/sdk/core-browser-owner.mjs', scope).href;
