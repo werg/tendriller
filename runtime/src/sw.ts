@@ -265,46 +265,47 @@ async function savePublication(publication: PublicationManifest, selection?: num
   await writeRegistry(meta);
 }
 
-/** An import of another module by its path, as a build writes it; group 1 marks one made on first use. */
-const SDK_IMPORT_RE = /(?:\bfrom|\bimport)\s*(\(\s*)?["']((?:\.{1,2}\/|\/_tendril\/sdk\/)[A-Za-z0-9_./-]+\.mjs)(?:\?own)?["']/g;
+/** An import of another module by its path, as a publication's build writes it. */
+const SDK_IMPORT_RE = /(?:\bfrom|\bimport)\s*(?:\(\s*)?["']((?:\.{1,2}\/|\/_tendril\/sdk\/)[A-Za-z0-9_./-]+\.mjs)(?:\?own)?["']/g;
 
-/** The page's own URL of an SDK module, wherever `reference` names it; undefined for anything else. */
-function sdkURL(reference: string, from = SCOPE): string | undefined {
-  const path = SDK_PATH_RE.exec(new URL(reference, from).pathname)?.[1];
-  return path === undefined ? undefined : absolute("/_tendril/sdk/" + path);
+/** The SDK module `reference` names, on whichever origin, by its path under `sdk/`. */
+function sdkName(reference: string, from = SCOPE): string | undefined {
+  return SDK_PATH_RE.exec(new URL(reference, from).pathname)?.[1];
 }
+
+/** The SDK's imports as its build read them (scripts/lib/sdk-graph.ts). */
+type SdkGraph = { modules: Record<string, [imports: string[], onFirstUse: string[]] | undefined>; optional: string[] };
 
 /**
- * Saves the SDK modules `roots` name with all they import, on first use too. A module that
- * another imports outright has to be there; a root or a first-use import that is not is skipped.
+ * Saves the SDK modules `roots` name with all they import, on first use too, but for the
+ * graph's optional ones. A root that is not the SDK's is left out.
  */
 async function saveSdk(roots: Iterable<string>): Promise<void> {
-  const cache = await openCache(SDK_CACHE);
-  const seen = new Set<string>(), required = new Set<string>(), failed = new Set<string>();
-  let next = [...new Set(roots)];
-  while (next.length) {
-    const wave = next.filter(url => !seen.has(url));
-    for (const url of wave) seen.add(url);
-    next = [];
-    await bounded(wave.map(url => async () => {
-      // A chunk is named by its content; an entry module changes with the platform release
-      let response = url.startsWith(absolute("/_tendril/sdk/chunks/")) ? await cache.match(url) : undefined;
-      if (!response) {
-        response = await fetch(url, { signal: saving.signal });
-        if (!response.ok || noStore(response)) { failed.add(url); return; }
-        await cache.put(url, response.clone());
-      }
-      for (const [, firstUse, reference] of (await response.text()).matchAll(SDK_IMPORT_RE)) {
-        const target = sdkURL(reference!, url);
-        if (!target) continue;
-        if (!firstUse) required.add(target);
-        next.push(target);
-      }
-    }));
+  const graphResponse = await fetch(absolute("/_tendril/sdk/graph.json"), { cache: "no-cache", signal: saving.signal });
+  if (!graphResponse.ok) throw new Error("Platform files are not saved: their list is unavailable");
+  const graph = await graphResponse.json() as SdkGraph, optional = new Set(graph.optional);
+  const wanted = new Set<string>(), left = [...roots];
+  for (let name = left.pop(); name !== undefined; name = left.pop()) {
+    const imports = Object.hasOwn(graph.modules, name) ? graph.modules[name] : undefined;
+    if (!imports || wanted.has(name)) continue;
+    wanted.add(name);
+    left.push(...imports[0], ...imports[1].filter(target => !optional.has(target)));
   }
-  const missing = [...failed].filter(url => required.has(url));
+  const cache = await openCache(SDK_CACHE), missing: string[] = [];
+  await bounded([...wanted].map(name => async () => {
+    const url = absolute("/_tendril/sdk/" + name);
+    // A chunk is named by its content; an entry module changes with the platform release
+    const immutable = name.startsWith("chunks/");
+    if (immutable && await cache.match(url)) return;
+    const response = await fetch(url, { cache: immutable ? "default" : "no-cache", signal: saving.signal });
+    if (!response.ok || noStore(response)) missing.push(url);
+    else await cache.put(url, response);
+  }));
   if (missing.length) throw new Error("Platform files are not saved: " + missing.slice(0, 5).join(", "));
 }
+
+/** The interpreter and the store: an offline write needs them, and the page Worker may have fetched them unseen. */
+const OFFLINE_ENGINES = ["wasm/quickjs-ng.wasm", "wasm/sqlite-cas.wasm"];
 
 /**
  * What saving for offline adds to a saved release: the SDK modules and runtime files its boot takes
@@ -316,20 +317,20 @@ async function savePlatform(publication: PublicationManifest, loaded: string[]):
   const cache = await openCache(cacheName(publication.id));
   const runtimeBase = absolute(publication.runtime.base);
   const runtime = await (await cache.match(absolute("manifest.json", runtimeBase)))!.json() as { assets: PublicationAsset[] };
-  const used = new Set(loaded.map(url => SHARED_RUNTIME_PATH_RE.exec(new URL(url, SCOPE).pathname))
-    .flatMap(match => match && match[1] === publication.runtime.id ? [match[2]] : []));
+  const used = new Set([...OFFLINE_ENGINES, ...loaded.map(url => SHARED_RUNTIME_PATH_RE.exec(new URL(url, SCOPE).pathname))
+    .flatMap(match => match && match[1] === publication.runtime.id ? [match[2]] : [])]);
   await bounded(runtime.assets.filter(asset => used.has(asset.path))
     .map(asset => () => saveAsset(cache, absolute(encodePublicationPath(asset.path), runtimeBase), asset, publication)));
-  const roots = loaded.flatMap(url => sdkURL(url) ?? []);
+  const roots = loaded.flatMap(url => sdkName(url) ?? []);
   // The page Worker's imports are in no document's list: take them from the release's own modules
   for (const asset of publication.assets) {
     if (!/javascript/i.test(asset.type)) continue;
     const url = absolute(encodePublicationPath(asset.path), absolute(publication.base));
     const saved = await cache.match(url);
     if (!saved) continue;
-    for (const [, , reference] of (await saved.text()).matchAll(SDK_IMPORT_RE)) {
-      const target = sdkURL(reference!, url);
-      if (target) roots.push(target);
+    for (const [, reference] of (await saved.text()).matchAll(SDK_IMPORT_RE)) {
+      const name = sdkName(reference!, url);
+      if (name) roots.push(name);
     }
   }
   await saveSdk(roots);

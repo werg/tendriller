@@ -640,9 +640,18 @@ function showViewError(error: unknown) {
   if (!hasSnapshot) shell.setSubtitle('Notes unavailable right now');
   renderCount(); detail.refresh();
 }
+let savingOffline = false;
 async function saveOffline() {
-  try { await window.tendril.publication.saveOffline(); toast('Ready offline: this notebook now opens without a connection.'); }
-  catch (error) { toast(`Couldn’t save for offline use. ${errorMessage(error)}`, { tone: 'danger' }); }
+  if (savingOffline) return;
+  savingOffline = true;
+  // A few megabytes: said for as long as it takes, and gone before the answer is
+  const progress = toast('Saving for offline use. Keep this page open…', { icon: 'download', duration: 130_000 });
+  let message = 'Ready offline: this notebook now opens without a connection.', tone: string | undefined;
+  try { await window.tendril.publication.saveOffline(); }
+  catch (error) { message = `Couldn’t save for offline use. ${errorMessage(error)}`; tone = 'danger'; }
+  savingOffline = false;
+  progress.element.remove();
+  toast(message, { tone });
 }
 
 // ───────────────────────────────────────── connection, in plain words

@@ -13,6 +13,7 @@ import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.ts';
 import { groupChunks } from './lib/group-chunks.ts';
 import { pageRoots } from './lib/page-roots.ts';
 import { precompress } from './lib/precompress.ts';
+import { sdkGraph } from './lib/sdk-graph.ts';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
 import { cpSync, mkdirSync, existsSync, readdirSync, copyFileSync, rmSync, watch, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve } from 'node:path';
@@ -1280,6 +1281,8 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
   assertNoCompiler([sdkOut], root);
   const importmap = { imports: buildSdkImportmap('/_tendril/sdk') };
   writeJson(join(sdkOut, 'importmap.json'), importmap);
+  // What saving for offline follows. The prover and checker are megabytes no page's boot takes.
+  writeJson(join(sdkOut, 'graph.json'), await sdkGraph(sdkOut, /^chunks\/wasm-native-(?:prover|checker)-wasm-/u));
   // The files the host sends compressed (server/src/runtime-assets.ts, COMPRESSED_RUNTIME_FILE)
   const release = dirname(sdkOut);
   if (!watching) {

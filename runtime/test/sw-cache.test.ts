@@ -2,7 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { createHash, webcrypto } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { build } from '../../scripts/lib/esbuild.ts';
+import { sdkGraph } from '../../scripts/lib/sdk-graph.ts';
 
 // Run the actual compiled service worker against browser-like Cache and Client
 // APIs. Each test controls publication, clients, connectivity and worker restart.
@@ -663,25 +667,46 @@ test('saving for offline keeps the SDK modules and engines a first load took fro
   const sdk = (path: string): string => `https://page.example/_tendril/sdk/${path}`;
   const shared = (path: string): string => `https://static.page.example/_tendril/${path}`;
   const serve = (url: string, body: string, status = 200): void => { net.resources.set(url, () => new Response(body, { status })); };
-  // What the document loads, and the page Worker's own module, which no document lists
-  serve(sdk('kit-shell.mjs'), 'import{a}from"./chunks/a.mjs";export*from"./chunks/b.mjs";');
-  serve(sdk('chunks/a.mjs'), 'export const a=()=>import("./chunks-of/later.mjs");const s=\'import("./gone.mjs")\';');
-  serve(sdk('chunks/b.mjs'), 'export const b=1;');
-  serve(sdk('chunks/chunks-of/later.mjs'), 'export const later=1;');
-  serve(sdk('chunks/gone.mjs'), 'not found', 404);
-  serve(sdk('kit-page-worker.mjs'), 'import"./chunks/w.mjs";');
-  serve(sdk('kit-verified-worker.mjs'), 'import{w}from"./kit-own.mjs?own";');
-  serve(sdk('kit-own.mjs'), 'export const w=2;');
-  serve(sdk('chunks/w.mjs'), 'export const w=1;');
+  // The platform as a build leaves it: its modules, and the list of which imports which
+  const platform: Record<string, string> = {
+    'kit-shell.mjs': 'import{a}from"./chunks/a.mjs";export*from"./chunks/b.mjs";',
+    // A chunk that carries another program's source imports nothing by it
+    'chunks/a.mjs': 'export const a=()=>import("./chunks-of/later.mjs"),proof=()=>import("./prover.mjs");export const source=`\nimport { x } from \'./inside-a-string.mjs\'\n`;',
+    'chunks/b.mjs': 'export const b=1;',
+    'chunks/chunks-of/later.mjs': 'export const later=1;',
+    'chunks/prover.mjs': 'export const prove=1;',
+    'chunks/chunks-of/prover.mjs': 'export const unused=1;',
+    'prover.mjs': 'export const prove=1;',
+    'kit-page-worker.mjs': 'import"./chunks/w.mjs";',
+    'kit-verified-worker.mjs': 'import{w}from"./kit-own.mjs?own";',
+    'kit-own.mjs': 'export const w=2;',
+    'chunks/w.mjs': 'export const w=1;',
+  };
+  platform['chunks/a.mjs'] = platform['chunks/a.mjs']!.replace('./prover.mjs', '../prover.mjs');
+  const built = mkdtempSync(join(tmpdir(), 'sw-sdk-graph-'));
+  let graph: string;
+  try {
+    for (const [path, body] of Object.entries(platform)) {
+      mkdirSync(dirname(join(built, path)), { recursive: true });
+      writeFileSync(join(built, path), body);
+      serve(sdk(path), body);
+    }
+    graph = JSON.stringify(await sdkGraph(built, /^prover\.mjs$/));
+  } finally { rmSync(built, { recursive: true, force: true }); }
+  serve(sdk('graph.json'), graph);
+  serve(sdk('chunks/inside-a-string.mjs'), 'not found', 404); // as the host answers what no build wrote
   const body = 'import{servePageWorker}from"/_tendril/sdk/kit-page-worker.mjs";servePageWorker();';
   a.publication.assets.push({ path: 'worker.mjs', sha256: sha(body), type: 'text/javascript' });
   serve(a.publication.base + 'worker.mjs', body);
-  const engine = 'engine bytes', runtime = a.publication.runtime;
+  const engine = 'engine bytes', interpreter = 'interpreter bytes', runtime = a.publication.runtime;
   net.resources.set(runtime.base + 'manifest.json', () => json({ id: runtime.id, version: runtime.version, resources: [], assets: [
     { path: 'tendril.js', preload: true, sha256: sha('runtime-1'), type: 'text/javascript' },
     { path: 'wasm/engine.wasm', preload: false, sha256: sha(engine), type: 'application/wasm' },
+    { path: 'wasm/quickjs-ng.wasm', preload: false, sha256: sha(interpreter), type: 'application/wasm' },
   ] }));
   serve(runtime.base + 'wasm/engine.wasm', engine);
+  serve(runtime.base + 'wasm/quickjs-ng.wasm', interpreter);
+  // What the document loaded; its Worker's interpreter is in no list
   const loaded = [sdk('kit-shell.mjs'), sdk('kit-verified-worker.mjs'), shared('sdk/chunks/a.mjs'), shared(`runtime/${runtime.id}/wasm/engine.wasm`)];
   sw.clients.set('a', scope); // the asking tab is open
   await sw.message('a', { t: 'publication', publication: a.publication, offline: { loaded } }, replies);
@@ -690,13 +715,15 @@ test('saving for offline keeps the SDK modules and engines a first load took fro
   const restarted = await worker(net, sw.stores, sw.clients);
   for (const path of ['kit-shell.mjs', 'chunks/a.mjs', 'chunks/b.mjs', 'chunks/chunks-of/later.mjs', 'kit-page-worker.mjs', 'chunks/w.mjs'])
     assert.equal((await restarted.request(sdk(path))).status, 200, path);
-  assert.equal(await (await restarted.request(shared(`runtime/${runtime.id}/wasm/engine.wasm`))).text(), engine);
+  for (const [path, bytes] of [['wasm/engine.wasm', engine], ['wasm/quickjs-ng.wasm', interpreter]])
+    assert.equal(await (await restarted.request(shared(`runtime/${runtime.id}/${path}`))).text(), bytes);
   assert.equal(await (await restarted.request(sdk('kit-own.mjs?own'))).text(), 'export const w=2;');
-  // A module another one imports outright has to be there, or the page is not saved
+  await assert.rejects(restarted.request(sdk('prover.mjs')), /offline/, 'what only a proof takes is not fetched for a page that loaded none');
+  // A module the page's boot can reach has to be there, or the page is not saved
   net.online = true;
-  replies.length = 0;
-  serve(sdk('kit-shell.mjs'), 'import"./chunks/gone.mjs";');
-  await restarted.message('a', { t: 'publication', publication: a.publication, offline: { loaded: [sdk('kit-shell.mjs')] } }, replies);
-  assert.equal(replies[0]?.status, 'error');
-  assert.match(replies[0]?.error?.message ?? '', /chunks\/gone\.mjs/);
+  const refused: SwMessageReply[] = [];
+  serve(sdk('kit-shell.mjs'), 'gone', 404);
+  await restarted.message('a', { t: 'publication', publication: a.publication, offline: { loaded: [sdk('kit-shell.mjs')] } }, refused);
+  assert.equal(refused[0]?.status, 'error');
+  assert.match(refused[0]?.error?.message ?? '', /kit-shell\.mjs/);
 });
