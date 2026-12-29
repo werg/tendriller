@@ -65,15 +65,27 @@ service access to the private topics included in that OAuth grant. The public
   `mcp_tool_unported` / `source_unported`; run them on a local peer
   (`tendril mcp-stdio`).
 
-## Command tools (not listed yet)
+## Command tools (listed where the shell runs)
 
 `read`, `change` and `manage` take a line of shell with `tendril` as one of its commands
-(`server/src/mcp-commands.ts`): `tendril data query items | jq length`. The commands are one table,
-`contract/tendril-commands.ts`; each belongs to one of the three tools, and calls the tool behind it with that
-tool's own scopes, rights and limits. What the page's shell has to run is cut out of the line at its top level
-(`contract/shell-line.ts`). `/mcp` answers these tools but does not list them until the server runs a page's shell:
-today a line can hold `tendril` commands only. `server/test/mcp-commands.public.test.ts` fails when a listed tool has
+(`server/src/mcp-commands.ts`): `rg -l TODO /src | wc -l`, `tendril data query items | jq length`. The `tendril`
+commands are one table, `contract/tendril-commands.ts`; each belongs to one of the three tools, and calls the tool behind
+it with that tool's own scopes, rights and limits. `server/test/mcp-commands.public.test.ts` fails when a listed tool has
 neither a command nor a reason.
+
+The rest of the line runs in the page's own Chronolog OS shell, cut out at the line's top level
+(`contract/shell-line.ts`). `read` keeps nothing it writes; `change` and `manage` keep it. Such a run needs the
+connection's raw read right, or raw write right to keep anything, as `page_vfs_read` and `page_vfs_write` do.
+
+- **Where it runs:** in a Worker of its own, the `SHELL_RUNNER` binding (`server/src/shell/runner.ts`,
+  `scripts/shell-programs.ts`), because a Worker compiles no WebAssembly at run time and the shell's memory must not be a
+  page's. `/mcp` lists the three tools only where that binding is set. Without it a line can hold `tendril` commands only.
+- **What it has:** the shell with its own commands (`ls`, `cat`, `find`, `sort`, `git`, `tar` and others) and grep, sed,
+  awk, diff, cmp, patch, jq, rg, fd, tree, gzip, zip, unzip, base64, xxd and which. A page's other programs, Python,
+  Node and compilers among them, and any other version of the shell need a device of the page.
+- **Limits:** 20 seconds a run, and 48 MB for each program. A run that ends without an answer changes nothing: it is
+  tried before it is written to the page's log.
+- **A new page** has a shell once somebody has opened it in a browser.
 
 ## Guides and conversation delivery
 

@@ -714,6 +714,16 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect((await line('read', 'tendril page show', { page: 'aaaaaaaaaaaa' })).body).toContain('application_not_connected');
   // Not offered before this server runs a page's shell
   expect(names).not.toContain('change');
+  // On a server that does, they are listed, and a page without a shell of its own says so
+  const SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); } };
+  const shelled = { ...f.settings, SHELL_RUNNER };
+  await inDO(f.page.id, d => { d.env.SHELL_RUNNER = SHELL_RUNNER; });
+  const listing = await request('/mcp', shelled, { method: 'POST', headers: { Authorization: `Bearer ${issued.access_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
+  expect(await listing.text()).toContain('"name":"change"');
+  const shellLine = await mcpCall(shelled, issued.access_token, 'read', { command: 'ls /mnt | wc -l' });
+  expect(shellLine.value, JSON.stringify(shellLine.body)).toMatchObject({ exitCode: 126, stderr: expect.stringContaining('no shell yet') });
+  await inDO(f.page.id, d => { delete d.env.SHELL_RUNNER; });
 
   // No plaintext at rest in the hosted device's state
   const leaked = await inDO(f.page.id, d => d.db.all<{ k: string; v: ArrayBuffer }>('SELECT k, v FROM mcp_store')

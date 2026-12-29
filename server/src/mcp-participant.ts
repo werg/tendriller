@@ -35,6 +35,7 @@ import { createSourceRepo, readSourceTreeText } from '../../contract/source.ts';
 import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.ts';
 import {
   discoverLogTools,
+  findOsTopic,
 } from '../../contract/sandbox-tools.ts';
 import {
   dispatchSandboxMcpTool,
@@ -69,6 +70,8 @@ import {
 import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
 import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
+import { MAX_LINE, NO_SHELL } from './mcp-commands';
+import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
 import { hostedCallError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
 interface McpConnectionRow {
@@ -600,7 +603,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
 
   const definition = pageDefinition(t) as ApplicationDefinition | null;
   /** Run `work` with this connection's session on the page log, bound to the page's definition. */
-  const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>): Promise<T> => {
+  const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>, programs = false): Promise<T> => {
     if (pageLogId(t) === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
     const ensureCurrent = () => {
       const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
@@ -623,7 +626,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
       if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
       try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
-    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs });
+    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs });
   };
 
   if (method === 'agents_list') {
@@ -881,6 +884,24 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     return json({ value: { ...posted.value, _listen: { ...preCursor, baselineKey: posted.postFeedKey, sentSummary } } });
   }
 
+  if (method === SHELL_METHOD) {
+    const keep = params.keep === true;
+    await checkGrant(keep ? 'applications:write' : 'applications:read');
+    if (keep) await requireWritesOpen(t.env);
+    if (!(keep ? caps.write : caps.read)) throw new HttpError(403, keep ? 'write_not_permitted' : 'read_not_permitted');
+    requireRawAccess(keep ? 'write' : 'read');
+    if (!t.env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+    meterCall();
+    return t.serializeMcp(() => hosted(async ({ app }) => {
+      const topic = await findOsTopic(app as unknown as Parameters<typeof findOsTopic>[0]);
+      if (topic === null) throw new HttpError(409, 'no_shell', NO_SHELL_ON_PAGE);
+      return json({ value: await runPageShell(app, {
+        topic, keep, timeoutMs: SHELL_TIMEOUT_MS, cmd: string(params.cmd, MAX_LINE * 2),
+        ...(params.cwd === undefined ? {} : { cwd: string(params.cwd, 4096) }),
+        ...(typeof params.stdin === 'string' ? { stdin: params.stdin } : {}),
+      }) });
+    }, true));
+  }
   if (PROGRAM_TOOLS.has(method)) {
     await checkGrant('applications:read');
     requireRawAccess('read');

@@ -24,6 +24,7 @@ import { bytesToHex, sealHostedKeys, sealHostedRequests, unsealHostedKeys, unsea
 import { hexToBytes as parseHex, normalizeSigningSeedHex } from './mcp-crypto';
 import { pageLogId, logServiceHost } from './log-service';
 import type { Tendril } from './tendril';
+import { shellRunLane } from './shell/lane';
 import { withStops } from '../../contract/page-stops.ts';
 
 /**
@@ -216,7 +217,10 @@ export async function withHostedLogSession<T>(
     storeRoom = async (_bytes: number) => {},
     withdrawPresence = false,
     watchdogMs,
-  }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void>; withdrawPresence?: boolean; watchdogMs?: number } = {},
+    programs = false,
+  }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void>; withdrawPresence?: boolean; watchdogMs?: number;
+    /** Whether `work` runs programs of the page, which the shell runner does. */
+    programs?: boolean } = {},
 ): Promise<T> {
   const logId = pageLogId(t);
   if (logId === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
@@ -252,6 +256,7 @@ export async function withHostedLogSession<T>(
   const service = logServiceHost(t).service;
   let closing = false;
   await enterHostedRun(t, `${logId}:${row.grant_id}:${[...saved.values()].sort().join('').length}:${await digestHex(new TextEncoder().encode([...saved].sort().join()))}`);
+  const lane = programs && t.env.SHELL_RUNNER ? shellRunLane(t.env.SHELL_RUNNER) : null;
   const app = await LogApplicationSession.open({
     genesis: await cachedGenesis(service, logId),
     identity,
@@ -259,7 +264,7 @@ export async function withHostedLogSession<T>(
     store,
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(watchdogMs),
-    derive: { policy: SIGNED_RESULTS },
+    derive: { policy: SIGNED_RESULTS, ...(lane ? { runLane: lane } : {}) },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
     syncIntervalMs: 0,
@@ -268,7 +273,7 @@ export async function withHostedLogSession<T>(
     now: () => t.now(),
     // As the page's devices write: public commands to the page's fork family
     writeTarget: 'family',
-  }).catch(error => { t.db.del(HOSTED_RUN_KEY); throw error; });
+  }).catch(error => { t.db.del(HOSTED_RUN_KEY); lane?.close(); throw error; });
   try {
     await app.sync();
     if (!app.isMember()) {
@@ -289,6 +294,7 @@ export async function withHostedLogSession<T>(
     closing = true;
     t.db.del(HOSTED_RUN_KEY);
     await app.close().catch(() => {});
+    lane?.close();
     identity.signingSeed.fill(0);
     identity.wrapSecretKey.fill(0);
   }

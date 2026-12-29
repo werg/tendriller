@@ -59,7 +59,8 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
 import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
-import { COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine } from './mcp-commands';
+import { COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellRun } from './mcp-commands';
+import { SHELL_METHOD } from './shell/run';
 import type { CommandKind } from '../../contract/tendril-commands.ts';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
 
@@ -88,7 +89,7 @@ const commandTool = (name: CommandKind, description: string) => tool(name, descr
 }, ['command'], name === 'read');
 
 const tools = [
-  commandTool('read', 'Look at the pages of the account with a line of shell. Changes nothing. A page’s own shell has its files: /src (source), /mnt (shared drive), /db (data), /www (what is served); with ls, cat, rg, sed, jq, git, sqlite3 and pipes. `tendril` commands read the rest: pages, queries, SQL, events, chat, history. `tendril help` lists them.'),
+  commandTool('read', 'Look at the pages of the account with a line of shell. Changes nothing. A page’s own shell has its files: /src (source), /mnt (shared drive), /db (data), /www (what is served); with ls, cat, rg, sed, jq, git and pipes. `tendril` commands read the rest: pages, queries, SQL, events, chat, history. `tendril help` lists them.'),
   commandTool('change', 'Change a page with a line of shell, and keep what it writes: edit files in /src or /mnt, commit, run a page command, post in its chat, make a page. `tendril help` lists the commands. Deleting pages and branches, and who gets in, is for the manage tool.'),
   commandTool('manage', 'Run a tendril command that deletes something or decides who sees it: archive or delete a page, choose, limit or delete a branch, run an account action. Some wait for the owner’s approval. `tendril help` lists them under manage.'),
   {
@@ -1158,7 +1159,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     if (method === 'ping') return result(id, {});
     if (method === 'tools/list') {
       // Tools that need a primitive the page log does not offer yet are not advertised, and the command tools not before this server runs a page's shell
-      return complete({ tools: tools.filter(item => !COMMAND_TOOLS.has(item.name) && toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
+      return complete({ tools: tools.filter(item => (!COMMAND_TOOLS.has(item.name) || env.SHELL_RUNNER !== undefined) && toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
         .map(({ scope, ...item }) => item) });
     }
     if (method === 'resources/list') {
@@ -1266,7 +1267,13 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           if (answer.structuredContent === undefined) return { value: parseJson(said), text: null };
           return { value: answer.structuredContent, text: said === JSON.stringify(answer.structuredContent) ? null : said };
         },
-        shell: async () => { throw new HttpError(409, 'needs_own_device', NO_SHELL); },
+        shell: async input => {
+          if (!env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+          if (page === null) throw new HttpError(400, 'page_required', 'A shell line runs on a page. Give one as `page`; `tendril page connected` lists them.');
+          await admitMcpGrant(env, who.grant);
+          await resolveConnection(env, who.account, who.grant, page.applicationId);
+          return (await pageMcpRequest(env, page.pageId, req, who, page.applicationId, SHELL_METHOD, input)).value as ShellRun;
+        },
       });
       return complete({ ...toolResult(ran, modern, [ran.stdout, ran.stderr, ran.exitCode === 0 ? '' : `exit ${ran.exitCode}\n`].filter(Boolean).join('') || '(no output)\n'), isError: ran.exitCode !== 0 && ran.stdout === '' && ran.stderr !== '' });
     };
