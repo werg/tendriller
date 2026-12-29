@@ -725,7 +725,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  deferInitialBindings = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
+  deferInitialBindings = false, bindLater = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }: OpenLogPageOptions): Promise<OpenedLogPage> {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An auditor recomputes, and trusts no checkpoint.
@@ -1098,7 +1098,7 @@ export async function openLogPage({
       await app.sync().catch(() => {});
       const noop = async () => {};
       return { app, ice, created, joined, identity, accountId, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
-        bindTopics: noop, refreshRoles: noop, inviteEmail, departures, names, background: Promise.resolve({ failures: [] }) };
+        bindTopics: noop, bound: Promise.resolve(), refreshRoles: noop, inviteEmail, departures, names, background: Promise.resolve({ failures: [] }) };
     }
     // A device that kept this very log and is a member opens from its own store, with no round trip
     // to the log service before the page shows (AGENTS.md rule 8): syncing catches up in the
@@ -1126,7 +1126,12 @@ export async function openLogPage({
       && !somePublic(genesis);
     if (!warm && !created && page.accountId && !page.invite && !app.isMember()) startEarlyAttest();
     const attestation = () => { const given = early ?? signIn(); early = null; return given; };
+    // A person who signs in for the first time waits for their Home to be made. This device wrote all
+    // that the new log holds, so it binds the topics beside the first sync, and only that is waited for
+    const newHome = bindLater && created && page.home === true && seed === null && app.can('bind');
+    let firstSync: Promise<void> | null = null;
     if (warm) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+    else if (newHome) firstSync = catchUp();
     else if (!skipPreJoinSync) await catchUp();
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     // A guest who came through an invite redeems it on the log instead (`admission.redeem`): its role holds
@@ -1229,7 +1234,11 @@ export async function openLogPage({
     // their seed layout first. A retry opens an existing log and binds normally.
     const initialBindings = deferInitialBindings && created && !seed && !builders && app.can('bind')
       ? await pageTopicBindings(app, { cas: app.cas, imports, topics }) : undefined;
-    if (!initialBindings) await bindTopics();
+    const bound = initialBindings ? Promise.resolve() : bindTopics();
+    if (newHome) {
+      bound.catch(error => { mark('log-page:background-failed', { step: 'bind-topics', ...failureOf(error, 'failed') }); });
+      await Promise.race([firstSync, untilSeated(app, accountId)]);
+    } else await bound;
     await seeding?.finish?.();
     // An unowned transitory shared room opened without a fork seed (e.g. direct navigation on a
     // clean room) still needs open guest reads & writes on its public domains (normally already in
@@ -1391,11 +1400,25 @@ export async function openLogPage({
       if (await keepCentral(now).catch(() => false)) linkLater(now);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, bound, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;
   }
+}
+
+/** Until the log has the secret this device made for its person's seat: its first write on a log it created, which the next ones follow. */
+function untilSeated(app: LogApplicationSession, accountId: string | null): Promise<void> {
+  return new Promise(resolve => {
+    let stopChange = () => {}, stopStatus = () => {};
+    const look = (): void => {
+      if (app.status.phase !== 'closed' && app.session.authority?.latest().registers.seats.get(accountSubject(accountId ?? ''))?.changing === undefined) return;
+      stopChange(); stopStatus();
+      resolve();
+    };
+    stopChange = app.onChange(look); stopStatus = app.onStatus(look);
+    look();
+  });
 }
 
 /**

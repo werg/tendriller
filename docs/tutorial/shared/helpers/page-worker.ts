@@ -626,6 +626,8 @@ export function servePageWorker({
               runLane: workerRunLane(),
               ...(effProcessProofs ? { processProofs: effProcessProofs === true ? {} : effProcessProofs } : {}),
               ...(definition ? { definition } : {}),
+              // A new Home takes the person's choice at once (`home.ready` says when all of it is there)
+              ...(effHome ? { bindLater: true } : {}),
               // A copy of another page: its data arrives from the source page's tab
               ...(configuration.forkHandoff ? { forkSeed: async ({ identity }) => (await import('@tendriller/core/log-forks')).receiveForkSeed({
                 configuration: configuration as ForkConfiguration,
@@ -781,6 +783,7 @@ export function servePageWorker({
                 sandbox: makeSandbox,
                 ready: opened.background, notes: { list: deviceNote(store, 'tendriller:home-list'), cameBack: deviceNote(store, 'tendriller:home-came-back') },
               }));
+              attachRegistered({ methods: { 'home.ready': () => opened.bound.catch(() => opened.bindTopics()) }, access: { 'home.ready': 'read' } });
             }
             // Public page `worker-extensions.mjs` loading (mirrors encrypted release post-decrypt loading)
             if (!only && effExtensionsUrl && !configuration.privateApp) {

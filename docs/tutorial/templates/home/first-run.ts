@@ -148,7 +148,7 @@ export async function startSetup(
   try {
     const options = accountGet<SetupMethodsResponse>('./_tendril/account/access/setup');
     const recovery = import('@tendriller/kit/helpers/home-recovery');
-    const owner = import('./home-session.ts').then(({ openHome }) => openHome());
+    const owner = import('./home-session.ts').then(({ openHomeForSetup }) => openHomeForSetup());
     // The signed Home build has a stable dashboard entry. Fetch it while the
     // device opens, without running it before the choice is saved.
     const dashboard = document.querySelector('meta[name="home-dashboard-module"]');
@@ -222,8 +222,9 @@ export async function startSetup(
         el('h1', `Opening ${destination}`),
         el('p.ds-muted', { role: 'status' }, 'Finishing setup…'),
       );
+      const programs = device.then(admitted => admitted?.session.extensions?.call('home.ready', [])).catch(() => {});
       await Promise.race([
-        inbox,
+        Promise.all([inbox, programs]),
         new Promise<void>(resolve => setTimeout(resolve, 8000)),
       ]);
     }
