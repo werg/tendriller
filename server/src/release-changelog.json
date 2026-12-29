@@ -55,6 +55,36 @@
       }
     },
     {
+      "slug": "2026-12-29-any-assistant-signs-in",
+      "date": "2026-12-29",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Any assistant that publishes its details can sign in",
+      "summary": "An MCP client with a Client ID Metadata Document, such as VS Code, Codex or a current Cursor, connects to `/mcp` without the operator registering it.",
+      "body": "- The client ID is the HTTPS address of the client's own metadata document, as the MCP authorization specification describes. The sign-in screen shows that address, and that nobody here verified it.\n- Callbacks must be in the document, over HTTPS or on a loopback address at any port. PKCE S256 stays required.\n- On a server of your own, `\"openClients\": false` in `OAUTH_CONFIG_JSON` lets in only registered clients.\n- Dynamic Client Registration is not offered.",
+      "docs_path": "/docs/INTEGRATION_OAUTH.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_ygh7c54pddydovxj4jsbsjij3o",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Any assistant that publishes its details can sign in",
+        "summary": "An MCP client with a Client ID Metadata Document, such as VS Code, Codex or a current Cursor, connects to `/mcp` without the operator registering it.",
+        "body": "- The client ID is the HTTPS address of the client's own metadata document, as the MCP authorization specification describes. The sign-in screen shows that address, and that nobody here verified it.\n- Callbacks must be in the document, over HTTPS or on a loopback address at any port. PKCE S256 stays required.\n- On a server of your own, `\"openClients\": false` in `OAUTH_CONFIG_JSON` lets in only registered clients.\n- Dynamic Client Registration is not offered.",
+        "docs_path": "/docs/INTEGRATION_OAUTH.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1801094400000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-28-namlu-support-off",
       "date": "2026-12-28",
       "category": "breaking",
