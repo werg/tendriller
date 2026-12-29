@@ -32,10 +32,18 @@ async function attach(onRetry?: OnRetry) {
 
 let opening: ReturnType<typeof attach> | undefined;
 
-export function openHome(onRetry?: OnRetry) {
+/** Home as soon as it takes a choice of how to unlock: a new one still puts its programs on its log. */
+export function openHomeForSetup(onRetry?: OnRetry) {
   opening ??= attach(onRetry).catch((error: unknown) => {
     opening = undefined;
     throw error;
   });
   return opening;
+}
+
+/** Home with everything it shows. */
+export async function openHome(onRetry?: OnRetry) {
+  const home = await openHomeForSetup(onRetry);
+  await home.session.extensions.call('home.ready', []);
+  return home;
 }

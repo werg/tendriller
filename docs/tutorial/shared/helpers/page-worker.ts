@@ -183,6 +183,12 @@ const documentPrestart = (() => {
     },
   };
 })();
+/** How long this Worker waits for something the document asked for on its behalf before it asks itself. */
+const DOCUMENT_ANSWER_MS = 6_000, DOCUMENT_WASM_MS = 20_000;
+const orNull = <T>(asked: Promise<T | null>, ms: number): Promise<T | null> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([asked, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms); })]).finally(() => clearTimeout(timer));
+};
 const documentWasm = documentPrestart?.wasm ?? null;
 const documentPageLog = documentPrestart?.pageLog ?? null;
 
@@ -273,7 +279,7 @@ const compileWasm = async (url: string | URL): Promise<WebAssembly.Module> => {
   // `/_tendril/runtime/...` WASM URLs against `import.meta.url` so fallback downloads (such as
   // lazy `sqlite-cas.wasm`) also hit the shared cross-page HTTP cache.
   const href = resolveRuntimeUrl(url);
-  const compiled = await documentWasm?.(href);
+  const compiled = documentWasm ? await orNull(documentWasm(href), DOCUMENT_WASM_MS) : null;
   if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
   return downloadWasm(href);
 };
@@ -320,7 +326,7 @@ async function loadSqliteWasm(context: Parameters<typeof fetchWasmModule>[1]): P
     try { return await prewarmedSqliteWasm; } catch { prewarmedSqliteWasm = null; }
   }
   const href = resolveRuntimeUrl(sqliteWasmUrl as unknown as string);
-  const compiled = await documentWasm?.(href);
+  const compiled = documentWasm ? await orNull(documentWasm(href), DOCUMENT_WASM_MS) : null;
   if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
   const cached = await readCachedWasm(href);
   if (cached) {
@@ -336,7 +342,7 @@ function prewarmSqliteIfHinted(): void {
   if (REDUCER_WORKER || !IN_WORKER_SCOPE || prewarmedSqliteWasm) return;
   const href = resolveRuntimeUrl(sqliteWasmUrl as unknown as string);
   prewarmedSqliteWasm = (async () => {
-    const compiled = await documentWasm?.(href);
+    const compiled = documentWasm ? await orNull(documentWasm(href), DOCUMENT_WASM_MS) : null;
     if (compiled) { mark('worker:wasm-from-document', { url: href }); return compiled; }
     return span('worker:sqlite-fetch', () => downloadWasm(href));
   })();
@@ -574,7 +580,7 @@ export function servePageWorker({
           const base = pageApiBase(configuration);
           const pageInfo = startPageLookup(async () => {
             const pageLogHref = new URL('_tendril/log/page', base).href;
-            const prestarted = documentPageLog ? await documentPageLog(pageLogHref) : null;
+            const prestarted = documentPageLog ? await orNull(documentPageLog(pageLogHref), DOCUMENT_ANSWER_MS) : null;
             const info = (prestarted ?? await fetchPageLog(base, { signal: openSignal })) as PageLogInfo;
             if (prestarted) mark('worker:page-log-from-document');
             if (info && !info.logId && (info.role === 'owner' || info.mayCreate === true)) {
@@ -603,7 +609,7 @@ export function servePageWorker({
             const makeSandbox = () => createLazySandbox(makeRealSandbox, builtins);
             const sandbox = makeSandbox();
             // Counted, so `lazy.counters` can tell what this device fetched
-            const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base, url, init?.method), { ...init, cache: pageRequestCache(base, url, init?.method) }));
+            const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base, url, init?.method), { ...init, cache: init?.cache === 'no-store' ? 'no-store' : pageRequestCache(base, url, init?.method) }));
             const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
             const opened = await span('worker:log-open', () => openLogPage({
               base, pageInfo, prefetch: effPrefetch, idlePrefetch: effIdlePrefetch, residentTopics: effResidentTopics, topicAffinity: effTopicAffinity,
@@ -620,6 +626,8 @@ export function servePageWorker({
               runLane: workerRunLane(),
               ...(effProcessProofs ? { processProofs: effProcessProofs === true ? {} : effProcessProofs } : {}),
               ...(definition ? { definition } : {}),
+              // A new Home takes the person's choice at once (`home.ready` says when all of it is there)
+              ...(effHome ? { bindLater: true } : {}),
               // A copy of another page: its data arrives from the source page's tab
               ...(configuration.forkHandoff ? { forkSeed: async ({ identity }) => (await import('@tendriller/core/log-forks')).receiveForkSeed({
                 configuration: configuration as ForkConfiguration,
@@ -775,6 +783,7 @@ export function servePageWorker({
                 sandbox: makeSandbox,
                 ready: opened.background, notes: { list: deviceNote(store, 'tendriller:home-list'), cameBack: deviceNote(store, 'tendriller:home-came-back') },
               }));
+              attachRegistered({ methods: { 'home.ready': () => opened.bound.catch(() => opened.bindTopics()) }, access: { 'home.ready': 'read' } });
             }
             // Public page `worker-extensions.mjs` loading (mirrors encrypted release post-decrypt loading)
             if (!only && effExtensionsUrl && !configuration.privateApp) {

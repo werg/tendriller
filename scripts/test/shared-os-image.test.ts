@@ -536,3 +536,30 @@ test('a managed fixture uses its own filled image without importing a parent che
   assert.equal(await sharedOsImage(bareDevice(store).app, os, listingOf(imageRoot), options), imageRoot);
   await assert.rejects(sharedOsImage(bareDevice(store).app, os, listingOf(other), options), /OS_IMAGE_UNAVAILABLE/);
 });
+
+test('a deploy fills and waits for the release it shipped, not the one an edge still answers for', async () => {
+  const { fillHostImages, waitForHostImages } = await import('../fill-shared-images.ts');
+  const before = ['ab'.repeat(32), 'cd'.repeat(32)];
+  const release = ['cd'.repeat(32), 'ef'.repeat(32)];
+  // An edge answers for the release before `stale` times; `emptyUntil` is the listing from which the new root is held
+  const host = (stale: number, emptyUntil = 0) => {
+    let listed = 0;
+    const fetch: typeof globalThis.fetch = async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/_tendril/shared/roots') return Response.json({ images: ++listed <= stale ? before : release });
+      return Response.json({ state: path.endsWith('ef'.repeat(32)) && listed < emptyUntil ? null : 'complete' });
+    };
+    return fetch;
+  };
+  const sleep = async () => {};
+  assert.deepEqual((await fillHostImages('https://host.test', { fetch: host(2) })).complete, before, 'told no release, it takes what it is told');
+  assert.deepEqual(await fillHostImages('https://host.test', { fetch: host(2), release, sleep }), { filled: [], complete: release, missing: [], failed: [] });
+  await assert.rejects(fillHostImages('https://host.test', { fetch: host(Infinity), release, sleep }), new RegExp(`SHARED_IMAGES_OTHER_RELEASE: .*${'ef'.repeat(32)}`));
+  let clock = 0;
+  const timing = { now: () => clock, sleep: async (ms: number) => { clock += ms; }, intervalMs: 15_000 };
+  const logged: string[] = [];
+  const done = await waitForHostImages('https://host.test', { fetch: host(1, 3), release, log: line => { logged.push(line); }, boundMs: 60_000, ...timing });
+  assert.deepEqual(done, { images: release, waitedMs: 30_000 });
+  assert.match(logged[0], /SHARED_IMAGES_OTHER_RELEASE/);
+  assert.match(logged[1], new RegExp(`"${'ef'.repeat(32)}":"empty"`));
+});

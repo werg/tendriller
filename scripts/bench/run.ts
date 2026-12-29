@@ -1380,6 +1380,8 @@ setInterval(() => {
         if (load.timedOut || !Number.isFinite(load.metrics.usable)) {
           throw Error(`a new device alone did not get into the private page: ${JSON.stringify(load.metrics)}`);
         }
+        // The app's sealed files come together: one after another, each costs a round trip on a phone's connection
+        load.metrics.contentRequestsUntilUsable = load.hostItems.filter((item) => /\/_tendril\/log\/getContent$/u.test(item.route)).length;
         loads.push(load);
         await fresh.context.close();
         profiles.splice(profiles.indexOf(fresh), 1);
@@ -1427,6 +1429,7 @@ function printReport(report: BenchResult): void {
     for (const key of [
       ...loadKeys,
       ...(name === 'solo-join' ? ['logRequestsUntilWritable', 'pullsUntilOpened'] : []),
+      ...(name === 'private-alone' ? ['contentRequestsUntilUsable'] : []),
       ...(name.startsWith('private') ? PRIVATE_PHASES : []),
       ...(LARGE_LOADS.includes(name) ? LARGE_KEYS : []),
     ]) {

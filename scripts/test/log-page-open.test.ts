@@ -152,6 +152,64 @@ test('first writes that the host refuses together, or whose answer is lost, stil
   await again.app.close();
 });
 
+test('a new device gets in though the answer to any one question on the way is lost', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const first = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  await (await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
+  await handKeys(first);
+  // The service did what it was asked; only its answer got lost, as on a phone that changed networks
+  await Promise.all(['page', 'attest', 'selfAdmit'].map(async route => {
+    const asGuest = host.fetchAs(`acct:guest-${route.toLowerCase()}`);
+    const seen: number[] = [];
+    const lossy: typeof globalThis.fetch = async (input, init) => {
+      const path = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname;
+      if (path !== `/_tendril/log/${route}`) return asGuest(input, init);
+      seen.push(Date.now());
+      const answer = await asGuest(input, init);
+      return seen.length > 1 ? answer : new Promise<Response>((_, reject) => init?.signal?.addEventListener('abort', () => reject(init.signal!.reason)));
+    };
+    const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: lossy, builtins, syncIntervalMs: 0 });
+    assert.ok(guest.app.isWriter(), route);
+    await guest.background;
+    assert.ok(seen.length > 1, `${route} was asked again (asked ${seen.length} times)`);
+    await guest.app.close();
+  }));
+  await first.app.close();
+});
+
+test('a device whose join reached the service too late to count for the others joins again and gets its key', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const settlement = { quietMs: 500, intervalMs: 20 }; // as a page's host closes the time (PAGE_HOST_SETTLEMENT)
+  const first = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, settlement });
+  await first.background;
+  const asGuest = host.fetchAs('acct:guest');
+  let joins = 0;
+  const slow: typeof globalThis.fetch = async (input, init) => {
+    const path = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname;
+    if (path === '/_tendril/log/selfAdmit' && joins++ === 0) {
+      // While the join is on its way somebody writes, and the service closes the time it is dated at
+      await first.app.write('notes', 'add', { command: 'add', arguments: { text: 'meanwhile' } });
+      await new Promise(resolve => setTimeout(resolve, 3_500));
+    }
+    return asGuest(input, init);
+  };
+  const guest = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: slow, builtins, settlement });
+  assert.ok(guest.app.isWriter(), 'the service took the join');
+  const seen = () => first.app.session.authority.latest().registers.wrapKeys.has(guest.app.identity.id);
+  const texts = () => ((guest.app.topic('notes') ?? []) as NoteItem[]).map(n => n.text);
+  await handKeys(first);
+  assert.deepEqual([seen(), texts()], [false, []], 'and nobody else counted it, so nobody gives the device a key');
+  for (const until = Date.now() + 40_000; texts().length === 0 && Date.now() < until;) {
+    await handKeys(first);
+    await guest.app.sync();
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }
+  assert.deepEqual([seen(), texts(), joins], [true, ['meanwhile'], 2]);
+  for (const s of [guest, first]) await s.app.close();
+});
+
 test('housekeeping that fails after a warm open is reported, not thrown or dropped', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();

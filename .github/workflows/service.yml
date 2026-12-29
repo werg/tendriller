@@ -612,7 +612,7 @@ jobs:
       # Resumable: a re-run asks the host what it still lacks and sends only that
       - if: steps.current.outputs.current == 'true'
         timeout-minutes: 120
-        run: node scripts/fill-shared-images.ts https://staging.tendriller.dev
+        run: node scripts/fill-shared-images.ts https://staging.tendriller.dev --this-release
       # A fresh accounts database starts with creation paused; once the checks pass, open it for
       # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.ts)
       - if: steps.current.outputs.current == 'true'
@@ -723,7 +723,7 @@ jobs:
       # Resumable: a re-run asks the host what it still lacks and sends only that
       - if: steps.current.outputs.current == 'true'
         timeout-minutes: 120
-        run: node scripts/fill-shared-images.ts https://tendriller.dev
+        run: node scripts/fill-shared-images.ts https://tendriller.dev --this-release
       # After staging's acceptance and MCP qualification of this build: open a fresh accounts
       # database once its checks pass; a pause made since stays (scripts/open-creation.ts)
       - if: steps.current.outputs.current == 'true'

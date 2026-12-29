@@ -123,6 +123,8 @@ export interface OpenLogPageOptions {
   readonly checkpoints?: OpenLogApplicationOptions['checkpoints'];
   /** Bind the page's topics after the open instead of before it (a creator with no seed or builders). */
   readonly deferInitialBindings?: boolean;
+  /** A Home that this device makes opens before its topics are bound (`bound`): its person's choice does not wait for them. */
+  readonly bindLater?: boolean;
   /** Hand the log over to the page's owner after the open instead of during it. */
   readonly deferHandover?: boolean;
   /**
@@ -207,6 +209,8 @@ export interface OpenedLogPage {
   /** With `deferInitialBindings`: the bindings left for the caller to submit. */
   readonly initialBindings?: readonly PageBinding[];
   bindTopics(options?: { readonly superseded?: Superseded }): Promise<void>;
+  /** Once this device has bound the page's topics: at the open's return, except with `bindLater`. */
+  readonly bound: Promise<void>;
   refreshRoles(): Promise<void>;
   /** Hands the log to the page's owner once `deferHandover` held it back (not on an offline open). */
   finishHandover?(): Promise<void>;

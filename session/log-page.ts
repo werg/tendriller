@@ -44,6 +44,8 @@ import { retireInviteKeyrings } from './log-invite-keyring.ts';
 import { pageNames, pageNameTarget } from './log-names.ts';
 import type { PageNameChoiceInput, PageNameInfo } from './log-names.ts';
 import { createIcePolicy, pageIceFetch } from './ice-policy.ts';
+import { createPageFetch } from './page-fetch.ts';
+import { joinAgainWithoutKeys } from './log-rejoin.ts';
 import { mark } from './timeline.ts';
 import { OWNERS_GROUP, PAGE, accountRoleOf, accountRoles, accountSubject, addOwnerAccount, grantsTo, guestWritesOf, liveGrants, nameInvitedAccounts, orgGroupRolesOf, registersOf, submitAssertions } from './log-grants.ts';
 import type { FetchDepartures, InviteEmail } from './log-admission.ts';
@@ -130,7 +132,7 @@ export async function deviceLogIdentity(store: BytesStore): Promise<LogPrincipal
 }
 
 /** A fetch that never reached the host (offline, DNS, reset), as opposed to a host's refusal. */
-const unreachable = (error: (Caught & { readonly name?: string; readonly status?: number }) | null | undefined): boolean => error?.name === 'TypeError' || error?.name === 'NetworkError'
+const unreachable = (error: (Caught & { readonly name?: string; readonly status?: number }) | null | undefined): boolean => error?.name === 'TypeError' || error?.name === 'NetworkError' || error?.code === 'host_timeout'
   || /^LOG_SERVICE_UNREACHABLE/u.test(String(error?.message ?? '')) || [502, 503, 504].includes(error?.status ?? 0)
   || (typeof navigator !== 'undefined' && navigator.onLine === false);
 
@@ -260,7 +262,7 @@ export function pageDerive(derive: PageDeriveSetting): DeriveOptions | null {
  * The page's log as its host knows it, and who the caller is to the page.
  */
 export async function fetchPageLog(base: string | URL, { fetch: doFetch = fetch, signal }: { readonly fetch?: typeof fetch; readonly signal?: AbortSignal } = {}): Promise<PageLogInfo> {
-  return (await readJson(await doFetch(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store', ...(signal ? { signal } : {}) }))) as PageLogInfo;
+  return (await readJson(await createPageFetch({ fetch: doFetch, signal })(new URL('_tendril/log/page', base), { credentials: 'same-origin', cache: 'no-store' }))) as PageLogInfo;
 }
 
 // The standard builders program: no writer supplies a replay verdict (Chronolog's has no `prove`).
@@ -725,7 +727,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  deferInitialBindings = false, deferHandover = false, gather = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
+  deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }: OpenLogPageOptions): Promise<OpenedLogPage> {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An auditor recomputes, and trusts no checkpoint.
@@ -753,7 +755,8 @@ export async function openLogPage({
   // Declared key groups (`tendril.json` "groups"): fixed when the log is created
   const groups = givenGroups ? declaredGroups({ groups: givenGroups }) : {};
   // Chronolog marks hash-addressed public content GETs cacheable.
-  const pageFetch: typeof fetch = (input, init = {}) => doFetch(input, { credentials: 'same-origin', cache: 'no-store', ...init, ...(signal ? { signal } : {}) });
+  const asking = createPageFetch({ fetch: doFetch, signal });
+  const pageFetch: typeof fetch = (input, init = {}) => asking(input, { credentials: 'same-origin', cache: 'no-store', ...init });
   // Bind a log invite to an email address on the host (`admission.invite` with an email binding)
   const inviteEmail: InviteEmail = givenInviteEmail ?? (async (body: Parameters<InviteEmail>[0]) => (await readJson(await pageFetch(new URL('_tendril/log/invite-email', base), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -1119,7 +1122,7 @@ export async function openLogPage({
       await app.sync().catch(() => {});
       const noop = async () => {};
       return { app, ice, created, joined, identity, accountId, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
-        bindTopics: noop, refreshRoles: noop, inviteEmail, departures, names, background: Promise.resolve({ failures: [] }) };
+        bindTopics: noop, bound: Promise.resolve(), refreshRoles: noop, inviteEmail, departures, names, background: Promise.resolve({ failures: [] }) };
     }
     // A device that kept this very log and is a member opens from its own store, with no round trip
     // to the log service before the page shows (AGENTS.md rule 8): syncing catches up in the
@@ -1150,7 +1153,12 @@ export async function openLogPage({
       && !somePublic(genesis);
     if (!warm && !created && page.accountId && !page.invite && !app.isMember()) startEarlyAttest();
     const attestation = () => { const given = early ?? signIn(); early = null; return given; };
+    // A person who signs in for the first time waits for their Home to be made. This device wrote all
+    // that the new log holds, so it binds the topics beside the first sync, and only that is waited for
+    const newHome = bindLater && created && page.home === true && seed === null && app.can('bind');
+    let firstSync: Promise<void> | null = null;
     if (warm) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+    else if (newHome) firstSync = catchUp();
     else if (!skipPreJoinSync) await catchUp();
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     // A guest who came through an invite redeems it on the log instead (`admission.redeem`): its role holds
@@ -1253,7 +1261,11 @@ export async function openLogPage({
     // their seed layout first. A retry opens an existing log and binds normally.
     const initialBindings = deferInitialBindings && created && !seed && !builders && app.can('bind')
       ? await pageTopicBindings(app, { cas: app.cas, imports, topics }) : undefined;
-    if (!initialBindings) await bindTopics();
+    const bound = initialBindings ? Promise.resolve() : bindTopics();
+    if (newHome) {
+      bound.catch(error => { mark('log-page:background-failed', { step: 'bind-topics', ...failureOf(error, 'failed') }); });
+      await Promise.race([firstSync, untilSeated(app, accountId)]);
+    } else await bound;
     await seeding?.finish?.();
     // An unowned transitory shared room opened without a fork seed (e.g. direct navigation on a
     // clean room) still needs open guest reads & writes on its public domains (normally already in
@@ -1387,6 +1399,11 @@ export async function openLogPage({
         await keepInStep(firstSeal ? { ...page, homeSeal: firstSeal } : page);
       })(),
     ]).then(() => ({ failures: failures.slice() }));
+    // A join that others never counted leaves this device in without a key: it joins again
+    if (account && !page.invite && !allPublic(genesis)) void step('join-again', () => joinAgainWithoutKeys(app, async () => {
+      const displayName = await names.joinName();
+      await app.join({ accountId: account, attestation: await signIn(), ...(displayName !== undefined ? { displayName } : {}) });
+    }));
     let handoverDone: Promise<void> | null = null;
     const finishHandover = async () => {
       handoverDeferred = false;
@@ -1438,11 +1455,25 @@ export async function openLogPage({
       gathered = null;
       await keepOpened();
     };
-    return { app, ice, created, joined, identity, accountId, page, ...(gathers ? { handIn } : {}), ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };
+    return { app, ice, created, joined, identity, accountId, page, ...(gathers ? { handIn } : {}), ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, bound, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;
   }
+}
+
+/** Until the log has the secret this device made for its person's seat: its first write on a log it created, which the next ones follow. */
+function untilSeated(app: LogApplicationSession, accountId: string | null): Promise<void> {
+  return new Promise(resolve => {
+    let stopChange = () => {}, stopStatus = () => {};
+    const look = (): void => {
+      if (app.status.phase !== 'closed' && app.session.authority?.latest().registers.seats.get(accountSubject(accountId ?? ''))?.changing === undefined) return;
+      stopChange(); stopStatus();
+      resolve();
+    };
+    stopChange = app.onChange(look); stopStatus = app.onStatus(look);
+    look();
+  });
 }
 
 /**

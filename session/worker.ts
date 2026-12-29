@@ -7,6 +7,7 @@ import {
   type TabWorkerOwnerHandle,
 } from '@chronolog/peer-session/worker';
 import { createWorkerRtcEndpoint, type RtcEndpoint } from './browser-rtc.ts';
+import { onServiceWait } from './page-fetch.ts';
 import { mark, onTimeline, span, timeline, type TimelineEntry } from './timeline.ts';
 
 export type { TabWorkerOwnerHandle, TimelineEntry };
@@ -139,6 +140,9 @@ export function serveBrowserOwner(options: ServeBrowserOwnerOptions): TabWorkerO
   };
   scope.addEventListener('message', onBoot);
 
+  // A host that is slow or silent, said by step: whoever shows the page decides what to say of it
+  const stopWaits = onServiceWait(wait => post({ protocol: TAB_OWNER_PROTOCOL, type: 'service', wait }));
+
   const configure = (config: BrowserOwnerConfiguration): BrowserOwnerConfiguration => ({
     ...config,
     async openSession(context) {
@@ -189,6 +193,7 @@ export function serveBrowserOwner(options: ServeBrowserOwnerOptions): TabWorkerO
     async close() {
       try {
         stopTimeline();
+        stopWaits();
         stopHeartbeat();
       } catch {}
       scope.removeEventListener('message', onBoot);
