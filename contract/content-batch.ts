@@ -35,6 +35,20 @@ export interface ContentBatchApplication {
   readonly cas: { put(bytes: Uint8Array, links: readonly string[], partition: 'public'): Promise<unknown> };
 }
 
+/**
+ * The first writes of some sessions stay on this device until all of them go to the host together (`openLogPage`'s `gather`).
+ * Their log session lists the content put meanwhile, which goes with them. The symbol is a registered one, since the kit's
+ * modules carry copies of this file.
+ */
+const GATHERED = Symbol.for('tendriller.gathered');
+type Sends = { readonly session: ContentBatchApplication['session'] & { [GATHERED]?: Set<string> } };
+/** From now on the session's writes are gathered, until the answer is called: it names the content that was put meanwhile. */
+export function gatherWrites({ session }: Sends): () => readonly string[] {
+  const roots = session[GATHERED] = new Set<string>();
+  return () => { delete session[GATHERED]; return [...roots]; };
+}
+export const gathersWrites = ({ session }: Sends): boolean => session[GATHERED] !== undefined;
+
 /** Most roots one `publishContent` call names (the host takes 4096 a request). */
 const PUBLISH_ROOTS = 1024;
 const rootOf = (ref: ContentRef): string => ('id' in ref ? ref.id : ref.hash);
@@ -62,6 +76,17 @@ export async function putContentBatch(
   items: readonly ContentBatchItem[],
   options: ContentBatchOptions,
 ): Promise<(ContentRef | string)[]> {
+  const { refs, send } = await storeContentBatch(app, items, options);
+  await send();
+  return refs;
+}
+
+/** `putContentBatch` in two steps, for a caller that sends the items only once it has looked at their references. */
+export async function storeContentBatch(
+  app: ContentBatchApplication,
+  items: readonly ContentBatchItem[],
+  options: ContentBatchOptions,
+): Promise<{ readonly refs: (ContentRef | string)[]; send(): Promise<void> }> {
   if (!Array.isArray(items) || items.some(item => !(item?.bytes instanceof Uint8Array) || typeof item.mediaType !== 'string')) {
     throw Object.assign(new Error('Send [{ bytes, mediaType }].'), { code: 'content_batch_invalid' });
   }
@@ -79,10 +104,14 @@ export async function putContentBatch(
   }
   // A list links its text, so its root alone goes out
   const roots = [...new Set(refs.map((ref, i) => (typeof ref === 'string' ? ref.slice('cas:sha256-'.length) : stored[i])).filter((r): r is string => r !== undefined))];
-  try {
-    for (let at = 0; at < roots.length; at += PUBLISH_ROOTS) await app.session.publishContent(roots.slice(at, at + PUBLISH_ROOTS));
-  } catch {
-    for (const { bytes, mediaType } of items) await app.content.put(bytes, { ...options, mediaType, publish: 'background' });
-  }
-  return refs;
+  const send = async (): Promise<void> => {
+    const gathered = (app as Sends).session[GATHERED];
+    if (gathered) { for (const root of roots) gathered.add(root); return; }
+    try {
+      for (let at = 0; at < roots.length; at += PUBLISH_ROOTS) await app.session.publishContent(roots.slice(at, at + PUBLISH_ROOTS));
+    } catch {
+      for (const { bytes, mediaType } of items) await app.content.put(bytes, { ...options, mediaType, publish: 'background' });
+    }
+  };
+  return { refs, send };
 }

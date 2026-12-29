@@ -268,7 +268,7 @@ test('a browser copy of a public page follows it from the parent\'s page log, re
   await parent.app.close();
 });
 
-test('a new page that bound its releases topic with its own topics publishes its app in one upload and one write', { timeout: 180_000 }, async t => {
+test('a new page that bound its releases topic with its own topics publishes its app in one write, which carries its files', { timeout: 180_000 }, async t => {
   const host = pageHost(), owned = host.fetchAs('acct:owner');
   const calls: string[] = [];
   const fetch: typeof globalThis.fetch = (url, init) => {
@@ -287,8 +287,8 @@ test('a new page that bound its releases topic with its own topics publishes its
   calls.length = 0;
   const published = await publish({ files, entry: 'part-0.mjs' });
   assert.equal(published.revision, 1);
-  assert.equal(calls.filter(method => method === 'putContent').length, 1, calls.join(' '));
-  assert.equal(calls.filter(method => method.startsWith('submitEntr')).length, 1, calls.join(' '));
+  assert.deepEqual(calls.filter(method => method === 'putContent' || method.startsWith('submit')), ['submitEntries'], calls.join(' '));
+  assert.equal(app.content.unpublished, 0);
   const opened = await privateReleaseExtensions(app).methods['privatePub.open']({ release: app.topic(releasesTopic('/')).branches.main.current }) as OpenedPrivateRelease;
   assert.deepEqual(opened.files.map(f => new TextDecoder().decode(f.bytes)).sort(), files.map(f => new TextDecoder().decode(f.bytes)));
 });

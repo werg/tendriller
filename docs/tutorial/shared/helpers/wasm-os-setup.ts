@@ -36,7 +36,7 @@ import type { Tracer } from '@tendriller/core/contract';
 import type * as WasmOs from '@chronolog/wasm-os';
 import { readContinuationFile } from '@chronolog/wasm-os/continuation-file';
 import type { OsConfig, OsPackage, OsPolicy, OsState, OsSubmission } from '@chronolog/wasm-os/shapes';
-import { sharedOsImage, type SharedImageHost } from './shared-os-image.ts';
+import { askSharedImages, sharedOsImage, type SharedImageHost } from './shared-os-image.ts';
 import {
   extractLibZip,
   putAllUnlessHostHolds,
@@ -991,10 +991,12 @@ export async function provisionDeclarativeSandbox(
   };
   const allowMinimalShell = packageOptions.allowMinimalShell;
   const creating = !bindings()?.has(osTopic(name));
+  // The host's list of images touches no store here: it is asked for beside the rest
+  const early = askSharedImages(host);
   // Keep `app.cas` writes serialized across proc-tree/image/package prep so optimistic CAS retention never contends.
   const prepared = creating && !bindings()?.has(procOptions.topic) && (!allowMinimalShell || wantsProcs([]))
     ? await traceSpan('sandbox:proc-tree-prepare', () => prepareProcTree(app, procOptions)) : null;
-  const preparedImage = await sharedOsImage(app, os, host, { ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) })
+  const preparedImage = await sharedOsImage(app, os, host, { ...early, ...(allowMinimalShell ? { upload: false, waitMs: 0, log: () => {} } : {}) })
     .catch(error => {
       const message = error instanceof Error ? error.message : String(error);
       if (allowMinimalShell && /^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(message)) return null;
