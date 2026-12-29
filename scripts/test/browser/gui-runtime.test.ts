@@ -835,7 +835,9 @@ test('Python holds a locally echoed line across resize and history until Enter o
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined });
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.setContent('<main style="width:650px;height:370px;display:flex;flex-direction:column"></main>');
+  // A secure context, as a page is: the draft of the line names itself with `crypto.randomUUID`
+  await page.route('http://localhost/', route => route.fulfill({ contentType: 'text/html', body: '<main style="width:650px;height:370px;display:flex;flex-direction:column"></main>' }));
+  await page.goto('http://localhost/');
   await page.addScriptTag({ content: outputFiles[0].text });
   await page.evaluate(() => {
     const w = window as TerminalWidgetsWindow;

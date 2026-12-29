@@ -412,7 +412,7 @@ export function desktopProcessViews({
       if (!force && !isFocused(win.id) && !narrowerThanRemote) return;
       // Focus transfer, layout and ResizeObserver can all request the same
       // dimensions before the first resize reaches a heavyweight process.
-      const target = draft.open.findLast(act => act.kind === 'resize') ?? cur;
+      const target = draft.resizing ?? cur;
       if (target?.cols === cols && target.rows === rows) return;
       draft.act({ kind: 'resize', cols, rows }, { now: !draft.typing && (force || narrowerThanRemote || isCookedLineTty(cur)) });
     };

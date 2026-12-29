@@ -75,6 +75,7 @@ export function processDraft({
   let closed = false;
   let acted = 0;
   let previewCode: string | null = null;
+  let sized: Extract<ProcessAct, { kind: 'resize' }> | null = null;
   const writing = new Set<Promise<unknown>>();
   const waiters = new Set<() => void>();
   const current = () => shown ?? procOf();
@@ -185,11 +186,14 @@ export function processDraft({
     /** `now`: it is finished. `whole`: half of it means nothing, like a shape that is still being dragged. */
     act(act: ProcessAct, { now = false, whole = false }: { now?: boolean; whole?: boolean } = {}) {
       acted++;
+      if (act.kind === 'resize') sized = act;
       input.act(act, { now, hold: staged && !now, whole });
     },
     /** What is done here and not written yet. */
     get open() { return input.open; },
     get refused() { return input.refused; },
+    /** The size asked for that has not reached the process yet. */
+    get resizing() { return input.busy ? sized : null; },
     /** Text typed here is on its way. */
     get typing() { return writing.size > 0 || input.busy && textOf(input.open) !== ''; },
     get shown() { return current() ?? null; },
