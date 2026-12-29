@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { createReviewDiagnostics, reviewError, reviewNativeError } from '../review/diagnostics.ts';
+import { createReviewDiagnostics, reviewError, reviewMcpCode, reviewNativeError } from '../review/diagnostics.ts';
 import { fake } from './helpers/fake.ts';
 
 type AttachContext = Parameters<ReturnType<typeof createReviewDiagnostics>['attach']>[0];
@@ -93,4 +93,9 @@ test('claim quota and rate errors retain allowlisted codes and numeric limits, n
 test('a failed fixture command is recorded by its name and nothing it said', () => {
   assert.deepEqual(reviewError(Object.assign(Error('PRIVATE_OUTPUT'), { code: 'fixture_step_build' })), { name: 'Error', step: 'build' });
   assert.deepEqual(reviewError(Object.assign(Error('x'), { code: 'fixture_step_PRIVATE_CODE' })), { name: 'Error' });
+});
+
+test('a tool error is recorded by its code where that is a fixed word, and nothing else', () => {
+  assert.deepEqual(['needs_own_device', 'FOLD_STOPPED', 'APPLICATION_SESSION_CLOSED'].map(reviewMcpCode), ['needs_own_device', 'FOLD_STOPPED', 'APPLICATION_SESSION_CLOSED']);
+  assert.deepEqual(['ta_' + 'a'.repeat(32), 'https://page.test/s/key', 'PRIVATE', 'Some message', 'A_'.repeat(40) + 'A'].map(reviewMcpCode), Array(5).fill('redacted'));
 });

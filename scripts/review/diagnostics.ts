@@ -65,18 +65,21 @@ export function reviewNativeError(log: string, exitCode: number | null | undefin
   return Number.isInteger(exitCode) ? 'EXIT_' + exitCode : undefined;
 }
 
-// Structured `/mcp` tool error codes (server/src/mcp-*.ts, `failure()` in mcp-gateway.ts) a qualification may record;
-// anything else is redacted. Keep it in step with the codes the hosted MCP participant raises for a tool call.
+// Structured `/mcp` tool error codes (server/src/mcp-*.ts, `failure()` in mcp-gateway.ts) a qualification may record:
+// these, and Chronolog's own (`FOLD_STOPPED`), which a write that was stopped keeps. Anything else is redacted.
+// Keep the list in step with the codes the hosted MCP participant raises for a tool call.
+const CHRONOLOG_CODE = /^[A-Z]{2,}(?:_[A-Z0-9]+){1,6}$/u;
 const mcpCodes = new Set([
   'rate_limited', 'quota', 'quota_exceeded', 'mcp_unavailable', 'invalid_input', 'invalid_arguments', 'invalid_token',
   'query_not_found', 'command_not_found', 'application_not_connected', 'application_uninitialized', 'authorization_revoked', 'insufficient_scope',
   'read_not_permitted', 'write_not_permitted', 'operation_not_approved', 'operation_id_conflict', 'definition_invalid', 'execution_failed',
   'hosted_cpu_budget', 'wrap_key_required', 'mcp_key_unwrap_failed', 'mcp_signer_mismatch', 'mcp_tool_unported', 'paranoid_hosted_mcp',
   'cursor_invalid', 'unknown_agent_handle', 'sql_read_only', 'sql_topic_required', 'method_not_found', 'unknown_tool', 'read_only', 'forbidden', 'not_found',
+  'needs_own_device',
 ]);
 
 export const reviewMcpCode = (code: unknown): string | undefined =>
-  typeof code === 'string' ? (mcpCodes.has(code) ? code : 'redacted') : undefined;
+  typeof code === 'string' ? (mcpCodes.has(code) || code.length <= 64 && CHRONOLOG_CODE.test(code) ? code : 'redacted') : undefined;
 
 const FIXTURE_STEP = /^fixture_step_(?:setup|init|build|publish)$/u;
 
