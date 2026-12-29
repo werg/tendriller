@@ -39,7 +39,7 @@ export interface AttachPolicy {
 
 export type OpenNativePageOptions<D extends Definition | undefined = undefined> = {
   definition?: D;
-} & Partial<Pick<LogPageOptions, 'deferInitialBindings' | 'deferHandover' | 'imports' | 'topics' | 'privateLog' | 'groups' | 'derive' | 'builders' | 'compute' | 'settlement' | 'syncIntervalMs' | 'prefetch' | 'checkpoints'>>;
+} & Partial<Pick<LogPageOptions, 'deferInitialBindings' | 'deferHandover' | 'gather' | 'imports' | 'topics' | 'privateLog' | 'groups' | 'derive' | 'builders' | 'compute' | 'settlement' | 'syncIntervalMs' | 'prefetch' | 'checkpoints'>>;
 
 /** What an attached terminal may call: its binding's capabilities, as owner-port access. */
 function attachAccess(policy: AttachPolicy | null | undefined): 'admin' | 'write' | 'read' {
@@ -162,12 +162,23 @@ interface KeptForkSeed {
   context: Parameters<typeof openForkSeed>[2];
 }
 
+/** How long a new page's first entries may take to be final: the host closes their time within 5 seconds. */
+const FIRST_FINAL_MS = 15_000;
+/** The first checkpoint of each domain that has none yet, or 64 final entries since its last one, so that a new device needs not replay the log. */
+async function checkpointOnceFinal(methods: { 'log.checkpointStatus'(): { domain: string; tip: number; checkpointed: number }[]; 'log.checkpoint'(domain?: string): Promise<unknown> }, stopped: () => boolean): Promise<void> {
+  const due = ({ tip, checkpointed }: { tip: number; checkpointed: number }) => checkpointed === 0 ? tip >= 1 : tip - checkpointed >= 64;
+  const until = Date.now() + FIRST_FINAL_MS;
+  while (!stopped() && Date.now() < until && methods['log.checkpointStatus']().some(s => s.checkpointed === 0 && !due(s))) await new Promise(resolve => setTimeout(resolve, 500));
+  for (const { domain } of methods['log.checkpointStatus']().filter(due)) if (!stopped()) await methods['log.checkpoint'](domain);
+}
+
 /** With a definition the session has its `command` and `query`. */
 export async function openNativePage<D extends Definition | undefined = undefined>(
   context: PageContext,
   {
     deferInitialBindings = false,
     deferHandover = false,
+    gather = false,
     definition,
     imports,
     topics,
@@ -210,7 +221,7 @@ export async function openNativePage<D extends Definition | undefined = undefine
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
       ...(settlement ? { settlement } : {}),
-      builtins: agentBuiltins(), runLane: agentRunLane(), deferInitialBindings, deferHandover, builders, compute, checkpoints, syncIntervalMs, prefetch,
+      builtins: agentBuiltins(), runLane: agentRunLane(), deferInitialBindings, deferHandover, gather, builders, compute, checkpoints, syncIntervalMs, prefetch,
       // `'submitters'` when the others take a submitter's word for what its commands came to (see `pageDerive`)
       ...(derive !== undefined ? { derive } : {}),
       ...(sealed && kept ? { forkSeed: () => openForkSeed({ ...sealed, ct: hexToBytes(sealed.ct) }, identity, kept.context) } : {}),
@@ -266,6 +277,13 @@ export async function openNativePage<D extends Definition | undefined = undefine
       return () => { stopPage(); stopLinks(); };
     },
   };
+  // Only an attached terminal asks for this: this process outlives its command, and makes the first checkpoint after the publication
+  let checkpointing: Promise<void> | null = null;
+  const attached = {
+    ...served,
+    methods: { ...served.methods, 'log.checkpointSoon': () => { checkpointing ??= checkpointOnceFinal(extensions.methods, () => closing !== undefined).catch(() => {}).finally(() => { checkpointing = null; }); return true; } },
+    access: { ...served.access, 'log.checkpointSoon': 'admin' as const },
+  };
   const localExtensions = Object.freeze({
     async call(name: string, args: unknown = []) {
       const fn = (served.methods as Record<string, ((...callArgs: unknown[]) => unknown) | undefined>)[name];
@@ -284,10 +302,11 @@ export async function openNativePage<D extends Definition | undefined = undefine
     created: opened.created,
     initialBindings: opened.initialBindings,
     finishHandover: opened.finishHandover,
+    handIn: opened.handIn,
     ...(opened.awaitingRestore ? { awaitingRestore: true } : {}),
     control: publicationControl(context, definition, app, { awaitingRestore: opened.awaitingRestore }),
     /** Serve the session to an attached terminal under its binding's policy. */
-    attach: (port: Parameters<typeof serveLogApplication>[1], policy?: AttachPolicy | null) => serveLogApplication(app, port, { access: attachAccess(policy), extensions: served }),
+    attach: (port: Parameters<typeof serveLogApplication>[1], policy?: AttachPolicy | null) => serveLogApplication(app, port, { access: attachAccess(policy), extensions: attached }),
     close: () => closing ??= traceSpan('session:close', async () => {
       stopRoles();
       stopNotices?.();

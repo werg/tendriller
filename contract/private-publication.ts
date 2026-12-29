@@ -28,7 +28,7 @@
 import type { DomainRecord, LogApplicationSession } from '@chronolog/peer-session';
 import { bytesToHex, concatBytes, encodeCanonicalCbor, hexToBytes, sha256Sync, utf8 } from '@chronolog/peer-session/canonical';
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
-import { putContentBatch, type ContentRef } from './content-batch.ts';
+import { gathersWrites, storeContentBatch, type ContentRef } from './content-batch.ts';
 
 /**
  * One file of a private release: `content` names its bytes (private content, or on a public page a public blob).
@@ -182,6 +182,8 @@ export const EAGER_FILE_BYTES = 512 * 1024;
 export const EAGER_TOTAL_BYTES = 2 * 1024 * 1024;
 /** Most files in one private release. */
 export const PRIVATE_RELEASE_MAX_FILES = 4096;
+/** Most bytes of a release's files that go with the entry that names them. */
+const INLINE_RELEASE_BYTES = 256 * 1024;
 
 const HEX32 = /^[0-9a-f]{64}$/u;
 const BRANCH = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
@@ -594,16 +596,13 @@ async function sealPrivateRelease(
   }));
   // One upload carries them all: a request per file, one after another, took most of a publication
   // over a slow line. A public page's app is public content: what it serves, anyone may read
-  const contents = await putContentBatch(app, sorted, target.public
+  const { refs: contents, send } = await storeContentBatch(app, sorted, target.public
     ? { visibility: 'public' }
     : { visibility: 'private', deduplicate: true, ...(target.key === 'default' || target.group === null ? {} : { group: target.group }) });
   signal?.throwIfAborted?.();
   const out: PrivateReleaseFile[] = await Promise.all(sorted.map(async ({ path, bytes, mediaType }, i) => ({
     path, hash: await sha256Hex(bytes), size: bytes.byteLength, type: mediaType, content: JSON.parse(JSON.stringify(contents[i])) as ContentRef,
   })));
-  // Readers fetch the ciphertext from the log service: it must be there before the release names it
-  if (app.content.unpublished > 0) await app.sync().catch(() => {});
-  if (app.content.unpublished > 0) throw fail('private_release_upload_incomplete', 'The encrypted files did not reach the page host yet. Retry when it is reachable.');
   const release: PrivateRelease = {
     entry,
     css: css.filter(c => typeof c === 'string'),
@@ -613,18 +612,27 @@ async function sealPrivateRelease(
     files: out,
     ...(buildAttestation && typeof buildAttestation === 'object' ? { buildAttestation } : {}),
   };
-  const topic = await ensureReleasesBound(app, target);
+  const topic = releasesTopic(target.domain);
   const previous = releasesState(app, topic)?.branches?.[branch];
+  // The log took a release only with its files, so those of the current one are there
   if (previous?.current?.treeRoot === release.treeRoot && previous.current.entry === release.entry
       && JSON.stringify([previous.current.css, previous.current.params, previous.current.buildAttestation ?? null])
         === JSON.stringify([release.css, release.params, release.buildAttestation ?? null])) {
     return { branch, group: target.key, treeRoot: release.treeRoot, revision: previous.revision, unchanged: true };
   }
+  // A small release's files go in the request that writes it (Chronolog puts what an entry declares there first)
+  if (sorted.reduce((sum, { bytes }) => sum + bytes.byteLength, 0) > INLINE_RELEASE_BYTES) await send();
+  // Readers fetch the ciphertext from the log service: it must be there before the release names it
+  // (gathered writes go with it)
+  if (app.content.unpublished > 0) await app.sync().catch(() => {});
+  if (app.content.unpublished > 0) throw fail('private_release_upload_incomplete', 'The encrypted files did not reach the page host yet. Retry when it is reachable.');
+  await ensureReleasesBound(app, target);
   // Readers see it as soon as it reaches them; it is final once the log's signers anchor it
   const op = await app.write(topic, 'publish', { command: 'publish', branch, release });
   const result = await op.materialized();
   if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Private release rejected (${result.rejectionCode ?? result.outcome})`);
-  await app.sync().catch(() => {});
+  // What is written goes out before the shell's release does. Nothing here needs what others wrote meanwhile
+  if (!gathersWrites(app)) await app.session.publishPending().catch(() => {});
   return { branch, group: target.key, treeRoot: release.treeRoot, revision: releasesState(app, topic)?.branches?.[branch]?.revision ?? (previous?.revision ?? 0) + 1, opId: op.id ?? null, final: false };
 }
 

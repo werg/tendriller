@@ -3,7 +3,7 @@
 // background; a new device syncs before it returns; housekeeping that fails is reported.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogApplicationSession, MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { LogApplicationSession, LogSession, MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { onTimeline } from '../../session/timeline.ts';
 import type { PageStepFailure } from '../../session/log-page.ts';
@@ -76,6 +76,70 @@ test('a new device syncs and joins before the open returns', { timeout: 120_000 
   assert.ok(guest.app.isWriter());
   assert.deepEqual(await guest.background, { failures: [] });
   for (const s of [guest, first]) await s.app.close();
+});
+
+/** The requests a page's log service gets, by method, and what `answer` makes of each. */
+function counted(fetcher: typeof globalThis.fetch, answer: (method: string, send: () => Promise<Response>) => Promise<Response> = (_, send) => send()): { fetch: typeof globalThis.fetch; writes: string[] } {
+  const writes: string[] = [];
+  return { writes, fetch: (input, init) => {
+    const method = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname.split('/').at(-1)!;
+    if (['openLog', 'submitEntries', 'submitTogether', 'putContent'].includes(method)) writes.push(method);
+    return answer(method, () => fetcher(input, init));
+  } };
+}
+const gathers = 'publishTogether' in LogSession.prototype;
+const texts = (page: TestPage): string[] => (page.app.topic('notes') as NoteItem[]).map(n => n.text);
+
+test('a creator that gathers its first writes gives the host all of them in one request', { timeout: 120_000, skip: !gathers && 'this Chronolog sends each write by itself' }, async () => {
+  const host = pageHost(), builtins = createBuiltinRuntime(), store = new MemoryBytesStore(), sent = counted(host.fetchAs('acct:owner'));
+  const first = await openLogPage({ base: BASE, store, imports, topics, fetch: sent.fetch, builtins, syncIntervalMs: 0, gather: true });
+  for (const text of ['one', 'two']) assert.equal((await (await first.app.write('notes', 'add', { command: 'add', arguments: { text } })).materialized()).outcome, 'accepted');
+  assert.deepEqual(sent.writes, [], 'nothing went out yet');
+  await first.handIn!({ closes: true });
+  assert.deepEqual(sent.writes, ['openLog']);
+  assert.equal(first.app.session.pendingCount, 0);
+  await first.app.close();
+  // The device goes on with its page, and the account's next device finds all of it
+  const again = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  assert.equal(again.created, false);
+  assert.deepEqual(await again.background, { failures: [] });
+  assert.deepEqual(texts(again), ['one', 'two']);
+  const second = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
+  await handKeys(again);
+  await second.app.sync();
+  assert.deepEqual(texts(second), ['one', 'two']);
+  for (const s of [again, second]) await s.app.close();
+});
+
+test('first writes that the host refuses together, or whose answer is lost, still arrive', { timeout: 120_000, skip: !gathers && 'this Chronolog sends each write by itself' }, async () => {
+  const builtins = createBuiltinRuntime(), add = (page: TestPage) => page.app.write('notes', 'add', { command: 'add', arguments: { text: 'one' } });
+  // Refused: the log opens with its first facts, and each write goes by itself
+  let refusals = 0;
+  const strict = pageHost(), picky = counted(strict.fetchAs('acct:owner'), (method, send) => method === 'openLog' && refusals++ === 0
+    ? Promise.resolve(Response.json({ error: 'FORBIDDEN: not all at once' }, { status: 403 })) : send());
+  const refused = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: picky.fetch, builtins, syncIntervalMs: 0, gather: true });
+  await add(refused);
+  await refused.handIn!();
+  assert.equal(picky.writes.filter(method => method === 'openLog').length, 2);
+  assert.equal(refused.app.session.pendingCount, 0);
+  await refused.app.close();
+  // Taken, but the answer is lost: the hand-in fails, and the next open finds the log and what was written
+  let lose = true;
+  const host = pageHost(), store = new MemoryBytesStore(), flaky = counted(host.fetchAs('acct:owner'), async (method, send) => {
+    const answer = await send();
+    if (method === 'openLog' && lose) throw new TypeError('fetch failed');
+    return answer;
+  });
+  const lost = await openLogPage({ base: BASE, store, imports, topics, fetch: flaky.fetch, builtins, syncIntervalMs: 0, gather: true });
+  await add(lost);
+  await assert.rejects(lost.handIn!({ closes: true }), /fetch failed/);
+  await lost.app.close();
+  lose = false;
+  const again = await openLogPage({ base: BASE, store, imports, topics, fetch: flaky.fetch, builtins, syncIntervalMs: 0, gather: true });
+  assert.equal(again.created, false);
+  assert.deepEqual(await again.background, { failures: [] });
+  assert.deepEqual(texts(again), ['one'], 'there once');
+  await again.app.close();
 });
 
 test('housekeeping that fails after a warm open is reported, not thrown or dropped', { timeout: 120_000 }, async () => {
