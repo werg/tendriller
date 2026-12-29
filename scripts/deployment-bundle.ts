@@ -2,8 +2,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { computeBlobDagHash } from '@chronolog/peer-session/kernel';
 import { parsePlatformManifest } from '../contract/platform-manifest.ts';
@@ -19,7 +19,47 @@ const paths = ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tool
 export const isDeploymentPath = (path: string): boolean => !path.split('/').includes('..') &&
   paths.some(prefix => path === prefix || path.startsWith(prefix + '/'));
 const hash = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
-const pack = (root: string, file: string, exclude: string[] = []): void => packArchive(file, root, paths, { exclude });
+// The served runtime holds most of the built one again. Each such file goes into the archive once, as
+// served; this list, inside the archive, says which the build's directory gets back on unpacking.
+const MIRRORED = 'dist/runtime/mirrored.json';
+const BUILT = 'dist/runtime/assets';
+const served = (runtime: string): string => 'server/public/_tendril/runtime/' + runtime;
+interface Mirrored { runtime: string; files: string[] }
+
+/** Records the built runtime files that the served runtime `runtime` holds byte for byte. */
+export function listMirrored(root: string, runtime: string): void {
+  const files: string[] = [];
+  const walk = (under: string): void => {
+    for (const entry of readdirSync(join(root, BUILT, under), { withFileTypes: true })) {
+      const file = under ? under + '/' + entry.name : entry.name;
+      const copy = join(root, served(runtime), file);
+      if (entry.isDirectory()) walk(file);
+      else if (existsSync(copy) && readFileSync(copy).equals(readFileSync(join(root, BUILT, file)))) files.push(file);
+    }
+  };
+  walk('');
+  writeFileSync(join(root, MIRRORED), JSON.stringify({ runtime, files: files.sort() }) + '\n');
+}
+
+function mirrored(root: string): Mirrored {
+  const list = json<Mirrored>(join(root, MIRRORED));
+  if (!/^[a-f0-9]{64}$/u.test(list.runtime) || !list.files.every(file => isDeploymentPath(BUILT + '/' + file))) {
+    throw Error('Invalid list of mirrored runtime files.');
+  }
+  return list;
+}
+
+/** Gives the build's runtime directory the files the archive carries only as served. */
+export function restoreMirrored(root: string): void {
+  const { runtime, files } = mirrored(root);
+  for (const file of files) {
+    mkdirSync(dirname(join(root, BUILT, file)), { recursive: true });
+    copyFileSync(join(root, served(runtime), file), join(root, BUILT, file));
+  }
+}
+
+export const packDeployment = (root: string, file: string, exclude: string[] = []): void =>
+  packArchive(file, root, paths, { exclude: [...exclude, ...mirrored(root).files.map(path => BUILT + '/' + path)] });
 
 function previousRuntimePaths(root: string, current: string): string[] {
   const prefix = 'server/public/_tendril/runtime';
@@ -147,7 +187,8 @@ export function sealDeployment(root: string): DeploymentManifest {
   const file = 'tendriller-deployment.tgz';
   // Development may retain previous immutable runtimes. Deploy only this
   // qualified graph; older published runtimes are retained independently in R2.
-  pack(root, join(root, 'dist', file), previousRuntimePaths(root, manifest.runtime));
+  listMirrored(root, manifest.runtime);
+  packDeployment(root, join(root, 'dist', file), previousRuntimePaths(root, manifest.runtime));
   const bytes = readFileSync(join(root, 'dist', file));
   manifest.artifacts.push({
     role: 'deployment',
@@ -183,6 +224,7 @@ export function restoreDeployment(root: string, expectedHash: string | undefined
   if (listing.some(line => !line[0] || !['-', 'd'].includes(line[0]))) throw Error('Deployment archive contains a link or special file.');
   for (const path of paths) rmSync(join(root, path), { recursive: true, force: true });
   execFileSync('tar', ['-xzf', archive, '-C', root]);
+  restoreMirrored(root);
   linkBuiltPackages(root);
 }
 
@@ -201,7 +243,7 @@ export function verifyRestoredDeployment(root: string, expectedHash: string | un
   const scratch = ownedTempDir('tendriller-deployment-');
   try {
     const file = join(scratch, 'deployment.tgz');
-    pack(root, file);
+    packDeployment(root, file);
     if (hash(readFileSync(file)) !== artifact.sha256) throw Error('Restored deployment bytes differ from the qualified bundle.');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
