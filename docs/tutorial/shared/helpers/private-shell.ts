@@ -234,6 +234,7 @@ export async function bootPrivateShell({
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
       // The session closed under a page that never opened. One that the person leaves does not get past this wait
+      watch.step('closed', 'Unlocking encrypted page…', 'Waiting for this page’s saved data…', { waits: true });
       await new Promise(resolve => setTimeout(resolve, 1000));
       watch.failed({ code: 'session_closed' });
     } finally { unsubUnlock(); cleanupUnlockDevices(); }
