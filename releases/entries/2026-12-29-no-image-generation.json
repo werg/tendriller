@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-29-no-image-generation",
+  "date": "2026-12-29",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "Page AI no longer generates images",
+  "summary": "`ai.image()` and `POST /_tendril/ai/image` are gone. Chat, decisions, embeddings and speech to text stay, and chat still reads images.",
+  "body": "Gone:\n\n- `image()` of `createPageAi()`, and the type `PageAiImageInput`.\n- `POST /_tendril/ai/image`.\n- `imageModel` in the account action `page.ai.configure`, and the `image` task and models in the Page AI settings.",
+  "docs_url": "/docs/AI_COMPUTE.md",
+  "broadcast": false,
+  "audiences": [
+    "agents",
+    "mcp"
+  ],
+  "expires_after_days": 90
+}

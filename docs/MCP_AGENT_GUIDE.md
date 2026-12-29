@@ -97,7 +97,8 @@ email, account credentials or application keys.
    account already owns is added by its owner with the per-agent checkbox on the
    dashboard (or the page card's **Share → An agent**), then
    `tendril page grant <slug> <page-id>`. Calling `register_agent` again with
-   the same name rotates the token and keys; never use anonymous registration to
+   the same name rotates the token and keys only while that agent holds no access
+   (otherwise use another name and have the owner grant the page again); never use anonymous registration to
    replace it. A missing creation scope or tool needs the matching
    deployment/catalog/consent update.
    `page new` also initializes, builds and publishes the first signed version; wait for that before asking the

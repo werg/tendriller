@@ -9,7 +9,7 @@ import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import type { Env } from '../src/env';
 import { createVersion, servedVersion, storeContent } from '../src/files';
 import { route } from '../src/router';
-import { GRANT_TTL_MS, PUBLIC_GRANT_TTL_MS, grantClock } from '../src/pinned-grants';
+import { GRANT_TTL_MS, PUBLIC_GRANT_TTL_MS, forgetIsolateGrants, grantClock } from '../src/pinned-grants';
 import { create, inDO, ownerHeaders, req, type Handle } from './helpers';
 
 /** Count Worker -> DO requests and Worker-side R2 reads while keeping the real object. */
@@ -99,6 +99,24 @@ describe('pinned publication assets', () => {
       expect((await router.fetch(h.page_url + '_tendril/service', { headers: ownerHeaders(h.page_url) })).response.status).toBe(429);
       expect(budget.charged.page).toBe(1);
     } finally { await budget.restore(); }
+  });
+
+  it('answers another isolate of the data center from the shared grant, until it expires', async () => {
+    const h = await create(), { app, publish } = await publisher(h);
+    try {
+      const { version } = await publish('one');
+      const router = countedRouter(), asset = `${h.page_url}_publications/${version}/app.js`, headers = ownerHeaders(h.page_url);
+      const checks = () => router.calls.filter(path => path === '/claim/publication-files').length;
+      expect((await router.fetch(asset, { headers })).response.status).toBe(200);
+      forgetIsolateGrants();
+      expect((await router.fetch(asset, { headers })).body).toBe('self.release = "one";');
+      expect(checks()).toBe(1);
+      // The shared grant ends when the isolate's own would
+      forgetIsolateGrants();
+      expireGrants();
+      expect((await router.fetch(asset, { headers })).response.status).toBe(200);
+      expect(checks()).toBe(2);
+    } finally { await app.close(); }
   });
 
   it('serves concurrent first requests for the same asset, each in its own request context', async () => {

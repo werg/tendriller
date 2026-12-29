@@ -29,8 +29,25 @@ const words = (segment: string): string[] => segment.trim().split(/\s+/u).filter
  * `cd` in the same line is not one whose output this page can find.
  */
 export function compilesOf(line: unknown): { output: string }[] {
+  return compilesIn(String(line ?? '').split(/&&|\|\||;/u));
+}
+
+/**
+ * The compiles whose success the line's exit status shows: only `&&` comes after each, and no
+ * `||` before it. After `cc x.c; echo` or `cc x.c 2>&1 | tail`, a status of 0 says nothing of the
+ * compile.
+ */
+function provenCompiles(line: unknown): { output: string }[] {
+  // Separators land on the odd places. A `&` or `|` of a redirection (`2>&1`, `>|`) is none.
+  const parts = String(line ?? '').split(/(&&|\|\||;|\n|(?<![>|])\|(?!\|)|(?<![>&])&(?![&>]))/u);
+  const last = parts.findLastIndex((part, i) => i % 2 === 1 && part !== '&&');
+  const either = parts.indexOf('||');
+  return compilesIn(parts.filter((_, i) => i % 2 === 0 && i > last && (either < 0 || i < either)));
+}
+
+function compilesIn(segments: readonly string[]): { output: string }[] {
   const out: { output: string }[] = [];
-  for (const segment of String(line ?? '').split(/&&|\|\||;/u)) {
+  for (const segment of segments) {
     const argv = words(segment);
     if (argv[0] === 'cd') return out;
     if (!COMPILERS.has(argv[0]?.split('/').pop() ?? '')) continue;
@@ -225,7 +242,7 @@ export async function compileNote({ line, cwd, ms, result, readBytes, claims = n
   claims?: Claims | null;
   onBuild?: ((claim: Claim) => unknown) | null;
 }): Promise<string | null> {
-  const compiles = compilesOf(line);
+  const compiles = provenCompiles(line);
   if (!compiles.length || !result?.accepted || result.exitCode !== 0) return null;
   const files: { path: string; sha256: string }[] = [];
   for (const { output } of compiles) {

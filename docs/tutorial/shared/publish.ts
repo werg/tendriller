@@ -66,6 +66,7 @@ async function prepareEntries(context: PublishContext, entries: Parameters<typeo
   refuseLinkKey(entries, context.page.pageUrl);
   const { files, assets, treeRoot } = await traceSpan('publish:prepare', () => preparePublication(entries));
   return {
+    treeRoot,
     /** Store the files on the host ahead of `publish`, which then only states the release. */
     upload: () => uploadReleaseAssets((path, init) => context.host.request(path, init), files, assets),
     publish: (session?: PublishingSession, branch?: string, stored?: number) =>
@@ -93,6 +94,15 @@ async function publishPrepared(
   };
 }
 
+/** The files of a release the host already has: which release, and how many were new to it. */
+export interface StoredFiles { readonly treeRoot: string; readonly uploaded: number }
+
+/** Store a release's files on the host ahead of the publication that names them (`publishEncryptedPage`'s `stored`). */
+export async function storePageFiles(context: PublishContext, files: Iterable<readonly [path: string, bytes: Uint8Array]>): Promise<StoredFiles> {
+  const { treeRoot, upload } = await prepareEntries(context, Array.from(files, ([path, bytes]) => ({ path, bytes })));
+  return { treeRoot, uploaded: await upload() };
+}
+
 export interface PublishEncryptedPageOptions {
   session?: PublishingSession & { readonly extensions?: { call?(name: string, args: unknown[]): Promise<unknown> } };
   publicRoot?: URL;
@@ -103,6 +113,8 @@ export interface PublishEncryptedPageOptions {
   params?: Readonly<Record<string, unknown>>;
   group?: string;
   branch?: string;
+  /** The shell's files, where `storePageFiles` stored them. */
+  stored?: StoredFiles | null;
 }
 
 /**
@@ -128,6 +140,7 @@ export async function publishEncryptedPage(
     params,
     group = 'default',
     branch = 'main',
+    stored: storedBefore = null,
   }: PublishEncryptedPageOptions = {},
 ) {
   if (!session?.extensions?.call) throw Error('publishEncryptedPage requires the page’s session (start tendril agent run).');
@@ -136,7 +149,7 @@ export async function publishEncryptedPage(
   }));
   // The shell's files go to the host meanwhile: nothing names them before the shell's release does
   const shell = publicRoot ? await prepareEntries(context, await readRoot(publicRoot)) : null;
-  const stored = shell?.upload();
+  const stored = shell && storedBefore?.treeRoot === shell.treeRoot ? Promise.resolve(storedBefore.uploaded) : shell?.upload();
   stored?.catch(() => {}); // reported below, once the private release is in
   // The private release first: a member's page switches to the new shell only once the private
   // release it opens is on the device (the loader's followPrivateRelease), so the release must be in

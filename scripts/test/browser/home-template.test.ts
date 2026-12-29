@@ -21,6 +21,8 @@ interface TestHomeWindow extends Window {
   ownerGate?: Promise<void>;
   admit?: () => void;
   inboxGate?: Promise<never>;
+  readyGate?: Promise<void>;
+  complete?: () => void;
 }
 
 const root = resolve(import.meta.dirname, '../../..');
@@ -69,6 +71,7 @@ async function buildMockedHomeBundle(): Promise<Map<string, string>> {
         extensions: {
           subscribe(fn) { extListeners.add(fn); return () => extListeners.delete(fn); },
           async call(name, args) {
+            if (name === 'home.ready') { await window.readyGate; return; }
             if (name === 'homeInbox.ensure') {
               window.__TEST_HOME__.inbox++;
               return window.inboxGate;
@@ -344,6 +347,7 @@ test('Home connects a device, explains its failures and serves pages, templates,
         const win = window as unknown as TestHomeWindow;
         win.ownerGate = new Promise<void>(resolve => { win.admit = resolve; });
         win.inboxGate = new Promise<never>(() => {});
+        win.readyGate = new Promise<void>(resolve => { win.complete = resolve; });
       });
       await page.route('**/_tendril/account/access/recent', route => route.fulfill({
         json: { pages: [{ id: 'note00000001', name: 'Project Roadmap' }] },
@@ -369,6 +373,12 @@ test('Home connects a device, explains its failures and serves pages, templates,
       const box = await card.boundingBox();
       assert.ok(box && Math.abs(box.x + box.width / 2 - 195) < 2);
       await page.evaluate(() => (window as unknown as TestHomeWindow).admit?.());
+      // The choice is saved while the new Home still puts its programs on its log; the directory waits for them
+      await page.getByText('Opening your directory…').waitFor({ timeout: 5000 });
+      await page.waitForTimeout(300);
+      assert.deepEqual(methods, ['hosted']);
+      assert.equal(await page.evaluate(() => (window as unknown as TestHomeWindow).__TEST_HOME__.inbox), 0);
+      await page.evaluate(() => (window as unknown as TestHomeWindow).complete?.());
       await page.locator('.home-recent').waitFor({ state: 'detached', timeout: 5000 });
       await page.getByText('Project Roadmap', { exact: true }).first().waitFor({ timeout: 5000 });
       await page.waitForFunction(() => (window as unknown as TestHomeWindow).__TEST_HOME__.inbox > 0, null, { timeout: 3000 });

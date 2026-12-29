@@ -67,8 +67,13 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     }, 'agent:a1', service, 'host', besides);
     const key = createLogIdentity();
     const wrapKeyHex = Array.from(key.wrapPublicKey, byte => byte.toString(16).padStart(2, '0')).join('');
-    expect(open([{ relation: 'wrap_key', wrapKeyHex }, { relation: 'display_name', displayName: 'maker' }])).toBeNull();
+    expect(open([{ relation: 'wrap_key', wrapKeyHex }, { relation: 'display_name', displayName: 'maker' }, { relation: 'seat_secret', changingHex: 'a'.repeat(64), lastingHex: null }])).toBeNull();
     expect(open([{ relation: 'member_wrap_key', principalHex: key.publicKeyHex, wrapKeyHex }])).toBe('an agent opening a page log may not state member_wrap_key');
+    // The programs of its topics, and its own place among the page's agents, no other account's
+    expect(open([{ relation: 'bind', topic: 'notes', programHash: 'c'.repeat(64) }, { relation: 'group_member', group: 'grp:agents', member: 'acct:agent:a1' }])).toBeNull();
+    for (const member of [{ member: 'acct:agent:a2' }, { member: 'acct:owner' }, { member: 'acct:agent:a1', remove: true }, { member: 'acct:agent:a1', group: 'grp:owners' }]) {
+      expect(open([{ relation: 'group_member', group: 'grp:agents', ...member }])).toBe('an agent opening a page log may not state group_member');
+    }
     // The host's own keyring goes on just as the host offers it, and no other key does
     const offered = { keyring: key.publicKeyHex, wrapKey: wrapKeyHex }, admitted = firstCentralAccess(offered)!.assertions as never as Record<string, unknown>[];
     expect(admitted.map(a => a.relation)).toEqual(['admit', 'grant', 'member_wrap_key']);
@@ -82,6 +87,16 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(open(homes, { homeKeyring: key.publicKeyHex })).toBeNull();
     expect(open(homes, { homeKeyring: createLogIdentity().publicKeyHex })).toBe('an agent opening a page log may not state admit');
     expect(open([homes[2]!], { homeKeyring: createLogIdentity().publicKeyHex })).toBe('an agent opening a page log may not state member_wrap_key');
+    // The page goes by its owner's Home for people's roles, by no other log and with no other roles
+    const home = 'd'.repeat(64), rule = { age: null, at: [['seats'], ['audience'], ['registers']], from: null, need: null, of: [Uint8Array.from({ length: 32 }, () => 0xdd), 'authority'], old: null, sample: null, stronger: 'follow', who: null };
+    const follows = [{ relation: 'source', name: 'home', rule }, { relation: 'grant', subject: 'from:home/owner', role: 'admin', target: 'page' }, { relation: 'grant', subject: 'from:home/reader', role: 'reader', target: 'page' },
+      { relation: 'revoke_grant', subject: '@signed-in', role: 'reader', target: 'page' }];
+    expect(open(follows, { follows: { home } })).toBeNull();
+    for (const stated of follows) expect(open([stated])).toContain('may not state');
+    expect(open([follows[0]!], { follows: { home: 'e'.repeat(64) } })).toBe('an agent opening a page log may not state source');
+    expect(open([{ ...follows[0], rule: { ...rule, who: [Uint8Array.of(1)] } }], { follows: { home } })).toBe('an agent opening a page log may not state source');
+    expect(open([{ ...follows[0], name: 'roster' }], { follows: { home } })).toBe('an agent opening a page log may not state source');
+    for (const other of [{ role: 'owner' }, { subject: 'from:roster/owner' }, { subject: 'from:home/anyone' }]) expect(open([{ ...follows[1], ...other }], { follows: { home } })).toContain('may not state grant');
     // A declared group (session/log-groups.mjs): who holds its key, and nothing it inherits
     expect(open([{ relation: 'target_policy', target: 'keys:notes', inherit: false }, { relation: 'grant', subject: 'acct:owner', role: 'reader', target: 'keys:notes' }])).toBeNull();
     expect(open([{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }])).toBe('an agent opening a page log may not state grant outside its key groups');

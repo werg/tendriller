@@ -124,6 +124,7 @@ function ensureMediaUrls() {
     return mediaUrls;
   }).catch(() => { mediaUrlsLoading = null; return undefined; }));
 }
+let hostedMcp: ReturnType<typeof import('@tendriller/kit/helpers/hosted-mcp').enableHostedMcp> | undefined;
 let appRequests: ReturnType<typeof import('@tendriller/kit/helpers/signal-request').createSignalRequests> | undefined;
 let me: ReturnType<typeof bindSessionIdentity> | null = null;
 let notes: Note[] = [];
@@ -789,6 +790,10 @@ async function connect() {
         appRequests = createSignalRequests(activeSession, { peer: configuration.optionalAnalysisPeer });
         Object.assign(window, { appRequests }); // for the page's console and the network checks
       }).catch(() => {}),
+      // Page options, Agents & MCP: the owner connects an assistant to this page
+      import('@tendriller/kit/helpers/hosted-mcp').then(({ enableHostedMcp }) => {
+        if (!shutDown) hostedMcp = enableHostedMcp({ session: activeSession });
+      }).catch(error => console.error('Connecting an assistant is not available', error)),
       ensureMedia(),
       ensureDevices(),
     ]);
@@ -800,7 +805,7 @@ let shutDown = false;
 function shutdown() {
   if (shutDown) return; shutDown = true;
   for (const watch of watchers.values()) watch.view.close();
-  telemetry?.close(); unregisterFlush?.(); media?.close(); mediaUrls?.destroy(); agent?.destroy(); appRequests?.close(); live?.close(); stopAdmission?.();
+  telemetry?.close(); unregisterFlush?.(); media?.close(); mediaUrls?.destroy(); agent?.destroy(); appRequests?.close(); hostedMcp?.close(); live?.close(); stopAdmission?.();
   devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {});
 }
 window.addEventListener('pagehide', event => { retainEditor(); if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });

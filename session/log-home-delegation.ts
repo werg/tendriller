@@ -12,7 +12,7 @@
 // organization group rule, or its own approval.
 import { connectLogService, deviceSubjectOf } from '@chronolog/peer-session/log-service';
 import type { LogServiceApi } from '@chronolog/peer-session/log-service';
-import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, nameInvitedAccounts, registersOf, setGrant, signedInRoleOf } from './log-grants.ts';
+import { PAGE, SIGNED_IN, accountRoleOf, grantsTo, nameInvitedAccounts, registersOf, replaceGrantAssertions, setGrant, signedInRoleOf, submitAssertions } from './log-grants.ts';
 import type { Caught, LogApplicationSession } from './log-primitives.ts';
 import type { HomeRosterAccount } from './log-home.ts';
 import type { HomeListFailure } from './log-home-types.d.mts';
@@ -340,13 +340,13 @@ async function delegateTo(
   const declared = declaredSource(app, alias);
   const current = delegationOf(app, alias);
   const mapped = cappedRoles(maxRole);
-  const syncTeamGroups = async () => {
-    if (alias !== ROSTER_DELEGATION_ALIAS || !teamId) return;
-    await setGrant(app, `org:team:${teamId}:admin`, mapped.admin ?? null);
-    await setGrant(app, `org:team:${teamId}:writer`, mapped.writer ?? null);
-  };
+  const teamGroups = alias === ROSTER_DELEGATION_ALIAS && teamId
+    ? [[`org:team:${teamId}:admin`, mapped.admin ?? null], [`org:team:${teamId}:writer`, mapped.writer ?? null]] as const : [];
+  /** All of them in one fact, so that a page never follows for some of its people only. */
+  const give = (roles: readonly (readonly [subject: string, role: string | null])[]) =>
+    submitAssertions(app, roles.flatMap(([subject, role]) => replaceGrantAssertions(registersOf(app), subject, role)));
   if (current?.sourceLogId === sourceLogId && (current.max === maxRole || !force)) {
-    await syncTeamGroups();
+    await give(teamGroups);
     await dropSignedInGrant(app, { keep: false });
     return { following: true, cutTimeMs: current.cutTimeMs };
   }
@@ -357,10 +357,7 @@ async function delegateTo(
   if (declared?.logId !== sourceLogId) {
     await app.setSource(alias, { logId: sourceLogId });
   }
-  for (const [audience, role] of Object.entries(mapped)) {
-    await setGrant(app, `from:${alias}/${audience}`, role);
-  }
-  await syncTeamGroups();
+  await give([...Object.entries(mapped).map(([audience, role]) => [`from:${alias}/${audience}`, role] as const), ...teamGroups]);
   await dropSignedInGrant(app, { keep: !current || current.sourceLogId !== sourceLogId });
   return { following: true, cutTimeMs };
 }

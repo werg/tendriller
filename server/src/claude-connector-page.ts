@@ -35,14 +35,14 @@ export function claudeConnectorPage(base: string): Response {
 <ol>
 <li>In Claude, open the connector settings. Choose ${name}, or add a custom connector with the address <code>${address}</code>. In Claude Code, run <code>claude mcp add --transport http tendriller ${address}</code>.</li>
 <li>Sign in with your GitHub or Google account when Claude asks, check what it may do and choose <strong>Allow access</strong>. A new account is free.</li>
-<li>To let Claude into a page, open the page and go to <strong>Page options</strong>, <strong>Agents &amp; MCP</strong>, <strong>Hosted MCP</strong>. Connect Claude there and choose whether it may only read or also make changes.</li>
+<li>To let Claude into a page, open the page and go to <strong>Page options</strong>, <strong>Agents &amp; MCP</strong>, <strong>Hosted MCP</strong>. Next to Claude, press <strong>Connect to this page</strong>. Claude can then read the page and make changes on it.</li>
 </ol>
 <h2>Things to ask</h2>
 <ul class="list">${rows(EXAMPLES, true)}</ul>
 <h2>What Claude can do</h2>
 <ul>
 <li><strong>With your account:</strong> list your pages, see that someone wrote on one, start a new, empty page, and archive, restore or pin pages.</li>
-<li><strong>On a page you connected:</strong> read its data, files, source and chat, and, if you allowed changes, run the page’s commands, edit its files and post in its chat.</li>
+<li><strong>On a page you connected:</strong> read its data, files, source and chat, run the page’s commands, edit its files and post in its chat.</li>
 <li><strong>Only with your approval:</strong> delete a page, change who can use it, or change your account or a team. ${name} shows you each request first, unless you set this connection to trusted.</li>
 </ul>
 <p>The connector uses ${name} alone. It does not reach your other apps, make payments, or create images, audio or video.</p>

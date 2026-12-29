@@ -39,3 +39,28 @@ test('a compressed boot answer served from the edge cache is compressed once, as
     assert.deepEqual([plain.length, plain[0], plain[1]], [5000, 0, 1], which);
   }
 });
+
+// Gets a public page's content by hash, `?log=` naming the log the address names (none without it)
+const blobs = `
+import { readLogPull } from './server/src/log-edge.ts';
+let loads = 0;
+export default { fetch(request) {
+  const log = new URL(request.url).searchParams.get('log');
+  const url = new URL('https://page.test/_tendril/log/getBlob?h=' + 'ab'.repeat(32) + '&t=pack&e=gzip' + (log === null ? '' : '&l=' + log));
+  return readLogPull('https://page.test', 'page', 'key', url, '', undefined,
+    async () => new Response(String(++loads), { headers: { 'cache-control': 'public, max-age=31536000, immutable' } }), 'log', true);
+} };`;
+
+test('a public page keeps a bundle at the edge whether or not its address names the log, and not one of another log', async t => {
+  const bundle = await build({ stdin: { contents: blobs, resolveDir: resolve(import.meta.dirname, '../..'), loader: 'ts' },
+    bundle: true, write: false, format: 'esm', platform: 'browser', conditions: ['workerd', 'worker', 'browser', 'import', 'default'], external: ['module', 'node:*'] });
+  const host = new Miniflare(convertV4MiniflareOptions({ modules: true, compatibilityDate: '2026-06-01', script: bundle.outputFiles[0]!.text }));
+  t.after(() => host.dispose());
+  const url = await host.ready;
+  const loadOf = async (query: string) => await (await fetch(new URL(query, url))).text();
+  assert.equal(await loadOf('/'), '1');
+  assert.equal(await loadOf('/'), '1', 'no log named: the second answer is the kept one');
+  assert.equal(await loadOf('/?log=log'), '1', 'the page log: the same content, so the same kept answer');
+  assert.equal(await loadOf('/?log=other'), '2');
+  assert.equal(await loadOf('/?log=other'), '3', 'another log is not kept');
+});

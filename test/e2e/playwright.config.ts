@@ -22,6 +22,7 @@ export default defineConfig({
     "verified-page.spec.ts",
     "verified-money.spec.ts",
     "alone-on-a-private-page.spec.ts",
+    "a-lost-answer.spec.ts",
     "offline-branches-and-removal.spec.ts",
     "page-forks.spec.ts",
     "page-restore.spec.ts",

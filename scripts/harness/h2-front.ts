@@ -58,11 +58,21 @@ export interface H2FrontLine {
   latencyMs: number;
 }
 
+/** How the host answers some requests, seen from the browser. */
+export interface H2FrontHost {
+  /** How long the host takes for a request, in ms, on top of what it really takes. */
+  readonly takesMs?: (path: string) => number;
+  /** What a request gets in place of its answer: none, ever, or this status. Asked once per request. */
+  readonly fault?: (path: string) => 'silent' | number | undefined;
+}
+
 export interface H2Front {
   port: number;
   certificatePin: string;
   stats(): H2FrontStats;
   setLine(next: H2FrontLine | null): void;
+  /** Make the host slow or faulty for the requests from now on; null: as it is. */
+  setHost(next: H2FrontHost | null): void;
   close(): Promise<void>;
 }
 
@@ -158,6 +168,9 @@ export function precompressedFiles(publicDirectory: string): (path: string) => b
  * everything that passes from then on: `kbps` kilobits per second each way, and `latencyMs` of round
  * trip, half before a request reaches the host and half before its reply starts. Connection setup
  * and packet loss are not modelled. `setLine(null)` takes it away.
+ *
+ * `setHost({ takesMs, fault })` makes the host slow, or faulty: a request without an answer
+ * (`'silent'`, as on a connection that died) or with an error status.
  */
 export async function startH2Front({
   upstreamPort,
@@ -178,6 +191,7 @@ export async function startH2Front({
     stream.on('data', (chunk: Buffer) => { counts[keyName] += chunk.length; });
   };
   let line: { delayMs: number; up: (bytes: number) => number; down: (bytes: number) => number } | null = null;
+  let slowed: H2FrontHost | null = null;
   /** Run `work` once `bytes` of headers and the one-way delay have passed; at once without a line. */
   const after = (way: 'up' | 'down', bytes: number, work: () => void): void => {
     if (!line) {
@@ -201,6 +215,14 @@ export async function startH2Front({
     else counts.h1Requests++;
     after('up', headerBytes(req.headers), () => {
       if (req.aborted || res.destroyed) return;
+      const path = req.url ?? '', fault = slowed?.fault?.(path), takes = slowed?.takesMs?.(path) ?? 0;
+      if (fault !== undefined) {
+        req.resume();
+        if (fault === 'silent') return;
+        res.writeHead(fault, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'host_unavailable', message: 'The page service is busy.' } }));
+        return;
+      }
       const forwarded = upstreamHeaders(req.headers, authority);
       if (precompressed?.(req.url ?? '') && /\bbr\b/.test(String(forwarded['accept-encoding']))) {
         forwarded['accept-encoding'] = 'br, gzip';
@@ -222,7 +244,8 @@ export async function startH2Front({
         meter(reply, 'bytesFromHost');
         reply.on('error', () => res.destroy());
         reply.pause();
-        after('down', headerBytes(headers), () => {
+        const arrive = (work: () => void): void => after('down', headerBytes(headers), work);
+        const answer = (): void => arrive(() => {
           if (res.destroyed) {
             reply.destroy();
             return;
@@ -230,6 +253,8 @@ export async function startH2Front({
           res.writeHead(reply.statusCode ?? 502, headers);
           through(reply, 'down', res);
         });
+        if (takes > 0) setTimeout(answer, takes);
+        else answer();
       });
       upstream.on('information', (info) => {
         if (info.statusCode === 103 && typeof res.writeEarlyHints === 'function') {
@@ -296,6 +321,7 @@ export async function startH2Front({
     setLine: (next: H2FrontLine | null) => {
       line = next ? { delayMs: next.latencyMs / 2, up: direction(next.kbps / 8), down: direction(next.kbps / 8) } : null;
     },
+    setHost: (next: H2FrontHost | null) => { slowed = next; },
     close: () => new Promise<void>((resolve) => {
       agent.destroy();
       server.close(() => resolve());

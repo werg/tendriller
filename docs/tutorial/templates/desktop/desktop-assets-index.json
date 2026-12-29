@@ -1,14 +1,14 @@
 {
   "format": "tendriller-desktop-assets/v1",
   "archive": {
-    "name": "desktop-assets-eaff60f9f03e.tar.gz",
-    "url": "https://github.com/werg/tendriller/releases/download/desktop-assets-eaff60f9f03e/desktop-assets-eaff60f9f03e.tar.gz",
-    "sha256": "eaff60f9f03e02ba106568b63ef600893e64bec083fff737a97f24560b7cbefe",
-    "bytes": 28794307
+    "name": "desktop-assets-7bce8964c893.tar.gz",
+    "url": "https://github.com/werg/tendriller/releases/download/desktop-assets-7bce8964c893/desktop-assets-7bce8964c893.tar.gz",
+    "sha256": "7bce8964c893e3747c9da3024933fd28573ab77cb51e69fdd976849d690768f9",
+    "bytes": 28794931
   },
   "files": {
     "chess.json": "ef217890f7a90bdb0ae20abd54b86274a334a72141482032e071678855a034cd",
-    "excalidraw.json": "23589b4da6cdc61ac6947785acdcc97a672f5dfb3faccc4c3bfc439ff2d2f686",
+    "excalidraw.json": "a58107fd6b55526302f2ffd28987777679d0c28ef737e7c3595393b90f44dffc",
     "nethack.json": "03475c05c02c7fde396d60f84b80737ba9a7e3de7644bb130f3c2be68fc03845",
     "puzzle-blackbox.json": "ccf13691282f8f57c42613f82edad0bd372d620de62a926c9b25bdc25cff794a",
     "puzzle-bridges.json": "b2665781f7a1ee56c23387f1ae56d7eb0f8ccc09fee85f3bdff6c0ad19ccda6c",

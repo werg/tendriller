@@ -319,7 +319,7 @@ const ACTIONS: Record<string, ActionSpec> = {
   },
   'page.ai.configure': {
     description: 'Enable, update, or disable stateless Page AI Compute (/_tendril/ai/*) on this page (Pro/Team/Self-Hosted; supports Workers AI or BYOK keys)',
-    fields: ['pageId', 'enabled', 'provider', 'callerPolicy', 'dailyUnitCap', 'allowModelOverride', 'tasks', 'chatModel', 'decideModel', 'imageModel', 'embedModel', 'audioModel'],
+    fields: ['pageId', 'enabled', 'provider', 'callerPolicy', 'dailyUnitCap', 'allowModelOverride', 'tasks', 'chatModel', 'decideModel', 'embedModel', 'audioModel'],
     parse(raw) {
       checkAllowedKeys(raw, this.fields);
       const out: ActionParams = { pageId: pageIdParam(raw) };
@@ -336,7 +336,7 @@ const ACTIONS: Record<string, ActionSpec> = {
         if (!isPlainObject(raw.tasks)) throw bad('tasks must be an object of booleans.');
         out.tasks = raw.tasks;
       }
-      for (const f of ['chatModel', 'decideModel', 'imageModel', 'embedModel', 'audioModel'] as const) {
+      for (const f of ['chatModel', 'decideModel', 'embedModel', 'audioModel'] as const) {
         if (raw[f] !== undefined) out[f] = str(raw[f], 128, f);
       }
       return out;

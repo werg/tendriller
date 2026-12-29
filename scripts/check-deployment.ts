@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { describeReadiness, requireService, requireServiceOrigin } from "../contract/client.ts";
 import { parsePlatformManifest } from '../contract/platform-manifest.ts';
-import { deploymentConvergence } from './deployment-convergence.ts';
+import { deploymentConvergence, servedBytes } from './deployment-convergence.ts';
 import { builtRuntimeId } from './deployment-defaults.ts';
 import { CORE_RELEASE } from '../contract/index.ts';
 
@@ -204,7 +204,7 @@ if (manifest.id !== runtime.id) throw Error("Runtime artifact mismatch");
 const localPlatformPath = join(resolve(import.meta.dirname, '..'), 'server/public/_tendril/platform-manifest.json');
 if (existsSync(localPlatformPath)) {
   const expectedPlatformHash = createHash('sha256').update(readFileSync(localPlatformPath)).digest('hex');
-  const livePlatformBytes = new Uint8Array(await (await get('/_tendril/platform-manifest.json')).arrayBuffer());
+  const livePlatformBytes = await servedBytes(async () => new Uint8Array(await (await get('/_tendril/platform-manifest.json')).arrayBuffer()), expectedPlatformHash);
   const livePlatform = parsePlatformManifest(livePlatformBytes, { expectedSha256: expectedPlatformHash });
   if (livePlatform.manifest.runtimeId !== runtime.id || (expected.sourceCommit && livePlatform.manifest.sourceCommit !== expected.sourceCommit)) {
     throw Error('Live platform manifest does not match the expected runtime or source commit.');

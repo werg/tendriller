@@ -209,6 +209,7 @@ const { storage, viewId } = openPageStorage({ profileId });
 const viewKey = liveViewKey('project-hub');
 
 let shutDown = false;
+let hostedMcp: ReturnType<typeof import('@tendriller/kit/helpers/hosted-mcp').enableHostedMcp> | undefined;
 let session: Awaited<ReturnType<typeof openBrowserOwner>>['session'] | undefined;
 let attachment: Awaited<ReturnType<typeof openBrowserOwner>> | undefined;
 let live: ReturnType<typeof createLiveView> | undefined;
@@ -2229,6 +2230,10 @@ async function connect() {
     window.tendril.application.install(createApplicationBackend(session as unknown as Parameters<typeof createApplicationBackend>[0]) as unknown as Parameters<typeof window.tendril.application.install>[0]);
     window.tendril.signals.install(session.signals as unknown as Parameters<typeof window.tendril.signals.install>[0]);
     window.tendril.transport.install(session);
+    // Page options, Agents & MCP: the owner connects an assistant to this page
+    const opened = session;
+    void import('@tendriller/kit/helpers/hosted-mcp').then(({ enableHostedMcp }) => { if (!shutDown) hostedMcp = enableHostedMcp({ session: opened }); })
+      .catch(error => console.error('Connecting an assistant is not available', error));
     const ensureDevices = () => {
       if (devices || !session || shutDown) return;
       void loadDevicesView().then(({ mountDevices }) => {
@@ -2380,6 +2385,7 @@ const launchHintTimer = setInterval(updateLaunchHints, 10_000);
 function shutdown() {
   if (shutDown) return;
   shutDown = true;
+  hostedMcp?.close();
   clearInterval(launchHintTimer);
   if (machineExpiryTimer) { clearTimeout(machineExpiryTimer); machineExpiryTimer = null; }
   tunnelWatcher?.close?.();

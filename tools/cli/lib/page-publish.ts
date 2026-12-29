@@ -26,6 +26,7 @@ import { checkReducerModule, liveReducerState, logBindings, publishReducers, typ
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.ts';
 import type { Workspace, PageContext } from './workspace.ts';
 import type { BuildFiles, CollectInputs } from './page-derivation.ts';
+import type { buildPortableEncryptedPage as BuildPortableEncryptedPage, packageEncryptedPlanBuild as PackageEncryptedPlanBuild } from './sandbox-build.ts';
 import type { composeWorkspacePage } from './source-layers.ts';
 import type { pageGroupDeclarations, pageGroupsCommand } from './page-groups.ts';
 export * from './template-registry.ts';
@@ -206,6 +207,18 @@ export interface PreparedBuild {
 export interface SetupPublication {
   prepare(): void;
   publish(session: PublishSession): Promise<void>;
+  /** Starts the build that `begin` needs. */
+  prepareBegin(): void;
+  /** Puts what nobody can open yet, the page's source and the private release of its app, into the new log's first writes. */
+  begin(session: PublishSession): Promise<void>;
+}
+
+/** An encrypted page's build: the app's files, and the public shell's. */
+interface EncryptedBuild {
+  readonly parts: Awaited<ReturnType<typeof BuildPortableEncryptedPage | typeof PackageEncryptedPlanBuild>>;
+  readonly inLog: boolean;
+  /** The public shell's files on the host, where they went there ahead. */
+  readonly stored?: Promise<PublishKit.StoredFiles | null>;
 }
 
 interface DomainModule {
@@ -647,6 +660,8 @@ async function initializePageSource(
   const effectiveGroups = groupsConfig ?? domain.groups ?? null;
   const openOpts = typeof manifest?.worker === 'object' && manifest.worker?.derive ? { derive: manifest.worker.derive } : {};
   const prepared = await prepareHost(page, { definition: domain.definition } as Parameters<typeof prepareHost>[1]);
+  // (A page that anyone reads is published as it is, not sealed)
+  if (!browserFirst && (access ?? 'private') === 'private') publication?.prepareBegin();
   const initialized = await initializePageData(page, {
     imports: domain.imports,
     topics: domain.topics,
@@ -657,6 +672,7 @@ async function initializePageSource(
     ownerGrant,
     ...(access === undefined ? {} : { access }),
     paranoid,
+    ...(publication ? { beforeHandIn: (owner: { session: unknown }) => publication.begin(owner.session as PublishSession) } : {}),
   } as Parameters<typeof initializePageData>[1]);
   return { ...prepared, ...initialized };
 }
@@ -1092,7 +1108,14 @@ async function publishEncryptedPlan(
     derivation,
     sandbox,
     commitFiles,
-  }: { session?: PublishSession; target: PublicationTarget; privacy: PrivacyMeta; skipPublicShell?: boolean; derivation?: string | null; sandbox?: boolean; commitFiles?: CommitFiles },
+    built: given,
+    first = false,
+  }: {
+    session?: PublishSession; target: PublicationTarget; privacy: PrivacyMeta; skipPublicShell?: boolean; derivation?: string | null; sandbox?: boolean; commitFiles?: CommitFiles;
+    built?: EncryptedBuild;
+    /** The private release alone, among a new log's first writes: no shell names it yet, and nothing of the log is at the host. */
+    first?: boolean;
+  },
 ): Promise<Published> {
   if (!session || !privacy.privateLog) {
     throw failure('encrypted_publication_unsupported', 'Encrypted publication requires a connected session on a private log.');
@@ -1100,9 +1123,9 @@ async function publishEncryptedPlan(
   const { branch } = target;
   const group = await resolvePublicationGroup(session, target.group);
   const { paranoid } = privacy;
-  let built = null;
-  let inLog = false;
-  if (sandbox !== false) {
+  let built: EncryptedBuild['parts'] | null = given?.parts ?? null;
+  let inLog = given?.inLog ?? false;
+  if (!built && sandbox !== false) {
     const sandboxed = await tryInLogSandboxBuild({ session, plan, commitFiles, requireSandbox: sandbox === true });
     if (sandboxed) {
       const { packageEncryptedPlanBuild } = await import('./sandbox-build.ts');
@@ -1130,7 +1153,7 @@ async function publishEncryptedPlan(
     : null;
   const hasPublicShell = privacy.hasPublicShell ?? Boolean(existingReleases?.main?.files?.['shell.mjs']);
   // Confidential branch names stay in the encrypted log. The public shell is always on main.
-  const publishPublicShell = !skipPublicShell && (branch === 'main' || !hasPublicShell);
+  const publishPublicShell = !first && !skipPublicShell && (branch === 'main' || !hasPublicShell);
   if (publishPublicShell) await writePageOutput(plan.source.output, built.publicFiles);
   const published = await publishEncryptedPage(page, {
     session,
@@ -1143,6 +1166,7 @@ async function publishEncryptedPlan(
     group,
     branch,
     derivation,
+    ...(publishPublicShell && given?.stored ? { stored: await given.stored } : {}),
     runtime: inLog ? 'tendriller-page-build/v3-wasm' : 'tendriller-private-page-build/v1',
   } as Parameters<typeof publishEncryptedPage>[1]).catch(async (error: Error & { code?: string }) => {
     if (error?.code !== 'private_release_group_not_held') throw error;
@@ -1155,7 +1179,10 @@ async function publishEncryptedPlan(
       error,
     );
   }) as Published;
-  if (!paranoid) await checkpointSessionIfDue(session, { waitForFinalMs: 6_000 }).catch(() => {});
+  // The agent program that holds the page open makes the checkpoint by itself: the page works without it. A session of this command makes it here
+  if (!first && !paranoid && typeof session.extensions?.call === 'function') {
+    await session.extensions.call('log.checkpointSoon', []).catch(() => checkpointSessionIfDue(session, { waitForFinalMs: 6_000 })).catch(() => {});
+  }
   return {
     ...published,
     build: {
@@ -1426,10 +1453,15 @@ async function publishBuildPlan(
     signal,
     timings,
     built: preparedBuild,
-  }: BuildAndPublishOptions & { timings: Record<string, number>; built?: PreparedBuild },
+    encryptedBuild,
+    hasLog = false,
+  }: BuildAndPublishOptions & { timings: Record<string, number>; built?: PreparedBuild; encryptedBuild?: EncryptedBuild; hasLog?: boolean },
 ): Promise<Published> {
   const target = publicationTarget(plan, { branch, group, mode });
-  const probeLogId = async (): Promise<unknown> => (typeof page.host?.request === 'function'
+  // An agent that made the page's log recorded that; the host is asked about any other page
+  const madeHere = async () => typeof page.readPrivate === 'function'
+    && (await page.readPrivate('initialized.json', true).catch(() => null) as { creator?: unknown } | null)?.creator === 'agent';
+  const probeLogId = async (): Promise<unknown> => hasLog || await madeHere() || (typeof page.host?.request === 'function'
     ? ((await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal }))) as { logId?: unknown } | null)?.logId ?? null
     : null);
   const publishStandard = async (
@@ -1559,7 +1591,7 @@ async function publishBuildPlan(
       return result;
     }
     return timed(timings, 'publish', () => publishEncryptedPlan(workspace, page, plan, {
-      session: pubSession, target, privacy: privacy!, skipPublicShell, derivation, sandbox,
+      session: pubSession, target, privacy: privacy!, skipPublicShell, derivation, sandbox, ...(encryptedBuild ? { built: encryptedBuild } : {}),
     }));
   }, { signal });
 }
@@ -1632,6 +1664,8 @@ export async function initializeAndPublishWorkspacePage(
   const page = context ?? await workspace.pageContext(slug, { signal });
   let preparation: Promise<{ plan: BuildPlan; built?: PreparedBuild }> | undefined;
   let published: Published | undefined;
+  let encryptedBuild: Promise<EncryptedBuild | null> | undefined;
+  const paranoid = genesis?.paranoid === true;
   const publication: SetupPublication | undefined = publish ? {
     prepare() {
       preparation ??= (async () => {
@@ -1660,6 +1694,36 @@ export async function initializeAndPublishWorkspacePage(
       if (confirm) return;
       await publishPrepared(async () => ({ session, detach: async () => {} }));
     },
+    // Built while the setup waits for the host. The OS of a page being made can't build its first release: nothing of it is at the host yet
+    prepareBegin() {
+      publication!.prepare();
+      encryptedBuild ??= preparation!.then(async ({ plan }) => {
+        const target = publicationTarget(plan, {});
+        if (plan.mode !== 'bundle' || (!target.encrypted && !usesAutomaticPrivateRelease(plan, target))) return null;
+        const { buildPortableEncryptedPage } = await import('./sandbox-build.ts');
+        return { parts: await traceSpan('build:private', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan, context: page, paranoid })), inLog: false };
+      });
+      encryptedBuild.catch(() => {}); // `begin` hears of it
+    },
+    // The publication after this finds these parts in the log and leaves them. So it also does them where
+    // they fail here, and says why
+    async begin(session: PublishSession) {
+      publication!.prepareBegin();
+      const { plan } = await preparation!, building = encryptedBuild;
+      const target = publicationTarget(plan, {}), built = await building;
+      if (!built) return;
+      const ownDir = plan.ownDir ?? plan.source?.directory;
+      if (ownDir && existsSync(ownDir)) await traceSpan('source:seed', () => seedInitialSourceRepo(session, ownDir));
+      const privacy = await readSessionPrivacyMeta(session);
+      if (!needsPrivateRelease(plan, target, privacy) || privacy.paranoid !== paranoid) { encryptedBuild = undefined; return; }
+      // The shell's files go to the host meanwhile: nothing names them before the shell's release does, after `confirm`
+      const { storePageFiles } = await importSharedKitModule<typeof PublishKit>(workspace.root, 'publish');
+      const stored = storePageFiles(page, built.parts.publicFiles).catch(() => null);
+      encryptedBuild = Promise.resolve({ ...built, stored });
+      await traceSpan('publish:private', () => publishEncryptedPlan(workspace, page, plan, {
+        session, target, privacy, sandbox: false, first: true, built,
+      }));
+    },
   } : undefined;
   async function publishPrepared(attach?: Attach, { bootstrap = false } = {}) {
     if (!preparation) {
@@ -1667,7 +1731,8 @@ export async function initializeAndPublishWorkspacePage(
       return;
     }
     const { plan, built } = await preparation;
-    published = await publishBuildPlan(workspace, slug, page, plan, { attach, bootstrap, signal, timings, built });
+    const first = await encryptedBuild?.catch(() => null);
+    published = await publishBuildPlan(workspace, slug, page, plan, { attach, bootstrap, signal, timings, built, ...(first ? { encryptedBuild: first, hasLog: true } : {}) });
   }
   try {
     const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context: page, genesis, signal, resume, publication })

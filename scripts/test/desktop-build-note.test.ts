@@ -46,6 +46,16 @@ test('nearest refusals: a failed or refused compile, and a command that builds n
   assert.equal(await compileNote({ line: 'ls -l', cwd: '/mnt/shared', ms: 10, result: { accepted: true, exitCode: 0 }, readBytes }), null);
 });
 
+test('a line whose exit status hides the compile gets no note: `;`, `||`, a pipe or `&` after it', async () => {
+  const note = (line: string) => compileNote({ line, cwd: '/tmp', ms: 20, result: { accepted: true, exitCode: 0 }, readBytes: async () => null });
+  for (const line of ['cc a.c -o a; echo done', 'cc a.c || echo failed', 'cc a.c 2>&1 | tail', 'cc a.c & wait', 'true || cc a.c']) {
+    assert.equal(await note(line), null, line);
+  }
+  for (const line of ['cc a.c -o a && ./a', 'cc a.c 2>&1', 'ls; cc a.c', 'cc a.c && echo ok']) {
+    assert.match(String(await note(line)), /Compiled in your browser/u, line);
+  }
+});
+
 test('pip: the wheels it built from source, with the sha256 pip printed; none for a wheel install or a failure', () => {
   const out = 'Building wheels for collected packages: mmh3\r\n  Building wheel for mmh3 (pyproject.toml): finished with status \'done\'\r\n' +
     `  Created wheel for mmh3: filename=mmh3-5.3.2-cp313-cp313-wasi_0_0_0_wasm32.whl size=31337 sha256=${'ab'.repeat(32)}\r\n` +
