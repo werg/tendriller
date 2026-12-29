@@ -939,7 +939,7 @@ async function disconnectAgent(env: Env, agentId: string, reason: string): Promi
 
 /**
  * MCP `register_agent`: an OAuth-linked assistant registers a workspace agent with a self-chosen
- * `@handle`, optional `bio`, and signing key. Re-registering the same handle rotates token & key.
+ * `@handle`, optional `bio`, and signing key. Re-registering the handle of an agent that holds no access rotates its token and keys.
  */
 export async function registerAccountAgent(env: Env, accountId: string, rawHandle: unknown, rawKey: unknown, rawWrapKey: unknown, rawBio?: unknown) {
   const handle = validAgentHandle(rawHandle), bio = validAgentBio(rawBio), publicKey = validPublicKey(rawKey), wrapKey = validWrapKey(rawWrapKey);
@@ -947,13 +947,15 @@ export async function registerAccountAgent(env: Env, accountId: string, rawHandl
   const existing = await env.ACCOUNTS.prepare(`SELECT ${AGENT_COLUMNS} FROM agents a WHERE a.account_id=? AND lower(a.handle)=lower(?) AND a.revoked_at IS NULL`)
     .bind(accountId, handle).first<AgentRow>();
   if (existing) {
-    await env.ACCOUNTS.prepare('UPDATE agents SET token_hash=?, public_key=?, wrap_key=?, bio=? WHERE id=? AND revoked_at IS NULL').bind(hash, publicKey, wrapKey, bio, existing.id).run();
+    // The caller proves nothing about the agent it names, so new keys go only to an agent that holds nothing:
+    // replacing them then gives no more than registering another one. In one statement with the check.
+    const rotated = await env.ACCOUNTS.prepare(`UPDATE agents SET token_hash=?, public_key=?, wrap_key=?, bio=?
+      WHERE id=? AND revoked_at IS NULL AND delegation='scoped' AND list_pages=0
+        AND NOT EXISTS (SELECT 1 FROM agent_grants WHERE agent_id=agents.id)
+        AND NOT EXISTS (SELECT 1 FROM outbound_connections WHERE agent_id=agents.id)
+      RETURNING id`).bind(hash, publicKey, wrapKey, bio, existing.id).first();
+    if (!rotated) throw new HttpError(409, 'agent_holds_access', `@${existing.handle} already has access, so its keys are not replaced from here. Register under another handle and have the owner give it that access, or have the owner remove @${existing.handle} first.`);
     await disconnectAgent(env, existing.id, 'Agent credential rotated');
-    const grants = await env.ACCOUNTS.prepare(`SELECT g.page_id,g.scopes FROM agent_grants g JOIN tendrils t ON t.id=g.page_id
-      WHERE g.agent_id=? AND t.owner_account=?`).bind(existing.id, accountId).all<{ page_id: string; scopes: string }>();
-    await Promise.all(grants.results.map(grant => pageGrantCall(env, grant.page_id, 'put',
-      { agentId: existing.id, handle, bio, publicKey, wrapKey, scopes: agentScopes(JSON.parse(grant.scopes)) }, accountId)
-      .then(r => r.body?.cancel()).catch(error => console.error('Agent key re-mirror failed', error))));
     return { agent: agentView({ ...existing, handle, bio, public_key: publicKey, wrap_key: wrapKey }), token, rotated: true, service: publicBase(env) };
   }
   const ent = await getAccountEntitlements(env, accountId, now);
@@ -978,7 +980,7 @@ export async function registerAccountAgent(env: Env, accountId: string, rawHandl
       limit,
       resetsAt: null,
       message: `Your ${ent.plan} plan supports up to ${limit} workspace agents. Revoke an unused agent, upgrade, or self-host.`,
-      localAlternative: 'One workspace agent can maintain many pages—reuse an existing handle (which rotates its key) or revoke an unused agent from your dashboard.',
+      localAlternative: 'One workspace agent can maintain many pages: use the one you have, or revoke an unused agent from your dashboard.',
     });
   }
   return { agent: agentView(row), token, rotated: false, service: publicBase(env) };
