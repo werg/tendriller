@@ -68,6 +68,9 @@ async function opens(browser: Browser, kind: string, url: string, opened: (page:
     const seen: string[] = [];
     page.on('console', message => { if (message.type() === 'error' || message.type() === 'warning') seen.push(`console ${message.type()}: ${message.text()}`); });
     page.on('requestfailed', request => seen.push(`failed ${request.url()}: ${request.failure()?.errorText}`));
+    // A form that was never sent and one that was never answered leave the same page behind
+    page.on('request', request => { if (request.method() !== 'GET') seen.push(`sent ${request.method()} ${new URL(request.url()).pathname}`); });
+    page.on('requestfinished', request => { if (request.method() !== 'GET') seen.push(`answered ${request.method()} ${new URL(request.url()).pathname}`); });
     page.on('response', response => { if (response.status() >= 400) seen.push(`${response.status()} ${response.url()}`); });
     const began = Date.now();
     await page.goto(url);

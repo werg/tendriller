@@ -165,6 +165,10 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   const said: string[] = [];
   page.on('console', message => { if (message.type() === 'warning' || message.type() === 'error') said.push(message.text()); });
   page.on('pageerror', error => said.push(String(error)));
+  // The console says a request failed, not which one; the address alone, without what it was asked with
+  page.on('response', response => {
+    if (response.status() >= 500) said.push(`${response.status()} ${new URL(response.url()).host}${new URL(response.url()).pathname}`);
+  });
   let connections = 0, checks = 0;
   const messages: Array<string | Buffer> = [];
   await page.routeWebSocket(url => url.pathname.endsWith('/_tendril/publication-ready'), route => {

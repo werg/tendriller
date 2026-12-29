@@ -438,9 +438,9 @@ test('requests and responses reach their device though the sender knows of nobod
   t.after(() => { hostSess.close(); clientSess.close(); });
   const tunnel = serveLocalTunnel(hostSess, { tunnelId: 'quiet', port: (server.address() as AddressInfo).port, announceIntervalMs: 60_000 });
   t.after(() => tunnel.close());
-  const client = createTunnelClient(clientSess, { tunnelId: 'quiet', peer: hostKey });
+  const client = createTunnelClient(clientSess, { tunnelId: 'quiet', peer: hostKey, timeoutMs: 5_000 });
   t.after(() => client.close());
   const body = new Uint8Array(60_000).map((_, i) => (i * 7) & 0xff);
-  const answer = await client.fetch({ method: 'POST', path: '/echo', body, timeoutMs: 5_000 });
+  const answer = await client.fetch({ method: 'POST', path: '/echo', body });
   assert.equal(sha256(answer.body), sha256(body));
 });
