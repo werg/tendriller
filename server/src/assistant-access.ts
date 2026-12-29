@@ -29,6 +29,7 @@ import { pageLogParanoid, pageLogRegisters } from './log-service';
 import { endEventSubscriptions } from './mcp-events';
 import { deleteHostedDevice, newHostedDevice } from './mcp-log-session';
 import { APP_ID, CONNECTED_PAGE_LIMIT, mcpOAuth, string, type ConnectedApp } from './mcp-shared';
+import { clientLabel, clientName } from './accounts/oauth-open-clients';
 import type { OAuthConfig } from './accounts/oauth-support';
 import { requireWritesOpen } from './service-state';
 import { notifySetupChanged } from './setup-watch';
@@ -181,16 +182,16 @@ async function connectAssistant(t: Tendril, accountId: string, grantId: string):
   }
   const limit = await requireAssistantPageRoom(t, accountId);
   const applicationId = selectedApplication(t).id, now = t.now();
-  const clientName = oauth!.clients.find(client => client.id === grant.client_id)?.name ?? 'Assistant';
+  const calledIt = clientName(oauth!, grant), label = clientLabel(oauth!, grant);
   const { publicKeyHex, sealed } = await newHostedDevice(grant.wrap_public_key, `${t.tid}:${applicationId}:${grantId}`);
   const held = () => t.db.one<Connection>('SELECT handle,public_key,label,created_at FROM mcp_connections WHERE grant_id=?', grantId);
   // Two first calls at once make one connection: the later one takes the earlier's
   const connection = t.transaction(() => {
     const before = held();
     if (before) return before;
-    const handle = assistantHandle(clientName, new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase())));
+    const handle = assistantHandle(calledIt, new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase())));
     t.db.run(`INSERT INTO mcp_connections(grant_id,handle,bio,public_key,wrapped_keys,label,capabilities,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-      grantId, handle, `Hosted MCP (${clientName})`.slice(0, 160), publicKeyHex, sealed.slice().buffer, t.db.get('name', 'Tendril').slice(0, 100),
+      grantId, handle, `Hosted MCP (${label})`.slice(0, 160), publicKeyHex, sealed.slice().buffer, t.db.get('name', 'Tendril').slice(0, 100),
       JSON.stringify({ read: true, write: scopesOf(grant).includes('applications:write'), queries: null, commands: null }), now, now);
     if (!t.db.get<string | null>('primary_agent_id', null)) t.db.set('primary_agent_id', `mcp:${grantId}`);
     addActivity(t, { kind: 'mcp_connect', summary: `Connected hosted MCP agent @${handle}`, by: `mcp:${grantId}` });
@@ -242,20 +243,19 @@ export interface PageAssistant {
 /** The account's live assistants and what each may do with this page. */
 export async function pageAssistants(t: Tendril, oauth: OAuthConfig, accountId: string): Promise<PageAssistant[]> {
   const [{ results }, central] = await Promise.all([
-    t.env.ACCOUNTS.prepare(`SELECT g.id,g.client_id,g.scope,g.wrap_public_key,g.created_at,g.expires_at,c.picked,t.made_by_assistant AS made,(${MAY_USE}) AS may,
+    t.env.ACCOUNTS.prepare(`SELECT g.id,g.client_id,g.client_name,g.scope,g.wrap_public_key,g.created_at,g.expires_at,c.picked,t.made_by_assistant AS made,(${MAY_USE}) AS may,
         EXISTS(SELECT 1 FROM mcp_page_opt_outs o WHERE o.page_id=t.id AND o.grant_id=g.id) AS off
       FROM integration_oauth_grants g JOIN tendrils t ON t.id=? LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=g.id
       WHERE g.account_id=? AND g.resource=? AND ${LIVE} ORDER BY g.created_at DESC LIMIT 50`)
-      .bind(t.tid, accountId, oauth.resource, Date.now()).all<Omit<PageAssistant, 'client_name' | 'handle' | 'access' | 'taken_off'> & { picked: number | null; made: number; may: number; off: number }>(),
+      .bind(t.tid, accountId, oauth.resource, Date.now()).all<Omit<PageAssistant, 'handle' | 'access' | 'taken_off' | 'client_name'> & { client_name: string | null; picked: number | null; made: number; may: number; off: number }>(),
     centralAccessStatus(t),
   ]);
   const connectsAlone = central.state !== 'off' || await accountHostKeys(t.env, accountId) !== 'kept';
-  const name = (clientId: string) => oauth.clients.find(client => client.id === clientId)?.name;
   const taken = new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase()));
   return results.map(({ picked, made, may, off, ...row }) => ({
     ...row,
-    client_name: name(row.client_id) ?? row.client_id,
-    handle: assistantHandle(name(row.client_id) ?? 'assistant', taken),
+    client_name: clientLabel(oauth, row),
+    handle: assistantHandle(clientName(oauth, row), taken),
     access: picked === 1 ? 'picked' : may !== 1 || picked === null && !connectsAlone ? null : made === 1 ? 'made_by_assistant' : 'all_pages',
     taken_off: off === 1,
   }));
