@@ -76,10 +76,15 @@ export async function openHome(env: Env, account: string): Promise<string | null
 async function prepareHome(env: Env, account: string): Promise<{ readonly home: string } | { readonly problem: string; readonly busy?: true }> {
   const existing = await resolvePersonalHome(env, account);
   if (existing) return { home: existing };
+  // Opening Home gets here too, not only the choice's form
+  await requireWritesOpen(env);
   const now = Date.now(), lease = now + 120_000;
   const lock = await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = ? WHERE id = ? AND (home_setup_lease IS NULL OR home_setup_lease < ?)').bind(lease, account, now).run();
   if (!lock.meta.changes) return { problem: 'Your Home is being prepared in another tab. Continue setup in a moment.', busy: true };
   try {
+    // Another request may have made it between that look and this lease
+    const made = await resolvePersonalHome(env, account);
+    if (made) return { home: made };
     return { home: (await provisionHomeWithSteward(env, {accountId:account, skipExistingCheck:true})).open_url };
   } catch (error) {
     return { problem: error instanceof HttpError ? error.message : 'Your Home could not be prepared. Please try again.' };

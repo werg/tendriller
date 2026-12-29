@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { afterSignIn } from '../src/accounts/access';
+import { invalidateServiceMode } from '../src/service-state';
 import { sha256Hex } from '../src/ids';
 import { BASE, agentReq, req, testPublicKey, testWrapKey } from './helpers';
 
@@ -127,6 +128,20 @@ describe('Automatic opens the page first and makes Home afterwards', () => {
     await new Promise(resolve => setTimeout(resolve, 700));
     await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = NULL WHERE id = ?').bind(owner.accountId).run();
     expect(new URLSearchParams(new URL(await opened).hash.slice(1)).get('method')).toBe('hosted');
+    // Tabs that open it together get the same Home
+    const pages = () => env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM tendrils WHERE owner_account = ?').bind(owner.accountId).first<number>('n');
+    await env.ACCOUNTS.prepare("DELETE FROM home_tendrils WHERE scope_kind = 'account' AND scope_id = ?").bind(owner.accountId).run();
+    const before = (await pages())!;
+    expect(new Set(await Promise.all([1, 2, 3].map(() => to('/home', owner.cookie)))).size).toBe(1);
+    expect(await pages()).toBe(before + 1);
+    // While the service takes no writes, opening Home makes none
+    await env.ACCOUNTS.prepare("DELETE FROM home_tendrils WHERE scope_kind = 'account' AND scope_id = ?").bind(owner.accountId).run();
+    await env.ACCOUNTS.prepare("UPDATE service_state SET mode = 'read_only' WHERE id = 1").run();
+    invalidateServiceMode();
+    try {
+      expect((await req('/home', {headers:{Cookie:owner.cookie}, redirect:'manual'})).status).toBe(503);
+      expect(await pages()).toBe(before + 1);
+    } finally { await env.ACCOUNTS.prepare("UPDATE service_state SET mode = 'open' WHERE id = 1").run(); invalidateServiceMode(); }
   });
 
   it('makes Home first where the service may keep no key or no recovery copy', async () => {
