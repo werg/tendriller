@@ -1430,7 +1430,14 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
         } catch { /* restoreLogId / missing store handled downstream */ }
       }
     }
-    const about = owner || agent.manage ? await knownPageOwner(tendril) : null;
+    // Each of these is a round trip or more, so they are asked together
+    const asked = owner || agent.manage ? knownPageOwner(tendril) : null;
+    const followed = owner && agent.manage ? homeOfPage(tendril).catch(() => null) : null;
+    const [about, home, rosterLogId, centralAccess] = await Promise.all([
+      asked, followed,
+      agent.manage ? rosterLogIdOfPage(tendril, followed ?? undefined).catch(() => null) : null,
+      agent.manage ? centralAccessOffer(tendril, { owner: asked }) : undefined,
+    ]);
     return json({
       logId, ...(genesisWire ? { genesisWire } : {}), ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', invitesAt: invitesAt(tendril), creatorProfile: true, ...(logId === null ? { nowMs: Date.now() } : {}),
       // Where this agent reaches the log when its network does not reach the page's own host
@@ -1447,11 +1454,11 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       ...(owner ? { homeInbox: about?.homeInbox ?? null } : {}),
       // The Home log whose list the page follows: an agent that manages the page sets following up
       // (it reaches Home's log through `log/home/<method>`), with no owner device needed
-      ...(owner && agent.manage ? { homeLogId: (await homeOfPage(tendril).catch(() => null))?.logId ?? null } : {}),
+      ...(owner && agent.manage ? { homeLogId: home?.logId ?? null } : {}),
       // The team's roster log (team-roster.ts) on a team's page or Home: followed the same way
-      ...(agent.manage ? { rosterLogId: await rosterLogIdOfPage(tendril).catch(() => null) } : {}),
+      ...(agent.manage ? { rosterLogId } : {}),
       // The host's central-access keyring, which an administrator admits as a key courier
-      ...(agent.manage ? { centralAccess: await centralAccessOffer(tendril, { owner: about }) } : {}),
+      ...(agent.manage ? { centralAccess } : {}),
       ...(agent.manage ? openerHints(tendril) : {}),
     });
   }

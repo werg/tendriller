@@ -661,6 +661,9 @@ export function lendSandbox<T extends ReducerSandbox>(sandbox: T): { readonly sa
   return { sandbox: lent, keep() { kept = true; } };
 }
 
+/** Whether this Chronolog can keep a new log's first writes on the device and hand them in together (`gather`). */
+export const canGather = (): boolean => 'publishTogether' in LogSession.prototype;
+
 /**
  * Open the page's application session.
  *
@@ -916,7 +919,7 @@ export async function openLogPage({
     // A copy of another page (session/log-forks.ts): its data arrives before the log exists
     seed = forkSeed ? await forkSeed({ identity }) : null;
     // An older Chronolog hands such a log in one write at a time
-    gathers = gather && seed === null && !builders && !compute && 'publishTogether' in LogSession.prototype;
+    gathers = gather && seed === null && !builders && !compute && canGather();
     const forksMod = (seed || page.room?.transitory === true) ? await import('./log-forks.ts') : null;
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
     // A copy of a private page opened by its shell, which knows no topics: the parent's layout
@@ -1004,11 +1007,15 @@ export async function openLogPage({
         await answerFirstPresence(host, lockboxes);
         unopened = true;
         begins = entries.map(({ domain: _domain, ...given }) => given) as NonNullable<OpenLogApplicationOptions['begins']>;
-        const { holdsContent, getContent } = host;
+        const { holdsContent, getContent, keys: keysOf, storeLockboxes } = host;
+        // Of the log itself it could only say that there is none, a round trip later
+        const notThere = () => Promise.reject(Object.assign(Error("The log is not at its host yet"), { code: 'LOG_NOT_OPENED' }));
         Object.assign(host, {
           openLog: later => open({ ...later, ...seal }),
           holdsContent: (id, hashes) => holdsContent(unopened ? null : id, hashes),
           getContent: (id, hashes, options) => getContent(unopened ? null : id, hashes, options),
+          keys: (...asked) => unopened ? notThere() : keysOf(...asked),
+          storeLockboxes: (...stored) => unopened ? notThere() : storeLockboxes(...stored),
         } satisfies Partial<LogServiceApi>);
         return params.genesis;
       } } as unknown as LogServiceApi;

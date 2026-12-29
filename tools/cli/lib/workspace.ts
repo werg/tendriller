@@ -1177,7 +1177,7 @@ export async function openWorkspace({
       { name = slug, mode, role, application, subdomain, icon, theme_color, agent_handle, agent_bio }: {
         name?: string; mode?: string; role?: string; application?: { id: string }; subdomain?: string; icon?: string; theme_color?: string; agent_handle?: string; agent_bio?: string;
       } = {},
-      { signal }: { signal?: AbortSignal } = {},
+      { signal, onRequested }: { signal?: AbortSignal; onRequested?: () => void } = {},
     ): Promise<WorkspacePage> {
       if (typeof slug !== 'string' || !SLUG.test(slug)) throw failure('invalid_slug', 'Use a page slug of lowercase letters, digits and dashes (max 48).', 64);
       assertValid('agentPageCreate', {
@@ -1220,7 +1220,7 @@ export async function openWorkspace({
           catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
         },
       };
-      return createWorkspacePage({ workspace, client: await getClient(), store, slug, name, mode, role, application, subdomain, icon, theme_color, agent_handle: cleanPageHandle, agent_bio: cleanPageBio, signal });
+      return createWorkspacePage({ workspace, client: await getClient(), store, slug, name, mode, role, application, subdomain, icon, theme_color, agent_handle: cleanPageHandle, agent_bio: cleanPageBio, signal, ...(onRequested ? { onRequested } : {}) });
     },
     async setPageSubdomain(
       ref: string | undefined,

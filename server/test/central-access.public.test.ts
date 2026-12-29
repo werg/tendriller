@@ -79,6 +79,13 @@ async function eventually<T>(read: () => Promise<T>, ok: (value: T) => boolean):
 }
 
 describe('central access (the host as a key courier on a private page log)', () => {
+  it('offers one keyring to all who open a new page at once', { timeout: 60_000 }, async () => {
+    const h = await create();
+    const offers = (await Promise.all(Array.from({ length: 4 }, () => getJson(h, 'page')))).map(({ body }) => (body.centralAccess as { keyring: string }).keyring);
+    expect(new Set(offers).size).toBe(1);
+    expect(((await getJson(h, 'page')).body.centralAccess as { keyring: string }).keyring).toBe(offers[0]);
+  });
+
   it('seals the page keys to a new device of the account once the host made its admission final, and forgets them when removed', { timeout: 120_000 }, async () => {
     const h = await create();
     const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { quietMs: 180_000, intervalMs: 5_000 }));

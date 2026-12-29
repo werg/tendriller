@@ -681,6 +681,11 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
   if (input.slug !== undefined && (typeof input.slug !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(input.slug)))
     throw new HttpError(400, 'bad_request', 'slug must be the workspace page slug (lowercase letters, digits, . _ -)');
   const claimed = agent.account_id;
+  // A page gets a name of its own unless the account defaults to Paranoid Mode
+  const paranoidByDefault = claimed && input.semantic_subdomain === true
+    ? env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?').bind(claimed)
+      .first<{ default_paranoid?: number | null }>().then(row => Boolean(row?.default_paranoid), () => false)
+    : false;
   if (claimed) await quotaCheckOnCreate(env, claimed);
   let requestedSubdomain: string | null = null;
   if (input.subdomain !== undefined) {
@@ -767,9 +772,7 @@ async function createAgentPage(req: Request, env: Env, agent: GrantedAgent): Pro
         }
       } else if (wantSemanticSubdomain === true && claimed) {
         // Auto-assign a free collision-free semantic `<slug>-<id4>` subdomain unless the account defaults to Paranoid Mode.
-        const acct = await env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?')
-          .bind(claimed).first<{ default_paranoid?: number | null }>().catch(() => null);
-        if (!acct?.default_paranoid) {
+        if (!await paranoidByDefault) {
           const autoSub = semanticPageSubdomain(typeof pageSlug === 'string' && pageSlug ? pageSlug : pageName, id, env);
           if (autoSub) {
             try {

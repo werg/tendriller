@@ -495,6 +495,15 @@ export async function handleStatelessLogRoute(
     tid = page.id;
   if (internalOnly.has(method)) throw new HttpError(404, 'not_found');
   if (subPath !== '/capabilities' && !isBlob && !notaryMethods.includes(method)) return null;
+  const isWriteMethod = !isBlob && subPath !== '/capabilities' && !LOG_SERVICE_READ_ONLY.has(method);
+  const asksAccounts = !isBlob && subPath !== '/capabilities' && method !== 'getContent' && method !== 'holdsContent';
+  // An agent's own call (never answered from a cache) reads what it needs of the accounts database together.
+  // Anybody else's waits for the page's traffic limit first
+  const together = granted && req.method !== 'GET';
+  const early = together && asksAccounts ? notaryAccounts(env, tid) : null;
+  const writable = together && isWriteMethod ? requireWritesOpen(env) : null;
+  early?.catch(() => {}); // Both are awaited below, unless the page refuses the call before
+  writable?.catch(() => {});
   const index = await loadPageIndex(env, tid);
   if (!index) {
     if (await pageGone(env, tid)) return logGone();
@@ -524,17 +533,14 @@ export async function handleStatelessLogRoute(
   await admitPageTraffic(env, tid, null);
   if (subPath === '/capabilities')
     return req.method === 'GET' ? json(logServiceCapabilities()) : json({ error: 'LOG_METHOD_NOT_ALLOWED' }, 405);
-  if (!isBlob && !LOG_SERVICE_READ_ONLY.has(method)) await requireWritesOpen(env);
+  if (isWriteMethod) await (writable ?? requireWritesOpen(env));
   const url = new URL(req.url),
     cacheable = req.method === 'GET' && (method === 'pullAfter' || method === 'getContent' || isBlob || (method === 'boot' && Boolean(index.open_readers)));
   const accept = req.headers.get('accept') ?? '';
   const load = async (): Promise<Response> => {
     const tStart = performance.now();
-    const isWriteMethod = !isBlob && !LOG_SERVICE_READ_ONLY.has(method);
     const [accounts, publicParents, ownerEnt] = await Promise.all([
-      method === 'getContent' || method === 'holdsContent' || isBlob
-        ? Promise.resolve(null)
-        : notaryAccounts(env, tid),
+      asksAccounts ? early ?? notaryAccounts(env, tid) : Promise.resolve(null),
       index.parent_id && (isBlob || CONTENT_AWARE_METHODS.has(method))
         ? resolvePublicParents(env, tid, index.parent_id)
         : Promise.resolve([] as PublicParentRef[]),
