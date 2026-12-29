@@ -1,5 +1,6 @@
 import { recentAccountPages, starterAgentPrompt } from './accounts/home-start';
 import { listPendingActions, setPrincipalDelegation, validDelegation, type AgentDelegation } from './agent-actions';
+import { handleAssistants, isPageAccess, MAY_USE, setPageAccess, type PageAccess } from './assistant-access';
 import { listAttention } from './attention';
 import { ownedPageSummaries } from './page-summary-cache';
 /**
@@ -197,6 +198,11 @@ export async function handleHomeAccountRequest(
   if (sub === 'account/host-keys') {
     requireOwnerBrowser();
     return handleHostKeys(t, req, accountId);
+  }
+  // Home lets the account's assistants in on the pages nobody opened since (assistant-access.ts)
+  if (sub === 'account/assistants') {
+    requireOwnerBrowser();
+    return handleAssistants(t, req, accountId);
   }
   if (sub === 'account/overview' && m === 'GET') {
     const limitParam = Number(url.searchParams.get('limit') || PAGE_LIST_MAX);
@@ -414,13 +420,13 @@ export async function handleHomeAccountRequest(
         FROM mcp_connections c
         JOIN integration_oauth_grants g ON g.id = c.grant_id
         JOIN tendrils t ON t.id = c.page_id
-        WHERE c.account_id = ? AND t.owner_account = c.account_id AND t.state = 'active' AND g.revoked_at IS NULL AND g.expires_at > ?
+        WHERE c.account_id = ? AND ${MAY_USE} AND t.state = 'active' AND g.revoked_at IS NULL AND g.expires_at > ?
         ORDER BY c.page_id LIMIT 50`).bind(accountId, now)
         .all<{ page_id: string; grant_id: string; handle: string; label: string; client_id: string }>().catch(() => ({ results: [] })),
       t.env.ACCOUNTS.prepare(
-        'SELECT id, client_id, resource, scope, delegation, expires_at, revoked_at, created_at FROM integration_oauth_grants WHERE account_id = ? ORDER BY created_at DESC LIMIT 100',
+        'SELECT id, client_id, resource, scope, delegation, page_access, expires_at, revoked_at, created_at FROM integration_oauth_grants WHERE account_id = ? ORDER BY created_at DESC LIMIT 100',
       ).bind(accountId)
-        .all<{ id: string; client_id: string; resource: string; scope: string; delegation: AgentDelegation; expires_at: number; revoked_at: number | null; created_at: number }>().catch(() => ({ results: [] })),
+        .all<{ id: string; client_id: string; resource: string; scope: string; delegation: AgentDelegation; page_access: PageAccess; expires_at: number; revoked_at: number | null; created_at: number }>().catch(() => ({ results: [] })),
       mcpListExternalConnections(t.env, accountId).catch(() => ({ connections: [], providers: [] })),
     ]);
     return json({
@@ -432,10 +438,20 @@ export async function handleHomeAccountRequest(
         resource: g.resource,
         scope: g.scope,
         delegation: g.delegation ?? 'scoped',
+        pageAccess: g.page_access,
         expiresAt: g.expires_at,
         active: g.revoked_at === null && g.expires_at > now,
       })),
     }, 200, HEADERS);
+  }
+  const pageAccessMatch = /^account\/oauth-clients\/([^/]+)\/pages$/.exec(sub);
+  if (pageAccessMatch?.[1] && m === 'POST') {
+    requireOwnerBrowser('Choosing which pages an assistant may use requires your browser session.');
+    const { access } = await readJson(req, 1024);
+    if (!isPageAccess(access)) throw new HttpError(400, 'bad_request', "access must be 'all' or 'picked'");
+    const id = decodeURIComponent(pageAccessMatch[1]);
+    if (!await setPageAccess(t.env, accountId, id, access, work => t.ctx.waitUntil(work))) throw new HttpError(404, 'not_found', 'No such OAuth authorization');
+    return json({ id, pageAccess: access }, 200, HEADERS);
   }
   const oauthDelegationMatch = /^account\/oauth-clients\/([^/]+)\/delegation$/.exec(sub);
   if (oauthDelegationMatch && oauthDelegationMatch[1] && m === 'POST') {

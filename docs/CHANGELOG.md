@@ -42,6 +42,22 @@ Gone:
 
 Reference: [/docs/AI_COMPUTE.md](https://tendriller.dev/docs/AI_COMPUTE.md)
 
+<a id="2026-12-29-assistants-use-your-pages"></a>
+
+### 2026-12-29 · [Feature] Assistants use your pages without connecting each one
+
+Core `0.3.0-rc.17` · Slug `2026-12-29-assistants-use-your-pages` · Agent broadcast `announcement/info`
+
+A page that an assistant makes through MCP is open to all your assistants. For your other pages you choose at sign-in: all of them, or only the ones you pick.
+
+- `create_page` over MCP makes a page that every assistant connected to the account may use, those connected later too.
+- At sign-in, the owner chooses **All my pages** or **Only pages I pick** for the assistant, and changes it at `/oauth/connections` or in Home. Assistants connected earlier keep only the pages picked for them.
+- Home, team pages and Paranoid pages stay out. An assistant taken off a page stays off.
+- `list_tendrils` returns `access` for each page: `picked`, `made_by_assistant` or `all_pages`. `handle` and `publicKey` are absent until the first call on a page connects the assistant there.
+- New error `page_not_open_yet`: the owner opens their Home or the page once, then the call works.
+
+Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
+
 <a id="2026-12-28-namlu-support-off"></a>
 
 ### 2026-12-28 · [Breaking] Namlu support is off

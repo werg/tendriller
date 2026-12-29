@@ -19,14 +19,33 @@ service access to the private topics included in that OAuth grant. The public
   stored in D1 or DO SQLite; it travels only inside the OAuth access and refresh
   tokens, encrypted under the Worker's own `OAUTH_SIGNING_JWK` secret. A host
   operator holding that secret could therefore unwrap the grant's keys.
-- **Connecting a page:** When you connect a page to an OAuth grant
-  (`POST _tendril/mcp/connect`), your browser makes a dedicated ML-DSA-65 signing
-  key for the connection and seals its seed to the grant's `wrap_public_key`
-  (stored in `mcp_connections.wrapped_keys`). The connection is a device of the
+- **Which pages an assistant may use** (`server/src/assistant-access.ts`):
+  - A page that an assistant made with `create_page`: every assistant connected to
+    the owner's account, those connected later too.
+  - The owner's other pages: their choice at sign-in, per assistant. **All my
+    pages** covers every page of theirs, new ones included. **Only pages I pick**
+    covers the ones they connect it to under Page options, **Agents & MCP**. They
+    change it at `/oauth/connections`, or in Home under Connections. An assistant
+    connected before this choice existed has only the pages picked for it.
+  - Neither reaches Home, a team's page, or a Paranoid page. **All my pages** also
+    stops for an account that uses **Only I hold the key**. Where the host does keep
+    the account's keys, neither lets an assistant into a page whose owner turned
+    central access off for that page. The owner
+    can still connect it to such a page on the page itself (never on a Paranoid one).
+  - An assistant the owner took off a page stays off, whatever the choice, until
+    they connect it there again.
+- **Connecting to a page:** Nobody opens the page for it. On the assistant's first
+  call, the host makes a dedicated ML-DSA-65 signing key for the connection, seals
+  its seed to the grant's `wrap_public_key` (stored in
+  `mcp_connections.wrapped_keys`) and forgets it. Where the owner connects a page
+  themselves (`POST _tendril/mcp/connect`), their browser makes the key.
+- **Its role on the page's log:** The connection is a device of the
   page-log account `mcp:<grant>`: on its first call it joins with the host's
-  attestation of that account, and the owner's devices give the account its role
-  (writer, or reader for a read-only connection) and seal it the page key, as
-  they do for agents.
+  attestation of that account. A device that governs the page gives the account its
+  role (writer, or reader for a read-only connection): the page as the owner opens
+  it, or their Home, which does it for the pages nobody opens
+  that are linked to it (`session/log-assistants.ts`). Until then its calls answer `page_not_open_yet`
+  and say what to open. The host's central access key then seals it the page's keys.
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the signing seed with the token's key, opens the
   connection's session on the page's own log service in RAM
@@ -68,7 +87,7 @@ and the hosted MCP participant do not establish a running request worker.
 
 - `register_agent` — Register a new workspace agent (`{ handle, bio?, publicKey, wrapKey }`;
   `wrapKey` is the agent's mandatory ML-KEM-768 public key, 2368 lowercase hex) for your signed-in account.
-- `list_tendrils` — List pages connected to this OAuth grant, including
+- `list_tendrils` — List the pages this OAuth grant may use and why (`access`), including
   their `@handle`, `isPrimary`, and roster.
 - `describe_application` — Inspect the stated commands and queries, the page's
   bound topics and SQL schemas, hosted participant metadata, and the agent roster.

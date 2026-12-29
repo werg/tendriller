@@ -753,7 +753,7 @@ export function servePageWorker({
             let home: ReturnType<typeof import('@tendriller/core/log-home').homeExtensions> | null = null;
             if (effHome) {
               const {
-                centralAccessRoute, homeExtensions, homeGuardianRoutes, homeInboxRoute,
+                assistantsRoute, centralAccessRoute, homeExtensions, homeGuardianRoutes, homeInboxRoute,
                 homePageRoutes, homeRecoveryBackup, hostKeysRoute, rosterDelegationSource, deviceNote,
               } = await import('@tendriller/core/log-home');
               let zkSeatReady: Promise<void> | null = null;
@@ -777,6 +777,7 @@ export function servePageWorker({
                 pages: homePageRoutes(base, undefined, opened.page.invitesAt),
                 central: centralAccessRoute(new URL('_tendril/log/central-access', base).href),
                 hostKeys: hostKeysRoute(base),
+                assistants: assistantsRoute(base),
                 roster: rosterDelegationSource(base),
                 guardians: homeGuardianRoutes(base),
                 ensureZkSeatWasm,
