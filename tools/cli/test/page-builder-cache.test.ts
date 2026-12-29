@@ -23,16 +23,18 @@ async function build(title: string): Promise<Record<string, string>> {
 }
 
 test('the page builder is kept ready for the next command, and builds the same pages from there', async t => {
-  const cache = tempDir(t, 'page-builder-'), dir = join(cache, 'tendriller', 'page-builder'), before = process.env.XDG_CACHE_HOME;
-  process.env.XDG_CACHE_HOME = cache;
-  t.after(() => { if (before === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = before; });
+  // On Windows only the user's profile counts, wherever XDG_CACHE_HOME points
+  const windows = process.platform === 'win32', home = tempDir(t, 'page-builder-'), name = windows ? 'USERPROFILE' : 'XDG_CACHE_HOME';
+  const dir = join(home, ...(windows ? ['.cache'] : []), 'tendriller', 'page-builder'), before = process.env[name];
+  process.env[name] = home;
+  t.after(() => { if (before === undefined) delete process.env[name]; else process.env[name] = before; });
   await mkdir(dir, { recursive: true, mode: 0o700 });
   await writeFile(join(dir, 'unused'), '');
   await utimes(join(dir, 'unused'), new Date(0), new Date(0));
 
-  const first = await build('one'), [name, ...others] = await readdir(dir), file = join(dir, name ?? '');
+  const first = await build('one'), [key, ...others] = await readdir(dir), file = join(dir, key ?? '');
   assert.match(first['page.mjs'] ?? '', /one/u);
-  assert.match(name ?? '', /^[0-9a-f]{64}$/u);
+  assert.match(key ?? '', /^[0-9a-f]{64}$/u);
   assert.deepEqual(others, [], 'what no command used for a week is gone');
   if (process.platform !== 'win32') assert.equal((await stat(file)).mode & 0o077, 0);
   const kept = await readFile(file);
@@ -51,6 +53,10 @@ test('the page builder is kept ready for the next command, and builds the same p
 
   // What others may write to does not run here
   if (process.platform !== 'win32') {
+    await chmod(file, 0o666);
+    const { ino: open } = await stat(file);
+    assert.deepEqual(await build('one'), first);
+    assert.notEqual((await stat(file)).ino, open, 'made anew');
     await chmod(dir, 0o777);
     const { mtimeMs: then } = await stat(file);
     assert.deepEqual(await build('one'), first);
