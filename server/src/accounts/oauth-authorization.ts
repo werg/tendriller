@@ -68,8 +68,8 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
       accountHostKeys(env, browser.id),
     ]);
     const mayAll = hostKeys === 'kept';
-    const choice = scope!.split(' ').includes('applications:read') ? pageAccessChoice(client!.name, before === 'all' && !mayAll ? 'picked' : before, { hostKeys: mayAll, writes: scope!.split(' ').includes('applications:write') }) : '';
-    const token = await intent(env, browser, 'authorize', { clientId, uri, state, scope, challenge, resource: config.resource, policy: await policy(config, client!), ...(openHost === null ? {} : { name: client!.name, redirectUris: client!.redirectUris }) });
+    const choice = scope!.split(' ').includes('applications:read') ? pageAccessChoice(client!.name, before === 'all' && !mayAll ? 'picked' : before, { hostKeys: mayAll, writes: scope!.split(' ').includes('applications:write'), publishes: true }) : '';
+    const token = await intent(env, browser, 'authorize', { clientId, uri, state, scope, challenge, resource: config.resource, policy: await policy(config, client!), publishes: scope!.split(' ').includes('applications:write'), ...(openHost === null ? {} : { name: client!.name, redirectUris: client!.redirectUris }) });
     return authorizationPage('Connect an integration', `<section class="card"><span class="eyebrow">Integration access</span><h1>Connect ${escapeHtml(client!.name)}</h1>
       ${openHost === null ? '' : `<div class="notice" role="note"><div><p style="margin-top:0"><strong>${escapeHtml(openHost)}</strong> is asking. It calls itself “${escapeHtml(client!.name)}”, and ${escapeHtml(brand().name)} has not verified who runs it.</p><p>Allow it only if you just started connecting this assistant and you trust this address.</p><p class="muted" style="font-size:.85rem;overflow-wrap:anywhere;margin-bottom:0"><code>${escapeHtml(clientId)}</code></p></div></div>`}
       <p class="lead">Continue as <strong>${escapeHtml(browser.email ?? 'your signed-in account')}</strong> for <code>${escapeHtml(config.resource)}</code>.</p>
@@ -104,12 +104,13 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
   await env.ACCOUNTS.prepare(`DELETE FROM integration_oauth_grants WHERE account_id=? AND expires_at=? AND created_at<?
     AND NOT EXISTS(SELECT 1 FROM integration_oauth_refresh r WHERE r.grant_id=integration_oauth_grants.id)`)
     .bind(browser!.id, GRANT_NEVER_EXPIRES, now - 600_000).run();
+  // `publishes`: the form they answer said that changing pages includes publishing them (one opened before it did has none)
   const results = await env.ACCOUNTS.batch([
     env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at,page_access,client_name,may_publish)
       SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id
         WHERE s.hash=? AND s.account_id=? AND s.expires_at>? AND a.suspended_at IS NULL AND a.deleting_at IS NULL)
       AND (SELECT COUNT(*) FROM integration_oauth_grants WHERE account_id=?)<100`)
-      .bind(grantId, browser!.id, client!.id, config.resource, value.scope, wrap.publicKeyHex, now, expiresAt, access, open ? client!.name : null, (value.scope as string).split(' ').includes('applications:write') ? 1 : 0, browser!.sessionHash, browser!.id, now, browser!.id),
+      .bind(grantId, browser!.id, client!.id, config.resource, value.scope, wrap.publicKeyHex, now, expiresAt, access, open ? client!.name : null, value.publishes === true ? 1 : 0, browser!.sessionHash, browser!.id, now, browser!.id),
     env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_codes(hash,grant_id,redirect_uri,challenge,sealed_wrap_key,expires_at)
       SELECT ?,id,?,?,?,? FROM integration_oauth_grants WHERE id=?`)
       .bind(codeHash, value.uri, value.challenge, sealedWrapKey, Math.min(expiresAt, now + 120000), grantId),

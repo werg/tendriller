@@ -139,6 +139,20 @@ describe('a page an assistant made', () => {
 });
 
 describe('the choice at sign-in', () => {
+  it('gives the right to publish only to who read that they give it', async () => {
+    const cookie = await signedIn(ownerOf(await create())), verifier = 'x'.repeat(50);
+    const allowed = async (before: () => Promise<unknown>) => {
+      const consent = await (await call('/oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: 'chatgpt', redirect_uri: CLIENTS.chatgpt, resource: RESOURCE, scope: SCOPES,
+        code_challenge_method: 'S256', code_challenge: await challengeFor(verifier), state: 'state' }), { headers: { Cookie: cookie } })).text();
+      await before();
+      expect((await form('/oauth/authorize', cookie, { intent: intentIn(consent), decision: 'allow', access: 'picked' })).status).toBe(303);
+      return env.ACCOUNTS.prepare('SELECT may_publish FROM integration_oauth_grants ORDER BY rowid DESC LIMIT 1').first<number>('may_publish');
+    };
+    expect(await allowed(async () => {})).toBe(1);
+    // A form from before it said so, answered after
+    expect(await allowed(() => env.ACCOUNTS.prepare("UPDATE integration_oauth_intents SET payload=json_remove(payload,'$.publishes')").run())).toBe(0);
+  });
+
   it('asks in plain words, chooses nothing beforehand, and without an answer gives only the pages they pick', async () => {
     const h = await create(), owner = ownerOf(h), a = await connect(owner, null);
     for (const text of ['Only pages I pick', 'All my pages', 'can read, change and publish every page of yours', 'publish them to everyone who visits', 'Paranoid mode']) expect(a.consent).toContain(text);
@@ -248,8 +262,8 @@ describe('a private page that follows its owner’s Home', () => {
     await again.background;
     expect(rights(again)).toEqual([]);
     expect(accountRoleOf(registersOf(again.app), account)).toBe('writer');
-    const grants = async () => (await (await again.fetch(new URL('_tendril/mcp/grants', again.at.base).href)).json() as { grants: { id: string; publishes: boolean }[] }).grants;
-    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: false }), expect.objectContaining({ id: reads.grant, publishes: false })]));
+    const grants = async () => (await (await again.fetch(new URL('_tendril/mcp/grants', again.at.base).href)).json() as { grants: { id: string; publishes: string }[] }).grants;
+    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'ask' }), expect.objectContaining({ id: reads.grant, publishes: 'no' })]));
     const connections = async () => (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
     const html = await connections();
     expect(html.match(/name="publish"/gu)).toHaveLength(1);
