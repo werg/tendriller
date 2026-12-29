@@ -19,8 +19,8 @@ export function openClientHost(config: OAuthConfig, id: string | null): string |
   if (!config.openClients || !id || id.length > 512 || isClaudeClient(id)) return null;
   let url: URL;
   try { url = new URL(id); } catch { return null; }
-  // Written just as it is fetched and compared: no dot segments, default port or upper-case host
-  if (url.protocol !== 'https:' || url.href !== id || url.pathname === '/' || url.username || url.password || id.includes('#') || url.port) return null;
+  // Written just as it is fetched and compared: no dot segments, default port, upper-case host or root dot after it
+  if (url.protocol !== 'https:' || url.href !== id || url.pathname === '/' || url.username || url.password || id.includes('#') || url.port || url.hostname.endsWith('.')) return null;
   try { assertSafeExternalHost(url.hostname); } catch { return null; }
   // A page here can serve any file its author likes, under an address that looks like the service's own
   if (config.openClients.ownHosts.some(host => url.hostname === host || url.hostname.endsWith('.' + host))) return null;

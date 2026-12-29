@@ -135,7 +135,7 @@ describe('an assistant nobody registered', () => {
     const { cookie } = await person();
     for (const id of ['http://cursor.example.com/c.json', 'https://cursor.example.com/', 'https://cursor.example.com', 'https://cursor.example.com:8443/c.json', 'https://u:p@cursor.example.com/c.json',
       'https://cursor.example.com/a/../c.json', 'https://cursor.example.com/c.json#x', 'https://CURSOR.example.com/c.json', 'https://localhost/c.json', 'https://127.0.0.1/c.json', 'https://2130706433/c.json', 'https://[::1]/c.json',
-      'https://169.254.169.254/c.json', 'https://metadata.google.internal/c.json', 'https://printer.local/c.json', 'https://intranet/c.json', 'https://tendriller.dev/c.json', `https://abcdefabcdef.${env.PAGE_BASE_DOMAIN}/c.json`,
+      'https://169.254.169.254/c.json', 'https://metadata.google.internal/c.json', 'https://printer.local/c.json', 'https://intranet/c.json', 'https://tendriller.dev/c.json', 'https://tendriller.dev./c.json', 'https://cursor.example.com./c.json', `https://abcdefabcdef.${env.PAGE_BASE_DOMAIN}/c.json`,
       'nobody']) expect((await ask(cookie, { id })).status, id).toBe(400);
     expect(asked).toEqual([]);
   });
