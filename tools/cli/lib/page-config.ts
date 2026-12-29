@@ -2,9 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
-import { assertNoOwnerLinks } from '@tendriller/core/owner-links';
 import type { PageContext } from './workspace.ts';
-
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const failure = (code: string, message: string, extra: Record<string, unknown> = {}): Error & { code: string } =>
@@ -137,6 +135,8 @@ export async function pageConfiguration(
     throw failure('page_not_prepared', `This machine has neither made nor joined this page. Join it with \`tendril connect ${context.page.id}\`, or finish creating it with \`tendril page init\`.`);
   }
   const passkey = (await context.readPrivate('passkey.json', true).catch(() => null) as { scope?: string } | null)?.scope;
+  // Loaded here: core's own build reads this module before there is a core (scripts/build.ts)
+  const { assertNoOwnerLinks } = await import('@tendriller/core/owner-links');
   return assertNoOwnerLinks({
     applicationId: context.page.applicationId,
     page_url: barePageAddress(context.page.pageUrl),
