@@ -468,10 +468,11 @@ async function boot() {
     }));
     const pendingCount = localBranch?.pending?.length ?? 0;
     if (mode === 'local' && pendingCount > 0) {
-      modeButtons.push(
-        node('button', { type: 'button', className: 'primary', disabled: localBusy, textContent: localBusy ? 'Publishing…' : `Publish (${pendingCount})`, onclick: () => void publishLocalBranch() }),
-        node('button', { type: 'button', disabled: localBusy, textContent: 'Reset', onclick: () => void resetLocalBranch() }),
-      );
+      modeButtons.push(node('button', { type: 'button', className: 'primary', disabled: localBusy, textContent: localBusy ? 'Publishing…' : `Publish (${pendingCount})`, onclick: () => void publishLocalBranch() }));
+    }
+    // A command that only read leaves nothing to publish, and is still here to clear
+    if (mode === 'local' && (pendingCount > 0 || localEntries.length > 0)) {
+      modeButtons.push(node('button', { type: 'button', disabled: localBusy, textContent: 'Reset', onclick: () => void resetLocalBranch() }));
     }
     $('machine-mode').replaceChildren(...modeButtons);
     $('machine-about').textContent = mode === 'local'
