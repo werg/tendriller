@@ -35,7 +35,6 @@ registerHooks({
   },
 });
 const { initializePageData } = await import('../../docs/tutorial/shared/helpers/page-data.ts');
-const { canGather } = await import('../../session/log-page.ts');
 
 /** The members the initialization reaches. */
 function context(): PageDataContext {
@@ -95,22 +94,24 @@ test('a new log is handed to the host once, with what its caller adds, after the
 test('a log is made while its caller gets ready, and none of it is at the host before that', async () => {
   const handIn = { current: async (): Promise<void> => { events.push(['handIn']); } }, on = globalThis as { __pageDataHandIn?: typeof handIn };
   const ready = async (): Promise<void> => { events.push(['ready']); };
-  const kinds = () => events.map(([kind]) => kind).filter((kind, i, all) => all.indexOf(kind) === i);
+  const kinds = () => events.map(([kind]) => kind);
+  const opened = () => events[0]?.[1] as { beforeOpen?: () => Promise<unknown> };
   try {
     on.__pageDataHandIn = handIn;
     events.length = 0;
     await initializePageData(context(), { imports: {}, topics: {}, ready });
-    assert.deepEqual(kinds(), canGather() ? ['open', 'finishHandover', 'ready', 'handIn', 'close'] : ['ready', 'open', 'finishHandover', 'handIn', 'close']);
+    assert.deepEqual(kinds(), ['open', 'finishHandover', 'ready', 'handIn', 'close']);
     events.length = 0;
     const page = context();
     await assert.rejects(initializePageData(page, { imports: {}, topics: {}, ready: async () => { throw new Error('nobody listens'); } }), /nobody listens/);
     assert.equal(kinds().includes('handIn'), false);
     assert.equal(await page.readPrivate('initialized.json', true), null);
-    // A log that goes to the host as it is opened waits with that
+    // The opening itself waits with a log that goes to the host as it is made (`openLogPage`), and nothing is written to one that is there already
     delete on.__pageDataHandIn;
     events.length = 0;
-    await initializePageData(context(), { imports: {}, topics: {}, withOwner: async () => {}, ready });
-    assert.deepEqual(kinds(), ['ready', 'open', 'finishHandover', 'close']);
+    await initializePageData(context(), { imports: {}, topics: {}, withOwner: async () => { events.push(['setup']); }, ready });
+    assert.deepEqual(kinds(), ['open', 'ready', 'setup', 'finishHandover', 'close']);
+    assert.equal(opened().beforeOpen, ready);
   } finally { delete on.__pageDataHandIn; }
 });
 
