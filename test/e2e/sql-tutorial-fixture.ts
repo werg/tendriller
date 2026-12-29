@@ -73,6 +73,7 @@ export async function prepareSqlTutorial(consumer?: string) {
     } else {
       await cp(resolve('node_modules/@chronolog/peer-session'), join(modules, '@chronolog/peer-session'), { recursive: true, dereference: true });
       await cp(resolve('node_modules/quickjs-emscripten-core'), join(modules, 'quickjs-emscripten-core'), { recursive: true, dereference: true });
+      await cp(resolve('node_modules/@jitl/quickjs-ffi-types'), join(modules, '@jitl/quickjs-ffi-types'), { recursive: true, dereference: true });
     }
     await cp(resolve('dist/sdk'), join(modules, '@tendriller/core'), { recursive: true, dereference: true });
     await cp(resolve('dist/kit'), join(modules, '@tendriller/kit'), { recursive: true, dereference: true });
