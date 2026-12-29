@@ -60,7 +60,8 @@ import { endedMemberships, noteInvited } from './groups/org-members';
 
 /** Organization groups one join attestation names at most (Chronolog's `MAX_ATTESTED_GROUPS`). */
 const ATTESTED_GROUPS_MAX = 64;
-import { agentLogAccounts, hostedLogAccounts } from './agent-grants';
+import { agentLogAccounts } from './agent-grants';
+import { assistantLogAccounts } from './assistant-access';
 import { agentNameInfo, handlePageName, pageNameInfo } from './page-names';
 import { handleDefinition, statedDefinitionDigest } from './log-definition';
 import { noteTeamHomeLog } from './home-tendrils';
@@ -1430,7 +1431,14 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
         } catch { /* restoreLogId / missing store handled downstream */ }
       }
     }
-    const about = owner || agent.manage ? await knownPageOwner(tendril) : null;
+    // Each of these is a round trip or more, so they are asked together
+    const asked = owner || agent.manage ? knownPageOwner(tendril) : null;
+    const followed = owner && agent.manage ? homeOfPage(tendril).catch(() => null) : null;
+    const [about, home, rosterLogId, centralAccess] = await Promise.all([
+      asked, followed,
+      agent.manage ? rosterLogIdOfPage(tendril, followed ?? undefined).catch(() => null) : null,
+      agent.manage ? centralAccessOffer(tendril, { owner: asked }) : undefined,
+    ]);
     return json({
       logId, ...(genesisWire ? { genesisWire } : {}), ...serviceKeys(tendril), ...settlementWindows(tendril), accountId, role: 'agent', invitesAt: invitesAt(tendril), creatorProfile: true, ...(logId === null ? { nowMs: Date.now() } : {}),
       // Where this agent reaches the log when its network does not reach the page's own host
@@ -1442,16 +1450,15 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
       ...(toRestore !== null ? { restoreLogId: toRestore } : {}),
       ...(logId === null && tendril.db.get<string | null>(LAST_DELETED_LOG_KEY, null) ? { deletedLogId: tendril.db.get<string>(LAST_DELETED_LOG_KEY, '') } : {}),
       ...(owner ? { owner } : {}),
-      agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX),
-      hosted: hostedLogAccounts(tendril),
+      ...await agentsOfPage(tendril),
       ...(owner ? { homeInbox: about?.homeInbox ?? null } : {}),
       // The Home log whose list the page follows: an agent that manages the page sets following up
       // (it reaches Home's log through `log/home/<method>`), with no owner device needed
-      ...(owner && agent.manage ? { homeLogId: (await homeOfPage(tendril).catch(() => null))?.logId ?? null } : {}),
+      ...(owner && agent.manage ? { homeLogId: home?.logId ?? null } : {}),
       // The team's roster log (team-roster.ts) on a team's page or Home: followed the same way
-      ...(agent.manage ? { rosterLogId: await rosterLogIdOfPage(tendril).catch(() => null) } : {}),
+      ...(agent.manage ? { rosterLogId } : {}),
       // The host's central-access keyring, which an administrator admits as a key courier
-      ...(agent.manage ? { centralAccess: await centralAccessOffer(tendril, { owner: about }) } : {}),
+      ...(agent.manage ? { centralAccess } : {}),
       ...(agent.manage ? openerHints(tendril) : {}),
     });
   }
@@ -1725,6 +1732,16 @@ async function handleSourceCommit(tendril: Tendril, sha: string): Promise<Respon
   throw new HttpError(404, 'not_found');
 }
 
+/**
+ * The page's agents and connected assistants with their roles, for a device that governs the page to
+ * keep its log in step. Neither when the assistants can't be asked now: a list without them would
+ * have the device take them off the log.
+ */
+const agentsOfPage = (t: Tendril) => assistantLogAccounts(t).then(hosted => ({ agents: agentLogAccounts(t, AGENT_ACCOUNT_PREFIX), hosted }), error => {
+  console.error('The page opens without its list of agents; the next opening asks again', error);
+  return {};
+});
+
 const cachedGenesisWire = new WeakMap<Tendril, { readonly logId: string; readonly wire: string }>();
 
 /** Sign, as the page's sign-in service, that the device a request names is `accountId`'s. `visitor`: who asks on the page itself (not from their Home). */
@@ -1802,7 +1819,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
     const roomInfo = roomParticipantInfo(tendril);
     const about = owner ? knownPageOwner(tendril) : null;
     const homePromise = owner ? homeOfPage(tendril).catch(() => null) : null;
-    const [name, homeInbox, home, rosterLogId, ownerTeamId, centralAccess, invite] = await Promise.all([
+    const [name, homeInbox, home, rosterLogId, ownerTeamId, centralAccess, invite, agents] = await Promise.all([
       principal?.accountId ? pageNameInfo(tendril, principal.accountId).catch(() => null) : null,
       about?.then(known => known?.homeInbox ?? null) ?? null,
       homePromise,
@@ -1810,6 +1827,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       owner && tendril.env.ACCOUNTS ? tendril.env.ACCOUNTS.prepare('SELECT owner_team_id FROM tendrils WHERE id = ?').bind(tendril.tid).first<string | null>('owner_team_id').catch(() => null) : null,
       about ? centralAccessOffer(tendril, { owner: about }) : null,
       inviteToJoinWith(tendril, principal),
+      owner ? agentsOfPage(tendril) : null,
     ]);
     // Home is on its way (made after the page opened, say): the open page asks again. Never Home itself
     const homeComing = Boolean((await about)?.homeComing) && !isHome(tendril);
@@ -1839,7 +1857,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       // A guest who came through an invite redeems it on the log (its role), not the sign-in check
       ...(invite !== null ? { invite: invite.inviteId } : {}),
       // The page's granted agents, for the owner's device to keep their log roles in step
-      ...(principal?.role === 'owner' ? { agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX), hosted: hostedLogAccounts(tendril) } : {}),
+      ...agents,
       // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
       ...(principal?.role === 'owner' ? { homeInbox } : {}),
       ...(homeComing ? { homeComing } : {}),

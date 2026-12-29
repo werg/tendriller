@@ -226,7 +226,8 @@ describe('"Only I hold the key"', () => {
         const accounts = t.env.ACCOUNTS;
         t.env.ACCOUNTS = new Proxy(accounts, { get(target, key) {
           if (key === 'prepare') return (sql: string) => {
-            const keys = /host_keys|inbox_key/u.test(sql);
+            // Which assistants may use the page is a question of its own (assistant-access.ts)
+            const keys = /host_keys|inbox_key/u.test(sql) && !sql.includes('integration_oauth_grants');
             if (keys) asked.push(sql);
             if (keys && down) throw new Error('D1_ERROR: the accounts are not there now');
             return target.prepare(sql);

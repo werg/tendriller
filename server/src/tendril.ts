@@ -21,7 +21,8 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
 import { cloudAgentToolRequest, mcpRequest } from './mcp-participant';
-import { endEventSubscriptions, nextEventDeadline, runPageEvents } from './mcp-events';
+import { assistantRequest, assistantsWaiting, forgetConnection, noteAssistantChoice } from './assistant-access';
+import { nextEventDeadline, runPageEvents } from './mcp-events';
 import { acceptWaitSocket, isWaitSocket, WAIT_HEADER } from './mcp-wait-hold';
 import { bootstrapStewardPage } from './steward';
 import { handleUpstreamNotify, handleUpstreamSubscribe, readPublicUpstreamHead, registerDefaultUpstreamWatch } from './upstream-hints';
@@ -38,7 +39,7 @@ import { Transactions, type CommitEffect } from './transactions';
 import { copyContent, createVersion, deleteUnreferencedContent, enforceVersionRetention, pinnedPublicationFile, pinnedPublicationGrant, servedVersion, storeContent, storedBytes, takeHeldContent, versionFiles, writeStoredFile, type VersionFile } from './files';
 import { HttpError, json, readJson, toErrorResponse } from './http';
 import { parseShareExpiry } from './sharing';
-import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, notifyRosterChanged, reconcilePrimaryAgent, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
+import { AGENT_PUBLIC_KEY_RE, AGENT_WRAP_KEY_RE, handleAgentGrants, isCustomAgentProfile, markCustomAgentProfile, mirroredAgents, notifyAgentHub, notifyGrantedAgents, validAgentBio, validAgentHandle, writeLocalGrant } from './agent-grants';
 import { AGENT_ID_RE, newLinkId, newPageKey, sha256Hex, safeEqual } from './ids';
 import type { Features } from './inject';
 import { ACCESS_WRITE_INTERVAL, ACCOUNT_STORAGE_LIMIT, DAY, HOUR, ACTIVE_PAGE_LIMIT, RESIDENT_LIMIT } from './limits';
@@ -493,6 +494,7 @@ export class Tendril extends DurableObject<Env> {
       if (isArchived(this) && (kind === 'mcp' || kind === 'mcp-wait' || (kind === 'hub' && url.pathname === '/hub/stream/open'))) throw archivedError(this);
       if (kind === 'hub' && req.method === 'POST') return await this.handleHubStream(req, url);
       if (kind === 'mcp-wait') return await acceptWaitSocket(this, req, url);
+      if (kind === 'mcp' && req.method === 'POST' && url.pathname !== '/mcp') return await assistantRequest(this, req, url.pathname);
       if (kind === 'mcp' && req.method === 'POST') { const response = await mcpRequest(this, req); noteActivity(this); return response; }
       if (kind === 'agent-grant') return await handleAgentGrants(this, req, url);
       if (kind === 'org-departure' && req.method === 'POST') {
@@ -513,6 +515,7 @@ export class Tendril extends DurableObject<Env> {
           }
           return json(summary);
         }
+        if (url.pathname === "/account/assistants-waiting" && req.method === "GET") return json({ accounts: await assistantsWaiting(this) });
         if (url.pathname === "/account/host-key" && (req.method === "GET" || req.method === "DELETE")) return pageHostKey(this, req);
         if (url.pathname === "/account/subdomain" && req.method === "POST") {
           const body = await readJson(req, 4096);
@@ -635,21 +638,14 @@ export class Tendril extends DurableObject<Env> {
           return json({ allow_member_agents: allow });
         }
         if (url.pathname === "/account/mcp-disconnect" && req.method === "POST") {
-          const body = await readJson(req, 1024);
+          const body = await readJson(req, 8192);
           const grantId = typeof body.grant_id === "string" ? body.grant_id.trim() : "";
           if (!grantId) throw new HttpError(400, "bad_request", "Expected { grant_id }");
-          const existing = this.db.one<{ handle: string }>("SELECT handle FROM mcp_connections WHERE grant_id = ?", grantId);
-          if (!existing) throw new HttpError(404, "not_found", "No such MCP connection on this page");
           const accountId = req.headers.get("x-account-id")!;
           const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
-          this.transaction(() => {
-            this.db.run("DELETE FROM mcp_connections WHERE grant_id = ?", grantId);
-            endEventSubscriptions(this, grantId);
-            reconcilePrimaryAgent(this);
-            addActivity(this, { kind: "mcp_disconnected", summary: `Disconnected hosted MCP @${existing.handle}`, by });
-            this.afterCommit(() => notifyRosterChanged(this));
-          });
-          await this.env.ACCOUNTS.prepare("DELETE FROM mcp_connections WHERE page_id = ? AND grant_id = ?").bind(this.tid, grantId).run();
+          if (!forgetConnection(this, grantId, { by, ...(typeof body.public_key === "string" ? { key: body.public_key } : {}) })) throw new HttpError(404, "not_found", "No such MCP connection on this page");
+          // `with_access`: it lost all the account's pages, not this one (assistant-access.ts `setPageAccess`)
+          if (body.with_access !== true) await noteAssistantChoice(this.env, this.tid, grantId, true);
           return json({ ok: true, disconnected: grantId });
         }
         if (url.pathname.startsWith("/account/log/")) {

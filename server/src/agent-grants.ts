@@ -144,19 +144,6 @@ export function agentLogAccounts(t: Tendril, prefix: string): { accountId: strin
     });
 }
 
-/**
- * The page's hosted MCP connections as page-log accounts (`mcp:<grant>`) with the role their
- * capabilities give them, for an admin device to keep their log roles in step.
- */
-export function hostedLogAccounts(t: Tendril): { accountId: string; role: 'writer' | 'reader' }[] {
-  return t.db.all<{ grant_id: string; capabilities: string }>('SELECT grant_id, capabilities FROM mcp_connections ORDER BY grant_id')
-    .map(row => {
-      let write = true;
-      try { write = (JSON.parse(row.capabilities) as { write?: unknown }).write !== false; } catch { /* the default capabilities */ }
-      return { accountId: `mcp:${row.grant_id}`, role: write ? 'writer' as const : 'reader' as const };
-    });
-}
-
 /** Unified roster of conversational/participant workspace agents (`participants:connect`) and opted-in hosted MCP agents on this page. */
 export function pageAgents(t: Tendril): PageAgentRoster {
   const primaryId = t.db.get<string | null>('primary_agent_id', null);

@@ -17,9 +17,10 @@ import {
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { centralKeysFor } from './central-access';
 import { HttpError } from './http';
 import { asBytes } from './bytes';
-import { sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
+import { bytesToHex, sealHostedKeys, sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
 import { hexToBytes as parseHex, normalizeSigningSeedHex } from './mcp-crypto';
 import { pageLogId, logServiceHost } from './log-service';
 import type { Tendril } from './tendril';
@@ -274,6 +275,8 @@ export async function withHostedLogSession<T>(
       // Joined with the host's own attestation of this connection's account
       const attestation = service.issueJoinAttestation(logId, { deviceHex: identity.publicKeyHex, accountId, issuedAtMs: t.now() });
       await app.join({ accountId, attestation });
+      // The keys central access seals it on joining, as a browser's device gets them with its join's answer
+      if ((await centralKeysFor(t, identity.publicKeyHex)).length > 0) await app.sync();
     }
     // A tool reads the page's data: a new device's checkpoint, read in the background, included
     await app.caughtUp();
@@ -286,6 +289,18 @@ export async function withHostedLogSession<T>(
     closing = true;
     t.db.del(HOSTED_RUN_KEY);
     await app.close().catch(() => {});
+    identity.signingSeed.fill(0);
+    identity.wrapSecretKey.fill(0);
+  }
+}
+
+/** A signing identity for a new connection, its seed sealed to the grant's key: from here on only a call with the grant's token can use it. */
+export async function newHostedDevice(wrapPublicKey: string, context: string): Promise<{ readonly publicKeyHex: string; readonly sealed: Uint8Array }> {
+  const identity = createLogIdentity();
+  try {
+    return { publicKeyHex: identity.publicKeyHex,
+      sealed: await sealHostedKeys(wrapPublicKey, { signingSeedHex: bytesToHex(identity.signingSeed), signingPublicKey: identity.publicKeyHex }, context) };
+  } finally {
     identity.signingSeed.fill(0);
     identity.wrapSecretKey.fill(0);
   }

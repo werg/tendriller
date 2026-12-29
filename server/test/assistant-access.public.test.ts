@@ -1,0 +1,256 @@
+// Which pages a connected assistant may use without its owner opening each one (server/src/assistant-access.ts),
+// driven as the people and programs involved do it: the consent form, `/mcp`, the page's owner device and Home.
+import { env } from 'cloudflare:workers';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
+import type { Env } from '../src/env';
+import { assistantHandle } from '../src/assistant-access';
+import { challengeFor } from '../src/accounts/oauth-support';
+import { sha256Hex } from '../src/ids';
+import { pageLogId } from '../src/log-service';
+import { route } from '../src/router';
+import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
+import { create, inDO, type Handle } from './helpers';
+import { close, enter, homeAndPage, open, ownerOf, texts, until, write, type Device, type Person } from './helpers/alone';
+
+const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
+const CLIENTS = { chatgpt: 'https://chatgpt.com/cb', helper: 'https://helper.example/cb' } as const;
+const SCOPES = 'applications:read applications:write tendrils:create tendrils:list';
+let settings: Env;
+beforeAll(async () => {
+  const pair = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 3072, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']) as CryptoKeyPair;
+  const jwk = await crypto.subtle.exportKey('jwk', pair.privateKey) as JsonWebKey;
+  settings = { ...env, OAUTH_SIGNING_JWK: JSON.stringify({ ...jwk, kid: 'k', alg: 'RS256' }), OAUTH_CONFIG_JSON: JSON.stringify({ resource: RESOURCE,
+    clients: Object.entries(CLIENTS).map(([id, uri]) => ({ id, name: id === 'chatgpt' ? 'ChatGPT' : 'Helper Bot', redirectUris: [uri], scopes: SCOPES.split(' ') })) }) } as Env;
+});
+// From an address of its own each time: how often one may ask is integration-oauth.public.test.ts's to check
+const call = (path: string, init?: RequestInit) => {
+  const request = new Request(path.startsWith('http') ? path : ISSUER + path, init);
+  request.headers.set('CF-Connecting-IP', `198.18.${Math.floor(Math.random() * 250)}.${1 + Math.floor(Math.random() * 250)}`);
+  return route(request, settings);
+};
+
+const restore: (() => Promise<unknown>)[] = [];
+afterEach(async () => { for (const undo of restore.splice(0)) await undo(); });
+/** The page's object knows the service's OAuth settings, as it does when deployed. */
+async function configured(id: string) {
+  const before = await inDO(id, t => ({ OAUTH_CONFIG_JSON: t.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: t.env.OAUTH_SIGNING_JWK }));
+  await inDO(id, t => { t.env.OAUTH_CONFIG_JSON = settings.OAUTH_CONFIG_JSON; t.env.OAUTH_SIGNING_JWK = settings.OAUTH_SIGNING_JWK; });
+  restore.push(() => inDO(id, t => { Object.assign(t.env, before); }));
+}
+async function signedIn(who: Person) {
+  const raw = 'browser-' + crypto.randomUUID(), now = Date.now();
+  await env.ACCOUNTS.prepare('INSERT INTO sessions(hash,account_id,created_at,expires_at) VALUES(?,?,?,?)').bind(await sha256Hex(raw), who.account, now, now + 3600_000).run();
+  return '__Host-tendriller=' + raw;
+}
+const form = (path: string, cookie: string, input: Record<string, string>) => call(path, { method: 'POST',
+  headers: { Cookie: cookie, Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(input) });
+const intentIn = (html: string) => /name="intent" value="([^"]+)"/u.exec(html)![1]!;
+
+interface Assistant { grant: string; token: string; cookie: string; consent: string; tool: (name: string, args?: object) => Promise<{ error: string | null; value: any }> }
+/** Connect an assistant as its owner does: the consent form, then the client's token. */
+async function connect(who: Person, access: 'all' | 'picked' | null, { client = 'chatgpt', scope = SCOPES }: { client?: keyof typeof CLIENTS; scope?: string } = {}): Promise<Assistant> {
+  const cookie = await signedIn(who), verifier = 'v'.repeat(50);
+  const consent = await (await call('/oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: client, redirect_uri: CLIENTS[client], resource: RESOURCE, scope,
+    code_challenge_method: 'S256', code_challenge: await challengeFor(verifier), state: 'state' }), { headers: { Cookie: cookie } })).text();
+  const answer = await form('/oauth/authorize', cookie, { intent: intentIn(consent), decision: 'allow', ...(access ? { access } : {}) });
+  expect(answer.status, await answer.clone().text()).toBe(303);
+  const issued = await (await call('/oauth/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({
+    client_id: client, grant_type: 'authorization_code', resource: RESOURCE, redirect_uri: CLIENTS[client], code: new URL(answer.headers.get('Location')!).searchParams.get('code')!, code_verifier: verifier }) })).json() as { access_token: string };
+  const { sid } = JSON.parse(atob(issued.access_token.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { sid: string };
+  const tool: Assistant['tool'] = async (name, args = {}) => {
+    const body = await (await call('/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + issued.access_token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })).json() as { result?: { isError?: boolean; structuredContent: any }; error?: object };
+    const failed = body.error !== undefined || body.result?.isError === true;
+    return { error: failed ? JSON.stringify(body) : null, value: body.result?.structuredContent };
+  };
+  return { grant: sid, token: issued.access_token, cookie, consent, tool };
+}
+const pagesOf = async (a: Assistant) => ((await a.tool('list_tendrils')).value.applications as { pageId: string; applicationId: string; access: string; handle?: string }[]);
+const appId = (h: Handle) => inDO(h.id, t => t.db.get<{ id: string }>('application', { id: '' }).id);
+
+/** The notes page's commands and queries, stated as its owner's device does. */
+async function stateNotes(device: Device, h: Handle) {
+  const definition = defineApplication({ id: await appId(h), version: '1',
+    commands: { addNote: defineCommand({ description: 'Add a note', topic: 'notes', command: 'add', input: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'], additionalProperties: false } }) },
+    queries: { notes: defineQuery({ description: 'List notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) } });
+  const { id, version, commands, queries } = JSON.parse(JSON.stringify(definition)) as Record<string, unknown>;
+  const answer = await device.fetch(new URL('_tendril/log/definition', device.at.base).href, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ definition: { id, version, commands, queries } }) });
+  expect(answer.ok, await answer.clone().text()).toBe(true);
+}
+
+describe('a page an assistant made', () => {
+  it('is open to every assistant of its owner, those connected later too, and to nobody else’s', { timeout: 60_000 }, async () => {
+    const h = await create(), owner = ownerOf(h);
+    const maker = await connect(owner, 'picked');
+    const made = (await maker.tool('create_page', { name: 'Shopping' })).value as { id: string; application: { id: string } };
+    await configured(made.id);
+    const later = await connect(owner, 'picked', { client: 'helper' });
+    for (const assistant of [maker, later]) {
+      expect(await pagesOf(assistant)).toEqual([expect.objectContaining({ pageId: made.id, applicationId: made.application.id, access: 'made_by_assistant' })]);
+      expect((await assistant.tool('agents_list', { applicationId: made.application.id })).error).toBeNull();
+    }
+    expect((await pagesOf(later))[0]).toMatchObject({ handle: 'helper-bot' });
+
+    const stranger = await connect(ownerOf(await create()), 'all');
+    expect((await stranger.tool('agents_list', { applicationId: made.application.id })).error).toContain('application_not_connected');
+
+    // Its next owner chooses for themselves
+    const next = await connect(ownerOf(await create()), 'picked'), nextOwner = await env.ACCOUNTS.prepare('SELECT account_id FROM integration_oauth_grants WHERE id=?').bind(next.grant).first<string>('account_id');
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account=? WHERE id=?').bind(nextOwner, made.id).run();
+    expect(await pagesOf(next)).toEqual([]);
+    expect(await pagesOf(maker)).toEqual([]);
+  });
+
+  it('stays closed while it is archived or a team’s, and counts toward the pages of the plan', async () => {
+    const a = await connect(ownerOf(await create()), 'picked');
+    const made = (await a.tool('create_page', { name: 'Plans' })).value as { id: string; application: { id: string } };
+    await configured(made.id);
+    const set = (sql: string) => env.ACCOUNTS.prepare(sql).bind(made.id).run(), call = () => a.tool('agents_list', { applicationId: made.application.id });
+    await set("UPDATE tendrils SET state='archived' WHERE id=?");
+    expect(await pagesOf(a)).toEqual([]);
+    expect((await call()).error).toContain('application_not_connected');
+    await set("UPDATE tendrils SET state='active' WHERE id=?");
+    const account = (await env.ACCOUNTS.prepare('SELECT owner_account FROM tendrils WHERE id=?').bind(made.id).first<string>('owner_account'))!;
+    const team = crypto.randomUUID();
+    await env.ACCOUNTS.prepare("INSERT INTO teams(id,slug,name,created_by_account,created_at,updated_at) VALUES(?1,'t-'||?1,'Team',?2,1,1)").bind(team, account).run();
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_team_id=? WHERE id=?').bind(team, made.id).run();
+    expect(await pagesOf(a)).toEqual([]);
+    await set('UPDATE tendrils SET owner_team_id=NULL WHERE id=?');
+    await env.ACCOUNTS.batch(Array.from({ length: 20 }, (_, i) => [
+      env.ACCOUNTS.prepare("INSERT INTO tendrils(id,created_at,state) VALUES(?,1,'active')").bind(`page${i}`),
+      env.ACCOUNTS.prepare(`INSERT INTO mcp_connections(page_id,grant_id,account_id,application_id,handle,public_key,label,created_at)
+        VALUES(?,?,?,?,?,?,?,1)`).bind(`page${i}`, a.grant, account, 'a'.repeat(64), 'x', 'b'.repeat(64), 'x')]).flat());
+    expect((await call()).error).toContain('quota');
+    await env.ACCOUNTS.prepare("DELETE FROM tendrils WHERE id LIKE 'page%'").run();
+    expect((await call()).error).toBeNull();
+  });
+
+  it('two first calls at once make one connection', async () => {
+    const h = await create(), a = await connect(ownerOf(h), 'picked');
+    const made = (await a.tool('create_page', { name: 'Race' })).value as { id: string; application: { id: string } };
+    await configured(made.id);
+    const answers = await Promise.all([1, 2, 3].map(() => a.tool('agents_list', { applicationId: made.application.id })));
+    expect(answers.map(x => x.error)).toEqual([null, null, null]);
+    expect(await inDO(made.id, t => t.db.all('SELECT grant_id FROM mcp_connections'))).toHaveLength(1);
+  });
+});
+
+describe('the choice at sign-in', () => {
+  it('asks in plain words, chooses nothing beforehand, and without an answer gives only the pages they pick', async () => {
+    const h = await create(), owner = ownerOf(h), a = await connect(owner, null);
+    for (const text of ['Only pages I pick', 'All my pages', 'can read and change every page of yours', 'Paranoid mode']) expect(a.consent).toContain(text);
+    expect(a.consent).not.toContain(' checked');
+    expect(await pagesOf(a)).toEqual([]);
+    // Connecting it again offers what they chose before
+    await connect(owner, 'all');
+    expect((await connect(owner, 'all')).consent).toMatch(/value="all" required checked/u);
+    // A client that reads no page has nothing to choose
+    expect((await connect(owner, null, { scope: 'tendrils:list' })).consent).not.toContain('All my pages');
+    // Nor does it get all pages by asking for them all the same
+    const verifier = 'w'.repeat(50), form2 = await (await call('/oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: 'chatgpt', redirect_uri: CLIENTS.chatgpt, resource: RESOURCE,
+      scope: 'applications:write tendrils:list', code_challenge_method: 'S256', code_challenge: await challengeFor(verifier), state: 'state' }), { headers: { Cookie: a.cookie } })).text();
+    expect((await form('/oauth/authorize', a.cookie, { intent: intentIn(form2), decision: 'allow', access: 'all' })).status).toBe(400);
+    const refused = await form('/oauth/authorize', a.cookie, { intent: 'x', decision: 'allow', access: 'everything' });
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+  });
+
+  it('"All my pages" leaves out Home, a team’s page, a paranoid page and every page of an account that holds its own keys', { timeout: 60_000 }, async () => {
+    const h = await create(), owner = ownerOf(h), a = await connect(owner, 'all');
+    const only = async () => (await pagesOf(a)).map(p => p.pageId);
+    expect(await only()).toEqual([h.id]);
+    const set = (sql: string, ...values: unknown[]) => env.ACCOUNTS.prepare(sql).bind(...values).run();
+    await set('UPDATE tendrils SET paranoid=1 WHERE id=?', h.id);
+    expect(await only()).toEqual([]);
+    await set('UPDATE tendrils SET paranoid=0 WHERE id=?', h.id);
+    await set("INSERT INTO home_tendrils(scope_kind,scope_id,tendril_id,set_by_account,updated_at) VALUES('account',?,?,?,1)", owner.account, h.id, owner.account);
+    expect(await only()).toEqual([]);
+    await set('DELETE FROM home_tendrils WHERE tendril_id=?', h.id);
+    await set("UPDATE accounts SET host_keys='none' WHERE id=?", owner.account);
+    expect(await only()).toEqual([]);
+    expect((await connect(owner, null)).consent).toMatch(/value="all" required disabled/u);
+    await set("UPDATE accounts SET host_keys='kept' WHERE id=?", owner.account);
+    expect(await only()).toEqual([h.id]);
+    await set("UPDATE integration_oauth_grants SET revoked_at=1 WHERE id=?", a.grant);
+    expect((await a.tool('list_tendrils')).error).not.toBeNull();
+  });
+});
+
+describe('a private page that follows its owner’s Home', () => {
+  it('Home lets an assistant in with nobody opening the page; it reads and writes there, and taking the choice back ends it', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page } = await homeAndPage();
+    await configured(p.id);
+    await stateNotes(page, p);
+    await write(page, 'milk');
+    await close(page);
+    const a = await connect(owner, 'all'), applicationId = await appId(p);
+
+    // The page itself has not let it in: it is told what to do, and gets no empty answer
+    expect((await a.tool('query_application', { applicationId, query: 'notes', input: null })).error).toContain('page_not_open_yet');
+
+    expect(await home.home['homeAssistants.letIn']!()).toEqual({ letIn: 1, unlinked: [], failed: [] });
+    const read = await a.tool('query_application', { applicationId, query: 'notes', input: null });
+    expect(read.error).toBeNull();
+    expect(JSON.stringify(read.value)).toContain('milk');
+    const wrote = await a.tool('call_application_command', { applicationId, command: 'addNote', input: { text: 'bread' }, operationId: 'op-1' });
+    expect(wrote.error).toBeNull();
+    expect(wrote.value.materialized).toMatchObject({ outcome: 'accepted' });
+    // Looked at once: Home has nothing left to do until somebody is connected or given more
+    const unseen = () => env.ACCOUNTS.prepare('SELECT COALESCE(let_in_at,0)<=access_at AS unseen FROM integration_oauth_grants WHERE id=?').bind(a.grant).first<number>('unseen');
+    expect(await unseen()).toBe(0);
+
+    const html = await (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
+    expect((await form('/oauth/connections', a.cookie, { intent: intentIn(html), grant_id: a.grant, access: 'picked' })).status).toBe(303);
+    expect((await a.tool('query_application', { applicationId, query: 'notes', input: null })).error).toContain('application_not_connected');
+    expect(await inDO(p.id, t => t.db.all('SELECT grant_id FROM mcp_connections'))).toEqual([]);
+    // The owner's device takes it off the page's log as it opens, and replaces the page's keys
+    expect(await unseen()).toBe(1);
+    const back = await open(await enter(p, owner), { store: page.store });
+    await back.background;
+    await until(back, 'the assistant is gone', () => !back.app.members().some(m => m.accountId === `mcp:${a.grant}`));
+    expect(texts(back)).toEqual(['from the first device', 'milk', 'bread']);
+    await close(back); await close(home);
+  });
+
+  it('the owner’s own device lets it in as it opens the page, a reading one as a reader, and one taken off stays off', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page } = await homeAndPage();
+    await configured(p.id);
+    await stateNotes(page, p);
+    await write(page, 'tea');
+    const a = await connect(owner, 'all', { scope: 'applications:read tendrils:list' }), applicationId = await appId(p);
+    await close(page);
+    const again = await open(await enter(p, owner), { store: page.store });
+    await again.background;
+    const read = await a.tool('query_application', { applicationId, query: 'notes', input: null });
+    expect(read.error).toBeNull();
+    expect(JSON.stringify(read.value)).toContain('tea');
+    await again.app.sync();
+    expect(again.app.members().find(m => m.accountId === `mcp:${a.grant}`)?.role).toBe('reader');
+
+    const seen = async () => (await (await again.fetch(new URL('_tendril/mcp/grants', again.at.base).href)).json() as { grants: { id: string; access: string | null; taken_off: boolean }[] }).grants.find(g => g.id === a.grant);
+    const inPage = (init?: RequestInit) => call(new URL(`_tendril/mcp/${a.grant}`, again.at.base).href, { ...init, headers: { Cookie: again.at.cookie, Origin: new URL(again.at.base).origin } });
+    expect(await seen()).toMatchObject({ access: 'all_pages', taken_off: false });
+    expect((await inPage({ method: 'DELETE' })).status).toBe(200);
+    expect(await seen()).toMatchObject({ access: null, taken_off: true });
+    expect(await pagesOf(a)).toEqual([]);
+    expect((await a.tool('query_application', { applicationId, query: 'notes', input: null })).error).toContain('application_not_connected');
+    await close(again); await close(home);
+  });
+
+  it('a page whose owner turned the host’s key off keeps out assistants nobody connected there', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page } = await homeAndPage();
+    await configured(p.id);
+    await setCentralAccess(page.app, centralAccessRoute(new URL('_tendril/log/central-access', page.at.base).href, page.fetch), false);
+    const a = await connect(owner, 'all');
+    expect((await a.tool('agents_list', { applicationId: await appId(p) })).error).toContain('page_keeps_own_key');
+    expect(await inDO(p.id, t => [t.db.all('SELECT grant_id FROM mcp_connections'), pageLogId(t) !== null])).toEqual([[], true]);
+    await close(page); await close(home);
+  });
+});
+
+it('names an assistant after its client, and numbers it while the name is taken', () => {
+  expect(assistantHandle('Claude', new Set())).toBe('claude');
+  expect(assistantHandle('Claude Code', new Set(['claude-code']))).toBe('claude-code-2');
+  expect(assistantHandle('agent', new Set())).toBe('assistant');
+  expect(assistantHandle('4 日本', new Set())).toBe('assistant');
+});

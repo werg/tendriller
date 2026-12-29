@@ -284,6 +284,12 @@ export function createWasmPageExecutor(root = process.env.TENDRIL_SANDBOX_ROOT, 
     async build(inputs: CompileInputs) {
       return compile(await open(), inputs);
     },
+    /** Starts the compiler ahead of its first build: that takes longer than building a small page. */
+    async warm(): Promise<void> {
+      const { app } = await open(), branch = await app.branch({ follow: false });
+      try { await branch.submit({ updates: [{ topic: 'os/build', command: 'run', input: { command: { argv: ['tendril-build', '--help'] } } }] }); }
+      finally { await branch.close(); }
+    },
     async close() {
       const previous = builder;
       builder = undefined;

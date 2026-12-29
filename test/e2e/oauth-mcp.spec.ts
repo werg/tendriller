@@ -39,6 +39,10 @@ test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC -> /oauth/connections rev
     await page.goto(authUrl.href);
     await expect(page.locator('body')).toContainText('E2E Assistant');
 
+    // Which pages it may use is theirs to say: nothing is chosen, and the form waits for it
+    await expect(page.getByRole('radio', { checked: true })).toHaveCount(0);
+    await page.getByRole('radio', { name: /All my pages/ }).check();
+
     // Intercept redirect to /oauth/callback-sink so we capture the exact authorization code.
     let callbackUrl = '';
     await page.route(url => url.pathname === '/oauth/callback-sink', async route => {
@@ -110,6 +114,10 @@ test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC -> /oauth/connections rev
     await page.goto(`${SERVICE}/oauth/connections`);
     await expect(page.locator('body')).toContainText('E2E Assistant');
     await expect(page.locator('body')).toContainText('rotate a page’s encryption key');
+    await expect(page.getByRole('radio', { name: /All my pages/ })).toBeChecked();
+    await page.getByRole('radio', { name: /Only pages I pick/ }).check();
+    await page.getByRole('button', { name: 'Save pages' }).click();
+    await expect(page.getByRole('radio', { name: /Only pages I pick/ })).toBeChecked();
     await page.getByRole('button', { name: 'Revoke authorization' }).first().click();
     await expect(page.locator('body')).toContainText('Revoked or expired');
 
