@@ -16,7 +16,7 @@ const ON_BRANCH = 'admin';
 interface Registers {
   readonly grants: ReadonlyMap<string, { readonly subject: string; readonly role: string; readonly target: string; readonly untilMs?: number | undefined }>;
   readonly capabilities: ReadonlyMap<string, unknown>;
-  readonly roleDefs: ReadonlyMap<string, unknown>;
+  readonly roleDefs: ReadonlyMap<string, { readonly caps: readonly string[] }>;
   readonly releases: ReadonlyMap<string, unknown>;
   readonly routes: ReadonlyMap<string, string>;
   readonly branchPolicies: ReadonlyMap<string, { readonly kind?: string | undefined }>;
@@ -46,5 +46,12 @@ export const publishingRole = (regs: Registers): AuthorityAssertion[] => [
   ...(regs.roleDefs.has(PUBLISHER) ? [] : [{ relation: 'role' as const, name: PUBLISHER, label: 'Publishes the page', caps: [PUBLISH] }]),
 ];
 
-/** Whether a page gives this right by itself: not where several people confirm who owns or administers it. */
-export const givesPublishing = (regs: { readonly quorum: { readonly gated: readonly string[] } | null }): boolean => !regs.quorum?.gated.some(cap => cap === 'govern' || cap === 'anchor');
+/**
+ * Whether a page gives this right by itself: not where several people confirm who owns or administers it, and
+ * not where the page has a role of its own by that name, which could let an assistant do anything.
+ */
+export function givesPublishing(regs: { readonly quorum: { readonly gated: readonly string[] } | null; readonly roleDefs: Registers['roleDefs'] }): boolean {
+  if (regs.quorum?.gated.some(cap => cap === 'govern' || cap === 'anchor')) return false;
+  const caps = regs.roleDefs.get(PUBLISHER)?.caps;
+  return caps === undefined || (caps.length === 1 && caps[0] === PUBLISH);
+}

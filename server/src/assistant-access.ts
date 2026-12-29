@@ -281,13 +281,14 @@ export async function pageAssistants(t: Tendril, oauth: OAuthConfig, accountId: 
     centralAccessStatus(t),
   ]);
   const connectsAlone = !centralTurnedOff(t) && (central.state !== 'off' || await accountHostKeys(t.env, accountId) !== 'kept');
+  const regs = await pageLogRegisters(t), publishable = !regs || givesPublishing(regs);
   const taken = new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase())), connections = connectionsHere(t);
   return results.map(({ picked, made, may, off, unsure, may_publish, client_callback, ...row }) => ({
     ...row,
     client_name: clientLabel(oauth, { ...row, client_callback }),
     handle: assistantHandle(handleName(oauth, row), taken),
     access: picked === 1 ? 'picked' : may !== 1 || picked === null && !connectsAlone ? null : made === 1 ? 'made_by_assistant' : 'all_pages',
-    publishes: !changesHere(row.scope.split(' '), connections.get(row.id)).all ? 'no' : may_publish === 1 ? 'yes' : 'ask',
+    publishes: !publishable || !changesHere(row.scope.split(' '), connections.get(row.id)).all ? 'no' : may_publish === 1 ? 'yes' : 'ask',
     taken_off: off === 1,
     unsure: unsure === 1 && off !== 1 && picked !== 1,
   }));
