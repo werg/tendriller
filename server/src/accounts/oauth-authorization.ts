@@ -1,5 +1,6 @@
 import { validateClientMetadata } from './oauth-client-metadata';
 import { loopbackHost, redirectRegistered } from './oauth-known-clients';
+import { brand } from '../brand';
 import type { Env } from '../env';
 import { sha256Hex } from '../ids';
 import { generateWrapKeyPair, sealTokenWrapKey } from '../mcp-crypto';
@@ -7,6 +8,7 @@ import { authorizationRedirect, browserIdentity, consumeIntent, intent, redirect
 import { isPageAccess, type PageAccess } from '../assistant-access';
 import { accountHostKeys } from '../host-keys';
 import { authorizationPage, decisionForm, escapeHtml, pageAccessChoice } from './oauth-management';
+import { openClient, openClientHost, readOpenClient } from './oauth-open-clients';
 import { GRANT_NEVER_EXPIRES, checkedChallenge, checkedParameters, form, oauthJson, OAuthFailure, randomToken, reject, text, type OAuthClient, type OAuthConfig } from './oauth-support';
 
 const descriptions: Record<string, string> = {
@@ -30,8 +32,13 @@ const lifetime = (seconds: number) => seconds % 86400 === 0 ? `${seconds / 86400
 export async function authorize(req: Request, env: Env, config: OAuthConfig, url: URL): Promise<Response> {
   if (!['GET', 'POST'].includes(req.method)) return oauthJson({ error: 'invalid_request' }, 405, { Allow: 'GET, POST' });
   if (req.method === 'GET') {
-    const params = checkedParameters(url.searchParams), clientId = text(params.get('client_id'), 'client ID', 256);
-    const client = config.clients.find(value => value.id === clientId), uri = params.get('redirect_uri');
+    const params = checkedParameters(url.searchParams), clientId = text(params.get('client_id'), 'client ID');
+    const registered = config.clients.find(value => value.id === clientId), uri = params.get('redirect_uri');
+    // One nobody registered: its own document says who it is, read only for somebody who is signed in
+    const openHost = registered ? null : openClientHost(config, clientId);
+    const browser = await browserIdentity(req, env);
+    if (openHost !== null && !browser) return redirect('/auth?return_to=' + encodeURIComponent(url.pathname + url.search));
+    const client = openHost === null ? registered : await readOpenClient(config, clientId);
     // Never redirect an error to a URI that has not matched an explicit registration.
     if (!client || !uri || !redirectRegistered(client, uri)) reject('invalid_request', 'Unregistered OAuth client or redirect URI');
     const state = text(params.get('state'), 'state', 2048);
@@ -47,7 +54,6 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
       if (!(error instanceof OAuthFailure)) throw error;
       return authorizationRedirect(config, uri!, state, { error: error.code, error_description: error.message });
     }
-    const browser = await browserIdentity(req, env);
     if (!browser) return redirect('/auth?return_to=' + encodeURIComponent(url.pathname + url.search));
     try { await validateClientMetadata(client!, uri!); }
     catch (error) {
@@ -63,8 +69,9 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
     ]);
     const mayAll = hostKeys === 'kept';
     const choice = scope!.split(' ').includes('applications:read') ? pageAccessChoice(client!.name, before === 'all' && !mayAll ? 'picked' : before, { hostKeys: mayAll, writes: scope!.split(' ').includes('applications:write') }) : '';
-    const token = await intent(env, browser, 'authorize', { clientId, uri, state, scope, challenge, resource: config.resource, policy: await policy(config, client!) });
+    const token = await intent(env, browser, 'authorize', { clientId, uri, state, scope, challenge, resource: config.resource, policy: await policy(config, client!), ...(openHost === null ? {} : { name: client!.name, redirectUris: client!.redirectUris }) });
     return authorizationPage('Connect an integration', `<section class="card"><span class="eyebrow">Integration access</span><h1>Connect ${escapeHtml(client!.name)}</h1>
+      ${openHost === null ? '' : `<div class="notice" role="note"><div><p style="margin-top:0"><strong>${escapeHtml(openHost)}</strong> is asking. It calls itself “${escapeHtml(client!.name)}”, and ${escapeHtml(brand().name)} has not verified who runs it.</p><p>Allow it only if you just started connecting this assistant and you trust this address.</p><p class="muted" style="font-size:.85rem;overflow-wrap:anywhere;margin-bottom:0"><code>${escapeHtml(clientId)}</code></p></div></div>`}
       <p class="lead">Continue as <strong>${escapeHtml(browser.email ?? 'your signed-in account')}</strong> for <code>${escapeHtml(config.resource)}</code>.</p>
       <ul class="list" style="margin:1rem 0">${scope! ? scope!.split(' ').map(name => `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${escapeHtml(descriptions[name] ?? name)}</div><p class="list-item-sub"><code>${escapeHtml(name)}</code></p></div></li>`).join('') : '<li class="list-item"><div class="list-item-main">Identify your linked account</div></li>'}</ul>
       <p class="muted" style="font-size:.88rem">${client!.allowRefresh ? `Access tokens expire after ${config.accessTokenTtlSeconds} seconds and renew ${config.grantTtlSeconds === null ? 'until you disconnect it' : `for up to ${lifetime(config.grantTtlSeconds)} until revoked`}.` : `This authorization expires after ${config.accessTokenTtlSeconds} seconds and cannot renew.`}</p>
@@ -77,7 +84,9 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
   const params = await form(req);
   if ([...params.keys()].some(key => !['intent', 'decision', 'access'].includes(key)) || !['allow', 'deny'].includes(params.get('decision') ?? '')) reject('invalid_request', 'Choose allow or deny');
   const value = await consumeIntent(env, browser!, 'authorize', text(params.get('intent'), 'authorization form', 128));
-  const client = config.clients.find(item => item.id === value.clientId);
+  const registered = config.clients.find(item => item.id === value.clientId);
+  const open = !registered && typeof value.name === 'string' && Array.isArray(value.redirectUris) && openClientHost(config, value.clientId as string) !== null;
+  const client = open ? openClient(config, value.clientId as string, value.name as string, value.redirectUris as string[]) : registered;
   if (!client || !redirectRegistered(client, value.uri as string) || value.resource !== config.resource || value.policy !== await policy(config, client))
     reject('access_denied', 'Client configuration changed; review a new authorization request', 403);
   // A form without the choice (or one that never offered it) gives nothing beyond the pages they pick
@@ -96,11 +105,11 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
     AND NOT EXISTS(SELECT 1 FROM integration_oauth_refresh r WHERE r.grant_id=integration_oauth_grants.id)`)
     .bind(browser!.id, GRANT_NEVER_EXPIRES, now - 600_000).run();
   const results = await env.ACCOUNTS.batch([
-    env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at,page_access)
-      SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id
+    env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at,page_access,client_name)
+      SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id
         WHERE s.hash=? AND s.account_id=? AND s.expires_at>? AND a.suspended_at IS NULL AND a.deleting_at IS NULL)
       AND (SELECT COUNT(*) FROM integration_oauth_grants WHERE account_id=?)<100`)
-      .bind(grantId, browser!.id, client!.id, config.resource, value.scope, wrap.publicKeyHex, now, expiresAt, access, browser!.sessionHash, browser!.id, now, browser!.id),
+      .bind(grantId, browser!.id, client!.id, config.resource, value.scope, wrap.publicKeyHex, now, expiresAt, access, open ? client!.name : null, browser!.sessionHash, browser!.id, now, browser!.id),
     env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_codes(hash,grant_id,redirect_uri,challenge,sealed_wrap_key,expires_at)
       SELECT ?,id,?,?,?,? FROM integration_oauth_grants WHERE id=?`)
       .bind(codeHash, value.uri, value.challenge, sealedWrapKey, Math.min(expiresAt, now + 120000), grantId),
