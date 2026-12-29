@@ -1192,24 +1192,32 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       const guide = await assistantGuide(env, config.issuer, guideTopic);
       return complete({ contents: [{ uri: guide.url, mimeType: 'text/markdown', text: guide.text }] });
     }
-    if (method === 'tools/call' && params.name === 'tendril_guide') {
-      fields(params, ['name', 'arguments'], ['name']);
-      const args = fields(params.arguments ?? {}, ['topic'], []);
-      return complete(toolResult(await assistantGuide(env, config.issuer, args.topic)));
-    }
-    if (method === 'tools/call' && params.name === 'get_broadcasts') {
-      fields(params, ['name', 'arguments'], ['name']);
-      const args = fields(params.arguments ?? {}, ['audience', 'since'], []);
-      const audience = typeof args.audience === 'string' ? args.audience : undefined;
-      if (audience !== undefined && !['agents', 'mcp', 'page_owners', 'page_all', 'dashboard'].includes(audience)) {
-        throw new HttpError(400, 'invalid_arguments', 'Invalid broadcast audience');
+    // The tools that work before sign-in, called by themselves or as a `tendril` command
+    const publicTool = async (params: Record<string, unknown>): Promise<Response | null> => {
+      if (params.name === 'tendril_guide') {
+        fields(params, ['name', 'arguments'], ['name']);
+        const args = fields(params.arguments ?? {}, ['topic'], []);
+        return complete(toolResult(await assistantGuide(env, config.issuer, args.topic)));
       }
-      const since = args.since === undefined ? 0 : Number(args.since);
-      if (!Number.isSafeInteger(since) || since < 0) throw new HttpError(400, 'invalid_arguments', 'since must be a non-negative integer');
-      const feed = await listActiveBroadcasts(env, audience ? { audience: audience as 'agents' | 'mcp' | 'page_owners' | 'page_all' | 'dashboard', since } : { audiences: ['mcp', 'agents'], since });
-      const releaseChannel = await channelNotices(env, audience ? [audience] : ['mcp', 'agents']).catch(() => null);
-      return complete(toolResult({ scope: 'host-local', issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq,
-        broadcasts: feed.broadcasts, ...(releaseChannel ? { releaseChannel } : {}) }));
+      if (params.name === 'get_broadcasts') {
+        fields(params, ['name', 'arguments'], ['name']);
+        const args = fields(params.arguments ?? {}, ['audience', 'since'], []);
+        const audience = typeof args.audience === 'string' ? args.audience : undefined;
+        if (audience !== undefined && !['agents', 'mcp', 'page_owners', 'page_all', 'dashboard'].includes(audience)) {
+          throw new HttpError(400, 'invalid_arguments', 'Invalid broadcast audience');
+        }
+        const since = args.since === undefined ? 0 : Number(args.since);
+        if (!Number.isSafeInteger(since) || since < 0) throw new HttpError(400, 'invalid_arguments', 'since must be a non-negative integer');
+        const feed = await listActiveBroadcasts(env, audience ? { audience: audience as 'agents' | 'mcp' | 'page_owners' | 'page_all' | 'dashboard', since } : { audiences: ['mcp', 'agents'], since });
+        const releaseChannel = await channelNotices(env, audience ? [audience] : ['mcp', 'agents']).catch(() => null);
+        return complete(toolResult({ scope: 'host-local', issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq,
+          broadcasts: feed.broadcasts, ...(releaseChannel ? { releaseChannel } : {}) }));
+      }
+      return null;
+    };
+    if (publicGuideCall) {
+      const answer = await publicTool(params);
+      if (answer) return answer;
     }
     if (!principal) return challenge();
 
@@ -1265,6 +1273,8 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
 
     /** Answer one tool call: the client's, or one that a line of a command tool makes. */
     const callTool = async (params: Record<string, unknown>): Promise<Response> => {
+      const open = await publicTool(params);
+      if (open) return open;
       fields(params, ['name', 'arguments'], ['name']);
       const selected = tools.find(candidate => candidate.name === params.name);
       if (!selected) throw new HttpError(404, 'unknown_tool', `There is no tool named ${String(params.name).slice(0, 64)}. tools/list has the current ones.`);

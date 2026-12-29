@@ -699,6 +699,10 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(all.exitCode, all.body).toBe(0);
   expect(all.stdout.trim().split('\n').map((row: string) => JSON.parse(row))).toEqual([
     expect.objectContaining({ value: [{ id: 'n1', text: 'from hosted MCP' }] }), expect.objectContaining({ applications: [expect.objectContaining({ pageId: f.page.id })] })]);
+  // What works before sign-in answers a line too
+  const guide = await line('read', 'tendril guide security && tendril guide notices');
+  expect(guide.exitCode, guide.body).toBe(0);
+  expect(guide.stdout).toContain('"broadcasts"');
   const piped = await line('change', "tendril data run putNote - <<<'{}' ; tendril data run putNote '{\"id\":\"n3\",\"text\":\"a line\"}' && tendril data query notes", { page: f.page.id });
   expect(piped.stderr, piped.body).toContain('tendril os exec');
   const saved = await line('change', 'tendril data run putNote - && tendril data query notes', { page: f.page.id, stdin: '{"id":"n3","text":"a line"}' });
