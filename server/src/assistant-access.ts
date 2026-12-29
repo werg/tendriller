@@ -5,8 +5,9 @@
 // - A page an assistant made (`tendrils.made_by_assistant`): every assistant of the owner's account.
 // - Any page of the owner's, when they chose "All my pages" for it (`page_access` = 'all').
 //
-// The last two never hold for Home, a team's page, a paranoid page, or a page its owner took the
-// assistant off (`mcp_page_opt_outs`). "All my pages" also stops where the owner lets the host keep no
+// The last two never hold for a page that is or was a Home, a team's page, a paranoid page, a page
+// whose owner turned the host's key off (`tendrils.central_off`), or a page its owner took the
+// assistant off (`mcp_page_removals`). "All my pages" also stops where the owner lets the host keep no
 // key ("Only I hold the key"): they connect it page by page, where the page says what that means.
 //
 // The connection itself is what the page's own screen makes (docs/tutorial/shared/helpers/hosted-mcp.ts):
@@ -21,7 +22,7 @@ import { addActivity } from './activity';
 import { AGENT_HANDLE_RE, isGenericAgentHandle, notifyRosterChanged, pageAgents, reconcilePrimaryAgent } from './agent-grants';
 import { selectedApplication } from './application';
 import { getAccountEntitlements, quotaError } from './billing/entitlements';
-import { centralAccessStatus } from './central-access';
+import { centralAccessStatus, centralTurnedOff } from './central-access';
 import { accountHostKeys } from './host-keys';
 import type { Env } from './env';
 import { HttpError, json, readJson } from './http';
@@ -29,6 +30,7 @@ import { pageLogParanoid, pageLogRegisters } from './log-service';
 import { endEventSubscriptions } from './mcp-events';
 import { deleteHostedDevice, newHostedDevice } from './mcp-log-session';
 import { APP_ID, CONNECTED_PAGE_LIMIT, mcpOAuth, string, type ConnectedApp } from './mcp-shared';
+import { clientLabel, handleName } from './accounts/oauth-open-clients';
 import type { OAuthConfig } from './accounts/oauth-support';
 import { requireWritesOpen } from './service-state';
 import { notifySetupChanged } from './setup-watch';
@@ -37,10 +39,21 @@ import type { Tendril } from './tendril';
 export type PageAccess = 'all' | 'picked';
 export const isPageAccess = (value: unknown): value is PageAccess => value === 'all' || value === 'picked';
 
+/**
+ * The client of grant `g`, as a removal names it: the same over re-consents. A self-registered client
+ * gets a new id each time, so it is named by where it returns to and what it calls itself.
+ */
+const CLIENT = "CASE WHEN g.client_callback IS NULL THEN g.client_id ELSE 'self '||g.client_callback||' '||g.client_name END";
+/** The owner took a client off page `t`; `o`. */
+const REMOVED = 'SELECT 1 FROM mcp_page_removals o WHERE o.page_id=t.id AND o.account_id=g.account_id';
+/**
+ * A client the operator did not register (`client_name`) says itself who it is, and whoever was taken
+ * off could say anything else: a page its owner took any assistant off stays shut to it until picked.
+ */
+const UNSURE = `g.client_name IS NOT NULL AND EXISTS(${REMOVED})`;
 /** Whether grant `g` may use page `t` with no connection of its own there. */
-const OPEN_TO = `t.owner_team_id IS NULL AND COALESCE(t.paranoid,0)=0
-  AND NOT EXISTS(SELECT 1 FROM home_tendrils h WHERE h.tendril_id=t.id)
-  AND NOT EXISTS(SELECT 1 FROM mcp_page_opt_outs o WHERE o.page_id=t.id AND o.grant_id=g.id)
+const OPEN_TO = `t.owner_team_id IS NULL AND COALESCE(t.paranoid,0)=0 AND t.was_home=0 AND t.central_off=0
+  AND NOT EXISTS(${REMOVED} AND o.client_key=${CLIENT}) AND NOT (${UNSURE})
   AND (t.made_by_assistant=1 OR g.page_access='all' AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=g.account_id AND a.host_keys='kept'))`;
 /** Whether grant `g` may use page `t`; `c`: its connection there, if it has one. */
 export const MAY_USE = `t.owner_account=g.account_id AND (c.picked=1 OR ${OPEN_TO})`;
@@ -176,31 +189,32 @@ async function connectAssistant(t: Tendril, accountId: string, grantId: string):
   ]);
   if (!grant || !may) throw refused();
   // Turned off for this very page (an account that lets the host keep no key anywhere was asked above)
-  if (central.state === 'off' && hostKeys === 'kept') {
+  if (centralTurnedOff(t) || central.state === 'off' && hostKeys === 'kept') {
     throw new HttpError(409, 'page_keeps_own_key', 'The owner turned central access off for this page, so no assistant is connected to it on its own. They can connect this one on the page, under Page options, Agents & MCP.');
   }
   const limit = await requireAssistantPageRoom(t, accountId);
   const applicationId = selectedApplication(t).id, now = t.now();
-  const clientName = oauth!.clients.find(client => client.id === grant.client_id)?.name ?? 'Assistant';
+  const calledIt = handleName(oauth!, grant), label = clientLabel(oauth!, grant);
   const { publicKeyHex, sealed } = await newHostedDevice(grant.wrap_public_key, `${t.tid}:${applicationId}:${grantId}`);
   const held = () => t.db.one<Connection>('SELECT handle,public_key,label,created_at FROM mcp_connections WHERE grant_id=?', grantId);
   // Two first calls at once make one connection: the later one takes the earlier's
   const connection = t.transaction(() => {
     const before = held();
     if (before) return before;
-    const handle = assistantHandle(clientName, new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase())));
+    const handle = assistantHandle(calledIt, new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase())));
     t.db.run(`INSERT INTO mcp_connections(grant_id,handle,bio,public_key,wrapped_keys,label,capabilities,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`,
-      grantId, handle, `Hosted MCP (${clientName})`.slice(0, 160), publicKeyHex, sealed.slice().buffer, t.db.get('name', 'Tendril').slice(0, 100),
+      grantId, handle, `Hosted MCP (${label})`.slice(0, 160), publicKeyHex, sealed.slice().buffer, t.db.get('name', 'Tendril').slice(0, 100),
       JSON.stringify({ read: true, write: scopesOf(grant).includes('applications:write'), queries: null, commands: null }), now, now);
     if (!t.db.get<string | null>('primary_agent_id', null)) t.db.set('primary_agent_id', `mcp:${grantId}`);
     addActivity(t, { kind: 'mcp_connect', summary: `Connected hosted MCP agent @${handle}`, by: `mcp:${grantId}` });
     t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
     return held()!;
   });
-  // Asked again as it is written: meanwhile the owner may have taken it off, or other pages the last place of the plan
+  // Asked again as it is written: meanwhile the owner may have taken it off or turned the host's key
+  // off, or other pages the last place of the plan
   const [, written] = await t.env.ACCOUNTS.batch<{ connected: number }>([
     t.env.ACCOUNTS.prepare(`INSERT INTO mcp_connections(page_id,grant_id,account_id,application_id,handle,public_key,label,created_at,picked)
-      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,0 WHERE NOT EXISTS(SELECT 1 FROM mcp_page_opt_outs WHERE page_id=?1 AND grant_id=?2)
+      SELECT ?1,?2,?3,?4,?5,?6,?7,?8,0 WHERE EXISTS(SELECT 1 FROM integration_oauth_grants g JOIN tendrils t ON t.id=?1 WHERE g.id=?2 AND ${OPEN_TO})
         AND (?9 IS NULL OR (SELECT COUNT(DISTINCT page_id) FROM mcp_connections WHERE account_id=?3 AND page_id!=?1)<?9)
       ON CONFLICT(page_id,grant_id) DO NOTHING`)
       .bind(t.tid, grantId, accountId, applicationId, connection.handle, connection.public_key, connection.label, connection.created_at, limit),
@@ -237,37 +251,66 @@ export interface PageAssistant {
   readonly access: ConnectedApp['access'] | null;
   /** The owner took it off this page. */
   readonly taken_off: boolean;
+  /** The owner took an assistant off this page, and this one cannot be told from it. */
+  readonly unsure: boolean;
 }
 
 /** The account's live assistants and what each may do with this page. */
 export async function pageAssistants(t: Tendril, oauth: OAuthConfig, accountId: string): Promise<PageAssistant[]> {
   const [{ results }, central] = await Promise.all([
-    t.env.ACCOUNTS.prepare(`SELECT g.id,g.client_id,g.scope,g.wrap_public_key,g.created_at,g.expires_at,c.picked,t.made_by_assistant AS made,(${MAY_USE}) AS may,
-        EXISTS(SELECT 1 FROM mcp_page_opt_outs o WHERE o.page_id=t.id AND o.grant_id=g.id) AS off
+    t.env.ACCOUNTS.prepare(`SELECT g.id,g.client_id,g.client_name,g.client_callback,g.scope,g.wrap_public_key,g.created_at,g.expires_at,c.picked,t.made_by_assistant AS made,(${MAY_USE}) AS may,
+        EXISTS(${REMOVED} AND o.client_key=${CLIENT}) AS off,(${UNSURE}) AS unsure
       FROM integration_oauth_grants g JOIN tendrils t ON t.id=? LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=g.id
       WHERE g.account_id=? AND g.resource=? AND ${LIVE} ORDER BY g.created_at DESC LIMIT 50`)
-      .bind(t.tid, accountId, oauth.resource, Date.now()).all<Omit<PageAssistant, 'client_name' | 'handle' | 'access' | 'taken_off'> & { picked: number | null; made: number; may: number; off: number }>(),
+      .bind(t.tid, accountId, oauth.resource, Date.now()).all<Omit<PageAssistant, 'handle' | 'access' | 'taken_off' | 'unsure' | 'client_name'> & { client_name: string | null; client_callback: string | null; picked: number | null; made: number; may: number; off: number; unsure: number }>(),
     centralAccessStatus(t),
   ]);
-  const connectsAlone = central.state !== 'off' || await accountHostKeys(t.env, accountId) !== 'kept';
-  const name = (clientId: string) => oauth.clients.find(client => client.id === clientId)?.name;
+  const connectsAlone = !centralTurnedOff(t) && (central.state !== 'off' || await accountHostKeys(t.env, accountId) !== 'kept');
   const taken = new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase()));
-  return results.map(({ picked, made, may, off, ...row }) => ({
+  return results.map(({ picked, made, may, off, unsure, client_callback, ...row }) => ({
     ...row,
-    client_name: name(row.client_id) ?? row.client_id,
-    handle: assistantHandle(name(row.client_id) ?? 'assistant', taken),
+    client_name: clientLabel(oauth, { ...row, client_callback }),
+    handle: assistantHandle(handleName(oauth, row), taken),
     access: picked === 1 ? 'picked' : may !== 1 || picked === null && !connectsAlone ? null : made === 1 ? 'made_by_assistant' : 'all_pages',
     taken_off: off === 1,
+    unsure: unsure === 1 && off !== 1 && picked !== 1,
   }));
 }
 
 /** The owner took an assistant off this page (`off`), or connected it here themselves. */
-export async function noteAssistantChoice(env: Env, pageId: string, grantId: string, off: boolean): Promise<void> {
-  await env.ACCOUNTS.batch(off ? [
-    env.ACCOUNTS.prepare(`INSERT OR IGNORE INTO mcp_page_opt_outs(page_id,grant_id,created_at)
-      SELECT ?,id,? FROM integration_oauth_grants WHERE id=?`).bind(pageId, Date.now(), grantId),
-    env.ACCOUNTS.prepare('DELETE FROM mcp_connections WHERE page_id=? AND grant_id=?').bind(pageId, grantId),
-  ] : [env.ACCOUNTS.prepare('DELETE FROM mcp_page_opt_outs WHERE page_id=? AND grant_id=?').bind(pageId, grantId)]);
+export async function noteAssistantChoice(t: Tendril, grantId: string, off: boolean): Promise<void> {
+  const db = t.env.ACCOUNTS;
+  if (!off) {
+    await db.prepare(`DELETE FROM mcp_page_removals WHERE page_id=?1 AND EXISTS(SELECT 1 FROM integration_oauth_grants g
+      WHERE g.id=?2 AND g.account_id=mcp_page_removals.account_id AND ${CLIENT}=mcp_page_removals.client_key)`).bind(t.tid, grantId).run();
+    return;
+  }
+  await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO mcp_page_removals(page_id,account_id,client_key,created_at)
+      SELECT ?1,g.account_id,${CLIENT},?2 FROM integration_oauth_grants g WHERE g.id=?3`).bind(t.tid, Date.now(), grantId),
+    db.prepare('DELETE FROM mcp_connections WHERE page_id=? AND grant_id=?').bind(t.tid, grantId),
+  ]);
+  await endAutomatic(t);
+}
+
+/** End the connections that came to this page on their own and may not use it any more. */
+async function endAutomatic(t: Tendril): Promise<void> {
+  const { results } = await t.env.ACCOUNTS.prepare(`DELETE FROM mcp_connections WHERE page_id=?1 AND picked=0 AND NOT EXISTS(
+      SELECT 1 FROM integration_oauth_grants g JOIN tendrils t ON t.id=?1
+      WHERE g.id=mcp_connections.grant_id AND t.owner_account=g.account_id AND ${OPEN_TO})
+    RETURNING grant_id,public_key`).bind(t.tid).all<{ grant_id: string; public_key: string }>();
+  const by = `owner:${t.db.get<string | null>('owner_account', null)}`;
+  for (const { grant_id, public_key } of results) forgetConnection(t, grant_id, { by, key: public_key });
+}
+
+/** Keep the index saying whether the owner turned the host's key off for this page, and end what came on its own. */
+export async function noteCentralChoice(t: Tendril): Promise<void> {
+  const db = t.env.ACCOUNTS, off = centralTurnedOff(t);
+  const changed = await db.prepare('UPDATE tendrils SET central_off=?1 WHERE id=?2 AND central_off!=?1 RETURNING owner_account')
+    .bind(off ? 1 : 0, t.tid).first<{ owner_account: string | null }>();
+  if (off) await endAutomatic(t);
+  // On again: assistants may use it that Home has not let in there
+  else if (changed?.owner_account) await db.prepare('UPDATE integration_oauth_grants SET access_at=? WHERE account_id=?').bind(Date.now(), changed.owner_account).run();
 }
 
 /** At most this many assistants that never called are let in ahead of their first call; every reconnect is a new grant. */
@@ -279,6 +322,8 @@ const AHEAD_MAX = 12;
  * newest that may use the page and have not called yet, so their first call finds the page open.
  */
 export async function assistantLogAccounts(t: Tendril): Promise<{ accountId: string; role: 'writer' | 'reader' }[]> {
+  // The keyring may have left the log without the index hearing of it
+  if (centralTurnedOff(t)) await noteCentralChoice(t);
   const { results } = await t.env.ACCOUNTS.prepare(`SELECT g.id,g.scope,c.grant_id AS connected FROM tendrils t JOIN integration_oauth_grants g ON g.account_id=t.owner_account
     LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=g.id
     WHERE t.id=? AND ${LIVE} AND ${MAY_USE} ORDER BY g.created_at DESC,g.id LIMIT 200`).bind(t.tid, Date.now()).all<{ id: string; scope: string; connected: string | null }>();

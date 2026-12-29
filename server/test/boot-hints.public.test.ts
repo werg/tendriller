@@ -96,6 +96,29 @@ describe('boot hints', () => {
     expect(await wasm()).toEqual({ preloaded: ['quickjs-ng'], planned: ['quickjs-ng.wasm', 'sqlite-cas.wasm'] });
   });
 
+  it('a private page\'s document names all the shared files that its shell and its Worker import', async () => {
+    const h = await create();
+    const files = starter({ format: 'tendriller-boot/v1', modules: ['shell.mjs'], worker: 'worker.mjs' });
+    await publish(h, [...files, ['shell.mjs', 'text/javascript', 'import "/_tendril/sdk/kit-private-shell.mjs";']]);
+    const html = await (await req(h.page_url)).text();
+    const { shared } = config(html).boot as { shared: { base: string; shell: string[]; worker: string[]; app: string[] } };
+    expect(shared.shell[0]).toBe('kit-private-shell.mjs');
+    expect(shared.worker).toContain('kit-page-worker.mjs');
+    const preloads = [...html.matchAll(/<link rel="preload" as="script" crossorigin href="([^"]+)">/g)].map(match => match[1]);
+    expect(preloads).toEqual(shared.shell.map(file => shared.base + file));
+    // Each is there, under the address its importers give it
+    for (const file of [...shared.shell, ...shared.worker, ...shared.app]) {
+      const response = await req(new URL(shared.base + file, h.page_url).href);
+      expect([file, response.status]).toEqual([file, 200]);
+      await response.body?.cancel();
+    }
+
+    // A page that is built otherwise has its own files, which its hints name
+    const own = await create();
+    await publish(own, files.map(file => file[0] === BOOT_HINTS_PATH ? [file[0], file[1], JSON.stringify({ format: 'tendriller-boot/v1', modules: ['page.mjs'], worker: 'worker.mjs' })] : file));
+    expect(config(await (await req(own.page_url)).text()).boot.shared).toBeUndefined();
+  });
+
   it('serves a published .wasm file as application/wasm with immutable caching, pinned or not', async () => {
     const h = await create();
     await publish(h, starter({ format: 'tendriller-boot/v1', worker: 'worker.mjs', wasm: ['assets/engine.wasm'] }));

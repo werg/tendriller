@@ -12,7 +12,8 @@ import { build, transformSync, type BuildOptions, type Metafile, type Plugin } f
 import { buildShellRunner } from './shell-programs.ts';
 import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.ts';
 import { groupChunks } from './lib/group-chunks.ts';
-import { pageRoots } from './lib/page-roots.ts';
+import { appEntries, pageRoots } from './lib/page-roots.ts';
+import { pageBootFiles, type PageBootFiles } from './lib/page-boot.ts';
 import { precompress } from './lib/precompress.ts';
 import { sdkGraph } from './lib/sdk-graph.ts';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
@@ -706,7 +707,7 @@ export async function buildPublicArtifacts() {
   // Pre-bundle the shared browser Tendriller SDK ESM modules once per release into
   // server/public/_tendril/runtime/<id>/sdk/ (also aliased at /_tendril/sdk/*) so on-sandbox
   // `tendril-build.wasm` builds only compile user code (~1–10 KB) with zero local esbuild!
-  await buildSharedSdkBundle(sdk, kit, id);
+  const pageBoot = await buildSharedSdkBundle(sdk, kit, id);
   rmSync(join(out, '_tendril/starters'), { recursive: true, force: true });
   for (const name of ['agent.md', 'AGENTS.md', 'llms.txt']) copyFileSync(join(root, name), join(out, name));
   rmSync(join(out, 'application-inbox.html'), { force: true });
@@ -736,6 +737,7 @@ export async function buildPublicArtifacts() {
     version: CORE_RELEASE,
     features: RUNTIME_FEATURES,
     chronologSession,
+    pageBoot,
     ...sharedRoots,
   });
   return manifest;
@@ -1080,7 +1082,7 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
  * `@chronolog/peer-session/*`) once per release into `/_tendril/runtime/<id>/sdk/` with
  * code-splitting and shared `/_tendril/runtime/<id>/wasm/*.wasm` URLs.
  */
-export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runtimeId: string): Promise<void> {
+export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runtimeId: string): Promise<PageBootFiles> {
   const sdkOut = join(out, '_tendril/runtime', runtimeId, 'sdk');
   rmSync(sdkOut, { recursive: true, force: true });
   mkdirSync(sdkOut, { recursive: true });
@@ -1243,13 +1245,12 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
   const workerDeviceActsChunks = allSharedChunks.filter(path =>
     /^chunks\/(?:log-recovery|log-session-member-code|log-session-recovery|log-host-list|device-acts)-/u.test(path),
   );
+  const templateRoots = pageRoots(join(root, 'docs/tutorial/templates')).filter(group => group.length > 0);
   const grouped = await groupChunks({
     directory: sdkOut,
     entries,
     chunks: allSharedChunks,
-    roots: [
-      ...pageRoots(join(root, 'docs/tutorial/templates')),
-    ].filter(group => group.length > 0),
+    roots: templateRoots,
     // Keep QuickJS sandbox glue (`workerSandboxChunks`) apart from `wasm-os-browser.mjs` /
     // `kit-local-sandbox.mjs`, group the Worker's hot cold-boot dynamic chunks, and isolate
     // delegation, Home-only, and device-action chunks into their own lazy buckets without
@@ -1300,6 +1301,12 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
         .map(name => join(release, 'wasm', name)),
     ]);
   }
+  // Besides what the Worker imports: its files above, and what each open asks for next
+  const openedNext = allSharedChunks.filter(path => /^chunks\/(?:tree-wasm|rtc-connections)-/u.test(path)).map(grouped.pathOf);
+  return pageBootFiles(sdkOut, {
+    ahead: [...workerPrewarmGroups, ...openedNext],
+    app: appEntries(join(root, 'docs/tutorial/templates'), 'notes'),
+  });
 }
 
 // The Worker has no Node built-ins. A dependency's guarded dynamic `import("node:…")` (Chronolog's

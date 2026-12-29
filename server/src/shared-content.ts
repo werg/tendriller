@@ -354,7 +354,8 @@ async function loadRoots(env: Env, now: number): Promise<void> {
   const objects = await listObjects(env, ROOTS);
   const roots = objects.map(o => nameOf(o.key));
   rootListCache = { roots, at: now };
-  if (roots.length === 0) { snapshotCache = null; return; }
+  // A host without images holds nothing here: that too is known for a while, not listed again for each node
+  if (roots.length === 0) { snapshotCache = { stamp: '', byHash: new Map(), at: now }; return; }
   const currentEtags: Record<string, string> = {};
   for (const o of objects) currentEtags[nameOf(o.key)] = o.etag;
   const stamp = await sha256Hex(objects.map(o => `${nameOf(o.key)}:${o.etag}`).sort().join('\n'));

@@ -195,6 +195,15 @@ export function assertPublicSourceSafe(paths: Iterable<string>, { allowUnignored
 
 /** Validate declarative `tendril.json` (`format: "tendriller-page/v1"`). */
 export function validatePageManifest(manifest: unknown): PageManifest {
+  try { return checkedPageManifest(manifest); }
+  catch (error) {
+    // Words meant for whoever wrote the file, so they carry a code where they have none
+    (error as { code?: string }).code ??= 'manifest_invalid';
+    throw error;
+  }
+}
+
+function checkedPageManifest(manifest: unknown): PageManifest {
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw new Error('tendril.json must be a JSON object.');
   const value = manifest as Record<string, unknown>;
   if (value.format !== PAGE_MANIFEST_FORMAT) throw new Error(`tendril.json requires "format": "${PAGE_MANIFEST_FORMAT}".`);

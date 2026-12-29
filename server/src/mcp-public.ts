@@ -62,6 +62,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
 import { serviceIdentity } from './service-identity';
 import type { PagePrincipal } from './access';
+import { toldOf } from './mcp-errors';
 import { hostedCallError, programToolError, readsBehind } from './mcp-programs';
 import type { Tendril } from './tendril';
 
@@ -656,12 +657,10 @@ export async function handlePublicPageMcp(
 
     return rpcOk(id, { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] }, guest.id);
   } catch (error) {
-    const own = (error as { code?: unknown } | null)?.code;
-    const code = typeof own === 'string' ? own : 'mcp_error';
-    const message = error instanceof Error ? error.message : String(error);
     if (error instanceof HttpError && (error.status === 401 || error.status === 403 || error.status === 429)) {
       throw error;
     }
+    const { code, message } = toldOf(error);
     return rpcOk(msg.id ?? null, {
       isError: true,
       structuredContent: { code, message },
