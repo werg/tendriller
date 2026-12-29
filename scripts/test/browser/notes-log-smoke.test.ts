@@ -234,7 +234,7 @@ test('the agent program joins the page log as its agent account and its note rea
     assert.equal(deployed.bootstrap, undefined, 'published on the log, not as a bootstrap release');
     // The page may already be reloading into the new release itself (runtime/src/updates.ts)
     await tab.reload().catch(error => {
-      if (!/ERR_ABORTED|frame was detached/u.test(String(error instanceof Error ? error.message : error))) throw error;
+      if (!/ERR_ABORTED|frame was detached|Not attached to an active page/u.test(String(error instanceof Error ? error.message : error))) throw error;
     });
     await tab.waitForLoadState('load');
     await tab.locator('#notes li', { hasText: 'From the agent program' }).waitFor({ timeout: 90_000 });
