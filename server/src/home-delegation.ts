@@ -187,8 +187,8 @@ export async function homeAllowsAccount(t: Tendril, accountId: string): Promise<
 }
 
 /** The team roster log this page follows: its own on a team's Home (made on first ask), its team's on a team's page; else null. */
-export async function rosterLogIdOfPage(t: Tendril, knownHome?: { rosterLogId: string | null } | null): Promise<string | null> {
-  return (await ensureTeamRosterLog(t)) ?? (knownHome !== undefined ? knownHome : await homeOfPage(t))?.rosterLogId ?? null;
+export async function rosterLogIdOfPage(t: Tendril, knownHome?: { rosterLogId: string | null } | null | Promise<{ rosterLogId: string | null } | null>): Promise<string | null> {
+  return (await ensureTeamRosterLog(t)) ?? (await (knownHome !== undefined ? knownHome : homeOfPage(t)))?.rosterLogId ?? null;
 }
 
 /** A source log as this page reaches it through its Home's object (which answers only its own pages). */

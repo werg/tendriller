@@ -91,6 +91,30 @@ test('a new log is handed to the host once, with what its caller adds, after the
   } finally { delete (globalThis as { __pageDataHandIn?: typeof handIn }).__pageDataHandIn; }
 });
 
+test('a log is made while its caller gets ready, and none of it is at the host before that', async () => {
+  const handIn = { current: async (): Promise<void> => { events.push(['handIn']); } }, on = globalThis as { __pageDataHandIn?: typeof handIn };
+  const ready = async (): Promise<void> => { events.push(['ready']); };
+  const kinds = () => events.map(([kind]) => kind);
+  const opened = () => events[0]?.[1] as { beforeOpen?: () => Promise<unknown> };
+  try {
+    on.__pageDataHandIn = handIn;
+    events.length = 0;
+    await initializePageData(context(), { imports: {}, topics: {}, ready });
+    assert.deepEqual(kinds(), ['open', 'finishHandover', 'ready', 'handIn', 'close']);
+    events.length = 0;
+    const page = context();
+    await assert.rejects(initializePageData(page, { imports: {}, topics: {}, ready: async () => { throw new Error('nobody listens'); } }), /nobody listens/);
+    assert.equal(kinds().includes('handIn'), false);
+    assert.equal(await page.readPrivate('initialized.json', true), null);
+    // The opening itself waits with a log that goes to the host as it is made (`openLogPage`), and nothing is written to one that is there already
+    delete on.__pageDataHandIn;
+    events.length = 0;
+    await initializePageData(context(), { imports: {}, topics: {}, withOwner: async () => { events.push(['setup']); }, ready });
+    assert.deepEqual(kinds(), ['open', 'ready', 'setup', 'finishHandover', 'close']);
+    assert.equal(opened().beforeOpen, ready);
+  } finally { delete on.__pageDataHandIn; }
+});
+
 test('settings that take the creator\'s rights on the page are written to a log that the host has', async () => {
   for (const settings of [{ paranoid: true }, { ownerGrant: 'writer' }, { access: 'read' }]) {
     events.length = 0;

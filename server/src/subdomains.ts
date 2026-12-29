@@ -340,9 +340,12 @@ async function updatePageSubdomain(
     throw new HttpError(400, "invalid_page", "Select a valid page.");
   }
 
-  const page = await env.ACCOUNTS.prepare(
-    "SELECT id, owner_account FROM tendrils WHERE id = ? AND state = 'active'",
-  ).bind(tendrilId).first<{ id: string; owner_account: string | null }>();
+  const [pages, bindings] = await env.ACCOUNTS.batch([
+    env.ACCOUNTS.prepare("SELECT id, owner_account FROM tendrils WHERE id = ? AND state = 'active'").bind(tendrilId),
+    env.ACCOUNTS.prepare("SELECT subdomain, account_id, created_at FROM page_subdomains WHERE tendril_id = ?").bind(tendrilId),
+  ]);
+  const page = (pages?.results[0] ?? null) as { id: string; owner_account: string | null } | null;
+  const existingForPage = (bindings?.results[0] ?? null) as { subdomain: string; account_id: string; created_at: number } | null;
   const canManage = !!page && (page.owner_account === accountId || await accountCanManageTeamPage(env, accountId, tendrilId));
   if (!page || !canManage) throw new HttpError(404, "not_found", "Page not found in your account.");
   const effectiveOwner = page.owner_account ?? accountId;
@@ -369,21 +372,18 @@ async function updatePageSubdomain(
     throw planRequiredSubdomainError(env, ent.plan);
   }
 
-  const existingForPage = await env.ACCOUNTS.prepare(
-    "SELECT subdomain, account_id, created_at FROM page_subdomains WHERE tendril_id = ?",
-  ).bind(tendrilId).first<{ subdomain: string; account_id: string; created_at: number }>();
-
   if (existingForPage?.subdomain === slug) {
     return await syncSubdomainMirror(env, tendrilId, effectiveOwner, by);
   }
 
-  const [takenSub, takenId] = await Promise.all([
+  const [takenSub, takenId, held] = await Promise.all([
     env.ACCOUNTS.prepare("SELECT tendril_id, account_id, created_at FROM page_subdomains WHERE subdomain = ?")
       .bind(slug).first<{ tendril_id: string; account_id: string; created_at: number }>(),
     env.ACCOUNTS.prepare("SELECT id FROM tendrils WHERE id = ?").bind(slug).first<{ id: string }>(),
+    heldForAnother(env, slug, accountId, tendrilId),
   ]);
   if (takenId && takenId.id !== tendrilId) throw nameUnavailable(slug);
-  if (!takenSub && await heldForAnother(env, slug, accountId, tendrilId)) throw nameUnavailable(slug);
+  if (!takenSub && held) throw nameUnavailable(slug);
 
   const canReassign = Boolean(options.reassign || options.swap);
   let displaced: { tendril_id: string; owner: string } | null = null;
@@ -482,10 +482,11 @@ async function updatePageSubdomain(
 async function syncSubdomainMirror(env: Env, targetId: string, owner: string, by: string): Promise<SubdomainUpdateResult> {
   const db = env.ACCOUNTS!;
   // Also reconcile an unchanged assignment or an already clear page on explicit retry.
-  await db.prepare("INSERT OR IGNORE INTO subdomain_mirror_queue (tendril_id) VALUES (?)").bind(targetId).run();
-  const binding = await db.prepare(
-    "SELECT q.revision, s.subdomain FROM subdomain_mirror_queue q LEFT JOIN page_subdomains s USING (tendril_id) WHERE q.tendril_id = ?",
-  ).bind(targetId).first<{ revision: number; subdomain: string | null }>();
+  const [, queued] = await db.batch([
+    db.prepare("INSERT OR IGNORE INTO subdomain_mirror_queue (tendril_id) VALUES (?)").bind(targetId),
+    db.prepare("SELECT q.revision, s.subdomain FROM subdomain_mirror_queue q LEFT JOIN page_subdomains s USING (tendril_id) WHERE q.tendril_id = ?").bind(targetId),
+  ]);
+  const binding = (queued?.results[0] ?? null) as { revision: number; subdomain: string | null } | null;
   const stub = env.TENDRIL.get(env.TENDRIL.idFromName(targetId));
   // Another request may already have delivered and acknowledged this revision.
   const path = binding ? "subdomain" : "summary";

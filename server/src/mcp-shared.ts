@@ -27,9 +27,12 @@ export type ConnectedApp = {
   applicationId: string;
   pageId: string;
   grantId: string;
-  handle: string;
-  publicKey: string;
   label: string;
+  /** Its handle and key there; absent until its first call connects it. */
+  handle?: string;
+  publicKey?: string;
+  /** Why it may use the page: the owner connected it there, an assistant of theirs made the page, or it may use all their pages. */
+  access: 'picked' | 'made_by_assistant' | 'all_pages';
 };
 
 export async function mcpOAuth(env: Env) {
@@ -51,35 +54,6 @@ export function string(value: unknown, maximum: number, pattern?: RegExp): strin
 
 export function requireScope(principal: McpPrincipal, scope: string) {
   if (!principal.scopes.includes(scope)) throw new HttpError(403, 'insufficient_scope');
-}
-
-type IndexRow = { application_id: string; page_id: string; grant_id: string; handle: string; public_key: string; label: string };
-const fromRow = (row: IndexRow): ConnectedApp => ({
-  applicationId: row.application_id,
-  pageId: row.page_id,
-  grantId: row.grant_id,
-  handle: row.handle,
-  publicKey: row.public_key,
-  label: row.label,
-});
-
-/** One indexed query for a specific OAuth grant. Discovery never wakes dormant pages. */
-export async function listConnected(env: Env, account: string, grantId: string, cursor: string | null = null): Promise<{ applications: ConnectedApp[]; nextCursor: string | null }> {
-  const rows = await env.ACCOUNTS.prepare(`SELECT c.application_id,c.page_id,c.grant_id,c.handle,c.public_key,c.label
-    FROM mcp_connections c JOIN tendrils t ON t.id=c.page_id
-    WHERE c.account_id=? AND c.grant_id=? AND t.owner_account=c.account_id AND t.state='active' AND c.page_id>?
-    ORDER BY c.page_id LIMIT ?`).bind(account, grantId, cursor ?? '', CONNECTED_PAGE_LIMIT + 1).all<IndexRow>();
-  const visible = rows.results.slice(0, CONNECTED_PAGE_LIMIT);
-  return { applications: visible.map(fromRow), nextCursor: rows.results.length > CONNECTED_PAGE_LIMIT ? (visible[visible.length - 1]?.page_id ?? null) : null };
-}
-
-export async function resolveConnection(env: Env, account: string, grantId: string, applicationId: string): Promise<ConnectedApp> {
-  const row = await env.ACCOUNTS.prepare(`SELECT c.application_id,c.page_id,c.grant_id,c.handle,c.public_key,c.label
-    FROM mcp_connections c JOIN tendrils t ON t.id=c.page_id
-    WHERE c.application_id=? AND c.account_id=? AND c.grant_id=? AND t.owner_account=c.account_id AND t.state='active'`)
-    .bind(applicationId, account, grantId).first<IndexRow>();
-  if (!row) throw new HttpError(404, 'application_not_connected', 'This application is not opted into hosted MCP for this OAuth grant. Open /connections to connect it.');
-  return fromRow(row);
 }
 
 /** Built-in tools that need a primitive the page log does not offer yet (see docs/CLOUDFLARE_ASSISTANT.md). */

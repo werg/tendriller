@@ -39,7 +39,7 @@ export interface AttachPolicy {
 
 export type OpenNativePageOptions<D extends Definition | undefined = undefined> = {
   definition?: D;
-} & Partial<Pick<LogPageOptions, 'deferInitialBindings' | 'deferHandover' | 'gather' | 'imports' | 'topics' | 'privateLog' | 'groups' | 'derive' | 'builders' | 'compute' | 'settlement' | 'syncIntervalMs' | 'prefetch' | 'checkpoints'>>;
+} & Partial<Pick<LogPageOptions, 'deferInitialBindings' | 'deferHandover' | 'gather' | 'beforeOpen' | 'imports' | 'topics' | 'privateLog' | 'groups' | 'derive' | 'builders' | 'compute' | 'settlement' | 'syncIntervalMs' | 'prefetch' | 'checkpoints'>>;
 
 /** What an attached terminal may call: its binding's capabilities, as owner-port access. */
 function attachAccess(policy: AttachPolicy | null | undefined): 'admin' | 'write' | 'read' {
@@ -179,6 +179,7 @@ export async function openNativePage<D extends Definition | undefined = undefine
     deferInitialBindings = false,
     deferHandover = false,
     gather = false,
+    beforeOpen,
     definition,
     imports,
     topics,
@@ -221,7 +222,7 @@ export async function openNativePage<D extends Definition | undefined = undefine
       identity,
       ...(privateLog === undefined ? {} : { privateLog }),
       ...(settlement ? { settlement } : {}),
-      builtins: agentBuiltins(), runLane: agentRunLane(), deferInitialBindings, deferHandover, gather, builders, compute, checkpoints, syncIntervalMs, prefetch,
+      builtins: agentBuiltins(), runLane: agentRunLane(), deferInitialBindings, deferHandover, gather, ...(beforeOpen ? { beforeOpen } : {}), builders, compute, checkpoints, syncIntervalMs, prefetch,
       // `'submitters'` when the others take a submitter's word for what its commands came to (see `pageDerive`)
       ...(derive !== undefined ? { derive } : {}),
       ...(sealed && kept ? { forkSeed: () => openForkSeed({ ...sealed, ct: hexToBytes(sealed.ct) }, identity, kept.context) } : {}),

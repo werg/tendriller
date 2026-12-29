@@ -1453,8 +1453,12 @@ it('MCP Events: with central access off, any write by a person wakes the assista
   expect((await e.rpc('events/subscribe', e.subscription())).result).toBeDefined();
   await e.write('notes', 'putNote', { id: 'n1', text: 'secret note' });
   expect((await e.events()).map(hook => hook.body.data)).toEqual([{ applicationId: e.applicationId, kind: 'write' }]);
-  const answered = await mcpCall(e.f.settings, e.issued.access_token, 'call_application_command', { applicationId: e.applicationId, operationId: 'answer-1',
+  const answer = () => mcpCall(e.f.settings, e.issued.access_token, 'call_application_command', { applicationId: e.applicationId, operationId: 'answer-1',
     command: 'agentMessage', input: { channel: 'chat', to: [], text: 'an answer' } });
+  // With central access off its keys come from a device of the owner; without them nothing it writes would leave the call
+  expect((await answer()).value).toMatchObject({ code: 'page_not_open_yet' });
+  await e.hosted.owner.app.sync();
+  const answered = await answer();
   expect(answered.value).toMatchObject({ materialized: { outcome: 'accepted' } });
   expect(await e.events()).toHaveLength(1);
 });

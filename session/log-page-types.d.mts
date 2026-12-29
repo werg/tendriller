@@ -132,6 +132,8 @@ export interface OpenLogPageOptions {
    * handed in as it is made, the next one waits for the host's answer. Without effect on a log that exists.
    */
   readonly gather?: boolean;
+  /** Runs before a log made here goes to the host as it is made, which is without `gather` or where that can't be. One that throws leaves the host without it. */
+  readonly beforeOpen?: () => Promise<unknown>;
   /** Binds a log invite to an email address on the host (default: the page origin's `_tendril/log/invite-email`). */
   readonly inviteEmail?: InviteEmail;
   /** Whose membership of an organization ended, for administrators (default: the page origin's `_tendril/log/departures`). */

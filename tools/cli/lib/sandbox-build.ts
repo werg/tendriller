@@ -92,6 +92,13 @@ function validate(name: string, args: Record<string, unknown>): asserts args is 
   }
 }
 
+/** A builder that starts now, for a page whose files come later. */
+export function warmPageBuilder(workspaceRoot: string): ReturnType<typeof createWasmPageExecutor> {
+  const builder = createWasmPageExecutor(undefined, workspaceRoot);
+  builder.warm().catch(() => {}); // the build itself says what is wrong
+  return builder;
+}
+
 /** Reuse the same SDK, including concurrent cold requests. Never cache page inputs or releases. */
 export function workspaceRuntime(workspaceRoot: string): () => Promise<SdkRuntime> {
   let ready: Promise<SdkRuntime> | undefined;
@@ -135,6 +142,8 @@ export interface BuildPortablePageOptions {
   signal?: AbortSignal;
   writeOutput?: boolean;
   allowEncrypted?: boolean;
+  /** A builder that whoever made it closes. */
+  wasm?: ReturnType<typeof createWasmPageExecutor>;
 }
 
 export interface BuildPortablePageResult {
@@ -159,9 +168,10 @@ export async function buildPortablePage({
   signal,
   writeOutput = true,
   allowEncrypted = false,
+  wasm: given,
 }: BuildPortablePageOptions): Promise<BuildPortablePageResult> {
   const source = await import('@tendriller/core/source');
-  const wasm = createWasmPageExecutor(undefined, workspaceRoot);
+  const wasm = given ?? createWasmPageExecutor(undefined, workspaceRoot);
   try {
     if (!commitFiles) {
       const { collectDirectorySourceFiles } = await import('./source-git.ts');
@@ -218,7 +228,7 @@ export async function buildPortablePage({
     }
     throw cause;
   } finally {
-    await wasm.close();
+    if (!given) await wasm.close();
   }
 }
 
@@ -279,6 +289,7 @@ export interface BuildPortableEncryptedPageOptions {
   paranoid?: boolean;
   sourceDerivation?: string | null;
   signal?: AbortSignal;
+  wasm?: ReturnType<typeof createWasmPageExecutor>;
 }
 
 /**
@@ -294,8 +305,9 @@ export async function buildPortableEncryptedPage({
   paranoid = false,
   sourceDerivation = null,
   signal,
+  wasm,
 }: BuildPortableEncryptedPageOptions) {
-  const portable = await buildPortablePage({ workspaceRoot, plan, context, commitFiles, signal, writeOutput: false, allowEncrypted: true });
+  const portable = await buildPortablePage({ workspaceRoot, plan, context, commitFiles, signal, wasm, writeOutput: false, allowEncrypted: true });
   const packaged = await packageEncryptedPlanBuild(
     plan,
     { ok: true, entries: portable.entries, treeRoot: portable.treeRoot },

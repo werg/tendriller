@@ -53,8 +53,8 @@ export function assistantSetup(origin: string, empty?: boolean) {
     conversationGuide: onboarding.documentation.conversation_delivery,
     starter: onboarding.starter,
     nextAction: empty === true
-      ? 'No page is connected to this assistant yet. The owner connects one on the page itself, under Page options, Agents & MCP, Hosted MCP. tendril_guide says how to build a new one.'
-      : 'describe_application shows what a connected page lets this assistant do. tendril_guide says how to build or connect one.',
+      ? 'This assistant may use no page yet. Pages made with create_page are open to it at once. For the owner\'s other pages, ask them to choose "All my pages" for it at /oauth/connections, or to connect it on the page under Page options, Agents & MCP. tendril_guide says how to build an app.'
+      : 'describe_application shows what a page lets this assistant do. tendril_guide says how to build or connect one.',
   };
 }
 

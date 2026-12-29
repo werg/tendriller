@@ -12,6 +12,7 @@
 import { HttpError } from './http';
 import { cancelOwnerWait, checkOwnerWait, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
 import { formatOwnedWaitText } from '../../contract/agent-listen.ts';
+import { MAY_USE } from './assistant-access';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 
@@ -24,7 +25,8 @@ export interface OwnedPage { id: string; state: string; applicationId: string | 
 /** The account's own page, and the application it is connected as when this grant also takes part in it. */
 export async function ownedPage(env: Env, account: string, grant: string, page: string): Promise<OwnedPage | null> {
   const row = await env.ACCOUNTS.prepare(`SELECT t.id, t.state, c.application_id FROM tendrils t
-    LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=?3 AND c.account_id=?2 WHERE t.id=?1 AND t.owner_account=?2`)
+    LEFT JOIN integration_oauth_grants g ON g.id=?3 AND g.account_id=?2
+    LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=g.id AND ${MAY_USE} WHERE t.id=?1 AND t.owner_account=?2`)
     .bind(page, account, grant).first<{ id: string; state: string; application_id: string | null }>();
   return row && { id: row.id, state: row.state, applicationId: row.application_id };
 }
