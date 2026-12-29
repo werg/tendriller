@@ -120,6 +120,13 @@ describe('Automatic opens the page first and makes Home afterwards', () => {
     expect(await to('/home', owner.cookie)).toBe(home.href);
     expect(await afterSignIn(env, owner.accountId, 'setting-up', target)).toBe(target);
     expect(await account(owner.accountId)).toEqual({access_mode:'setting-up', home_later:'hosted'});
+    // Somebody who opens Home while it is still being made waits for it, and is not asked again
+    await env.ACCOUNTS.prepare("DELETE FROM home_tendrils WHERE scope_kind = 'account' AND scope_id = ?").bind(owner.accountId).run();
+    await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = ? WHERE id = ?').bind(Date.now() + 60_000, owner.accountId).run();
+    const opened = to('/home', owner.cookie);
+    await new Promise(resolve => setTimeout(resolve, 700));
+    await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = NULL WHERE id = ?').bind(owner.accountId).run();
+    expect(new URLSearchParams(new URL(await opened).hash.slice(1)).get('method')).toBe('hosted');
   });
 
   it('makes Home first where the service may keep no key or no recovery copy', async () => {

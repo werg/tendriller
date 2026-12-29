@@ -73,12 +73,12 @@ export async function openHome(env: Env, account: string): Promise<string | null
 }
 
 /** Make the account's Home, one tab at a time. Answers its address, or why there is none yet. */
-async function prepareHome(env: Env, account: string): Promise<{ readonly home: string } | { readonly problem: string }> {
+async function prepareHome(env: Env, account: string): Promise<{ readonly home: string } | { readonly problem: string; readonly busy?: true }> {
   const existing = await resolvePersonalHome(env, account);
   if (existing) return { home: existing };
   const now = Date.now(), lease = now + 120_000;
   const lock = await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = ? WHERE id = ? AND (home_setup_lease IS NULL OR home_setup_lease < ?)').bind(lease, account, now).run();
-  if (!lock.meta.changes) return { problem: 'Your Home is being prepared in another tab. Continue setup in a moment.' };
+  if (!lock.meta.changes) return { problem: 'Your Home is being prepared in another tab. Continue setup in a moment.', busy: true };
   try {
     return { home: (await provisionHomeWithSteward(env, {accountId:account, skipExistingCheck:true})).open_url };
   } catch (error) {
@@ -322,6 +322,9 @@ async function separateDashboard(env: Env, account: string, cursor: string | nul
     <div class="actions"><a class="button secondary" href="${chooser}">Set up Personal Home</a><a href="/dashboard/billing">Account &amp; billing</a></div></section>`);
 }
 
+/** How long somebody who opens Home waits while another request makes it. */
+const HOME_WAIT_MS = 20_000;
+
 export async function accountLanding(env: Env, account: string): Promise<string> {
   const mode = await accessMode(env, account);
   if (mode === 'separate') return '/dashboard/pages';
@@ -329,8 +332,14 @@ export async function accountLanding(env: Env, account: string): Promise<string>
   if (home) return home;
   if (mode === 'unified') return '/dashboard/recovery';
   if (!await homeLater(env, account)) return chooser;
-  const made = await prepareHome(env, account);
-  return 'home' in made ? finishingSetup(made.home) : chooser;
+  // Chosen already, so nobody is asked again: a Home that is being made right now (after the choice,
+  // or by another tab) is waited for
+  for (const until = Date.now() + HOME_WAIT_MS; ;) {
+    const made = await prepareHome(env, account);
+    if ('home' in made) return finishingSetup(made.home);
+    if (!made.busy || Date.now() >= until) return chooser;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
 }
 
 export async function accessPage(req: Request, env: Env, account: string, url: URL, checkOrigin: () => void, context?: Pick<ExecutionContext, 'waitUntil'>) {

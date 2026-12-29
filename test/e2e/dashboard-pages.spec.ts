@@ -115,8 +115,10 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
       }
       await expect(page.getByRole('heading', {name:'My requested Tendril'})).toBeVisible({timeout:45_000});
       expect(new URL(page.url()).hostname).toBe(new URL(target.page_url).hostname);
-      const info = await (await page.request.get(`${SERVICE}/dashboard/home`)).json();
-      expect(Boolean(info.home.account)).toBe(choice !== 'separate');
+      // With a page to go to, Home is allocated after the answer
+      const hasHome = async () => Boolean((await (await page.request.get(`${SERVICE}/dashboard/home`)).json()).home.account);
+      if (choice === 'separate') expect(await hasHome()).toBe(false);
+      else await expect.poll(hasHome, {timeout:30_000}).toBe(true);
       if (choice === 'home') {
         // The page came first: Home finishes by itself with the choice when it opens, and only once
         const setting = async () => (await (await page.request.get(new URL('_tendril/account/overview', page.url()).href)).json()).account?.accessMode;

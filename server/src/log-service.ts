@@ -1891,8 +1891,10 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       inviteToJoinWith(tendril, principal),
       owner ? agentsOfPage(tendril) : null,
     ]);
-    // Home is on its way (made after the page opened, say): the open page asks again. Never Home itself
-    const homeComing = Boolean((await about)?.homeComing) && !isHome(tendril);
+    // Home is on its way (made after the page opened, say), or the accounts can't say now whether it
+    // is: the open page asks again. Never Home itself
+    const known = await about;
+    const homeComing = owner && !isHome(tendril) && (known === null || known.homeComing);
     return json({
       logId,
       ...(genesisWire !== null ? { genesisWire } : {}),

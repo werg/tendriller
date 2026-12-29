@@ -85,6 +85,8 @@ type SigningJwk = JsonWebKey & { kid: string; alg: 'RS256' };
 export const GRANT_NEVER_EXPIRES = 253_402_300_799_000;
 export interface OAuthConfig {
   issuer: string; resource: string; clients: OAuthClient[];
+  /** Whether assistants nobody registered may sign in (oauth-open-clients.ts); `ownHosts`: the service's own names, which none of them may use. */
+  openClients: { readonly ownHosts: readonly string[] } | null;
   accessTokenTtlSeconds: number;
   /** How long an approval lasts. Null: until someone revokes it. */
   grantTtlSeconds: number | null;
@@ -107,8 +109,9 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
     const task = (async () => {
       if (configuration.length > 65536 || signing.length > 16384 || previous.length > 65536) throw Error('Configuration too large');
       const input = object(parseJson(configuration));
-      members(input, ['resource', 'clients', 'claudeClients', 'accessTokenTtlSeconds', 'grantTtlSeconds']);
+      members(input, ['resource', 'clients', 'claudeClients', 'openClients', 'accessTokenTtlSeconds', 'grantTtlSeconds']);
       if (input.claudeClients !== undefined && typeof input.claudeClients !== 'boolean') throw Error('Invalid Claude client policy');
+      if (input.openClients !== undefined && typeof input.openClients !== 'boolean') throw Error('Invalid open client policy');
       const issuer = publicBase(env), origin = new URL(issuer);
       if (origin.protocol !== 'https:' || origin.origin !== issuer) throw Error('PUBLIC_BASE must be an exact HTTPS origin');
       const resource = exactHttps(input.resource);
@@ -166,7 +169,8 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
       const proof = await crypto.subtle.sign(signingAlgorithm, privateKey, probe);
       const firstKey = imported[0];
       if (!firstKey || !await crypto.subtle.verify(signingAlgorithm, firstKey, proof, probe)) throw Error('Signing key does not match the published JWKS');
-      return { issuer, resource, clients, accessTokenTtlSeconds: Number(accessTokenTtlSeconds), grantTtlSeconds: grantTtlSeconds === null ? null : Number(grantTtlSeconds),
+      const openClients = input.openClients === false ? null : { ownHosts: [origin.hostname, (env.PAGE_BASE_DOMAIN ?? '').toLowerCase()].filter(Boolean) };
+      return { issuer, resource, clients, openClients, accessTokenTtlSeconds: Number(accessTokenTtlSeconds), grantTtlSeconds: grantTtlSeconds === null ? null : Number(grantTtlSeconds),
         privateKey, publicKeys, kid: active.kid, algorithm: active.alg };
     })();
     cached = { configuration, signing, previous, task }; caches.set(env, cached);
@@ -179,10 +183,10 @@ export function metadata(config: OAuthConfig) {
   return { issuer: config.issuer, authorization_endpoint: url('/oauth/authorize'), token_endpoint: url('/oauth/token'),
     jwks_uri: url('/oauth/jwks'), revocation_endpoint: url('/oauth/revoke'),
     response_types_supported: ['code'], response_modes_supported: ['query'],
-    grant_types_supported: ['authorization_code', ...(config.clients.some(client => client.allowRefresh) ? ['refresh_token'] : [])],
-    code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: [...new Set(config.clients.map(client => client.tokenEndpointAuthMethod))],
+    grant_types_supported: ['authorization_code', ...(config.openClients || config.clients.some(client => client.allowRefresh) ? ['refresh_token'] : [])],
+    code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: [...new Set([...config.openClients ? ['none'] : [], ...config.clients.map(client => client.tokenEndpointAuthMethod)])],
     scopes_supported: [...new Set(config.clients.flatMap(client => client.scopes))],
-    authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: config.clients.some(client => client.metadataDocument) };
+    authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: config.openClients !== null || config.clients.some(client => client.metadataDocument) };
 }
 export function checkedParameters(input: URLSearchParams): URLSearchParams {
   if ([...input].length > 32) reject('invalid_request', 'Too many OAuth parameters');

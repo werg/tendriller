@@ -3,6 +3,7 @@ import { browserIdentity, consumeIntent, intent, redirect, sameOrigin, type OAut
 import { isPageAccess, setPageAccess, type PageAccess } from '../assistant-access';
 import { accountHostKeys } from '../host-keys';
 import { authorizationPage, escapeHtml, pageAccessChoice } from './oauth-management';
+import { clientLabel } from './oauth-open-clients';
 import { GRANT_NEVER_EXPIRES, form, oauthJson, reject, text, type OAuthConfig } from './oauth-support';
 import { renderShell } from './ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from '../site-copy';
@@ -76,11 +77,10 @@ export async function oauthConnections(req: Request, env: Env, config: OAuthConf
   const rows = await env.ACCOUNTS.prepare('SELECT * FROM integration_oauth_grants WHERE account_id=? AND resource=? ORDER BY created_at DESC LIMIT 100')
     .bind(browser.id, config.resource).all<OAuthGrant>();
   const grants: OAuthClientGrantView[] = rows.results.map(grant => {
-    const client = config.clients.find(value => value.id === grant.client_id);
     const active = grant.revoked_at === null && grant.expires_at > Date.now();
     return {
       id: grant.id,
-      clientName: client?.name ?? grant.client_id,
+      clientName: clientLabel(config, grant),
       expiresAtIso: grant.expires_at === GRANT_NEVER_EXPIRES ? null : new Date(grant.expires_at).toISOString(),
       active,
       resource: grant.resource,
