@@ -6,12 +6,19 @@ import { sealTokenWrapKey, unbase64url, unsealTokenWrapKey } from '../mcp-crypto
 import { activeGrant, cleanup, postOnly, registeredGrant, revokeGrant, type OAuthGrant } from './oauth-data';
 import { requestedScopes } from './oauth-authorization';
 import { redirectRegistered } from './oauth-known-clients';
+import { openClient, openClientHost, registeredItself } from './oauth-open-clients';
+import { noteClientUse, selfRegisteredClient } from './oauth-registration';
 import { checkVerifier, form, oauthJson, randomToken, reject, signAccessToken, text, type OAuthClient, type OAuthConfig } from './oauth-support';
 
-async function clientIdentity(req: Request, params: URLSearchParams, config: OAuthConfig): Promise<OAuthClient> {
+async function clientIdentity(req: Request, env: Env, params: URLSearchParams, config: OAuthConfig): Promise<OAuthClient> {
   const authorization = req.headers.get('Authorization');
   let id = params.get('client_id'), secret: string | undefined;
-  if (params.has('client_secret')) reject('invalid_client', 'Use the registered client authentication method', 401);
+  const posted = params.get('client_secret');
+  // In the form only for a client that registered itself: those choose, and some send it there whatever they chose
+  if (posted !== null) {
+    if (authorization !== null || !registeredItself(config, id)) reject('invalid_client', 'Use the registered client authentication method', 401);
+    secret = posted;
+  }
   if (authorization !== null) {
     const basic = /^Basic ([A-Za-z0-9+/]+={0,2})$/iu.exec(authorization);
     const basicPayload = basic?.[1];
@@ -25,12 +32,18 @@ async function clientIdentity(req: Request, params: URLSearchParams, config: OAu
       id = supplied;
     } catch { reject('invalid_client', 'Invalid client authentication', 401); }
   }
-  const client = config.clients.find(value => value.id === id);
-  if (!client || client.tokenEndpointAuthMethod === 'none' && authorization !== null ||
-      client.tokenEndpointAuthMethod === 'client_secret_basic' && (secret === undefined || secret.length < 32 || secret.length > 512 ||
+  const client = config.clients.find(value => value.id === id) ?? (openClientHost(config, id) === null ? await selfRegisteredClient(env, config, id) : openClient(config, id!, '', []));
+  if (!client || client.tokenEndpointAuthMethod === 'none' && (authorization !== null || posted !== null) ||
+      client.tokenEndpointAuthMethod !== 'none' && (secret === undefined || secret.length < 32 || secret.length > 512 ||
         !safeEqual(await sha256Hex(secret), client.clientSecretSha256!))) reject('invalid_client', 'Invalid client authentication', 401);
   return client!;
 }
+
+/** The resource asked for. A client that registered itself may leave it out, as Copilot Studio does: there is only one here. */
+export function requestedResource(config: OAuthConfig, clientId: string, params: URLSearchParams): string | null {
+  return params.get('resource') ?? (registeredItself(config, clientId) ? config.resource : null);
+}
+
 const liveGrantSql = `SELECT 1 FROM integration_oauth_grants g JOIN accounts a ON a.id=g.account_id
   WHERE g.id=? AND g.client_id=? AND g.resource=? AND g.revoked_at IS NULL AND g.expires_at>?
     AND a.suspended_at IS NULL AND a.deleting_at IS NULL`;
@@ -73,19 +86,21 @@ async function issue(env: Env, config: OAuthConfig, grant: OAuthGrant, client: O
   }
   // Current account/grant revocation wins over asynchronous signing and storage.
   if (!await activeGrant(env, config, grant.id, grant.account_id)) reject('invalid_grant', 'Authorization is no longer active');
+  if (registeredItself(config, client.id)) await noteClientUse(env, client.id, now).run();
   return oauthJson({ access_token: token, token_type: 'Bearer', expires_in: Math.max(0, expiresAt - Math.floor(Date.now() / 1000)),
     scope, resource: config.resource, ...(refresh ? { refresh_token: refresh } : {}) });
 }
 
 export async function tokenEndpoint(req: Request, env: Env, config: OAuthConfig): Promise<Response> {
   const wrongMethod = postOnly(req); if (wrongMethod) return wrongMethod;
-  const params = await form(req), client = await clientIdentity(req, params, config);
-  if (params.get('resource') !== config.resource) reject('invalid_target', 'The exact configured MCP resource is required');
+  const params = await form(req), client = await clientIdentity(req, env, params, config);
+  if (requestedResource(config, client.id, params) !== config.resource) reject('invalid_target', 'The exact configured MCP resource is required');
   await cleanup(env);
   const type = params.get('grant_type');
   if (type === 'authorization_code') {
     const raw = text(params.get('code'), 'authorization code', 128), hash = await sha256Hex(raw), uri = params.get('redirect_uri');
-    if (!uri || !redirectRegistered(client, uri)) reject('invalid_grant', 'Invalid authorization code or redirect URI');
+    // An open client's callback was checked against its document when the code was issued for it (compared below)
+    if (!uri || !redirectRegistered(client, uri) && openClientHost(config, client.id) === null) reject('invalid_grant', 'Invalid authorization code or redirect URI');
     const code = await env.ACCOUNTS.prepare('SELECT grant_id,redirect_uri,challenge,sealed_wrap_key,expires_at,used_at FROM integration_oauth_codes WHERE hash=?')
       .bind(hash).first<{ grant_id: string; redirect_uri: string; challenge: string; sealed_wrap_key: string | null; expires_at: number; used_at: number | null }>();
     const grant = code && await activeGrant(env, config, code.grant_id);
@@ -158,7 +173,7 @@ export async function inspectAccessToken(env: Env, config: OAuthConfig, token: s
 
 export async function revoke(req: Request, env: Env, config: OAuthConfig): Promise<Response> {
   const wrongMethod = postOnly(req); if (wrongMethod) return wrongMethod;
-  const params = await form(req), client = await clientIdentity(req, params, config);
+  const params = await form(req), client = await clientIdentity(req, env, params, config);
   const hash = await sha256Hex(text(params.get('token'), 'token', 16384));
   const found = await env.ACCOUNTS.prepare(`SELECT g.id FROM integration_oauth_grants g WHERE g.client_id=? AND g.resource=?
     AND (EXISTS(SELECT 1 FROM integration_oauth_access WHERE hash=? AND grant_id=g.id)

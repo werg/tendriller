@@ -58,6 +58,36 @@ A page that an assistant makes through MCP is open to all your assistants. For y
 
 Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
 
+<a id="2026-12-29-assistants-register-themselves"></a>
+
+### 2026-12-29 · [Feature] Gemini CLI, Copilot Studio and Mistral's apps can sign in
+
+Core `0.3.0-rc.17` · Slug `2026-12-29-assistants-register-themselves` · Agent broadcast `announcement/info`
+
+An MCP client that publishes no metadata document can register itself at `/oauth/register` and connect to `/mcp`. The sign-in screen marks it as unverified.
+
+- Dynamic Client Registration (RFC 7591) serves clients without a Client ID Metadata Document, such as Gemini CLI, Copilot Studio, Mistral's apps and older versions of Cursor.
+- The sign-in screen gives the name as the app's own claim, says where the person is sent back to, and tells them to go on only if they just started connecting it.
+- Callbacks match exactly, and PKCE S256 stays required. Registrations nobody uses are removed.
+- On a server of your own, `"clientRegistration": false` in `OAUTH_CONFIG_JSON` turns it off. It is also off where `"openClients"` is `false`.
+
+Reference: [/docs/INTEGRATION_OAUTH.md](https://tendriller.dev/docs/INTEGRATION_OAUTH.md)
+
+<a id="2026-12-29-any-assistant-signs-in"></a>
+
+### 2026-12-29 · [Feature] Any assistant that publishes its details can sign in
+
+Core `0.3.0-rc.17` · Slug `2026-12-29-any-assistant-signs-in` · Agent broadcast `announcement/info`
+
+An MCP client with a Client ID Metadata Document, such as VS Code, Codex or a current Cursor, connects to `/mcp` without the operator registering it.
+
+- The client ID is the HTTPS address of the client's own metadata document, as the MCP authorization specification describes. The sign-in screen shows that address, and that nobody here verified it.
+- Callbacks must be in the document, over HTTPS or on a loopback address at any port. PKCE S256 stays required.
+- On a server of your own, `"openClients": false` in `OAUTH_CONFIG_JSON` lets in only registered clients.
+- Dynamic Client Registration is not offered.
+
+Reference: [/docs/INTEGRATION_OAUTH.md](https://tendriller.dev/docs/INTEGRATION_OAUTH.md)
+
 <a id="2026-12-28-namlu-support-off"></a>
 
 ### 2026-12-28 · [Breaking] Namlu support is off
