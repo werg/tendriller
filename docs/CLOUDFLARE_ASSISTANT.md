@@ -83,6 +83,8 @@ connection's raw read right, or raw write right to keep anything, as `page_vfs_r
 - **What it has:** the shell with its own commands (`ls`, `cat`, `find`, `sort`, `git`, `tar` and others) and grep, sed,
   awk, diff, cmp, patch, jq, rg, fd, tree, gzip, zip, unzip, base64, xxd and which. A page's other programs, Python,
   Node and compilers among them, and any other version of the shell need a device of the page.
+- **Building:** `tendril page check` builds the page from a commit of its source there, with the pages it builds on, and
+  lists what is wrong by file and line. It publishes nothing.
 - **Limits:** 20 seconds a run, and 48 MB for each program. A run that ends without an answer changes nothing: it is
   tried before it is written to the page's log.
 - **A new page** has a shell once somebody has opened it in a browser.

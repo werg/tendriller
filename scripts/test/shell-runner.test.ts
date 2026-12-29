@@ -26,6 +26,7 @@ import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSessi
 import { createOsFromBytes } from '@chronolog/wasm-os/browser';
 import { putBlobDag } from '@chronolog/peer-session/kernel';
 import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chronolog/wasm-os/dist/wasi-package.js';
+import { checkPageSource } from './server/src/shell/page-check.ts';
 import { runPageShell } from './server/src/shell/run.ts';
 import { shellRunLane } from './server/src/shell/lane.ts';
 
@@ -55,7 +56,8 @@ async function page(env, bytes, tools, image, lanes, name) {
 }
 export default {
   async fetch(request, env) {
-    const { shell, tools, image, runs } = await request.json();
+    const { shell, tools, image, runs, source } = await request.json();
+    if (source) return Response.json(await checkPageSource(env.SHELL_RUNNER, { commitSha: 'c', files: new Map(Object.entries(source).map(([path, text]) => [path, new TextEncoder().encode(text)])) }));
     const bytes = bytesOf(shell), pages = {}, lanes = [];
     const answers = [];
     for (const together of runs) answers.push(...await Promise.all(together.map(async ([name, cmd, options]) => {
@@ -73,6 +75,7 @@ export default {
 };
 `;
 
+interface PageCheck { ok: boolean; problems: { path: string; line?: number; code: string }[]; files?: { path: string }[] }
 interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number }
 
 test('the runner has the programs of the image that a page gets, with their limits', () => {
@@ -185,4 +188,15 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
     assert.deepEqual([answer?.code, answer?.stops], ['needs_own_device', 0], JSON.stringify(answer));
     assert.match(answer?.error ?? '', /opening the page once in a browser/u);
   }
+
+  // The same Worker builds a page from its source
+  const check = async (source: Record<string, string>) => await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ source }) })).json() as PageCheck;
+  const source = {
+    'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'demo', entry: 'page.ts', html: 'index.html' }),
+    'index.html': '<!doctype html><title>Demo</title><script type="module" src="./page.mjs"></script>', 'page.ts': 'const said: string = "hi";\ndocument.title = said;\n',
+  };
+  const good = await check(source);
+  assert.deepEqual([good.ok, good.problems, good.files?.map(({ path }) => path).includes('page.mjs')], [true, [], true], JSON.stringify(good));
+  const bad = await check({ ...source, 'page.ts': 'const said = ;\n' });
+  assert.deepEqual([bad.ok, bad.problems.map(({ path, line, code }) => [path, line, code])], [false, [['page.ts', 1, 'syntax_error']]]);
 });

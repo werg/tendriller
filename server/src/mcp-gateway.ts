@@ -59,7 +59,7 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
 import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
-import { COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellRun } from './mcp-commands';
+import { COMMAND_ONLY, COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellRun } from './mcp-commands';
 import { SHELL_METHOD } from './shell/run';
 import type { CommandKind } from '../../contract/tendril-commands.ts';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
@@ -474,6 +474,10 @@ const tools = [
       topic: { type: 'string', minLength: 1, maxLength: 64 },
     },
     ['applicationId'], false),
+  tool('page_check', 'Build a page from a commit of its source and list what is wrong, by file and line. Publishes nothing.',
+    'applications:read',
+    { ...app, ref: { type: 'string', minLength: 1, maxLength: 256, description: 'A branch, tag or commit. The default branch when left out.' } },
+    ['applicationId']),
   tool('page_build', 'Build, lint, AST-inspect, and optionally publish a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local CLI or downloads. Supports building directly from /src (the mounted Git source repo), /mnt/shared/app, or pageDir: "auto". Defaults to preview: true on an isolated branch; pass publishBranch to store built assets and publish a signed release to $publications.',
     'applications:write',
     {
@@ -1160,7 +1164,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     if (method === 'ping') return result(id, {});
     if (method === 'tools/list') {
       // Tools that need a primitive the page log does not offer yet are not advertised, and the command tools not before this server runs a page's shell
-      return complete({ tools: tools.filter(item => (!COMMAND_TOOLS.has(item.name) || env.SHELL_RUNNER !== undefined) && toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
+      return complete({ tools: tools.filter(item => (!COMMAND_TOOLS.has(item.name) || env.SHELL_RUNNER !== undefined) && !COMMAND_ONLY.has(item.name) && toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
         .map(({ scope, ...item }) => item) });
     }
     if (method === 'resources/list') {

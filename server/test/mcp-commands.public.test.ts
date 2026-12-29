@@ -19,6 +19,7 @@ async function run(kind: CommandKind, line: string, shell: (cmd: string, stdin: 
       calls.push([tool, args]);
       if (args.query === 'refused') throw new HttpError(403, 'operation_not_approved', 'The owner did not approve that.');
       if (args.query === 'busy') throw new HttpError(429, 'rate_limited');
+      if (tool === 'page_check') return { value: { ok: false, problems: [{ path: 'page.ts', line: 1 }] }, text: null };
       return tool === 'source_read' ? { value: { path: args.path, content: 'one\ntwo\n' }, text: null } : { value: { tool }, text: null };
     },
     shell: async ({ cmd, stdin, keep }) => {
@@ -53,6 +54,7 @@ describe('a line of a command tool', () => {
     const refused = await run('read', 'tendril data query refused && tendril page show || tendril people agents');
     expect(refused.calls.map(call => (call as string[])[0])).toEqual(['query_application', 'agents_list']);
     expect(refused).toMatchObject({ exitCode: 0, stderr: 'tendril: The owner did not approve that. (operation_not_approved)\n' });
+    expect(await run('read', 'tendril page check && tendril page show')).toMatchObject({ exitCode: 1, calls: [['page_check', expect.anything()]], stdout: expect.stringContaining('page.ts') });
     expect((await run('read', 'exit 4; tendril page show', () => ({ code: 4, exits: true }))).calls).toEqual([]);
     expect(await run('read', 'tendril data query refused 2>&1 | grep -c owner', (_cmd, stdin) => ({ out: stdin?.includes('owner') ? '1\n' : '0\n' }))).toMatchObject({ stdout: '1\n', stderr: '' });
   });

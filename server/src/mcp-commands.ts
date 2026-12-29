@@ -10,6 +10,9 @@ import { HttpError, isPlainObject } from './http.ts';
 const RUNS: Readonly<Record<CommandKind, readonly CommandKind[]>> = { read: ['read'], change: ['read', 'change'], manage: ['read', 'manage'] };
 export const COMMAND_TOOLS: ReadonlySet<string> = new Set(Object.keys(RUNS));
 
+/** Operations that only a command reaches: a line of the three tools, not a tool more in everybody's list. */
+export const COMMAND_ONLY: ReadonlySet<string> = new Set(['page_check']);
+
 /** More than this of an answer is cut: an assistant reads all it is sent. */
 const OUTPUT_LIMIT = 60_000;
 /** Commands of one line, each of which is a call. */
@@ -140,7 +143,8 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
         runs: RUNS[kind], schemaOf: tool => host.schemaOf(tool), newId: () => `mcp.${crypto.randomUUID()}`,
       });
       const { value, text } = await host.call(tool, args);
-      return { code: 0, out: printed(value, text) };
+      // An answer that says what is wrong is a failure too: `tendril page check && …`
+      return { code: isPlainObject(value) && value.ok === false ? 1 : 0, out: printed(value, text) };
     } catch (error) {
       if (error instanceof CommandError) return said(2, `tendril: ${error.message}`);
       return said(1, `tendril: ${refusal(error)}`);

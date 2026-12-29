@@ -9,6 +9,8 @@
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import { providePrebuiltPrograms, serveWasiRunWorker } from '@chronolog/peer-session/kernel';
 import { modules, programs } from 'tendriller:shell-programs';
+import pageCompiler from '@chronolog/wasm-os-tools/tendril-build.wasm';
+import { buildPageFiles, type PageBuild } from '../../../contract/page-build.ts';
 
 providePrebuiltPrograms({ modules, programs });
 
@@ -54,6 +56,8 @@ class ShellPort extends RpcTarget {
 
 export class ShellRunner extends WorkerEntrypoint {
   open(receive: Receive): ShellPort { return new ShellPort(receive); }
+  /** Build a page from its source files, here since the page compiler is a program too. */
+  build(files: ReadonlyMap<string, Uint8Array>): Promise<PageBuild> { return buildPageFiles(pageCompiler, files); }
 }
 
 export default { fetch: () => new Response('Not found', { status: 404 }) };

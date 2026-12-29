@@ -126,6 +126,8 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) {
         (rel === 'server/src/log-authority.ts' && spec === '@chronolog/peer-session') ||
         (hostedMcpImports.has(rel) && portablePeerSession.has(spec)) ||
         (rel === 'server/src/page-env-kit.ts' && pageEnvKitImports.has(spec)) ||
+        // The page compiler, which the runner Worker has beside the shell
+        (rel === 'server/src/shell/runner.ts' && spec === '@chronolog/wasm-os-tools/tendril-build.wasm') ||
         // A shell command's answer, read back from the page's content
         (rel === 'server/src/shell/run.ts' && spec === '@chronolog/wasm-os/run-output') ||
         (rel === 'server/src/mldsa65.ts' && mldsa65Install.has(spec));

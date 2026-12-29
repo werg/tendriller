@@ -71,6 +71,7 @@ import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
 import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { MAX_LINE, NO_SHELL } from './mcp-commands';
+import { checkPageSource, readPageSource } from './shell/page-check';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
 import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
@@ -332,10 +333,12 @@ function runSandbox(t: Tendril, app: LogApplicationSession, method: string, args
   return dispatchSandboxMcpTool(app, method, args, { deviceKey, envKit: async () => hostedPageEnvKit(t.env) });
 }
 
+const hostedSource = (app: LogApplicationSession) => createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]);
+
 /** A tool of the page's own source repository; commits carry `author`. */
 async function runSource(t: Tendril, app: LogApplicationSession, method: string, args: Record<string, unknown>, author: { name: string; email: string }, watchdogMs: number) {
   try {
-    const runTool = (upstreams?: UpstreamContext) => runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
+    const runTool = (upstreams?: UpstreamContext) => runSourceTool(method, hostedSource(app), args, {
       ...(upstreams ? { upstreams } : {}),
       author: { ...author, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
       // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
@@ -878,6 +881,17 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     return json({ value: { ...posted.value, _listen: { ...preCursor, baselineKey: posted.postFeedKey, sentSummary } } });
   }
 
+  if (method === 'page_check') {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    requireRawAccess('read');
+    const runner = t.env.SHELL_RUNNER;
+    if (!runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+    meterCall();
+    const ref = params.ref === undefined ? undefined : string(params.ref, 256);
+    const source = await t.serializeMcp(() => hosted(({ app }) => readPageSource(hostedSource(app), ref)));
+    return json({ value: await checkPageSource(runner, source) });
+  }
   if (method === SHELL_METHOD) {
     const keep = params.keep === true;
     await checkGrant(keep ? 'applications:write' : 'applications:read');

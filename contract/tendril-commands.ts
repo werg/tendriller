@@ -40,6 +40,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'page list', does: 'read', tool: 'list_pages', takes: ['search?'], about: 'List or search the account’s pages.' },
   { name: 'page connected', does: 'read', tool: 'list_tendrils', about: 'List the pages this assistant may use.' },
   { name: 'page show', does: 'read', tool: 'describe_application', about: 'Show a page: its commands, queries, agents, data and what may be done on it.' },
+  { name: 'page check', does: 'read', tool: 'page_check', takes: ['ref?'], about: 'Build the page from its source and list what is wrong, by file and line.' },
   { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], about: 'Make a page.' },
   { name: 'page restore', does: 'change', tool: 'restore_page', takes: ['page?'], about: 'Bring an archived page back.' },
   { name: 'page pin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: true }, about: 'Keep a page from being archived by itself.' },
