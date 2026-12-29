@@ -106,7 +106,7 @@ const loadKernel = () => Promise.all([import('@chronolog/peer-session/kernel'), 
   .then(([k, source]) => ({ ...k, readPublicSourceTree: source.readPublicSourceTree }));
 const kernel = () => chronolog ??= loadKernel();
 
-export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v8';
+export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v9';
 export const PAGE_LOCK_FORMAT = 'tendriller-page-lock/v1';
 
 const encoder = new TextEncoder();
@@ -574,7 +574,7 @@ async function bundlePage(
   const wasmGraph = staticGraph(workerOutputs, 'worker.mjs', eager);
   const workerModules = staticMjsImportsOf(out, 'worker.mjs').closure;
   out.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify(pageBootHints(modules, {
-    modules: workerModules, wasm: wasmGraph.wasm, builtins: combined ? {} : wasmGraph.builtins,
+    modules: workerModules, wasm: wasmGraph.wasm, builtins: params.sharedRuntime ? {} : wasmGraph.builtins,
   })) + '\n'));
   // Key order is canonical: params round-trip through the drv node's canonical CBOR.
   out.set('configuration.json', encoder.encode(JSON.stringify(sortKeys(params.configuration), null, 2) + '\n'));

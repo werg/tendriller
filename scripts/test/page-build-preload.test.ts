@@ -304,6 +304,34 @@ test('the page and its Worker load the code they both import from one URL; a fla
   }
 });
 
+test('a page built with its Worker names SQLite-CAS under builtins, not startup WASM', async () => {
+  const dir = ownedTempDir('page-build-builtins-');
+  try {
+    const src = join(dir, 'src');
+    await mkdir(src, { recursive: true });
+    const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+    const files: Record<string, string | Uint8Array> = {
+      'index.html': '<!doctype html><html><head><meta charset="utf-8"><title>builtins</title></head><body></body></html>',
+      'page.mjs': "document.title = 'page';",
+      'worker.mjs': "import engine from './engine.wasm'; import sql from './sqlite-cas.wasm'; self.engines = [engine, sql];",
+      'engine.wasm': wasm,
+      'sqlite-cas.wasm': new Uint8Array([...wasm, 0, 1, 0]),
+    };
+    for (const [name, body] of Object.entries(files)) await writeFile(join(src, name), body);
+    // What `source publish` passes for a page by default, and for one that flattens its page or Worker
+    for (const [name, params] of Object.entries({ split: { runtimeGroups: 1 }, flatPage: { compactPage: true }, flatWorker: { compactWorker: true } })) {
+      const out = join(dir, name);
+      await buildPageDirectory(fake({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {}, ...params } }));
+      const boot = JSON.parse(await readFile(join(out, 'tendriller-boot.json'), 'utf8')) as BootHints;
+      assert.match(String(boot.builtins['chronolog:sqlite']), /^assets\/sqlite-cas-[^/]+\.wasm$/u, name);
+      assert.equal(boot.wasm.length, 1, `${name}: ${boot.wasm.join(', ')}`);
+      assert.match(boot.wasm[0]!, /^assets\/engine-.+\.wasm$/u, name);
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('groupBundleChunks collapses multi-chunk eager and lazy-subgraph explosions while keeping lazy imports split', async () => {
   const dir = ownedTempDir('page-build-group-');
   try {
