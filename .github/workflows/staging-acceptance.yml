@@ -31,11 +31,6 @@ jobs:
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      # The deploy's fill may still be storing what a retried or cut-short call sent: no Desktop or
-      # Commons opens before the host holds every image root of its release whole
-      - name: Wait until staging holds every release OS image whole
-        timeout-minutes: 32
-        run: node scripts/fill-shared-images.ts https://staging.tendriller.dev --wait --bound 1800
       - name: Verify selected live source and open readiness before fixture work
         run: node scripts/review/preflight.ts --source-only --origin https://staging.tendriller.dev
       - uses: actions/download-artifact@v8
@@ -49,6 +44,11 @@ jobs:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
       - if: inputs.manifest_sha256 == ''
         run: node scripts/download-release.ts
+      # The deploy's fill may still be storing what a retried or cut-short call sent: no Desktop or
+      # Commons opens before the host holds every image root of its release whole
+      - name: Wait until staging holds every release OS image whole
+        timeout-minutes: 32
+        run: node scripts/fill-shared-images.ts https://staging.tendriller.dev --wait --bound 1800 --this-release
       - name: Install the pinned Chronolog session consumer from the verified release graph
         run: |
           SESSION_ARCHIVE="$PWD/dist/$(node -p "require('./dist/manifest.json').artifacts.find(a => a.role === 'session').file")"

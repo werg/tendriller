@@ -14,8 +14,10 @@
 // 1800): live acceptance waits for it before it opens a Desktop or the Commons.
 //
 // Each run reports how long it took, and adds it to the GitHub step summary when there is one.
+import { readFileSync } from 'node:fs';
 import { encodeCasBody, encodeCasNode } from '@chronolog/peer-session/kernel';
 import { kitContent, nixCatalogue, osImage, type OsImageResult } from './lib/os-images.ts';
+import { deploymentConvergence } from './deployment-convergence.ts';
 
 export interface SharedFrameNode {
   hash: string;
@@ -78,6 +80,9 @@ export interface FillHostImagesOptions {
   fetch?: typeof globalThis.fetch;
   log?: (line: string) => void;
   osImage?: () => Promise<OsImageResult | null>;
+  /** The roots of the release just deployed: nothing is sent until the host lists exactly these. */
+  release?: readonly string[];
+  sleep?: (ms: number) => Promise<void>;
 }
 
 export interface HostImageStatesResult {
@@ -92,6 +97,8 @@ export interface WaitForHostImagesOptions {
   intervalMs?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<unknown>;
+  /** The roots of the release just deployed: a host listing others is asked again. */
+  release?: readonly string[];
 }
 
 /** `put_shared_content` frames: hash (32 bytes), length (u32 BE), node body (server/src/shared-content-http.ts). */
@@ -247,10 +254,12 @@ export async function fillSharedImage(
  */
 export async function fillHostImages(
   service: string,
-  { fetch: fetcher = globalThis.fetch, log = () => {}, osImage: imageOf = osImage }: FillHostImagesOptions = {},
+  { fetch: fetcher = globalThis.fetch, log = () => {}, osImage: imageOf = osImage, release, sleep }: FillHostImagesOptions = {},
 ): Promise<FillHostImagesResult> {
   const base = service.replace(/\/+$/u, '');
-  const images = await listImageRoots(base, fetcher);
+  const images = release === undefined
+    ? await listImageRoots(base, fetcher)
+    : await deploymentConvergence(async () => ofRelease(await listImageRoots(base, fetcher), release), { attempts: 60, ...(sleep ? { wait: sleep } : {}) });
   const states = await readRootStates(base, images, fetcher);
   const complete = images.filter(root => states[root] === 'complete');
   const lacking = images.filter(root => states[root] !== 'complete');
@@ -339,6 +348,27 @@ async function listImageRoots(base: string, fetcher: typeof globalThis.fetch): P
   return images as string[];
 }
 
+/**
+ * `listed`, once it is the roots of `release`. An edge can go on answering for the release before for a
+ * while after a deploy, and everything that one lists is already whole: nothing of the new one is sent.
+ */
+function ofRelease(listed: string[], release: readonly string[]): string[] {
+  const unlisted = release.filter(root => !listed.includes(root));
+  const other = listed.filter(root => !release.includes(root));
+  if (unlisted.length > 0 || other.length > 0)
+    throw new Error(`SHARED_IMAGES_OTHER_RELEASE: the host lists ${listed.length} roots, the release has ${release.length}; `
+      + `not listed: ${unlisted.slice(0, 3).join(', ') || 'none'}; not of the release: ${other.slice(0, 3).join(', ') || 'none'}`);
+  return listed;
+}
+
+/** The roots the checkout's built release admits (what `releaseSharedRoots` in server/src/shared-content.ts reads). */
+function builtReleaseRoots(): string[] {
+  const built = JSON.parse(readFileSync(new URL('../server/src/runtime-release.json', import.meta.url), 'utf8')) as Record<string, unknown>;
+  const roots = ['osImages', 'kitContent', 'nixCatalogue', 'osImageBuilds'].flatMap(key => Array.isArray(built[key]) ? built[key] as string[] : []);
+  if (roots.length === 0) throw new Error('SHARED_IMAGES_NO_RELEASE: the built release names no image root');
+  return [...new Set(roots)];
+}
+
 /** Each admitted root's state on `service`: `{ images, states: { root: state } }`; throws when the host lists none. */
 export async function hostImageStates(
   service: string,
@@ -365,7 +395,8 @@ async function readRootStates(
       await status.body?.cancel();
       return `HTTP ${status.status}`;
     }));
-    group.forEach((root, i) => { states[root] = results[i] ?? 'HTTP error'; });
+    // A root nothing was sent for yet has no state
+    group.forEach((root, i) => { states[root] = results[i] ?? 'empty'; });
   }
   return states;
 }
@@ -384,6 +415,7 @@ export async function waitForHostImages(
     intervalMs = WAIT_INTERVAL_MS,
     now = Date.now,
     sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms)),
+    release,
   }: WaitForHostImagesOptions = {},
 ): Promise<{ images: string[]; waitedMs: number }> {
   const started = now();
@@ -391,6 +423,7 @@ export async function waitForHostImages(
   for (;;) {
     try {
       const { images, states } = await hostImageStates(service, { fetch: fetcher });
+      if (release !== undefined) ofRelease(images, release);
       const lacking = images.filter(root => states[root] !== 'complete');
       if (lacking.length === 0) {
         log(`The host holds all ${images.length} image roots whole (${Math.round((now() - started) / 1000)} s)`);
@@ -424,17 +457,19 @@ export async function reportDuration(
 if (import.meta.url === `file://${process.argv[1]}`) {
   const [service, ...flags] = process.argv.slice(2);
   const bound = flags.includes('--bound') ? Number(flags[flags.indexOf('--bound') + 1]) : null;
-  const known = flags.every((f, i) => ['--best-effort', '--wait', '--bound'].includes(f) || flags[i - 1] === '--bound');
+  const known = flags.every((f, i) => ['--best-effort', '--wait', '--bound', '--this-release'].includes(f) || flags[i - 1] === '--bound');
   const serviceUrl = service ?? '';
   if (!/^https?:\/\//u.test(serviceUrl) || !known || (bound !== null && !(bound > 0 && flags.includes('--wait'))))
-    throw new Error('usage: node scripts/fill-shared-images.ts <service-url> [--best-effort] | --wait [--bound <seconds>]');
+    throw new Error('usage: node scripts/fill-shared-images.ts <service-url> [--this-release] [--best-effort | --wait [--bound <seconds>]]');
+  // A deploy says so: the host has to list this checkout's release before it is filled or waited for
+  const release = flags.includes('--this-release') ? { release: builtReleaseRoots() } : {};
   const started = Date.now();
   const seconds = () => Math.round((Date.now() - started) / 1000);
   if (flags.includes('--wait')) {
-    const { images } = await waitForHostImages(serviceUrl, { log: console.log, ...(bound ? { boundMs: bound * 1000 } : {}) });
+    const { images } = await waitForHostImages(serviceUrl, { log: console.log, ...release, ...(bound ? { boundMs: bound * 1000 } : {}) });
     await reportDuration(`Shared OS images: ${serviceUrl} held ${images.length} image roots whole after waiting ${seconds()} s`);
   } else {
-    const result = await fillHostImages(serviceUrl, { log: console.log });
+    const result = await fillHostImages(serviceUrl, { log: console.log, ...release });
     for (const { root, sent, build } of result.filled) if (!build) console.log(`${root}: complete, ${sent} nodes sent`);
     for (const root of result.complete) console.log(`${root}: already complete`);
     const sent = result.filled.reduce((n, f) => n + f.sent, 0);
