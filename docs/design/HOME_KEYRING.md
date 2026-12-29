@@ -15,7 +15,10 @@ mode keeps none of what follows.
    (`accounts.home_later`): the host's central access opens it, as on any default page. The host
    allocates Home meanwhile, and Home finishes its setup with that choice the first time it opens,
    from any of the account's devices. Until then the pages have no Home to link to; each links as in
-   step 3 the next time an administrator's device opens it. The other choices make Home first, since
+   step 3 the next time an administrator's device opens it. A page that stays open meanwhile is told
+   that its owner's Home is on its way (`homeComing` in `log/page`), asks again for some minutes and
+   links without a reload. Setup publishes the inbox key before it shows Home or goes on, so that a
+   page opened right afterwards finds it. The other choices make Home first, since
    the key that opens it is the person's own, and so does an account whose host may keep no key.
 2. **Home publishes an inbox key.** At first setup (and whenever its dashboard opens on a device
    that holds its access group) Home makes once an inbox seed in its owner-only `access`

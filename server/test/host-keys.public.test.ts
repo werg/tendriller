@@ -245,6 +245,24 @@ describe('"Only I hold the key"', () => {
       expect(await opening()).toMatchObject({ role: 'owner', homeInbox: expect.stringMatching(/^[0-9a-f]{2368}$/u), centralAccess: { keyring: expect.any(String) } });
     })).toHaveLength(1);
 
+    // While the Home has no inbox key, an open page is told whether one is on its way, to ask again
+    const at = await enter(p, owner);
+    const told = async () => (await req(`${at.base}_tendril/log/page`, { headers: { Cookie: at.cookie } })).json();
+    const inboxOf = "FROM home_tendrils WHERE scope_kind = 'account' AND scope_id = ?";
+    const published = await env.ACCOUNTS!.prepare(`SELECT inbox_key ${inboxOf}`).bind(owner.account).first<string>('inbox_key');
+    const chose = await env.ACCOUNTS!.prepare('SELECT access_mode FROM accounts WHERE id = ?').bind(owner.account).first<string | null>('access_mode');
+    const inbox = (key: string | null) => env.ACCOUNTS!.prepare("UPDATE home_tendrils SET inbox_key = ? WHERE scope_kind = 'account' AND scope_id = ?").bind(key, owner.account).run();
+    const mode = (value: string | null) => env.ACCOUNTS!.prepare('UPDATE accounts SET access_mode = ? WHERE id = ?').bind(value, owner.account).run();
+    await inbox(null);
+    await mode('setting-up');
+    expect(await told()).toMatchObject({ homeInbox: null, homeComing: true });
+    await mode('separate');
+    expect(await told()).not.toHaveProperty('homeComing');
+    await inbox(published);
+    await mode('setting-up');
+    expect(await told()).not.toHaveProperty('homeComing');
+    await mode(chose);
+
     // Chosen, and this page has not heard of it yet
     await env.ACCOUNTS!.prepare("UPDATE accounts SET host_keys = 'none' WHERE id = ?").bind(owner.account).run();
     const unanswered = async () => {

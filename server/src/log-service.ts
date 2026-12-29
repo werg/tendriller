@@ -1811,6 +1811,8 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       about ? centralAccessOffer(tendril, { owner: about }) : null,
       inviteToJoinWith(tendril, principal),
     ]);
+    // Home is on its way (made after the page opened, say): the open page asks again. Never Home itself
+    const homeComing = Boolean((await about)?.homeComing) && !isHome(tendril);
     return json({
       logId,
       ...(genesisWire !== null ? { genesisWire } : {}),
@@ -1840,6 +1842,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       ...(principal?.role === 'owner' ? { agents: agentLogAccounts(tendril, AGENT_ACCOUNT_PREFIX), hosted: hostedLogAccounts(tendril) } : {}),
       // The owner's Home inbox key: an administrator seals the page's Home keyring secret to it
       ...(principal?.role === 'owner' ? { homeInbox } : {}),
+      ...(homeComing ? { homeComing } : {}),
       // The Home log whose list of people the page follows (session/log-home-delegation.mjs): the
       // owner's Personal Home, or for a team's page the team's Home
       ...(principal?.role === 'owner' ? { homeLogId: home?.logId ?? null } : {}),
