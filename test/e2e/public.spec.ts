@@ -186,7 +186,8 @@ test('owner claim, reconnect for pushed first publication and live invitations',
   expect(await page.evaluate(() => (window as unknown as { tendril: { publication: { pinned: boolean } } }).tendril.publication.pinned)).toBe(true);
   await page.reload();
   await expect(page.getByRole('heading')).toHaveText('First signed release');
-  await page.getByRole('button', { name: 'Page options', exact: true }).click();
+  // The button's name says as well that there is a newer version
+  await page.getByRole('button', { name: /^Page options/ }).click();
   await page.getByRole('link', { name: 'Open latest version' }).click();
   await expect(page.getByRole('heading')).toHaveText('Second signed release');
 });

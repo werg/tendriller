@@ -13,6 +13,7 @@ import {
   PRO_OWNER,
   PRO_TOKEN,
   publish,
+  publishFiles,
   provisionFixtureHome,
   SERVICE,
   signInFixture,
@@ -262,4 +263,24 @@ test('GDPR account data export and permanent account deletion work cleanly', asy
     releaseDomains();
     await ctx.close();
   }
+});
+
+test('a page opened at an earlier version still offers the way to the latest', async ({ page }) => {
+  const handle = await createPage();
+  const release = (name: string) => publishFiles(handle, { 'index.html': { type: 'text/html',
+    body: `<!doctype html><html lang="en"><meta charset="utf-8"><title>Versions</title><main><h1>${name}</h1></main></html>` } });
+  const first = await release('First release');
+  await signInFixture(page.context());
+  await openClaimed(page, handle);
+  await expect(page.getByRole('heading')).toHaveText('First release', { timeout: 20_000 });
+  const base = await page.evaluate(() => (window as unknown as { tendril: { identity: { base: string } } }).tendril.identity.base);
+  await release('Second release');
+  await page.goto(new URL(`_publications/${first.version}/`, base).href);
+  await expect(page.getByRole('heading')).toHaveText('First release');
+  await page.reload();
+  await expect(page.getByRole('heading')).toHaveText('First release');
+  // The button's name says as well that there is a newer version
+  await page.getByRole('button', { name: /^Page options/ }).click();
+  await page.getByRole('link', { name: 'Open latest version' }).click();
+  await expect(page.getByRole('heading')).toHaveText('Second release');
 });
