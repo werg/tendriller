@@ -177,6 +177,9 @@ async function boot() {
     onRetry: ({ delayMs }) => { $('status').textContent = `Can't reach the server. Trying again in ${Math.ceil(delayMs / 1000)} s.`; },
   });
   const session = attachment.session;
+  // Page options, Agents & MCP: the owner connects an assistant to this page
+  void import('@tendriller/kit/helpers/hosted-mcp').then(({ enableHostedMcp }) => enableHostedMcp({ session }))
+    .catch(error => console.error('Connecting an assistant is not available', error));
   const showProcesses = mountProcesses($('processes'), session);
 
   // Your home is the one this browser claimed (a claim by its owner succeeds again on any device)
