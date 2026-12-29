@@ -1,3 +1,4 @@
+import { setAgentGrant } from '../src/agents';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.ts';
 import { beforeAll, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
@@ -515,6 +516,29 @@ it('register_agent over /mcp registers a handle + bio and rotates on repeat hand
   expect(invalid.result.isError).toBe(true);
   const missingWrap = await mcpCall(f.settings, issued.access_token, 'register_agent', { handle: 'nowrap', publicKey: pub2 });
   expect(missingWrap.result.isError).toBe(true);
+});
+
+it('register_agent over /mcp leaves the keys of an agent that holds access alone', async () => {
+  const f = await hostFixture(), issued = await tokens(f);
+  const keys = async () => ({ publicKey: base64url(hexToBytes((await createSigningIdentity()).publicKey)) });
+  const register = async (handle: string, wrap: string) =>
+    mcpCall(f.settings, issued.access_token, 'register_agent', { handle, ...await keys(), wrapKey: wrap.repeat(1184) });
+  const holds: Record<string, (id: string) => Promise<unknown>> = {
+    paged: id => setAgentGrant(env, f.subject, id, f.page.id, true, { role: 'collaborator' }),
+    trusted: id => env.ACCOUNTS.prepare("UPDATE agents SET delegation='trusted' WHERE id=?").bind(id).run(),
+    listing: id => env.ACCOUNTS.prepare('UPDATE agents SET list_pages=1 WHERE id=?').bind(id).run(),
+  };
+  const stored = (id: string) => env.ACCOUNTS.prepare('SELECT token_hash,public_key,wrap_key FROM agents WHERE id=?').bind(id).first();
+  for (const [handle, give] of Object.entries(holds)) {
+    const first = await register(handle, '1a');
+    await give(first.value.agent.id);
+    const before = await stored(first.value.agent.id);
+    const second = await register(handle, '2b');
+    expect(second.result.isError).toBe(true);
+    expect(second.value).toMatchObject({ code: 'agent_holds_access' });
+    expect(second.value.token).toBeUndefined();
+    expect(await stored(first.value.agent.id)).toEqual(before);
+  }
 });
 
 it('meters hosted MCP calls in the execution month while preserving admission-time complimentary coverage', async t => {

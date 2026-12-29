@@ -30,6 +30,10 @@ const OWNER_GRANT_ROLES: Readonly<Record<string, 'owner' | 'writer' | 'reader'>>
 // before it closes (one open and close instead of two).
 // `sandbox`: optional declarative Chronolog OS sandbox spec (`{ name, drive, topics, ... }`).
 // When given, reserves its domain slot at genesis and provisions it lazily inside the same owner session.
+// `beforeHandIn(owner)`: what else goes into a new log's first writes. They are made on this device and
+// handed to the host together, so that no write waits for the host's answer to the one before. It
+// runs only for a log made just now, and not with `withOwner`, `withInitializedOwner` or settings
+// that take the creator's rights (`paranoid`, `ownerGrant`, a public `access`).
 // `withInitializedOwner(owner)` runs after that work and the initialization record are complete.
 export type NativePageOptions = NonNullable<Parameters<typeof openNativePage>[1]>;
 /** The page as the agent holds it. */
@@ -54,6 +58,7 @@ export interface InitializePageDataOptions {
   sandbox?: DeclaredSandbox | null;
   withOwner?: ((owner: Owner) => unknown) | null;
   withInitializedOwner?: ((owner: Owner) => unknown) | null;
+  beforeHandIn?: ((owner: Owner) => unknown) | null;
 }
 
 export async function initializePageData(
@@ -71,6 +76,7 @@ export async function initializePageData(
     sandbox = null,
     withOwner = null,
     withInitializedOwner = null,
+    beforeHandIn = null,
   }: InitializePageDataOptions = {},
 ): Promise<{ created: boolean; dataInitialized: boolean; creator: 'agent' | 'browser' }> {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
@@ -156,6 +162,9 @@ export async function initializePageData(
       // sent a slow authority write a second time and made the next one wait for it
       syncIntervalMs: 0,
       ...(provisionSandbox ? { deferInitialBindings: true } : {}),
+      // A template's own work may need the host to have what was written before it, and the host takes
+      // grants on the page only once an agent has opened its log (server/src/log-service.ts `refuseOpenLog`)
+      ...(withOwner || withInitializedOwner || paranoid || grantRole || publicAccess ? {} : { gather: true }),
       ...open,
       ...(deferHandover ? { deferHandover: true } : {}),
       imports,
@@ -185,7 +194,9 @@ export async function initializePageData(
         await saveInitialization();
         await withInitializedOwner(owner);
       }
+      if (owner.handIn) await (async () => { await beforeHandIn?.(owner); })().catch(() => {});
       await owner.finishHandover?.();
+      await traceSpan('init:hand-in', async () => owner.handIn?.({ closes: true }));
     } finally {
       await owner.close();
     }

@@ -71,7 +71,7 @@ agent_join_codes(code_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
 | `POST /api/agents/join {code, handle, bio?, publicKey, wrapKey}` | an agent given a paste-ready blurb | agent under the inviting account + token |
 | `POST /api/agents/access {handle, publicKey, wrapKey, page?, owner?, role?}` | a new agent, unauthenticated, or an enrolled one with its token | a request with a private `secret`, a `user_code` and an `approve_url`. The signed-in owner approves at `/connect/<id>`; the agent polls `POST /api/agents/access/status {secret}`. For a new agent the secret then works once as a join code, for the same keys and the approved handle only, within 24 hours. |
 | Dashboard → Your agents → Add agent | signed-in owner | one-time join code (10 min) and paste-ready blurb |
-| MCP `register_agent {handle, bio?, publicKey, wrapKey}` | an OAuth-linked assistant | agent under the account; calling again with the same handle rotates the token |
+| MCP `register_agent {handle, bio?, publicKey, wrapKey}` | an OAuth-linked assistant | agent under the account; calling again with the same handle rotates the token, only while that agent holds no access |
 
 ### Agent API (service origin)
 

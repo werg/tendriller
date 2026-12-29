@@ -3372,6 +3372,9 @@ const boot = async () => {
     activity.attachContentProgress(listener => session.onContentProgress?.(listener) ?? (() => {}), { label: 'Loading workspace data' });
     window.tendril?.application?.install?.(createApplicationBackend(session));
     window.tendril?.transport?.install?.(attachment.session);
+    // Page options, Agents & MCP: the owner connects an assistant to this page
+    void import('@tendriller/kit/helpers/hosted-mcp').then(({ enableHostedMcp }) => enableHostedMcp({ session: attachment.session }))
+      .catch(warnOn('Connecting an assistant'));
     ({terminalJobUpdates, roomProcessPermissions, submitProcessWindow, writeRefusal, createTerminalWidget, foregroundArgv, processTreeTopic, classifyEffectCommand} = runtime);
     processStorage = openPageStorage({profileId});
     const rebasing = rebasePreference($('rebase-mode') as HTMLSelectElement, $('rebase-help'), processStorage.storage,

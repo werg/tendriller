@@ -20,6 +20,7 @@ const STUB = `export async function openNativePage(context, options) {
     app: { genesis: { settings: {} }, session: { authority: null } },
     finishHandover: async () => { events.push(['finishHandover']); },
     close: async () => { events.push(['close']); },
+    ...(globalThis.__pageDataHandIn ? { handIn: options => globalThis.__pageDataHandIn.current(options) } : {}),
   };
 }`;
 registerHooks({
@@ -67,5 +68,33 @@ test('a setup that fails still closes the session without handing over ownership
   assert.deepEqual(events.map(([kind]) => kind), ['open', 'close']);
   events.length = 0;
   await initializePageData(context(), { imports: {}, topics: {} });
-  assert.deepEqual(events, [['open', { syncIntervalMs: 0, imports: {}, topics: {} }], ['finishHandover'], ['close']]);
+  assert.deepEqual(events, [['open', { syncIntervalMs: 0, gather: true, imports: {}, topics: {} }], ['finishHandover'], ['close']]);
+});
+
+test('a new log is handed to the host once, with what its caller adds, after the handover and before the session closes', async () => {
+  const handIn = { current: async (options: unknown): Promise<void> => { events.push(['handIn', options]); } };
+  (globalThis as { __pageDataHandIn?: typeof handIn }).__pageDataHandIn = handIn;
+  const add = async (): Promise<void> => { events.push(['more']); };
+  try {
+    events.length = 0;
+    await initializePageData(context(), { imports: {}, topics: {}, beforeHandIn: add });
+    assert.deepEqual(events.slice(1), [['more'], ['finishHandover'], ['handIn', { closes: true }], ['close']]);
+    // What it adds is not needed for the page to be there
+    events.length = 0;
+    await initializePageData(context(), { imports: {}, topics: {}, beforeHandIn: async () => { throw new Error('no build'); } });
+    assert.deepEqual(events.slice(1), [['finishHandover'], ['handIn', { closes: true }], ['close']]);
+    // A log that the host did not take is no page that is set up
+    handIn.current = async () => { throw new Error('refused'); };
+    const page = context();
+    await assert.rejects(initializePageData(page, { imports: {}, topics: {} }), /refused/);
+    assert.equal(await page.readPrivate('initialized.json', true), null);
+  } finally { delete (globalThis as { __pageDataHandIn?: typeof handIn }).__pageDataHandIn; }
+});
+
+test('settings that take the creator\'s rights on the page are written to a log that the host has', async () => {
+  for (const settings of [{ paranoid: true }, { ownerGrant: 'writer' }, { access: 'read' }]) {
+    events.length = 0;
+    await initializePageData(context(), { imports: {}, topics: {}, ...settings }).catch(() => {}); // the stub has no log to set them on
+    assert.equal((events[0]?.[1] as { gather?: boolean }).gather, undefined, JSON.stringify(settings));
+  }
 });

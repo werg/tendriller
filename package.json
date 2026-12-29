@@ -77,7 +77,7 @@
     "@chronolog/browser": "file:test/artifacts/chronolog-browser-0.1.1.tgz",
     "@chronolog/pack": "0.15.1",
     "@chronolog/peer-session": "0.15.1",
-    "@chronolog/wasm-os": "0.21.1",
+    "@chronolog/wasm-os": "0.21.2",
     "@chronolog/wasm-os-apps": "0.10.0",
     "@chronolog/wasm-os-nixpkgs": "file:test/artifacts/external/chronolog-wasm-os-nixpkgs-0.10.0.tgz",
     "@chronolog/wasm-os-tools": "0.14.0",

@@ -1302,7 +1302,8 @@ try {
     await runStage('app.puzzles_picker', () =>
       measureAction(peerA, [], async (t0) => {
         await clickDockButton(peerA, '#open-puzzles');
-        const picker = peerA.page.locator('.wm-window').filter({ hasText: /Fifteen/i }).last();
+        // By its search box: an open puzzle's window has the puzzle's name too
+        const picker = peerA.page.locator('.wm-window').filter({ has: peerA.page.getByPlaceholder('Find a puzzle') }).last();
         await picker.waitFor({ state: 'visible', timeout: 15_000 });
         const count = await picker.locator('button').filter({ hasText: /Fifteen|Net|Mines|Solo|Flood|Flip|Untangle/i }).count();
         return { actorMs: Math.round(performance.now() - t0), note: `visiblePuzzles>=${count}` };
@@ -1316,11 +1317,12 @@ try {
           peerA,
           observers,
           async (t0) => {
-            const picker = peerA.page.locator('.wm-window').filter({ hasText: /Fifteen/i }).last();
+            const picker = peerA.page.locator('.wm-window').filter({ has: peerA.page.getByPlaceholder('Find a puzzle') }).last();
             if (!(await picker.isVisible().catch(() => false))) {
               await clickDockButton(peerA, '#open-puzzles');
             }
-            const btn = picker.locator('button').filter({ hasText: new RegExp(`^\\s*${label}\\b`, 'i') }).first();
+            // A card is one button: its name, then what the puzzle is
+            const btn = picker.locator('button').filter({ has: peerA.page.getByText(label, { exact: true }) }).first();
             await btn.waitFor({ state: 'visible', timeout: 10_000 });
             await btn.click();
             const appAttr = slug === 'fifteen' ? 'fifteen' : `puzzle-${slug}`;
@@ -1355,7 +1357,7 @@ try {
       }
       if (winId) {
         await peerA.page
-          .locator(`.wm-window[data-win-id="${winId}"] .wm-close, .wm-window[data-win-id="${winId}"] button[aria-label="Close"]`)
+          .locator(`.wm-window[data-win-id="${winId}"] [data-action="close"]`)
           .first()
           .click()
           .catch(() => {});
@@ -1455,7 +1457,8 @@ try {
           await winA.waitFor({ state: 'attached', timeout: 30_000 });
           nhId = await winA.getAttribute('data-win-id');
           await winA.locator('iframe').first().waitFor({ state: 'visible', timeout: 30_000 });
-          await winA.frameLocator('iframe').first().locator('canvas, pre, .screen, #nethack, #terminal, table').first().waitFor({ state: 'attached', timeout: 30_000 });
+          // The game's first screen: it is all text, in elements of its own
+          await winA.frameLocator('iframe').first().getByText(/NetHack, Copyright/u).first().waitFor({ state: 'attached', timeout: 30_000 });
           return { actorMs: Math.round(performance.now() - t0) };
         },
         { budgetMs: 6000 },
