@@ -96,7 +96,7 @@ function environment() {
     window: win, document: doc, URL, TextEncoder, Uint8Array, ArrayBuffer, AbortController, DOMException, Response, Blob,
     location: new URL('https://fixture.test/page/_publications/1/app.html'),
     navigator: { userAgent: 'Fixture', onLine: true, serviceWorker }, screen: {},
-    localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, queueMicrotask,
+    localStorage: storage(), sessionStorage: storage(), crypto: webcrypto, queueMicrotask, performance,
     Notification: win.Notification, console: { log() {}, info() {}, warn() {}, error() {} },
     setTimeout(fn: () => void, ms: number) { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; },
     clearTimeout(id: number) { timers.delete(id); },

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { build } from '../lib/esbuild.ts';
+import { tempDir } from './helpers/temp-dir.ts';
 import type { TendrilConfig } from '../../runtime/src/types.ts';
 
 type PublishedConfig = Extract<TendrilConfig, { documentPath: string }>;
@@ -80,8 +80,7 @@ test('importRuntimeAsset falls back from sharedRuntimeBase to publication runtim
     value: { href: 'https://page-1.pages.example/' },
   });
   // The page's own copy, where this process can import it from; the shared one it cannot reach
-  const own = await mkdtemp(join(tmpdir(), 'runtime-own-copy-'));
-  t.after(() => rm(own, { recursive: true, force: true }));
+  const own = tempDir(t, 'runtime-own-copy-');
   await writeFile(join(own, 'voice.mjs'), 'export const copy = "the page’s own";');
   try {
     const cfg = makeConfig({ sharedRuntimeBase: `https://static.pages.example/_tendril/runtime/${'a'.repeat(64)}/` });

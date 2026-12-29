@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { createHash, webcrypto } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { build } from '../../scripts/lib/esbuild.ts';
 import { sdkGraph } from '../../scripts/lib/sdk-graph.ts';
+import { ownedTempDir } from '../../scripts/lib/owned-temp-dir.ts';
 
 // Run the actual compiled service worker against browser-like Cache and Client
 // APIs. Each test controls publication, clients, connectivity and worker restart.
@@ -683,7 +683,7 @@ test('saving for offline keeps the SDK modules and engines a first load took fro
     'chunks/w.mjs': 'export const w=1;',
   };
   platform['chunks/a.mjs'] = platform['chunks/a.mjs']!.replace('./prover.mjs', '../prover.mjs');
-  const built = mkdtempSync(join(tmpdir(), 'sw-sdk-graph-'));
+  const built = ownedTempDir('sw-sdk-graph-');
   let graph: string;
   try {
     for (const [path, body] of Object.entries(platform)) {
