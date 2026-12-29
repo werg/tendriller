@@ -397,6 +397,7 @@ export async function buildPublicArtifacts() {
       './private-publication': { types: './session/private-publication.d.mts', default: './session/private-publication.mjs' },
       './broadcasts': { types: './broadcasts.d.mts', default: './broadcasts.mjs' },
       './key-envelope': { types: './key-envelope.d.mts', default: './key-envelope.mjs' },
+      './owner-links': { types: './owner-links.d.mts', default: './owner-links.mjs' },
       './connections': { types: './connections.d.mts', default: './connections.mjs' },
       './contract': { types: './index.d.mts', default: './index.mjs' },
       './onboarding': { types: './onboarding.d.mts', default: './onboarding.mjs' },
