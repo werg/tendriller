@@ -307,12 +307,14 @@ export async function assistantLogAccounts(t: Tendril): Promise<AssistantAccount
   }).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
 }
 
-/** The assistants that may use this page and lack their role on its log, or the right to publish it; none where signing in gives one. */
+/** The assistants that may use this page and lack their role on its log, or the right to publish it; none where signing in gives one.
+ * A device of one that publishes has yet to be confirmed while only this host's word says whose it is (session/log-assistants.ts `confirmPublishers`). */
 export async function assistantsWaiting(t: Tendril): Promise<AssistantAccount[]> {
   const regs = await pageLogRegisters(t);
   if (regs === null || regs.admissionMode === 'approval') return [];
+  const unconfirmed = new Set([...regs.accounts].flatMap(([device, account]) => regs.settledJoins.get(device) === false && !regs.revoked.has(device) ? [account] : []));
   return (await assistantLogAccounts(t)).filter(({ accountId, publishes }) => pageGrantsTo(regs, accountSubject(accountId)).length === 0
-    || publishes && givesPublishing(regs) && publishingRights(regs, accountSubject(accountId)).lacking.length > 0);
+    || publishes && givesPublishing(regs) && (unconfirmed.has(accountId) || publishingRights(regs, accountSubject(accountId)).lacking.length > 0));
 }
 
 /** The pages one request of Home's looks at. */

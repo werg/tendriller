@@ -365,6 +365,10 @@ export function logReleaseHistory(app: LogApplicationSession, branch = 'main'): 
   return out;
 }
 
+/** Whether this device publishes `branch` and takes its release back: administrators do, and who was given that branch alone (assistant-publishing.ts). */
+export const mayPublishBranch = (app: LogApplicationSession, branch: string): boolean =>
+  app.session.authority?.can(app.id, 'bind', `branch:${branch}`, Number.MAX_SAFE_INTEGER) === true;
+
 // What the log asks of each branch fact (Chronolog's datalog authority): a read policy needs `bind`,
 // which a page administrator holds (`administrator`: admins and up); a route needs `admin`, the
 // owner's governing action. Checked here first so the refusal names the page's words.

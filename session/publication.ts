@@ -11,6 +11,7 @@ import {
   preparePublication,
   publishPageRelease,
   readLogBranches,
+  mayPublishBranch,
   submitBranchFacts,
 } from '../contract/publication.ts';
 import type { BranchPolicyInput, PageHostRequest, PublicationEntry, ReleaseEntryInput } from '../contract/publication.ts';
@@ -137,9 +138,9 @@ export function branchExtensions(
       entry = 'index.html',
       expectedTreeRoot = null,
     }: { branch?: string; files?: readonly ReleaseEntryInput[]; entry?: string; expectedTreeRoot?: string | null } = {}) => {
-      if (!app.can('bind')) throw branchFailure('branch_admin_required', 'Only a page administrator can publish a release branch.');
       if (!pageRequest) throw branchFailure('publication_host_unavailable', 'No host base URL configured for release uploads.');
       const targetBranch = name(branch);
+      if (!mayPublishBranch(app, targetBranch)) throw branchFailure('branch_admin_required', 'Only a page administrator, or an assistant that may publish it, can publish a release branch.');
       const prepared = await preparePublication(normalizeReleaseEntries(files));
       if (expectedTreeRoot && prepared.treeRoot !== expectedTreeRoot) {
         throw branchFailure('publication_tree_mismatch', `Built tree ${prepared.treeRoot} does not match reviewed ${expectedTreeRoot}.`);
