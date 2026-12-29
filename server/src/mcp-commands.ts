@@ -11,7 +11,7 @@ const RUNS: Readonly<Record<CommandKind, readonly CommandKind[]>> = { read: ['re
 export const COMMAND_TOOLS: ReadonlySet<string> = new Set(Object.keys(RUNS));
 
 /** Operations that only a command reaches: a line of the three tools, not a tool more in everybody's list. */
-export const COMMAND_ONLY: ReadonlySet<string> = new Set(['page_check']);
+export const COMMAND_ONLY: ReadonlySet<string> = new Set(['page_check', 'page_people', 'page_releases', 'get_changelog']);
 
 /** More than this of an answer is cut: an assistant reads all it is sent. */
 const OUTPUT_LIMIT = 60_000;

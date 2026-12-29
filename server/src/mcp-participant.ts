@@ -71,6 +71,7 @@ import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
 import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { MAX_LINE, NO_SHELL } from './mcp-commands';
+import { readPeople, readReleases } from './mcp-page-reads';
 import { checkPageSource, readPageSource } from './shell/page-check';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
 import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
@@ -881,6 +882,14 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     return json({ value: { ...posted.value, _listen: { ...preCursor, baselineKey: posted.postFeedKey, sentSummary } } });
   }
 
+  if (method === 'page_people' || method === 'page_releases') {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    requireRawAccess('read');
+    meterCall();
+    const branch = params.branch === undefined ? 'main' : string(params.branch, 128);
+    return json({ value: await t.serializeMcp(() => hosted(async ({ app }) => method === 'page_people' ? readPeople(app, conn.public_key, new Map(pageAgents(t).agents.map(({ id, handle }) => [id, `@${handle}`]))) : readReleases(app, branch))) });
+  }
   if (method === 'page_check') {
     await checkGrant('applications:read');
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');

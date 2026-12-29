@@ -41,6 +41,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'page connected', does: 'read', tool: 'list_tendrils', about: 'List the pages this assistant may use.' },
   { name: 'page show', does: 'read', tool: 'describe_application', about: 'Show a page: its commands, queries, agents, data and what may be done on it.' },
   { name: 'page check', does: 'read', tool: 'page_check', takes: ['ref?'], about: 'Build the page from its source and list what is wrong, by file and line.' },
+  { name: 'page releases', does: 'read', tool: 'page_releases', takes: ['branch?'], about: 'List the releases of a branch, newest first, and the one visitors get.' },
   { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], about: 'Make a page.' },
   { name: 'page restore', does: 'change', tool: 'restore_page', takes: ['page?'], about: 'Bring an archived page back.' },
   { name: 'page pin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: true }, about: 'Keep a page from being archived by itself.' },
@@ -79,6 +80,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'chat read', does: 'read', tool: 'agent_feed', about: 'Read the page’s chat and what its agents wrote each other.' },
   { name: 'chat send', does: 'change', tool: 'agent_message', takes: ['text'], sends: { listenAfter: false }, about: 'Post in the page’s chat; --channel agents for its agents only.' },
   { name: 'chat status', does: 'change', tool: 'announce_presence', takes: ['label', 'summary?'], about: 'Show people on the page what you are doing.' },
+  { name: 'people list', does: 'read', tool: 'page_people', about: 'List who is on the page and in what role, who waits to be let in, and who may read and write without an invite.' },
   { name: 'people agents', does: 'read', tool: 'agents_list', about: 'List the page’s agents.' },
 
   { name: 'os desktop', does: 'read', tool: 'desktop_snapshot', about: 'Show the page’s desktop: windows, installed packages, build and console errors.' },
@@ -107,6 +109,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'account service call', does: 'change', tool: 'invoke_external_connection', takes: ['connection_id', 'action'], about: 'Use a linked service.' },
   { name: 'guide', does: 'read', tool: 'tendril_guide', takes: ['topic?'], about: 'Read the documentation on a topic.' },
   { name: 'guide notices', does: 'read', tool: 'get_broadcasts', about: 'Read the notices about this service.' },
+  { name: 'guide changelog', does: 'read', tool: 'get_changelog', takes: ['since?'], about: 'Read what changed in Tendriller, newest first.' },
   { name: 'feedback', does: 'change', tool: 'report_feedback', takes: ['title', 'description'], about: 'Tell the Tendriller team of a bug or an idea, when the user asks to.' },
 ];
 

@@ -14,7 +14,7 @@ import { createOwnerPage } from './owner-pages';
 import { actionCatalog, delegationManagePath, submitAgentAction, type AgentDelegation } from './agent-actions';
 import { registerAccountAgent } from './agents';
 import { getAccountEntitlements } from './billing/entitlements';
-import { listActiveBroadcasts } from './broadcasts';
+import { getChangelog, listActiveBroadcasts } from './broadcasts';
 import type { Env } from './env';
 import { assistantDiscovery, assistantGuide, assistantGuides } from './mcp-guide';
 import { MCP_APP_INBOX_URI, MCP_APP_MIME_TYPE, renderTendrillerMcpAppHtml } from './mcp-app-inbox';
@@ -105,6 +105,11 @@ const tools = [
       }, []),
     securitySchemes: [{ type: 'noauth' }],
   },
+  tool('get_changelog', 'Read what changed in Tendriller: new features, breaking changes, security fixes and what goes away.', null, {
+      since: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'From this day on, YYYY-MM-DD.' },
+      category: { type: 'string', enum: ['feature', 'deprecation', 'breaking', 'security'] },
+      limit: { type: 'integer', minimum: 1, maximum: 200, default: 10 },
+    }, []),
   {
     ...tool('get_profile', 'Show which Tendriller account is linked, its plan and usage, and the address of this service.', null, {}, []),
     _meta: { 'openai/profile': true },
@@ -474,6 +479,12 @@ const tools = [
       topic: { type: 'string', minLength: 1, maxLength: 64 },
     },
     ['applicationId'], false),
+  tool('page_people', 'List who is on a page and in what role, its agents, who waits to be let in, its open invites, and who may read and write without one.',
+    'applications:read', app, ['applicationId']),
+  tool('page_releases', 'List the releases a branch of a page had, newest first: who published each, and which one visitors get.',
+    'applications:read',
+    { ...app, branch: { type: 'string', minLength: 1, maxLength: 128, description: 'The branch, main when left out.' } },
+    ['applicationId']),
   tool('page_check', 'Build a page from a commit of its source and list what is wrong, by file and line. Publishes nothing.',
     'applications:read',
     { ...app, ref: { type: 'string', minLength: 1, maxLength: 256, description: 'A branch, tag or commit. The default branch when left out.' } },
@@ -1218,6 +1229,15 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         const releaseChannel = await channelNotices(env, audience ? [audience] : ['mcp', 'agents']).catch(() => null);
         return complete(toolResult({ scope: 'host-local', issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq,
           broadcasts: feed.broadcasts, ...(releaseChannel ? { releaseChannel } : {}) }));
+      }
+      if (params.name === 'get_changelog') {
+        fields(params, ['name', 'arguments'], ['name']);
+        const { since, category, limit } = fields(params.arguments ?? {}, ['since', 'category', 'limit'], []);
+        const entries = limit === undefined ? 10 : Number(limit);
+        if (!Number.isSafeInteger(entries) || entries < 1 || entries > 200) throw new HttpError(400, 'invalid_arguments', 'limit is a number from 1 to 200');
+        return complete(toolResult(getChangelog(env, {
+          since: since === undefined ? null : string(since, 10), category: category === undefined ? null : string(category, 32), limit: entries,
+        })));
       }
       return null;
     };

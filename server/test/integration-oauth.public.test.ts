@@ -703,6 +703,14 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const guide = await line('read', 'tendril guide security && tendril guide notices');
   expect(guide.exitCode, guide.body).toBe(0);
   expect(guide.stdout).toContain('"broadcasts"');
+  expect(JSON.parse((await line('read', 'tendril guide changelog --limit 1')).stdout)).toMatchObject({ entries: [{ title: expect.any(String) }] });
+  // Who is on the page and what it published, which a writer may read and not change
+  const people = await line('read', 'tendril people list; tendril page releases', { page: f.page.id });
+  expect(people.exitCode, people.body).toBe(0);
+  const [who, releases] = people.stdout.trim().split('\n').map((row: string) => JSON.parse(row));
+  expect(who).toMatchObject({ access: 'private', people: expect.arrayContaining([expect.objectContaining({ kind: 'person', role: 'owner' }), expect.objectContaining({ kind: 'agent', name: expect.stringMatching(/^@/u), you: true, devices: 1 })]) });
+  expect(who).not.toHaveProperty('invites');
+  expect(releases).toEqual({ branch: 'main', serving: null, releases: [] });
   const piped = await line('change', "tendril data run putNote - <<<'{}' ; tendril data run putNote '{\"id\":\"n3\",\"text\":\"a line\"}' && tendril data query notes", { page: f.page.id });
   expect(piped.stderr, piped.body).toContain('tendril os exec');
   const saved = await line('change', 'tendril data run putNote - && tendril data query notes', { page: f.page.id, stdin: '{"id":"n3","text":"a line"}' });

@@ -87,6 +87,8 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   page_notebook_read: 'Read a page notebook',
   page_notebook_run: 'Run or fork a page notebook',
   page_check: 'Check that a page builds',
+  page_people: 'List the people on a page',
+  page_releases: 'List a page’s releases',
   page_build: 'Build a page',
   page_test: 'Test a page',
   page_preview: 'Publish a page preview branch',
