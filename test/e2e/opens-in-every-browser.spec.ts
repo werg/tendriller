@@ -73,7 +73,8 @@ async function opens(browser: Browser, kind: string, url: string, opened: (page:
     await page.goto(url);
     await opened(page).catch(async error => {
       const status = await page.locator('#connection-status').textContent({ timeout: 1_000 }).catch(() => null);
-      console.log(`@@failed ${browser.browserType().name()} ${kind}: ${status}\n${[...refused, ...seen].slice(-60).join('\n')}`);
+      const shown = await page.locator('body').innerText({ timeout: 1_000 }).catch(() => '');
+      console.log(`@@failed ${browser.browserType().name()} ${kind}: ${status}\nat ${new URL(page.url()).pathname}, showing: ${shown.replace(/\s+/gu, ' ').slice(0, 1500)}\n${[...refused, ...seen].slice(-60).join('\n')}`);
       throw error;
     });
     const took = Date.now() - began;
