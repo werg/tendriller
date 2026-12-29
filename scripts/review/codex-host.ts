@@ -1,9 +1,16 @@
 import { spawn } from 'node:child_process';
-import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
+import type { ChildProcessByStdio, SpawnOptions } from 'node:child_process';
+import { closeSync, mkdtempSync, openSync, readSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable, type Writable } from 'node:stream';
 import { createInterface } from 'node:readline';
 
+/** The host process: `stdout` is null where its replies go to a file. */
+type HostProcess = ChildProcessByStdio<Writable, Readable | null, Readable>;
+
 /** How the client starts the host: the one shape of `spawn` it uses. */
-export type SpawnHost = (command: string, args: string[], options: SpawnOptions) => ChildProcessWithoutNullStreams;
+export type SpawnHost = (command: string, args: string[], options: SpawnOptions) => HostProcess;
 
 export interface NativeHostOptions {
   origin: string;
@@ -37,6 +44,23 @@ interface JsonRpcMessage {
   result?: unknown;
 }
 
+/** What a process writes to `path`, as a stream that ends once the process has and all of it is read. */
+function follow(path: string, child: HostProcess): Readable {
+  const file = openSync(path, 'r'), buffer = Buffer.alloc(1 << 16);
+  const stream = new Readable({ read() {} });
+  const take = (): void => {
+    for (let n = readSync(file, buffer); n > 0; n = readSync(file, buffer)) stream.push(Buffer.from(buffer.subarray(0, n)));
+  };
+  const timer = setInterval(take, 20);
+  child.once('close', () => {
+    clearInterval(timer);
+    take();
+    stream.push(null);
+    closeSync(file);
+  });
+  return stream;
+}
+
 /** Exercise the real Codex MCP host without starting a model turn or changing user configuration. */
 export async function nativeHost({
   origin,
@@ -45,6 +69,10 @@ export async function nativeHost({
   spawnHost = spawn as SpawnHost,
   deadlineMs = 45000,
 }: NativeHostOptions): Promise<NativeHostClient> {
+  // Codex writes its replies without waiting: into a pipe or socket, one longer than the room left there
+  // is dropped (EAGAIN) and the call is never answered. A file takes all of it.
+  const scratch = mkdtempSync(join(tmpdir(), 'codex-host-')), replies = join(scratch, 'replies');
+  const out = openSync(replies, 'w', 0o600);
   const child = spawnHost(
     'codex',
     [
@@ -52,8 +80,10 @@ export async function nativeHost({
         ',bearer_token_env_var="TENDRILLER_REVIEW_TOKEN",startup_timeout_sec=30}}',
       'app-server', '--listen', 'stdio://',
     ],
-    { cwd, env: { ...process.env, TENDRILLER_REVIEW_TOKEN: token }, stdio: ['pipe', 'pipe', 'pipe'] },
+    { cwd, env: { ...process.env, TENDRILLER_REVIEW_TOKEN: token }, stdio: ['pipe', out, 'pipe'] },
   );
+  closeSync(out);
+  child.once('close', () => rmSync(scratch, { recursive: true, force: true }));
   let sequence = 0;
   let stopped = false;
   const pending = new Map<number | string, PendingRpc>();
@@ -70,7 +100,7 @@ export async function nativeHost({
   child.once('error', () => fail('Codex could not start. Install the qualified Codex CLI.'));
   child.stdin.on('error', () => fail('Codex MCP input closed'));
   child.once('exit', () => fail('Codex MCP host exited before completing the request.'));
-  const lines = createInterface({ input: child.stdout });
+  const lines = createInterface({ input: child.stdout ?? follow(replies, child) });
   lines.on('line', (line) => {
     let message: JsonRpcMessage;
     try { message = JSON.parse(line) as JsonRpcMessage; } catch { return; }

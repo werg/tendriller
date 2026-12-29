@@ -6,8 +6,8 @@ import { writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
-import { nativeHost } from '../review/codex-host.ts';
+import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
+import { nativeHost, type SpawnHost } from '../review/codex-host.ts';
 import { readReviewAccess } from '../review/access.ts';
 import { ownedTempDir } from './helpers/temp-dir.ts';
 
@@ -116,4 +116,24 @@ test('reviewer automation uses a static login URL and separately supplied reusab
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('the host\'s replies go to a file, so that a long one arrives whole', { timeout: 30_000 }, async () => {
+  // Answers as the app server does, saying what it writes to
+  const stub = `
+    const fs = require('node:fs');
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const { id, method } = JSON.parse(line);
+      if (id === undefined) return;
+      const result = method === 'thread/start' ? { thread: { id: 't' } }
+        : method === 'mcpServer/tool/call' ? { toFile: fs.fstatSync(1).isFile(), text: 'x'.repeat(400_000) } : { data: [] };
+      fs.writeSync(1, JSON.stringify({ id, result }) + '\\n');
+    });`;
+  const client = await nativeHost({
+    origin: 'https://example.com', token: 'test', cwd: tmpdir(),
+    spawnHost: (_command, _args, options) => spawn(process.execPath, ['-e', stub], options) as unknown as ReturnType<SpawnHost>,
+  });
+  const reply = await client.call('tendril_guide') as { toFile: boolean; text: string };
+  assert.deepEqual([reply.toFile, reply.text.length], [true, 400_000]);
+  await client.close();
 });
