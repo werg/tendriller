@@ -736,14 +736,20 @@ const PACK_MAX_ROOTS = 16;
  * closure-enabled `fetchContent` RPCs instead of 2 × N serial round trips per file.
  */
 async function prefetchReleaseContent(app: LogApplicationSession, files: readonly PrivateReleaseFile[]): Promise<void> {
-  if (typeof app?.session?.fetchContent !== 'function' || !app?.cas?.getRaw) return;
+  if (typeof app?.session?.fetchContent !== 'function' || !app?.cas?.getMany) return;
   const ids = [...new Set(files.map(f => contentIdOf(f?.content)).filter((id): id is string => id !== undefined))];
   if (ids.length === 0) return;
+  // A file is here once its manifest and all that names are: a device often holds the manifests alone
+  // (whatever read the release's record brought them), and would then fetch the files one after another
+  const held = async (hashes: readonly string[]) => app.cas.getMany(hashes, 'public', { view: true }).catch(() => hashes.map(() => null));
   const missing: string[] = [];
-  await Promise.all(ids.map(async id => {
-    const raw = await app.cas.getRaw(id, 'public').catch(() => null);
-    if (raw === null) missing.push(id);
-  }));
+  const named: string[] = [];
+  for (const [i, node] of (await held(ids)).entries()) {
+    if (node === null) missing.push(ids[i]!);
+    else named.push(...node.links);
+  }
+  const parts = [...new Set(named)];
+  for (const [i, node] of (await held(parts)).entries()) if (node === null) missing.push(parts[i]!);
   if (missing.length === 0) return;
   // Pass `isPublic: true` so checkpoint-booted private pages don't fail Chronolog's `askable()`
   // filter (encrypted release manifests live in public ciphertext CAS). Batch in groups of <= 4
@@ -756,7 +762,10 @@ async function prefetchReleaseContent(app: LogApplicationSession, files: readonl
         batch,
         undefined,
         { isPublic: true },
-      ).catch(() => {}),
+      ).catch((error: { readonly code?: unknown; readonly message?: unknown }) => {
+        // Each file is then asked for when it is read, which says so if it cannot be had
+        globalThis.performance?.mark?.('tendril:private-release:prefetch-failed', { detail: { code: String(error?.code ?? error?.message ?? error).split(':')[0]!.slice(0, 80) } });
+      }),
     ),
   );
 }
