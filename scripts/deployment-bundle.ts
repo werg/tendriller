@@ -37,7 +37,8 @@ export function listMirrored(root: string, runtime: string): void {
       else if (existsSync(copy) && readFileSync(copy).equals(readFileSync(join(root, BUILT, file)))) files.push(file);
     }
   };
-  walk('');
+  if (existsSync(join(root, BUILT))) walk('');
+  mkdirSync(dirname(join(root, MIRRORED)), { recursive: true });
   writeFileSync(join(root, MIRRORED), JSON.stringify({ runtime, files: files.sort() }) + '\n');
 }
 

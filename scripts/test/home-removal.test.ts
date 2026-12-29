@@ -731,7 +731,8 @@ test('where several people approve, another removal while the new Home key waits
   const regs = await registers();
   assert.deepEqual([revoked(regs, tablet.page.app.id), revoked(regs, proposer)], [true, true]);
   const after = await asked();
-  assert.equal(after.length, 1);
+  // Seen once to hold the old proposal as well: say which stayed, should it happen again
+  assert.equal(after.length, 1, JSON.stringify({ before: before.proposalId, proposer, after: after.map(p => [p.proposalId, p.proposer, p.proposedAtMs]) }));
   assert.notEqual(after[0].proposalId, before.proposalId);
   assert.notEqual(present(directory().proposed)[logId].secret, kept);
   assert.equal((await partner.app.endorse(after[0].proposalId)).applied, true);
