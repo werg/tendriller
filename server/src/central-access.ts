@@ -87,6 +87,11 @@ async function followOwner(t: Tendril, owner: PageOwner): Promise<{ readonly kep
   return { kept: true, untilLinked: true };
 }
 
+const whole = (r: CentralRecord | null): r is CentralRecord & Required<Pick<CentralRecord, 'secret' | 'logId' | 'keyring' | 'wrapKey'>> => Boolean(r?.secret && r.logId && r.keyring && r.wrapKey);
+type HostedKeys = Awaited<ReturnType<typeof keyringPublicKeys>>;
+/** The keyring that is being made for a page now. */
+const making = new WeakMap<Tendril, Promise<HostedKeys>>();
+
 /**
  * The keyring the owner's device admits (`{ keyring, wrapKey }`), or null: a public page, a
  * paranoid page, a log that waits to be restored, or central access turned off. A page with no log
@@ -100,7 +105,7 @@ export async function centralAccessOffer(t: Tendril, { chosen = false, owner: as
   const current = record(t);
   if ((at ? !at.private || at.paranoid : pageLogToRestore(t) !== null) || (current?.state === 'off' && !current.byAccount)) return null;
   const chosenBy = chosen && owner.person ? { chosenBy: owner.person } : {};
-  if (current?.secret && current.logId && current.keyring && current.wrapKey) {
+  if (whole(current)) {
     if (chosen) t.db.set(RECORD_KEY, { ...current, ...chosenBy } satisfies CentralRecord);
     const { kept, untilLinked } = await followOwner(t, owner);
     return kept ? { keyring: current.keyring, wrapKey: current.wrapKey, ...(untilLinked ? { untilLinked } : {}) } : null;
@@ -112,11 +117,21 @@ export async function centralAccessOffer(t: Tendril, { chosen = false, owner: as
     if (!current?.byAccount) t.db.set(RECORD_KEY, { state: 'off', byAccount: true } satisfies CentralRecord);
     return null;
   }
-  const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
-  const logId = at?.logId ?? HEX(crypto.getRandomValues(new Uint8Array(32)));
-  const keys = await keyringPublicKeys({ secretHex: secret, saltHex: logId });
-  const next: CentralRecord = { state: 'on', logId, secret, keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex, ...chosenBy };
-  t.db.set(RECORD_KEY, next);
+  // A page has one keyring: who asks while it is made, or was asking since before, is offered the same one
+  const made = making.get(t);
+  if (made || whole(record(t))) {
+    await made;
+    return centralAccessOffer(t, { chosen, owner });
+  }
+  const run = (async (): Promise<HostedKeys> => {
+    const secret = HEX(crypto.getRandomValues(new Uint8Array(32)));
+    const logId = at?.logId ?? HEX(crypto.getRandomValues(new Uint8Array(32)));
+    const keys = await keyringPublicKeys({ secretHex: secret, saltHex: logId });
+    t.db.set(RECORD_KEY, { state: 'on', logId, secret, keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex, ...chosenBy } satisfies CentralRecord);
+    return keys;
+  })();
+  making.set(t, run);
+  const keys = await run.finally(() => making.delete(t));
   return { keyring: keys.publicKeyHex, wrapKey: keys.wrapKeyHex, ...(untilLinked ? { untilLinked } : {}) };
 }
 

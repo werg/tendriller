@@ -28,8 +28,9 @@ maintained documents and same-origin links without needing a separate browsing
 tool. [MCP agent workflow](MCP_AGENT_GUIDE.md)
 
 An empty `list_tendrils` means no **assistant-connected** apps for this account,
-not a missing plugin. New apps use the supplied starter and HTTP creation route;
-the owner then connects the page to this OAuth grant on `/connections`. Check the
+not a missing plugin. A page made with `create_page` is open to this and every other
+assistant of the account. For other pages the owner chooses at sign-in, or later at
+`/oauth/connections`, between all their pages and the ones they pick. Check the
 agent's Node/process capabilities and name a concrete handoff when unavailable.
 
 ## Scheduled listener for Dots
@@ -267,8 +268,8 @@ connection and approves what to share for each application.
 
 To remove ChatGPT's account access, revoke its authorization at
 [Connected integrations](https://tendriller.dev/oauth/connections). To change
-which operations are exposed for a particular app, use that app's
-[connection settings](https://tendriller.dev/connections).
+which pages it may use, choose **All my pages** or **Only pages I pick** there, or
+open a page and go to Page options, **Agents & MCP**, **Hosted MCP**.
 
 ## Recover a failed reconnect
 

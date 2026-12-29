@@ -47,10 +47,12 @@ export interface CreateWorkspacePageOptions {
   agent_bio?: string;
   signal?: AbortSignal;
   newApplicationId?: () => string;
+  /** The request that makes the page is on its way. */
+  onRequested?: () => void;
 }
 
 export async function createWorkspacePage({
-  workspace, client, store, slug, name = slug, mode, role, application, subdomain, semantic_subdomain, icon, theme_color, agent_handle, agent_bio, signal,
+  workspace, client, store, slug, name = slug, mode, role, application, subdomain, semantic_subdomain, icon, theme_color, agent_handle, agent_bio, signal, onRequested,
   newApplicationId = () => randomBytes(32).toString('hex'),
 }: CreateWorkspacePageOptions) {
   signal?.throwIfAborted();
@@ -64,6 +66,8 @@ export async function createWorkspacePage({
     throw fail('invalid_page_creation', 'Supply a bounded name, a supported mode, an optional subdomain/icon/theme_color, and an exact application identity.');
   const { service, agent } = workspace.config;
   let intent = (await store.read('intent.json', true)) as CreationIntent | null;
+  // An identity made here and now: no page carries it yet
+  let unused: string | null = null;
   const validate = (value: CreationIntent): CreationIntent => {
     if (value?.schemaVersion !== 1 || value.service !== service || value.agentId !== agent.id || !hex(value.applicationId)
       || value.name !== name || value.mode !== mode || application !== undefined && value.applicationId !== application.id)
@@ -79,7 +83,7 @@ export async function createWorkspacePage({
   if (!intent) {
     const candidate = { schemaVersion: 1, service, agentId: agent.id, applicationId: application?.id ?? newApplicationId(), name, ...(mode === undefined ? {} : { mode }), ...(role === undefined ? {} : { role }), ...(subdomain === undefined ? {} : { subdomain }), ...(icon === undefined ? {} : { icon }), ...(theme_color === undefined ? {} : { theme_color }), ...(agent_handle === undefined ? {} : { agent_handle }), ...(agent_bio === undefined ? {} : { agent_bio }) };
     if (!hex(candidate.applicationId)) throw fail('invalid_page_creation', 'The application identity must be exact 32-byte hex.');
-    try { await store.save('intent.json', candidate); }
+    try { await store.save('intent.json', candidate); if (application === undefined) unused = candidate.applicationId; }
     catch (error) {
       // Another process may have captured the same reviewed request first. Its
       // original application identity wins; never replace it with our candidate.
@@ -102,7 +106,7 @@ export async function createWorkspacePage({
     }
     return matches[0];
   };
-  const matching = await find();
+  const matching = intent.applicationId === unused ? undefined : await find();
   if (matching) return workspace.registerPage(slug, { ...matching, ...(intent.agent_handle ? { agent_handle: intent.agent_handle } : {}), ...(intent.agent_bio !== undefined ? { agent_bio: intent.agent_bio } : {}) });
   const uncertain = () => fail('page_creation_uncertain', `Creation of application ${retained.applicationId} may have been sent. No second page was created. Inspect this agent's granted pages (tendril page list or the dashboard), then retry this same intent to recover only the exact application identity.`);
   const dispatched = (await store.read('dispatched.json', true)) as { applicationId?: string } | null;
@@ -129,7 +133,9 @@ export async function createWorkspacePage({
     application: { id: intent.applicationId },
     slug,
   };
-  const created = await client.pages.create(createPayload, { signal });
+  const creating = client.pages.create(createPayload, { signal });
+  onRequested?.();
+  const created = await creating;
   if (created.application?.id !== intent.applicationId) throw uncertain();
   if (typeof created.api === 'string' && new URL(created.api).origin !== service) throw fail('page_creation_service_mismatch', 'The created page does not belong to the retained service.');
   return workspace.registerPage(slug, { ...created, ...(intent.agent_handle ? { agent_handle: intent.agent_handle } : {}), ...(intent.agent_bio !== undefined ? { agent_bio: intent.agent_bio } : {}) });

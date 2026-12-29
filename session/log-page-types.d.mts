@@ -57,6 +57,8 @@ export interface PageLogInfo {
   readonly homeInbox?: string | null;
   readonly homeLogId?: string | null;
   readonly homeSeal?: HomeSealRef | null;
+  /** The owner's Home has no inbox key yet but is being set up: the page asks again while it stays open. */
+  readonly homeComing?: boolean;
   /** The team's roster log, on a team's page or its Home. */
   readonly rosterLogId?: string | null;
   readonly ownerTeamId?: string | null;
@@ -127,6 +129,13 @@ export interface OpenLogPageOptions {
   readonly bindLater?: boolean;
   /** Hand the log over to the page's owner after the open instead of during it. */
   readonly deferHandover?: boolean;
+  /**
+   * What the creator writes first stays on this device until `handIn` gives it to the host together. Where each write is
+   * handed in as it is made, the next one waits for the host's answer. Without effect on a log that exists.
+   */
+  readonly gather?: boolean;
+  /** Runs before a log made here goes to the host as it is made, which is without `gather` or where that can't be. One that throws leaves the host without it. */
+  readonly beforeOpen?: () => Promise<unknown>;
   /** Binds a log invite to an email address on the host (default: the page origin's `_tendril/log/invite-email`). */
   readonly inviteEmail?: InviteEmail;
   /** Whose membership of an organization ended, for administrators (default: the page origin's `_tendril/log/departures`). */
@@ -209,6 +218,8 @@ export interface OpenedLogPage {
   refreshRoles(): Promise<void>;
   /** Hands the log to the page's owner once `deferHandover` held it back (not on an offline open). */
   finishHandover?(): Promise<void>;
+  /** With `gather`, on a log made just now: gives the host what was written here, all of it, or throws what it refused. */
+  handIn?(options?: { readonly closes?: boolean }): Promise<void>;
   /** Binds a log invite to an email address on the host (`admission.invite` with an email binding). */
   readonly inviteEmail: InviteEmail;
   /** The sign-in an invitation is redeemed with (`pageOwnerExtensions` takes it); null: without an account. Not on an offline open. */

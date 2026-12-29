@@ -7,6 +7,7 @@ import {
   ContentAddressedStore,
   DEFAULT_SETTLEMENT,
   LogApplicationSession,
+  LogSession,
   connectLogService,
   createLog,
   createLogIdentity,
@@ -28,6 +29,7 @@ import { createAuthorityEntry, decodeEntry, deviceSubjectOf, principalOfSubject,
 import type { BytesStore } from '@chronolog/peer-session';
 import { allPublic, publicParts, ROOT, somePublic } from './log-primitives.ts';
 import type { AuthorityRegisters, Caught, DomainLogGenesis, LogPrincipalIdentity } from './log-primitives.ts';
+import { gatherWrites } from '../contract/content-batch.ts';
 import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.ts';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.ts';
 import { declaredGroups, groupPolicyAssertions, logGroupPolicy } from './log-groups.ts';
@@ -37,6 +39,7 @@ import { firstHomeKeyring, linkPageToHome } from './log-home-keyring.ts';
 import type { HomeSeal, HomeSealRef, HomeSealRoute } from './log-home-keyring.ts';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.ts';
 import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.ts';
+import { AGENTS_GROUP } from './log-assistants.ts';
 import { firstLockboxes } from './log-member-keys.ts';
 import { retireInviteKeyrings } from './log-invite-keyring.ts';
 import { pageNames, pageNameTarget } from './log-names.ts';
@@ -459,8 +462,6 @@ async function pageTopicBindings(app: LogApplicationSession, { cas, imports, top
   return binds;
 }
 
-/** The page's agents and hosted connections, as a key group declared for `agents` names them. */
-const AGENTS_GROUP = 'grp:agents';
 const AGENT_ACCOUNT = /^agent:/u;
 const HOSTED_ACCOUNT = /^mcp:/u;
 
@@ -725,7 +726,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  deferInitialBindings = false, bindLater = false, deferHandover = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
+  deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, beforeOpen, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }: OpenLogPageOptions): Promise<OpenedLogPage> {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An auditor recomputes, and trusts no checkpoint.
@@ -766,11 +767,12 @@ export async function openLogPage({
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
   const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
-  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox, deferSync = false) => LogApplicationSession.open({
+  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox, deferSync = false, begins: OpenLogApplicationOptions['begins'] | null = null) => LogApplicationSession.open({
     genesis: targetGenesis, identity: targetIdentity, host, store,
     ...(casMaxCacheBytes !== undefined && Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
     ...(anonCold ? { bootAuthenticated: false } : {}),
     ...(deferSync ? { deferSync: true } : {}),
+    ...(begins ? { begins } : {}),
     // Public writes target the page's fork family: its copies can follow it and merge back
     writeTarget: 'family',
     // The peer mesh: facts and signed signals between members over direct links, the log service
@@ -829,6 +831,10 @@ export async function openLogPage({
   };
   // `accountId`: the account the host signs this device in as on the page, if any
   let page: PageLogInfo, accountId: string | null = null, offlineGenesis: DomainLogGenesis | null = null;
+  // What the creator writes first stays here until `handIn` (a copy's seed is sent as it is made): the
+  // log begins on this device, with these entries
+  let gathers = false, unopened = false, begins: NonNullable<OpenLogApplicationOptions['begins']> | null = null;
+  let gathered: (() => readonly string[]) | null = null, toHandIn: readonly string[] | null = null;
   let createdKeys: { readonly group: string; readonly key: Uint8Array }[] = [];
   let genesis: DomainLogGenesis | undefined, created = false, joined = false, seed: ForkSeed | null = null, restoring = false,
     /** Home's seal, when the log this device made carries it. */
@@ -908,6 +914,8 @@ export async function openLogPage({
     if (page.role !== 'owner' && page.mayCreate !== true) throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
     // A copy of another page (session/log-forks.ts): its data arrives before the log exists
     seed = forkSeed ? await forkSeed({ identity }) : null;
+    // An older Chronolog hands such a log in one write at a time
+    gathers = gather && seed === null && !builders && !compute && 'publishTogether' in LogSession.prototype;
     const forksMod = (seed || page.room?.transitory === true) ? await import('./log-forks.ts') : null;
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
     // A copy of a private page opened by its shell, which knows no topics: the parent's layout
@@ -961,7 +969,7 @@ export async function openLogPage({
     const info = () => Number.isSafeInteger(page.nowMs) && page.issuerPublicKeyHex
       ? Promise.resolve({ nowMs: page.nowMs, issuerPublicKeyHex: page.issuerPublicKeyHex })
       : host.info();
-    const open = openLog ?? ((params: Parameters<typeof host.openLog>[0]) => host.openLog(params));
+    const { openLog: hostOpen } = host, open = openLog ?? ((params: Parameters<typeof host.openLog>[0]) => hostOpen.call(host, params));
     // `createLog` asks the service for its clock and to open the log, nothing else. The log's first
     // fact is signed here, once its id is known, which Home's keyring derives from: the host's
     // keyring and Home's are on the log from the start and get the keys as it opens. A new device
@@ -983,11 +991,30 @@ export async function openLogPage({
           ...(params.entries ?? []),
           ...(first ? [{ domain: 'authority', entry: first.entry, keys: first.keys, ...(lockboxes.length ? { lockboxes } : {}) }] : []),
         ];
-        // The host keeps the seal beside the log it opens
-        const opened = await open({ ...params, entries, ...(home ? { homeSeal: home.seal } : {}) });
-        await answerFirstPresence(host, lockboxes);
         if (home) firstSeal = { keyring: home.seal.keyring, inbox: home.seal.inbox };
-        return opened;
+        // The host keeps the seal beside the log it opens
+        const seal = home ? { homeSeal: home.seal } : {};
+        if (!gathers) {
+          await beforeOpen?.();
+          const opened = await open({ ...params, entries, ...seal });
+          await answerFirstPresence(host, lockboxes);
+          return opened;
+        }
+        // Nothing of the log is at the host until `handIn` opens it there. What the host holds for every page it says without a log
+        await answerFirstPresence(host, lockboxes);
+        unopened = true;
+        begins = entries.map(({ domain: _domain, ...given }) => given) as NonNullable<OpenLogApplicationOptions['begins']>;
+        const { holdsContent, getContent, keys: keysOf, storeLockboxes } = host;
+        // Of the log itself it could only say that there is none, a round trip later
+        const notThere = () => Promise.reject(Object.assign(Error("The log is not at its host yet"), { code: 'LOG_NOT_OPENED' }));
+        Object.assign(host, {
+          openLog: later => open({ ...later, ...seal }),
+          holdsContent: (id, hashes) => holdsContent(unopened ? null : id, hashes),
+          getContent: (id, hashes, options) => getContent(unopened ? null : id, hashes, options),
+          keys: (...asked) => unopened ? notThere() : keysOf(...asked),
+          storeLockboxes: (...stored) => unopened ? notThere() : storeLockboxes(...stored),
+        } satisfies Partial<LogServiceApi>);
+        return params.genesis;
       } } as unknown as LogServiceApi;
     // A limit of its own is kept where the topic orders itself: one that sets neither an order nor
     // readers is ordered as the page is
@@ -1063,7 +1090,8 @@ export async function openLogPage({
   } else {
     await dropWarm();
     await programs;
-    app = await openSessionInstance(genesis, identity, anonymousColdBoot, givenSandbox, deferColdPrivateJoin);
+    app = await openSessionInstance(genesis, identity, anonymousColdBoot, givenSandbox, deferColdPrivateJoin || gathers, begins);
+    if (gathers) { app.setOnline(false); gathered = gatherWrites(app); }
   }
   stopWhenGone(app);
   try {
@@ -1104,9 +1132,12 @@ export async function openLogPage({
     // to the log service before the page shows (AGENTS.md rule 8): syncing catches up in the
     // background. A new device syncs first, since it joins on what the log holds.
     const warm = !created && !restoring && seed === null && kept?.genesis?.logId === genesis.logId && app.isMember();
+    const keepOpened = () => store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
     const catchUp = async () => {
+      // This device made all there is, and keeps the log once the host has it (`handIn`)
+      if (gathers) return;
       await app.sync();
-      await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
+      await keepOpened();
     };
     // What an invitation's join carries beside its token: the account, as the host attests it, so that
     // the log knows whose device this is and lets in the person's other ones. Nobody is signed in: null.
@@ -1274,14 +1305,16 @@ export async function openLogPage({
     const askPage = () => (pageInfo ? pageInfo() : fetchPageLog(base, { fetch: doFetch, signal }));
     /** Link the page to Home and its team's roster. Answers whether that waits for something. */
     const linkWaits = async (info: PageLogInfo): Promise<boolean> => {
-      if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return false;
+      // The owner's Home may be made, or publish its inbox key, only after this page opened
+      const coming = Boolean(info?.homeComing);
+      if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return coming;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource, ...(info.ownerTeamId ? { teamId: info.ownerTeamId } : {}) } : null;
       // Home's keyrings are owners: only a device that governs the page links it. The owner's devices
       // wait to govern; an agent links only the page it created, until it gives it to its owner
       const out = await linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin: info.role === 'owner' });
       // Also while Home (or the team's roster) has not published its list yet, as in the moment after Home is made
-      return [out, out?.delegation, out?.roster].some(part => part?.pending === true);
+      return coming || [out, out?.delegation, out?.roster].some(part => part?.pending === true);
     };
     // What the host offers now. One it keeps only until Home opens the page ends as soon as Home does;
     // answers whether that is a moment away: Home's keyring is on the log, its keys still on their way
@@ -1295,15 +1328,18 @@ export async function openLogPage({
     let linkRetry: Promise<void> | null = null;
     const linkLater = (info: PageLogInfo): void => {
       linkRetry ??= (async () => {
-        let central = info.centralAccess?.untilLinked === true;
+        let latest = info, central = info.centralAccess?.untilLinked === true;
         // Exponential backoff (3 s -> 6 s -> 12 s -> 24 s -> 48 s -> 60 s cap) instead of 200 fixed 3 s polls.
         const maxAttempts = 20;
         for (let tries = 0; tries < maxAttempts && !closed(); tries++) {
-          const delayMs = Math.min(60_000, 3_000 * (2 ** Math.min(tries, 5)));
+          // A Home on its way is one a person is setting up now: look again sooner than for the rest
+          const delayMs = Math.min(latest.homeComing ? 15_000 : 60_000, 3_000 * (2 ** Math.min(tries, 5)));
           await new Promise(resolve => setTimeout(resolve, delayMs));
           if (closed()) break;
-          const waits = await linkWaits(info).catch(() => false);
-          if (central && app.keyrings({ scope: 'home' }).length) await step('central-access', async () => { central = await keepCentral(info); });
+          // What the host said before Home had its inbox key never gets it: ask again
+          if (latest.homeComing) latest = await askPage().catch(() => latest);
+          const waits = await linkWaits(latest).catch(() => false);
+          if (central && app.keyrings({ scope: 'home' }).length) await step('central-access', async () => { central = await keepCentral(latest); });
           else if (!waits) break;
           if (!waits && !central) break;
         }
@@ -1400,7 +1436,35 @@ export async function openLogPage({
       if (await keepCentral(now).catch(() => false)) linkLater(now);
       await retireInviteKeyrings(app).catch(() => {});
     };
-    return { app, ice, created, joined, identity, accountId, page, ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, bound, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };
+    /** Open the log at the host with what was written here (`gather`): all of it, or an error that says what the host refused. `closes`: the session closes after it. */
+    const handIn = async ({ closes = false }: { readonly closes?: boolean } = {}): Promise<void> => {
+      if (gathered === null) return;
+      await background;
+      // Until all of it is there, another call goes on with what is left
+      const content = toHandIn ??= gathered();
+      app.session.setOnline(true);
+      const together = await (app.session as LogSession & { publishTogether(also: { readonly content: readonly string[] }): Promise<number> }).publishTogether({ content });
+      // The host has all of it. A session that closes now has nothing to ask it any more
+      if (together > 0 && closes) { gathered = null; return keepOpened(); }
+      app.setOnline(true);
+      // Too much for one request, or refused: the log opens with its first facts, and the rest goes by itself
+      if (together === 0) {
+        if (unopened) await host.openLog({ genesis: app.genesis, entries: begins!.map(given => ({ domain: 'authority', ...given })) } as Parameters<typeof host.openLog>[0]);
+        unopened = false;
+        await app.sync();
+        if (content.length > 0) await app.session.publishContent(content);
+      }
+      unopened = false;
+      for (let tries = 1; app.session.pendingCount > 0; tries++) {
+        const { rejected: [refusal] } = await app.session.publishPending();
+        if (refusal && (tries === 3 || app.session.pendingCount === 0)) {
+          throw Object.assign(Error(`The page's log did not take its first data (${refusal.code}${refusal.reason ? `: ${refusal.reason}` : ''})`), { code: 'PAGE_LOG_SETUP_REFUSED' });
+        }
+      }
+      gathered = null;
+      await keepOpened();
+    };
+    return { app, ice, created, joined, identity, accountId, page, ...(gathers ? { handIn } : {}), ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, bound, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };
   } catch (error) {
     await app.close().catch(() => {});
     throw error;

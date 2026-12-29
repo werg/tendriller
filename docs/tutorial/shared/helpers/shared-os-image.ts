@@ -62,6 +62,17 @@ export interface SharedOsImageOptions {
   waitMs?: number;
   pollMs?: number;
   log?: (message: string) => unknown;
+  /** The host's first answer to `/shared-images`, for a caller that asked early. */
+  first?: Promise<SharedImageList>;
+}
+type SharedImageList = { root: string; state: string }[] | undefined;
+
+/** Ask the host which shared images it holds, ahead of `sharedOsImage`. */
+export function askSharedImages(host: SharedImageHost | null): { first?: Promise<SharedImageList> } {
+  if (host === null) return {};
+  const first = host.request('/shared-images').then(answer => (answer as { images?: { root: string; state: string }[] }).images);
+  first.catch(() => {}); // `sharedOsImage` hears of it
+  return { first };
 }
 
 /**
@@ -82,13 +93,14 @@ export async function sharedOsImage(
     waitMs = SHARED_IMAGE_WAIT_MS,
     pollMs = 5_000,
     log = message => console.error(message),
+    first,
   }: SharedOsImageOptions = {},
 ): Promise<string | null> {
   if (host === null || typeof os.osImageRoot !== 'function') return null;
   const list = async (): Promise<{ root: string; state: string }[] | undefined> =>
     ((await host.request('/shared-images')) as { images?: { root: string; state: string }[] }).images;
   let images: { root: string; state: string }[] | undefined;
-  try { images = await list(); } catch { return null; }
+  try { images = await (first ?? list()); } catch { return null; }
   if (!Array.isArray(images)) return null;
   let local: Awaited<ReturnType<typeof os.osImageRoot>> | null = null;
   // A managed local fixture already filled its own release's image. Ancestor

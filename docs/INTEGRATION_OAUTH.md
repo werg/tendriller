@@ -52,7 +52,7 @@ OAuth is optional. Without `OAUTH_CONFIG_JSON`, its routes return 404. When misc
 | `applications:write` | Execute approved commands. |
 | `pages:publish` | Use explicit reviewed publication flows. |
 
-Scopes are ceilings only; current account status, per-page owner consent, and Chronolog device grants are checked independently. Every authorization request presents an explicit Allow/Cancel consent screen.
+Scopes are ceilings only; current account status, per-page owner consent, and Chronolog device grants are checked independently. Every authorization request presents an explicit Allow/Cancel consent screen. For a client that asks for `applications:read`, it also asks which pages the client may use, with nothing chosen beforehand: **Only pages I pick** or **All my pages** (`integration_oauth_grants.page_access`). See [which pages an assistant may use](CLOUDFLARE_ASSISTANT.md#security--key-custody-model).
 
 Defaults: `accessTokenTtlSeconds` = 300 (range 60–600), no `grantTtlSeconds`: a client that can refresh stays connected until the person disconnects it. Set `grantTtlSeconds` (600–2,592,000) to make people approve again after that time. Refresh requires `allowRefresh: true` on the client. `claudeClients` = `true`. Configuration allows at most 32 clients and 8 redirects per client; unknown fields, duplicate IDs/redirects, or unsupported scopes fail closed.
 
@@ -78,13 +78,13 @@ All OAuth endpoints live on `PUBLIC_BASE` (never on page subdomains):
 | `POST /oauth/authorize` | Requires host session and single-use consent intent; issues a 2-minute single-use code. |
 | `POST /oauth/token` | Exchanges code (with PKCE verifier and exact `resource`/`redirect_uri`) or rotates an enabled `refresh_token`. |
 | `POST /oauth/revoke` | Authenticated client revocation; idempotently revokes the entire grant. |
-| `GET/POST /oauth/connections` | Logged-in account view to inspect and revoke active OAuth grants. |
+| `GET/POST /oauth/connections` | Logged-in account view to inspect and revoke active OAuth grants, and to change which pages each may use. |
 
 Access tokens are `at+jwt` JWTs containing `iss`, `sub` (Tendriller account ID), `aud` (`<PUBLIC_BASE>/mcp`), `client_id`, `scope`, `iat`, `exp`, `jti`, and `sid` (grant ID). Refresh tokens rotate on every use; replay of a spent refresh token or a PKCE-proven spent authorization code revokes the entire grant immediately.
 
 ## Account-bound agent registration
 
-With `tendrils:create`, `register_agent {handle, bio?, publicKey, wrapKey}` registers an agent under the caller's linked account. The client generates and retains an ML-DSA-65 signing key and one mandatory ML-KEM-768 wrap key (`tendril workspace key` prints all public keys) and sends only the base64url signing public key and the hex wrap public key (`wrapKey`: 2368 hex); the result carries the agent's `ta_` credential once. Calling it again with the same name rotates the token and keys. The agent creates pages with `POST /api/agent/pages`, and the owner grants any existing page from the dashboard. See [Agents and grants](AGENT_BINDINGS.md).
+With `tendrils:create`, `register_agent {handle, bio?, publicKey, wrapKey}` registers an agent under the caller's linked account. The client generates and retains an ML-DSA-65 signing key and one mandatory ML-KEM-768 wrap key (`tendril workspace key` prints all public keys) and sends only the base64url signing public key and the hex wrap public key (`wrapKey`: 2368 hex); the result carries the agent's `ta_` credential once. Calling it again with the same name rotates the token and keys only while the agent holds no access (no page, raised delegation, page listing or connection): the call proves nothing about that agent, so it is otherwise refused (`agent_holds_access`), and the owner removes the agent or gives a new one the access. The agent creates pages with `POST /api/agent/pages`, and the owner grants any existing page from the dashboard. See [Agents and grants](AGENT_BINDINGS.md).
 
 ## Security invariants
 

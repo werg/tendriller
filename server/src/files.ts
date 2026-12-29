@@ -580,34 +580,26 @@ export async function createVersion(t: Tendril, files: Map<string, VersionFile>,
     await t.hold("High static screening score on young account");
   }
   await options.beforeCommit();
+  // Both files read together: a release's save waits for this
+  const entryFile = files.get(entry), hintsFile = files.get(BOOT_HINTS_PATH);
+  const textOf = async (file: VersionFile | undefined, given: string | undefined, max: number, part?: R2GetOptions): Promise<string | null> => given ?? (file && t.env.FILES && (part || file.size <= max)
+    ? await storedFileObject(t.env, t.tid, file.hash, part).then(obj => obj?.text() ?? null).catch(() => null) : null);
+  const [entryText, hintsText] = await Promise.all([
+    textOf(entryFile, options.entryHtml, 65536, { range: { offset: 0, length: 65536 } }),
+    textOf(hintsFile, options.bootHintsJson, 16 * 1024),
+  ]);
   // Extract authored <link rel="icon"> and <meta name="theme-color"> from entry HTML once at publish time
   // so manifest.webmanifest, /dashboard, and icon rasterization share one canonical SSOT.
   let authoredBranding: ReturnType<typeof extractAuthoredBranding> | null = null;
   try {
-    const entryFile = files.get(entry);
-    if (entryFile) {
-      let htmlHead: string | null = options.entryHtml !== undefined ? options.entryHtml.slice(0, 65536) : null;
-      if (htmlHead === null && t.env.FILES) {
-        const obj = await storedFileObject(t.env, t.tid, entryFile.hash, { range: { offset: 0, length: 65536 } });
-        if (obj) htmlHead = await obj.text();
-      }
-      if (htmlHead !== null) authoredBranding = extractAuthoredBranding(htmlHead, files, allPageBases(t));
-    }
+    if (entryText !== null) authoredBranding = extractAuthoredBranding(entryText.slice(0, 65536), files, allPageBases(t));
   } catch { /* non-fatal; falls back to meta/generated icon */ }
   // The build's boot hints, validated against this version's files once (boot-hints.ts).
   let bootHints: BootHints | null = null;
   try {
-    const hintsFile = files.get(BOOT_HINTS_PATH);
-    if (hintsFile && hintsFile.size <= 16 * 1024) {
-      let hintsText: string | null = options.bootHintsJson !== undefined ? options.bootHintsJson : null;
-      if (hintsText === null && t.env.FILES) {
-        const obj = await storedFileObject(t.env, t.tid, hintsFile.hash);
-        if (obj) hintsText = await obj.text();
-      }
-      if (hintsText !== null) {
-        const served = new Map([...files.values()].map(file => [file.path, { ...file, type: servedFileType(file.path, file.type) }]));
-        bootHints = parseBootHints(hintsText, served, entry);
-      }
+    if (hintsFile && hintsFile.size <= 16 * 1024 && hintsText !== null) {
+      const served = new Map([...files.values()].map(file => [file.path, { ...file, type: servedFileType(file.path, file.type) }]));
+      bootHints = parseBootHints(hintsText, served, entry);
     }
   } catch { /* Non-fatal: the document loads without boot hints. */ }
   const publishedAt = t.now();

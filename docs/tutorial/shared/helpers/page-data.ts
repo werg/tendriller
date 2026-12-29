@@ -30,6 +30,12 @@ const OWNER_GRANT_ROLES: Readonly<Record<string, 'owner' | 'writer' | 'reader'>>
 // before it closes (one open and close instead of two).
 // `sandbox`: optional declarative Chronolog OS sandbox spec (`{ name, drive, topics, ... }`).
 // When given, reserves its domain slot at genesis and provisions it lazily inside the same owner session.
+// `beforeHandIn(owner)`: what else goes into a new log's first writes. They are made on this device and
+// handed to the host together, so that no write waits for the host's answer to the one before. It
+// runs only for a log made just now, and not with `withOwner`, `withInitializedOwner` or settings
+// that take the creator's rights (`paranoid`, `ownerGrant`, a public `access`).
+// `ready()`: what has to hold before anything of the page's log is at the host. It throws where it does
+// not. A new log is made on this device meanwhile.
 // `withInitializedOwner(owner)` runs after that work and the initialization record are complete.
 export type NativePageOptions = NonNullable<Parameters<typeof openNativePage>[1]>;
 /** The page as the agent holds it. */
@@ -54,6 +60,8 @@ export interface InitializePageDataOptions {
   sandbox?: DeclaredSandbox | null;
   withOwner?: ((owner: Owner) => unknown) | null;
   withInitializedOwner?: ((owner: Owner) => unknown) | null;
+  beforeHandIn?: ((owner: Owner) => unknown) | null;
+  ready?: (() => Promise<unknown>) | null;
 }
 
 export async function initializePageData(
@@ -71,6 +79,8 @@ export async function initializePageData(
     sandbox = null,
     withOwner = null,
     withInitializedOwner = null,
+    beforeHandIn = null,
+    ready = null,
   }: InitializePageDataOptions = {},
 ): Promise<{ created: boolean; dataInitialized: boolean; creator: 'agent' | 'browser' }> {
   // Declared key groups: `tendril.json` "groups" as the CLI reads them, or the declarations themselves
@@ -150,12 +160,18 @@ export async function initializePageData(
     // governance, let `openLogPage` hand over ownership immediately in genesis so `agents: false`
     // groups start unkeyed (epoch 0) with zero key material ever created on the agent.
     const deferHandover = Boolean(paranoid || grantRole || access !== null || withOwner || provisionSandbox);
+    // A template's own work may need the host to have what was written before it, and the host takes
+    // grants on the page only once an agent has opened its log (server/src/log-service.ts `refuseOpenLog`)
+    const gather = !(withOwner || withInitializedOwner || paranoid || grantRole || publicAccess);
     const owner = await openNativePage(context, {
       // This session writes the page's first data and closes. It syncs when it writes, and does not ask
       // for news every two seconds meanwhile: where the live signal socket is out of reach, that polling
       // sent a slow authority write a second time and made the next one wait for it
       syncIntervalMs: 0,
       ...(provisionSandbox ? { deferInitialBindings: true } : {}),
+      ...(gather ? { gather } : {}),
+      // A log that is not gathered goes to the host as it is made
+      ...(ready ? { beforeOpen: ready } : {}),
       ...open,
       ...(deferHandover ? { deferHandover: true } : {}),
       imports,
@@ -164,6 +180,7 @@ export async function initializePageData(
       ...(privateLog === undefined ? {} : { privateLog }),
     });
     try {
+      if (!owner.handIn) await ready?.(); // a log that is there already
       created = owner.created;
       // A group is a topic of the log's genesis with readers of its own: a log made without a declared one cannot gain it
       const missing = declaredLabels.filter(label => owner.app.genesis.settings[label]?.readers === undefined);
@@ -185,7 +202,10 @@ export async function initializePageData(
         await saveInitialization();
         await withInitializedOwner(owner);
       }
+      if (owner.handIn) await (async () => { await beforeHandIn?.(owner); })().catch(() => {});
       await owner.finishHandover?.();
+      if (owner.handIn) await traceSpan('init:ready', async () => ready?.());
+      await traceSpan('init:hand-in', async () => owner.handIn?.({ closes: true }));
     } finally {
       await owner.close();
     }

@@ -7,6 +7,7 @@
 
 import { decodeAnyEntry, hexToBytes, readContents, readEntry, type LogEntry, type StoredLogEntry } from '@chronolog/peer-session';
 import { isAddressedToAgent } from '../../contract/agent-routing.ts';
+import { mayUsePage } from './assistant-access';
 import { activeGrant } from './accounts/oauth-data';
 import { pageAgents } from './agent-grants';
 import { selectedApplication } from './application';
@@ -346,8 +347,8 @@ async function accessHolds(t: Tendril, row: Subscription): Promise<boolean | nul
   let canRead = false;
   try { canRead = (JSON.parse(connection.capabilities) as { read?: unknown }).read !== false; } catch { /* unreadable capabilities allow nothing */ }
   if (!canRead || await pageLogParanoid(t)) return false;
-  const grant = await activeGrant(t.env, oauth, row.grant_id, row.account_id);
-  return grant !== null && grant.client_id === row.client_id && grant.scope.split(' ').includes('applications:read');
+  const [may, grant] = await Promise.all([mayUsePage(t, row.grant_id), activeGrant(t.env, oauth, row.grant_id, row.account_id)]);
+  return may && grant !== null && grant.client_id === row.client_id && grant.scope.split(' ').includes('applications:read');
 }
 
 async function deliver(t: Tendril, row: Subscription): Promise<void> {

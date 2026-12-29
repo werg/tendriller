@@ -26,6 +26,7 @@ import { checkReducerModule, liveReducerState, logBindings, publishReducers, typ
 import { readConversationReport, readPreparedConversationDeclaration, recordConversationDeclaration } from './conversation-delivery.ts';
 import type { Workspace, PageContext } from './workspace.ts';
 import type { BuildFiles, CollectInputs } from './page-derivation.ts';
+import type { buildPortableEncryptedPage as BuildPortableEncryptedPage, packageEncryptedPlanBuild as PackageEncryptedPlanBuild, warmPageBuilder as WarmPageBuilder } from './sandbox-build.ts';
 import type { composeWorkspacePage } from './source-layers.ts';
 import type { pageGroupDeclarations, pageGroupsCommand } from './page-groups.ts';
 export * from './template-registry.ts';
@@ -206,6 +207,20 @@ export interface PreparedBuild {
 export interface SetupPublication {
   prepare(): void;
   publish(session: PublishSession): Promise<void>;
+  /** Starts the build that `begin` needs. */
+  prepareBegin(): void;
+  /** Puts what nobody can open yet, the page's source and the private release of its app, into the new log's first writes. */
+  begin(session: PublishSession): Promise<void>;
+}
+
+type PageBuilder = ReturnType<typeof WarmPageBuilder>;
+
+/** An encrypted page's build: the app's files, and the public shell's. */
+interface EncryptedBuild {
+  readonly parts: Awaited<ReturnType<typeof BuildPortableEncryptedPage | typeof PackageEncryptedPlanBuild>>;
+  readonly inLog: boolean;
+  /** The public shell's files on the host, where they went there ahead. */
+  readonly stored?: Promise<PublishKit.StoredFiles | null>;
 }
 
 interface DomainModule {
@@ -554,6 +569,8 @@ export interface InitializeWorkspacePageOptions {
   signal?: AbortSignal;
   resume?: boolean;
   publication?: SetupPublication;
+  /** What has to hold before anything of the page's log is at its host; throws where it does not. */
+  ready?: () => Promise<unknown>;
 }
 
 /**
@@ -564,11 +581,11 @@ export interface InitializeWorkspacePageOptions {
 export async function initializeWorkspacePage(
   workspace: Workspace,
   slug: string,
-  { context, source, genesis = {}, signal, resume = false, publication }: InitializeWorkspacePageOptions = {},
+  { context, source, genesis = {}, signal, resume = false, publication, ready }: InitializeWorkspacePageOptions = {},
 ): Promise<Record<string, unknown>> {
   const resolved = source ?? await pageSource(workspace.root, slug);
   try {
-    return await initializePageSource(workspace, slug, { context, resolved, genesis, signal, publication });
+    return await initializePageSource(workspace, slug, { context, resolved, genesis, signal, publication, ready });
   } catch (error) {
     const { code, message } = (error ?? {}) as { code?: string; message?: string };
     if (!['APPLICATION_SCHEMA_INVALID', 'APPLICATION_SCHEMA_UNSUPPORTED'].includes(code ?? message ?? '')) throw error;
@@ -580,7 +597,7 @@ export async function initializeWorkspacePage(
 async function initializePageSource(
   workspace: Workspace,
   slug: string,
-  { context, resolved, genesis, signal, publication }: { context?: PageContext; resolved: PageSource; genesis: GenesisOptions; signal?: AbortSignal; publication?: SetupPublication },
+  { context, resolved, genesis, signal, publication, ready }: { context?: PageContext; resolved: PageSource; genesis: GenesisOptions; signal?: AbortSignal; publication?: SetupPublication; ready?: () => Promise<unknown> },
 ): Promise<Record<string, unknown>> {
   const page = context ?? await workspace.pageContext(slug, { signal });
   // Who anchors the page's log is fixed by its genesis: set it on the host before the log exists
@@ -618,6 +635,7 @@ async function initializePageSource(
   }
   const setupScript = resolveEntryPath(resolved.directory, 'setup');
   if (setupScript) {
+    await ready?.();
     const setup = await import(pathToFileURL(setupScript).href) as {
       initializePage(page: PageContext, options: Record<string, unknown>, publication?: SetupPublication): Promise<Record<string, unknown>>;
     };
@@ -646,7 +664,13 @@ async function initializePageSource(
   }
   const effectiveGroups = groupsConfig ?? domain.groups ?? null;
   const openOpts = typeof manifest?.worker === 'object' && manifest.worker?.derive ? { derive: manifest.worker.derive } : {};
-  const prepared = await prepareHost(page, { definition: domain.definition } as Parameters<typeof prepareHost>[1]);
+  if (browserFirst) await ready?.();
+  // The host learns the definition while the log is made on this device
+  const preparing = prepareHost(page, { definition: domain.definition } as Parameters<typeof prepareHost>[1]);
+  const allReady = () => Promise.all([preparing, ready?.()]);
+  allReady().catch(() => {}); // `initializePageData` hears of it, or the line after it
+  // (A page that anyone reads is published as it is, not sealed)
+  if (!browserFirst && (access ?? 'private') === 'private') void preparing.then(() => publication?.prepareBegin(), () => {}); // a build reads what the preparation records
   const initialized = await initializePageData(page, {
     imports: domain.imports,
     topics: domain.topics,
@@ -657,7 +681,10 @@ async function initializePageSource(
     ownerGrant,
     ...(access === undefined ? {} : { access }),
     paranoid,
+    ...(publication ? { beforeHandIn: async (owner: { session: unknown }) => { await preparing; await publication.begin(owner.session as PublishSession); } } : {}),
+    ready: allReady,
   } as Parameters<typeof initializePageData>[1]);
+  const [prepared] = await allReady();
   return { ...prepared, ...initialized };
 }
 
@@ -1092,7 +1119,14 @@ async function publishEncryptedPlan(
     derivation,
     sandbox,
     commitFiles,
-  }: { session?: PublishSession; target: PublicationTarget; privacy: PrivacyMeta; skipPublicShell?: boolean; derivation?: string | null; sandbox?: boolean; commitFiles?: CommitFiles },
+    built: given,
+    first = false,
+  }: {
+    session?: PublishSession; target: PublicationTarget; privacy: PrivacyMeta; skipPublicShell?: boolean; derivation?: string | null; sandbox?: boolean; commitFiles?: CommitFiles;
+    built?: EncryptedBuild;
+    /** The private release alone, among a new log's first writes: no shell names it yet, and nothing of the log is at the host. */
+    first?: boolean;
+  },
 ): Promise<Published> {
   if (!session || !privacy.privateLog) {
     throw failure('encrypted_publication_unsupported', 'Encrypted publication requires a connected session on a private log.');
@@ -1100,9 +1134,9 @@ async function publishEncryptedPlan(
   const { branch } = target;
   const group = await resolvePublicationGroup(session, target.group);
   const { paranoid } = privacy;
-  let built = null;
-  let inLog = false;
-  if (sandbox !== false) {
+  let built: EncryptedBuild['parts'] | null = given?.parts ?? null;
+  let inLog = given?.inLog ?? false;
+  if (!built && sandbox !== false) {
     const sandboxed = await tryInLogSandboxBuild({ session, plan, commitFiles, requireSandbox: sandbox === true });
     if (sandboxed) {
       const { packageEncryptedPlanBuild } = await import('./sandbox-build.ts');
@@ -1130,7 +1164,7 @@ async function publishEncryptedPlan(
     : null;
   const hasPublicShell = privacy.hasPublicShell ?? Boolean(existingReleases?.main?.files?.['shell.mjs']);
   // Confidential branch names stay in the encrypted log. The public shell is always on main.
-  const publishPublicShell = !skipPublicShell && (branch === 'main' || !hasPublicShell);
+  const publishPublicShell = !first && !skipPublicShell && (branch === 'main' || !hasPublicShell);
   if (publishPublicShell) await writePageOutput(plan.source.output, built.publicFiles);
   const published = await publishEncryptedPage(page, {
     session,
@@ -1143,6 +1177,7 @@ async function publishEncryptedPlan(
     group,
     branch,
     derivation,
+    ...(publishPublicShell && given?.stored ? { stored: await given.stored } : {}),
     runtime: inLog ? 'tendriller-page-build/v3-wasm' : 'tendriller-private-page-build/v1',
   } as Parameters<typeof publishEncryptedPage>[1]).catch(async (error: Error & { code?: string }) => {
     if (error?.code !== 'private_release_group_not_held') throw error;
@@ -1155,7 +1190,10 @@ async function publishEncryptedPlan(
       error,
     );
   }) as Published;
-  if (!paranoid) await checkpointSessionIfDue(session, { waitForFinalMs: 6_000 }).catch(() => {});
+  // The agent program that holds the page open makes the checkpoint by itself: the page works without it. A session of this command makes it here
+  if (!first && !paranoid && typeof session.extensions?.call === 'function') {
+    await session.extensions.call('log.checkpointSoon', []).catch(() => checkpointSessionIfDue(session, { waitForFinalMs: 6_000 })).catch(() => {});
+  }
   return {
     ...published,
     build: {
@@ -1426,10 +1464,15 @@ async function publishBuildPlan(
     signal,
     timings,
     built: preparedBuild,
-  }: BuildAndPublishOptions & { timings: Record<string, number>; built?: PreparedBuild },
+    encryptedBuild,
+    hasLog = false,
+  }: BuildAndPublishOptions & { timings: Record<string, number>; built?: PreparedBuild; encryptedBuild?: EncryptedBuild; hasLog?: boolean },
 ): Promise<Published> {
   const target = publicationTarget(plan, { branch, group, mode });
-  const probeLogId = async (): Promise<unknown> => (typeof page.host?.request === 'function'
+  // An agent that made the page's log recorded that; the host is asked about any other page
+  const madeHere = async () => typeof page.readPrivate === 'function'
+    && (await page.readPrivate('initialized.json', true).catch(() => null) as { creator?: unknown } | null)?.creator === 'agent';
+  const probeLogId = async (): Promise<unknown> => hasLog || await madeHere() || (typeof page.host?.request === 'function'
     ? ((await traceSpan('publish:log-probe', () => page.host.request('/log/page', { signal }))) as { logId?: unknown } | null)?.logId ?? null
     : null);
   const publishStandard = async (
@@ -1559,7 +1602,7 @@ async function publishBuildPlan(
       return result;
     }
     return timed(timings, 'publish', () => publishEncryptedPlan(workspace, page, plan, {
-      session: pubSession, target, privacy: privacy!, skipPublicShell, derivation, sandbox,
+      session: pubSession, target, privacy: privacy!, skipPublicShell, derivation, sandbox, ...(encryptedBuild ? { built: encryptedBuild } : {}),
     }));
   }, { signal });
 }
@@ -1627,11 +1670,20 @@ export async function initializeAndPublishWorkspacePage(
     publish = true,
     timings = {},
     confirm = null,
-  }: { context?: PageContext; genesis?: GenesisOptions; signal?: AbortSignal; resume?: boolean; publish?: boolean; timings?: Record<string, number>; confirm?: (() => Promise<void>) | null } = {},
+    builder,
+  }: { context?: PageContext; genesis?: GenesisOptions; signal?: AbortSignal; resume?: boolean; publish?: boolean; timings?: Record<string, number>;
+    /** Runs once the page has a log, before it is published. Of a promise of it nothing is at the host before that is kept. */
+    confirm?: (() => Promise<void>) | null | Promise<(() => Promise<void>) | null>;
+    /** Builds the first release (`warmPageBuilder`). Whoever made it closes it. */
+    builder?: Promise<PageBuilder | null> } = {},
 ) {
+  const hearing = Promise.resolve(confirm);
+  hearing.catch(() => {}); // `ready` hears of it
   const page = context ?? await workspace.pageContext(slug, { signal });
   let preparation: Promise<{ plan: BuildPlan; built?: PreparedBuild }> | undefined;
   let published: Published | undefined;
+  let encryptedBuild: Promise<EncryptedBuild | null> | undefined;
+  const paranoid = genesis?.paranoid === true;
   const publication: SetupPublication | undefined = publish ? {
     prepare() {
       preparation ??= (async () => {
@@ -1657,8 +1709,38 @@ export async function initializeAndPublishWorkspacePage(
       void preparation.catch(() => {});
     },
     async publish(session: PublishSession) {
-      if (confirm) return;
+      if (await hearing) return;
       await publishPrepared(async () => ({ session, detach: async () => {} }));
+    },
+    // Built while the setup waits for the host. The OS of a page being made can't build its first release: nothing of it is at the host yet
+    prepareBegin() {
+      publication!.prepare();
+      encryptedBuild ??= preparation!.then(async ({ plan }) => {
+        const target = publicationTarget(plan, {});
+        if (plan.mode !== 'bundle' || (!target.encrypted && !usesAutomaticPrivateRelease(plan, target))) return null;
+        const { buildPortableEncryptedPage } = await import('./sandbox-build.ts'), wasm = await builder;
+        return { parts: await traceSpan('build:private', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan, context: page, paranoid, ...(wasm ? { wasm } : {}) })), inLog: false };
+      });
+      encryptedBuild.catch(() => {}); // `begin` hears of it
+    },
+    // The publication after this finds these parts in the log and leaves them. So it also does them where
+    // they fail here, and says why
+    async begin(session: PublishSession) {
+      publication!.prepareBegin();
+      const { plan } = await preparation!, building = encryptedBuild;
+      const target = publicationTarget(plan, {}), built = await building;
+      if (!built) return;
+      const ownDir = plan.ownDir ?? plan.source?.directory;
+      if (ownDir && existsSync(ownDir)) await traceSpan('source:seed', () => seedInitialSourceRepo(session, ownDir));
+      const privacy = await readSessionPrivacyMeta(session);
+      if (!needsPrivateRelease(plan, target, privacy) || privacy.paranoid !== paranoid) { encryptedBuild = undefined; return; }
+      // The shell's files go to the host meanwhile: nothing names them before the shell's release does, after `confirm`
+      const { storePageFiles } = await importSharedKitModule<typeof PublishKit>(workspace.root, 'publish');
+      const stored = storePageFiles(page, built.parts.publicFiles).catch(() => null);
+      encryptedBuild = Promise.resolve({ ...built, stored });
+      await traceSpan('publish:private', () => publishEncryptedPlan(workspace, page, plan, {
+        session, target, privacy, sandbox: false, first: true, built,
+      }));
     },
   } : undefined;
   async function publishPrepared(attach?: Attach, { bootstrap = false } = {}) {
@@ -1667,12 +1749,14 @@ export async function initializeAndPublishWorkspacePage(
       return;
     }
     const { plan, built } = await preparation;
-    published = await publishBuildPlan(workspace, slug, page, plan, { attach, bootstrap, signal, timings, built });
+    const first = await encryptedBuild?.catch(() => null);
+    published = await publishBuildPlan(workspace, slug, page, plan, { attach, bootstrap, signal, timings, built, ...(first ? { encryptedBuild: first, hasLog: true } : {}) });
   }
   try {
-    const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context: page, genesis, signal, resume, publication })
+    const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context: page, genesis, signal, resume, publication, ready: () => hearing })
       .catch(error => alreadyInitialized(workspace, slug, genesis, error as NodeJS.ErrnoException, { signal })));
-    if (confirm) await timed(timings, 'confirm', confirm);
+    const heard = await hearing;
+    if (heard) await timed(timings, 'confirm', heard);
     if (publish && published === undefined) {
       await publishPrepared(undefined, { bootstrap: Boolean(genesis?.browserFirst && !(initialized as { dataInitialized?: unknown }).dataInitialized) });
     }
@@ -1725,7 +1809,20 @@ export interface CreatePageFromTemplateResult {
 /**
  * Create a page from a template in one call: host page, instance record, genesis, build and signed publication.
  */
-export async function createPageFromTemplate(
+export async function createPageFromTemplate(workspace: Workspace, options: CreatePageFromTemplateOptions = {}): Promise<CreatePageFromTemplateResult> {
+  let builder: Promise<PageBuilder> | undefined, ended = false;
+  try {
+    return await createFromTemplate(workspace, options, async () => {
+      if (ended) throw Error('The page was not made.');
+      return builder ??= import('./sandbox-build.ts').then(({ warmPageBuilder }) => warmPageBuilder(workspace.root));
+    });
+  } finally {
+    ended = true;
+    await builder?.then(started => started.close()).catch(() => {});
+  }
+}
+
+async function createFromTemplate(
   workspace: Workspace,
   {
     template: name,
@@ -1746,7 +1843,8 @@ export async function createPageFromTemplate(
     listen = null,
     confirm = null,
     signal,
-  }: CreatePageFromTemplateOptions = {},
+  }: CreatePageFromTemplateOptions,
+  startBuilder: () => Promise<PageBuilder>,
 ): Promise<CreatePageFromTemplateResult> {
   if (name === 'home') throw Object.assign(new Error('Home requires an account reservation. Run `tendril home init` for the owner setup link.'), { code: 'home_setup_required', exit: 64 });
   const timings: Record<string, number> = {};
@@ -1807,6 +1905,12 @@ export async function createPageFromTemplate(
     || resolveEntryFile(template.codeDirectory, 'domain') !== null
     || existsSync(join(template.codeDirectory, 'verified', 'app.release'));
   const grantRole = (publishOnly || !hasAgentModule) ? 'operator' : undefined;
+  // The host takes a while to make the page: what builds its first release (`prepareBegin`) starts meanwhile,
+  // once the request is on its way, since it keeps this process busy
+  const codeOf = (entry: string) => resolveEntryPath(template.codeDirectory, entry);
+  let builder: Promise<PageBuilder | null> | undefined;
+  const builds = publish && !genesis.browserFirst && (genesis.access ?? 'private') === 'private' && codeOf('domain') && !codeOf('setup') && !codeOf('build') && !codeOf('publish');
+  const onRequested = () => { builder = new Promise<void>(resolve => { setTimeout(resolve, 50); }).then(startBuilder).catch(() => null); };
   const page = await timed(timings, 'create', () => workspace.createPage(slug, {
     name: (title || template.manifest.title).slice(0, 200),
     ...(grantRole ? { role: grantRole } : {}),
@@ -1815,7 +1919,7 @@ export async function createPageFromTemplate(
     ...((themeColor ?? template.manifest.page.themeColor) ? { theme_color: themeColor ?? template.manifest.page.themeColor } : {}),
     ...(pageAgentHandle !== undefined ? { agent_handle: pageAgentHandle } : {}),
     ...(pageAgentBio !== undefined ? { agent_bio: pageAgentBio } : {}),
-  }, { signal }));
+  }, { signal, ...(builds ? { onRequested } : {}) }));
   const instance: PageInstance = prior ?? {
     format: INSTANCE_FORMAT,
     template: template.name,
@@ -1843,22 +1947,27 @@ export async function createPageFromTemplate(
     params: instance.params,
     ...(instance.session ? { session: instance.session } : {}),
   };
-  let listening = listen ? await timed(timings, 'listen', () => listen({ ...page, slug }, { publishOnly: Boolean(grantRole) })) : null;
+  let listening = null as Listening | null;
+  // The page is made on this device meanwhile. Nothing of its log goes to the host before this agent is known to listen
+  const listens = listen ? timed(timings, 'listen', () => listen({ ...page, slug }, { publishOnly: Boolean(grantRole) })) : null;
   const heard = async (): Promise<void> => { if (listening && confirm) listening = await confirm({ ...page, slug }, listening); };
-  const before = Boolean(confirm) && listening?.state === 'open' && !genesis.browserFirst;
-  const { initialized, published } = await initializeAndPublishWorkspacePage(workspace, slug, { context, genesis, signal, resume: true, publish, timings, confirm: before ? heard : null });
-  if (!before) await heard();
+  const hearing = (async () => {
+    listening = await listens;
+    return confirm && listening?.state === 'open' && !genesis.browserFirst ? heard : null;
+  })();
+  const { initialized, published } = await initializeAndPublishWorkspacePage(workspace, slug, { context, genesis, signal, resume: true, publish, timings, confirm: hearing, ...(builder ? { builder } : {}) });
+  if (!await hearing) await heard();
   if (session) await context.savePrivate?.(CREATION_FINISHED, { template: template.name });
   const effectiveAccess = ((initialized as { access?: TemplateAccess }).access ?? genesis?.access);
   const publicAccess = isPublicAccess(effectiveAccess);
   const accessField = publicAccess ? { access: effectiveAccess } : {};
-  const hearing = listening ? { listening } : {};
+  const heardBy = listening ? { listening } : {};
   const first = listening?.next ? `${listening.next} ` : '';
   if (!publish) {
     return {
       ...result,
       ...accessField,
-      ...hearing,
+      ...heardBy,
       creator: (initialized as { creator?: unknown }).creator,
       timings: { ...timings, total: Math.round(performance.now() - started) },
       next: `tendril page publish ${slug}`,
@@ -1876,7 +1985,7 @@ export async function createPageFromTemplate(
     publicationId: sent.publicationId ?? sent.publicPublicationId,
     version: sent.version ?? sent.publicVersion,
     timings,
-    ...hearing,
+    ...heardBy,
     conversationDelivery,
     next: first + (publicAccess
       ? `${publicUrlGuidance({ access: effectiveAccess, bareUrl, hasOpenUrl: Boolean(page.open_url) })} Keep tendril agent run running: it admits the owner's browser and serves this page; it picks up the new page by itself.`

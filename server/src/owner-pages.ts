@@ -91,10 +91,15 @@ export async function createOwnerPage(
     activitySummary?: string;
     publicRead?: boolean;
     useApp?: { from: string; log: string; config?: string };
+    /** An assistant connected to the account makes it: all of the account's assistants may use it (assistant-access.ts). */
+    madeByAssistant?: boolean;
   } = {},
 ): Promise<AllocatedOwnerPage> {
   if (!env.ACCOUNTS) throw new HttpError(503, 'unavailable', 'Accounts database is not configured');
   if (options.applicationId !== undefined && !/^[0-9a-f]{64}$/.test(options.applicationId)) throw new HttpError(400, 'application_id_invalid');
+
+  // The index names it from the start: an assistant asks for a page by it
+  const applicationId = options.applicationId ?? Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, '0')).join('');
 
   for (let attempt = 0; attempt < 3; attempt++) {
     const id = newTendrilId();
@@ -126,9 +131,9 @@ export async function createOwnerPage(
       if (attempt === 0) await quotaCheckOnCreate(env, accountId);
       // At the active-page limit the least recently active idle page is archived first.
       await reserveActiveSlot(env, accountId, () => env.ACCOUNTS.prepare(
-        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, open_readers, summary_json)
-          VALUES (?, ?, NULL, NULL, ?, ?, 'ad_hoc', ?, ?, ?, ?, ?)`,
-      ).bind(id, accountId, now, now, (options.name ?? 'New Page').slice(0, 100), now, options.applicationId ?? null, options.publicRead === true ? 1 : 0, options.copyFrom ? JSON.stringify({ parent_id: options.copyFrom.id }) : null).run());
+        `INSERT INTO tendrils (id, owner_account, intended_owner, creator_ip, created_at, claimed_at, lifetime, name, last_active_at, application_id, open_readers, summary_json, made_by_assistant)
+          VALUES (?, ?, NULL, NULL, ?, ?, 'ad_hoc', ?, ?, ?, ?, ?, ?)`,
+      ).bind(id, accountId, now, now, (options.name ?? 'New Page').slice(0, 100), now, applicationId, options.publicRead === true ? 1 : 0, options.copyFrom ? JSON.stringify({ parent_id: options.copyFrom.id }) : null, options.madeByAssistant === true ? 1 : 0).run());
       indexed = true;
 
       const acctPref = await env.ACCOUNTS.prepare('SELECT default_paranoid FROM accounts WHERE id = ?')
@@ -142,7 +147,7 @@ export async function createOwnerPage(
         },
         body: JSON.stringify({
           name: options.name ?? 'New Page',
-          ...(options.applicationId ? { applicationId: options.applicationId } : {}),
+          applicationId,
           ...(options.forkHandoff ? { forkHandoff: options.forkHandoff } : {}),
           ...(options.icon ? { icon: options.icon } : {}),
           ...(options.theme_color ? { theme_color: options.theme_color } : {}),

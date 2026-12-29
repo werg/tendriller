@@ -217,3 +217,14 @@ test('a cancelled signal stops before any record or request', async () => {
   assert.equal(f.files.size, 0);
   assert.equal(f.calls.create.length, 0);
 });
+
+test('an identity made for the page is not looked for on the host, and one that was given is', async () => {
+  for (const [application, times] of [[undefined, 0], [{ id: other }, 1]] as const) {
+    const f = fixture(), sent: number[] = [];
+    let listings = 0;
+    f.client.pages.all = async function* () { listings++; };
+    await f.create({ ...(application ? { application } : {}), onRequested: () => { sent.push(f.calls.create.length); } });
+    assert.equal(listings, times);
+    assert.deepEqual(sent, [1], 'the request was on its way');
+  }
+});
