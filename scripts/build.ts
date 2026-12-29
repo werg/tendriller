@@ -1316,6 +1316,20 @@ const noNodeDynamicImports: Plugin = {
   },
 };
 
+/**
+ * V8 keeps a script that holds any character beyond Latin-1 at two bytes for each of its characters.
+ * esbuild escapes them in code, but copies the licences at the end as they are.
+ */
+function writeOneByteScript(path: string): void {
+  const script = readFileSync(path, 'utf8');
+  const licences = script.lastIndexOf('/*! Bundled license information:');
+  const wide = /[^\0-\xff]/gu;
+  const code = licences < 0 ? script : script.slice(0, licences);
+  const found = code.match(wide);
+  if (found) throw new Error(`${path} holds ${found.length} characters beyond Latin-1 (${found[0]}), which doubles the memory its text takes`);
+  if (licences >= 0) writeFileSync(path, code + script.slice(licences).replace(wide, c => `U+${c.codePointAt(0)!.toString(16)}`));
+}
+
 async function buildEngine(): Promise<void> {
   mkdirSync(join(dist, 'engine'), { recursive: true });
   // The engine binds the exact Chronolog session package its Worker is compiled from.
@@ -1362,7 +1376,11 @@ async function buildEngine(): Promise<void> {
     external: ['cloudflare:workers'],
     metafile: true,
     logLevel: 'warning',
+    // The script's own text counts towards a Worker's 128 MB, which its pages share. Names stay, for stack traces
+    minifyWhitespace: true,
+    charset: 'ascii',
   });
+  writeOneByteScript(join(dist, 'engine/worker.mjs'));
   assertNoCompiler([join(dist, 'engine/worker.mjs')], root);
   if (JSON.stringify(sessionSnapshot()) !== JSON.stringify(session)) {
     throw new Error('Session package changed while building the Worker');
