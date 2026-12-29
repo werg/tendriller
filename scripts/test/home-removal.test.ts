@@ -1117,3 +1117,20 @@ test('a private page only the removed device had opened: the person’s other de
   await add(mine.app, 'after');
   assert.deepEqual(texts(mine.app), ['before', 'after']);
 });
+
+test('where several people approve, two removals at one page at once put the new Home key to them once', { timeout: 120_000 }, async () => {
+  const { world, phone, laptop, lost, others: [tablet], asked, remove } = await quorumPage([TABLET]);
+  await remove(laptop.app.publicKeyHex, lost.map(d => d.app.id));
+  // As the second removal puts the new key to them, the first goes on as well, as Home's own resume of it does
+  let holding = false, other: Promise<unknown> | undefined;
+  world.state.before = async (method, id) => {
+    if (holding || id !== 'pagepagepage' || method !== 'submitEntries' || (await asked()).length > 0 || holding) return;
+    holding = true;
+    other = phone.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
+    await new Promise(done => setTimeout(done, 1_500));
+  };
+  await remove(tablet.home.app.publicKeyHex, [tablet.page.app.id]);
+  assert.ok(other, 'the second removal asked them');
+  await other;
+  assert.equal((await asked()).length, 1);
+});

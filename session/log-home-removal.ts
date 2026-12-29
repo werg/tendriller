@@ -590,10 +590,10 @@ export function homeRemovalExtensions(
           // Several of the person's devices may be at it, each with new secrets for Home: act by those Home has at this moment
           set(
             pageId,
-            await inStep(
+            await inTurn(pageId, () => inStep(
               async () => clean(activeRecord, pageId, at.summaries.get(pageId) as PageAccessSummary, known, homeDone && inboxSeed() !== null ? await presentInbox() : null, again),
               async () => { await app.sync(); at.summaries.set(pageId, await routes.json(pageId, 'access')); },
-            ),
+            )),
           );
         } catch (error) { set(pageId, { state: 'open', ...reasonOf(error) }); }
       });
@@ -607,6 +607,14 @@ export function homeRemovalExtensions(
       // Cut off from a page: the next opening of Home tries by itself, as it does when it was closed midway
       await note(device, { open: homeDone && !open.some(p => p.reason === 'unreachable') ? open.slice(0, MAX_OPEN) : null });
     } catch (error) { at.home = { state: 'open', ...reasonOf(error) }; }
+  }
+
+  // One removal's run at a page at a time: two at once would each put the same new key to its approvers
+  const turns = new Map<string, Promise<unknown>>();
+  function inTurn<T>(pageId: string, work: () => Promise<T>): Promise<T> {
+    const done = (turns.get(pageId) ?? Promise.resolve()).then(work);
+    turns.set(pageId, done.catch(() => {}));
+    return done;
   }
 
   /** Go through what is left, and answer how it stands. */
