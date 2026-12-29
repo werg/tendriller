@@ -18,6 +18,7 @@ import {
 } from '../../session/sandbox-build.ts';
 import { handleStdioMcpMessage } from '../../tools/cli/lib/mcp-stdio.ts';
 import type { AttachedSession } from '../../tools/cli/lib/agent.ts';
+import { buildPageFiles } from '../../contract/page-build.ts';
 import { fake } from './helpers/fake.ts';
 
 const { createOs } = await importWasmOsModule('os.mjs') as {
@@ -117,6 +118,10 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     assert.equal(built.lint?.ok, true);
     assert.deepEqual(built.lint?.builtins, ['chronolog:sqlite']);
     assert.ok(built.treeRoot?.startsWith('cas:sha256-'));
+    // The host builds from the files alone, with no OS (`contract/page-build.ts`): it is the same page
+    const alone = await buildPageFiles(new WebAssembly.Module(builderBytes), new Map(Object.entries(pageFiles).map(([path, text]) => [path, new TextEncoder().encode(text)])), { importmap: sdk.importmap });
+    assert.deepEqual(alone.problems, []);
+    assert.equal(alone.built?.treeRoot, built.treeRoot);
     const unknown = await buildPageOnSandbox(app, {
       topic: 'os/commons',
       pageDir: '/mnt/demo',
