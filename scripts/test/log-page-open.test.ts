@@ -4,7 +4,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { LogApplicationSession, LogSession, MemoryBytesStore, createBuiltinRuntime, encodeLogWire } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { onTimeline } from '../../session/timeline.ts';
 import type { PageStepFailure } from '../../session/log-page.ts';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys, type TestPage } from './helpers/log-page-host.ts';
@@ -349,24 +348,23 @@ test('a warm open the host answers for another account opens one session, signed
   assert.equal(owner.app.genesis.creatorAccountId, 'acct:owner', 'the page\'s creator owns it as its account');
   await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
   await owner.app.close();
-  const sandbox = new QuickJsSandbox({ builtins });
   const { result: guest, opened } = await countingSessions(() =>
-    openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:guest'), builtins, sandbox, syncIntervalMs: 0 }));
+    openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:guest'), builtins, syncIntervalMs: 0 }));
   try {
     assert.equal(opened(), 1, 'one session per page open');
     assert.equal(guest.accountId, 'acct:guest', 'the page is open as the account the host names');
     assert.equal(guest.app.identity, guest.identity, 'the session holds the device keys the open returns');
     const done = await writeOutcome(guest, 'after sign-in');
-    assert.equal(done.outcome, 'accepted', `the page folds with its sandbox (${done.rejectionCode ?? ''})`);
+    assert.equal(done.outcome, 'accepted', `the page folds (${done.rejectionCode ?? ''})`);
     assert.deepEqual((guest.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept', 'after sign-in']);
   } finally {
     await guest.app.close();
   }
 });
 
-test('a warm open of a log the page replaced opens the page\'s log and keeps its one sandbox alive', { timeout: 120_000 }, async () => {
+test('a warm open of a log the page replaced opens the page\'s log, and goes on folding', { timeout: 120_000 }, async () => {
   // The device kept one log; the page's host now names another (the page was reset). The session
-  // opened from what it kept is closed, and its close must not dispose the sandbox the page goes on using
+  // opened from what it kept is closed, and the page goes on in its own
   const builtins = createBuiltinRuntime();
   const store = new MemoryBytesStore();
   const before = pageHost();
@@ -376,13 +374,12 @@ test('a warm open of a log the page replaced opens the page\'s log and keeps its
   const host = pageHost();
   const other = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await other.app.close();
-  const sandbox = new QuickJsSandbox({ builtins });
-  const page = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, sandbox, syncIntervalMs: 0 });
+  const page = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   try {
     assert.equal(page.app.logId, host.logId);
     assert.notEqual(page.app.logId, old.app.logId);
     const done = await writeOutcome(page, 'on the new log');
-    assert.equal(done.outcome, 'accepted', `the page folds with its sandbox (${done.rejectionCode ?? ''})`);
+    assert.equal(done.outcome, 'accepted', `the page folds (${done.rejectionCode ?? ''})`);
     assert.deepEqual((page.app.topic('notes') as NoteItem[]).map(n => n.text), ['on the new log']);
   } finally {
     await page.app.close();

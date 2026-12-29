@@ -25,9 +25,11 @@ const ENTRY = `
 import './server/src/mldsa65.ts';
 import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { provideQuickJsWasm } from '@chronolog/peer-session/worker';
 import { LogService, MemoryBytesStore, createBuiltinRuntime, createLogIdentity, createLogServiceHandler, decodeLogValue, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { openLogPage } from './session/log-page.ts';
+
+provideQuickJsWasm(async () => quickJsWasm);
 
 const REDUCER = \`
 import { openDb } from 'chronolog:sqlite';
@@ -72,7 +74,7 @@ export default {
       const page = await openLogPage({
         base: 'https://page.test/', store: new MemoryBytesStore(), fetch, signals: false, syncIntervalMs: 0,
         imports: { 'app/inventory': REDUCER }, topics: { inventory: { module: 'app/inventory' } },
-        builtins, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }),
+        builtins,
         pageInfo: async () => ({ logId, issuerPublicKeyHex: sequencer.publicKeyHex, anchorKeyHex: sequencer.publicKeyHex, finality: 'host', accountId: 'acct:owner', role: 'owner' }),
         attest: async deviceHex => service.issueJoinAttestation(logId, { deviceHex, accountId: 'acct:owner', issuedAtMs: Date.now() }),
         homeSeal: async () => null, inviteEmail: async () => null, stateDefinition: async () => {},

@@ -8,8 +8,8 @@ import { inDO, req } from './helpers';
 import { teamExists } from '../src/team-releases';
 import { TeamLogs } from '../src/release-log';
 import { connectLogService } from '@chronolog/peer-session/log-service';
-import { computeCasHash, encodeCasNode, QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import { computeCasHash, encodeCasNode } from '@chronolog/peer-session/kernel';
+import '../src/quickjs';
 import { readVerifiedReleaseChannel, readVerifiedReleaseContent } from '../../session/release-channel.ts';
 import { putBlobDag } from '@chronolog/peer-session/kernel';
 
@@ -70,7 +70,7 @@ it('only the linked owner can enable, rotate and pause hosted release logs', asy
     const clock = await inDO(id, t => t.now());
     return readVerifiedReleaseChannel(
       { logId, logUrl: base + '/_tendril/log', viewName },
-      { keys: ['*'], fetcher: (url: string | URL | Request, init?: RequestInit) => req(String(url), init), sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }), now: () => clock },
+      { keys: ['*'], fetcher: (url: string | URL | Request, init?: RequestInit) => req(String(url), init), now: () => clock },
     );
   };
   // Simulate process loss after the signed catalog, before the state update.
