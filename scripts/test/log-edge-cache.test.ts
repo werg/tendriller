@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { get } from 'node:http';
+import { resolve } from 'node:path';
+import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import { build } from 'esbuild';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+
+// A Worker around the edge cache of the log's answers: what `load` gives is compressed as Chronolog
+// compresses a large answer, and says which load it was.
+const worker = `
+import { readLogPull } from './server/src/log-edge.ts';
+import { encodeLogWire } from '@chronolog/peer-session/log-service';
+let loads = 0;
+const answer = () => {
+  const plain = new Uint8Array(5000).fill(7); plain[0] = 0; plain[1] = ++loads;
+  return new Response(new Blob([plain]).stream().pipeThrough(new CompressionStream('gzip')), {
+    headers: { 'content-encoding': 'gzip', 'content-type': 'application/octet-stream', 'cache-control': 'public, max-age=60' }, encodeBody: 'manual' });
+};
+export default { fetch() {
+  const url = new URL('https://page.test/_tendril/log/boot');
+  url.searchParams.set('a', encodeLogWire([{ logId: 'log' }]));
+  return readLogPull('https://page.test', 'page', 'key', url, '', undefined, async () => answer(), 'log', true);
+} };`;
+
+test('a compressed boot answer served from the edge cache is compressed once, as the first one was', async t => {
+  const bundle = await build({ stdin: { contents: worker, resolveDir: resolve(import.meta.dirname, '../..'), loader: 'ts' },
+    bundle: true, write: false, format: 'esm', platform: 'browser', conditions: ['workerd', 'worker', 'browser', 'import', 'default'], external: ['module', 'node:*'] });
+  const host = new Miniflare(convertV4MiniflareOptions({ modules: true, compatibilityDate: '2026-06-01', script: bundle.outputFiles[0]!.text }));
+  t.after(() => host.dispose());
+  const url = await host.ready;
+  const fetched = () => new Promise<Buffer>((done, fail) => get(url, { headers: { 'accept-encoding': 'gzip' } }, res => {
+    const parts: Buffer[] = [];
+    res.on('data', part => parts.push(part));
+    res.on('end', () => done(Buffer.concat(parts)));
+  }).on('error', fail));
+  for (const which of ['the first', 'the cached one']) {
+    const plain = gunzipSync(await fetched());
+    assert.deepEqual([plain.length, plain[0], plain[1]], [5000, 0, 1], which);
+  }
+});

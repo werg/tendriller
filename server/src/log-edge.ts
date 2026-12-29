@@ -58,6 +58,14 @@ async function pullKey(base: string, pageId: string, pageKey: string, url: URL, 
   return new Request(new URL(`/_tendril/_log-pulls/v1/${encodeURIComponent(pageId)}/${await sha256Hex(pageKey)}/${op}${url.search}`, base));
 }
 
+/**
+ * An answer from the edge cache, given on as it is stored. One that was kept compressed still says so:
+ * without `manual` the Worker compresses it a second time, and the reader undoes only one.
+ */
+function fromCache(hit: Response): Response {
+  return hit.headers.has('content-encoding') ? new Response(hit.body, { status: hit.status, headers: hit.headers, encodeBody: 'manual' }) : hit;
+}
+
 /** Drop the edge-cached public cold-start `boot` entry for this page after a write lands. */
 export async function invalidateLogBoot(base: string, pageId: string, logId: string | null): Promise<void> {
   if (!logId) return;
@@ -144,7 +152,7 @@ export async function readLogPull(
     }
     try {
       const hit = await (await caches.open(PULL_CACHE)).match(key);
-      if (hit?.status === 200) return hit;
+      if (hit?.status === 200) return fromCache(hit);
     } catch { /* use the protocol handler */ }
     return load();
   }
@@ -158,7 +166,7 @@ export async function readLogPull(
     try {
       cache = await caches.open(PULL_CACHE);
       const hit = await cache.match(key);
-      if (hit?.status === 200) return hit;
+      if (hit?.status === 200) return fromCache(hit);
     } catch { return load(); }
     const res = await load();
     // An intervening write invalidates an older in-flight boot as well.
