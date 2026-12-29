@@ -763,3 +763,58 @@ test('a page made while its owner has a Home is linked to it in the request that
   assert.equal(host.homeSeal, seal);
   assert.equal(opened.app.keyrings({ scope: 'home' }).length, 1);
 });
+
+test('a new Home takes its person’s choice while its programs are still on their way, and has them all once it is bound', { timeout: 60_000 }, async () => {
+  const host = pageHost(), builtins = createBuiltinRuntime();
+  /** A host that takes no program until `send`; while `gone`, this device reaches no host. */
+  let send = (): void => {}, gone = false;
+  const wait = (): Promise<void> => new Promise<void>(resolve => { send = resolve; });
+  let sent = wait();
+  const open = (store: MemoryBytesStore, at = host): Promise<TestPage> => {
+    const asOwner = at.fetchAs('acct:owner');
+    return openLogPage({ base: BASE, store, imports, topics, builtins, syncIntervalMs: 0, bindLater: true, fetch: async (input: string | URL | Request, init?: RequestInit) => {
+      const path = new URL(input instanceof Request ? input.url : input).pathname;
+      if (path.endsWith('/putContent')) await sent;
+      if (gone) throw new TypeError('Failed to fetch');
+      const answer = await asOwner(input, init);
+      return path === '/_tendril/log/page' ? Response.json({ ...await answer.json() as object, home: true }) : answer;
+    } });
+  };
+  const store = new MemoryBytesStore();
+  const first = await open(store);
+  assert.equal(first.created, true);
+  assert.equal(first.app.isMember(), true);
+  const bindings = (page: TestPage): string[] => [...page.app.session.authority.latest().registers.bindings.keys()];
+  assert.deepEqual(bindings(first), [], 'no topic is bound yet');
+  const saved: string[] = [];
+  const home = homeExtensions(first.app, { identity: first.identity, backup: fake(async (input?: BackupInput) => {
+    if (!input) return { accountStorage: true, passkeyStorage: true, hosted: saved.length > 0, passkey: false };
+    saved.push(input.action);
+    return { saved: true };
+  }) });
+  await home.methods['homeRecovery.enable']('cd'.repeat(32), { hosted: true });
+  assert.deepEqual(saved, ['save-hosted']);
+  assert.deepEqual(bindings(first), []);
+
+  // The person leaves before the programs are there: the next open puts them on the log
+  gone = true;
+  send();
+  await first.app.close();
+  await assert.rejects(first.bound);
+  gone = false;
+  const again = await open(store);
+  assert.equal(again.created, false);
+  await again.bound;
+  assert.deepEqual(bindings(again).sort(), Object.keys(topics).sort());
+  assert.equal((await admissionExtensions(again.app).methods['admission.state']()).homeRecoveryEnabled, true);
+  await again.app.close();
+
+  // One that stays has them once it is bound
+  sent = wait();
+  const stays = await open(new MemoryBytesStore(), pageHost());
+  assert.deepEqual(bindings(stays), []);
+  send();
+  await stays.bound;
+  assert.deepEqual(bindings(stays).sort(), Object.keys(topics).sort());
+  await stays.app.close();
+});
