@@ -21,6 +21,7 @@ import { MCP_APP_INBOX_URI, MCP_APP_MIME_TYPE, renderTendrillerMcpAppHtml } from
 import { serviceIdentity } from './service-identity';
 import { browserIdentity, ensureOAuthSchema, redirect } from './accounts/oauth-data';
 import { inspectAccessToken } from './accounts/oauth-tokens';
+import { clientLabel } from './accounts/oauth-open-clients';
 import { base64url } from './accounts/oauth-support';
 import { accountNav, renderShell, servicePage } from './accounts/ui';
 import { copyAttrs, renderCopyText, SITE_COPY } from './site-copy';
@@ -1032,16 +1033,16 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     const showMcpSection = Boolean(config && config.issuer === url.origin);
     let mcpPages: Array<{ label: string; handle: string; clientName: string }> = [];
     if (showMcpSection && config) {
-      const rows = await env.ACCOUNTS.prepare(`SELECT c.page_id,c.grant_id,c.handle,c.label,g.client_id
+      const rows = await env.ACCOUNTS.prepare(`SELECT c.page_id,c.grant_id,c.handle,c.label,g.client_id,g.client_name,g.client_callback
         FROM mcp_connections c
         JOIN integration_oauth_grants g ON g.id=c.grant_id
         JOIN tendrils t ON t.id=c.page_id
         WHERE c.account_id=? AND ${MAY_USE} AND t.state='active' AND g.revoked_at IS NULL AND g.expires_at>?
-        ORDER BY c.page_id LIMIT 50`).bind(owner.id, Date.now()).all<{ page_id: string; grant_id: string; handle: string; label: string; client_id: string }>();
+        ORDER BY c.page_id LIMIT 50`).bind(owner.id, Date.now()).all<{ page_id: string; grant_id: string; handle: string; label: string; client_id: string; client_name: string | null; client_callback: string | null }>();
       mcpPages = rows.results.map(row => ({
         label: row.label,
         handle: row.handle,
-        clientName: config.clients.find(c => c.id === row.client_id)?.name ?? row.client_id,
+        clientName: clientLabel(config, row),
       }));
     }
     const external = await renderAccountExternalConnectionsSection(env, owner.id);

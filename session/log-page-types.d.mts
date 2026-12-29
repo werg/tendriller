@@ -57,6 +57,8 @@ export interface PageLogInfo {
   readonly homeInbox?: string | null;
   readonly homeLogId?: string | null;
   readonly homeSeal?: HomeSealRef | null;
+  /** The owner's Home has no inbox key yet but is being set up: the page asks again while it stays open. */
+  readonly homeComing?: boolean;
   /** The team's roster log, on a team's page or its Home. */
   readonly rosterLogId?: string | null;
   readonly ownerTeamId?: string | null;

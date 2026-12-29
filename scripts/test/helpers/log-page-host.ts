@@ -91,6 +91,7 @@ export interface PageHost {
   claim(account: string): void;
   readonly logId: string | null;
   setHomeInbox(key: string | null): void;
+  setHomeComing(coming: boolean): void;
   readonly homeSeal: HomeSeal | null;
 }
 
@@ -110,6 +111,8 @@ export function pageHost({ owner = 'acct:owner' }: PageHostOptions = {}): PageHo
   const invitedGuests = new Map<string, unknown>();
   // The owner's Home inbox key (set by a test) and the page's Home seal the host keeps
   let homeInbox: string | null = null;
+  // Whether the host says that the owner's Home is on its way (server/src/host-keys.ts `homeComing`)
+  let homeComing = false;
   const homeSeal = homeSealSlot();
   const commitIndex = new Map<string, unknown>();
   const fetchAs = (account: string | null, { role }: { role?: string } = {}) => async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
@@ -129,7 +132,7 @@ export function pageHost({ owner = 'acct:owner' }: PageHostOptions = {}): PageHo
         finality: 'host' as const,
         accountId: account,
         role: role ?? (account === owner ? 'owner' : account ? 'guest' : null),
-        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'courier' })), homeInbox, homeSeal: homeSeal.hint() } : {}),
+        ...(account === owner ? { agents: [...agents].map(accountId => ({ accountId, role: managers.has(accountId) ? 'admin' : 'courier' })), homeInbox, homeSeal: homeSeal.hint(), ...(homeComing ? { homeComing } : {}) } : {}),
         ...(account && invitedGuests.has(account) ? { invite: invitedGuests.get(account) } : {}),
       });
     }
@@ -213,6 +216,7 @@ export function pageHost({ owner = 'acct:owner' }: PageHostOptions = {}): PageHo
     claim: (account: string) => { claimedBy = account; },
     get logId() { return logId; },
     setHomeInbox: (key: string | null) => { homeInbox = key; },
+    setHomeComing: (coming: boolean) => { homeComing = coming; },
     get homeSeal() { return homeSeal.seal; },
   };
 }
