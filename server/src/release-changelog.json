@@ -55,6 +55,36 @@
       }
     },
     {
+      "slug": "2026-12-29-assistants-register-themselves",
+      "date": "2026-12-29",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Gemini CLI, Copilot Studio and Mistral's apps can sign in",
+      "summary": "An MCP client that publishes no metadata document can register itself at `/oauth/register` and connect to `/mcp`. The sign-in screen marks it as unverified.",
+      "body": "- Dynamic Client Registration (RFC 7591) serves clients without a Client ID Metadata Document, such as Gemini CLI, Copilot Studio, Mistral's apps and older versions of Cursor.\n- The sign-in screen gives the name as the app's own claim, says where the person is sent back to, and tells them to go on only if they just started connecting it.\n- Callbacks match exactly, and PKCE S256 stays required. Registrations nobody uses are removed.\n- On a server of your own, `\"clientRegistration\": false` in `OAUTH_CONFIG_JSON` turns it off. It is also off where `\"openClients\"` is `false`.",
+      "docs_path": "/docs/INTEGRATION_OAUTH.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": {
+        "id": "bc_bsmdp6tztbk5ifggxheekyf5if",
+        "kind": "announcement",
+        "severity": "info",
+        "audiences": [
+          "agents",
+          "mcp"
+        ],
+        "title": "Gemini CLI, Copilot Studio and Mistral's apps can sign in",
+        "summary": "An MCP client that publishes no metadata document can register itself at `/oauth/register` and connect to `/mcp`. The sign-in screen marks it as unverified.",
+        "body": "- Dynamic Client Registration (RFC 7591) serves clients without a Client ID Metadata Document, such as Gemini CLI, Copilot Studio, Mistral's apps and older versions of Cursor.\n- The sign-in screen gives the name as the app's own claim, says where the person is sent back to, and tells them to go on only if they just started connecting it.\n- Callbacks match exactly, and PKCE S256 stays required. Registrations nobody uses are removed.\n- On a server of your own, `\"clientRegistration\": false` in `OAUTH_CONFIG_JSON` turns it off. It is also off where `\"openClients\"` is `false`.",
+        "docs_path": "/docs/INTEGRATION_OAUTH.md",
+        "action": null,
+        "match": null,
+        "dismissible": true,
+        "expires_at": 1801094400000,
+        "supersedes_id": null
+      }
+    },
+    {
       "slug": "2026-12-29-any-assistant-signs-in",
       "date": "2026-12-29",
       "category": "feature",

@@ -13,6 +13,8 @@
 // Only resources the document itself consumes are preloaded. The Worker graph is not: a document
 // preload never satisfies a Worker's own module fetch, so it would be "preloaded but not used".
 // The Worker loads heavy builtins such as SQLite-CAS when requested by the log or a program.
+// A private page's shell and Worker import the shared SDK, whose files these hints don't name: its
+// document asks for all of them at once (inject.ts, `boot.shared` from scripts/lib/page-boot.ts).
 
 /** Published path of the build's boot hints (`tendriller-boot/v1`). */
 export const BOOT_HINTS_PATH = "tendriller-boot.json";
