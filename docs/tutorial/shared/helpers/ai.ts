@@ -37,17 +37,6 @@ export interface PageAiOptions {
   readonly fetch?: PageAiFetch;
 }
 
-export interface PageAiImageInput {
-  readonly prompt: string;
-  readonly negativePrompt?: string;
-  readonly width?: number;
-  readonly height?: number;
-  readonly steps?: number;
-  readonly seed?: number;
-  readonly model?: string;
-  readonly provider?: string;
-}
-
 export interface PageAiEmbedOptions extends PageAiCallOptions {
   readonly model?: string;
   readonly provider?: string;
@@ -202,11 +191,6 @@ export function createPageAi(options: PageAiOptions = {}) {
     /** Run a structured decision / classification model (`choice`, `bool`, or `score`). */
     decide(input: Record<string, unknown>, callOpts?: PageAiCallOptions) {
       return post('decide', input, callOpts);
-    },
-
-    /** Generate an image (`imageBase64` + `dataUrl`). */
-    image(input: PageAiImageInput, callOpts?: PageAiCallOptions) {
-      return post('image', input as unknown as Record<string, unknown>, callOpts);
     },
 
     /** Generate dense vector embeddings (1–32 strings) ready for `sqlite-vec` hybrid search. */

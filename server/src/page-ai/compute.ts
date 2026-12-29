@@ -1,12 +1,12 @@
 /**
- * Stateless Page AI Compute execution handlers (`chat`, `decide`, `image`, `embed`, `audio`).
+ * Stateless Page AI Compute execution handlers (`chat`, `decide`, `embed`, `audio`).
  *
  * Routes seamlessly to EITHER:
  * - Cloudflare Workers AI (`env.AI`) with cost-proportional unit metering, OR
  * - Account's encrypted BYOK keys (`account_llm_keys`) via `@earendil-works/pi-ai`
  *   (for `chat`/`decide` across Anthropic, OpenAI, Google, OpenRouter, AI Gateway,
- *   and custom OpenAI-compatible endpoints) and direct HTTPS APIs (for BYOK `image`,
- *   `embed`, `audio` on OpenAI / OpenAI-compatible / OpenRouter).
+ *   and custom OpenAI-compatible endpoints) and direct HTTPS APIs (for BYOK `embed`,
+ *   `audio` on OpenAI / OpenAI-compatible / OpenRouter).
  */
 import type { Context, Message, ThinkingLevel, TextContent, ImageContent } from "@earendil-works/pi-ai";
 import { readUnsealedLlmKey } from "../cloud-agents/keys";
@@ -21,7 +21,6 @@ const MAX_CHAT_CHARS = 96_000;
 const MAX_CHAT_OUTPUT_TOKENS = 4_096;
 const MAX_EMBED_TEXTS = 32;
 const MAX_EMBED_TEXT_CHARS = 8_192;
-const MAX_IMAGE_PROMPT_CHARS = 2_000;
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
 const PROVIDER_TIMEOUT_MS = 55_000;
 
@@ -65,27 +64,6 @@ function encodeBase64Bytes(bytes: Uint8Array): string {
     bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
   }
   return btoa(bin);
-}
-
-async function streamToBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-  const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      chunks.push(value);
-      total += value.byteLength;
-    }
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
 }
 
 function parseJsonFromModelText(raw: string): unknown {
@@ -259,16 +237,6 @@ export function preflightUnits(
   body: Record<string, unknown>,
 ): number {
   if (provider !== "workers-ai") return 0;
-  if (task === "image") {
-    return computeHostedAiUnits({
-      provider,
-      modelId,
-      task,
-      imageWidth: Number(body.width) || 1024,
-      imageHeight: Number(body.height) || 1024,
-      imageSteps: Number(body.steps ?? body.num_steps) || 4,
-    });
-  }
   if (task === "embed") {
     const texts = Array.isArray(body.texts) ? body.texts : typeof body.text === "string" ? [body.text] : [];
     const chars = texts.reduce((sum: number, t) => sum + (typeof t === "string" ? t.length : 0), 0);
@@ -793,104 +761,6 @@ export async function runDecideCompute(
       ...(Object.keys(validated).length === 1 && validated.decision ? { decision: validated.decision } : {}),
     },
   };
-}
-
-/** Execute stateless `image` generation on Workers AI or BYOK OpenAI/OpenAI-compatible. */
-export async function runImageCompute(
-  ctx: PageAiExecutionContext,
-  body: Record<string, unknown>,
-  signal?: AbortSignal,
-): Promise<PageAiResultEnvelope<{ mimeType: string; imageBase64: string; dataUrl: string; width: number; height: number }>> {
-  const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
-  if (!prompt || prompt.length > MAX_IMAGE_PROMPT_CHARS) {
-    throw new HttpError(400, "invalid_prompt", `Provide an image prompt (1–${MAX_IMAGE_PROMPT_CHARS} chars).`);
-  }
-  const width = Math.max(256, Math.min(1024, Math.round((Number(body.width) || 1024) / 64) * 64));
-  const height = Math.max(256, Math.min(1024, Math.round((Number(body.height) || 1024) / 64) * 64));
-  const maxSteps = ctx.modelId === "@cf/black-forest-labs/flux-1-schnell" ? 8 : 20;
-  const steps = Math.max(1, Math.min(maxSteps, Math.floor(Number(body.steps ?? body.num_steps) || 4)));
-
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(new Error("Image generation timed out.")), PROVIDER_TIMEOUT_MS);
-  const combinedSignal = signal ? AbortSignal.any([signal, ac.signal]) : ac.signal;
-
-  try {
-    let imageBase64 = "";
-    let mimeType = "image/png";
-
-    if (ctx.provider === "workers-ai") {
-      if (!ctx.env.AI) throw new HttpError(503, "workers_ai_unavailable", "Workers AI is not configured on this host.");
-      const input: Record<string, unknown> = { prompt, width, height, num_steps: steps };
-      if (typeof body.negativePrompt === "string" && body.negativePrompt.trim()) {
-        input.negative_prompt = body.negativePrompt.trim().slice(0, 1000);
-      }
-      if (typeof body.seed === "number" && Number.isSafeInteger(body.seed)) input.seed = body.seed;
-      const raw = await ctx.env.AI.run(ctx.modelId, input, { signal: combinedSignal });
-      if (raw instanceof Uint8Array) {
-        imageBase64 = encodeBase64Bytes(raw);
-      } else if (raw instanceof ArrayBuffer) {
-        imageBase64 = encodeBase64Bytes(new Uint8Array(raw));
-      } else if (raw && typeof (raw as ReadableStream).getReader === "function") {
-        imageBase64 = encodeBase64Bytes(await streamToBytes(raw as ReadableStream<Uint8Array>));
-      } else if (isPlainObject(raw) && typeof raw.image === "string") {
-        imageBase64 = raw.image;
-        mimeType = raw.image.startsWith("/9j/") ? "image/jpeg" : "image/png";
-      } else {
-        throw new HttpError(502, "invalid_image_output", "Workers AI returned an unexpected image format.");
-      }
-    } else {
-      const stored = await readUnsealedLlmKey(ctx.env, ctx.ownerAccountId, ctx.provider);
-      if (!stored) throw new HttpError(400, "byok_key_missing", `No API key saved for provider "${ctx.provider}".`);
-      const base = (stored.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
-      const endpoint = base.endsWith("/v1") ? `${base}/images/generations` : `${base}/v1/images/generations`;
-      const res = await fetch(endpoint, {
-        method: "POST",
-        signal: combinedSignal,
-        headers: {
-          Authorization: `Bearer ${stored.apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: ctx.modelId,
-          prompt,
-          size: `${width}x${height}`,
-          response_format: "b64_json",
-        }),
-      });
-      const data = await res.json<{ data?: Array<{ b64_json?: string }>; error?: { message?: string } }>().catch(() => null);
-      if (!res.ok || !data?.data?.[0]?.b64_json) {
-        throw new HttpError(502, "provider_failed", data?.error?.message || `BYOK image generation failed (${res.status}).`);
-      }
-      imageBase64 = data.data[0].b64_json;
-    }
-
-    const unitsCharged = computeHostedAiUnits({
-      provider: ctx.provider,
-      modelId: ctx.modelId,
-      task: "image",
-      imageWidth: width,
-      imageHeight: height,
-      imageSteps: steps,
-    });
-
-    return {
-      ok: true,
-      task: "image",
-      provider: ctx.provider,
-      model: ctx.modelId,
-      isByok: ctx.provider !== "workers-ai",
-      unitsCharged,
-      payload: {
-        mimeType,
-        imageBase64,
-        dataUrl: `data:${mimeType};base64,${imageBase64}`,
-        width,
-        height,
-      },
-    };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /** Execute stateless `embed` (dense vectors for `sqlite-vec` hybrid search) on Workers AI or BYOK. */

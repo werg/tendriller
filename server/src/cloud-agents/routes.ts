@@ -393,7 +393,7 @@ export async function routeCloudAgentsDashboard(req: Request, env: Env, _url: UR
       </article>`).join("");
 
   const pageAiHtml = pageAiConfigs.length === 0
-    ? `<p class="muted">No tendrils have Page AI Compute enabled yet. Enable it below so page code can call <code>/_tendril/ai/chat</code>, <code>/decide</code>, <code>/image</code>, <code>/embed</code>, and <code>/transcribe</code>.</p>`
+    ? `<p class="muted">No tendrils have Page AI Compute enabled yet. Enable it below so page code can call <code>/_tendril/ai/chat</code>, <code>/decide</code>, <code>/embed</code>, and <code>/transcribe</code>.</p>`
     : `<ul class="list">${pageAiConfigs.map(cfg => `
         <li class="row-between">
           <div>
@@ -467,7 +467,7 @@ export async function routeCloudAgentsDashboard(req: Request, env: Env, _url: UR
     </section>
     <section class="card">
       <h2>Page AI Compute API (<code>/_tendril/ai/*</code>)</h2>
-      <p class="muted">Harness-independent LLM, decision/classifier, image generation, embedding, and audio APIs for your tendrils — metered from the same monthly AI units pool (0 hosted units for BYOK; always off on Paranoid pages).</p>
+      <p class="muted">Harness-independent LLM, decision/classifier, embedding, and audio APIs for your tendrils — metered from the same monthly AI units pool (0 hosted units for BYOK; always off on Paranoid pages).</p>
       ${pageAiHtml}
       ${activePages.length > 0 ? `
       <form id="page-ai-form" class="form-grid mt-sm">
@@ -489,7 +489,6 @@ export async function routeCloudAgentsDashboard(req: Request, env: Env, _url: UR
         <div class="span-2 inline-form">
           <label class="chk"><input type="checkbox" name="chat" checked> Chat / JSON / Vision</label>
           <label class="chk"><input type="checkbox" name="decide" checked> Decision / Classifier</label>
-          <label class="chk"><input type="checkbox" name="image" checked> Image Gen</label>
           <label class="chk"><input type="checkbox" name="embed" checked> Embeddings</label>
           <label class="chk"><input type="checkbox" name="audio" checked> Audio STT</label>
         </div>
@@ -534,7 +533,7 @@ export async function routeCloudAgentsDashboard(req: Request, env: Env, _url: UR
       .then(function(){location.reload();}).catch(function(err){if(st)st.textContent=err.message;});});}
     var paf=document.getElementById('page-ai-form');
     if(paf){paf.addEventListener('submit',function(e){e.preventDefault();var st=document.getElementById('page-ai-status');var fd=new FormData(paf);if(st)st.textContent='Saving…';
-      req('/api/account/page-ai/'+encodeURIComponent(fd.get('pageId')),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true,provider:fd.get('provider'),callerPolicy:fd.get('callerPolicy'),dailyUnitCap:Number(fd.get('dailyUnitCap')||50),tasks:{chat:fd.get('chat')==='on',decide:fd.get('decide')==='on',image:fd.get('image')==='on',embed:fd.get('embed')==='on',audio:fd.get('audio')==='on'}})})
+      req('/api/account/page-ai/'+encodeURIComponent(fd.get('pageId')),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:true,provider:fd.get('provider'),callerPolicy:fd.get('callerPolicy'),dailyUnitCap:Number(fd.get('dailyUnitCap')||50),tasks:{chat:fd.get('chat')==='on',decide:fd.get('decide')==='on',embed:fd.get('embed')==='on',audio:fd.get('audio')==='on'}})})
       .then(function(){location.reload();}).catch(function(err){if(st)st.textContent=err.message;});});}
     document.querySelectorAll('[data-delete-page-ai]').forEach(function(b){b.addEventListener('click',function(){req('/api/account/page-ai/'+encodeURIComponent(b.getAttribute('data-delete-page-ai')),{method:'DELETE'}).then(function(){location.reload();});});});
     document.querySelectorAll('[data-test-key]').forEach(function(b){b.addEventListener('click',function(){var p=b.getAttribute('data-test-key');b.disabled=true;b.textContent='Testing…';

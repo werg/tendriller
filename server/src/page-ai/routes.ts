@@ -68,7 +68,6 @@ export async function routeAccountPageAi(req: Request, env: Env, url: URL): Prom
         models: body.models,
         chatModel: body.chatModel ?? body.default_chat_model,
         decideModel: body.decideModel ?? body.default_decide_model,
-        imageModel: body.imageModel ?? body.default_image_model,
         embedModel: body.embedModel ?? body.default_embed_model,
         audioModel: body.audioModel ?? body.default_audio_model,
         tasks: body.tasks,

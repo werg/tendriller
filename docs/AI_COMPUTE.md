@@ -5,7 +5,7 @@ Tendriller gives applications and coding agents **three complementary AI layers*
 | Layer | Surface | State & Tools | Offline / Cost |
 | --- | --- | --- | --- |
 | **1. Local Peer Inference** | `@tendriller/kit/media/inference-client` + `servePeerInference` | Stateless P2P to your own machine | Free forever on all plans; works offline/LAN; requires your native peer online |
-| **2. Stateless Page AI Compute** | `@tendriller/kit/helpers/ai` (`createPageAi()`) → `/_tendril/ai/*` | Harness-independent `chat`, `chatStream` (SSE), `json`, `decide`, `image`, `embed`, `transcribe` | Opt-in per tendril (Pro/Team/Self-Hosted); Workers AI units or **0-unit BYOK**; always off on Paranoid pages |
+| **2. Stateless Page AI Compute** | `@tendriller/kit/helpers/ai` (`createPageAi()`) → `/_tendril/ai/*` | Harness-independent `chat`, `chatStream` (SSE), `json`, `decide`, `embed`, `transcribe` | Opt-in per tendril (Pro/Team/Self-Hosted); Workers AI units or **0-unit BYOK**; always off on Paranoid pages |
 | **3. Durable Cloud Agents** | `CloudAgent` DO (`@earendil-works/pi-durable`) → `/_tendril/agents/cloud/:handle` | Multi-turn persistent memory + full Chronolog OS, SQL, Git source, Desktop, Chat, `create_page` tools across attached tendrils | Account-owned (Pro: 3, Team: 15, Self-Hosted: unlimited); Workers AI units or **0-unit BYOK**; always off on Paranoid pages |
 
 Manage BYOK keys, Cloud Agents, and per-tendril Page AI Compute together at **`/dashboard/cloud-agents`**.
@@ -66,15 +66,10 @@ if (cap.available) {
     },
   });
 
-  // 4. Image generation saved straight into Chronolog CAS (`session.content.put`)
-  const img = await ai.image({ prompt: 'Clean botanical line art of a sprouting tendril', width: 512, height: 512 });
-  const bytes = Uint8Array.from(atob(img.imageBase64), (c) => c.charCodeAt(0));
-  const ref = await session.content.put(bytes, { mediaType: img.mimeType, visibility: 'public' });
-
-  // 5. Dense vector embeddings for `chronolog-db` `sqlite-vec` hybrid search
+  // 4. Dense vector embeddings for `chronolog-db` `sqlite-vec` hybrid search
   const { embeddings } = await ai.embed(['local-first sync', 'post-quantum cryptography']);
 
-  // 6. Audio speech-to-text transcription
+  // 5. Audio speech-to-text transcription
   const { text, language } = await ai.transcribe(recordedAudioBlob, { language: 'en' });
 }
 ```
@@ -115,12 +110,11 @@ Cloud Agents and Page AI Compute share one monthly **Hosted AI Compute Units** p
 ### Included Hosted Cloudflare Workers AI Models
 - **Chat / JSON / Reasoning:** `@cf/openai/gpt-oss-120b` (default), `@cf/qwen/qwen3-30b-a3b-fp8`, `@cf/zai-org/glm-4.7-flash`, `@cf/deepseek-ai/deepseek-r1-distill-qwen-32b`
 - **Vision / Multimodal:** `@cf/meta/llama-4-scout-17b-16e-instruct`
-- **Image Generation:** `@cf/black-forest-labs/flux-1-schnell` (1 unit), `@cf/leonardo/lucid-origin` (2 units)
 - **Embeddings (`sqlite-vec`):** `@cf/baai/bge-m3`, `@cf/baai/bge-small-en-v1.5`
 - **Speech-to-Text:** `@cf/openai/whisper-large-v3-turbo`
 
 ### Encrypted BYOK Providers (0 Hosted Units)
-Save API keys encrypted at rest (HKDF-SHA256 + AES-256-GCM, SSRF-validated HTTPS custom URLs) for **`anthropic`**, **`openai`**, **`google`**, **`openrouter`**, **`cloudflare-ai-gateway`**, or **`openai-compatible`**. When a page uses a chat-only BYOK provider like Anthropic, non-chat tasks (`image`, `embed`, `audio`) automatically fall back to hosted Workers AI if enabled.
+Save API keys encrypted at rest (HKDF-SHA256 + AES-256-GCM, SSRF-validated HTTPS custom URLs) for **`anthropic`**, **`openai`**, **`google`**, **`openrouter`**, **`cloudflare-ai-gateway`**, or **`openai-compatible`**. When a page uses a chat-only BYOK provider like Anthropic, non-chat tasks (`embed`, `audio`) automatically fall back to hosted Workers AI if enabled.
 
 ### How Hosted Units Scale
-Normal calls (`4k` input / `1k` output, `decide`, `embed`, `transcribe`, `flux-1-schnell`) charge **1 unit**. Large-context prompts or multi-round Cloud Agent turns scale proportionally (`ceil(estimatedCostUsd / $0.008)`) so heavy workloads remain predictable and sustainable without hard-blocking long contexts.
+Normal calls (`4k` input / `1k` output, `decide`, `embed`, `transcribe`) charge **1 unit**. Large-context prompts or multi-round Cloud Agent turns scale proportionally (`ceil(estimatedCostUsd / $0.008)`) so heavy workloads remain predictable and sustainable without hard-blocking long contexts.

@@ -452,7 +452,7 @@ export function renderPricingPage(options: {
           <tr class="cat-row"><th colspan="4">Hosted MCP &amp; Cloud Agents</th></tr>
           ${compareRow("Hosted MCP pages & calls", [cell("5 pages", "10,000 calls/mo · 100 MB store"), cell("100 pages", "250,000 calls/mo · 500 MB/page"), cell("1,000 pages", "1 million calls/mo · 2 GB/page")], "Waiting for messages is free")}
           ${compareRow("Durable Cloud Agents", [no, cell("3 agents", "Attach to any tendril · Chronolog OS & SQL"), cell("15 agents", "Cross-tendril · Chronolog OS, Git & Desktop")], "Account-owned pi-durable agents with persistent memory")}
-          ${compareRow("Hosted AI compute units (Workers AI)", [no, cell("500 units / mo", "Cloud Agents + Page AI (chat, decide, image, embed, audio)"), cell("2,500 units / mo", "Cloud Agents + Page AI (chat, decide, image, embed, audio)")], "Shared pool across Cloud Agents & /_tendril/ai/*; cost-scaled for long contexts")}
+          ${compareRow("Hosted AI compute units (Workers AI)", [no, cell("500 units / mo", "Cloud Agents + Page AI (chat, decide, embed, audio)"), cell("2,500 units / mo", "Cloud Agents + Page AI (chat, decide, embed, audio)")], "Shared pool across Cloud Agents & /_tendril/ai/*; cost-scaled for long contexts")}
           ${compareRow("BYOK frontier models", [no, cell("Unlimited units", "Anthropic, OpenAI, Google, OpenRouter & custom"), cell("Unlimited units", "Anthropic, OpenAI, Google, OpenRouter & custom")], "Encrypted API keys for both Cloud Agents & Page AI APIs; 0 hosted units")}
 
           <tr class="cat-row"><th colspan="4">Identity, teams &amp; domains</th></tr>
