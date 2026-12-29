@@ -58,10 +58,10 @@ service access to the private topics included in that OAuth grant. The public
   A release runs as the page, in the browser of whoever opens it. In the owner's it has their session there and the
   page's keys, so code that an assistant publishes can do on that page whatever its owner can: connect an assistant
   again that they took off, for one. It reaches no other page. Taking the assistant off does not take its release back:
-  publishing the page again does. The sign-in screen says so in one sentence.
+  `tendril page rollback` does, or publishing an earlier or corrected source. The sign-in screen says so in one sentence.
 
-  It gets no such right when it only reads, when its owner chose the commands it may run, or where several
-  people confirm who owns or administers the page. The sign-in screen says that changing includes publishing. A
+  It gets no such right when it only reads, when its owner chose the commands it may run, where several
+  people confirm who owns or administers the page, or where the page has a role of its own named `publisher` with other rights. The sign-in screen says that changing includes publishing. A
   connection made before it said so (`may_publish = 0`) waits until its owner allows it at `/oauth/connections`.
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the signing seed with the token's key, opens the
