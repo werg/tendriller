@@ -84,7 +84,7 @@ interface LayoutApi {
   installation: { status: () => { state: string; platform: string }; on: () => () => void };
   sensors: { status: () => LayoutSensorState; on: (fn: () => void) => () => void; stopAll: () => void };
   application?: { available: boolean; backend: unknown };
-  assetUrl?: () => string;
+  loadVoice?: () => Promise<unknown>;
   on?: (type: string, fn: (value: unknown) => void) => () => void;
   local?: unknown;
   broadcasts?: unknown;
@@ -518,7 +518,7 @@ test('desktop chat icon hover-expands to reveal mic without shifting, supporting
   await page.evaluate(() => {
     const w = window as LayoutWindow;
     w.voiceSent = [];
-    w.api!.assetUrl = () => 'https://layout.test/voice-fixture.mjs';
+    w.api!.loadVoice = () => import('https://layout.test/voice-fixture.mjs' as string);
     w.installPipe?.({ title: 'Dark chat', sink: w.voiceSent });
   });
   const talkBtn = page.getByRole('button', { name: 'Talk to assistant', exact: true });
@@ -603,7 +603,7 @@ test('toggling spoken replies in chat modal speaks new agent messages and suppor
   await routeRoster(page);
   await page.evaluate(() => {
     const w = window as LayoutWindow;
-    w.api!.assetUrl = () => 'https://layout.test/voice-speak-fixture.mjs';
+    w.api!.loadVoice = () => import('https://layout.test/voice-speak-fixture.mjs' as string);
     w.installPipe?.({ title: 'Voice chat' });
     w.pipe?.show([
       { id: 'm1', role: 'agent', senderHandle: 'atlas', text: 'Earlier message before speaker enabled.' },
@@ -685,7 +685,7 @@ test('tapping outside closes Page options and chat composer merges Stop+Send vs 
   await page.evaluate(() => {
     const w = window as LayoutWindow;
     w.sentMsgs = [];
-    w.api!.assetUrl = () => 'https://layout.test/voice-composer-fixture.mjs';
+    w.api!.loadVoice = () => import('https://layout.test/voice-composer-fixture.mjs' as string);
     w.installPipe?.({ title: 'Clean chat', sink: w.sentMsgs });
   });
 
@@ -823,7 +823,7 @@ test('failed voice send on ENDPOINT_CLOSED preserves transcript without overwrit
   }));
   await page.evaluate(() => {
     const w = window as LayoutWindow;
-    w.api!.assetUrl = () => 'https://layout.test/voice-endpoint-closed.mjs';
+    w.api!.loadVoice = () => import('https://layout.test/voice-endpoint-closed.mjs' as string);
     const submitted: LayoutSubmittedOp[] = [];
     const storedEvents: LayoutPipeMessage[] = [];
     w.submitted = submitted;
@@ -929,7 +929,7 @@ test('voice review remains a draft after admission arrives, and a page notice ga
       backend.status = isLocked ? locked : { ...locked, awaitingKeys: false, keyState: 'ready' };
       for (const fn of listeners) fn(backend.status);
     };
-    w.api!.assetUrl = () => 'https://layout.test/voice-review-race.mjs';
+    w.api!.loadVoice = () => import('https://layout.test/voice-review-race.mjs' as string);
     w.api!.application = { available: true, backend };
     w.disposeUtility?.(); w.mount?.();
   });
@@ -1073,7 +1073,7 @@ test('voice recognition errors stay visible on dock tap, dock hold release, and 
   }));
   await page.evaluate(() => {
     const w = window as LayoutWindow;
-    w.api!.assetUrl = () => 'https://layout.test/voice-error-fixture.mjs';
+    w.api!.loadVoice = () => import('https://layout.test/voice-error-fixture.mjs' as string);
   });
 
   // 1) Dock voice tap error stays visible in a persistent alert card instead of disappearing
@@ -1164,7 +1164,7 @@ test('voice generation pill and quick engine bar allow 1-tap activation, neural 
   }));
   await page.evaluate(() => {
     const w = window as LayoutWindow;
-    w.api!.assetUrl = () => 'https://layout.test/voice-tts-bar-fixture.mjs';
+    w.api!.loadVoice = () => import('https://layout.test/voice-tts-bar-fixture.mjs' as string);
   });
 
   await page.getByRole('button', { name: 'Talk to assistant', exact: true }).click();
@@ -1248,7 +1248,7 @@ test('single talk voice input can upgrade in 1 tap to talk-back and model wakewo
   await page.evaluate(() => {
     const w = window as LayoutWindow;
     w.sent = [];
-    w.api!.assetUrl = () => 'https://layout.test/voice-upgrade-fixture.mjs';
+    w.api!.loadVoice = () => import('https://layout.test/voice-upgrade-fixture.mjs' as string);
     w.installPipe?.({ title: 'Hands-free chat', sink: w.sent });
   });
 
