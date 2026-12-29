@@ -1,5 +1,6 @@
 import { decodeCompactBlobQuery, decodeCompactContentQuery, decodeLogValue, encodeCompactBlobQuery, encodeCompactContentQuery, encodeLogWire } from '@chronolog/peer-session/log-service';
 import type { CacheContext } from './immutable-cache';
+import { CHRONOLOG_PROTOCOL } from './log-authority';
 import { TtlCache } from './isolate-cache';
 import { sha256Hex } from './ids';
 const PULL_CACHE = 'tendriller-notary-pulls-v1';
@@ -9,6 +10,14 @@ const PULL_CACHE = 'tendriller-notary-pulls-v1';
 function bootKey(base: string, pageId: string, logId: string, gz = false): Request {
   return new Request(new URL(`/_tendril/_log-boots/${gz ? 'v1-gz' : 'v1'}/${encodeURIComponent(pageId)}/${encodeURIComponent(logId)}`, base));
 }
+
+/**
+ * What a new device without an account asks a public page's log for first, relative to the page's
+ * base and worded as Chronolog's client words it. The document asks for it while the page's code is
+ * still loading (inject.ts), and the Worker takes that answer (docs/tutorial/shared/helpers/page-worker.ts).
+ */
+export const firstLogRead = (logId: string): string =>
+  `_tendril/log/boot?protocol=${CHRONOLOG_PROTOCOL}&a=${encodeURIComponent(encodeLogWire([{ logId, cursors: {} }]))}`;
 
 /**
  * What the log service answered, read here. It compresses a large answer itself: one made in this

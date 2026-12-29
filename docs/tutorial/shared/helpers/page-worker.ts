@@ -122,8 +122,12 @@ const documentPrestart = (() => {
     }
     return entry;
   };
-  let planned: (plan: { urls: Set<unknown>; pageLogUrl: string | null }) => void = () => {};
-  const plan = new Promise<{ urls: Set<unknown>; pageLogUrl: string | null }>(resolve => { planned = resolve; });
+  interface Plan { urls: Set<unknown>; pageLogUrl: string | null; firstReadUrl: string | null }
+  let planned: (plan: Plan) => void = () => {};
+  const plan = new Promise<Plan>(resolve => { planned = resolve; });
+  let firstReadCame: (answer: { bytes: ArrayBuffer; type: string | null } | null) => void = () => {};
+  const firstRead = new Promise<{ bytes: ArrayBuffer; type: string | null } | null>(resolve => { firstReadCame = resolve; });
+  let firstReadTaken = false;
   const pageLogs = new Map<string, { promise: Promise<unknown>; resolve: (data: unknown) => void }>();
   const pageLogSlot = (href: string) => {
     let entry = pageLogs.get(href);
@@ -145,7 +149,7 @@ const documentPrestart = (() => {
   let pageLogConsumed = false;
   self.addEventListener('message', ({ data }) => {
     // The plan is the first message; any other first message means there is none.
-    if (data?.protocol !== PRESTART_PROTOCOL) { planned({ urls: new Set(), pageLogUrl: null }); return; }
+    if (data?.protocol !== PRESTART_PROTOCOL) { planned({ urls: new Set(), pageLogUrl: null, firstReadUrl: null }); return; }
     if (data.type === 'wasm-plan') {
       const urls = new Set<unknown>();
       if (Array.isArray(data.urls)) {
@@ -157,6 +161,7 @@ const documentPrestart = (() => {
       planned({
         urls,
         pageLogUrl: typeof data.pageLogUrl === 'string' ? data.pageLogUrl : null,
+        firstReadUrl: typeof data.firstReadUrl === 'string' ? data.firstReadUrl : null,
       });
     } else if (data.type === 'wasm' && typeof data.url === 'string') {
       const mod = data.module instanceof WebAssembly.Module ? data.module : null;
@@ -165,6 +170,8 @@ const documentPrestart = (() => {
       if (k !== data.url) slot(k).resolve(mod);
     } else if (data.type === 'page-log' && typeof data.url === 'string') {
       pageLogSlot(data.url).resolve(data.data && typeof data.data === 'object' ? data.data : null);
+    } else if (data.type === 'first-read') {
+      firstReadCame(data.answer?.bytes instanceof ArrayBuffer ? data.answer : null);
     }
   });
   return {
@@ -181,6 +188,15 @@ const documentPrestart = (() => {
       pageLogConsumed = true;
       return pageLogSlot(href).promise;
     },
+    /** The answer to a visitor's first read of the log, once, for the request that asks the same. */
+    firstRead: async (href: string): Promise<Response | null> => {
+      if (firstReadTaken) return null;
+      const { firstReadUrl } = await plan;
+      if (firstReadTaken || firstReadUrl !== href) return null;
+      firstReadTaken = true;
+      const answer = await firstRead;
+      return answer && new Response(answer.bytes, { headers: answer.type ? { 'content-type': answer.type } : {} });
+    },
   };
 })();
 /** How long this Worker waits for something the document asked for on its behalf before it asks itself. */
@@ -191,6 +207,7 @@ const orNull = <T>(asked: Promise<T | null>, ms: number): Promise<T | null> => {
 };
 const documentWasm = documentPrestart?.wasm ?? null;
 const documentPageLog = documentPrestart?.pageLog ?? null;
+const documentFirstRead = documentPrestart?.firstRead ?? null;
 
 const WASM_CODE_CACHE = 'tendriller-wasm-code-v1';
 const IMMUTABLE_WASM_URL_RE = /(?:\/_tendril\/(?:runtime|assets)\/[^/]+\/|\/_publications\/[^/]+\/|-[A-Za-z0-9_-]{8,}\.wasm(?:$|\?))/u;
@@ -609,7 +626,14 @@ export function servePageWorker({
             const makeSandbox = () => createLazySandbox(makeRealSandbox, builtins);
             const sandbox = makeSandbox();
             // Counted, so `lazy.counters` can tell what this device fetched
-            const logFetch = countingFetch((url, init) => fetch(pageRequestUrl(base, url, init?.method), { ...init, cache: init?.cache === 'no-store' ? 'no-store' : pageRequestCache(base, url, init?.method) }));
+            const askLog: typeof fetch = async (url, init) => {
+              if (documentFirstRead && init?.method === 'GET') {
+                const given = await orNull(documentFirstRead(new URL(url instanceof Request ? url.url : url, base).href), DOCUMENT_ANSWER_MS);
+                if (given) { mark('worker:first-read-from-document'); return given; }
+              }
+              return fetch(pageRequestUrl(base, url, init?.method), { ...init, cache: init?.cache === 'no-store' ? 'no-store' : pageRequestCache(base, url, init?.method) });
+            };
+            const logFetch = countingFetch(askLog);
             const resolvedSettlement = effSettlement === 'os' ? defaultOsSettlement : effSettlement;
             const opened = await span('worker:log-open', () => openLogPage({
               base, pageInfo, prefetch: effPrefetch, idlePrefetch: effIdlePrefetch, residentTopics: effResidentTopics, topicAffinity: effTopicAffinity,

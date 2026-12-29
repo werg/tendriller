@@ -184,6 +184,16 @@ const awaitingRestore = (logId: string | undefined) => Object.assign(
   Error("This page's host lost its log. It is waiting for a device or agent of an administrator that holds the page's history to open it and restore it."),
   { code: 'PAGE_LOG_AWAITING_RESTORE', logId });
 
+/** Settles once the first round with the log service is over and `app` shows what it brought. */
+async function firstAnswerShown(app: Pick<LogApplicationSession, 'onStatus' | 'status' | 'session'>): Promise<void> {
+  await new Promise<void>(resolve => {
+    const stop = app.onStatus(() => look());
+    const look = (): void => { if (app.status.lastSyncAtMs !== null || app.status.phase === 'closed') { stop(); resolve(); } };
+    look();
+  });
+  await app.session.foldsHeld();
+}
+
 /**
  * Take the session off the network once the host says the page or its log was deleted: nothing it
  * could ask for comes back. What the device holds stays readable; `app.network.resume()` asks again.
@@ -1157,8 +1167,16 @@ export async function openLogPage({
     // that the new log holds, so it binds the topics beside the first sync, and only that is waited for
     const newHome = bindLater && created && page.home === true && seed === null && app.can('bind');
     let firstSync: Promise<void> | null = null;
+    // Somebody without an account has nothing to join with: they see the page as the log's first
+    // answer has it, and what came in since follows in the background
+    let following: Promise<void> | null = null;
     if (warm) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
     else if (newHome) firstSync = catchUp();
+    else if (anonymousColdBoot) {
+      following = catchUp();
+      following.catch(() => {}); // told by the `sync` step
+      await Promise.race([following, firstAnswerShown(app)]);
+    }
     else if (!skipPreJoinSync) await catchUp();
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     // A guest who came through an invite redeems it on the log instead (`admission.redeem`): its role holds
@@ -1398,7 +1416,7 @@ export async function openLogPage({
       (async () => {
         // (Chronolog's sync never throws: it keeps what failed as `status.syncError` and retries)
         // A write waiting for new access keys (`EPOCH_EXPIRED`, `EPOCH_ROTATION_REQUIRED`) is pending, not a failure
-        if (warm) await step('sync', async () => { await catchUp(); if (app.status.syncError && !KEYS_UPDATING.test(app.status.syncError)) throw Error(app.status.syncError); });
+        if (warm || following) await step('sync', async () => { await (following ?? catchUp()); if (app.status.syncError && !KEYS_UPDATING.test(app.status.syncError)) throw Error(app.status.syncError); });
         // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
         await step('name', () => names.sync());
         await keepInStep(firstSeal ? { ...page, homeSeal: firstSeal } : page);
