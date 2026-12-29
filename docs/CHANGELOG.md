@@ -26,6 +26,18 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-29-shorter-assistant-answers"></a>
+
+### 2026-12-29 · [Feature] Assistants get shorter answers
+
+Core `0.3.0-rc.17` · Slug `2026-12-29-shorter-assistant-answers` · Changelog only
+
+get_profile, list_tendrils and tendril_guide no longer repeat long public keys and setup notes, so they use less of a conversation.
+
+The host's attestation key is at `/api/readiness`, and the broadcast keys are in `get_broadcasts`. `list_tendrils` adds setup links only when no page is connected yet, and `tendril_guide` adds them only to its `start` topic.
+
+Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
+
 <a id="2026-12-28-namlu-support-off"></a>
 
 ### 2026-12-28 · [Breaking] Namlu support is off

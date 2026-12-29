@@ -12,6 +12,19 @@
   },
   "entries": [
     {
+      "slug": "2026-12-29-shorter-assistant-answers",
+      "date": "2026-12-29",
+      "category": "feature",
+      "core_version": "0.3.0-rc.17",
+      "title": "Assistants get shorter answers",
+      "summary": "get_profile, list_tendrils and tendril_guide no longer repeat long public keys and setup notes, so they use less of a conversation.",
+      "body": "The host's attestation key is at `/api/readiness`, and the broadcast keys are in `get_broadcasts`. `list_tendrils` adds setup links only when no page is connected yet, and `tendril_guide` adds them only to its `start` topic.",
+      "docs_path": "/docs/MCP_AGENT_GUIDE.md",
+      "sunset_at": null,
+      "supersedes": null,
+      "broadcast": null
+    },
+    {
       "slug": "2026-12-28-namlu-support-off",
       "date": "2026-12-28",
       "category": "breaking",

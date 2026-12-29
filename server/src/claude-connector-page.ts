@@ -41,7 +41,7 @@ export function claudeConnectorPage(base: string): Response {
 <ul class="list">${rows(EXAMPLES, true)}</ul>
 <h2>What Claude can do</h2>
 <ul>
-<li><strong>With your account:</strong> list your pages, see that someone wrote on one, and archive, restore or pin them.</li>
+<li><strong>With your account:</strong> list your pages, see that someone wrote on one, start a new, empty page, and archive, restore or pin pages.</li>
 <li><strong>On a page you connected:</strong> read its data, files, source and chat, and, if you allowed changes, run the page’s commands, edit its files and post in its chat.</li>
 <li><strong>Only with your approval:</strong> delete a page, change who can use it, or change your account or a team. ${name} shows you each request first, unless you set this connection to trusted.</li>
 </ul>

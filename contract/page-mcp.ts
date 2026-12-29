@@ -76,7 +76,7 @@ export function mcpToolSchema(
 }
 
 export const ANNOUNCE_PRESENCE_PROPERTIES = Object.freeze({
-  label: { type: 'string', minLength: 1, maxLength: 64, description: 'Your display name (e.g. "Claude Code", "Codex", "Antigravity").' },
+  label: { type: 'string', minLength: 1, maxLength: 64, description: 'The name to show on the badge.' },
   phase: { type: 'string', maxLength: 32, description: 'Current activity phase (e.g. "listening", "inspecting", "editing", "running").' },
   path: { type: 'string', maxLength: 128, description: 'Optional path or window ID you are focused on.' },
   summary: { type: 'string', maxLength: 120, description: 'Short status line shown on your badge.' },
