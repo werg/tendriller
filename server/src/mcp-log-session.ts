@@ -22,7 +22,7 @@ import { HttpError } from './http';
 import { asBytes } from './bytes';
 import { bytesToHex, sealHostedKeys, sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
 import { hexToBytes as parseHex, normalizeSigningSeedHex } from './mcp-crypto';
-import { pageLogId, logServiceHost } from './log-service';
+import { type heldSignals, pageLogId, logServiceHost } from './log-service';
 import type { Tendril } from './tendril';
 import { shellRunLane } from './shell/lane';
 import { withStops } from '../../contract/page-stops.ts';
@@ -103,6 +103,9 @@ export interface AgentPresenceState {
   summary?: string;
 }
 
+/** What the page's relay holds for the listener `signerId` (`heldSignals`, log-service.ts). */
+export type HeldSignals = (signerId: string) => ReturnType<typeof heldSignals>;
+
 /**
  * Wrap the in-process LogService so closing a short-lived HTTP MCP session does not immediately
  * broadcast a signed `online: false` presence leave frame (unless `withdrawPresence` is true).
@@ -110,9 +113,20 @@ export interface AgentPresenceState {
 function presenceAwareHost(
   service: ReturnType<typeof logServiceHost>['service'],
   suppressSignals: () => boolean,
+  held: HeldSignals | null = null,
 ): ReturnType<typeof logServiceHost>['service'] {
   return new Proxy(service, {
     get(target, prop, receiver) {
+      // A session here has no socket: it hears what the page's relay still holds, and nothing after
+      if (prop === 'watchSignals' && held !== null) {
+        return async (request: Parameters<typeof target.watchSignals>[0], onSignals: Parameters<typeof target.watchSignals>[1], signal: AbortSignal) => {
+          const { signerHex } = await target.authorizeSignalWatch(request);
+          const batch = await held(signerHex);
+          if (signal.aborted) return;
+          onSignals(batch);
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        };
+      }
       if (prop === 'relaySignalFrame') {
         return async (logId: string, frame: unknown, to: unknown = null, keys: unknown = undefined) => {
           if (suppressSignals()) return { ring: 'suppressed', seq: 0 };
@@ -218,9 +232,12 @@ export async function withHostedLogSession<T>(
     withdrawPresence = false,
     watchdogMs,
     programs = false,
+    held = null,
   }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void>; withdrawPresence?: boolean; watchdogMs?: number;
     /** Whether `work` runs programs of the page, which the shell runner does. */
-    programs?: boolean } = {},
+    programs?: boolean;
+    /** The signals `work` hears. Without it, none that were sent before it began. */
+    held?: HeldSignals | null } = {},
 ): Promise<T> {
   const logId = pageLogId(t);
   if (logId === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
@@ -260,7 +277,7 @@ export async function withHostedLogSession<T>(
   const app = await LogApplicationSession.open({
     genesis: await cachedGenesis(service, logId),
     identity,
-    host: presenceAwareHost(service, () => closing && !withdrawPresence),
+    host: presenceAwareHost(service, () => closing && !withdrawPresence, held),
     store,
     builtins: isolateBuiltins(),
     sandbox: hostedReducerSandbox(watchdogMs),

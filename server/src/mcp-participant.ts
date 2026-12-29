@@ -26,7 +26,7 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { unbase64url } from './mcp-crypto';
 import type { UpstreamContext } from '../../contract/source-upstreams.ts';
 import { withHostedUpstreams } from './source-upstreams';
-import { hostedReducerSandbox, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession } from './mcp-log-session';
+import { hostedReducerSandbox, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, missingFileApproval, rawAccessAllowed, validComputerInput, writtenFiles } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.ts';
 import { allPublic, readersOf } from '../../contract/topic-readers.ts';
@@ -44,7 +44,7 @@ import {
 } from '../../contract/sandbox-mcp.ts';
 import { changeEventSubscription } from './mcp-events';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
-import { pageLogId, pageLogParanoid } from './log-service';
+import { heldSignals, pageLogId, pageLogParanoid } from './log-service';
 import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
@@ -71,7 +71,8 @@ import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
 import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { MAX_LINE, NO_SHELL } from './mcp-commands';
-import { readPeople, readReleases } from './mcp-page-reads';
+import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
+import { readBrowserErrors, readPeople, readReleases } from './mcp-page-reads';
 import { checkPageSource, readPageSource } from './shell/page-check';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
 import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
@@ -601,7 +602,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
 
   const definition = pageDefinition(t) as ApplicationDefinition | null;
   /** Run `work` with this connection's session on the page log, bound to the page's definition. */
-  const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>, programs = false): Promise<T> => {
+  const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>, programs = false, held: HeldSignals | null = null): Promise<T> => {
     if (pageLogId(t) === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
     const ensureCurrent = () => {
       const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
@@ -624,7 +625,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
       if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
       try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
-    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs }).catch(error => { throw namedError(error); });
+    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held }).catch(error => { throw namedError(error); });
   };
 
   if (method === 'agents_list') {
@@ -889,6 +890,19 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     meterCall();
     const branch = params.branch === undefined ? 'main' : string(params.branch, 128);
     return json({ value: await t.serializeMcp(() => hosted(async ({ app }) => method === 'page_people' ? readPeople(app, conn.public_key, new Map(pageAgents(t).agents.map(({ id, handle }) => [id, `@${handle}`]))) : readReleases(app, branch))) });
+  }
+  if (method === 'page_errors') {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    requireRawAccess('read');
+    meterCall();
+    let listening = (_reports: number): void => {};
+    const reports = new Promise<number>(resolve => { listening = resolve; });
+    return json({ value: await t.serializeMcp(() => hosted(({ app }) => readBrowserErrors(app, t.tid, reports), false, async signerId => {
+      const held = await heldSignals(t, signerId, PAGE_ERROR_SIGNAL_TOPIC);
+      listening(held.signals.length);
+      return held;
+    })) });
   }
   if (method === 'page_check') {
     await checkGrant('applications:read');

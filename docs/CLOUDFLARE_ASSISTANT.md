@@ -85,6 +85,9 @@ connection's raw read right, or raw write right to keep anything, as `page_vfs_r
   Node and compilers among them, and any other version of the shell need a device of the page.
 - **Building:** `tendril page check` builds the page from a commit of its source there, with the pages it builds on, and
   lists what is wrong by file and line. It publishes nothing.
+- **Browser errors:** `tendril page errors` lists what went wrong in the browsers that have the page open, from the
+  reports they send its members. The page's relay holds a report for two minutes, sealed as on any other device; nothing
+  is kept after that.
 - **Limits:** 20 seconds a run, and 48 MB for each program. A run that ends without an answer changes nothing: it is
   tried before it is written to the page's log.
 - **A new page** has a shell once somebody has opened it in a browser.

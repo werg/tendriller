@@ -485,6 +485,8 @@ const tools = [
     'applications:read',
     { ...app, branch: { type: 'string', minLength: 1, maxLength: 128, description: 'The branch, main when left out.' } },
     ['applicationId']),
+  tool('page_errors', 'List what went wrong in the browsers that have a page open: message, file, line and stack. A report can be read for two minutes after it happened.',
+    'applications:read', app, ['applicationId']),
   tool('page_check', 'Build a page from a commit of its source and list what is wrong, by file and line. Publishes nothing.',
     'applications:read',
     { ...app, ref: { type: 'string', minLength: 1, maxLength: 256, description: 'A branch, tag or commit. The default branch when left out.' } },

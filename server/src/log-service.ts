@@ -174,6 +174,11 @@ async function noteRestoredLog(tendril: Tendril, logId: string): Promise<void> {
 
 const signalRooms=new WeakMap<Tendril,NotarySignalRoom>();
 function signalRoom(t:Tendril) { let r=signalRooms.get(t); if(!r)signalRooms.set(t,r=new NotarySignalRoom()); return r; }
+/** The signals on `topic` that the page's relay still holds for `signerId`, for a session inside the page's object. */
+export async function heldSignals(t: Tendril, signerId: string, topic: string): Promise<{ ring: string; cursor: number; signals: readonly RelayedSignal[] }> {
+  const held = await signalRoom(t).read(signerId, null, async () => null);
+  return { ...held, signals: held.signals.filter(signal => signal.topic === topic) };
+}
 const hosts = new WeakMap<Tendril, PageLogHost>();
 const opening = new WeakSet<Tendril>();
 

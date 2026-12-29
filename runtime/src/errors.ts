@@ -1,6 +1,7 @@
 import type { RuntimeErrorEntry, RuntimeErrors } from "../../contract/index.ts";
+import { PAGE_ERROR_SIGNAL_TOPIC, PAGE_ERROR_TTL_MS } from "../../contract/page-errors.ts";
 
-export const PAGE_ERROR_SIGNAL_TOPIC = "tendril/page/error";
+export { PAGE_ERROR_SIGNAL_TOPIC };
 
 const MAX_ERRORS = 30;
 const MAX_MESSAGE = 500;
@@ -165,7 +166,7 @@ export interface PageErrorReportMeta {
  */
 export function attachErrorReporter(
   errors: RuntimeErrors,
-  signals: { readonly available: boolean; ready(): Promise<unknown>; send(topic: string, payload: unknown): Promise<unknown> },
+  signals: { readonly available: boolean; ready(): Promise<unknown>; send(topic: string, payload: unknown, options?: { readonly ttlMs?: number }): Promise<unknown> },
   meta: PageErrorReportMeta,
 ): { dispose(): void } {
   const seen = new Map<string, number>();
@@ -205,7 +206,7 @@ export function attachErrorReporter(
       return;
     }
     sentCount++;
-    void signals.send(PAGE_ERROR_SIGNAL_TOPIC, payload).catch(() => {
+    void signals.send(PAGE_ERROR_SIGNAL_TOPIC, payload, { ttlMs: PAGE_ERROR_TTL_MS }).catch(() => {
       /* Peer/signal delivery is best-effort; never recurse into error tracking. */
     });
   };

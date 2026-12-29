@@ -42,6 +42,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'page show', does: 'read', tool: 'describe_application', about: 'Show a page: its commands, queries, agents, data and what may be done on it.' },
   { name: 'page check', does: 'read', tool: 'page_check', takes: ['ref?'], about: 'Build the page from its source and list what is wrong, by file and line.' },
   { name: 'page releases', does: 'read', tool: 'page_releases', takes: ['branch?'], about: 'List the releases of a branch, newest first, and the one visitors get.' },
+  { name: 'page errors', does: 'read', tool: 'page_errors', about: 'List errors of the last two minutes from browsers that have the page open. Have somebody open the page, then ask.' },
   { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], about: 'Make a page.' },
   { name: 'page restore', does: 'change', tool: 'restore_page', takes: ['page?'], about: 'Bring an archived page back.' },
   { name: 'page pin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: true }, about: 'Keep a page from being archived by itself.' },

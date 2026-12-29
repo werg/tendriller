@@ -1,6 +1,7 @@
 // What a hosted connection reads of a page's log about the page itself: its people and its releases.
 import { ANYONE, PAGE, SIGNED_IN } from '@chronolog/peer-session';
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
+import { normalizePageErrorPayload, PAGE_ERROR_SIGNAL_TOPIC, type PageError } from '../../contract/page-errors.ts';
 import { logReleaseHistory } from '../../contract/publication.ts';
 
 /** An agent program's account, and a hosted assistant's. */
@@ -50,4 +51,23 @@ export function readReleases(app: LogApplicationSession, branch: string) {
   })).reverse();
   const last = releases[0];
   return { branch, serving: now !== null && last?.treeRoot === now.treeRoot ? last.revision : null, releases };
+}
+
+/** How long a session takes at most to hear the reports that the page's relay holds. */
+const REPORTS_MS = 2_000;
+
+/** What browsers of the page's members reported in the last two minutes, newest first. `held`: how many reports the relay hands the session once it listens. */
+export async function readBrowserErrors(app: LogApplicationSession, pageId: string, held: Promise<number>): Promise<{ errors: PageError[] }> {
+  const members = new Set<string>(app.members().map(member => member.principalHex)), errors: PageError[] = [];
+  const stop = new AbortController(), timer = setTimeout(() => stop.abort(), REPORTS_MS);
+  let heard = 0, due = Infinity;
+  void held.then(count => { due = count; if (heard >= due) stop.abort(); });
+  try {
+    for await (const { authorId, payload } of app.signals.subscribe({ topics: [PAGE_ERROR_SIGNAL_TOPIC], signal: stop.signal })) {
+      const report = members.has(authorId) ? normalizePageErrorPayload(payload, { pageId, authorId }) : null;
+      if (report) errors.push(report);
+      if (++heard >= due) break;
+    }
+  } finally { clearTimeout(timer); }
+  return { errors: errors.reverse() };
 }
