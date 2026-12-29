@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test, type TestContext } from 'node:test';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { cleanupFixturePage, readFixtureHandle, restoreFixtureCreationMode } from '../review/fixture.ts';
+import { join, resolve } from 'node:path';
+import { build } from 'esbuild';
+import { cleanupFixturePage, installReviewFixtureSources, readFixtureHandle, restoreFixtureCreationMode } from '../review/fixture.ts';
 import { tempDir } from './helpers/temp-dir.ts';
 import { fake } from './helpers/fake.ts';
 
@@ -137,4 +138,14 @@ test('after a timed-out page deletion the same page is checked again before agen
     assert.deepEqual(calls, [handle.api, handle.api, ...(status === 403 ? [] : [origin + '/api/agent'])]);
     assert.equal(errors.length, status === 403 ? 1 : 0);
   }
+});
+
+test('the fixture as installed has every file its own files import', async t => {
+  const project = tempDir(t, 'review-sources-');
+  const files = installReviewFixtureSources(resolve(import.meta.dirname, '../..'), project);
+  // Packages come with the fixture's own install; what one file takes from another has to be here
+  await build({
+    absWorkingDir: project, entryPoints: files.filter(file => file.endsWith('.mjs')), outdir: 'out', write: false,
+    bundle: true, format: 'esm', platform: 'node', packages: 'external', logLevel: 'silent',
+  });
 });

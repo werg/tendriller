@@ -23,6 +23,7 @@ export const REVIEW_FIXTURE_FILES: Array<[string, string]> = [
   // page-worker.mjs serves the page's lazy counters and on-demand Worker work beside itself
   ['support/lazy-counters.mjs', 'docs/tutorial/shared/helpers/lazy-counters.ts'],
   ['support/demand-worker.mjs', 'docs/tutorial/shared/helpers/demand-worker.ts'],
+  ['support/lazy-sandbox.mjs', 'docs/tutorial/shared/helpers/lazy-sandbox.ts'],
   ['support/demand.mjs', 'docs/tutorial/shared/helpers/demand.ts'],
   ['support/demand-session.mjs', 'docs/tutorial/shared/helpers/demand-session.ts'],
   ['support/no-compiler.mjs', 'tools/cli/lib/no-compiler.ts'],
