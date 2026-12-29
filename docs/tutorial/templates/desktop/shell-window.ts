@@ -585,12 +585,6 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
             if (!launched) say('Could not start this terminal app.');
             return;
           }
-          if (win.isLocal && (cmd === 'cd' || cmd.startsWith('cd '))) {
-            const target = cmd.slice(2).trim() || '/mnt/shared';
-            cwd = normalizeMountPath(cwd, target);
-            term.appendBlock({ command: cmd, text: cwd, meta: 'cwd', promptLabel: beforePrompt });
-            return;
-          }
           // `cargo fetch`/`cargo add` use the browser FOD bridge into shared CAS VFS.
           const cargoFetch = /^cargo\s+(?:fetch|vendor)$/u.exec(cmd);
           if (cargoFetch) {

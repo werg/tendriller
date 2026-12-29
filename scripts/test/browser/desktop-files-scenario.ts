@@ -54,4 +54,7 @@ export async function checkFiles(a: Page, b: Page, { launch, launchPrivately }: 
   await ended(mine, 1);
   await runInTerminal(a, mine, 'cat /mnt/shared/mine.txt; echo', 'text of mine.txt');
   assert.equal(await saved(a, 'mine.txt'), null, 'a private window writes nothing shared');
+  // A line that begins with `cd` is the shell's: it runs what follows, and a directory that is not there is refused
+  await runInTerminal(a, mine, 'cd /mnt && echo "now in $PWD"', 'now in /mnt');
+  await runInTerminal(a, mine, 'cd /no-such-directory || echo "still in $PWD"', 'still in /mnt');
 }
