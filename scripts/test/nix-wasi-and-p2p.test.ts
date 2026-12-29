@@ -25,7 +25,7 @@ test('branchExtensions branches.publish enforces admin bind, verifies expectedTr
     logId: 'a'.repeat(64),
     can: (cap: string) => isAdmin && cap === 'bind',
     publishRelease: async (rel: { branch?: string; treeRoot?: string }) => { published.push(rel); },
-    session: { authority: { latest: () => ({ registers: { releases: new Map(), branchPolicies: new Map(), routes: new Map() } }) } },
+    session: { authority: { can: (_who: string, cap: string) => isAdmin && cap === 'bind', latest: () => ({ registers: { releases: new Map(), branchPolicies: new Map(), routes: new Map() } }) } },
   };
   const ext = branchExtensions(fake<BranchApp>(fakeApp), { request });
   const files = [
