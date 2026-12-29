@@ -10,6 +10,7 @@ import { TENDRIL_ID_RE } from "./ids";
 import { cachedAccountEntitlements, getAccountEntitlements, quotaError, type AccountEntitlements } from "./billing/entitlements";
 import { accountCanManageTeamPage } from "./teams";
 import { heldForAnother } from "./released-names";
+import { coloRead, coloWrite } from "./colo-cache";
 import { TtlCache } from "./isolate-cache";
 import { barePageUrl, pageHostForLabel, parsePageHostLabel, publicBase } from "./urls";
 
@@ -146,22 +147,33 @@ export function normalizePageSubdomain(raw: string, env: Env): string | null {
 /**
  * Routing lookups for `<label>.<PAGE_BASE_DOMAIN>`. Nearly every page request on
  * the standard pages domain is for a 12-character page ID, which is a miss here,
- * so absent labels are cached as well. Revocation window: another isolate keeps
- * routing a released or moved name to its previous page for at most 20 seconds,
- * and a newly claimed name may stay unresolved there for at most 10 seconds.
+ * so absent labels are cached as well. A name that is found is also shared with
+ * the data center's other isolates for 10 seconds (colo-cache.ts). Revocation
+ * window: another isolate keeps routing a released or moved name to its previous
+ * page for at most 30 seconds, and a newly claimed name may stay unresolved there
+ * for at most 10 seconds.
  * The page's Durable Object still authenticates every request it receives.
  */
 const subdomainRows = new TtlCache<PageSubdomainRow | null>(20_000, 10_000, 2048);
+const SHARED_ROW_TTL_MS = 10_000;
+/** When this isolate last changed a binding: a shared row from before then may be the old one. */
+let bindingsChangedAt = 0;
 
 /** Cached routing row for a named page label (absent labels are cached too). */
 export async function lookupSubdomainLabel(env: Env, label: string): Promise<PageSubdomainRow | null> {
   if (!env.ACCOUNTS) return null;
+  const accounts = env.ACCOUNTS;
   return subdomainRows.get(label, async () => {
+    const at = Date.now();
+    const shared = await coloRead<PageSubdomainRow>(env, `name:${label}`, at);
+    if (shared && shared.at > bindingsChangedAt) return shared.value;
     // A failed read is not cached as an absence.
-    return await env.ACCOUNTS.prepare(
+    const row = await accounts.prepare(
       "SELECT subdomain, account_id, tendril_id, created_at, updated_at FROM page_subdomains WHERE subdomain = ?",
     ).bind(label).first<PageSubdomainRow>();
-  }, env.ACCOUNTS).catch(() => null);
+    if (row) await coloWrite(env, `name:${label}`, row, at, at + SHARED_ROW_TTL_MS);
+    return row;
+  }, accounts).catch(() => null);
 }
 
 /** Look up an active named subdomain for an incoming Worker request on `*.<PAGE_BASE_DOMAIN>`. */
@@ -312,7 +324,7 @@ export async function setPageSubdomain(
 ): Promise<SubdomainUpdateResult> {
   // This isolate observes its own binding changes at once, including on failure paths.
   try { return await updatePageSubdomain(env, accountId, tendrilId, rawSubdomain, by, options); }
-  finally { subdomainRows.clear(); }
+  finally { subdomainRows.clear(); bindingsChangedAt = Date.now(); }
 }
 
 async function updatePageSubdomain(

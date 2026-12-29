@@ -671,7 +671,7 @@ async function routeInner(
         "x-visitor-ip": req.headers.get("CF-Connecting-IP") ?? "" };
       // One authorization for the visit's files of this version (pinned-grants.ts).
       const grantKey = await pinnedGrantKey({ id: page.id, key: page.key, bare: page.bare, cookie: claimHeaders.Cookie, version });
-      const granted = await pinnedGrant(grantKey, () => timing.time("grant", async () => {
+      const granted = await pinnedGrant(env, grantKey, () => timing.time("grant", async () => {
         await enforcePreDoQuota(env,page.id);
         const check = await stub(env, page.id).fetch(new Request(`https://tendril.internal/claim/publication-files?version=${version}`, { headers: claimHeaders }));
         if (!check.ok) return { response: check };
