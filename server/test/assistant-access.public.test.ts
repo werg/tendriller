@@ -9,7 +9,8 @@ import { challengeFor } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
 import { pageLogId } from '../src/log-service';
 import { route } from '../src/router';
-import { grantsTo, registersOf } from '../../session/log-grants.ts';
+import { publishingRights } from '../../contract/assistant-publishing.ts';
+import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
 import { create, inDO, type Handle } from './helpers';
 import { close, enter, homeAndPage, open, ownerOf, texts, until, write, type Device, type Person } from './helpers/alone';
@@ -196,8 +197,10 @@ describe('a private page that follows its owner’s Home', () => {
     const wrote = await a.tool('call_application_command', { applicationId, command: 'addNote', input: { text: 'bread' }, operationId: 'op-1' });
     expect(wrote.error).toBeNull();
     expect(wrote.value.materialized).toMatchObject({ outcome: 'accepted' });
-    // Looked at once: Home has nothing left to do until somebody is connected or given more
+    // Its device came with that call: Home looks once more, to confirm it, and then has nothing left to do until somebody is connected or given more
     const unseen = () => env.ACCOUNTS.prepare('SELECT COALESCE(let_in_at,0)<=access_at AS unseen FROM integration_oauth_grants WHERE id=?').bind(a.grant).first<number>('unseen');
+    expect(await unseen()).toBe(1);
+    expect(await home.home['homeAssistants.letIn']!()).toEqual({ letIn: 0, unlinked: [], failed: [] });
     expect(await unseen()).toBe(0);
 
     const html = await (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
@@ -216,14 +219,27 @@ describe('a private page that follows its owner’s Home', () => {
   it('one that may change a page may publish it, and one connected before that was so once its owner allows it', { timeout: 120_000 }, async () => {
     const { p, owner, home, page } = await homeAndPage();
     await configured(p.id);
-    const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' });
-    const rights = (device: Device) => [...registersOf(device.app)!.grants.values()].filter(g => g.target.startsWith('branch:')).map(g => `${g.subject} ${g.role} ${g.target}`);
-    const right = `acct:mcp:${a.grant} admin branch:main`;
+    const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' }), account = `mcp:${a.grant}`;
+    const rights = (device: Device) => publishingRights(registersOf(device.app)!, `acct:${account}`).held.map(({ role, target }) => `${role} ${target}`).sort();
+    const all = ['admin branch:main', 'admin branch:preview', 'publisher page'];
     await home.home['homeAssistants.letIn']!();
     await page.app.sync();
-    expect(rights(page)).toEqual([right]);
-    // The right is for the branch alone: on the page it stays a writer
-    expect(grantsTo(registersOf(page.app), `acct:mcp:${a.grant}`)).toEqual(['writer']);
+    expect(rights(page)).toEqual(all);
+    // On the page itself it stays a writer, and nobody else got anything
+    expect(accountRoleOf(registersOf(page.app), account)).toBe('writer');
+    expect([...registersOf(page.app)!.grants.values()].filter(g => g.target.startsWith('branch:') || g.role === 'publisher').every(g => g.subject === `acct:${account}`)).toBe(true);
+
+    // Its first call brings its device, which only the host's word says is its own: Home confirms it
+    await stateNotes(page, p);
+    expect((await a.tool('query_application', { applicationId: await appId(p), query: 'notes', input: null })).error).toBeNull();
+    await page.app.sync();
+    const device = page.app.members().find(m => m.accountId === account)!.principalHex, confirmed = (at: Device) => registersOf(at.app)!.settledJoins.get(device) !== false;
+    const binds = (at: Device, target: string) => at.app.session.authority!.can(device, 'bind', target, Number.MAX_SAFE_INTEGER);
+    expect(binds(page, 'branch:main')).toBe(false);
+    expect(await home.home['homeAssistants.letIn']!()).toEqual({ letIn: 0, unlinked: [], failed: [] });
+    await page.app.sync();
+    expect(confirmed(page)).toBe(true);
+    expect([binds(page, 'branch:main'), binds(page, 'page'), page.app.can('tendriller.publish', device), page.app.can('administrator', device)]).toEqual([true, false, true, false]);
 
     // Connected before publishing was part of changing a page: not until its owner says so
     await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
@@ -231,6 +247,7 @@ describe('a private page that follows its owner’s Home', () => {
     const again = await open(await enter(p, owner), { store: page.store });
     await again.background;
     expect(rights(again)).toEqual([]);
+    expect(accountRoleOf(registersOf(again.app), account)).toBe('writer');
     const grants = async () => (await (await again.fetch(new URL('_tendril/mcp/grants', again.at.base).href)).json() as { grants: { id: string; publishes: boolean }[] }).grants;
     expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: false }), expect.objectContaining({ id: reads.grant, publishes: false })]));
     const connections = async () => (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
@@ -242,7 +259,7 @@ describe('a private page that follows its owner’s Home', () => {
     // Home gives it the right with nobody opening the page
     await home.home['homeAssistants.letIn']!();
     await again.app.sync();
-    expect(rights(again)).toEqual([right]);
+    expect(rights(again)).toEqual(all);
     await close(again); await close(home);
   });
 

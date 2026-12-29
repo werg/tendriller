@@ -47,11 +47,17 @@ service access to the private topics included in that OAuth grant. The public
   that are linked to it (`session/log-assistants.ts`). Until then its calls answer `page_not_open_yet`
   and say what to open. The host's central access key then seals it the page's keys.
 - **Publishing:** An assistant that may change a page may publish it. The same devices give its account
-  `admin` on each branch people are given (`branch:main`, not `page`; `contract/assistant-publishing.ts`), so it
-  publishes a branch and takes a release back, and lets nobody in or out. It gets no such right when it
-  only reads, when its owner chose the commands it may run, or where several people confirm who
-  administers the page. The sign-in screen says that changing includes publishing. A connection made
-  before it said so (`may_publish = 0`) waits until its owner allows it at `/oauth/connections`.
+  what that takes (`contract/assistant-publishing.ts`), and on the page it stays a writer: it lets nobody in or
+  out, and is no administrator to the page's own programs.
+  - `admin` on each branch people are given (`branch:main` and `branch:preview`, not `page`), to publish a branch and take a release back.
+  - The capability `tendriller.publish`, which the log declares and the program of a private page's releases asks
+    for (`PUBLISHERS_RELEASES_SOURCE`, `contract/private-publication.ts`).
+  - The connection's key is confirmed as its own. Until then only the host's word says so, and it publishes
+    nothing. A page that is open does this by itself, or Home does as it opens.
+
+  It gets no such right when it only reads, when its owner chose the commands it may run, or where several
+  people confirm who administers the page. The sign-in screen says that changing includes publishing. A
+  connection made before it said so (`may_publish = 0`) waits until its owner allows it at `/oauth/connections`.
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the signing seed with the token's key, opens the
   connection's session on the page's own log service in RAM

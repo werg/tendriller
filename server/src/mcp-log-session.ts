@@ -275,6 +275,8 @@ export async function withHostedLogSession<T>(
       // Joined with the host's own attestation of this connection's account
       const attestation = service.issueJoinAttestation(logId, { deviceHex: identity.publicKeyHex, accountId, issuedAtMs: t.now() });
       await app.join({ accountId, attestation });
+      // One that publishes does so once a device of the owner's confirmed it: their Home looks again (assistant-access.ts `assistantsWaiting`)
+      await t.env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET access_at=? WHERE id=? AND may_publish=1').bind(t.now(), row.grant_id).run();
       // The keys central access seals it on joining, as a browser's device gets them with its join's answer
       if ((await centralKeysFor(t, identity.publicKeyHex)).length > 0) await app.sync();
     }
