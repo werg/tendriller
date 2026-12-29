@@ -232,6 +232,8 @@ interface PageAsHome {
   groups: ReturnType<typeof groupExtensions>['methods'];
   route: CentralAccessRoute;
   keepKeys: () => Promise<void>;
+  /** Do something with the session: it stays open, with its keys, until that is done. */
+  use: <T>(work: () => Promise<T>) => Promise<T>;
   close: () => Promise<void>;
 }
 
@@ -774,14 +776,22 @@ export function homeExtensions(
           await confirmMemberKeys(page, page.id);
           for (const [group, epoch] of now) kept.set(group, epoch);
         };
-        const close = async () => { await page.close().catch(() => {}); wipeKey(); };
+        // A removal that goes on may let go of the page while a person's action is still at it
+        const using = new Set<Promise<void>>();
+        const use = <T>(work: () => Promise<T>): Promise<T> => {
+          const done = work();
+          const settled: Promise<void> = done.then(() => {}, () => {}).then(() => { using.delete(settled); });
+          using.add(settled);
+          return done;
+        };
+        const close = async () => { await Promise.all(using); await page.close().catch(() => {}); wipeKey(); };
         try {
           await page.sync();
         } catch (error) { await close(); if (unauthorized(error)) return null; throw error; }
         if (!page.isMember()) { await close(); return null; }
         const route = centralAccessRoute(routes.url(pageId, 'central-access'), routes.fetch as typeof fetch);
         const adm = admissionExtensions(page, { inviteEmail: body => routes.json(pageId, 'invite-email', body), invitesAt: routes.invitesAt?.(pageId) ?? null, self: registersOf(app)?.accounts.get(app.id) ?? null });
-        return { page, adm: adm.methods, groups: groupExtensions(page).methods, route, keepKeys, close };
+        return { page, adm: adm.methods, groups: groupExtensions(page).methods, route, keepKeys, use, close };
       };
       // A device of the page may replace its Home keyring just then: the page has another one now
       open = (async () => {
@@ -803,13 +813,15 @@ export function homeExtensions(
    */
   const actOn = async <T>(
     pageId: string,
-    change: (on: Omit<PageAsHome, 'keepKeys' | 'close'>) => T | Promise<T>,
+    change: (on: Omit<PageAsHome, 'keepKeys' | 'use' | 'close'>) => T | Promise<T>,
   ): Promise<T | { proposed: LogProposalResult }> => {
-    const { page, adm, groups, route, keepKeys } = await pageSession(pageId);
-    await page.sync().catch(() => {});
-    const outcome = await governed(page, () => change({ page, adm, groups, route })).catch(async error => { await keepKeys().catch(() => {}); throw error; });
-    await keepKeys();
-    return outcome.applied === true ? outcome.value : { proposed: outcome.proposed };
+    const { page, adm, groups, route, keepKeys, use } = await pageSession(pageId);
+    return use(async () => {
+      await page.sync().catch(() => {});
+      const outcome = await governed(page, () => change({ page, adm, groups, route })).catch(async error => { await keepKeys().catch(() => {}); throw error; });
+      await keepKeys();
+      return outcome.applied === true ? outcome.value : { proposed: outcome.proposed };
+    });
   };
 
   /** The proposal an access change became under the page's quorum, if it did. */
@@ -868,9 +880,8 @@ export function homeExtensions(
       }),
     /** The agents waiting to be let into one of the page's private areas (session/log-group-asks.ts `GroupAsk`). */
     'homePages.asks': async (pageId: string) => {
-      const { page, groups } = await pageSession(pageId);
-      await page.sync();
-      return groups['groups.asks']();
+      const { page, groups, use } = await pageSession(pageId);
+      return use(async () => { await page.sync(); return groups['groups.asks'](); });
     },
     /** Let an agent that asked into a private area of the page (`allow: true`), or decline it. */
     'homePages.answerAsk': (pageId: string, group: string, member: string, allow: boolean) =>

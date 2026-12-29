@@ -1134,3 +1134,17 @@ test('where several people approve, two removals at one page at once put the new
   await other;
   assert.equal((await asked()).length, 1);
 });
+
+test('an invite made from Home while a removal goes on keeps its keys until it is done', { timeout: 120_000 }, async () => {
+  const { world, page, phone, laptop, lost, remove } = await quorumPage();
+  await remove(laptop.app.publicKeyHex, lost.map(d => d.app.id));
+  // In the middle of the invite the removal goes on, as Home's own resume of it does, and lets go of the page
+  let resumed = false;
+  world.state.before = async (method, id) => {
+    if (resumed || id !== 'pagepagepage' || method !== 'submitEntries') return;
+    resumed = true;
+    await phone.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
+  };
+  assert.ok(((await phone.methods['homePages.invite'](page.id, { role: 'writer' })) as { fragment?: string }).fragment);
+  assert.ok(resumed);
+});
