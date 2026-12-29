@@ -278,13 +278,15 @@ type SdkGraph = { modules: Record<string, [imports: string[], onFirstUse: string
 
 /**
  * Saves the SDK modules `roots` name with all they import, on first use too, but for the
- * graph's optional ones. A root that is not the SDK's is left out.
+ * graph's optional ones. A root that is not the SDK's is left out. Every host that serves the
+ * SDK serves its directory, the graph with it.
  */
-async function saveSdk(roots: Iterable<string>): Promise<void> {
+async function saveSdk(roots: string[]): Promise<void> {
+  if (!roots.length) return; // a release that takes nothing from the SDK asks a host for none of it
   const graphResponse = await fetch(absolute("/_tendril/sdk/graph.json"), { cache: "no-cache", signal: saving.signal });
   if (!graphResponse.ok) throw new Error("Platform files are not saved: their list is unavailable");
   const graph = await graphResponse.json() as SdkGraph, optional = new Set(graph.optional);
-  const wanted = new Set<string>(), left = [...roots];
+  const wanted = new Set<string>(), left = roots;
   for (let name = left.pop(); name !== undefined; name = left.pop()) {
     const imports = Object.hasOwn(graph.modules, name) ? graph.modules[name] : undefined;
     if (!imports || wanted.has(name)) continue;
