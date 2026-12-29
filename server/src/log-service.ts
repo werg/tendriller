@@ -46,6 +46,7 @@ import { PLANS } from './billing/plans';
 import { requireWritesOpen } from './service-state';
 import { agentLogUrls } from './agent-log-route';
 import { logServiceOriginRule, publicBase } from './urls';
+import { hexToBytes } from '../../contract/codec.ts';
 import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId, keyringIdentity } from '../../contract/keyring.ts';
 import { noteEventWrite } from './mcp-events';
 import { notifyPageLogWrite, openWaits } from './mcp-wait-hold';
@@ -735,15 +736,16 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
  */
 /** Authority relations an agent may state in a new page log's first facts: keying its groups and their policies, its own profile, and its programs. */
 // What an agent's first facts may state: its key groups' epochs and pseudonyms, the admission mode,
-// its own wrap key and display name (both scoped to the signer), and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
+// its own wrap key, display name and seat secret (all scoped to the signer), and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
 // session/log-groups.mjs groupPolicyAssertions), and the programs of the page's topics, which come along
 // where the agent made the page's first data before it opened the log (session/log-page.ts `gather`).
 // Grants on the page come only in the genesis, but for what `FirstFactOf` names.
-const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name', 'bind']);
-const canonicalAssertion = (a: Record<string, unknown>): string => {
-  const keys = Object.keys(a).filter(k => k !== 'kind' && a[k] !== undefined).sort();
-  return JSON.stringify(Object.fromEntries(keys.map(k => [k, a[k]])));
-};
+const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name', 'seat_secret', 'bind']);
+/** The same statement gives the same text, whatever the order its keys were written in. */
+const canonicalAssertion = ({ kind: _, ...a }: Record<string, unknown>): string => JSON.stringify(a, (_key, value: unknown) =>
+  value instanceof Uint8Array ? hexOf(value)
+    : value !== null && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.entries(value).sort(([x], [y]) => (x < y ? -1 : 1)))
+      : value);
 const agentMayState = (part: Record<string, unknown>, besides: ReadonlySet<string>, homeKeyring?: string | null): boolean => {
   const relation = String(part.relation);
   if (AGENT_GENESIS_RELATIONS.has(relation) || besides.has(canonicalAssertion(part))) return true;
@@ -762,6 +764,8 @@ interface FirstFactOf {
   readonly homeKeyring?: string | null;
   /** The page's owner, to whom the agent hands the page over (session/log-page.mjs `handover`). */
   readonly owner?: string | null;
+  /** The logs the page goes by for people's roles: its owner's Home and its team's roster (session/log-home-delegation.ts). */
+  readonly follows?: { readonly home?: string | null; readonly roster?: string | null };
   /** Whether this page is a Home (starts with its creator's key on `signers.list`; other pages start with none). */
   readonly home?: boolean;
 }
@@ -773,6 +777,12 @@ const handoverTo = (owner: string, agent: string): readonly AuthorityAssertion[]
   { relation: 'group_member', group: AGENTS_GROUP, member: accountSubject(agent) },
   { relation: 'grant', subject: accountSubject(agent), role: 'admin', target: PAGE },
   { relation: 'revoke_grant', subject: accountSubject(agent), role: 'owner', target: PAGE },
+];
+/** What makes a page go by another log for people's roles: the log, the role each of its people has here, and no more role for just signing in. */
+const followingOf = (alias: string, logId: string): readonly Record<string, unknown>[] => [
+  { relation: 'source', name: alias, rule: { of: [hexToBytes(logId), 'authority'], at: [['seats'], ['audience'], ['registers']], need: null, who: null, sample: null, old: null, age: null, stronger: 'follow', from: null } },
+  ...Object.entries({ owner: 'admin', admin: 'admin', writer: 'writer', reader: 'reader' }).map(([audience, role]) => ({ relation: 'grant', subject: `from:${alias}/${audience}`, role, target: PAGE })),
+  ...['writer', 'reader'].map(role => ({ relation: 'revoke_grant', subject: SIGNED_IN, role, target: PAGE })),
 ];
 /** Whether the page is a Home, personal or a team's. */
 const isHome = (tendril: Tendril): boolean => tendril.db.get(HOME_SETUP_KEY, null) !== null;
@@ -786,7 +796,7 @@ const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
  * of its topics, its own place among the page's agents, and what the page itself lets it state (`besides`). A Home (`home`) starts with its creator's key on its list,
  * which a person's device is; any other page has no list.
  */
-export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', { central, homeKeyring, owner, home = false }: FirstFactOf = {}): string | null {
+export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', { central, homeKeyring, owner, follows = {}, home = false }: FirstFactOf = {}): string | null {
   const p = param as {
     readonly genesis?: Record<string, unknown>;
     readonly entries?: readonly { readonly domain?: unknown; readonly entry?: unknown }[];
@@ -813,6 +823,7 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
       ...(central ? [...admissionOf(central.keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: principalOfSubject(deviceSubjectOf(central.keyring)), wrapKeyHex: central.wrapKey }] : []),
       ...(homeKeyring ? admissionOf(homeKeyring, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, false) : []),
       ...(owner ? handoverTo(owner, accountId) : []),
+      ...Object.entries(follows).flatMap(([alias, logId]) => (logId ? followingOf(alias, logId) : [])),
     ].map(stated => canonicalAssertion(stated as Record<string, unknown>)));
     const check = (part: Record<string, unknown>): string | null => {
       if (!agentMayState(part, besides, homeKeyring)) {
@@ -866,9 +877,12 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
       if (sent !== undefined && (homeSeal = homeSealOf(sent)) === null) return wire(400, { error: 'HOME_SEAL_INVALID' });
       args = [params];
       const about = await pageOwner(tendril), inbox = homeSeal && about.homeInbox;
+      // (Known from the `log/page` answer that let the agent begin its log)
+      const followed = accountId.startsWith(AGENT_ACCOUNT_PREFIX) ? await homeOfPage(tendril).catch(() => null) : null;
       const refused = refuseOpenLog(params, accountId, serviceIdentityForPage(tendril.env, tendril.tid).publicKeyHex, pageFinality(tendril), {
         central: await centralAccessOffer(tendril, { owner: about }) ?? null, owner: tendril.db.get<string | null>('owner_account', null),
         homeKeyring: homeSeal && inbox && homeSeal.inbox === await homeInboxId(inbox) ? homeSeal.keyring : null,
+        follows: { home: followed?.logId ?? null, roster: followed?.rosterLogId ?? null },
         home: isHome(tendril),
       });
       if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
