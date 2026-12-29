@@ -18,6 +18,8 @@
       "@tendriller/core/private-publication": ["./session/private-publication.ts"],
       "@tendriller/core/broadcasts": ["./contract/broadcasts.ts"],
       "@tendriller/core/key-envelope": ["./contract/key-envelope.ts"],
+      "@tendriller/core/page-template": ["./contract/page-template.ts"],
+      "@tendriller/core/owner-links": ["./contract/owner-links.ts"],
       "@tendriller/core/connections": ["./contract/connections.ts"],
       "@tendriller/core/contract": ["./contract/index.ts"],
       "@tendriller/core/onboarding": ["./contract/onboarding.ts"],

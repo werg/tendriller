@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
-import { assertNoOwnerLinks } from '../../../contract/owner-links.ts';
+import { assertNoOwnerLinks } from '@tendriller/core/owner-links';
 import type { PageContext } from './workspace.ts';
 
 

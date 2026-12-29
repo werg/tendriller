@@ -19,12 +19,12 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { PublicBranding } from '@tendriller/core/sandbox-build';
 import type { OpenLogPageOptions } from '@tendriller/core/log-page';
-import { coerceParam, INSTANCE_FORMAT, templateParams } from '../../../contract/page-template.ts';
-import type { ParamSpec, TemplateParams } from '../../../contract/page-template.ts';
+import { coerceParam, INSTANCE_FORMAT, templateParams } from '@tendriller/core/page-template';
+import type { ParamSpec, TemplateParams } from '@tendriller/core/page-template';
 import { resolveEntryFile } from './page-config.ts';
 
-export { fillPattern, INSTANCE_FORMAT } from '../../../contract/page-template.ts';
-export type { ParamSpec, TemplateParams } from '../../../contract/page-template.ts';
+export { fillPattern, INSTANCE_FORMAT } from '@tendriller/core/page-template';
+export type { ParamSpec, TemplateParams } from '@tendriller/core/page-template';
 
 export const TEMPLATE_FILE = 'template.json';
 export const INSTANCE_FILE = 'instance.json';
