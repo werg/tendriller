@@ -661,9 +661,6 @@ export function lendSandbox<T extends ReducerSandbox>(sandbox: T): { readonly sa
   return { sandbox: lent, keep() { kept = true; } };
 }
 
-/** Whether this Chronolog can keep a new log's first writes on the device and hand them in together (`gather`). */
-export const canGather = (): boolean => 'publishTogether' in LogSession.prototype;
-
 /**
  * Open the page's application session.
  *
@@ -730,7 +727,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
+  deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, beforeOpen, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }: OpenLogPageOptions): Promise<OpenedLogPage> {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An auditor recomputes, and trusts no checkpoint.
@@ -919,7 +916,7 @@ export async function openLogPage({
     // A copy of another page (session/log-forks.ts): its data arrives before the log exists
     seed = forkSeed ? await forkSeed({ identity }) : null;
     // An older Chronolog hands such a log in one write at a time
-    gathers = gather && seed === null && !builders && !compute && canGather();
+    gathers = gather && seed === null && !builders && !compute && 'publishTogether' in LogSession.prototype;
     const forksMod = (seed || page.room?.transitory === true) ? await import('./log-forks.ts') : null;
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
     // A copy of a private page opened by its shell, which knows no topics: the parent's layout
@@ -999,6 +996,7 @@ export async function openLogPage({
         // The host keeps the seal beside the log it opens
         const seal = home ? { homeSeal: home.seal } : {};
         if (!gathers) {
+          await beforeOpen?.();
           const opened = await open({ ...params, entries, ...seal });
           await answerFirstPresence(host, lockboxes);
           return opened;

@@ -5,7 +5,6 @@
 // (`browserFirst: true`) leaves the log to the owner's first browser.
 import { accessOf, ownerGrantOf, setAccess, setOwnerGrant } from '@tendriller/core/log-admission';
 import { initialReleaseBindings } from '@tendriller/core/private-publication';
-import { canGather } from '@tendriller/core/log-page';
 import { openNativePage } from '../native-page.ts';
 import type { PageContext } from '../local.ts';
 import type { provisionDeclarativeSandbox } from './wasm-os-setup.ts';
@@ -164,7 +163,6 @@ export async function initializePageData(
     // A template's own work may need the host to have what was written before it, and the host takes
     // grants on the page only once an agent has opened its log (server/src/log-service.ts `refuseOpenLog`)
     const gather = !(withOwner || withInitializedOwner || paranoid || grantRole || publicAccess);
-    if (!gather || !canGather()) await ready?.();
     const owner = await openNativePage(context, {
       // This session writes the page's first data and closes. It syncs when it writes, and does not ask
       // for news every two seconds meanwhile: where the live signal socket is out of reach, that polling
@@ -172,6 +170,8 @@ export async function initializePageData(
       syncIntervalMs: 0,
       ...(provisionSandbox ? { deferInitialBindings: true } : {}),
       ...(gather ? { gather } : {}),
+      // A log that is not gathered goes to the host as it is made
+      ...(ready ? { beforeOpen: ready } : {}),
       ...open,
       ...(deferHandover ? { deferHandover: true } : {}),
       imports,
