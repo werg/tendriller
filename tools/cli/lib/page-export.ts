@@ -5,7 +5,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
-import { exportQueries } from '../../../contract/page-export.ts';
+import { exportQueries } from '@tendriller/core/page-export';
 import { attachPage } from './agent.ts';
 import type { Workspace } from './workspace.ts';
 

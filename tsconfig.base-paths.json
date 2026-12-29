@@ -18,6 +18,7 @@
       "@tendriller/core/private-publication": ["./session/private-publication.ts"],
       "@tendriller/core/broadcasts": ["./contract/broadcasts.ts"],
       "@tendriller/core/key-envelope": ["./contract/key-envelope.ts"],
+      "@tendriller/core/page-export": ["./contract/page-export.ts"],
       "@tendriller/core/page-template": ["./contract/page-template.ts"],
       "@tendriller/core/owner-links": ["./contract/owner-links.ts"],
       "@tendriller/core/connections": ["./contract/connections.ts"],
