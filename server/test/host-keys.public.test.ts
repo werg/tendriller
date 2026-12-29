@@ -268,7 +268,8 @@ describe('"Only I hold the key"', () => {
     await env.ACCOUNTS!.prepare("UPDATE accounts SET host_keys = 'none' WHERE id = ?").bind(owner.account).run();
     const unanswered = async () => {
       const info = await opening();
-      expect(info).toMatchObject({ role: 'owner', homeInbox: null });
+      // It can't say whether Home is on its way either, so an open page asks again
+      expect(info).toMatchObject({ role: 'owner', homeInbox: null, homeComing: true });
       expect(info, 'the device hears nothing about a key, so it leaves the page as it is').not.toHaveProperty('centralAccess');
     };
     await asking(true, async () => {
