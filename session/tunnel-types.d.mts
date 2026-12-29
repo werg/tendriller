@@ -33,7 +33,7 @@ export interface TunnelPeers {
 /** What a tunnel needs of a session: a page session, or the log session itself. */
 export interface TunnelSession {
   readonly signals: {
-    send(topic: string, payload: unknown, options?: { readonly ttlMs?: number; readonly signal?: AbortSignal }): Promise<unknown>;
+    send(topic: string, payload: unknown, options?: { readonly ttlMs?: number; readonly signal?: AbortSignal; readonly to?: string }): Promise<unknown>;
     subscribe(options: { readonly topics: readonly string[]; readonly signal?: AbortSignal }): AsyncIterable<TunnelSignal>;
     join?(topic: string): (() => void) | Promise<(() => void) | void> | void;
   };

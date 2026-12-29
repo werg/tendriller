@@ -14,6 +14,8 @@ import type { AddressInfo } from 'node:net';
 import type { PrincipalId } from '@chronolog/peer-session';
 import {
   TUNNEL_REQ_TOPIC,
+  TUNNEL_RES_TOPIC,
+  TUNNEL_WS_TOPIC,
   createTunnelClient,
   serveLocalTunnel,
 } from '../../session/tunnel.ts';
@@ -49,9 +51,9 @@ function makeRng(seed = 0x517cc1b7): () => number {
 }
 
 /** In-memory signal bus with configurable deterministic jitter, reordering, duplication, and transient backpressure. */
-function createChaosSignalBus(members: Record<string, MemberEntry>, { seed = 42, maxJitterMs = 0, duplicateProb = 0, backpressureProb = 0 } = {}) {
+function createChaosSignalBus(members: Record<string, MemberEntry>, { seed = 42, maxJitterMs = 0, duplicateProb = 0, backpressureProb = 0, unheard = [] as readonly string[] } = {}) {
   const rng = makeRng(seed);
-  const subs = new Set<{ topics: string[]; push: (frame: SignalFrame) => void }>();
+  const subs = new Set<{ owner: string; topics: string[]; push: (frame: SignalFrame) => void }>();
   let backpressureInjected = 0;
   let duplicatesInjected = 0;
 
@@ -67,7 +69,7 @@ function createChaosSignalBus(members: Record<string, MemberEntry>, { seed = 42,
         return capability === 'write' ? Boolean(entry.writer || entry.administrator) : capability === 'read' ? Boolean(entry.reader || entry.writer) : false;
       },
       signals: {
-        async send(topic: string, payload: unknown, { ttlMs = 20_000 }: { ttlMs?: number } = {}): Promise<void> {
+        async send(topic: string, payload: unknown, { ttlMs = 20_000, to }: { ttlMs?: number; to?: string } = {}): Promise<void> {
           if (backpressureProb > 0 && rng() < backpressureProb) {
             backpressureInjected++;
             throw Object.assign(new Error('Simulated backpressure'), { code: 'SIGNAL_BACKPRESSURE' });
@@ -76,8 +78,11 @@ function createChaosSignalBus(members: Record<string, MemberEntry>, { seed = 42,
           const deliver = (): void => {
             const delay = maxJitterMs > 0 ? Math.floor(rng() * maxJitterMs) : 0;
             const sendNow = (): void => {
+              // A frame for one device goes to it. One for a topic reaches those the sender knows to
+              // listen, as with a direct link up: on an `unheard` topic it knows of nobody yet.
+              if (to === undefined && unheard.includes(topic)) return;
               for (const sub of [...subs]) {
-                if (sub.topics.includes(topic)) sub.push(structuredClone(frame));
+                if (sub.topics.includes(topic) && (to === undefined || sub.owner === to)) sub.push(structuredClone(frame));
               }
             };
             if (delay > 0) setTimeout(sendNow, delay);
@@ -93,6 +98,7 @@ function createChaosSignalBus(members: Record<string, MemberEntry>, { seed = 42,
           const queue: SignalFrame[] = [];
           const wakes: (() => void)[] = [];
           const entry = {
+            owner: publicKey,
             topics: Array.isArray(topics) ? [...topics] : [topics],
             push(frame: SignalFrame) { queue.push(frame); wakes.splice(0).forEach(fn => fn()); },
           };
@@ -415,4 +421,26 @@ test('Chaos Storm 3: live page-log revocation terminates open WebSocket (4403) +
   const bobRes = await bob.fetch({ path: '/' });
   assert.equal(bobRes.status, 200);
   assert.equal(new TextDecoder().decode(bobRes.body), 'secret-dev-app');
+});
+
+test('requests and responses reach their device though the sender knows of nobody listening', { timeout: 15_000 }, async t => {
+  const hostKey = 'a'.repeat(64), clientKey = 'b'.repeat(64);
+  const server = createServer((req, res) => {
+    const parts: Buffer[] = [];
+    req.on('data', part => parts.push(part));
+    req.on('end', () => { res.writeHead(200); res.end(Buffer.concat(parts)); });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const bus = createChaosSignalBus({ [hostKey]: { writer: true }, [clientKey]: { reader: true, writer: true } },
+    { unheard: [TUNNEL_REQ_TOPIC, TUNNEL_RES_TOPIC, TUNNEL_WS_TOPIC] });
+  const hostSess = bus.makeSession(hostKey), clientSess = bus.makeSession(clientKey);
+  t.after(() => { hostSess.close(); clientSess.close(); });
+  const tunnel = serveLocalTunnel(hostSess, { tunnelId: 'quiet', port: (server.address() as AddressInfo).port, announceIntervalMs: 60_000 });
+  t.after(() => tunnel.close());
+  const client = createTunnelClient(clientSess, { tunnelId: 'quiet', peer: hostKey });
+  t.after(() => client.close());
+  const body = new Uint8Array(60_000).map((_, i) => (i * 7) & 0xff);
+  const answer = await client.fetch({ method: 'POST', path: '/echo', body, timeoutMs: 5_000 });
+  assert.equal(sha256(answer.body), sha256(body));
 });

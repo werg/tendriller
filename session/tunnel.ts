@@ -621,16 +621,21 @@ async function sendDirectFrame(stream: TunnelDataStream, header: TunnelFrameHead
   stream.send(encoded);
 }
 
+/**
+ * `to`: the one device the frame is for. With a direct link up, a frame for a topic goes only to
+ * those whose presence already says they listen; when that is none of them it goes nowhere and the
+ * send succeeds.
+ */
 async function sendSignalReliable(
   session: TunnelSession,
   topic: string,
   payload: unknown,
-  { ttlMs = 20_000, signal }: { ttlMs?: number; signal?: AbortSignal } = {},
+  { ttlMs = 20_000, signal, to }: { ttlMs?: number; signal?: AbortSignal; to?: string } = {},
 ): Promise<void> {
   for (let attempt = 0; attempt < 5; attempt++) {
     signal?.throwIfAborted?.();
     try {
-      await session.signals.send(topic, payload, { ttlMs, signal });
+      await session.signals.send(topic, payload, { ttlMs, signal, ...(to === undefined ? {} : { to }) });
       return;
     } catch (err) {
       if (!TRANSIENT_SIGNAL_ERRORS.has((err as Caught)?.code ?? '') || attempt === 4) throw err;
@@ -738,7 +743,7 @@ export function serveLocalTunnel(
           ...(transfer ? { k: transfer.rawB64 } : {}),
         }, slice)
         : await relay.sealChunk(TUNNEL_RES_TOPIC, toAuthor, reqId, i, total, transfer!.key, slice);
-      await sendSignalReliable(session, TUNNEL_RES_TOPIC, packet, { ttlMs: 30_000, signal: lifetime });
+      await sendSignalReliable(session, TUNNEL_RES_TOPIC, packet, { ttlMs: 30_000, signal: lifetime, to: toAuthor });
     });
   };
 
@@ -847,7 +852,7 @@ export function serveLocalTunnel(
       if (wsOutFn) { await wsOutFn(payload, rawBody); return; }
       if (!remoteKey) return;
       const packet = await relay.seal(TUNNEL_WS_TOPIC, authorId, remoteKey, { tid: id, dir: 'h2c', ...payload }, rawBody);
-      await sendSignalReliable(session, TUNNEL_WS_TOPIC, packet, { ttlMs: 15_000, signal: lifetime });
+      await sendSignalReliable(session, TUNNEL_WS_TOPIC, packet, { ttlMs: 15_000, signal: lifetime, to: authorId });
     };
 
     if (msg.t === 'open') {
@@ -1570,7 +1575,7 @@ export function createTunnelClient(
               ...(transfer ? { k: transfer.rawB64 } : {}),
             }, slice)
             : await relay.sealChunk(TUNNEL_REQ_TOPIC, recipient.peer, reqId, i, total, transfer!.key, slice);
-          await sendSignalReliable(session, TUNNEL_REQ_TOPIC, packet, { ttlMs: Math.min(30_000, Math.max(15_000, timeoutMs)), signal: merged });
+          await sendSignalReliable(session, TUNNEL_REQ_TOPIC, packet, { ttlMs: Math.min(30_000, Math.max(15_000, timeoutMs)), signal: merged, to: recipient.peer });
         });
       };
 
@@ -1606,7 +1611,7 @@ export function createTunnelClient(
       }
       const recipient = await findRelay();
       const packet = await relay.seal(TUNNEL_WS_TOPIC, recipient.peer, recipient.relayKey, { tid: id, id: wsId, dir: 'c2h', ...payload }, rawBody);
-      await sendSignalReliable(session, TUNNEL_WS_TOPIC, packet, { ttlMs: 15_000, signal: lifetime });
+      await sendSignalReliable(session, TUNNEL_WS_TOPIC, packet, { ttlMs: 15_000, signal: lifetime, to: recipient.peer });
     };
 
     let outgoing = Promise.resolve();
