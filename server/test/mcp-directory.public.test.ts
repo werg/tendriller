@@ -82,11 +82,12 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
 
   it('an answer carries what was asked for, not keys, other documents or instructions', async () => {
     const guide = async (topic: string) => (await rpc('tools/call', { name: 'tendril_guide', arguments: { topic } })).structuredContent as Record<string, unknown>;
-    const start = await guide('start'), pricing = await guide('pricing');
+    const start = await guide('start'), build = await guide('build'), pricing = await guide('pricing');
     expect(Object.keys(pricing).sort()).toEqual(['build', 'environment', 'serviceOrigin', 'text', 'topic', 'url']);
-    expect(start.readiness).toMatchObject({ mode: 'open' });
+    // Step 2 of the guide reads this link before anything is installed
+    for (const answer of [start, build]) expect(answer).toMatchObject({ readiness: { mode: 'open' }, setup: { readinessUrl: expect.stringMatching(/\/api\/readiness$/u) } });
     // The document itself may say how to build. What comes with it is only facts and links.
-    for (const answer of [start.setup, start.readiness, { ...pricing, text: '' }]) {
+    for (const answer of [start.setup, start.readiness, build.setup, build.readiness, { ...pricing, text: '' }]) {
       const said = JSON.stringify(answer);
       expect(said).not.toMatch(/[0-9a-f]{512}/u);
       expect(said).not.toMatch(/\b(do not|don't|never) \w+|active turn/iu);

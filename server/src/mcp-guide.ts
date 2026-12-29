@@ -36,8 +36,9 @@ export async function assistantGuide(env: Env, origin: string, topic: unknown = 
       (_match, before, target, after) => `${before}${new URL(target, url).href}${after}`);
   const install = !notice && ['start', 'build'].includes(topic) ? installNotice(origin, body) : '';
   const text = notice + install + body;
-  // The first topic also says where everything is. The others are only their document.
-  return topic === 'start' ? { topic, ...discovery, url, text, onboarding: onboardingDescriptor(origin) } : { topic, ...serviceIdentity(env), url, text };
+  // Building starts from these two, so they come with the service's state and links. The others are only their document.
+  if (!['start', 'build'].includes(topic)) return { topic, ...serviceIdentity(env), url, text };
+  return { topic, ...discovery, url, text, ...(topic === 'start' ? { onboarding: onboardingDescriptor(origin) } : {}) };
 }
 
 export function assistantSetup(origin: string, empty?: boolean) {
