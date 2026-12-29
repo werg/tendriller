@@ -20,7 +20,8 @@ interface TestHomeWindow extends Window {
   };
   ownerGate?: Promise<void>;
   admit?: () => void;
-  inboxGate?: Promise<never>;
+  inboxGate?: Promise<void>;
+  publish?: () => void;
   readyGate?: Promise<void>;
   complete?: () => void;
 }
@@ -346,7 +347,7 @@ test('Home connects a device, explains its failures and serves pages, templates,
       await page.addInitScript(() => {
         const win = window as unknown as TestHomeWindow;
         win.ownerGate = new Promise<void>(resolve => { win.admit = resolve; });
-        win.inboxGate = new Promise<never>(() => {});
+        win.inboxGate = new Promise<void>(resolve => { win.publish = resolve; });
         win.readyGate = new Promise<void>(resolve => { win.complete = resolve; });
       });
       await page.route('**/_tendril/account/access/recent', route => route.fulfill({
@@ -377,18 +378,23 @@ test('Home connects a device, explains its failures and serves pages, templates,
       await page.getByText('Opening your directory…').waitFor({ timeout: 5000 });
       await page.waitForTimeout(300);
       assert.deepEqual(methods, ['hosted']);
-      assert.equal(await page.evaluate(() => (window as unknown as TestHomeWindow).__TEST_HOME__.inbox), 0);
+      assert.equal(await page.evaluate(() => (window as unknown as TestHomeWindow).__TEST_HOME__.inbox), 1);
       await page.evaluate(() => (window as unknown as TestHomeWindow).complete?.());
+      // The directory shows once the key that pages link with is published
+      await page.waitForTimeout(300);
+      assert.equal(await card.count(), 1);
+      await page.evaluate(() => (window as unknown as TestHomeWindow).publish?.());
       await page.locator('.home-recent').waitFor({ state: 'detached', timeout: 5000 });
       await page.getByText('Project Roadmap', { exact: true }).first().waitFor({ timeout: 5000 });
-      await page.waitForFunction(() => (window as unknown as TestHomeWindow).__TEST_HOME__.inbox > 0, null, { timeout: 3000 });
+      // The directory, once it has read its list, makes sure of the key too
+      await page.waitForFunction(() => (window as unknown as TestHomeWindow).__TEST_HOME__.inbox > 1, null, { timeout: 3000 });
       assert.deepEqual(methods, ['hosted']);
       assert.deepEqual(
         await page.evaluate(() => {
           const home = (window as unknown as TestHomeWindow).__TEST_HOME__;
           return [home.opens, home.inbox];
         }),
-        [1, 1],
+        [1, 2],
       );
       assert.equal(await card.count(), 0);
     } finally {

@@ -56,7 +56,7 @@ export async function completeHomeAccess(t: Tendril, account: string, method: un
   if (!log?.recovery || (method !== 'code' && (log.paranoid || saved?.enrollment !== log.recovery.enrollment || !saved[method]))) {
     throw new HttpError(409, 'recovery_pending', 'Your recovery method is still syncing. Try again in a moment.');
   }
-  await t.env.ACCOUNTS.prepare("UPDATE accounts SET access_mode = 'unified' WHERE id = ? AND access_mode = 'setting-up'").bind(account).run();
+  await t.env.ACCOUNTS.prepare("UPDATE accounts SET access_mode = 'unified', home_later = NULL WHERE id = ? AND access_mode = 'setting-up'").bind(account).run();
   return json({ok:true}, 200, headers);
 }
 

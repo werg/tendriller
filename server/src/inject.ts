@@ -11,6 +11,8 @@ import { RUNTIME_RETRY_SCRIPT } from "./runtime-retry";
 // Start the page Worker, `_tendril/log/page` fetch, and preloaded WASM compilation as soon as
 // `<head>` parses, overlapping them with `tendril.js` download instead of waiting 1-2 s for
 // `tendril.js` to arrive and execute first. `runtime/src/prestart.ts` adopts `__TENDRIL_PRESTART__`.
+// The SDK files of a private page's Worker are asked for at once, in the way its module imports ask,
+// so that those find them in the browser's cache instead of one import after the other.
 const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `var c=window.__TENDRIL__,b=c&&c.boot,p=c&&c.publication;` +
   `if(!b||!b.worker||!p||typeof Worker!=="function")return;` +
@@ -18,6 +20,7 @@ const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `var enc=function(s){return s.split("/").map(encodeURIComponent).join("/")};` +
   `var base=new URL(p.base,location.href),wh=new URL(enc(b.worker),base).href;` +
   `var ws=(b.wasm||[]).map(function(x){return /^https?:\\/\\//i.test(x)?x:x.charAt(0)==="/"?new URL(x,location.href).href:new URL(enc(x),base).href});` +
+  `var sh=b.shared,files=sh?Promise.all(sh.worker.map(function(f){return fetch(sh.base+f,{mode:"cors",credentials:"same-origin"}).then(function(r){return r.blob()}).catch(function(){})})):Promise.resolve();` +
   `var skipLate=/^#(?:unlock-page|access-setup|connect|signin)(?:[=?/&]|$)/i.test(location.hash||"");` +
   `var late=[],eager=[];ws.forEach(function(u){if(/sqlite-cas\\.wasm$/i.test(u)){if(!skipLate)late.push(u)}else eager.push(u)});` +
   `var planUrls=eager.concat(late);` +
@@ -37,7 +40,7 @@ const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `}).then(` +
     `function(m){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:m})}catch(e){}},` +
     `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:null})}catch(e){}}).finally(function(){if(done)done()})};` +
-  `var startedLate=false,goLate=function(){if(startedLate||!late.length)return;startedLate=true;late.forEach(function(u){startW(u)})};` +
+  `var startedLate=false,goLate=function(){files.then(function(){if(startedLate||!late.length)return;startedLate=true;late.forEach(function(u){startW(u)})})};` +
   `var rem=eager.length;eager.forEach(function(u){startW(u,function(){if(--rem===0)goLate()})});` +
   `if(eager.length===0&&late.length){if(document.readyState==="complete")goLate();else window.addEventListener("load",goLate,{once:true})}` +
   `window.__TENDRIL_PRESTART__={w:w,wh:wh,buf:buf,fail:function(){return fail},off:function(){w.removeEventListener("message",onM);w.removeEventListener("error",onE)}}` +
@@ -132,6 +135,8 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     `<base href="${attr(documentBase)}">` +
     installTags +
     `<script>window.__TENDRIL__=${scriptSafeJson(conf)};</script>` +
+    // Not `modulepreload`: it would start modules before the document's import map (boot-hints.ts `bootLinks`)
+    (cfg.boot?.shared?.shell ?? []).map(file => `<link rel="preload" as="script" crossorigin href="${attr(cfg.boot!.shared!.base + file)}">`).join("") +
     // Deferred (non-blocking): it downloads in parallel with the document and runs
     // after parsing, in document order before the page's module scripts, so
     // `window.tendril` exists for every module script and DOMContentLoaded listener.
