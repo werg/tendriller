@@ -9,18 +9,15 @@
 // online. Paranoid (approval) pages keep no keyrings. Turning it off removes the keyring (rotating
 // the page keys) and makes the host forget the secret.
 
-import { admitKeyringAs, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import type { LogServiceApi, sealGroupLockbox } from '@chronolog/peer-session/log-service';
 import type { LogApplicationSession } from './log-primitives.ts';
 import { confirmMemberKeys, settingUpKeyring } from './log-member-keys.ts';
-import type { FirstKeyring } from './log-member-keys.ts';
+import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, KEY, offered } from '../contract/first-keyrings.ts';
+import type { CentralAccessOffer } from '../contract/first-keyrings.ts';
 
-/** The public keys of the keyring the host keeps for the page; `untilLinked`: only until the owner's Home opens the page. */
-export interface CentralAccessOffer {
-  readonly keyring?: string;
-  readonly wrapKey?: string;
-  readonly untilLinked?: boolean;
-}
+export { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, firstCentralAccess } from '../contract/first-keyrings.ts';
+export type { CentralAccessOffer } from '../contract/first-keyrings.ts';
 
 /** What the host's central access route answers. */
 export interface CentralAccessStatus {
@@ -30,38 +27,8 @@ export interface CentralAccessStatus {
 
 export type CentralAccessRoute = (method?: 'GET' | 'PUT' | 'DELETE') => Promise<CentralAccessStatus>;
 
-/** The scope the central access keyring is admitted under (`keyring:central` names it). */
-export const CENTRAL_KEYRING_SCOPE = 'central';
-export const CENTRAL_KEYRING_ROLE = 'courier';
-const KEY = /^[0-9a-f]{3904}$/u;
-const WRAP_KEY = /^[0-9a-f]{2368}$/u;
-
 /** The central-access keyrings on the log (one at most, unless the host replaced it). */
 export const centralKeyrings = (app: LogApplicationSession) => app.keyrings({ scope: CENTRAL_KEYRING_SCOPE });
-
-/** Whether the host offers a keyring. */
-const offered = (
-  offer: CentralAccessOffer | null | undefined,
-): offer is { readonly keyring: string; readonly wrapKey: string; readonly untilLinked?: boolean } =>
-  KEY.test(offer?.keyring ?? '') && WRAP_KEY.test(offer?.wrapKey ?? '');
-
-/**
- * The host's keyring for a log that is being made, on it from its first entry (null: the host
- * offers none). It gets the page's keys in the request that makes the log (`firstLockboxes`).
- */
-export function firstCentralAccess(offer: CentralAccessOffer | null | undefined): FirstKeyring | null {
-  if (!offered(offer)) return null;
-  const { keyring, wrapKey } = offer;
-  const principalHex = principalOfSubject(deviceSubjectOf(keyring));
-  return {
-    keyring,
-    wrapKey,
-    assertions: [
-      ...admitKeyringAs(principalHex, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE),
-      { relation: 'member_wrap_key', principalHex, wrapKeyHex: wrapKey },
-    ],
-  };
-}
 
 /**
  * The host took these lockboxes in the request that made the log. The session asks once, before the

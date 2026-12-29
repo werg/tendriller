@@ -651,7 +651,8 @@ function extractQuotaFields(error: unknown): QuotaErrorFields {
 
 function failure(id: Rpc['id'], error: unknown, toolCall: boolean, modern: boolean) {
   const expected = error instanceof HttpError;
-  const message = expected ? error.message : 'Application connection unavailable';
+  const message = expected ? error.message
+    : `Application connection unavailable${toolCall && error instanceof Error ? `: ${error.message}` : ''}`;
   const reason = expected ? error.code : 'mcp_unavailable';
   const quotaFields = extractQuotaFields(error);
   if (!expected) console.error('MCP routing failed', error);
