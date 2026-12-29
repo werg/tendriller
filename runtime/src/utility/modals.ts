@@ -43,9 +43,9 @@ export interface ShareAgentsSharedState {
   platformsUrl: string;
   mcpGrants: {
     configured: boolean;
-    /** `access`: why it may use this page (null: it may not); `taken_off`: the owner took it off here; `handle`: what it would be called here. */
+    /** `access`: why it may use this page (null: it may not); `taken_off`: the owner took it off here; `unsure`: they took one off that it cannot be told from; `handle`: what it would be called here. */
     grants: Array<{ id: string; client_id: string; client_name: string; wrap_public_key: string;
-      handle?: string; access?: 'picked' | 'made_by_assistant' | 'all_pages' | null; taken_off?: boolean }>;
+      handle?: string; access?: 'picked' | 'made_by_assistant' | 'all_pages' | null; taken_off?: boolean; unsure?: boolean }>;
     connections: Array<{ grant_id: string; handle: string; label: string }>;
     /** The address an assistant is given to connect, and where the owner chooses what each may use. */
     connector?: string;
@@ -1208,7 +1208,8 @@ export function createAgentsModal(
       li.append(top);
       const why = grant.access === "made_by_assistant" ? "An assistant made this page, so all your assistants can use it."
         : grant.access === "all_pages" ? "You let it use all your pages."
-        : grant.taken_off ? "You took it off this page." : null;
+        : grant.taken_off ? "You took it off this page."
+        : grant.unsure ? "You took an assistant off this page, and this one can’t be told apart from it. Connect it here to let it in." : null;
       if (why) li.append(el("p", why, "muted"));
       const actions = el("div", undefined, "row");
       if (!conn && grant.access) {

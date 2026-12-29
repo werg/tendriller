@@ -60,7 +60,7 @@ async function saveRecoveryCode(dialog: Locator) {
 
 for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey', 'code'] as const) {
   test(`new account returns to its agent's Tendril after choosing ${choice} access`, async ({page}) => {
-    test.setTimeout(120_000);
+    test.setTimeout(150_000);
     const email = `first-${choice}@example.test`;
     const target = await createPage(email);
     try {
@@ -115,8 +115,21 @@ for (const choice of ['home', 'home-without-setup-cookie', 'separate', 'passkey'
       }
       await expect(page.getByRole('heading', {name:'My requested Tendril'})).toBeVisible({timeout:45_000});
       expect(new URL(page.url()).hostname).toBe(new URL(target.page_url).hostname);
-      const info = await (await page.request.get(`${SERVICE}/dashboard/home`)).json();
-      expect(Boolean(info.home.account)).toBe(choice !== 'separate');
+      // With a page to go to, Home is allocated after the answer
+      const hasHome = async () => Boolean((await (await page.request.get(`${SERVICE}/dashboard/home`)).json()).home.account);
+      if (choice === 'separate') expect(await hasHome()).toBe(false);
+      else await expect.poll(hasHome, {timeout:30_000}).toBe(true);
+      if (choice === 'home') {
+        // The page came first: Home finishes by itself with the choice when it opens, and only once
+        const setting = async () => (await (await page.request.get(new URL('_tendril/account/overview', page.url()).href)).json()).account?.accessMode;
+        await page.goto(`${SERVICE}/home`);
+        await expect(page.getByRole('tab', {name:/Pages/})).toBeVisible({timeout:45_000});
+        await expect.poll(setting, {timeout:25_000}).toBe('unified');
+        const backup = await page.request.get(new URL('_tendril/account/recovery-backup', page.url()).href);
+        expect((await backup.json()).hosted).toBe(true);
+        await page.goto(entry);
+        await expect(page.getByRole('heading', {name:'My requested Tendril'})).toBeVisible({timeout:45_000});
+      }
     } finally { await deletePage(target); }
   });
 }
@@ -159,7 +172,7 @@ test('website signup opens Home after private recovery setup and remembers the c
   expect(methods.passkey).toBe(false);
 });
 
-test('the requested private Tendril links itself to Home at first setup; a new device opens it through central access, or with Home once that is off, while nothing else runs', async ({page, browser}) => {
+test('the requested private Tendril opens before Home and links itself once Home is set up; a new device opens it through central access, or with Home once that is off, while nothing else runs', async ({page, browser}) => {
   test.setTimeout(420_000);
   const ws = await createAgentWorkspace('e2e-home-arrival-');
   const ids: string[] = [];
@@ -178,7 +191,13 @@ test('the requested private Tendril links itself to Home at first setup; a new d
     await page.getByLabel('Local dev email (no password)').fill(email);
     await page.getByRole('button', {name:'Continue locally'}).click();
     await page.getByRole('button', {name:'Automatic'}).click();
-    // Back on the requested page: its owner's device links it to Home without asking
+    // The requested page opens first, with no Home yet
+    await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
+    expect((await (await page.request.get(new URL('_tendril/log/home-seal', url).href)).json()).seal).toBeNull();
+    // Home finishes its setup when it opens, and then its owner's device links the page without asking
+    await page.goto(`${SERVICE}/home`);
+    await expect(page.getByRole('tab', {name:/Pages/})).toBeVisible({timeout:45_000});
+    await page.goto(url);
     await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'author', {timeout:90_000});
     await expect.poll(async () => (await (await page.request.get(new URL('_tendril/log/home-seal', url).href)).json()).seal?.keyring ?? null,
       {timeout:60_000}).not.toBeNull();
@@ -276,7 +295,7 @@ test('Home setup keeps the named destination available when recovery options can
     await page.goto(localPageUrl(target));
     await page.getByLabel('Local dev email (no password)').fill(email);
     await page.getByRole('button', {name:'Continue locally'}).click();
-    await page.getByRole('button', {name:'Automatic'}).click();
+    await page.getByRole('button', {name:'Only I hold the key'}).click();
     await expect(page.getByText('Recovery options unavailable')).toBeVisible({timeout:45_000});
     await page.getByRole('link', {name:'Skip and open E2E page'}).click();
     await expect(page.getByRole('heading', {name:'Deferred setup destination'})).toBeVisible({timeout:30_000});

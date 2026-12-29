@@ -397,8 +397,9 @@ export class Tendril extends DurableObject<Env> {
         await this.destroy();
         return new Response(null, { status: 204 });
       }
-      // Internal / asset routes that never depend on projected notary state skip the R2 manifest read.
-      if (['/log/check-link', '/log/anchor-due', '/log/guest-upload'].includes(url.pathname)) return await handleNotaryControl(this, req, url.pathname);
+      // Internal / asset routes that never depend on projected notary state skip the R2 manifest read
+      // (`sync-authority` reads it itself, after the answer to a join).
+      if (['/log/check-link', '/log/anchor-due', '/log/guest-upload', '/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this, req, url.pathname);
       if (kind === "upstream" && url.pathname === "/upstream/notify" && req.method === "POST") {
         return await handleUpstreamNotify(this, req);
       }
@@ -411,7 +412,7 @@ export class Tendril extends DurableObject<Env> {
         return await serveIconBlob(this, tag, file, req.method === "HEAD");
       }
       await refreshNotaryProjection(this);
-      if (['/log/check-session','/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this,req,url.pathname);
+      if (url.pathname === '/log/check-session') return await handleNotaryControl(this,req,url.pathname);
       if (kind === "steward" && url.pathname === "/steward/bootstrap" && req.method === "POST") {
         return await bootstrapStewardPage(this, req);
       }
@@ -643,9 +644,14 @@ export class Tendril extends DurableObject<Env> {
           if (!grantId) throw new HttpError(400, "bad_request", "Expected { grant_id }");
           const accountId = req.headers.get("x-account-id")!;
           const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
-          if (!forgetConnection(this, grantId, { by, ...(typeof body.public_key === "string" ? { key: body.public_key } : {}) })) throw new HttpError(404, "not_found", "No such MCP connection on this page");
-          // `with_access`: it lost all the account's pages, not this one (assistant-access.ts `setPageAccess`)
-          if (body.with_access !== true) await noteAssistantChoice(this.env, this.tid, grantId, true);
+          const missing = () => new HttpError(404, "not_found", "No such MCP connection on this page");
+          // `with_access`: it lost all the account's pages, not this one (assistant-access.ts `setPageAccess`).
+          // Else the removal is noted first, so that no call connects it again meanwhile
+          if (body.with_access !== true) {
+            if (!this.db.one("SELECT 1 AS x FROM mcp_connections WHERE grant_id=?", grantId)) throw missing();
+            await noteAssistantChoice(this, grantId, true);
+          }
+          if (!forgetConnection(this, grantId, { by, ...(typeof body.public_key === "string" ? { key: body.public_key } : {}) })) throw missing();
           return json({ ok: true, disconnected: grantId });
         }
         if (url.pathname.startsWith("/account/log/")) {

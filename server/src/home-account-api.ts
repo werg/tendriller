@@ -46,6 +46,8 @@ import { pageOriginForHost, publicBase } from './urls';
 import { isAllowedPageHost } from './hostnames';
 import { deviceSubjectOf, principalOfSubject } from './log-authority';
 import { HOME_PROXY_MAX_BODY_BYTES } from './log-service';
+import { clientLabel } from './accounts/oauth-open-clients';
+import { oauthConfig } from './accounts/oauth-support';
 import { endBrowserSignIns } from './accounts/browsers';
 import { browserOfSession, deviceBrowsers, holdOwnerDevices } from './device-browsers';
 
@@ -424,17 +426,19 @@ export async function handleHomeAccountRequest(
         ORDER BY c.page_id LIMIT 50`).bind(accountId, now)
         .all<{ page_id: string; grant_id: string; handle: string; label: string; client_id: string }>().catch(() => ({ results: [] })),
       t.env.ACCOUNTS.prepare(
-        'SELECT id, client_id, resource, scope, delegation, page_access, expires_at, revoked_at, created_at FROM integration_oauth_grants WHERE account_id = ? ORDER BY created_at DESC LIMIT 100',
+        'SELECT id, client_id, client_name, client_callback, resource, scope, delegation, page_access, expires_at, revoked_at, created_at FROM integration_oauth_grants WHERE account_id = ? ORDER BY created_at DESC LIMIT 100',
       ).bind(accountId)
-        .all<{ id: string; client_id: string; resource: string; scope: string; delegation: AgentDelegation; page_access: PageAccess; expires_at: number; revoked_at: number | null; created_at: number }>().catch(() => ({ results: [] })),
+        .all<{ id: string; client_id: string; client_name: string | null; client_callback: string | null; resource: string; scope: string; delegation: AgentDelegation; page_access: PageAccess; expires_at: number; revoked_at: number | null; created_at: number }>().catch(() => ({ results: [] })),
       mcpListExternalConnections(t.env, accountId).catch(() => ({ connections: [], providers: [] })),
     ]);
+    const oauth = await oauthConfig(t.env).catch(() => null);
     return json({
       mcpPages: mcpRows.results ?? [],
       external,
       oauthClients: (oauthRows.results ?? []).map(g => ({
         id: g.id,
         clientId: g.client_id,
+        name: clientLabel({ clients: oauth?.clients ?? [] }, g),
         resource: g.resource,
         scope: g.scope,
         delegation: g.delegation ?? 'scoped',
