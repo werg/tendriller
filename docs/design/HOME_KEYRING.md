@@ -11,6 +11,12 @@ mode keeps none of what follows.
    released only to a signed-in device of the account on Home's log) or **Only I hold the key** (a
    synced passkey or a recovery code). Each option states its trade-off in one line, with details
    behind a disclosure; setup returns to where the visitor was going (`resume`).
+   A visitor who came for a page and chooses Automatic goes to the page at once
+   (`accounts.home_later`): the host's central access opens it, as on any default page. The host
+   allocates Home meanwhile, and Home finishes its setup with that choice the first time it opens,
+   from any of the account's devices. Until then the pages have no Home to link to; each links as in
+   step 3 the next time an administrator's device opens it. The other choices make Home first, since
+   the key that opens it is the person's own, and so does an account whose host may keep no key.
 2. **Home publishes an inbox key.** At first setup (and whenever its dashboard opens on a device
    that holds its access group) Home makes once an inbox seed in its owner-only `access`
    directory (a reserved entry, `HOME_INBOX_ENTRY`), derives an ML-KEM-768 key pair and publishes

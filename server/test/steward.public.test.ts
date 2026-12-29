@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
+import { afterSignIn } from '../src/accounts/access';
 import { sha256Hex } from '../src/ids';
 import { BASE, agentReq, req, testPublicKey, testWrapKey } from './helpers';
 
@@ -36,10 +37,10 @@ describe('Personal Home', () => {
     expect(chooserHtml).toContain('More options &amp; how this works');
     const target = '/auth/page?tendril=abcdefghijkl&key=secret';
     const consent = await req('/dashboard/access', {method:'POST', headers:{Cookie:owner.cookie,Origin:BASE},
-      body:new URLSearchParams({choice:'home',method:'hosted',next:target}).toString(), redirect:'manual'});
+      body:new URLSearchParams({choice:'home',method:'private',next:target}).toString(), redirect:'manual'});
     const home = new URL(consent.headers.get('Location')!);
     expect(home.href).not.toContain('secret');
-    expect(new URLSearchParams(home.hash.slice(1)).get('method')).toBe('hosted');
+    expect(new URLSearchParams(home.hash.slice(1)).get('method')).toBe('private');
     const finish = '/dashboard/access/finish?flow=' + new URLSearchParams(home.hash.slice(1)).get('access-setup');
     const setupCookie = consent.headers.get('Set-Cookie')!.split(';')[0];
     const returned = await req(finish,{headers:{Cookie:owner.cookie + '; ' + setupCookie}, redirect:'manual'});
@@ -92,6 +93,53 @@ describe('Personal Home', () => {
     const cancelRes = await req('/auth/callback/github?error=access_denied', { anonymous: true, redirect: 'manual' });
     expect(cancelRes.status).toBe(302);
     expect(cancelRes.headers.get('Location')).toContain('/auth?error=cancelled');
+  });
+});
+
+describe('Automatic opens the page first and makes Home afterwards', () => {
+  const target = '/auth/page?tendril=abcdefghijkl&key=secret';
+  const choose = (cookie: string, fields: Record<string, string>) => req('/dashboard/access', {method:'POST', headers:{Cookie:cookie,Origin:BASE},
+    body:new URLSearchParams({choice:'home', ...fields}).toString(), redirect:'manual'});
+  const account = (id: string) => env.ACCOUNTS.prepare('SELECT access_mode, home_later FROM accounts WHERE id = ?').bind(id).first();
+  // Home is allocated after the answer, one tab at a time
+  const prepared = (id: string) => vi.waitFor(async () => expect(await env.ACCOUNTS.prepare(`SELECT 1 FROM accounts a JOIN home_tendrils h ON h.scope_id = a.id
+    WHERE a.id = ? AND a.home_setup_lease IS NULL`).bind(id).first()).not.toBeNull(), {timeout:10_000});
+  const to = async (path: string, cookie: string) => (await req(path, {headers:{Cookie:cookie}, redirect:'manual'})).headers.get('Location')!;
+
+  it('goes on to the page at once, and Home finishes with the saved choice whenever it opens', async () => {
+    const owner = await createAccountSession('page-first@example.test');
+    const chosen = await choose(owner.cookie, {method:'hosted', next:target});
+    expect(chosen.status).toBe(303);
+    expect(chosen.headers.get('Location')).toBe(target);
+    expect(await account(owner.accountId)).toEqual({access_mode:'setting-up', home_later:'hosted'});
+    // Home comes with its first opening, also when nothing prepared it in the meantime
+    await prepared(owner.accountId);
+    await env.ACCOUNTS.prepare("DELETE FROM home_tendrils WHERE scope_kind = 'account' AND scope_id = ?").bind(owner.accountId).run();
+    const home = new URL(await to('/dashboard', owner.cookie));
+    expect(Object.fromEntries(new URLSearchParams(home.hash.slice(1)))).toEqual({'access-setup':'home', method:'hosted'});
+    expect(await to('/home', owner.cookie)).toBe(home.href);
+    expect(await afterSignIn(env, owner.accountId, 'setting-up', target)).toBe(target);
+    expect(await account(owner.accountId)).toEqual({access_mode:'setting-up', home_later:'hosted'});
+  });
+
+  it('makes Home first where the service may keep no key or no recovery copy', async () => {
+    for (const refusal of ["host_keys = 'none'", 'default_paranoid = 1']) {
+      const owner = await createAccountSession(`home-first-${crypto.randomUUID()}@example.test`);
+      await env.ACCOUNTS.prepare(`UPDATE accounts SET ${refusal} WHERE id = ?`).bind(owner.accountId).run();
+      const chosen = await choose(owner.cookie, {method:'hosted', next:target});
+      expect(new URLSearchParams(new URL(chosen.headers.get('Location')!).hash.slice(1)).get('method')).toBe('hosted');
+      expect(await account(owner.accountId)).toEqual({access_mode:'setting-up', home_later:null});
+    }
+  });
+
+  it('a later choice to hold the key alone replaces it', async () => {
+    const owner = await createAccountSession('changed-choice@example.test');
+    await choose(owner.cookie, {method:'hosted', next:target});
+    await prepared(owner.accountId);
+    const changed = await choose(owner.cookie, {method:'private', next:target});
+    expect(new URLSearchParams(new URL(changed.headers.get('Location')!).hash.slice(1)).get('method')).toBe('private');
+    expect(await account(owner.accountId)).toEqual({access_mode:'setting-up', home_later:null});
+    expect(await afterSignIn(env, owner.accountId, 'setting-up', target)).toContain('/dashboard/access');
   });
 });
 
