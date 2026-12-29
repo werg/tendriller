@@ -30,3 +30,9 @@ export function logFault(error: unknown): string {
 /** What an assistant is told of a fault of this service. */
 export const fault = (error: unknown): HttpError =>
   new HttpError(500, 'internal', `Tendriller failed while doing that (reference ${logFault(error)}).`);
+
+/** The code and words a tool result carries for `error`, where the endpoint answers it as one. */
+export function toldOf(error: unknown): { code: string; message: string } {
+  const code = knownCode(error);
+  return code === null ? { code: 'internal', message: fault(error).message } : { code, message: (error as Error).message };
+}

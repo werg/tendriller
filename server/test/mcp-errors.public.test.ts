@@ -1,5 +1,6 @@
 // What a fault inside a call on a page tells the assistant that made it (server/src/mcp-errors.ts).
 import { expect, it } from 'vitest';
+import { toldOf } from '../src/mcp-errors';
 import { HttpError } from '../src/http';
 import { mapApplicationError } from '../src/mcp-participant';
 import { namedError } from '../src/mcp-programs';
@@ -22,4 +23,11 @@ it('passes on what was raised with a code', () => {
   expect(mapApplicationError(new Error('UNKNOWN_QUERY:notes'), 'query', 'notes')).toMatchObject({ code: 'query_not_found' });
   const crash = 'reducer:crash: SQLITE_PREPARE_ERROR(1): no such column: nope';
   expect(mapApplicationError(new Error(crash), 'query', 'notes')).toMatchObject({ message: crash });
+});
+
+it('tells a page’s guest no more of a fault than a signed-in assistant', () => {
+  const told = toldOf(new Error('D1_ERROR: no such table: secret_row: SQLITE_ERROR'));
+  expect(told.code).toBe('internal');
+  expect(told.message).toMatch(/^Tendriller failed while doing that \(reference [0-9a-f]{8}\)\.$/u);
+  expect(toldOf(Object.assign(new Error('File not found: /nope'), { code: 'file_not_found' }))).toEqual({ code: 'file_not_found', message: 'File not found: /nope' });
 });
