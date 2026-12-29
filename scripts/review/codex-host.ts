@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
 import type { ChildProcessByStdio, SpawnOptions } from 'node:child_process';
-import { closeSync, mkdtempSync, openSync, readSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { closeSync, openSync, readSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable, type Writable } from 'node:stream';
 import { createInterface } from 'node:readline';
+import { ownedTempDir } from '../lib/owned-temp-dir.ts';
 
 /** The host process: `stdout` is null where its replies go to a file. */
 type HostProcess = ChildProcessByStdio<Writable, Readable | null, Readable>;
@@ -71,7 +71,7 @@ export async function nativeHost({
 }: NativeHostOptions): Promise<NativeHostClient> {
   // Codex writes its replies without waiting: into a pipe or socket, one longer than the room left there
   // is dropped (EAGAIN) and the call is never answered. A file takes all of it.
-  const scratch = mkdtempSync(join(tmpdir(), 'codex-host-')), replies = join(scratch, 'replies');
+  const scratch = ownedTempDir('tendriller-codex-host-'), replies = join(scratch, 'replies');
   const out = openSync(replies, 'w', 0o600);
   const child = spawnHost(
     'codex',
