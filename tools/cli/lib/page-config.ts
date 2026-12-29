@@ -5,7 +5,6 @@ import { dirname, join, posix } from 'node:path';
 import { assertNoOwnerLinks } from '../../../contract/owner-links.ts';
 import type { PageContext } from './workspace.ts';
 
-export { assertNoOwnerLinks };
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const failure = (code: string, message: string, extra: Record<string, unknown> = {}): Error & { code: string } =>
