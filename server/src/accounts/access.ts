@@ -24,8 +24,11 @@ function parseSetupMethod(value: string | null): SetupMethod | null {
   return value === 'hosted' || value === 'private' || value === 'contacts' ? value : null;
 }
 
+/** Whether this destination is the person's Home rather than a page they came for. */
+const opensHome = (next: string): boolean => ['/home', '/dashboard', '/'].includes(next);
+
 async function destinationLabel(env: Env, account: string, next: string): Promise<string | null> {
-  if (['/home', '/dashboard', '/'].includes(next)) return null;
+  if (opensHome(next)) return null;
   const requested = new URL(next, 'https://service.invalid');
   if (requested.pathname.startsWith('/invite/')) return 'your invitation';
   if (requested.pathname === '/auth/page') {
@@ -48,6 +51,61 @@ async function accessMode(env: Env, account: string) {
   return env.ACCOUNTS.prepare('SELECT access_mode FROM accounts WHERE id = ?').bind(account).first<AccessMode | null>('access_mode');
 }
 
+/**
+ * Whether the account chose how its Home unlocks and went to its page before Home was made
+ * (`openPageFirst`). Home finishes its setup with that choice the next time it opens.
+ */
+async function homeLater(env: Env, account: string): Promise<boolean> {
+  return await env.ACCOUNTS.prepare("SELECT 1 FROM accounts WHERE id = ? AND access_mode = 'setting-up' AND home_later = 'hosted'")
+    .bind(account).first() !== null;
+}
+
+/** Home's address: where a choice made before it existed waits, with the setup that finishes it. */
+function finishingSetup(home: string): string {
+  if (home.startsWith('/dashboard/recovery')) return home;
+  return `${home.split('#')[0]}#${new URLSearchParams({ 'access-setup': 'home', method: 'hosted' })}`;
+}
+
+/** The person's Home as `/home` opens it, or null without one. */
+export async function openHome(env: Env, account: string): Promise<string | null> {
+  const [home, later] = await Promise.all([resolvePersonalHome(env, account), homeLater(env, account)]);
+  return home && later ? finishingSetup(home) : home;
+}
+
+/** Make the account's Home, one tab at a time. Answers its address, or why there is none yet. */
+async function prepareHome(env: Env, account: string): Promise<{ readonly home: string } | { readonly problem: string; readonly busy?: true }> {
+  const existing = await resolvePersonalHome(env, account);
+  if (existing) return { home: existing };
+  // Opening Home gets here too, not only the choice's form
+  await requireWritesOpen(env);
+  const now = Date.now(), lease = now + 120_000;
+  const lock = await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = ? WHERE id = ? AND (home_setup_lease IS NULL OR home_setup_lease < ?)').bind(lease, account, now).run();
+  if (!lock.meta.changes) return { problem: 'Your Home is being prepared in another tab. Continue setup in a moment.', busy: true };
+  try {
+    // Another request may have made it between that look and this lease
+    const made = await resolvePersonalHome(env, account);
+    if (made) return { home: made };
+    return { home: (await provisionHomeWithSteward(env, {accountId:account, skipExistingCheck:true})).open_url };
+  } catch (error) {
+    return { problem: error instanceof HttpError ? error.message : 'Your Home could not be prepared. Please try again.' };
+  } finally {
+    await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = NULL WHERE id = ? AND home_setup_lease = ?').bind(account, lease).run();
+  }
+}
+
+/**
+ * Save the choice Automatic and let the person go on to their page: the service keeps a key to a
+ * private page unless its owner said no, so the page opens without Home. Not for an account whose
+ * pages the service keeps no key to, or whose Home may not leave its recovery copy here: there Home
+ * has to be made first. Answers whether the choice was saved.
+ */
+async function openPageFirst(env: Env, account: string, mode: AccessMode | null): Promise<boolean> {
+  if (!env.OAUTH_CONFIG_KEY && !env.HOST_ATTESTATION_KEY) return false;
+  const saved = await env.ACCOUNTS.prepare(`UPDATE accounts SET access_mode = 'setting-up', home_later = 'hosted'
+    WHERE id = ? AND access_mode IS ? AND host_keys = 'kept' AND default_paranoid = 0`).bind(account, mode).run();
+  return saved.meta.changes > 0;
+}
+
 export function accessSetupUrl(destination: string) {
   const next = safeReturn(destination);
   return chooser + '?next=' + encodeURIComponent(next === '/' ? '/dashboard' : next);
@@ -62,6 +120,8 @@ export async function afterSignIn(env: Env, account: string, mode: AccessMode | 
     || path.startsWith('/invite/');
   if (!humanPage) return next;
   if (mode === 'unified' || mode === 'separate') return next;
+  // Chosen already: Home finishes by itself when it opens
+  if (mode === 'setting-up' && await homeLater(env, account)) return next;
   return accessSetupUrl(next);
 }
 
@@ -195,7 +255,7 @@ async function choices(env: Env, account: string, next: string, pending: boolean
   // Have useful actions in the document before the first provisioning POST.
   // Never wait on a page's log or a cross-page summary for these links.
   let start = '';
-  if (!pending && ['/', '/home', '/dashboard'].includes(next)) {
+  if (!pending && opensHome(next)) {
     const pages = await recentAccountPages(env, account, null).catch(() => null);
     if (pages) start = pages.length
       ? `<section class="access-start" hidden><h2>Recent pages</h2><ul class="list">${pages.map(p =>
@@ -216,7 +276,7 @@ async function choices(env: Env, account: string, next: string, pending: boolean
         id: 'opt-hosted', choice: 'home', method: 'hosted', ico: 'sparkles',
         title: 'Automatic', badge: 'Recommended', primary: true,
         desc: 'Your pages unlock whenever you sign in on a device.',
-        busy: 'Preparing your Personal Home…',
+        busy: opensHome(next) ? 'Preparing your Personal Home…' : 'Opening your page…',
       })}
       ${optionCard({
         id: 'opt-private', choice: 'home', method: 'private', ico: 'shield',
@@ -246,7 +306,7 @@ async function choices(env: Env, account: string, next: string, pending: boolean
         <div class="access-notes">
           <h2>How this works</h2>
           <p><strong>What gets set up:</strong> Choosing one of the options above creates your Personal Home — a private keyring and page list that keeps your pages unlocked across your phone and computer without entering codes for each page. You can change your choice anytime in settings.</p>
-          <p><strong>Automatic:</strong> ${brand().name} stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though it means the service itself could theoretically open that backup.</p>
+          <p><strong>Automatic:</strong> ${brand().name} stores an encrypted backup of your keyring and unlocks it automatically whenever you sign in. It’s the smoothest choice, though it means the service itself could theoretically open that backup. If you came for a page, it opens first, and your Home is made the first time you open it. Until then ${brand().name} opens your private pages on your new devices with the key it keeps to each of them.</p>
           <p><strong>Only I hold the key:</strong> The key that recovers your Home stays with you, in a synced passkey (such as Face ID, Touch ID, or a password manager) or a written recovery code. ${brand().name} keeps no key to your Home or your private pages, and cannot help if you lose your devices and your key. A new device opens them through your Home. Only approval for each device rules out that a device is let in as you.</p>
           <p><strong>Trusted contacts:</strong> Pick two or three people you trust who use ${brand().name}. Together they can approve a new device after a 24-hour waiting period during which any of your devices can cancel. They never see your data. ${brand().name} holds their parts of the recovery key only encrypted to them. It could open the parts of a contact whose own Home it keeps a key to.</p>
           <p><strong>Manage each page separately:</strong> Skips Personal Home altogether. ${brand().name} keeps a key to each private page, so that your new devices open it when you sign in, and could therefore read it. A page that requires approval for each new device (under Devices and access) has no such key. You can turn on Personal Home later in settings.</p>
@@ -267,14 +327,27 @@ async function separateDashboard(env: Env, account: string, cursor: string | nul
     <div class="actions"><a class="button secondary" href="${chooser}">Set up Personal Home</a><a href="/dashboard/billing">Account &amp; billing</a></div></section>`);
 }
 
+/** How long somebody who opens Home waits while another request makes it. */
+const HOME_WAIT_MS = 20_000;
+
 export async function accountLanding(env: Env, account: string): Promise<string> {
   const mode = await accessMode(env, account);
   if (mode === 'separate') return '/dashboard/pages';
-  const home = await resolvePersonalHome(env, account);
-  return home ?? (mode === 'unified' ? '/dashboard/recovery' : chooser);
+  const home = await openHome(env, account);
+  if (home) return home;
+  if (mode === 'unified') return '/dashboard/recovery';
+  if (!await homeLater(env, account)) return chooser;
+  // Chosen already, so nobody is asked again: a Home that is being made right now (after the choice,
+  // or by another tab) is waited for
+  for (const until = Date.now() + HOME_WAIT_MS; ;) {
+    const made = await prepareHome(env, account);
+    if ('home' in made) return finishingSetup(made.home);
+    if (!made.busy || Date.now() >= until) return chooser;
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
 }
 
-export async function accessPage(req: Request, env: Env, account: string, url: URL, checkOrigin: () => void) {
+export async function accessPage(req: Request, env: Env, account: string, url: URL, checkOrigin: () => void, context?: Pick<ExecutionContext, 'waitUntil'>) {
   const local = usesPlainHttpLoopback(env);
   const cookiePrefix = local ? 'home_setup_local_' : '__Host-home-setup-';
   const cookieFlags = 'Path=/; HttpOnly; SameSite=Lax' + (local ? '' : '; Secure');
@@ -321,29 +394,25 @@ export async function accessPage(req: Request, env: Env, account: string, url: U
   if (form.get('choice') !== 'home') throw new HttpError(400, 'invalid_access_choice');
   const method = parseSetupMethod(form.get('method'));
   if (mode === 'unified') return redirect(next);
+  const toHome = opensHome(next);
+  // The page first, where it opens without Home. Home is allocated meanwhile, and set up when it opens
+  if (method === 'hosted' && !toHome && await openPageFirst(env, account, mode)) {
+    context?.waitUntil(prepareHome(env, account).catch(error => console.error('home not prepared ahead', account, error)));
+    return redirect(next);
+  }
   const saved = encodeURIComponent(JSON.stringify([account, next]));
   if (saved.length > 3800) throw new HttpError(400, 'return_link_too_long');
   if (mode !== 'setting-up') {
     const changed = await env.ACCOUNTS.prepare("UPDATE accounts SET access_mode = 'setting-up' WHERE id = ? AND access_mode IS ?").bind(account, mode).run();
     if (!changed.meta.changes) return redirect(chooser + '?next=' + encodeURIComponent(next));
-  }
-  let home = await resolvePersonalHome(env, account);
-  if (!home) {
-    const now = Date.now(), lease = now + 120_000;
-    const lock = await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = ? WHERE id = ? AND (home_setup_lease IS NULL OR home_setup_lease < ?)').bind(lease, account, now).run();
-    if (!lock.meta.changes) return choices(env, account, next, true, 'Your Home is being prepared in another tab. Continue setup in a moment.');
-    try {
-      home = (await provisionHomeWithSteward(env, {accountId:account, skipExistingCheck:true})).open_url;
-    } catch (error) {
-      return choices(env, account, next, true, error instanceof HttpError ? error.message : 'Your Home could not be prepared. Please try again.');
-    } finally {
-      await env.ACCOUNTS.prepare('UPDATE accounts SET home_setup_lease = NULL WHERE id = ? AND home_setup_lease = ?').bind(account, lease).run();
-    }
-  }
+  } else await env.ACCOUNTS.prepare("UPDATE accounts SET home_later = NULL WHERE id = ? AND home_later IS NOT NULL").bind(account).run();
+  const made = await prepareHome(env, account);
+  if ('problem' in made) return choices(env, account, next, true, made.problem);
+  const { home } = made;
   if (home.startsWith('/dashboard/recovery')) return redirect(home);
   const flow = crypto.randomUUID();
   const destination = new URL(home, url);
-  if (['/home', '/dashboard', '/'].includes(next)) {
+  if (toHome) {
     const homeFragment = new URLSearchParams({'access-setup': 'home'});
     if (method) homeFragment.set('method', method);
     destination.hash = homeFragment.toString();

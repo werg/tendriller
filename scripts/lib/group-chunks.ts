@@ -264,7 +264,7 @@ export function planGroups(modules: Map<string, ChunkModule>, { roots, lazyRoots
 /**
  * Join chunks of an esbuild output in place.
  */
-export async function groupChunks({ directory, entries, chunks, roots, lazyRoots = [], aheadRoots = [], inlineLazy = false, minify = true, minimum = 16 * 1024, share = 0.1 }: GroupChunksOptions): Promise<{ groups: number; joined: number; stubs: number; groupPaths: ReadonlyMap<string, string> }> {
+export async function groupChunks({ directory, entries, chunks, roots, lazyRoots = [], aheadRoots = [], inlineLazy = false, minify = true, minimum = 16 * 1024, share = 0.1 }: GroupChunksOptions): Promise<{ groups: number; joined: number; stubs: number; groupPaths: ReadonlyMap<string, string>; pathOf: (file: string) => string }> {
   const modules = new Map<string, ChunkModule>([...entries, ...[...chunks].sort()].map(file => [file, read(directory, file)]));
   const entrySet = new Set(entries);
   const { groups } = planGroups(modules, { roots, lazyRoots, aheadRoots, entries: entrySet, minimum, share });
@@ -386,5 +386,5 @@ export async function groupChunks({ directory, entries, chunks, roots, lazyRoots
   for (const [file, source] of output) writeFileSync(join(directory, file), source);
   const groupPaths = new Map<string, string>();
   for (const [file, info] of member) groupPaths.set(file, groupPath(info.group));
-  return { groups: groups.length, joined: member.size, stubs: stubs.size, groupPaths };
+  return { groups: groups.length, joined: member.size, stubs: stubs.size, groupPaths, pathOf: file => groupPaths.get(file) ?? pathOf(file) };
 }
