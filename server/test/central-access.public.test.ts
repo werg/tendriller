@@ -11,6 +11,7 @@ import {
   generateEpochKey,
   groupEpoch,
   notaryPolicy,
+  signHostRequest,
   type LogServiceApi,
   type SettlementPolicy,
 } from '@chronolog/peer-session/log-service';
@@ -173,7 +174,12 @@ describe('central access (the host as a key courier on a private page log)', () 
       expect(answered!.map(lb => [lb.recipientHex === identity.id, lb.group, typeof lb.epoch === 'string'])).toEqual([[true, group, true]]);
       expect(device.session.getGroupKey(group)).not.toBeNull();
       expect(device.status.awaitingKeys).toBe(false);
-      // The host stored it too (a later boot of this device finds it), once
+      // The host stores it too, after its answer (a later boot of this device finds it), once
+      const asked = { group, epoch: null, recipientHex: identity.id };
+      const stored = () => counted.fetchLockbox(genesis.logId, signHostRequest({
+        logId: genesis.logId, to: counted.address, signer: identity, issuedAtMs: Date.now(), action: 'fetch_lockbox', body: asked,
+      }));
+      expect((await eventually(stored, box => box !== null))?.recipientHex).toBe(identity.id);
       expect(await inDO(h.id, t => deliverCentralKeys(t))).toBe(0);
     } finally {
       for (const d of devices) await d.close().catch(() => {});

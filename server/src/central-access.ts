@@ -27,7 +27,7 @@ import { HttpError, json, readJson } from './http';
 import { homeInboxKey } from './home-tendrils';
 import { homeOpensPage, pageOwner, type PageOwner } from './host-keys';
 import { requireWritesOpen } from './service-state';
-import { forgetKeyringSession, keyringPublicKeys, logServiceHost, pageLogId, pageLogToRestore, sealKeyringKeys, type GroupLockbox, type HostKeyring } from './log-service';
+import { forgetKeyringSession, keyringPublicKeys, logServiceHost, pageLogId, pageLogToRestore, sealKeyringKeys, sealKeysForJoin, storeKeyringLockboxes, warmKeyring, type GroupLockbox, type HostKeyring } from './log-service';
 import { SIGNED_IN, deviceSubjectOf, holdsPageGrant, orgGroupGrantsOf, pageGrantsTo, principalOfSubject, type AuthorityRegisters } from './log-authority';
 import type { Tendril } from './tendril';
 
@@ -303,34 +303,42 @@ function sameValue(x: unknown, y: unknown): boolean {
   return xk.every(k => Object.hasOwn(y, k) && sameValue((x as Record<string, unknown>)[k], (y as Record<string, unknown>)[k]));
 }
 
-/** Per page object: the delivery an authority change scheduled that has not started yet. */
-const scheduled = new WeakMap<Tendril, Promise<readonly GroupLockbox[]>>();
-/** Per page object: the latest delivery scheduled (started or not), until it ends. */
-const latest = new WeakMap<Tendril, Promise<readonly GroupLockbox[]>>();
+/** The page objects whose delivery an authority change scheduled and that has not started yet. */
+const scheduled = new WeakSet<Tendril>();
 /** Deliver once the service call that changed the authority has returned. */
 export function scheduleCentralDelivery(t: Tendril): void {
   if (scheduled.has(t)) return;
-  const delivery: Promise<readonly GroupLockbox[]> = Promise.resolve().then(() => {
+  scheduled.add(t);
+  t.ctx.waitUntil(Promise.resolve().then(() => {
     scheduled.delete(t);
-    return sealCentralKeys(t);
-  }).catch(() => []).finally(() => { if (latest.get(t) === delivery) latest.delete(t); });
-  scheduled.set(t, delivery);
-  latest.set(t, delivery);
-  t.ctx.waitUntil(delivery.then(() => undefined));
+    return deliverCentralKeys(t);
+  }).then(() => {}, () => {}));
+}
+
+/** The central keyring as `regs` lets it act, or null: none kept, a paranoid page, or its role is gone. */
+function deliveringKeyring(t: Tendril, regs: Pick<AuthorityRegisters, 'grants' | 'timeMs' | 'revoked' | 'admissionMode'>): HostKeyring | null {
+  const keyring = centralKeyring(t, regs);
+  return keyring && !regs.revoked.has(principalOfSubject(deviceSubjectOf(record(t)!.keyring!))) ? keyring : null;
+}
+
+/** A device asked for the attestation it joins with: take the page keys now, so its join finds them here. */
+export function prepareCentralKeys(t: Tendril): void {
+  const keyring = keyringOfRecord(record(t));
+  // Without them the join takes them itself
+  if (keyring) t.ctx.waitUntil(warmKeyring(t, keyring).catch((error: unknown) => { console.error('page keys not taken ahead of a join', t.tid, error); }));
 }
 
 /**
- * The page keys the central keyring seals a device that just joined (`deviceHex`): the delivery its
- * admission scheduled, awaited, and its lockboxes for that device. The join's answer carries them
- * (notary-log.ts), so a device alone with the host reads at once, without another round trip for
- * them: the same sealing the delivery does anyway, only answered sooner. None when central access
- * is off or its keyring not on the log.
+ * The page keys the central keyring seals a device that just joined (`deviceHex`, by the registers
+ * its join left). The join's answer carries them (notary-log.ts), so a device alone with the host
+ * reads at once, without another round trip for them; `store` keeps the log's copy, for the caller
+ * to run after its answer. None when central access is off or its keyring not on the log. A key that
+ * is not sealed here (or not stored) goes out with the next delivery (`scheduleCentralDelivery`).
  */
-export async function centralKeysFor(t: Tendril, deviceHex: string): Promise<readonly GroupLockbox[]> {
-  const delivery = latest.get(t);
-  if (!delivery) return [];
-  const targetId = principalOfSubject(deviceSubjectOf(deviceHex));
-  return (await delivery).filter(lb => principalOfSubject(deviceSubjectOf(lb.recipientHex)) === targetId);
+export async function centralKeysForJoin(t: Tendril, regs: AuthorityRegisters, deviceHex: string): Promise<{ readonly lockboxes: readonly GroupLockbox[]; store(): Promise<void> }> {
+  const keyring = deliveringKeyring(t, regs);
+  const lockboxes = keyring ? await sealKeysForJoin(t, keyring, regs, deviceHex).catch((error: unknown) => { console.error('page keys not sealed for a join', t.tid, error); return []; }) : [];
+  return { lockboxes, store: async () => { if (keyring && lockboxes.length) await storeKeyringLockboxes(t, keyring, lockboxes).catch((error: unknown) => { console.error('page keys of a join not stored yet', t.tid, error); }); } };
 }
 
 /**
@@ -340,18 +348,13 @@ export async function centralKeysFor(t: Tendril, deviceHex: string): Promise<rea
  * link reads without an owner online. Never on a paranoid page. Returns the lockboxes stored.
  */
 export async function deliverCentralKeys(t: Tendril): Promise<number> {
-  return (await sealCentralKeys(t)).length;
-}
-
-/** `deliverCentralKeys`, answering the lockboxes stored. */
-async function sealCentralKeys(t: Tendril): Promise<readonly GroupLockbox[]> {
   const current = record(t);
   const logId = pageLogId(t);
   const keyring = keyringOfRecord(current);
-  if (!keyring || logId === null) return [];
+  if (!keyring || logId === null) return 0;
   const regs = await logServiceHost(t).service.authorityRegisters(logId);
-  if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current!.keyring!, CENTRAL_KEYRING_ROLE)) return [];
-  return sealKeyringKeys(t, keyring, regs);
+  if (regs.admissionMode === 'approval' || !holdsPageGrant(regs, current!.keyring!, CENTRAL_KEYRING_ROLE)) return 0;
+  return (await sealKeyringKeys(t, keyring, regs)).length;
 }
 
 /**
