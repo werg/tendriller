@@ -42,7 +42,8 @@ import { sha256Hex } from './ids';
 import { OWNED_WAIT_SCOPE, ownedPage, ownedWaitResult, requireOwnedPage } from './mcp-owned-wait';
 import { repeatable, toolListed, toolTitle, toolWithheld } from './mcp-tool-list';
 import { validateSchema } from '../../contract/index.ts';
-import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, listConnected, requireScope, resolveConnection, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
+import { listConnected, MAY_USE, resolveConnection } from './assistant-access';
+import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, requireScope, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
 import {
   clientOffersTasks, completedText, openWaitTask, pageLabel, signWaitTask, TASKS_EXTENSION, unknownTask,
   WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, waitPollMs, WAIT_TOOL, WAIT_TOOL_DESCRIPTION, waitMemoKey, waitTasksAvailable, type WaitCheck, type WaitTask,
@@ -105,7 +106,7 @@ const tools = [
   },
   tool('report_feedback', 'Send a bug report or feature request to the Tendriller team when the user asks to. It sends only the fields given here, and the team can read them.', null,
     FEEDBACK_TOOL_SCHEMA.properties, [...FEEDBACK_TOOL_SCHEMA.required], false),
-  tool('register_agent', 'Register a workspace maintenance agent under this linked account. Choose a short, speakable lowercase handle (e.g. atlas, reviewer) and optional bio, generate an ML-DSA-65 signing key and one post-quantum ML-KEM-768 key-wrap key pair first (`tendril workspace key` prints the public keys), and send only the public keys. One agent uses this one key set across all its pages. Returns a private agent token once; calling again with the same handle rotates the token and keys.',
+  tool('register_agent', 'Register a workspace maintenance agent under this linked account. Choose a short, speakable lowercase handle (e.g. atlas, reviewer) and optional bio, generate an ML-DSA-65 signing key and one post-quantum ML-KEM-768 key-wrap key pair first (`tendril workspace key` prints the public keys), and send only the public keys. One agent uses this one key set across all its pages. Returns a private agent token once. Calling again with the same handle rotates the token and keys only while that agent has no page access, raised delegation or connections; otherwise use another handle.',
     'tendrils:create',
     {
       handle: { type: 'string', pattern: handlePattern, description: 'Self-chosen lowercase handle (2-32 chars: a-z, 0-9, _, -).' },
@@ -114,7 +115,7 @@ const tools = [
       wrapKey: { type: 'string', pattern: '^[0-9a-f]{2368}$', description: 'ML-KEM-768 key-wrap public key (2368 lowercase hex) that page members seal data keys to.' },
     },
     ['handle', 'publicKey', 'wrapKey'], false),
-  tool('list_tendrils', 'List the pages connected to this assistant, 100 per call. Only these can be read or changed here. `list_pages` lists all pages of the account.',
+  tool('list_tendrils', 'List the pages this assistant may use, 100 per call: those made through this server, by any assistant of the account, and those the owner let it use. Only these can be read or changed here. `list_pages` lists all pages of the account.',
     'tendrils:list', { cursor: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, []),
   tool('list_pages', 'List and search every page of the linked account (active, archived, or archived with the host copy deleted), with active-page and storage usage. Total pages are unlimited; only active pages count toward the plan limit.',
     'tendrils:list', {
@@ -126,7 +127,7 @@ const tools = [
     }, []),
   tool('archive_page', 'Archive a page to free an active-page slot. Nothing is deleted on any device; the page stays listed and can be restored.',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
-  tool('create_page', 'Create a new Tendriller page owned by the linked account. Returns the new page id and URL.',
+  tool('create_page', 'Create a new Tendriller page owned by the linked account. Returns the new page id and URL. Every assistant connected to the account may use the page, those connected later too.',
     'tendrils:create', {
       name: { type: 'string', minLength: 1, maxLength: 100, description: 'Display name for the new page.' },
       publicRead: { type: 'boolean', description: 'When true, allow signed-out visitors to read the page.' },
@@ -836,7 +837,7 @@ async function startWait(env: Env, req: Request, principal: McpPrincipal, args: 
   if (args.applicationId !== undefined) applicationId = string(args.applicationId, 64, APP_ID);
   else {
     const { applications } = await listConnected(env, principal.account, principal.grant, null);
-    if (applications.length === 0) throw new HttpError(404, 'application_not_connected', 'No page is connected to this connection. Pass `page` (an id from list_pages) to wait on any page the account owns, or open /connections to connect one so this connection can read and answer it.');
+    if (applications.length === 0) throw new HttpError(404, 'application_not_connected', 'No page is connected to this connection. Pass `page` (an id from list_pages) to wait on any page the account owns, or ask the owner to let this assistant use one, at /oauth/connections or on the page under Page options, Agents & MCP, so it can read and answer it.');
     if (applications.length > 1) {
       const choices = applications.slice(0, 10).map(a => `${a.label ? `"${a.label}" ` : ''}(${a.applicationId})`).join(', ');
       throw new HttpError(400, 'application_required', `Several pages are connected — pass applicationId: ${choices}.`);
@@ -875,8 +876,8 @@ async function waitTaskPage(env: Env, principal: McpPrincipal, task: WaitTask): 
     const page = await ownedPage(env, principal.account, principal.grant, task.pageId);
     return page ? { applicationId: '', state: page.state } : { code: 'page_not_owned', message: 'The linked account no longer owns this page, so the wait ended.' };
   }
-  const row = await env.ACCOUNTS.prepare(`SELECT c.application_id, t.state FROM mcp_connections c JOIN tendrils t ON t.id=c.page_id
-    WHERE c.page_id=? AND c.grant_id=? AND c.account_id=? AND t.owner_account=c.account_id`)
+  const row = await env.ACCOUNTS.prepare(`SELECT c.application_id, t.state FROM mcp_connections c JOIN tendrils t ON t.id=c.page_id JOIN integration_oauth_grants g ON g.id=c.grant_id
+    WHERE c.page_id=? AND c.grant_id=? AND c.account_id=? AND ${MAY_USE}`)
     .bind(task.pageId, principal.grant, principal.account).first<{ application_id: string; state: string }>();
   return row ? { applicationId: row.application_id, state: row.state }
     : { code: 'application_not_connected', message: 'The page is no longer connected to this connection, so the wait ended.' };
@@ -1004,7 +1005,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         FROM mcp_connections c
         JOIN integration_oauth_grants g ON g.id=c.grant_id
         JOIN tendrils t ON t.id=c.page_id
-        WHERE c.account_id=? AND t.owner_account=c.account_id AND t.state='active' AND g.revoked_at IS NULL AND g.expires_at>?
+        WHERE c.account_id=? AND ${MAY_USE} AND t.state='active' AND g.revoked_at IS NULL AND g.expires_at>?
         ORDER BY c.page_id LIMIT 50`).bind(owner.id, Date.now()).all<{ page_id: string; grant_id: string; handle: string; label: string; client_id: string }>();
       mcpPages = rows.results.map(row => ({
         label: row.label,
@@ -1295,6 +1296,8 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         const created = await createOwnerPage(env, principal.account, {
           name: string(args.name, 100),
           publicRead: args.publicRead === true,
+          // Open to every assistant of the account from now on (assistant-access.ts)
+          madeByAssistant: true,
           ...(typeof args.icon === 'string' && args.icon.trim() ? { icon: args.icon.trim().slice(0, 16) } : {}),
           ...(typeof args.theme_color === 'string' && args.theme_color.trim() ? { theme_color: args.theme_color.trim().slice(0, 32) } : {}),
           activitySummary: `Created via MCP (${principal.client})`,

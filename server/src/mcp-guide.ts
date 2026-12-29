@@ -55,7 +55,7 @@ export function assistantSetup(origin: string, empty?: boolean) {
     originPolicy: 'same-origin-only',
     guideUnavailableAction: `If tendril_guide is missing from the installed tools, read ${origin + assistantGuides.start} directly, or use ${origin}/.well-known/tendriller.json. Refresh the installed plugin's tool catalog when possible. Keep all setup on ${origin}; do not substitute another service origin.`,
     nextAction: empty === true
-      ? 'No applications are opted into hosted MCP for this OAuth grant yet. Call tendril_guide to build an app, or ask the owner to opt in an existing page at /connections or Page options → Agents.'
+      ? 'This assistant may use no page yet. Pages made with create_page are open to it at once. For the owner\'s other pages, ask them to choose "All my pages" for it at /oauth/connections, or to connect it on the page under Page options, Agents & MCP. To build an app, call tendril_guide.'
       : 'Use describe_application for an existing app. To build or connect an app, call tendril_guide or read startHere directly.',
   };
 }

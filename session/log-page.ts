@@ -39,6 +39,7 @@ import { firstHomeKeyring, linkPageToHome } from './log-home-keyring.ts';
 import type { HomeSeal, HomeSealRef, HomeSealRoute } from './log-home-keyring.ts';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.ts';
 import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.ts';
+import { AGENTS_GROUP } from './log-assistants.ts';
 import { firstLockboxes } from './log-member-keys.ts';
 import { retireInviteKeyrings } from './log-invite-keyring.ts';
 import { pageNames, pageNameTarget } from './log-names.ts';
@@ -461,8 +462,6 @@ async function pageTopicBindings(app: LogApplicationSession, { cas, imports, top
   return binds;
 }
 
-/** The page's agents and hosted connections, as a key group declared for `agents` names them. */
-const AGENTS_GROUP = 'grp:agents';
 const AGENT_ACCOUNT = /^agent:/u;
 const HOSTED_ACCOUNT = /^mcp:/u;
 

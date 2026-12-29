@@ -43,8 +43,13 @@ export interface ShareAgentsSharedState {
   platformsUrl: string;
   mcpGrants: {
     configured: boolean;
-    grants: Array<{ id: string; client_id: string; client_name: string; wrap_public_key: string }>;
+    /** `access`: why it may use this page (null: it may not); `taken_off`: the owner took it off here; `handle`: what it would be called here. */
+    grants: Array<{ id: string; client_id: string; client_name: string; wrap_public_key: string;
+      handle?: string; access?: 'picked' | 'made_by_assistant' | 'all_pages' | null; taken_off?: boolean }>;
     connections: Array<{ grant_id: string; handle: string; label: string }>;
+    /** The address an assistant is given to connect, and where the owner chooses what each may use. */
+    connector?: string;
+    manage?: string;
   } | null;
 }
 
@@ -885,11 +890,11 @@ export function createAgentsModal(
   const extConnList = el("ul", undefined, "item-list");
   extConnBox.append(el("strong", "External OAuth connections"), extConnList);
   const mcpActionsRow = el("div", undefined, "row");
-  const connectionsLink = el("a", "Hosted MCP connections", "btn sm"); connectionsLink.target = "_blank"; connectionsLink.rel = "noopener";
-  const mcpRefreshBtn = btn("Refresh grants", "btn sm");
+  const connectionsLink = el("a", "Choose pages for each assistant", "btn sm"); connectionsLink.target = "_blank"; connectionsLink.rel = "noopener";
+  const mcpRefreshBtn = btn("Refresh", "btn sm");
   mcpActionsRow.append(connectionsLink, mcpRefreshBtn);
   mcpBox.append(
-    el("p", "Connect an OAuth client (such as ChatGPT) directly to this page. The hosted MCP server holds this page's keys in memory while it serves the assistant; it doesn't store them. If the assistant asks to be woken by messages, the server also checks each new message to see whether it is for the assistant. It uses the page key it keeps for adding your devices (central access).", "muted"),
+    el("p", "Choose which of your assistants may read and change this page. The hosted MCP server holds this page's keys in memory while it serves the assistant; it doesn't store them. If the assistant asks to be woken by messages, the server also checks each new message to see whether it is for the assistant. It uses the page key it keeps for adding your devices (central access).", "muted"),
     mcpList,
     extConnBox,
     mcpActionsRow,
@@ -1031,7 +1036,7 @@ export function createAgentsModal(
 
   const renderAccountAgents = () => {
     dashboardLink.href = shared.dashboardUrl || "/dashboard#agents";
-    connectionsLink.href = shared.connectionsUrl || "/connections";
+    connectionsLink.href = shared.mcpGrants?.manage ?? (shared.connectionsUrl || "/connections");
     platformsLink.href = shared.platformsUrl || "/agents";
     syncVisitorConnectCards();
     // Owners grant any tier; signed-in members can invite/bring their own agent when allow_member_agents is on (default true).
@@ -1158,6 +1163,16 @@ export function createAgentsModal(
     }
   };
 
+  /** Who is listed here, and how to add somebody else. */
+  const addAssistant = (view: NonNullable<ShareAgentsSharedState["mcpGrants"]>) => {
+    const li = el("li", undefined, "item-card");
+    li.append(el("strong", "Add another assistant"));
+    const how = el("p", "This list has the assistants signed in to your Tendriller account. To add one, such as ChatGPT, add this address as a connector in its settings and sign in: ", "muted");
+    how.append(el("code", view.connector ?? `${resolveServiceOrigin(shared)}/mcp`));
+    li.append(how);
+    return li;
+  };
+
   const renderHostedMcp = () => {
     mcpBox.hidden = !shared.canManage;
     mcpVisitorNote.hidden = shared.canManage;
@@ -1176,10 +1191,9 @@ export function createAgentsModal(
     if (shared.mcpGrants.grants.length === 0) {
       const li = el("li", undefined, "item-card");
       li.append(
-        el("strong", "No authorized OAuth clients yet"),
-        el("p", "Authorize ChatGPT or another MCP assistant on your connections page first, then click Refresh grants here.", "muted"),
+        el("strong", "No assistant is connected to your account yet"),
       );
-      mcpList.append(li);
+      mcpList.append(li, addAssistant(shared.mcpGrants));
       return;
     }
     const byGrant = new Map(shared.mcpGrants.connections.map(c => [c.grant_id, c]));
@@ -1189,11 +1203,33 @@ export function createAgentsModal(
       const top = el("div", undefined, "row-between");
       top.append(
         el("strong", grant.client_name || grant.client_id),
-        el("span", conn ? `Connected as @${conn.handle}` : "Not connected", conn ? "pill ok" : "pill"),
+        el("span", conn ? `Connected as @${conn.handle}` : grant.access ? "Can use this page" : "Not connected", conn || grant.access ? "pill ok" : "pill"),
       );
       li.append(top);
+      const why = grant.access === "made_by_assistant" ? "An assistant made this page, so all your assistants can use it."
+        : grant.access === "all_pages" ? "You let it use all your pages."
+        : grant.taken_off ? "You took it off this page." : null;
+      if (why) li.append(el("p", why, "muted"));
       const actions = el("div", undefined, "row");
-      if (conn && !api.agents?.canDisconnectMcp) {
+      if (!conn && grant.access) {
+        const offBtn = btn("Take off this page", "btn sm");
+        offBtn.addEventListener("click", async () => {
+          offBtn.disabled = true;
+          try {
+            // With the page's session, its place on the page's log goes too
+            if (api.agents?.canDisconnectMcp) await api.agents.disconnectMcp({ grantId: grant.id });
+            else {
+              const res = await fetch(`${api.identity.base}_tendril/mcp/${encodeURIComponent(grant.id)}`, { method: "DELETE", credentials: "same-origin" });
+              if (!res.ok) throw Error(`Could not take ${grant.client_name || grant.client_id} off this page (${res.status}).`);
+            }
+            await refreshMcpGrants();
+            if (!disposed) setStatus(`${grant.client_name || grant.client_id} can't use this page.`);
+          } catch (err) {
+            if (!disposed) setStatus(err instanceof Error ? err.message : "Could not take the assistant off this page.", true);
+          } finally { if (!disposed) offBtn.disabled = false; }
+        });
+        actions.append(offBtn);
+      } else if (conn && !api.agents?.canDisconnectMcp) {
         actions.append(el("p", MCP_DISCONNECT_NEEDS_ADMIN, "muted"));
       } else if (conn) {
         const discBtn = btn("Disconnect", "btn sm danger");
@@ -1212,9 +1248,8 @@ export function createAgentsModal(
         });
         actions.append(discBtn);
       } else if (api.agents?.canConnectMcp) {
-        const defaultHandle = (grant.client_id || "assistant").toLowerCase().replace(/[^a-z0-9_-]/g, "").replace(/^[^a-z]+/, "") || "assistant";
         const handleInput = el("input", undefined, "input");
-        handleInput.type = "text"; handleInput.value = mcpHandleDrafts.get(grant.id) ?? defaultHandle.slice(0, 32);
+        handleInput.type = "text"; handleInput.value = mcpHandleDrafts.get(grant.id) ?? grant.handle ?? "assistant";
         handleInput.placeholder = "handle (e.g. chatgpt)";
         handleInput.setAttribute("aria-label", `Handle for ${grant.client_name || grant.client_id}`);
         handleInput.style.flex = "1"; handleInput.style.minWidth = "120px";
@@ -1257,6 +1292,7 @@ export function createAgentsModal(
       li.append(actions);
       mcpList.append(li);
     }
+    mcpList.append(addAssistant(shared.mcpGrants));
   };
 
   const refreshMcpGrants = async () => {
@@ -1265,6 +1301,7 @@ export function createAgentsModal(
       const res = await fetch(`${api.identity.base}_tendril/mcp/grants`, { credentials: "same-origin", cache: "no-store" });
       if (res.ok) {
         shared.mcpGrants = await res.json();
+        if (shared.mcpGrants?.manage) connectionsLink.href = shared.mcpGrants.manage;
         if (!disposed) renderHostedMcp();
       }
     } catch { /* offline */ }

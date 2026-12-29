@@ -325,6 +325,7 @@ import { refuseHeldDevice } from './held-devices';
 import { removalOf } from './removed-accounts';
 import { ENDED_MEMBERS, endedFor, orgMemberStatements, type Standing } from './groups/org-members';
 import { CENTRAL_KEYRING_SCOPE } from './central-access';
+import { MAY_USE } from './assistant-access';
 import { TtlCache } from './isolate-cache';
 import { json } from './http';
 import type { PageRoute } from './urls';
@@ -453,7 +454,7 @@ function room(env: Env, tid: string, path: string, init: RequestInit) {
 export async function notaryAccounts(env: Env, tid: string) {
   const { results } = await env.ACCOUNTS.prepare(
     `SELECT 'agent:'||g.agent_id AS id,NULL AS held,NULL AS holds FROM agent_grants g JOIN agents a ON a.id=g.agent_id WHERE g.page_id=?1 AND a.revoked_at IS NULL
-    UNION ALL SELECT 'mcp:'||m.grant_id,NULL,NULL FROM mcp_connections m JOIN integration_oauth_grants g ON g.id=m.grant_id WHERE m.page_id=?1 AND g.revoked_at IS NULL AND g.expires_at>?2
+    UNION ALL SELECT 'mcp:'||c.grant_id,NULL,NULL FROM mcp_connections c JOIN integration_oauth_grants g ON g.id=c.grant_id JOIN tendrils t ON t.id=c.page_id WHERE c.page_id=?1 AND g.revoked_at IS NULL AND g.expires_at>?2 AND ${MAY_USE}
     UNION ALL SELECT * FROM (${ENDED_MEMBERS})`,
   )
     .bind(tid, Date.now())

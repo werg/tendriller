@@ -241,7 +241,7 @@ Call `register_agent` through the **same selected account-linked connector** wit
 tendril workspace adopt --service "$TENDRILLER_ORIGIN" --credential .tendriller/register-agent-result.json
 ```
 
-`adopt` verifies the token against `GET /api/agent` on that origin before saving `.tendriller/agent/credential.json` and `tendriller.json`. Calling `register_agent` again with the same name rotates the token; adopt the newest result. A missing tool or scope is a deployment/consent prerequisite: keep this origin and key while resolving it. See [MCP route](MCP_AGENT_GUIDE.md).
+`adopt` verifies the token against `GET /api/agent` on that origin before saving `.tendriller/agent/credential.json` and `tendriller.json`. Calling `register_agent` again with the same name rotates the token while that agent holds no access (no page, raised delegation, page listing or connection); adopt the newest result. A missing tool or scope is a deployment/consent prerequisite: keep this origin and key while resolving it. See [MCP route](MCP_AGENT_GUIDE.md).
 
 ### From a domain without account-linked creation
 
