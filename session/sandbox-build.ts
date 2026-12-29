@@ -47,20 +47,30 @@ import {
   SANDBOX_BUILD_PROTOCOL,
 } from '../contract/sandbox-tools.ts';
 import { kitImportProblem } from '../contract/sdk-importmap.ts';
-import { allPublic } from '../contract/topic-readers.ts';
 import type { SourceQueryAnswers, SourceReleases, SourceSession, SourceState } from '../contract/source-types.d.mts';
 import { readDriveFileList, registerVfsCasAdapter } from '../contract/vfs-write-tree.ts';
-import type { LogApplicationSession } from './log-primitives.ts';
 import { auditPageBuild, claimPageBuild, verifyPageBuild } from './page-compute.ts';
 import type { VerifiedBuild } from './page-compute.ts';
 import type { PrivateReleasesState, PublishedPrivateRelease } from './private-publication.ts';
-import { preparePublication, publishPageRelease } from './publication.ts';
+import {
+  asLogSession,
+  isPrivateSession,
+  publishSandboxBuild as publishBuild,
+  querySource,
+  readReleases,
+} from '../contract/sandbox-publish.ts';
+import type {
+  PageBuildSession,
+  PublishSandboxBuildOptions as PublishBuildOptions,
+  PublishedEncryptedBuild,
+  PublishedPublicBuild,
+  VerifiedBuildAttestation,
+} from '../contract/sandbox-publish.ts';
+import { preparePublication } from './publication.ts';
 import type {
   PageHostRequest,
-  PublicationEntry,
   PublicationFile,
   PublishedPageRelease,
-  PublishingSession,
 } from './publication.ts';
 import { connectReleaseChannel, normalizeReleaseChannelSource, readVerifiedReleaseEntry } from './release-channel.ts';
 
@@ -94,6 +104,10 @@ export {
   verifySlsaBuildProvenance,
 };
 export type {
+  PageBuildSession,
+  PublishedEncryptedBuild,
+  PublishedPublicBuild,
+  VerifiedBuildAttestation,
   PageHostRequest,
   PublicBranding,
   PublishedPageRelease,
@@ -108,35 +122,6 @@ export type {
 
 /** One file of a build or a preview: its path, size and content hash. */
 export type SandboxBuildFile = Omit<PublicationFile, 'type'>;
-
-/** The page session a build publishes through: its log session, or an owner's client of it. */
-export type PageBuildSession = SandboxSession & PublishingSession & {
-  readonly identity?: { readonly publicKeyHex?: string; readonly publicKey?: string | Uint8Array };
-  readonly extensions?: { call(name: string, args?: readonly unknown[]): Promise<unknown> };
-  releases?(): unknown;
-};
-
-/** What a release says it was built from (`createBuildAttestation`), as a verifier reads it. */
-export interface VerifiedBuildAttestation extends Partial<BuildAttestation> {
-  readonly slsaProvenance?: Parameters<typeof verifySlsaBuildProvenance>[0];
-}
-
-export interface PublishedEncryptedBuild {
-  encrypted: true;
-  branch: string;
-  group: string;
-  treeRoot: string;
-  revision: number;
-  buildAttestation: VerifiedBuildAttestation;
-  publicShellUpdated: boolean;
-  publicRelease?: PublishedPageRelease;
-  privateRelease: PublishedPrivateRelease;
-}
-
-export type PublishedPublicBuild = PublishedPageRelease & {
-  buildAttestation?: VerifiedBuildAttestation;
-  encrypted?: undefined;
-};
 
 /** The tree a branch's preview holds, as `handleOsPreview` reports it (`published` once released). */
 export interface OsPreviewSummary {
@@ -206,29 +191,9 @@ export interface SandboxBuilderOptions {
   ref?: string | null;
 }
 
-export interface PublishSandboxBuildOptions {
-  /** Required for a public release or shell. */
-  request?: PageHostRequest;
-  session?: PageBuildSession | null;
-  built: Omit<Partial<SandboxBuildResult>, 'entries'> & {
-    readonly entries?: readonly PublicationEntry[];
-    readonly compilerRef?: string;
-  };
-  branch?: string;
-  group?: string;
-  encrypted?: boolean;
-  configuration?: PackageSandboxBuildOptions['configuration'];
-  params?: Exclude<PackageSandboxBuildOptions['params'], null>;
-  pageName?: string;
-  publication?: Exclude<PackageSandboxBuildOptions['publication'], null>;
-  skipPublicShell?: boolean;
-  sourceCommit?: string | null;
-  sourceTreeHash?: string | null;
-  lockfile?: string | object | null;
-  testReceipt?: object | null;
-  compilerRef?: string | null;
+export type PublishSandboxBuildOptions = Omit<PublishBuildOptions, 'publishPublic'> & {
   verification?: Parameters<typeof import('./page-compute.ts').publishVerifiedBuild>[0]['verification'];
-}
+};
 
 export interface ProposeUiBranchOptions {
   branch?: string;
@@ -260,10 +225,6 @@ export interface HandleOsPreviewOptions {
   publication?: Exclude<PackageSandboxBuildOptions['publication'], null>;
   skipPublicShell?: boolean;
 }
-
-type PublicReleasesMap = Readonly<
-  Record<string, { readonly treeRoot?: string; readonly files?: Readonly<Record<string, { readonly hash?: string }>> }>
->;
 
 const encoder = new TextEncoder();
 
@@ -665,208 +626,21 @@ export async function buildPageOnSandbox(
   });
 }
 
-/** Without owner extensions the caller holds the log session itself. */
-const asLogSession = (session: PageBuildSession | null | undefined): LogApplicationSession =>
-  session as unknown as LogApplicationSession;
-
-/**
- * The page's public releases by branch, or null when the session cannot tell.
- */
-async function readReleases(session: PageBuildSession): Promise<PublicReleasesMap | null> {
-  if (typeof session.releases !== 'function') return null;
-  try {
-    return (await session.releases()) as PublicReleasesMap | null;
-  } catch {
-    return null;
-  }
-}
-
-/** Whether some of the page is not for everybody. */
-const isPrivateSession = (session: Pick<SandboxSession, 'genesis'> | null | undefined): boolean => !allPublic(session?.genesis);
-
-/** One query of the page's source topic, answered as that kind is. */
-const querySource = async <K extends keyof SourceQueryAnswers>(
-  session: Pick<SandboxSession, 'query'>,
-  input: { readonly kind: K; readonly [field: string]: unknown },
-): Promise<SourceQueryAnswers[K] | null> => (await session.query('source', input)) as SourceQueryAnswers[K] | null;
-
-async function resolveSourceCommitMeta(
-  session: Pick<SandboxSession, 'query'> | null | undefined,
-  ref: string | null = null,
-): Promise<{ sourceCommit: string | null; sourceTreeHash: string | null }> {
-  try {
-    if (!session) return { sourceCommit: null, sourceTreeHash: null };
-    const summary = await querySource(session, { kind: 'summary' });
-    if (!summary || typeof summary !== 'object') return { sourceCommit: null, sourceTreeHash: null };
-    let sha: string | null = null;
-    if (typeof ref === 'string' && ref.trim()) {
-      const resolved = await querySource(session, { kind: 'resolve', ref: ref.startsWith('refs/') ? ref : `refs/heads/${ref}`, peel: true });
-      sha = typeof resolved?.sha === 'string' ? resolved.sha : null;
-    } else if (typeof summary.head === 'string') {
-      sha = summary.head;
-    }
-    if (!sha) return { sourceCommit: null, sourceTreeHash: null };
-    const commits = await querySource(session, { kind: 'commits', shas: [sha] });
-    const head = commits?.commits?.[0] ?? null;
-    return {
-      sourceCommit: sha,
-      sourceTreeHash: typeof head?.treeHash === 'string' ? head.treeHash : null,
-    };
-  } catch {
-    return { sourceCommit: null, sourceTreeHash: null };
-  }
-}
-
-/**
- * Publish an on-sandbox build result (`buildPageOnSandbox`) to a Tendriller page branch (`main`
- * or `preview` -> `P~preview/`) directly from a browser tab, Web Worker, or Node client.
- * On private pages (`encrypted !== false`), automatically seals and publishes a two-layer
- * encrypted release (static public boot shell + group-encrypted app release).
- */
-export async function publishSandboxBuild({
-  request,
-  session,
-  built,
-  branch = 'main',
-  group = 'default',
-  encrypted = undefined,
-  configuration = {},
-  params = {},
-  pageName = '',
-  publication = {},
-  skipPublicShell = false,
-  sourceCommit = null,
-  sourceTreeHash = null,
-  lockfile = null,
-  testReceipt = null,
-  compilerRef = null,
-  verification,
-}: PublishSandboxBuildOptions): Promise<PublishedEncryptedBuild | PublishedPublicBuild> {
-  if (!built?.ok || !built.treeRoot || !Array.isArray(built.files) || !Array.isArray(built.assets)) {
-    throw Object.assign(new Error('publishSandboxBuild requires a successful buildPageOnSandbox result.'), { code: 'invalid_sandbox_build' });
-  }
-  const sourceMeta = sourceCommit ? { sourceCommit, sourceTreeHash } : await resolveSourceCommitMeta(session, branch === 'main' ? null : branch);
-  const builderKeyHex = typeof session?.publicKeyHex === 'string'
-    ? session.publicKeyHex
-    : (typeof session?.identity?.publicKeyHex === 'string'
-      ? session.identity.publicKeyHex
-      : (typeof session?.identity?.publicKey === 'string' ? session.identity.publicKey : null));
-  const baseAttestation = createBuildAttestation(built, {
-    branch,
-    sourceCommit: sourceMeta.sourceCommit,
-    sourceTreeHash: sourceMeta.sourceTreeHash,
-    builderKey: builderKeyHex,
-  });
-  const slsaProvenance = await createSlsaBuildProvenance({
-    sourceCommit: sourceMeta.sourceCommit,
-    lockfile,
-    compilerRef: compilerRef ?? (built.report as { readonly compilerRef?: string } | undefined)?.compilerRef ?? null,
-    sdkImportmap: defaultRuntimeImportmap(),
-    testReceipt,
-    buildResult: built,
-    builderKeyHex,
-  }).catch(() => null);
-  const buildAttestation = slsaProvenance ? { ...baseAttestation, slsaProvenance } : baseAttestation;
-  const meta = (
-    encrypted !== false && typeof session?.extensions?.call === 'function'
-      ? await session.extensions.call('privatePub.meta', []).catch(() => null)
-      : null
-  ) as { readonly privateLog?: boolean; readonly paranoid?: boolean; readonly hasPublicShell?: boolean } | null;
-  const shouldEncrypt = encrypted === true || (encrypted !== false && (meta?.privateLog === true || isPrivateSession(session)));
-  if (shouldEncrypt) {
-    if (!session) throw Object.assign(new Error('An encrypted release needs the page session.'), { code: 'publish_session_required' });
-    const paranoid = Boolean(meta?.paranoid);
-    const packaged = await packageEncryptedSandboxBuild(built, {
-      configuration,
-      params,
-      pageName,
-      publication,
-      paranoid,
-      buildAttestation,
-    });
-    const existingReleases = await readReleases(session);
-    const hasPublicShell = meta?.hasPublicShell ?? Boolean(existingReleases?.main?.files?.['shell.mjs']);
-    const publishPublicShell = !skipPublicShell && typeof request === 'function' && (branch === 'main' || !hasPublicShell);
-    let publicRelease: PublishedPageRelease | null = null;
-    if (publishPublicShell) {
-      const pub = await preparePublication([...packaged.publicFiles].map(([path, bytes]) => ({ path, bytes })));
-      publicRelease = await publishPageRelease({
+/** `publishSandboxBuild` (contract/sandbox-publish.ts); with `verification`, a public release goes out as a verified build. */
+export async function publishSandboxBuild({ verification, ...options }: PublishSandboxBuildOptions): Promise<PublishedEncryptedBuild | PublishedPublicBuild> {
+  return publishBuild(verification === undefined ? options : {
+    ...options,
+    publishPublic: async request => {
+      const { publishVerifiedBuild } = await import('./page-compute.ts');
+      return publishVerifiedBuild({
         request,
-        session,
-        files: pub.files,
-        assets: pub.assets,
-        treeRoot: pub.treeRoot,
-        entry: 'index.html',
-        branch: 'main',
+        session: asLogSession(options.session),
+        branch: options.branch ?? 'main',
+        verification,
+        built: options.built as VerifiedBuild, // Checked before
       });
-    }
-    const privateRelease = (typeof session?.extensions?.call === 'function'
-      ? await session.extensions.call('privatePub.publish', [{
-          files: packaged.encryptedFiles,
-          entry: packaged.entry,
-          css: packaged.css,
-          params: packaged.encryptedParams,
-          buildAttestation,
-          group,
-          branch,
-        }])
-      : await (await import('./private-publication.ts')).publishPrivateRelease(asLogSession(session), {
-          files: packaged.encryptedFiles,
-          entry: packaged.entry,
-          css: packaged.css,
-          params: packaged.encryptedParams,
-          buildAttestation,
-          group,
-          branch,
-        })) as PublishedPrivateRelease;
-    return {
-      encrypted: true,
-      branch,
-      group,
-      treeRoot: privateRelease.treeRoot,
-      revision: privateRelease.revision,
-      buildAttestation,
-      publicShellUpdated: publishPublicShell,
-      ...(publicRelease ? { publicRelease } : {}),
-      privateRelease,
-    };
-  }
-  if (typeof request !== 'function') {
-    throw Object.assign(new Error('A public release needs the page host request.'), { code: 'publish_request_required' });
-  }
-  if (verification !== undefined) {
-    const { publishVerifiedBuild } = await import('./page-compute.ts');
-    return publishVerifiedBuild({
-      request,
-      session: asLogSession(session),
-      branch,
-      verification,
-      built: built as VerifiedBuild, // Checked above
-    });
-  }
-  // Attach `tendriller-build.json` attestation alongside public sandbox releases when absent.
-  let pubFiles = built.files;
-  let pubAssets = built.assets;
-  let pubTreeRoot = built.treeRoot;
-  if (!built.files.some((f) => f.path === 'tendriller-build.json') && Array.isArray(built.entries)) {
-    const withAttestation = await preparePublication([
-      ...built.entries,
-      { path: 'tendriller-build.json', bytes: encoder.encode(JSON.stringify({ format: 'tendriller/bundle-receipt/v1', buildAttestation }, null, 2) + '\n') },
-    ]);
-    pubFiles = withAttestation.files;
-    pubAssets = withAttestation.assets;
-    pubTreeRoot = withAttestation.treeRoot;
-  }
-  const published = await publishPageRelease({
-    request,
-    session,
-    files: pubFiles,
-    assets: pubAssets,
-    treeRoot: pubTreeRoot,
-    entry: built.html ?? 'index.html',
-    branch,
+    },
   });
-  return { ...published, buildAttestation };
 }
 
 /**
