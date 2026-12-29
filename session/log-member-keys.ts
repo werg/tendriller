@@ -12,48 +12,22 @@
 // - while an enrollment runs, and after one failed, the log already names the keyring: the
 //   admission state marks it `settingUp` (`keyringsSettingUp`), so views keep "Setting up…" (or offer
 //   to try again) instead of "on".
-import { deviceSubjectOf, evaluateLogAuthority, groupAdmits, sealGroupLockbox } from '@chronolog/peer-session/log-service';
-import type { AuthorityAssertion, LogServiceApi } from '@chronolog/peer-session/log-service';
+import { deviceSubjectOf, sealGroupLockbox } from '@chronolog/peer-session/log-service';
+import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import { principalOfSubject } from '@chronolog/peer-session';
-import type { LogEntry } from '@chronolog/peer-session';
 import { PAGE, accountRoleOf, registersOf } from './log-grants.ts';
 import { confirmWithCode } from './log-approval.ts';
 import type { LogApplicationSession, LogPrincipalIdentity } from './log-primitives.ts';
+
+export { firstLockboxes } from '../contract/first-keyrings.ts';
+export type { FirstKeyring } from '../contract/first-keyrings.ts';
 
 interface KeyringSetup {
   readonly keys: Set<string>;
   readonly listeners: Set<() => void>;
 }
-type OpenLogParams = Parameters<LogServiceApi['openLog']>[0];
-/** A keyring that is on a log from its first entry: its public keys, and what admits it there. */
-export interface FirstKeyring {
-  readonly keyring: string;
-  readonly wrapKey: string;
-  readonly assertions: readonly AuthorityAssertion[];
-}
-
 const refused = (code: string, message: string) => Object.assign(new Error(message), { code });
 const hexBytes = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../gu) ?? [], b => parseInt(b, 16));
-
-/**
- * For the request that makes a log: the first keys of its groups, sealed to a keyring that is on it
- * from its first entry, of each group whose policy admits it. The page then never exists without a
- * way in for the owner's other devices, whatever becomes of the one that made it.
- */
-export function firstLockboxes(
-  { genesis, entries }: { readonly genesis: OpenLogParams['genesis']; readonly entries?: readonly LogEntry[] },
-  keyrings: readonly FirstKeyring[],
-  keys: readonly { readonly group: string; readonly key: Uint8Array }[],
-) {
-  if (!keyrings.length) return Promise.all([]);
-  const { registers } = evaluateLogAuthority(genesis, entries ?? []);
-  return Promise.all(keyrings.flatMap(({ keyring, wrapKey }) => {
-    const id = principalOfSubject(deviceSubjectOf(keyring));
-    return keys.filter(k => groupAdmits(genesis, registers, k.group, id)).map(k => sealGroupLockbox({
-      logId: genesis.logId, group: k.group, epochKey: k.key, recipientHex: id, recipientWrapPublicKey: hexBytes(wrapKey),
-    }));
-  }));
-}
 
 /** Per session: keyrings this device started enrolling and has not confirmed yet, and who listens. */
 const pending = new WeakMap<LogApplicationSession, KeyringSetup>();
