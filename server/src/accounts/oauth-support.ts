@@ -76,7 +76,7 @@ export function checkedChallenge(value: unknown, method: unknown): string {
 }
 export interface OAuthClient {
   id: string; name: string; redirectUris: string[]; scopes: string[];
-  tokenEndpointAuthMethod: 'none' | 'client_secret_basic'; clientSecretSha256?: string; allowRefresh: boolean; metadataDocument?: boolean;
+  tokenEndpointAuthMethod: 'none' | 'client_secret_basic' | 'client_secret_post'; clientSecretSha256?: string; allowRefresh: boolean; metadataDocument?: boolean;
   /** Registered in the code, callbacks included, so its metadata document is not fetched. */
   pinned?: boolean;
 }
@@ -85,8 +85,10 @@ type SigningJwk = JsonWebKey & { kid: string; alg: 'RS256' };
 export const GRANT_NEVER_EXPIRES = 253_402_300_799_000;
 export interface OAuthConfig {
   issuer: string; resource: string; clients: OAuthClient[];
-  /** Whether assistants nobody registered may sign in (oauth-open-clients.ts); `ownHosts`: the service's own names, which none of them may use. */
-  openClients: { readonly ownHosts: readonly string[] } | null;
+  /** Whether assistants nobody registered may sign in with a published document (oauth-open-clients.ts), and whether they may register themselves (oauth-registration.ts). */
+  openClients: boolean; clientRegistration: boolean;
+  /** The service's own names, which none of those may use. */
+  ownHosts: readonly string[];
   accessTokenTtlSeconds: number;
   /** How long an approval lasts. Null: until someone revokes it. */
   grantTtlSeconds: number | null;
@@ -109,9 +111,10 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
     const task = (async () => {
       if (configuration.length > 65536 || signing.length > 16384 || previous.length > 65536) throw Error('Configuration too large');
       const input = object(parseJson(configuration));
-      members(input, ['resource', 'clients', 'claudeClients', 'openClients', 'accessTokenTtlSeconds', 'grantTtlSeconds']);
+      members(input, ['resource', 'clients', 'claudeClients', 'openClients', 'clientRegistration', 'accessTokenTtlSeconds', 'grantTtlSeconds']);
       if (input.claudeClients !== undefined && typeof input.claudeClients !== 'boolean') throw Error('Invalid Claude client policy');
       if (input.openClients !== undefined && typeof input.openClients !== 'boolean') throw Error('Invalid open client policy');
+      if (input.clientRegistration !== undefined && typeof input.clientRegistration !== 'boolean') throw Error('Invalid client registration policy');
       const issuer = publicBase(env), origin = new URL(issuer);
       if (origin.protocol !== 'https:' || origin.origin !== issuer) throw Error('PUBLIC_BASE must be an exact HTTPS origin');
       const resource = exactHttps(input.resource);
@@ -169,8 +172,9 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
       const proof = await crypto.subtle.sign(signingAlgorithm, privateKey, probe);
       const firstKey = imported[0];
       if (!firstKey || !await crypto.subtle.verify(signingAlgorithm, firstKey, proof, probe)) throw Error('Signing key does not match the published JWKS');
-      const openClients = input.openClients === false ? null : { ownHosts: [origin.hostname, (env.PAGE_BASE_DOMAIN ?? '').toLowerCase()].filter(Boolean) };
-      return { issuer, resource, clients, openClients, accessTokenTtlSeconds: Number(accessTokenTtlSeconds), grantTtlSeconds: grantTtlSeconds === null ? null : Number(grantTtlSeconds),
+      const openClients = input.openClients !== false, clientRegistration = input.clientRegistration === undefined ? openClients : input.clientRegistration === true;
+      const ownHosts = [origin.hostname, (env.PAGE_BASE_DOMAIN ?? '').toLowerCase()].filter(Boolean);
+      return { issuer, resource, clients, openClients, clientRegistration, ownHosts, accessTokenTtlSeconds: Number(accessTokenTtlSeconds), grantTtlSeconds: grantTtlSeconds === null ? null : Number(grantTtlSeconds),
         privateKey, publicKeys, kid: active.kid, algorithm: active.alg };
     })();
     cached = { configuration, signing, previous, task }; caches.set(env, cached);
@@ -181,12 +185,12 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
 export function metadata(config: OAuthConfig) {
   const url = (path: string) => config.issuer + path;
   return { issuer: config.issuer, authorization_endpoint: url('/oauth/authorize'), token_endpoint: url('/oauth/token'),
-    jwks_uri: url('/oauth/jwks'), revocation_endpoint: url('/oauth/revoke'),
+    jwks_uri: url('/oauth/jwks'), revocation_endpoint: url('/oauth/revoke'), ...(config.clientRegistration ? { registration_endpoint: url('/oauth/register') } : {}),
     response_types_supported: ['code'], response_modes_supported: ['query'],
-    grant_types_supported: ['authorization_code', ...(config.openClients || config.clients.some(client => client.allowRefresh) ? ['refresh_token'] : [])],
-    code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: [...new Set([...config.openClients ? ['none'] : [], ...config.clients.map(client => client.tokenEndpointAuthMethod)])],
+    grant_types_supported: ['authorization_code', ...(config.openClients || config.clientRegistration || config.clients.some(client => client.allowRefresh) ? ['refresh_token'] : [])],
+    code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: [...new Set([...config.openClients ? ['none'] : [], ...config.clientRegistration ? ['none', 'client_secret_basic', 'client_secret_post'] : [], ...config.clients.map(client => client.tokenEndpointAuthMethod)])],
     scopes_supported: [...new Set(config.clients.flatMap(client => client.scopes))],
-    authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: config.openClients !== null || config.clients.some(client => client.metadataDocument) };
+    authorization_response_iss_parameter_supported: true, client_id_metadata_document_supported: config.openClients || config.clients.some(client => client.metadataDocument) };
 }
 export function checkedParameters(input: URLSearchParams): URLSearchParams {
   if ([...input].length > 32) reject('invalid_request', 'Too many OAuth parameters');

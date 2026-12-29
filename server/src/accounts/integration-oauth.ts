@@ -2,6 +2,7 @@ import type { Env } from '../env';
 import { metadata, oauthConfig, oauthError, oauthJson, reject } from './oauth-support';
 import { authorize } from './oauth-authorization';
 import { revoke, tokenEndpoint } from './oauth-tokens';
+import { register } from './oauth-registration';
 import { oauthConnections } from './oauth-connections';
 import { ensureOAuthSchema } from './oauth-data';
 
@@ -19,6 +20,7 @@ export async function routeIntegrationOAuth(req: Request, env: Env, url: URL): P
       reject('temporarily_unavailable', 'OAuth request rate limit reached', 429);
     if (url.pathname === '/oauth/authorize') return await authorize(req, env, config, url);
     if (url.pathname === '/oauth/token') return await tokenEndpoint(req, env, config);
+    if (url.pathname === '/oauth/register') return await register(req, env, config);
     if (url.pathname === '/oauth/revoke') return await revoke(req, env, config);
     if (url.pathname === '/oauth/connections') return await oauthConnections(req, env, config);
     return oauthJson({ error: 'not_found' }, 404);
