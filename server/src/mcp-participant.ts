@@ -942,7 +942,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       requirePublishing(app, branch);
       return { source: await readPageSource(hostedSource(app), ref ?? (branch === 'main' ? undefined : branch)), base: releaseBase(app) };
     }));
-    const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base));
+    const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), publisher: conn.public_key, linkKey: new URL(t.mainPageUrl()).pathname.split('/')[2] ?? '', identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base)).catch(error => { throw namedError(error); });
     if (!built.release) return json({ value: { ok: false, branch, commitSha: source.commitSha, problems: built.problems } });
     const published = await t.serializeMcp(() => hosted(({ app }) => publishRelease(app, built.release!, branch, host)));
     await serveSettledReleases(t);

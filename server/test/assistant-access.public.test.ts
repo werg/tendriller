@@ -237,7 +237,7 @@ describe('a public page', () => {
     const openAgain = async () => { const { store } = page; await close(page); page = await open(await enter(h, owner), { ...as, store }); await page.background; };
     // Opened once, it lets the assistant in; opened again, it confirms the device that came with its first call
     await openAgain();
-    await commit('one', 'main', { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', configuration: { color: 'green' } }) });
+    await commit('one', 'main', { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', configuration: { color: 'green', helper: '$signer.publicKey' } }) });
     expect((await publish()).error).toContain('publish_not_ready');
     await openAgain();
 
@@ -249,7 +249,7 @@ describe('a public page', () => {
     const files = (branch = 'main') => page.app.releases()[branch]!.files;
     expect(Object.keys(files()).sort()).toEqual(['configuration.json', 'index.html', 'page.mjs', 'tendriller-build.json']);
     const said = () => { const { hash } = files()['configuration.json']!; return inDO(h.id, async t => (await storedFileImmutable(t.env, t.tid, hash, { sha256: hash, context: t.ctx }))!.json()); };
-    expect(await said()).toMatchObject({ color: 'green', applicationId, page_url: url, pageId: h.id });
+    expect(await said()).toMatchObject({ color: 'green', helper: await inDO(h.id, t => t.db.one<{ key: string }>('SELECT public_key AS key FROM mcp_connections WHERE grant_id=?', a.grant)!.key), applicationId, page_url: url, pageId: h.id });
 
     // The next release keeps what this one says, and visitors never get a branch that is not main
     await commit('two');
@@ -269,6 +269,9 @@ describe('a public page', () => {
     await page.app.sync();
     expect(page.app.releases().main!.treeRoot).toBe(first.value.treeRoot);
     expect((await a.tool('page_rollback', { applicationId, revision: 99 })).error).toContain('release_unknown');
+    // No release names the page's own link, which lets its holder in as the owner's
+    await commit('leak', 'main', { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', configuration: { back: h.page_url } }) });
+    expect((await publish()).error).toContain('public_owner_link');
     // A page that is built by a script of its own needs a computer
     await commit('three', 'main', { 'build.mjs': '' });
     expect((await publish()).error).toContain('needs_own_device');
