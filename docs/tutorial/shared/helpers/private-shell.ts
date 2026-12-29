@@ -9,6 +9,8 @@ import { bootPrivateApp, waitForEncryptedPublication } from './private-app-loade
 import { observeAdmission } from '../connection.ts';
 import { waitingApprovalWords } from './approval-words.ts';
 import { formatOpeningStage } from './workspace-mode.ts';
+import { createOpeningWatch } from './opening-watch.ts';
+import type { OpeningCard } from './opening-watch.ts';
 
 export interface BootPrivateShellOptions {
   baseUrl?: string | URL;
@@ -16,23 +18,57 @@ export interface BootPrivateShellOptions {
   workerUrl?: string | URL;
 }
 
-function setShellStatus(heading: string, detail: string): void {
+/** The card of the boot frame (`contract/sandbox-package.ts`), made again where the document has none. */
+function shellCard(make: boolean): HTMLElement | null {
   const root = document.getElementById('app') || document.body;
-  if (!root) return;
-  const card = root.querySelector('.tendril-shell-card');
-  if (card) {
-    const strong = card.querySelector('strong');
-    const p = card.querySelector('p');
-    if (strong) strong.textContent = heading;
-    if (p) p.textContent = detail;
-    return;
-  }
+  if (!root) return null;
+  const card = root.querySelector<HTMLElement>('.tendril-shell-card');
+  if (card || !make) return card;
   root.innerHTML = '<div id="tendril-private-shell"><div class="tendril-shell-card"><strong></strong><p></p></div></div>';
-  const strong = root.querySelector('strong');
-  const p = root.querySelector('p');
-  if (strong) strong.textContent = heading;
-  if (p) p.textContent = detail;
+  return root.querySelector<HTMLElement>('.tendril-shell-card');
 }
+
+/** `make`: false once the app's own markup may be in the document, which the card must not replace. */
+function showCard({ heading, detail, trouble, action }: OpeningCard, make: boolean): void {
+  const card = shellCard(make);
+  if (!card) return;
+  const text = (selector: string, value: string): void => {
+    const node = card.querySelector(selector);
+    if (node && node.textContent !== value) node.textContent = value;
+  };
+  text('strong', heading);
+  text('p', detail);
+  let more = card.querySelector<HTMLElement>('.tendril-shell-more');
+  if (!trouble && !action) { more?.remove(); return; }
+  if (!more) {
+    more = document.createElement('div');
+    more.className = 'tendril-shell-more';
+    more.setAttribute('role', 'status');
+    more.style.cssText = 'margin-top:14px;font-size:14px;line-height:1.45';
+    const words = document.createElement('span'), button = document.createElement('button');
+    words.style.cssText = 'display:block';
+    button.type = 'button';
+    button.style.cssText = 'margin-top:12px;padding:10px 18px;border:0;border-radius:10px;font:600 14px system-ui,sans-serif;background:#e6e8ef;color:#0f1117;cursor:pointer';
+    more.append(words, button);
+    card.append(more);
+  }
+  const words = more.querySelector('span') as HTMLElement, button = more.querySelector('button') as HTMLButtonElement;
+  if (words.textContent !== (trouble ?? '')) words.textContent = trouble ?? '';
+  button.hidden = !action;
+  if (action) { button.textContent = action.label; button.onclick = () => action.run(); }
+}
+
+/** With the page's errors: they go to the page's agent once this browser has a session (runtime/src/errors.ts). */
+function keepError(error: Error, context: string): void {
+  const errors = (globalThis as unknown as Partial<Window>).tendril?.errors;
+  if (errors) errors.report(error, context);
+  else console.error(`[${context}]`, error.message);
+}
+
+const thrownText = (error: unknown): string => {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return String(code ?? message ?? error) + ' ' + String(message ?? '');
+};
 
 /** Boot a private page's public shell: open the Worker, wait for the encrypted release, run it. */
 export async function bootPrivateShell({
@@ -42,6 +78,9 @@ export async function bootPrivateShell({
 }: BootPrivateShellOptions = {}): Promise<void> {
   const resolvedConfigUrl = configUrl ?? new URL('./configuration.json', baseUrl);
   const resolvedWorkerUrl = workerUrl ?? new URL('./worker.mjs', baseUrl);
+  let at = 'configuration', mounting = false;
+  const watch = createOpeningWatch({ show: card => showCard(card, !mounting || card.final === true), report: keepError });
+  const setShellStatus = (heading: string, detail: string, waits = false): void => watch.step(waits ? `${at}:waits` : at, heading, detail, { waits });
   try {
     // Capture and strip any #invite=<64-hex> fragment before the app mounts so an
     // invited guest is auto-admitted and receives their group key to unlock the encrypted UI.
@@ -53,6 +92,7 @@ export async function bootPrivateShell({
     }
     const phase = (name: string, detail: string): void => {
       globalThis.performance?.mark?.('tendriller.private.' + name);
+      at = name;
       setShellStatus('Unlocking encrypted page…', detail);
     };
     phase('configuration', 'Reading page settings…');
@@ -77,19 +117,23 @@ export async function bootPrivateShell({
         }
         setShellStatus('Opening encrypted page…', 'Preparing your device session · ' + Math.floor(elapsedMs / 1000) + ' s');
       },
-      onRetry: ({ delayMs }) => setShellStatus('Reconnecting…', `Retrying in ${Math.ceil(delayMs / 1000)} s…`),
+      onRetry: ({ delayMs, error }) => {
+        setShellStatus('Reconnecting…', `Trying again in ${Math.ceil(delayMs / 1000)} s…`);
+        watch.restarted(error);
+      },
+      onService: wait => watch.service(wait),
     });
+
     phase('access', 'Checking access to the encrypted release…');
     if (inviteFragment) {
       setShellStatus('Accepting invite…', 'Verifying invite link and unlocking encrypted page.');
-      void attachment.session.extensions?.call?.('admission.redeem', [inviteFragment]).catch(() => {});
+      void attachment.session.extensions?.call?.('admission.redeem', [inviteFragment]).catch(error => watch.trouble(error));
     }
     const root = document.getElementById('app') || document.body;
     let unlockDevicesHandle: { close?: () => void } | null = null;
     let unlockDevicesHost: HTMLElement | null = null;
     let unlockRequested = false;
     let unlockDevicesLoading: Promise<void> | null = null;
-    let mountingApp = false;
     const cleanupUnlockDevices = (): void => {
       unlockRequested = false;
       try { unlockDevicesHandle?.close?.(); } catch {}
@@ -98,7 +142,7 @@ export async function bootPrivateShell({
       unlockDevicesHost = null;
     };
     const maybeMountUnlockDevices = (st: AdmissionState): void => {
-      if (mountingApp) return;
+      if (mounting) return;
       const needsUnlock = st && (st.phase === 'waiting-admission' || st.phase === 'waiting-approval' || st.phase === 'removed' ||
         (st.phase === 'admitted' && (st.keysLate === true || (st.holdsNoKey === true && !st.centralAccess && st.homeSharing === true))));
       if (!needsUnlock) {
@@ -107,11 +151,11 @@ export async function bootPrivateShell({
       }
       if (st.phase === 'waiting-approval') {
         const { title, detail } = waitingApprovalWords(st.approval);
-        setShellStatus(title, detail);
+        setShellStatus(title, detail, true);
       } else if (st.phase === 'admitted') {
-        setShellStatus('Waiting for page keys…', 'This browser is admitted and waiting for the encrypted page keys.');
-      } else if (st.phase === 'removed') setShellStatus('Device removed', 'This browser no longer has access to this page.');
-      else setShellStatus('Waiting for access…', 'This browser is waiting to be let in to this encrypted page.');
+        setShellStatus('Waiting for page keys…', 'This browser is admitted and waiting for the encrypted page keys.', true);
+      } else if (st.phase === 'removed') setShellStatus('Device removed', 'This browser no longer has access to this page.', true);
+      else setShellStatus('Waiting for access…', 'This browser is waiting to be let in to this encrypted page.', true);
       unlockRequested = true;
       if (unlockDevicesHandle || unlockDevicesLoading) return;
       const prefetchedHome = st.homeSharing === true && configuration?.page_url && !configuration?.homeUrl
@@ -128,18 +172,16 @@ export async function bootPrivateShell({
           })()
         : undefined;
       unlockDevicesLoading = Promise.all([import('./devices-view.ts'), import('./page-api.ts')]).then(([{ mountDevices }, { pageApiBase }]) => {
-        if (!unlockRequested || mountingApp || attachment.session.signal?.aborted) return;
+        if (!unlockRequested || mounting || attachment.session.signal?.aborted) return;
         const shell = root.querySelector('#tendril-private-shell') || root;
         unlockDevicesHost = document.createElement('div');
         unlockDevicesHost.style.cssText = 'width:min(100%,34rem);margin:1rem auto 0;padding:1.15rem;border-radius:16px;text-align:left;background:var(--ds-paper,#101113);border:1px solid var(--ds-line,rgba(255,255,255,.12));color:var(--ds-ink,#f1f1ef)';
         shell.append(unlockDevicesHost);
         unlockDevicesHandle = mountDevices({ root: unlockDevicesHost, session: attachment.session, pageUrl: configuration?.page_url ? pageApiBase(configuration) : location.href, configuration, ...(prefetchedHome ? { prefetchedHome } : {}) });
-      }).catch(() => {
+      }).catch(error => {
         if (!unlockRequested) return;
-        setShellStatus('Access controls could not load', 'Reload to try again. Your saved page data stays on this device.');
-        const retry = document.createElement('button');
-        retry.textContent = 'Reload'; retry.type = 'button'; retry.onclick = () => location.reload();
-        (root.querySelector('.tendril-shell-card') || root).append(retry);
+        setShellStatus('Access controls could not load', 'Your saved page data stays on this device.', true);
+        watch.trouble(error);
       }).finally(() => { unlockDevicesLoading = null; });
     };
     const unsubUnlock = observeAdmission(attachment.session, maybeMountUnlockDevices);
@@ -147,10 +189,11 @@ export async function bootPrivateShell({
       while (!attachment.session.signal?.aborted) {
         const publicationsByGroup = await waitForEncryptedPublication(attachment.session, {
           timeoutMs: 90_000,
-          onStatus: (detail: string) => setShellStatus('Unlocking encrypted page…', detail),
+          onStatus: (detail, waits) => setShellStatus('Unlocking encrypted page…', detail, waits),
+          onTrouble: error => watch.trouble(error),
         });
         if (!publicationsByGroup) {
-          setShellStatus('Waiting for encrypted release', 'This page will open automatically when your device has access.');
+          setShellStatus('Unlocking encrypted page…', 'The app has not arrived on this device yet. The page opens by itself when it does.');
           continue;
         }
         try {
@@ -158,23 +201,27 @@ export async function bootPrivateShell({
           phase('release', 'Opening encrypted files and starting the app…');
           // Prevent late admission events from calling setShellStatus() and overwriting
           // document.body.innerHTML while bootPrivateApp hydrates and imports the app.
-          mountingApp = true;
+          mounting = true;
           if (await bootPrivateApp({ session: attachment.session, attachment, configuration, root, publicationsByGroup })) {
             globalThis.performance?.mark?.('tendriller.private.mounted');
+            watch.done();
             return;
           }
-          mountingApp = false;
+          mounting = false;
         } catch (error) {
-          mountingApp = false;
-          if (!/CONTENT_KEY_MISSING/u.test(String((error as Partial<Error> | null | undefined)?.message ?? error))) throw error;
-          setShellStatus('Unlocking encrypted page…', 'Retrieving the keys for this release…');
+          mounting = false;
+          // What may still arrive is tried again, and said; anything else ends the way in
+          if (!/CONTENT_KEY_MISSING|private_content_missing|is not available yet|^host_|^LOG_SERVICE_(?:TIMEOUT|UNREACHABLE)/u.test(thrownText(error))) throw error;
+          setShellStatus('Unlocking encrypted page…', 'Getting the keys and files of this version…');
+          watch.trouble(error);
         }
         await new Promise(resolve => setTimeout(resolve, 1000));
       }
+      // The session closed under a page that never opened. One that the person leaves does not get past this wait
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      watch.failed({ code: 'session_closed' });
     } finally { unsubUnlock(); cleanupUnlockDevices(); }
   } catch (err) {
-    const { message } = (err ?? {}) as Partial<Error>;
-    const msg = typeof message === 'string' ? message : String(err);
-    setShellStatus('Could not unlock encrypted page', msg);
+    watch.failed(err);
   }
 }

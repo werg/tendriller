@@ -14,6 +14,7 @@ import type { RemoteLogOperation } from '@chronolog/peer-session/log-service';
 import type { RtcPeerConnection } from '@chronolog/peer-session/webrtc';
 import { startTabRtcHost, tabLogPeers, type TabLogPeers } from './browser-rtc.ts';
 import { mark, measure, now, replayTimeline, timeline, type TimelineEntry } from './timeline.ts';
+import type { ServiceWait } from './page-fetch.ts';
 import { openForkHandoffReceiver, type BrowserForkConfiguration } from './browser-forks.ts';
 import {
   pageSession,
@@ -116,6 +117,8 @@ export interface BrowserOwnerOptions<D extends ApplicationDefinition = Applicati
   readonly timeoutMs?: number;
   /** Called on each heartbeat or opening stage transition of a Worker that is still opening (`elapsedMs` since its boot). */
   readonly onProgress?: (progress: { readonly elapsedMs: number; readonly stage?: string }) => void;
+  /** Called when the page's host takes long over a question of the Worker, then answers it, or never does. Also once the page is open. */
+  readonly onService?: (wait: ServiceWait) => void;
   /** Retry an open that failed for a transient reason (default true). */
   readonly retry?: boolean;
   /** Called before each automatic retry wait. */
@@ -163,6 +166,7 @@ interface PrivateBootGlobal {
 }
 
 export const TAB_OWNER_PROTOCOL = `tendriller/tab-owner/${CHRONOLOG_TAB_OWNER_PROTOCOL.slice(CHRONOLOG_TAB_OWNER_PROTOCOL.lastIndexOf('/') + 1)}`;
+export type { ServiceWait };
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
 // A sibling tab closing at the same moment releases its databases within milliseconds, and
 // a blocked delete completes once it does: retry soon (25 ms, doubling, about 3 s in all).
@@ -435,6 +439,7 @@ async function openOwnerOnce(options: BrowserOwnerOptions): Promise<BrowserOwner
             try { options.onProgress?.({ elapsedMs: Math.max(0, Math.round(now() - openedAt)), stage: data.stage }); } catch {}
           }
           else if (data.type === 'identity' && typeof data.id === 'string' && data.id) sessionId = data.id;
+          else if (data.type === 'service' && data.wait) { try { options.onService?.(data.wait as ServiceWait); } catch {} }
           else if (data.type === 'timeline') replayTimeline(data.entries, { source: 'worker' });
           else if (data.type === 'ready') { readyAt = now(); measure('owner:worker-ready', openedAt); }
         };
