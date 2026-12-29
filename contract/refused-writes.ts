@@ -134,12 +134,15 @@ export function writtenText({ updates }: Pick<RefusedWrite, 'updates'>): string 
 
 /**
  * Whether no person made the write: work a page does by itself, under an operation id that says so
- * (`wake.`, `sim.`, `background.`), and its own bookkeeping topics. It stays in diagnostics. A write
+ * (`wake.`, `sim.`, `background.`), its own bookkeeping topics, and the ticks a live game puts in the
+ * log (`live` on a process tree), which its run writes again from where the log is when another
+ * player's came first. It stays in diagnostics. A write
  * made right after its simulation is a person's: Chronolog names it `sim.` and 32 hex digits.
  */
 export const backgroundWrite = ({ operationId = '', updates = [] }: { readonly operationId?: string; readonly updates?: readonly RefusedUpdate[] }): boolean =>
   /^(?:wake|background|sim(?!\.[\da-f]{32}$))\./u.test(operationId)
-  || (updates.length > 0 && updates.every(u => u.topic === 'access' || u.topic?.startsWith('$') === true));
+  || (updates.length > 0 && updates.every(u => u.topic === 'access' || u.topic?.startsWith('$') === true ||
+    (u.topic?.startsWith('proc-tree/') === true && commandOf(u) === 'live')));
 
 /** A refusal as tools list it. */
 export function refusalReport(write: RefusedWrite): RefusalReport {

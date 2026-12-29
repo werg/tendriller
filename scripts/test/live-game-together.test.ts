@@ -22,6 +22,7 @@ import { fake } from './helpers/fake.ts';
 import { present } from './helpers/present.ts';
 
 const { ensureProcTreeTopic } = await import('../../docs/tutorial/shared/helpers/wasm-os-setup.ts');
+import { backgroundWrite } from '../../contract/refused-writes.ts';
 const TOPIC = 'proc-tree/life-1', PLACE = { topic: TOPIC };
 const game = present(liveGame('life'));
 const NONE = '-', op = (name: keyof typeof LIFE_OPS, n: number) => [LIFE_OPS[name], 0, 0, 0, 0, n].join(',');
@@ -237,6 +238,28 @@ test('two start the board at the same moment: the log takes one start, and whoev
   await press(ada, op('clear', 1));
   await until('Ada clears the board', () => ada.shown.alive === 0, () => ada.frame());
   assert.equal(others[ada.at.seat - 1], ada.app.id);
+});
+
+test('two players who put the same ticks in the log at once: the second follows, and nobody is told a change was refused', { timeout: 90_000 }, async t => {
+  const { page } = await desktop(t), ada = await page(), bob = await page();
+  await ada.start();
+  await ada.open();
+  await bob.app.sync();
+  await bob.open();
+  await bob.runs.seat({ place: PLACE });
+  await bob.app.sync();
+  await ada.app.sync();
+  const adas = () => ada.frame(NONE, [bob.app.id]), bobs = () => bob.frame(NONE, [ada.app.id]);
+  await until('Bob sits and the two play on', () => bob.at.seat === 1 && ada.at.tick > 24 && bob.at.tick > 24, adas, bobs);
+  // Both press Verify at once: each writes what it has played, and the log takes one of the two
+  await Promise.all([ada.runs.seal({ run: 'run' }), bob.runs.seal({ run: 'run' })]);
+  await ada.app.sync();
+  await bob.app.sync();
+  const refused = [...await ada.app.refusals(), ...await bob.app.refusals()];
+  assert.equal(refused.length, 1, 'one of the two came second');
+  assert.deepEqual(refused.filter(write => !backgroundWrite(write)), [], 'a game writes its ticks by itself: that is nobody\'s change');
+  // `frame` asserts that a step reports no fault
+  for (let i = 0; i < 5; i++) { await adas(); await bobs(); await pause(); }
 });
 
 test("the feed names what the other player did though their words take 100 ms to arrive", { timeout: 90_000 }, async t => {
