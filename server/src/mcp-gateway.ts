@@ -492,7 +492,7 @@ const tools = [
     'applications:read',
     { ...app, ref: { type: 'string', minLength: 1, maxLength: 256, description: 'A branch, tag or commit. The default branch when left out.' } },
     ['applicationId']),
-  tool('page_publish', 'Build a page from its source and publish it: everyone who may visit the page gets it. What is wrong with the source is listed by file and line, and then nothing is published.',
+  tool('page_publish', 'Build a page from its source and publish it: everyone who may visit the page gets it. What is wrong with the source is listed by file and line, and then nothing is published. A changed program of a topic takes effect when the owner or an administrator next opens the page.',
     'applications:write',
     {
       ...app,

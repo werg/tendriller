@@ -97,6 +97,14 @@ connection's raw read right, or raw write right to keep anything, as `page_vfs_r
   Node and compilers among them, and any other version of the shell need a device of the page.
 - **Building:** `tendril page check` builds the page from a commit of its source there, with the pages it builds on, and
   lists what is wrong by file and line. It publishes nothing.
+- **Publishing:** `tendril page publish` builds it the same way and publishes it on `main`, as the connection's own device
+  (`server/src/shell/page-publish.ts`), with the right that [an assistant that may change a page has](#security--key-custody-model).
+  - `main` comes from the default source branch, so what that branch asks for before a merge holds for what visitors get.
+    `tendril page publish preview` publishes the source branch `preview` beside it.
+  - `tendril page rollback` publishes an earlier release again: the one before the current one, or one that
+    `tendril page releases` lists.
+  - A changed program of a topic takes effect once the page's owner or an administrator has it open.
+  - It publishes no page with a `build.mjs`, a `publish.mjs`, `modules` or a key group's own release: the CLI does (`needs_own_device`).
 - **Browser errors:** `tendril page errors` lists what went wrong in the browsers that have the page open, from the
   reports they send its members. The page's relay holds a report for two minutes, sealed as on any other device; nothing
   is kept after that.

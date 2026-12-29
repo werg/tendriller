@@ -73,6 +73,22 @@ An MCP client that publishes no metadata document can register itself at `/oauth
 
 Reference: [/docs/INTEGRATION_OAUTH.md](https://tendriller.dev/docs/INTEGRATION_OAUTH.md)
 
+<a id="2026-12-29-assistants-publish-pages"></a>
+
+### 2026-12-29 · [Feature] Assistants work in a page's shell, and publish it
+
+Core `0.3.0-rc.17` · Slug `2026-12-29-assistants-publish-pages` · Agent broadcast `announcement/info`
+
+Over MCP, the tools `read`, `change` and `manage` take a line of shell in the page's own system, with `tendril` as one of its commands. `tendril page publish` builds a page from its source and publishes it.
+
+- `read`, `change` and `manage` run a line such as `rg -l TODO /src | wc -l` or `tendril data query items | jq length`. `tendril help` lists the commands. Only `change` and `manage` keep what a line writes, and only `manage` deletes.
+- `tendril page check` says what is wrong with a page's source by file and line. `tendril page publish` publishes it, `tendril page publish preview` publishes the source branch `preview` beside it, and `tendril page rollback` gives visitors an earlier release again.
+- `tendril page releases`, `tendril page errors` and `tendril people list` show a page's releases, what went wrong in open browsers and who is on the page.
+- An assistant that may change a page may publish it. One connected before that waits until its owner allows it once, at `/oauth/connections`.
+- The earlier tools stay as they are.
+
+Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
+
 <a id="2026-12-29-any-assistant-signs-in"></a>
 
 ### 2026-12-29 · [Feature] Any assistant that publishes its details can sign in

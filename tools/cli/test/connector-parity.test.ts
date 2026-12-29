@@ -10,7 +10,7 @@ const HOSTED: Record<string, string> = {
   guide: 'guide', service: 'page connected', broadcasts: 'guide notices', changelog: 'guide changelog', feedback: 'feedback',
   connect: 'page connected', status: 'account show', pages: 'page list',
   'page new': 'page new', 'page list': 'page list', 'page info': 'page show', 'page errors': 'page errors', 'page archive': 'page archive',
-  'page restore': 'page restore', 'page pin': 'page pin', 'page unpin': 'page unpin', 'page build': 'page check', 'page devices': 'people list',
+  'page restore': 'page restore', 'page pin': 'page pin', 'page unpin': 'page unpin', 'page build': 'page check', 'page publish': 'page publish', 'source publish': 'page publish', 'page devices': 'people list',
   'page fork': 'account action', 'page subdomain': 'account action', 'page grant': 'account action', 'page purge-rooms': 'account action',
   'source status': 'source published', 'source refs': 'source refs', 'source tree': 'source tree', 'source log': 'source log', 'source diff': 'source diff',
   'source read': 'source read', 'source push': 'source commit', 'source branches': 'source branch list', 'source upstreams': 'source upstream list',
@@ -47,7 +47,7 @@ const NOT_NEEDED: Record<string, readonly string[]> = {
 
 /** What an assistant can't do yet, by what it takes. Move a command to `HOSTED` when it can. */
 const MISSING: Record<string, readonly string[]> = {
-  'a right to publish': ['page publish', 'source publish', 'source init', 'reducers publish', 'page sync-template'],
+  'the rights of an administrator, for a page’s topics and programs': ['source init', 'reducers publish', 'page sync-template'],
   'the rights of an administrator': [
     'source branch-policy', 'source delete-branch', 'source route', 'source delete-ref', 'source default-branch',
     'page groups', 'page approve', 'page remove-device', 'page remove-account', 'page let-back-in', 'page access', 'page guests', 'page ban', 'page withdraw',

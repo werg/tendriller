@@ -48,3 +48,13 @@ test('an import that no page has is refused before anybody opens the page', asyn
   assert.equal(missing.ok, false);
   assert.match(missing.problems[0]?.message ?? '', /greet\.mjs imports mountDevices from '@tendriller\/kit'/u);
 });
+
+test('a release says what the page is in its configuration and document', async () => {
+  const files = page({ 'index.html': '<!doctype html><html><head><title>{{title}}</title></head><body>{{place}}<script type="module" src="./page.mjs"></script></body></html>' });
+  const { problems, built } = await buildPageFiles(compiler, files, { configuration: { pageId: 'p1', color: 'green' }, pageName: 'Corner shop', params: { place: 'Rome' } });
+  assert.deepEqual(problems, []);
+  const text = (path: string) => new TextDecoder().decode(built?.entries?.find(entry => entry.path === path)?.bytes);
+  assert.deepEqual(JSON.parse(text('configuration.json')), { color: 'green', pageId: 'p1' });
+  assert.match(text('index.html'), /<title>Corner shop<\/title>.*Rome/u);
+  assert.equal(built?.files?.find(({ path }) => path === 'index.html')?.size, built?.entries?.find(({ path }) => path === 'index.html')?.bytes.byteLength);
+});

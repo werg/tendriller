@@ -83,7 +83,7 @@ const hostedMcpImports = new Set([
   'server/src/mcp-public.ts',
   'server/src/mcp-events.ts',
   'server/src/mcp-log-session.ts',
-  'server/src/shell/lane.ts', 'server/src/shell/run.ts', 'server/src/shell/runner.ts', 'server/src/shell/shell-programs.d.ts',
+  'server/src/shell/lane.ts', 'server/src/shell/page-publish.ts', 'server/src/shell/run.ts', 'server/src/shell/runner.ts', 'server/src/shell/shell-programs.d.ts',
   'server/src/log-definition.ts',
   'server/src/steward.ts',
   'server/src/cloud-agents/keys.ts',

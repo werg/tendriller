@@ -56,7 +56,11 @@ async function page(env, bytes, tools, image, lanes, name) {
 }
 export default {
   async fetch(request, env) {
-    const { shell, tools, image, runs, source } = await request.json();
+    const { shell, tools, image, runs, source, release } = await request.json();
+    if (release) {
+      const { ok, built } = await env.SHELL_RUNNER.build(new Map(Object.entries(source).map(([path, text]) => [path, new TextEncoder().encode(text)])), release);
+      return Response.json({ ok, files: Object.fromEntries((built?.entries ?? []).map(({ path, bytes }) => [path, new TextDecoder().decode(bytes)])) });
+    }
     if (source) return Response.json(await checkPageSource(env.SHELL_RUNNER, { commitSha: 'c', files: new Map(Object.entries(source).map(([path, text]) => [path, new TextEncoder().encode(text)])) }));
     const bytes = bytesOf(shell), pages = {}, lanes = [];
     const answers = [];
@@ -197,6 +201,9 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   };
   const good = await check(source);
   assert.deepEqual([good.ok, good.problems, good.files?.map(({ path }) => path).includes('page.mjs')], [true, [], true], JSON.stringify(good));
+  // A release says what the page is
+  const released = await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ source: { ...source, 'index.html': source['index.html'].replace('Demo', '{{title}}') }, release: { configuration: { pageId: 'p1' }, pageName: 'Shop' } }) })).json() as { ok: boolean; files: Record<string, string> };
+  assert.deepEqual([released.ok, released.files['configuration.json'], /<title>Shop<\/title>/u.test(released.files['index.html'] ?? '')], [true, '{"pageId":"p1"}', true], JSON.stringify(released).slice(0, 2000));
   const bad = await check({ ...source, 'page.ts': 'const said = ;\n' });
   assert.deepEqual([bad.ok, bad.problems.map(({ path, line, code }) => [path, line, code])], [false, [['page.ts', 1, 'syntax_error']]]);
 });
