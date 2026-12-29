@@ -733,12 +733,13 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
  * Open or adopt the page's log as `accountId` (the signed-in owner, or the granted agent that
  * prepares a page before anyone claims it): one log per page, opened once.
  */
-/** Authority relations an agent may state in a new page log's first facts: keying its groups and their policies, and its own profile. */
+/** Authority relations an agent may state in a new page log's first facts: keying its groups and their policies, its own profile, and its programs. */
 // What an agent's first facts may state: its key groups' epochs and pseudonyms, the admission mode,
 // its own wrap key and display name (both scoped to the signer), and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
-// session/log-groups.mjs groupPolicyAssertions). Grants on the page come only in the genesis, but
-// for what `FirstFactOf` names.
-const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name']);
+// session/log-groups.mjs groupPolicyAssertions), and the programs of the page's topics, which come along
+// where the agent made the page's first data before it opened the log (session/log-page.ts `gather`).
+// Grants on the page come only in the genesis, but for what `FirstFactOf` names.
+const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name', 'bind']);
 const canonicalAssertion = (a: Record<string, unknown>): string => {
   const keys = Object.keys(a).filter(k => k !== 'kind' && a[k] !== undefined).sort();
   return JSON.stringify(Object.fromEntries(keys.map(k => [k, a[k]])));
@@ -781,8 +782,8 @@ const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
 /**
  * Why a page may not open this log, or null. The page's log trusts sign-ins this page's service
  * attests and no one else's (another issuer could attest anyone as the owner's account), and a
- * log an agent opens starts with its own profile, key groups and their policies, and what the page
- * itself lets it state (`besides`). A Home (`home`) starts with its creator's key on its list,
+ * log an agent opens starts with its own profile, key groups and their policies, the programs
+ * of its topics, its own place among the page's agents, and what the page itself lets it state (`besides`). A Home (`home`) starts with its creator's key on its list,
  * which a person's device is; any other page has no list.
  */
 export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', { central, homeKeyring, owner, home = false }: FirstFactOf = {}): string | null {
@@ -808,6 +809,7 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
   }
   if (agent) {
     const besides = new Set([
+      { relation: 'group_member', group: AGENTS_GROUP, member: accountSubject(accountId) },
       ...(central ? [...admissionOf(central.keyring, CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE), { relation: 'member_wrap_key', principalHex: principalOfSubject(deviceSubjectOf(central.keyring)), wrapKeyHex: central.wrapKey }] : []),
       ...(homeKeyring ? admissionOf(homeKeyring, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, false) : []),
       ...(owner ? handoverTo(owner, accountId) : []),
@@ -2150,10 +2152,11 @@ export async function handleOwnerLogProxy(tendril: Tendril, req: Request, sub: s
 }
 
 /** Serve the page log's releases if an authority fact changed them (see `log-publications.ts`). */
-export async function serveSettledReleases(tendril: Tendril): Promise<void> {
+/** `known`: the log's registers, for a caller that has just read them. */
+export async function serveSettledReleases(tendril: Tendril, known?: AuthorityRegisters): Promise<void> {
   const logId = tendril.db.get<string | null>(LOG_KEY, null);
   if (logId === null || !tendril.db.get<boolean>('log_releases_dirty', false)) return;
-  const registers = await logServiceHost(tendril).service.authorityRegisters(logId);
+  const registers = known ?? await logServiceHost(tendril).service.authorityRegisters(logId);
   // A branch anyone may read: the log opens the page's reads (as its registers say now, whether or
   // not `open_readers` mirrors them yet), and the branch's policy reads as the page does
   const policies: ReadonlyMap<string, BranchPolicyLike> = (registers as { branchPolicies?: ReadonlyMap<string, BranchPolicyLike> }).branchPolicies ?? new Map();
@@ -2259,13 +2262,13 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
   else {
     const regs = await pageLogRegisters(t);
     if (regs) {
-      t.db.set('log_releases_dirty',true); await serveSettledReleases(t);
+      t.db.set('log_releases_dirty',true); await serveSettledReleases(t, regs);
       noteMemberAccounts(t,await cachedGenesis(logServiceHost(t).service,pageLogId(t)!),regs);
       noteOpenRoles(t,openRolesOf(regs));
       noteOrgGroupRules(t,regs);
       noteCentralAuthority(t,regs);
       noteGuardianRequests(t,{recoveryRequests:new Map((body.previousRequests ?? []).map(k=>[k,true]))},regs);
-      if (body.bindingsChanged) await pageBuiltins(t).catch(() => {});
+      if (body.bindingsChanged) await pageBuiltins(t, regs).catch(() => {});
       else if (t.db.get('log_builtins', null) === null && regs.bindings.size > 0) t.ctx.waitUntil(pageBuiltins(t).catch(() => {}));
       // A device that just joined (`selfAdmit`): the keys the central keyring seals it ride back with
       // its join's answer (notary-log.ts), so it reads with nobody else online and asks for no lockbox

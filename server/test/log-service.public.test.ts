@@ -69,6 +69,11 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const wrapKeyHex = Array.from(key.wrapPublicKey, byte => byte.toString(16).padStart(2, '0')).join('');
     expect(open([{ relation: 'wrap_key', wrapKeyHex }, { relation: 'display_name', displayName: 'maker' }])).toBeNull();
     expect(open([{ relation: 'member_wrap_key', principalHex: key.publicKeyHex, wrapKeyHex }])).toBe('an agent opening a page log may not state member_wrap_key');
+    // The programs of its topics, and its own place among the page's agents, no other account's
+    expect(open([{ relation: 'bind', topic: 'notes', programHash: 'c'.repeat(64) }, { relation: 'group_member', group: 'grp:agents', member: 'acct:agent:a1' }])).toBeNull();
+    for (const member of [{ member: 'acct:agent:a2' }, { member: 'acct:owner' }, { member: 'acct:agent:a1', remove: true }, { member: 'acct:agent:a1', group: 'grp:owners' }]) {
+      expect(open([{ relation: 'group_member', group: 'grp:agents', ...member }])).toBe('an agent opening a page log may not state group_member');
+    }
     // The host's own keyring goes on just as the host offers it, and no other key does
     const offered = { keyring: key.publicKeyHex, wrapKey: wrapKeyHex }, admitted = firstCentralAccess(offered)!.assertions as never as Record<string, unknown>[];
     expect(admitted.map(a => a.relation)).toEqual(['admit', 'grant', 'member_wrap_key']);
