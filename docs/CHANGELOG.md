@@ -85,6 +85,7 @@ Over MCP, the tools `read`, `change` and `manage` take a line of shell in the pa
 - `tendril page check` says what is wrong with a page's source by file and line. `tendril page publish` publishes it, `tendril page publish preview` publishes the source branch `preview` beside it, and `tendril page rollback` gives visitors an earlier release again.
 - A page that an assistant made with `create_page` begins with its first `tendril source commit`, which has its `tendril.json`, or as a copy of a template with `tendril page start notes`. The assistant can publish it before anybody opened it.
 - `tendril page releases`, `tendril page errors` and `tendril people list` show a page's releases, what went wrong in open browsers and who is on the page.
+- `tendril data export` prints the data of a page as one JSON, `tendril data simulate` shows what a command would do without running it, and `tendril data signal` sends a live message to who has the page open.
 - An assistant that may change a page may publish it. One connected before that waits until its owner allows it once, at `/oauth/connections`.
 - The earlier tools stay as they are.
 

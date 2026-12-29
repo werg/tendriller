@@ -8,7 +8,7 @@ import { assistantHandle, assistantLogAccounts } from '../src/assistant-access';
 import { handlePageMcp } from '../src/mcp-participant';
 import { challengeFor } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
-import { pageLogId } from '../src/log-service';
+import { logServiceHost, pageLogId } from '../src/log-service';
 import { storedFileImmutable } from '../src/shared-files';
 import { hostedReducerSandbox } from '../src/mcp-log-session';
 import { route } from '../src/router';
@@ -507,6 +507,36 @@ describe('a private page that follows its owner’s Home', () => {
     expect((await reads.tool('page_publish', { applicationId })).error).not.toBeNull();
     await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
     for (const name of ['page_publish', 'page_rollback']) expect((await a.tool(name, { applicationId })).error).toContain('publish_not_allowed');
+    await close(page); await close(home);
+  });
+
+  it('it exports the page’s data, tries a command without running it, and sends the open page a live message', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page } = await homeAndPage();
+    await configured(p.id);
+    await stateNotes(page, p);
+    await write(page, 'tea');
+    const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' }), applicationId = await appId(p);
+    await home.home['homeAssistants.letIn']!();
+
+    const exported = async () => (await a.tool('page_export', { applicationId })).value as { queries: Record<string, { value: unknown }>; skipped: object };
+    const before = await exported();
+    expect(before.skipped).toEqual({});
+    expect(JSON.stringify(before.queries.notes!.value)).toContain('tea');
+
+    const tried = await a.tool('page_simulate', { applicationId, command: 'addNote', input: { text: 'jam' }, states: true });
+    expect(tried.error).toBeNull();
+    expect(tried.value).toMatchObject({ command: 'addNote', accepted: true });
+    expect(JSON.stringify(tried.value.states)).toContain('jam');
+    expect((await exported()).queries.notes!.value).toEqual(before.queries.notes!.value);
+    expect((await a.tool('page_simulate', { applicationId, command: 'gone' })).error).toContain('command_not_found');
+
+    // What the page's relay pushes to the sockets open there (log-service.public.test.ts has the sockets)
+    const relayed: string[] = [];
+    await inDO(p.id, t => { const { service } = logServiceHost(t), push = service.signalListener!; service.signalListener = (id, signal) => { relayed.push(signal.topic); push(id, signal); }; });
+    expect((await a.tool('page_signal', { applicationId, topic: 'wave', message: { hello: 'you' } })).error).toBeNull();
+    expect(relayed).toContain('wave');
+    // One that only reads sends nothing
+    expect((await reads.tool('page_signal', { applicationId, topic: 'wave', message: 1 })).error).not.toBeNull();
     await close(page); await close(home);
   });
 

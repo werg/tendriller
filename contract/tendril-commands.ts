@@ -77,10 +77,13 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
 
   { name: 'data query', does: 'read', tool: 'query_application', takes: ['query', 'input?'], sends: { input: null }, about: 'Run a query the page declares. The input is JSON.' },
   { name: 'data sql', does: 'read', tool: 'query_sql', takes: ['sql'], about: 'Run read-only SQL on the page’s database.' },
+  { name: 'data export', does: 'read', tool: 'page_export', about: 'Print what every query of the page that needs no argument answers, as one JSON: a copy of its data to keep in a file.' },
+  { name: 'data simulate', does: 'read', tool: 'page_simulate', takes: ['command', 'input?'], about: 'Show what a command would do, without running it. --states adds the data as it would be then.' },
   { name: 'data conflicts', does: 'read', tool: 'list_conflicts', about: 'List SQL writes that met another one.' },
   { name: 'data events', does: 'read', tool: 'read_application_events', about: 'List what happened on the page, and what was refused.' },
   { name: 'data operation', does: 'read', tool: 'inspect_application_operation', takes: ['operationId'], about: 'Show what became of one write.' },
   { name: 'data run', does: 'change', tool: 'call_application_command', takes: ['command', 'input?'], sends: { input: null }, about: 'Run a command the page declares. The input is JSON. Repeat --operation-id to retry without running it twice.' },
+  { name: 'data signal', does: 'change', tool: 'page_signal', takes: ['topic', 'message'], about: 'Send a live message to who has the page open now. The message is JSON, and nothing keeps it.' },
 
   { name: 'chat read', does: 'read', tool: 'agent_feed', about: 'Read the page’s chat and what its agents wrote each other.' },
   { name: 'chat send', does: 'change', tool: 'agent_message', takes: ['text'], sends: { listenAfter: false }, about: 'Post in the page’s chat; --channel agents for its agents only.' },

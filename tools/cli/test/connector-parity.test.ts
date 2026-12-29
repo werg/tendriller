@@ -21,7 +21,7 @@ const HOSTED: Record<string, string> = {
   'os snapshot': 'os desktop', 'os chat': 'chat read', 'os presence': 'chat status', 'os env': 'os env', 'os app': 'os install',
   ps: 'os ps', inspect: 'os inspect', logs: 'os inspect',
   'self query': 'data query', 'self describe': 'page show', command: 'data run', operation: 'data operation', 'operation retry': 'data run',
-  refusals: 'data events', 'refusals send-again': 'data run', events: 'data events', topic: 'page show', 'topic sql': 'data sql',
+  refusals: 'data events', 'refusals send-again': 'data run', events: 'data events', signal: 'data signal', simulate: 'data simulate', 'page export': 'data export', topic: 'page show', 'topic sql': 'data sql',
   reducers: 'page show', definition: 'page show', 'definition publication': 'page releases',
 };
 
@@ -54,7 +54,7 @@ const MISSING: Record<string, readonly string[]> = {
     'page retention', 'page paranoid', 'page owner-grant', 'page invite', 'page revoke-invite', 'page checkpoint', 'info meta',
   ],
   'a right to notify people': ['notify'],
-  'work on the host only': ['page follow', 'page merge', 'page export', 'template sources', 'template search', 'template publish', 'forks', 'simulate', 'signal', 'blueprint export', 'content put', 'content get', 'activity', 'admission name'],
+  'work on the host only': ['page follow', 'page merge', 'template sources', 'template search', 'template publish', 'forks', 'blueprint export', 'content put', 'content get', 'activity', 'admission name'],
 };
 
 /** The commands a usage text names: the words before the first argument, with `a|b` spelled out and ` | b` under the same group. */

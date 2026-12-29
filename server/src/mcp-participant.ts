@@ -70,6 +70,7 @@ import {
 } from '../../contract/agent-listen.ts';
 import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
+import { exportQueries } from '../../contract/page-export.ts';
 import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { MAX_LINE, NO_SHELL } from './mcp-commands';
 import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
@@ -925,6 +926,16 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       return held;
     })) });
   }
+  if (method === 'page_signal') {
+    await checkGrant('applications:write');
+    if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+    requireRawAccess('write');
+    meterCall();
+    const topic = string(params.topic, 64), ttlMs = params.ttlMs as number | undefined;
+    if (params.message === undefined) throw new HttpError(400, 'invalid_arguments', 'Give the message, as JSON.');
+    await t.serializeMcp(() => hosted(({ app }) => app.signals.send(topic, params.message, ttlMs === undefined ? {} : { ttlMs })));
+    return json({ value: { sent: true, topic, kept: false } });
+  }
   if (method === 'page_check') {
     await checkGrant('applications:read');
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');
@@ -1083,6 +1094,29 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         throw new HttpError(403, 'operation_not_approved');
       }
       return hosted(async ({ bound }) => json({ value: await runQuery(bound, definition, queryName, computer, params) }));
+    }
+
+    if (method === 'page_export') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      const readable = Object.entries(definition?.queries ?? {}).filter(([name]) => !caps.queries || caps.queries.includes(name));
+      return hosted(async ({ bound }) => json({ value: bound ? await exportQueries(bound as never, { queries: Object.fromEntries(readable) }) : { queries: {}, skipped: {} } }));
+    }
+    if (method === 'page_simulate') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      const commandName = string(params.command, 128), route = Object.hasOwn(definition?.commands ?? {}, commandName) ? definition!.commands[commandName]! : null;
+      if (caps.commands && !caps.commands.includes(commandName)) throw new HttpError(403, 'operation_not_approved');
+      if (!route) throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
+      if (params.states === true) requireRawAccess('read');
+      return hosted(async ({ app }) => {
+        try {
+          const { outcomes, states } = await app.simulate({ updates: [applicationCommand(route, params.input ?? null)], ...(params.states === true ? { states: [route.topic] } : {}) });
+          return json({ value: { command: commandName, accepted: outcomes.length > 0 && outcomes.every(item => item.outcome === 'accepted'), outcomes, ...(params.states === true ? { states } : {}) } });
+        } catch (error) { throw mapApplicationError(error, 'command', commandName); }
+      });
     }
 
     if (method === 'call_application_command' || computer?.kind === 'command') {
