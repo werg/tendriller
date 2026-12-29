@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { parseCasRef, type evaluateDerivation } from '@chronolog/peer-session/kernel';
 import { buildPageDirectory, collectPageBuild, createPageBuildRunner, loadPageBuilder, pinnedPageBuild, preparePageBuild, runPreparedBuild } from '../lib/page-derivation.ts';
@@ -321,6 +321,15 @@ for (const [engine, esbuildOf] of engines) test(`a module with its declarations 
   const prepared = await preparePageBuild({ pageFiles, mode: 'bundle', params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: { applicationId: 'a'.repeat(64), page_url: 'https://typed.example/' }, html: { params: {}, pageName: 'Typed' } },
     collect: { workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') } });
   const built = await runPreparedBuild(prepared);
-  const bundle = new TextDecoder().decode(built.get('page.mjs'));
-  for (const text of ['sub module', 'plain module', 'local module']) assert.ok(bundle.includes(text), `${text} is in the page`);
+  // What the Worker needs too is in a chunk that the page imports
+  const reached = new Map<string, string>();
+  const reach = (path: string): void => {
+    if (reached.has(path)) return;
+    const code = new TextDecoder().decode(built.get(path));
+    reached.set(path, code);
+    for (const [, name] of code.matchAll(/(?:from|import)\s*["'](\.{1,2}\/[^"']+)["']/gu)) reach(posix.join(posix.dirname(path), name!));
+  };
+  reach('page.mjs');
+  const bundle = [...reached.values()].join('\n');
+  for (const text of ['sub module', 'plain module', 'local module']) assert.equal(bundle.split(text).length, 2, `${text} is in the page, once`);
 });
