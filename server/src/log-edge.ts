@@ -38,7 +38,8 @@ async function pullKey(base: string, pageId: string, pageKey: string, url: URL, 
   if (isBlob) {
     if (publicLogId !== null) {
       const parsed = decodeCompactBlobQuery(url);
-      if (!parsed || parsed.logId !== publicLogId) return null;
+      // A bundle's address may name no log: the hash says all of what it holds. Another log's is not kept
+      if (!parsed || (parsed.logId !== null && parsed.logId !== publicLogId)) return null;
       const qs = encodeCompactBlobQuery('public', parsed.hash, {
         mediaType: parsed.mediaType,
         ...(parsed.encoding !== undefined ? { encoding: parsed.encoding } : {}),
