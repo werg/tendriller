@@ -1210,7 +1210,7 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
   // Chronolog's `@chronolog-lazy` modules. `lazyRoots` only touches chunks NOT statically reached
   // by `roots`, so static page closures (`pageSizes`) stay unchanged.
   const workerSandboxChunks = allSharedChunks.filter(path =>
-    /^chunks\/(?:sandbox|reducer-host-local|pinned-wasm-compile|machine-provider|emscripten-module\.browser|ffi|quickjs(?:-ffi)?|module-[A-Z0-9]{8})-/u.test(path),
+    /^chunks\/(?:sandbox|reducer-host-local|machine-provider|emscripten-module\.browser|ffi|quickjs(?:-ffi)?-[A-Z0-9]{8}|module-[A-Z0-9]{8})-/u.test(path),
   );
   const workerPeerMeshChunks = allSharedChunks.filter(path =>
     /^chunks\/log-peer-(?:mesh|facts)-/u.test(path),
@@ -1261,9 +1261,11 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
       workerHomeOnlyChunks,
       workerDeviceActsChunks,
     ].filter(group => group.length > 0),
+    aheadRoots: [...workerSandboxChunks, ...workerColdBootChunks],
     inlineLazy: true,
     minify: sdkCommon.minify,
   });
+  if (process.env.CHUNK_DUMP) writeFileSync(process.env.CHUNK_DUMP, JSON.stringify(Object.fromEntries([...chunkMeta].map(([file, meta]) => [file, { group: grouped.groupPaths.get(file), inputs: Object.keys(meta.inputs), imports: meta.imports.map(i => [relative(sdkOut, resolve(i.path)), i.kind]) }]))));
   // Stream the Worker's cold-boot dynamic chunk groups as soon as `kit-page-worker.mjs` evaluates
   // (page Worker scope only — never reducer workers or main window), overlapping them with WASM
   // compilation and log bootstrap instead of serializing behind awaits.

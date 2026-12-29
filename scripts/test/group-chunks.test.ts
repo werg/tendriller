@@ -154,6 +154,35 @@ test('what only a lazy import needs does not keep files apart, and it stays lazy
   assert.deepEqual([seen.before.toSorted(), seen.value, seen.after.filter(name => name === 'z').length], [['x', 'y'], 'xz', 1]);
 });
 
+test('what is imported ahead of need does not download what only the pages next to it need', async t => {
+  const root = tempDir(t, 'group-chunks-lazy-root-');
+  const sources: Record<string, string> = {
+    'x.js': `${log('x')} export const x = 'x';`,
+    'y.js': `${log('y')} export const y = 'y';`,
+    'warm.js': `import { x } from './x.js'; ${log('warm')} export const warm = x + 'warm';`,
+    'page.js': `export * from './x.js'; export * from './y.js'; export const load = () => import('./warm.js');`,
+    'other.js': `export * from './x.js'; export * from './y.js';`,
+  };
+  for (const [name, text] of Object.entries(sources)) await writeFile(join(root, name), text);
+  const out = join(root, 'out');
+  const result = await build({
+    absWorkingDir: root, entryPoints: ['page.js', 'other.js'], outdir: out, bundle: true, format: 'esm',
+    splitting: true, chunkNames: 'chunks/[name]-[hash]', outExtension: { '.js': '.mjs' }, metafile: true,
+  });
+  await writeFile(join(out, 'package.json'), '{"type":"module"}');
+  const entries = ['page.mjs', 'other.mjs'];
+  const chunks = Object.keys(result.metafile.outputs).map(path => posix.relative('out', path)).filter(path => !entries.includes(path));
+  const warm = chunks.filter(path => path.startsWith('chunks/warm-'));
+  assert.equal(warm.length, 1);
+  const { groupPaths } = await groupChunks({ directory: out, entries, chunks, roots: [['page.mjs']], lazyRoots: [warm], aheadRoots: warm, minimum: 0, share: 0 });
+  const file = groupPaths.get(warm[0] ?? '') ?? (await readdir(join(out, 'chunks'))).map(name => 'chunks/' + name).find(name => name.startsWith('chunks/warm-'));
+  assert.ok(file);
+  const loaded = [];
+  for (const one of await fetched(out, file)) loaded.push(await readFile(join(out, one), 'utf8'));
+  assert.ok(loaded.some(text => text.includes('"x"')), 'it downloads what it imports');
+  assert.ok(!loaded.some(text => text.includes('"y"')), 'and not what only the page imports');
+});
+
 test('root-level chunks moved under chunks/ rewrite relative imports from their destination path', async t => {
   const root = tempDir(t, 'group-chunks-root-');
   const source = join(root, 'source');

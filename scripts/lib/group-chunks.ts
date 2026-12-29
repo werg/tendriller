@@ -5,7 +5,8 @@
 // Here, chunks that the same *roots* (what pages open: the page Worker and each template's page
 // module) load are joined. A root therefore never downloads or runs a module it did not before.
 // Any other public entry may download a little more than it needs, up to the budget below. A lazy
-// import needs no budget: it is made where the roots' files are already loaded.
+// import needs no budget: it is made where the roots' files are already loaded. `aheadRoots` are
+// imported before anything asks for them, so what they load is kept apart from what they don't.
 //
 // What stays: every public entry file, one instance of each module, static and lazy edges, and the
 // order modules run in along every import edge (chunks are concatenated by esbuild itself).
@@ -57,6 +58,7 @@ export interface ChunkModule {
 export interface PlanGroupsOptions {
   roots: string[][];
   lazyRoots?: string[][];
+  aheadRoots?: string[];
   entries: Set<string>;
   minimum: number;
   share: number;
@@ -74,6 +76,8 @@ export interface GroupChunksOptions {
   minify?: boolean;
   minimum?: number;
   share?: number;
+  /** Files imported before anything asks: what they load is joined only with what they load. */
+  aheadRoots?: string[];
 }
 
 const relative = (from: string, to: string): string => {
@@ -171,7 +175,7 @@ function short(index: number): string {
 /**
  * Which chunks to join. Each group is a set of files that become one.
  */
-export function planGroups(modules: Map<string, ChunkModule>, { roots, lazyRoots = [], entries, minimum, share }: PlanGroupsOptions): { groups: string[][]; ordered: string[] } {
+export function planGroups(modules: Map<string, ChunkModule>, { roots, lazyRoots = [], aheadRoots = [], entries, minimum, share }: PlanGroupsOptions): { groups: string[][]; ordered: string[] } {
   const closure = (from: string[], edges: (file: string) => string[]): Set<string> => {
     const seen = new Set(from);
     const queue = [...from];
@@ -183,6 +187,7 @@ export function planGroups(modules: Map<string, ChunkModule>, { roots, lazyRoots
   const imports = (file: string): string[] => modules.get(file)?.imports ?? [];
   const reached = roots.map(files => closure(files, imports));
   const lazyReached = lazyRoots.map(files => closure(files, imports));
+  const ahead = closure(aheadRoots, imports);
   // What can be opened with nothing loaded yet: the public entries.
   const needs = [...entries].map(file => {
     const files = closure([file], imports);
@@ -229,11 +234,11 @@ export function planGroups(modules: Map<string, ChunkModule>, { roots, lazyRoots
     const staticSig = reached.map(files => files.has(file) ? '1' : '0').join('');
     let signature: string;
     if (staticSig.includes('1')) {
-      signature = `s:${staticSig}`;
+      signature = `s:${staticSig}:${ahead.has(file)}`;
     } else if (lazyReached.length > 0) {
       const lazySig = lazyReached.map(files => files.has(file) ? '1' : '0').join('');
       if (!lazySig.includes('1')) continue;
-      signature = `l:${lazySig}`;
+      signature = `l:${lazySig}:${ahead.has(file)}`;
     } else {
       continue;
     }
@@ -259,10 +264,10 @@ export function planGroups(modules: Map<string, ChunkModule>, { roots, lazyRoots
 /**
  * Join chunks of an esbuild output in place.
  */
-export async function groupChunks({ directory, entries, chunks, roots, lazyRoots = [], inlineLazy = false, minify = true, minimum = 16 * 1024, share = 0.1 }: GroupChunksOptions): Promise<{ groups: number; joined: number; stubs: number; groupPaths: ReadonlyMap<string, string> }> {
+export async function groupChunks({ directory, entries, chunks, roots, lazyRoots = [], aheadRoots = [], inlineLazy = false, minify = true, minimum = 16 * 1024, share = 0.1 }: GroupChunksOptions): Promise<{ groups: number; joined: number; stubs: number; groupPaths: ReadonlyMap<string, string> }> {
   const modules = new Map<string, ChunkModule>([...entries, ...[...chunks].sort()].map(file => [file, read(directory, file)]));
   const entrySet = new Set(entries);
-  const { groups } = planGroups(modules, { roots, lazyRoots, entries: entrySet, minimum, share });
+  const { groups } = planGroups(modules, { roots, lazyRoots, aheadRoots, entries: entrySet, minimum, share });
 
   // Each member's exports get names that are unique within its group.
   const member = new Map<string, { group: string[]; names: Map<string, string> }>();

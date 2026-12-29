@@ -615,6 +615,10 @@
     "note": "Every .finalized( call in shipped code (scripts/bench/finality-guard.ts). opt-in: the flow asked for finality; debt: a normal flow waiting for finality, a list that may only shrink.",
     "maxDebt": 0,
     "sites": {
+      "tools/cli/lib/terminal-job.ts: write.finalized": {
+        "kind": "opt-in",
+        "why": "Hands the write's own finalized on to whoever holds the wrapped write; nothing here calls it."
+      },
       "tools/cli/lib/terminal-delivery.ts: op.finalized": {
         "kind": "opt-in",
         "why": "Only tendril exec --wait finalized explicitly requests the final outcome."
