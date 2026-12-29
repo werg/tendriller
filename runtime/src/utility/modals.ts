@@ -43,9 +43,9 @@ export interface ShareAgentsSharedState {
   platformsUrl: string;
   mcpGrants: {
     configured: boolean;
-    /** `access`: why it may use this page (null: it may not); `taken_off`: the owner took it off here; `publishes`: it may publish the pages it may change; `handle`: what it would be called here. */
+    /** `access`: why it may use this page (null: it may not); `taken_off`: the owner took it off here; `publishes`: whether it may publish this page (`ask`: only the owner's word is missing); `handle`: what it would be called here. */
     grants: Array<{ id: string; client_id: string; client_name: string; scope?: string; wrap_public_key: string;
-      handle?: string; access?: 'picked' | 'made_by_assistant' | 'all_pages' | null; taken_off?: boolean; publishes?: boolean }>;
+      handle?: string; access?: 'picked' | 'made_by_assistant' | 'all_pages' | null; taken_off?: boolean; publishes?: "yes" | "ask" | "no" }>;
     connections: Array<{ grant_id: string; handle: string; label: string }>;
     /** The address an assistant is given to connect, and where the owner chooses what each may use. */
     connector?: string;
@@ -1210,7 +1210,7 @@ export function createAgentsModal(
         : grant.access === "all_pages" ? "You let it use all your pages."
         : grant.taken_off ? "You took it off this page." : null;
       if (why) li.append(el("p", why, "muted"));
-      if ((conn || grant.access) && grant.publishes === false && grant.scope?.split(" ").includes("applications:write")) {
+      if ((conn || grant.access) && grant.publishes === "ask") {
         li.append(el("p", "It can't publish this page yet, because you connected it before that was part of changing one. You allow it under Choose pages for each assistant.", "muted"));
       }
       const actions = el("div", undefined, "row");

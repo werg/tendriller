@@ -41,7 +41,7 @@ import type { HomeSeal, HomeSealRef, HomeSealRoute } from './log-home-keyring.ts
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.ts';
 import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.ts';
 import { AGENTS_GROUP, confirmPublishers, publishingGrants } from './log-assistants.ts';
-import { publishingRights } from '../contract/assistant-publishing.ts';
+import { givesPublishing, publishingRights } from '../contract/assistant-publishing.ts';
 import { firstLockboxes } from './log-member-keys.ts';
 import { retireInviteKeyrings } from './log-invite-keyring.ts';
 import { pageNames, pageNameTarget } from './log-names.ts';
@@ -532,11 +532,8 @@ export async function syncAgentRoles(
   const assertions: AuthorityAssertion[] = [];
   // Under a quorum that covers administrators, an agent's change to or from that role is proposed
   const proposed: AuthorityAssertion[][] = [];
-  const publishing = (hosted ?? []).filter(h => h?.publishes === true && want.get(h.accountId)?.includes('writer')), publishers = new Set(publishing.map(h => accountSubject(h.accountId)));
+  const publishing = regs === null || !givesPublishing(regs) ? [] : (hosted ?? []).filter(h => h?.publishes === true && want.get(h.accountId)?.includes('writer')), publishers = new Set(publishing.map(h => accountSubject(h.accountId)));
   assertions.push(...await publishingGrants(app, publishing));
-  // One that may not publish any more, or is gone
-  const subjects = new Set(liveGrants(regs).map(g => g.subject).filter(subject => subject.startsWith(accountSubject('mcp:')) && !publishers.has(subject)));
-  if (regs) for (const subject of [...subjects].sort()) assertions.push(...publishingRights(regs, subject).held.map(right => ({ relation: 'revoke_grant' as const, subject, ...right })));
   // What it may publish was just seen to
   const pageRoles = (subject: string): string[] => {
     const publishes = regs && subject.startsWith(accountSubject('mcp:')) ? publishingRights(regs, subject).held.filter(({ target }) => target === PAGE).map(({ role }) => role) : [];
@@ -547,6 +544,9 @@ export async function syncAgentRoles(
     if (app.quorum?.gated.includes('anchor') && changes.some(a => 'role' in a && a.role === 'admin')) proposed.push(changes);
     else assertions.push(...changes);
   };
+  // One that may not publish any more, or is gone, or where several people confirm who administers the page by now
+  const others = new Set(liveGrants(regs).map(g => g.subject).filter(subject => subject.startsWith(accountSubject('mcp:')) && !publishers.has(subject)));
+  if (regs) for (const subject of [...others].sort()) change(publishingRights(regs, subject).held.map(right => ({ relation: 'revoke_grant' as const, subject, ...right })));
   for (const [accountId, roles] of [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (owning(accountId)) continue;
     const subject = accountSubject(accountId), held = pageRoles(subject);

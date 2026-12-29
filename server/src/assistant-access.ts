@@ -230,11 +230,23 @@ export interface PageAssistant {
   readonly handle: string;
   /** Why it may use this page; null: it may not. */
   readonly access: ConnectedApp['access'] | null;
-  /** It may publish the pages it may change; false: its owner has yet to allow that, or it only reads. */
-  readonly publishes: boolean;
+  /** Whether it may publish this page: `ask` where only its owner's word is missing (`allowPublishing`), `no` where it only reads or runs chosen commands. */
+  readonly publishes: 'yes' | 'ask' | 'no';
   /** The owner took it off this page. */
   readonly taken_off: boolean;
 }
+
+/** What a connection's own settings on a page (its stored `capabilities`, none where it has none yet) leave of its scopes. It publishes what it can change: not where it only reads, or runs only the commands its owner chose. */
+function changesHere(scopes: readonly string[], capabilities: string | undefined): { readonly write: boolean; readonly all: boolean } {
+  const scope = scopes.includes('applications:write');
+  if (capabilities === undefined) return { write: scope, all: scope };
+  try {
+    const { write, queries, commands } = JSON.parse(capabilities) as { write?: unknown; queries?: unknown; commands?: unknown };
+    return { write: write !== false, all: scope && write !== false && !(queries ?? commands) };
+  } catch { return { write: true, all: scope }; }
+}
+const connectionsHere = (t: Tendril): ReadonlyMap<string, string> =>
+  new Map(t.db.all<{ grant_id: string; capabilities: string }>('SELECT grant_id,capabilities FROM mcp_connections').map(row => [row.grant_id, row.capabilities]));
 
 /** The account's live assistants and what each may do with this page. */
 export async function pageAssistants(t: Tendril, oauth: OAuthConfig, accountId: string): Promise<PageAssistant[]> {
@@ -247,13 +259,13 @@ export async function pageAssistants(t: Tendril, oauth: OAuthConfig, accountId: 
     centralAccessStatus(t),
   ]);
   const connectsAlone = central.state !== 'off' || await accountHostKeys(t.env, accountId) !== 'kept';
-  const taken = new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase()));
+  const taken = new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase())), connections = connectionsHere(t);
   return results.map(({ picked, made, may, off, may_publish, ...row }) => ({
     ...row,
     client_name: clientLabel(oauth, row),
     handle: assistantHandle(clientName(oauth, row), taken),
     access: picked === 1 ? 'picked' : may !== 1 || picked === null && !connectsAlone ? null : made === 1 ? 'made_by_assistant' : 'all_pages',
-    publishes: may_publish === 1,
+    publishes: !changesHere(row.scope.split(' '), connections.get(row.id)).all ? 'no' : may_publish === 1 ? 'yes' : 'ask',
     taken_off: off === 1,
   }));
 }
@@ -282,20 +294,12 @@ export async function assistantLogAccounts(t: Tendril): Promise<AssistantAccount
   const { results } = await t.env.ACCOUNTS.prepare(`SELECT g.id,g.scope,g.may_publish,c.grant_id AS connected FROM tendrils t JOIN integration_oauth_grants g ON g.account_id=t.owner_account
     LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=g.id
     WHERE t.id=? AND ${LIVE} AND ${MAY_USE} ORDER BY g.created_at DESC,g.id LIMIT 200`).bind(t.tid, Date.now()).all<{ id: string; scope: string; may_publish: number; connected: string | null }>();
-  const local = new Map(t.db.all<{ grant_id: string; capabilities: string }>('SELECT grant_id,capabilities FROM mcp_connections').map(row => [row.grant_id, row.capabilities]));
+  const connections = connectionsHere(t);
   let ahead = 0;
   return results.flatMap(({ id, scope, may_publish, connected }) => {
     const scopes = scope.split(' ');
     if (connected === null && (!scopes.includes('applications:read') || ++ahead > AHEAD_MAX)) return [];
-    let write = scopes.includes('applications:write'), limited = false;
-    const capabilities = local.get(id);
-    if (capabilities !== undefined) try {
-      const { write: writes, queries, commands } = JSON.parse(capabilities) as { write?: unknown; queries?: unknown; commands?: unknown };
-      write = writes !== false;
-      limited = Boolean(queries ?? commands);
-    } catch { write = true; }
-    // It publishes what it can change: not where it only reads, or runs only the commands its owner chose
-    const publishes = write && !limited && may_publish === 1 && scopes.includes('applications:write');
+    const { write, all } = changesHere(scopes, connections.get(id)), publishes = all && may_publish === 1;
     return [{ accountId: `mcp:${id}`, role: write ? 'writer' as const : 'reader' as const, ...(publishes ? { publishes } : {}) }];
   }).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
 }

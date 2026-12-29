@@ -56,7 +56,7 @@ service access to the private topics included in that OAuth grant. The public
     nothing. A page that is open does this by itself, or Home does as it opens.
 
   It gets no such right when it only reads, when its owner chose the commands it may run, or where several
-  people confirm who administers the page. The sign-in screen says that changing includes publishing. A
+  people confirm who owns or administers the page. The sign-in screen says that changing includes publishing. A
   connection made before it said so (`may_publish = 0`) waits until its owner allows it at `/oauth/connections`.
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the signing seed with the token's key, opens the

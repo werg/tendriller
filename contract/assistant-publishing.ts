@@ -46,5 +46,5 @@ export const publishingRole = (regs: Registers): AuthorityAssertion[] => [
   ...(regs.roleDefs.has(PUBLISHER) ? [] : [{ relation: 'role' as const, name: PUBLISHER, label: 'Publishes the page', caps: [PUBLISH] }]),
 ];
 
-/** Whether a page gives this right by itself: not where several people confirm who administers it. */
-export const givesPublishing = (regs: { readonly quorum: { readonly gated: readonly string[] } | null }): boolean => !regs.quorum?.gated.includes('anchor');
+/** Whether a page gives this right by itself: not where several people confirm who owns or administers it. */
+export const givesPublishing = (regs: { readonly quorum: { readonly gated: readonly string[] } | null }): boolean => !regs.quorum?.gated.some(cap => cap === 'govern' || cap === 'anchor');
