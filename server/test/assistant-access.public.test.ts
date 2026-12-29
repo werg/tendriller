@@ -379,6 +379,10 @@ describe('a private page that follows its owner’s Home', () => {
     await home.home['homeAssistants.letIn']!();
     await again.app.sync();
     expect(rights(again)).toEqual(all);
+    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'yes' })]));
+    // Several people confirm who owns the page from now on: no assistant publishes there
+    expect((await again.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok).toBe(true);
+    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'no' })]));
     await close(again); await close(home);
   });
 
