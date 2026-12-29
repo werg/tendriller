@@ -118,7 +118,7 @@ test('a cloud session sets a page up, and the next container takes it up again',
   assert.match(made.next, /^\(1\) Give the person open_url/u);
   assert.match(made.next, new RegExp(`wait_for_messages\\(\\{"page":"${made.page.id}"\\}\\)`, 'u'));
   assert.ok(made.next.includes(`add ${host.service}/mcp as a custom connector`), made.next);
-  assert.match(made.next, /That is not established for Claude Duet/u);
+  assert.match(made.next, /as observed once in Claude Duet/u);
 
   const page = await jsonFile<{ page_url: string }>(join(workspaceOf('first'), '.tendriller/pages', made.page.id, 'page.json'));
   person = await openLogPage({
