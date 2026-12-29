@@ -64,9 +64,18 @@ async function opens(browser: Browser, kind: string, url: string, opened: (page:
     const refused: string[] = [];
     page.on('pageerror', error => refused.push(error.message));
     page.on('console', message => { if (/import map/iu.test(message.text())) refused.push(message.text()); });
+    // What a failure to open is told by: the browsers here are launched by hand, so no trace is kept
+    const seen: string[] = [];
+    page.on('console', message => { if (message.type() === 'error' || message.type() === 'warning') seen.push(`console ${message.type()}: ${message.text()}`); });
+    page.on('requestfailed', request => seen.push(`failed ${request.url()}: ${request.failure()?.errorText}`));
+    page.on('response', response => { if (response.status() >= 400) seen.push(`${response.status()} ${response.url()}`); });
     const began = Date.now();
     await page.goto(url);
-    await opened(page);
+    await opened(page).catch(async error => {
+      const status = await page.locator('#connection-status').textContent({ timeout: 1_000 }).catch(() => null);
+      console.log(`@@failed ${browser.browserType().name()} ${kind}: ${status}\n${[...refused, ...seen].slice(-60).join('\n')}`);
+      throw error;
+    });
     const took = Date.now() - began;
     // What came over the network, by address: an entry from the cache has no transfer
     const loaded = await page.evaluate(() => (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
