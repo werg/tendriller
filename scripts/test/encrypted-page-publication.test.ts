@@ -1,12 +1,12 @@
 // The two-layer private publication (docs/tutorial/shared/publish.ts `publishEncryptedPage`): what it
 // asks the page's host and session for, and in which order.
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { registerHooks } from 'node:module';
 import { test, type TestContext } from 'node:test';
+import { tempDir } from './helpers/temp-dir.ts';
 
 registerHooks({
   resolve(specifier, context, next) {
@@ -19,8 +19,7 @@ const { publishEncryptedPage, storePageFiles } = await import('../../docs/tutori
 const HTML = '<!doctype html><title>shell</title>', bytes = (text: string) => new TextEncoder().encode(text);
 
 async function page(t: TestContext) {
-  const root = await mkdtemp(join(tmpdir(), 'encrypted-publication-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = tempDir(t, 'encrypted-publication-');
   await writeFile(join(root, 'index.html'), HTML);
   const events: string[] = [], held = new Set<string>();
   const context = {
