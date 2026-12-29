@@ -15,6 +15,7 @@ import {
   createLogServiceHandler,
   decodeCompactContentQuery,
   encodeCompactContentQuery,
+  capable,
   groupAdmits,
   LogSession,
   sealGroupLockbox,
@@ -70,7 +71,7 @@ import { deviceBrowsers, holdOwnerDevices, noteDeviceBrowser } from './device-br
 import { removedAccountsOf } from './removed-accounts';
 import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, servePageLogReleases } from './log-publications';
 import { accountPrincipal } from './shared-files';
-import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centralAccessStatus, centralKeysFor, forgetCentralKey, handleCentralAccess, noteCentralAuthority, type CentralOffer } from './central-access';
+import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centralAccessStatus, centralKeysForJoin, forgetCentralKey, handleCentralAccess, noteCentralAuthority, prepareCentralKeys, type CentralOffer } from './central-access';
 import { knownPageOwner, pageOwner } from './host-keys';
 import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush } from './home-delegation';
 import { ROSTER_PAGE_ROLE, TEAM_ROSTER_ALIAS, teamRosterLogId, type RosterRole } from './team-roster';
@@ -978,6 +979,65 @@ export async function keyringGroupKeys(tendril: Tendril, logId: string, of: Host
   };
 }
 
+/** Per keyring session: its keys on their way (`takeKeyringKeys`). */
+const keysComing = new WeakMap<LogSession, Promise<void>>();
+/** Have the kept keyring's session read the log and take every key sealed to it; asked twice at once, it does so once. */
+function takeKeyringKeys(session: LogSession): Promise<void> {
+  let coming = keysComing.get(session);
+  if (!coming) {
+    coming = (async () => { await session.bootFromHost(); await session.adoptGroupKeys(session.identity); })()
+      .finally(() => keysComing.delete(session));
+    keysComing.set(session, coming);
+  }
+  return coming;
+}
+
+/**
+ * Take the keys sealed to a keyring whose secret the host keeps, ahead of the join that needs them
+ * (a device just asked for the attestation it joins with). A session that has read the log already
+ * keeps what it holds: a key it still lacks is taken at the join (`sealKeysForJoin`).
+ */
+export async function warmKeyring(tendril: Tendril, of: HostKeyring): Promise<void> {
+  const logId = pageLogId(tendril);
+  if (logId === null) return;
+  const session = await keyringSession(tendril, logId, of);
+  if (!session.authority) await takeKeyringKeys(session);
+}
+
+/**
+ * As that keyring: the page keys sealed to one device that just joined, judged by `regs`, the
+ * registers its join left. They are not stored yet (`storeKeyringLockboxes`), so the join's answer
+ * need not wait for that. Who gets which key is as in `sealKeyringKeys`; a new member holds none.
+ */
+export async function sealKeysForJoin(tendril: Tendril, of: HostKeyring, regs: AuthorityRegisters, deviceHex: string): Promise<GroupLockbox[]> {
+  const logId = pageLogId(tendril);
+  if (logId === null) return [];
+  const [genesis, session] = await Promise.all([cachedGenesis(logServiceHost(tendril).service, logId), keyringSession(tendril, logId, of)]);
+  const id = principalOfSubject(deviceSubjectOf(deviceHex)), wrapKey = regs.wrapKeys.get(id);
+  const member = pageMembers(genesis, regs).find(m => principalOfSubject(deviceSubjectOf(m.publicKey)) === id);
+  if (!member || member.keyringScope !== null || !wrapKey || !capable(genesis, regs, id, 'read')) return [];
+  const wanted = [...regs.groups].filter(([group]) => groupAdmits(genesis, regs, group, id)).flatMap(([group, g]) => [...g.epochs.keys()]
+    .filter(epoch => member.role === 'reader' || epoch !== g.currentEpoch || !g.pseudonyms.get(epoch)?.size)
+    .map(epoch => ({ group, epoch }))).slice(0, DELIVERY_CHECKS_MAX);
+  const held = (group: string, epoch: string) => { const key = session.getGroupKey(group, epoch); return key?.epoch === epoch ? key.key : null; };
+  if (wanted.some(({ group, epoch }) => !held(group, epoch))) await takeKeyringKeys(session);
+  const recipientWrapPublicKey = Uint8Array.from(wrapKey.match(/../gu)!, b => parseInt(b, 16));
+  const lockboxes: GroupLockbox[] = [];
+  for (const { group, epoch } of wanted) {
+    const epochKey = held(group, epoch);
+    if (epochKey) lockboxes.push(await sealGroupLockbox({ logId, group, epochKey, recipientHex: id, recipientWrapPublicKey }));
+  }
+  return lockboxes;
+}
+
+/** Store what `sealKeysForJoin` sealed, as the keyring that sealed it. */
+export async function storeKeyringLockboxes(tendril: Tendril, of: HostKeyring, lockboxes: readonly GroupLockbox[]): Promise<void> {
+  const logId = pageLogId(tendril);
+  if (logId === null) return;
+  const session = await keyringSession(tendril, logId, of);
+  for (let i = 0; i < lockboxes.length; i += 64) await session.storeLockboxes(lockboxes.slice(i, i + 64));
+}
+
 /** A group epoch's key sealed to one member (Chronolog's `GroupLockbox`). */
 export type GroupLockbox = Awaited<ReturnType<typeof sealGroupLockbox>>;
 
@@ -1755,19 +1815,21 @@ async function attestDevice(tendril: Tendril, req: Request, accountId: string, v
   if (logId === null) throw new HttpError(404, 'not_found', 'This page has no log yet');
   const invite = await inviteToJoinWith(tendril, visitor, deviceHex);
   if (invite?.signsIn === false && !tendril.db.get<boolean>('open_readers', false)) throw new HttpError(403, 'invite_without_account', 'This invitation is joined without an account');
-  // The account's verified organization groups ride along: the log's org group rules read them
-  const groups = (await accountVerifiedGroups(tendril.env, accountId).catch(() => [] as string[]))
-    .filter(group => GROUP_ID_RE.test(group)).sort().slice(0, ATTESTED_GROUPS_MAX);
-  // Active team membership on a team-owned page rides along so team members can join alone
-  if (tendril.env.ACCOUNTS) {
-    const teamRow = await tendril.env.ACCOUNTS.prepare(
+  // The join comes next: the page keys the host's keyring seals this device are taken meanwhile
+  prepareCentralKeys(tendril);
+  // The account's verified organization groups ride along: the log's org group rules read them.
+  // So does an active team membership on a team-owned page, so team members can join alone
+  const [verified, teamRow] = await Promise.all([
+    accountVerifiedGroups(tendril.env, accountId).catch(() => [] as string[]),
+    tendril.env.ACCOUNTS?.prepare(
       `SELECT t.owner_team_id AS team_id, tm.role AS role
        FROM tendrils t JOIN team_members tm ON tm.team_id = t.owner_team_id AND tm.account_id = ?
        WHERE t.id = ? AND t.owner_team_id IS NOT NULL AND (tm.expires_at IS NULL OR tm.expires_at > ?)`,
-    ).bind(accountId, tendril.tid, tendril.now()).first<{ team_id: string; role: RosterRole }>().catch(() => null);
-    const pageRole = teamRow ? ROSTER_PAGE_ROLE[teamRow.role] : null;
-    if (teamRow && pageRole && groups.length < ATTESTED_GROUPS_MAX) groups.push(`team:${teamRow.team_id}:${pageRole}`);
-  }
+    ).bind(accountId, tendril.tid, tendril.now()).first<{ team_id: string; role: RosterRole }>().catch(() => null) ?? null,
+  ]);
+  const groups = verified.filter(group => GROUP_ID_RE.test(group)).sort().slice(0, ATTESTED_GROUPS_MAX);
+  const pageRole = teamRow ? ROSTER_PAGE_ROLE[teamRow.role] : null;
+  if (teamRow && pageRole && groups.length < ATTESTED_GROUPS_MAX) groups.push(`team:${teamRow.team_id}:${pageRole}`);
   await noteLetIn(tendril, accountId, groups.filter(group => !group.startsWith('team:')));
   if (visitor) noteDeviceBrowser(tendril, visitor, deviceHex);
   return json(logServiceHost(tendril).service.issueJoinAttestation(logId, { deviceHex, accountId, issuedAtMs: tendril.now(), groups }));
@@ -2295,25 +2357,41 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
     return json({ok:true});
   }
   const body = await req.json<{delegation?:boolean;previousRequests?:string[];keysFor?:string;bindingsChanged?:boolean}>();
+  // A device that just joined (`selfAdmit`): the keys the central keyring seals it ride back with
+  // its join's answer (notary-log.ts), so it reads with nobody else online and asks for no lockbox.
+  // Only that is waited for: what the page notes of its members, and the copy of those keys the log
+  // keeps, are written once the device has its answer
+  if (typeof body.keysFor === 'string' && (/^[0-9a-f]{64}$/u.test(body.keysFor) || /^[0-9a-f]{3904}$/u.test(body.keysFor))) {
+    if (pageLogId(t) === null) await refreshNotaryProjection(t);
+    const regs = await pageLogRegisters(t);
+    if (!regs) return wire(200, { ok: true, lockboxes: [] });
+    const sealed = await centralKeysForJoin(t, regs, body.keysFor);
+    t.ctx.waitUntil((async () => {
+      await sealed.store();
+      await refreshNotaryProjection(t);
+      await noteAuthorityChange(t, regs, body);
+    })().catch(error => { console.error('after a join', t.tid, error); }));
+    return wire(200, { ok: true, lockboxes: sealed.lockboxes });
+  }
+  await refreshNotaryProjection(t);
   if (body.delegation) scheduleHomeDelegationPush(t);
   else {
     const regs = await pageLogRegisters(t);
-    if (regs) {
-      t.db.set('log_releases_dirty',true); await serveSettledReleases(t, regs);
-      noteMemberAccounts(t,await cachedGenesis(logServiceHost(t).service,pageLogId(t)!),regs);
-      noteOpenRoles(t,openRolesOf(regs));
-      noteOrgGroupRules(t,regs);
-      noteCentralAuthority(t,regs);
-      noteGuardianRequests(t,{recoveryRequests:new Map((body.previousRequests ?? []).map(k=>[k,true]))},regs);
-      if (body.bindingsChanged) await pageBuiltins(t).catch(() => {});
-      else if (t.db.get('log_builtins', null) === null && regs.bindings.size > 0) t.ctx.waitUntil(pageBuiltins(t).catch(() => {}));
-      // A device that just joined (`selfAdmit`): the keys the central keyring seals it ride back with
-      // its join's answer (notary-log.ts), so it reads with nobody else online and asks for no lockbox
-      if (typeof body.keysFor === 'string' && (/^[0-9a-f]{64}$/u.test(body.keysFor) || /^[0-9a-f]{3904}$/u.test(body.keysFor)))
-        return wire(200, { ok: true, lockboxes: await centralKeysFor(t, body.keysFor) });
-    }
+    if (regs) await noteAuthorityChange(t, regs, body);
   }
   return json({ok:true});
+}
+
+/** What the page's object keeps of its log's authority, and does about it, after a change the Worker committed. */
+async function noteAuthorityChange(t: Tendril, regs: AuthorityRegisters, change: { readonly previousRequests?: readonly string[]; readonly bindingsChanged?: boolean }): Promise<void> {
+  t.db.set('log_releases_dirty',true); await serveSettledReleases(t, regs);
+  noteMemberAccounts(t,await cachedGenesis(logServiceHost(t).service,pageLogId(t)!),regs);
+  noteOpenRoles(t,openRolesOf(regs));
+  noteOrgGroupRules(t,regs);
+  noteCentralAuthority(t,regs);
+  noteGuardianRequests(t,{recoveryRequests:new Map((change.previousRequests ?? []).map(k=>[k,true]))},regs);
+  if (change.bindingsChanged) await pageBuiltins(t).catch(() => {});
+  else if (t.db.get('log_builtins', null) === null && regs.bindings.size > 0) t.ctx.waitUntil(pageBuiltins(t).catch(() => {}));
 }
 
 /** The log service's process-wide counters (queue hold and wait), for a request's Server-Timing. */

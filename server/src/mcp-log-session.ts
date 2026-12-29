@@ -17,7 +17,7 @@ import {
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import { centralKeysFor } from './central-access';
+import { centralKeysForJoin } from './central-access';
 import { HttpError } from './http';
 import { asBytes } from './bytes';
 import { bytesToHex, sealHostedKeys, sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
@@ -276,7 +276,9 @@ export async function withHostedLogSession<T>(
       const attestation = service.issueJoinAttestation(logId, { deviceHex: identity.publicKeyHex, accountId, issuedAtMs: t.now() });
       await app.join({ accountId, attestation });
       // The keys central access seals it on joining, as a browser's device gets them with its join's answer
-      if ((await centralKeysFor(t, identity.publicKeyHex)).length > 0) await app.sync();
+      const keys = await centralKeysForJoin(t, await service.authorityRegisters(logId), identity.publicKeyHex);
+      await keys.store();
+      if (keys.lockboxes.length > 0) await app.sync();
     }
     // A tool reads the page's data: a new device's checkpoint, read in the background, included
     await app.caughtUp();
