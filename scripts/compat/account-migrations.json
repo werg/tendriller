@@ -13,7 +13,8 @@
     "0056_home_later.sql": "f9d20b69698cb9a1ac6d02d9e1cbbbd189d3eeb2b6d94cc1c189ec7647cb9157",
     "0057_assistant_page_access.sql": "7e1c5d801cf2a1da74c7e206b5cc2ad354e3c0a80a8a679ed06f29ce64f80f2b",
     "0058_open_oauth_clients.sql": "3e984298ba8c12bdf5bdfdcd1416166ffa1e4cdc4a480ec32812b62a7effd19d",
-    "0060_oauth_client_registrations.sql": "debf1e6324533836e032aa451f760743306d179eb04683dd08a5e90b3fd8b05d"
+    "0060_oauth_client_registrations.sql": "debf1e6324533836e032aa451f760743306d179eb04683dd08a5e90b3fd8b05d",
+    "0061_assistant_page_removals.sql": "900c8df0e9bc32cec26ea2c1cfd28b1b926efc93689cdea0c2d5dee914c3328f"
   },
   "dropped": {}
 }
