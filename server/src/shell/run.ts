@@ -27,6 +27,8 @@ export interface ShellRunOptions {
   readonly timeoutMs: number;
 }
 
+const LATER_SESSIONS = '0'.repeat(64) as Parameters<LogApplicationSession['session']['claimsAsked']>[0];
+
 const NOT_HERE = 'Run it on a device of the page instead: `tendril os exec` with the CLI, or a terminal on the page.';
 
 export const NO_SHELL_ON_PAGE = 'This page has no shell yet: it gets one when somebody opens it in a browser. tendril commands work without it, such as tendril source read and tendril source commit.';
@@ -42,6 +44,16 @@ function refusal(error: unknown): string | null {
   if (/memory/iu.test(said)) return `The command needs more memory than a command may have here. ${NOT_HERE}`;
   if (/abort|timed? ?out/iu.test(said)) return `The command took longer than one may take here. ${NOT_HERE}`;
   return null;
+}
+
+/**
+ * Sign what the commands of this session came to, so that the next one, which runs nothing it finds in the log, takes it from there.
+ * Chronolog leaves out what a device runs sooner than it fetches, unless somebody waits who cannot run it: this server's own sessions do.
+ */
+async function signResults(app: LogApplicationSession): Promise<void> {
+  app.session.claimsAsked(LATER_SESSIONS, { runs: false, signers: 1, of: null });
+  await app.session.publishAttestations();
+  await app.sync();
 }
 
 /** Run `cmd` on the page's OS and keep what it changed, if `keep`. */
@@ -63,7 +75,7 @@ export async function runPageShell(app: LogApplicationSession, { topic, cmd, cwd
     if (!record?.result) throw new HttpError(409, 'command_refused', `The page refused the command: ${done.reason ?? 'no reason given'}. Nothing was changed.`);
     const { exitCode, stdout, stderr, cwd: ended } = await readRunOutput(os, record.result);
     const changes = done.stored || done.outcomes.some(({ applies }) => (applies?.length ?? 0) > 0);
-    return { exitCode: exitCode ?? 1, stdout, stderr, cwd: ended, changes, files: (record.wrote ?? []).map(path => `/mnt${path}`), kept: done.stored };
+    return { exitCode: exitCode ?? 1, stdout, stderr, cwd: ended, changes, files: (record.wrote ?? []).filter(path => !path.includes('/.git/')).map(path => `/mnt${path}`), kept: done.stored };
   };
 
   const operationId = `shell.${crypto.randomUUID()}`;
@@ -75,7 +87,11 @@ export async function runPageShell(app: LogApplicationSession, { topic, cmd, cwd
   }
   if (!keep || !tried.changes) return tried;
   const before = new Set((await withStops(app).stopped.list()).map(({ factId }) => factId));
-  try { return await answer(await run(false, operationId)); }
+  try {
+    const kept = await answer(await run(false, operationId));
+    await signResults(app);
+    return kept;
+  }
   catch (error) {
     // The page changed in between and the command, stored by now, came to something else: it goes, or the page would wait for it
     const stopped = withStops(app).stopped;
