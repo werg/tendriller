@@ -2282,7 +2282,7 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
       noteOrgGroupRules(t,regs);
       noteCentralAuthority(t,regs);
       noteGuardianRequests(t,{recoveryRequests:new Map((body.previousRequests ?? []).map(k=>[k,true]))},regs);
-      if (body.bindingsChanged) await pageBuiltins(t, regs).catch(() => {});
+      if (body.bindingsChanged) await pageBuiltins(t).catch(() => {});
       else if (t.db.get('log_builtins', null) === null && regs.bindings.size > 0) t.ctx.waitUntil(pageBuiltins(t).catch(() => {}));
       // A device that just joined (`selfAdmit`): the keys the central keyring seals it ride back with
       // its join's answer (notary-log.ts), so it reads with nobody else online and asks for no lockbox

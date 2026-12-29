@@ -123,6 +123,16 @@ test('first writes that the host refuses together, or whose answer is lost, stil
   assert.equal(picky.writes.filter(method => method === 'openLog').length, 2);
   assert.equal(refused.app.session.pendingCount, 0);
   await refused.app.close();
+  // Not reached: the hand-in fails, and once more in the same session sends all of it
+  let cut = true;
+  const away = counted(pageHost().fetchAs('acct:owner'), (method, send) => cut && method === 'openLog' ? Promise.reject(new TypeError('fetch failed')) : send());
+  const twice = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: away.fetch, builtins, syncIntervalMs: 0, gather: true });
+  await add(twice);
+  await assert.rejects(twice.handIn!({ closes: true }), /fetch failed/);
+  cut = false;
+  await twice.handIn!({ closes: true });
+  assert.equal(twice.app.session.pendingCount, 0);
+  await twice.app.close();
   // Taken, but the answer is lost: the hand-in fails, and the next open finds the log and what was written
   let lose = true;
   const host = pageHost(), store = new MemoryBytesStore(), flaky = counted(host.fetchAs('acct:owner'), async (method, send) => {

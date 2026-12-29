@@ -832,7 +832,7 @@ export async function openLogPage({
   // What the creator writes first stays here until `handIn` (a copy's seed is sent as it is made): the
   // log begins on this device, with these entries
   let gathers = false, unopened = false, begins: NonNullable<OpenLogApplicationOptions['begins']> | null = null;
-  let gathered: (() => readonly string[]) | null = null;
+  let gathered: (() => readonly string[]) | null = null, toHandIn: readonly string[] | null = null;
   let createdKeys: { readonly group: string; readonly key: Uint8Array }[] = [];
   let genesis: DomainLogGenesis | undefined, created = false, joined = false, seed: ForkSeed | null = null, restoring = false,
     /** Home's seal, when the log this device made carries it. */
@@ -1414,16 +1414,16 @@ export async function openLogPage({
     const handIn = async ({ closes = false }: { readonly closes?: boolean } = {}): Promise<void> => {
       if (gathered === null) return;
       await background;
-      const content = gathered();
-      gathered = null;
+      // Until all of it is there, another call goes on with what is left
+      const content = toHandIn ??= gathered();
       app.session.setOnline(true);
       const together = await (app.session as LogSession & { publishTogether(also: { readonly content: readonly string[] }): Promise<number> }).publishTogether({ content });
       // The host has all of it. A session that closes now has nothing to ask it any more
-      if (together > 0 && closes) return keepOpened();
+      if (together > 0 && closes) { gathered = null; return keepOpened(); }
       app.setOnline(true);
       // Too much for one request, or refused: the log opens with its first facts, and the rest goes by itself
       if (together === 0) {
-        await host.openLog({ genesis: app.genesis, entries: begins!.map(given => ({ domain: 'authority', ...given })) } as Parameters<typeof host.openLog>[0]);
+        if (unopened) await host.openLog({ genesis: app.genesis, entries: begins!.map(given => ({ domain: 'authority', ...given })) } as Parameters<typeof host.openLog>[0]);
         unopened = false;
         await app.sync();
         if (content.length > 0) await app.session.publishContent(content);
@@ -1435,6 +1435,7 @@ export async function openLogPage({
           throw Object.assign(Error(`The page's log did not take its first data (${refusal.code}${refusal.reason ? `: ${refusal.reason}` : ''})`), { code: 'PAGE_LOG_SETUP_REFUSED' });
         }
       }
+      gathered = null;
       await keepOpened();
     };
     return { app, ice, created, joined, identity, accountId, page, ...(gathers ? { handIn } : {}), ...(initialBindings ? { initialBindings } : {}), ...(restored ? { restored } : {}), bindTopics, refreshRoles, finishHandover, inviteEmail, inviteSignIn, departures, names, background, ...(page.accountId ? { signIn } : {}) };

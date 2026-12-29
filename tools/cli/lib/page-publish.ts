@@ -660,7 +660,8 @@ async function initializePageSource(
   const effectiveGroups = groupsConfig ?? domain.groups ?? null;
   const openOpts = typeof manifest?.worker === 'object' && manifest.worker?.derive ? { derive: manifest.worker.derive } : {};
   const prepared = await prepareHost(page, { definition: domain.definition } as Parameters<typeof prepareHost>[1]);
-  if (!browserFirst) publication?.prepareBegin();
+  // (A page that anyone reads is published as it is, not sealed)
+  if (!browserFirst && (access ?? 'private') === 'private') publication?.prepareBegin();
   const initialized = await initializePageData(page, {
     imports: domain.imports,
     topics: domain.topics,

@@ -11,7 +11,6 @@
 // device's own declared-bindings hint prefetches it at low priority then.
 import type { Tendril } from './tendril';
 import { boundImageRoots, notePageImages, releasePageSharedRoots } from './shared-content';
-import type { AuthorityRegisters } from './log-authority';
 import { logServiceHost, pageLogId } from './log-service';
 
 export type ProvidedBuiltin = 'chronolog:sqlite';
@@ -88,14 +87,13 @@ export function knownPageBuiltins(t: Tendril): readonly ProvidedBuiltin[] {
 
 /**
  * The builtins the page's programs use now. Scanned again only when the log's bindings changed
- * (their program hashes are the key), so a log boot pays one register read. `known`: the log's
- * registers, for a caller that has just read them.
+ * (their program hashes are the key), so a log boot pays one register read.
  */
-export async function pageBuiltins(t: Tendril, known?: AuthorityRegisters): Promise<readonly ProvidedBuiltin[]> {
+export async function pageBuiltins(t: Tendril): Promise<readonly ProvidedBuiltin[]> {
   const logId = pageLogId(t);
   if (logId === null) return [];
   const service = logServiceHost(t).service;
-  const registers = known ?? await service.authorityRegisters(logId);
+  const registers = await service.authorityRegisters(logId);
   const bindings = [...registers.bindings.entries()].map(([topic, b]) => ({ ...b, topic } as BindingLike)).sort((a, b) => a.topic < b.topic ? -1 : a.topic > b.topic ? 1 : 0);
   const key = bindings.map(b => `${b.topic}=${b.programHash}`).join(',');
   const kept = t.db.get<{ key: string; builtins: ProvidedBuiltin[] } | null>(KEY, null);

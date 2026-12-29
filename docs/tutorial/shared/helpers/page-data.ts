@@ -194,7 +194,7 @@ export async function initializePageData(
         await saveInitialization();
         await withInitializedOwner(owner);
       }
-      if (owner.handIn) await Promise.resolve(beforeHandIn?.(owner)).catch(() => {});
+      if (owner.handIn) await (async () => { await beforeHandIn?.(owner); })().catch(() => {});
       await owner.finishHandover?.();
       await traceSpan('init:hand-in', async () => owner.handIn?.({ closes: true }));
     } finally {
