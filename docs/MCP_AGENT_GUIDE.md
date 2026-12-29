@@ -52,6 +52,28 @@ email, account credentials or application keys.
 > - **Unified read/write split across Hosted `/mcp`, `/_tendril/mcp`, and local `tendril mcp-stdio`:** use `page_fs_read` (`read | list | symbols | search`), `page_fs_write` (`write | edit | rm`), `page_notebook_read` (`status | outputs`), `page_notebook_run` (`run | continue | fork`), and `page_env_read` / `page_env_write`.
 > - **Local `tendril mcp-stdio` (full local execution):** adds `page_os_exec` (CLI-equivalent shell execution, auto-ephemeral reads), `page_fork_and_test` (O(1) speculative fork + diff + optional `publishOnPass` or `proposeTitle`), `desktop_notebook_run`, and `page_build`.
 
+### With this connector alone
+
+Where your tools include `read`, `change` and `manage`, you need no computer, CLI or workspace. Each takes one line of
+shell; `tendril help` lists the commands, and `tendril help page start` explains one.
+
+1. `change`: `tendril page new Groceries` makes the page and answers its id. Pass that as `page` from here on.
+2. `read`: `tendril page templates` lists what a page can start from. `change`: `tendril page start notes --params '{"title": "Groceries"}'`
+   commits a copy as the page's source. To write your own, commit it with a `tendril.json`:
+   `tendril source commit "First version" --patch '{"tendril.json": "…", "index.html": "…", "page.mjs": "…"}'`.
+3. `read`: `tendril page check` builds the source and lists what is wrong by file and line.
+4. `change`: `tendril page publish` publishes it for everyone who may visit, and answers its address. Give the person that link.
+   Its programs start, and the page's own shell with `/src`, `/mnt` and `/db`, once they have opened it.
+5. While they have it open, `tendril page errors` lists what went wrong in their browser, `tendril data query` and
+   `tendril data run` use the app, and `tendril chat read` and `tendril chat send` talk with them.
+6. To change it: `tendril source read page.mjs`, commit the new text, check, publish. `tendril page publish preview` shows the
+   source branch `preview` beside what visitors get. `tendril page rollback` gives visitors the release before.
+
+A page with a `build.mjs`, compiled programs or a template that `tendril page templates` does not list needs the CLI, below.
+So does anything that shares a site, port or files of the person's computer.
+
+### With the CLI
+
 1. Call `tendril_guide` with `topic: "build"` and read `topic: "capabilities"`
    for reusable state, UI, sensor and media modules. The build guide contains
    the actual runnable starter, package acquisition and exact lifecycle commands.
@@ -72,8 +94,8 @@ email, account credentials or application keys.
    by itself establish that process lifetime. If available, use it and follow
    the build guide. If unavailable, explain the missing capability and offer a
    concrete handoff to the person's coding-agent/runtime with this same service
-   origin and guide. Do not search for unrelated plugins or promise that MCP
-   alone hosts a new app's executable participant.
+   origin and guide, or make the page [with this connector alone](#with-this-connector-alone) where you have
+   those tools. Do not search for unrelated plugins.
 4. Read the selected origin's `/api/service` and
    `/.well-known/tendriller.json`. Follow the build guide
    to install the `tendril` binary from that origin (`cli.binary.install` lists the

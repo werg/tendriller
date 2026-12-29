@@ -294,17 +294,22 @@ it('serves the public guide over MCP without an account, on its own origin, and 
       clients: [{ id: 'chatgpt', name: 'ChatGPT', redirectUris: [REDIRECT], scopes: ['applications:read'] }],
     }),
   });
-  const call = async (name: string, args: object = {}) => {
+  const call = async (name: string, args: object = {}, on = settings) => {
     const response = await route(new Request(origin + '/mcp', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-    }), settings);
+    }), on);
     return { status: response.status, result: (await response.json() as McpRpcBody).result! };
   };
   const start = await call('tendril_guide');
   expect(start.status).toBe(200);
   expect(start.result.isError).not.toBe(true);
   expect(start.result.structuredContent.text).not.toContain('https://tendriller.dev');
+  // Where the connection makes and publishes pages itself, the guide says so ahead of the CLI
+  const alone = 'you can make, publish and look after a page without installing anything';
+  expect(start.result.structuredContent.text).not.toContain(alone);
+  const SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, templates: async () => [], build: async () => { throw new Error('nothing to build'); } };
+  expect((await call('tendril_guide', { topic: 'build' }, { ...settings, SHELL_RUNNER })).result.structuredContent.text).toContain(alone);
   expect((await call('tendril_guide', { topic: 'https://untrusted.example/' })).result)
     .toMatchObject({ isError: true, structuredContent: { code: 'invalid_guide_topic' } });
   expect((await call('list_tendrils')).status).toBe(401);

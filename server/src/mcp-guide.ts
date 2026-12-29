@@ -8,11 +8,15 @@ export { ASSISTANT_GUIDES as assistantGuides } from '../../contract/onboarding.t
 import { ASSISTANT_GUIDES as assistantGuides, cliInstallCommands } from '../../contract/onboarding.ts';
 export type AssistantGuideTopic = keyof typeof assistantGuides;
 
+/** Said where an assistant's own connection makes, builds and publishes pages (mcp-commands.ts). */
+const NO_CLI_NEEDED = 'With the tools `read`, `change` and `manage` you can make, publish and look after a page without installing anything: the steps are under “With this connector alone” in topic "start".\n\n';
+
 // The CLI install commands for this service, ahead of a start or build guide that does not already carry them.
-function installNotice(origin: string, guide: string): string {
+function installNotice(origin: string, guide: string, connectorAlone: boolean): string {
   const commands = cliInstallCommands(origin);
-  if (guide.includes(commands.macos)) return '';
-  return `Install the tendril CLI from this service first (one verified command, no Node or npm needed; for updates, pin the trusted release log and run \`tendril upgrade --check\` before \`tendril upgrade\`):\n` +
+  const ahead = connectorAlone ? NO_CLI_NEEDED : '';
+  if (guide.includes(commands.macos)) return ahead;
+  return `${ahead}${connectorAlone ? 'To work with the tendril CLI, install it from this service' : 'Install the tendril CLI from this service first'} (one verified command, no Node or npm needed; for updates, pin the trusted release log and run \`tendril upgrade --check\` before \`tendril upgrade\`):\n` +
     `  macOS and Linux: ${commands.macos}\n  Windows (x64): ${commands.windows}\n\n`;
 }
 
@@ -34,7 +38,7 @@ export async function assistantGuide(env: Env, origin: string, topic: unknown = 
   const body = (await response.text()).replaceAll('https://tendriller.dev', origin)
     .replace(/(\[[^\]\n]*\]\()([^\s)]+)(\))/g,
       (_match, before, target, after) => `${before}${new URL(target, url).href}${after}`);
-  const install = !notice && ['start', 'build'].includes(topic) ? installNotice(origin, body) : '';
+  const install = !notice && ['start', 'build'].includes(topic) ? installNotice(origin, body, env.SHELL_RUNNER !== undefined) : '';
   const text = notice + install + body;
   return { topic, ...discovery, url, text, onboarding: onboardingDescriptor(origin) };
 }
