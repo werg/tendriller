@@ -9,6 +9,7 @@ import { challengeFor } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
 import { pageLogId } from '../src/log-service';
 import { route } from '../src/router';
+import { grantsTo, registersOf } from '../../session/log-grants.ts';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
 import { create, inDO, type Handle } from './helpers';
 import { close, enter, homeAndPage, open, ownerOf, texts, until, write, type Device, type Person } from './helpers/alone';
@@ -139,7 +140,7 @@ describe('a page an assistant made', () => {
 describe('the choice at sign-in', () => {
   it('asks in plain words, chooses nothing beforehand, and without an answer gives only the pages they pick', async () => {
     const h = await create(), owner = ownerOf(h), a = await connect(owner, null);
-    for (const text of ['Only pages I pick', 'All my pages', 'can read and change every page of yours', 'Paranoid mode']) expect(a.consent).toContain(text);
+    for (const text of ['Only pages I pick', 'All my pages', 'can read, change and publish every page of yours', 'publish them to everyone who visits', 'Paranoid mode']) expect(a.consent).toContain(text);
     expect(a.consent).not.toContain(' checked');
     expect(await pagesOf(a)).toEqual([]);
     // Connecting it again offers what they chose before
@@ -210,6 +211,39 @@ describe('a private page that follows its owner’s Home', () => {
     await until(back, 'the assistant is gone', () => !back.app.members().some(m => m.accountId === `mcp:${a.grant}`));
     expect(texts(back)).toEqual(['from the first device', 'milk', 'bread']);
     await close(back); await close(home);
+  });
+
+  it('one that may change a page may publish it, and one connected before that was so once its owner allows it', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page } = await homeAndPage();
+    await configured(p.id);
+    const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' });
+    const rights = (device: Device) => [...registersOf(device.app)!.grants.values()].filter(g => g.target.startsWith('branch:')).map(g => `${g.subject} ${g.role} ${g.target}`);
+    const right = `acct:mcp:${a.grant} admin branch:main`;
+    await home.home['homeAssistants.letIn']!();
+    await page.app.sync();
+    expect(rights(page)).toEqual([right]);
+    // The right is for the branch alone: on the page it stays a writer
+    expect(grantsTo(registersOf(page.app), `acct:mcp:${a.grant}`)).toEqual(['writer']);
+
+    // Connected before publishing was part of changing a page: not until its owner says so
+    await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
+    await close(page);
+    const again = await open(await enter(p, owner), { store: page.store });
+    await again.background;
+    expect(rights(again)).toEqual([]);
+    const grants = async () => (await (await again.fetch(new URL('_tendril/mcp/grants', again.at.base).href)).json() as { grants: { id: string; publishes: boolean }[] }).grants;
+    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: false }), expect.objectContaining({ id: reads.grant, publishes: false })]));
+    const connections = async () => (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
+    const html = await connections();
+    expect(html.match(/name="publish"/gu)).toHaveLength(1);
+    expect((await form('/oauth/connections', a.cookie, { intent: intentIn(html), grant_id: reads.grant, publish: 'allow' })).status).toBeGreaterThanOrEqual(400);
+    expect((await form('/oauth/connections', a.cookie, { intent: intentIn(await connections()), grant_id: a.grant, publish: 'allow' })).status).toBe(303);
+    expect(await connections()).not.toContain('name="publish"');
+    // Home gives it the right with nobody opening the page
+    await home.home['homeAssistants.letIn']!();
+    await again.app.sync();
+    expect(rights(again)).toEqual([right]);
+    await close(again); await close(home);
   });
 
   it('the owner’s own device lets it in as it opens the page, a reading one as a reader, and one taken off stays off', { timeout: 120_000 }, async () => {

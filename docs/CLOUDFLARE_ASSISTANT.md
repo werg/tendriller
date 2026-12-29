@@ -46,6 +46,12 @@ service access to the private topics included in that OAuth grant. The public
   it, or their Home, which does it for the pages nobody opens
   that are linked to it (`session/log-assistants.ts`). Until then its calls answer `page_not_open_yet`
   and say what to open. The host's central access key then seals it the page's keys.
+- **Publishing:** An assistant that may change a page may publish it. The same devices give its account
+  `admin` on each branch people are given (`branch:main`, not `page`; `contract/assistant-publishing.ts`), so it
+  publishes a branch and takes a release back, and lets nobody in or out. It gets no such right when it
+  only reads, when its owner chose the commands it may run, or where several people confirm who
+  administers the page. The sign-in screen says that changing includes publishing. A connection made
+  before it said so (`may_publish = 0`) waits until its owner allows it at `/oauth/connections`.
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the signing seed with the token's key, opens the
   connection's session on the page's own log service in RAM

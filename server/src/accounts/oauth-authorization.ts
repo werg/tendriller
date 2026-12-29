@@ -15,8 +15,8 @@ const descriptions: Record<string, string> = {
   'tendrils:list': 'List pages your account can access, and see when someone writes on them',
   'tendrils:create': 'Create a page for your verified account email',
   'applications:read': 'Read the pages it may use',
-  'applications:write': 'Change the pages it may use',
-  'pages:publish': 'Prepare and publish an explicitly reviewed, signed page release',
+  'applications:write': 'Change the pages it may use, and publish them to everyone who visits',
+  'pages:publish': 'Publish the pages it may change',
 };
 export function requestedScopes(raw: string | null, permitted: string[]): string[] {
   const scopes = raw === null ? [...permitted] : raw === '' ? [] : raw.split(' ');
@@ -105,11 +105,11 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
     AND NOT EXISTS(SELECT 1 FROM integration_oauth_refresh r WHERE r.grant_id=integration_oauth_grants.id)`)
     .bind(browser!.id, GRANT_NEVER_EXPIRES, now - 600_000).run();
   const results = await env.ACCOUNTS.batch([
-    env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at,page_access,client_name)
-      SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id
+    env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at,page_access,client_name,may_publish)
+      SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id
         WHERE s.hash=? AND s.account_id=? AND s.expires_at>? AND a.suspended_at IS NULL AND a.deleting_at IS NULL)
       AND (SELECT COUNT(*) FROM integration_oauth_grants WHERE account_id=?)<100`)
-      .bind(grantId, browser!.id, client!.id, config.resource, value.scope, wrap.publicKeyHex, now, expiresAt, access, open ? client!.name : null, browser!.sessionHash, browser!.id, now, browser!.id),
+      .bind(grantId, browser!.id, client!.id, config.resource, value.scope, wrap.publicKeyHex, now, expiresAt, access, open ? client!.name : null, (value.scope as string).split(' ').includes('applications:write') ? 1 : 0, browser!.sessionHash, browser!.id, now, browser!.id),
     env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_codes(hash,grant_id,redirect_uri,challenge,sealed_wrap_key,expires_at)
       SELECT ?,id,?,?,?,? FROM integration_oauth_grants WHERE id=?`)
       .bind(codeHash, value.uri, value.challenge, sealedWrapKey, Math.min(expiresAt, now + 120000), grantId),

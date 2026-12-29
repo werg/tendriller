@@ -22,7 +22,7 @@ export function pageAccessChoice(name: string, chosen: 'all' | 'picked' | null, 
   const who = escapeHtml(name);
   return `<fieldset style="border:0;padding:0;margin:1rem 0"><legend style="font-weight:600;margin-bottom:.5rem">Which of your pages may ${who} use?</legend><div class="list">
     ${option('picked', 'Only pages I pick', `You connect ${who} to a page on that page, under Page options, Agents &amp; MCP.`)}
-    ${option('all', 'All my pages', hostKeys ? `${who} can ${writes ? 'read and change' : 'read'} every page of yours, including ones you make later. You can take it off any page.`
+    ${option('all', 'All my pages', hostKeys ? `${who} can ${writes ? 'read, change and publish' : 'read'} every page of yours, including ones you make later. You can take it off any page.`
       : 'Not available while you use “Only I hold the key”, because Tendriller holds a page’s key while it serves an assistant.', !hostKeys)}
     </div><p class="muted" style="font-size:.88rem;margin-top:.6rem">Pages that an assistant makes for you are open to all the assistants you connect. Your Home, your teams’ pages and pages in Paranoid mode stay out of “All my pages”.</p></fieldset>`;
 }

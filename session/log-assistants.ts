@@ -4,6 +4,7 @@
 // it. A page does that itself whenever its owner opens it (session/log-page.ts `syncAgentRoles`).
 // For the pages nobody opens, Home does it as their keyring (session/log-home.ts
 // `homeAssistants.letIn`), once after an assistant was connected or given more.
+import { givesPublishing, publishingRights, PUBLISHING_ROLE } from '../contract/assistant-publishing.ts';
 import { PAGE, accountSubject, grantsTo, registersOf } from './log-grants.ts';
 import type { AuthorityAssertion } from '@chronolog/peer-session/log-service';
 import type { LogApplicationSession } from './log-primitives.ts';
@@ -12,7 +13,8 @@ import type { LogApplicationSession } from './log-primitives.ts';
 export const AGENTS_GROUP = 'grp:agents';
 const HOSTED_ACCOUNT = /^mcp:/u;
 
-export interface WaitingAssistant { readonly accountId: string; readonly role: 'writer' | 'reader' }
+/** `publishes`: it may publish the page too (contract/assistant-publishing.ts). */
+export interface WaitingAssistant { readonly accountId: string; readonly role: 'writer' | 'reader'; readonly publishes?: boolean }
 /** `grants`: the assistants Home has yet to look at, as things were at `at`; `next`: where the pages go on, if they do. */
 export interface AssistantsAnswer {
   readonly at?: number;
@@ -21,6 +23,14 @@ export interface AssistantsAnswer {
   readonly next?: string | null;
 }
 export type AssistantsRoute = (input: { readonly after: string } | { readonly grants: readonly string[]; readonly at: number }) => Promise<AssistantsAnswer>;
+
+/** What gives those of `assistants` that publish the right to on this page, where they lack it. */
+export function publishingGrants(app: LogApplicationSession, assistants: readonly WaitingAssistant[]): AuthorityAssertion[] {
+  const regs = registersOf(app);
+  if (regs === null || !givesPublishing(regs)) return [];
+  return assistants.filter(({ accountId, role, publishes }) => publishes === true && role === 'writer' && HOSTED_ACCOUNT.test(accountId)).flatMap(({ accountId }) =>
+    publishingRights(regs, accountSubject(accountId)).lacking.map(target => ({ relation: 'grant' as const, subject: accountSubject(accountId), role: PUBLISHING_ROLE, target })));
+}
 
 /** Give each of `assistants` its role on this page, taking nobody else's away. Answers how many it let in. */
 export async function letAssistantsIn(app: LogApplicationSession, assistants: readonly WaitingAssistant[]): Promise<number> {
@@ -36,7 +46,8 @@ export async function letAssistantsIn(app: LogApplicationSession, assistants: re
     if (!grouped.has(subject)) assertions.push({ relation: 'group_member', group: AGENTS_GROUP, member: subject });
     letIn += 1;
   }
-  if (letIn === 0) return 0;
+  assertions.push(...publishingGrants(app, assistants));
+  if (assertions.length === 0) return 0;
   const res = await app.session.submitAuthority(assertions);
   if (res.ok !== true) throw Object.assign(Error(`Letting an assistant in was refused: ${res.code}`), { code: res.code, assertions });
   return letIn;
