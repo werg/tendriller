@@ -1,0 +1,248 @@
+// The commands of `tendril` as an assistant writes them in the hosted connector's command tools: one table, from a
+// name to the operation behind it. Each says what it may do (`does`), and the connector refuses it in a tool of
+// another kind, so that somebody who approves editing has not approved deleting. An operation's own input schema
+// gives the flags: `--dry-run` for `dryRun`. What it may do on a page is still the operation's to check.
+import { isJsonRecord, parseJson } from './json.ts';
+
+/** What the table reads of a field in an operation's input schema. */
+interface FieldSchema {
+  readonly type?: string | readonly string[];
+  readonly enum?: readonly unknown[];
+  readonly items?: FieldSchema;
+  readonly description?: string;
+  readonly pattern?: string;
+}
+
+
+/** `read` changes nothing, `change` creates and edits, `manage` deletes, or lets people and pages in or out. */
+export type CommandKind = 'read' | 'change' | 'manage';
+
+export interface TendrilCommand {
+  /** Words after `tendril`. */
+  readonly name: string;
+  readonly does: CommandKind;
+  /** The operation behind it, by its name in the tool table. */
+  readonly tool: string;
+  readonly about: string;
+  /** Fields that arguments without a flag fill, in order; `?` for one that may be left out. */
+  readonly takes?: readonly string[];
+  /** Fields it always sends. */
+  readonly sends?: Readonly<Record<string, unknown>>;
+  /** What the operation takes from the arguments given, where that is not the arguments themselves. */
+  readonly asks?: (given: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>;
+  /** Fields of `asks`, which the operation's schema does not have. */
+  readonly fields?: Readonly<Record<string, FieldSchema>>;
+}
+
+const page = { type: 'string', pattern: '^[a-z2-7]{12}$', description: 'A page id. The tool’s own page when left out.' };
+
+export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
+  { name: 'page list', does: 'read', tool: 'list_pages', takes: ['search?'], about: 'List or search the account’s pages.' },
+  { name: 'page connected', does: 'read', tool: 'list_tendrils', about: 'List the pages this assistant may use.' },
+  { name: 'page show', does: 'read', tool: 'describe_application', about: 'Show a page: its commands, queries, agents, data and what may be done on it.' },
+  { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], about: 'Make a page.' },
+  { name: 'page restore', does: 'change', tool: 'restore_page', takes: ['page?'], about: 'Bring an archived page back.' },
+  { name: 'page pin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: true }, about: 'Keep a page from being archived by itself.' },
+  { name: 'page unpin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: false }, about: 'Take the pin off again.' },
+  { name: 'page archive', does: 'manage', tool: 'archive_page', takes: ['page?'], about: 'Archive a page. It can be restored.' },
+  {
+    name: 'page delete', does: 'manage', tool: 'account_action_run', takes: ['page'], fields: { page }, about: 'Delete a page from the host for good. The owner may have to approve it first.',
+    asks: ({ page: pageId }) => ({ action: 'page.delete', params: { pageId } }),
+  },
+
+  { name: 'source log', does: 'read', tool: 'source_log', takes: ['ref?'], about: 'List the commits of the page’s source.' },
+  { name: 'source tree', does: 'read', tool: 'source_tree', takes: ['ref?'], about: 'List the source files of a commit.' },
+  { name: 'source read', does: 'read', tool: 'source_read', takes: ['path', 'ref?'], about: 'Print a source file.' },
+  { name: 'source diff', does: 'read', tool: 'source_diff', takes: ['base?', 'head?'], about: 'List what changed between two commits.' },
+  { name: 'source refs', does: 'read', tool: 'source_refs', takes: ['prefix?'], about: 'List branches, tags and other refs.' },
+  { name: 'source published', does: 'read', tool: 'source_publication', takes: ['branch?'], about: 'Show which commit a branch of the page serves.' },
+  { name: 'source commit', does: 'change', tool: 'source_commit', takes: ['message'], about: 'Commit files: --patch \'{"path": "text", "gone.ts": null}\', or --patch - to read that from a pipe.' },
+  { name: 'source branch list', does: 'read', tool: 'source_branches', about: 'List the page’s branches and who sees which.' },
+  { name: 'source branch default', does: 'manage', tool: 'source_default_branch', takes: ['branch'], about: 'Choose the branch that visitors get.' },
+  { name: 'source branch route', does: 'manage', tool: 'source_route', takes: ['target', 'branch'], about: 'Give one person or role a branch.' },
+  { name: 'source branch access', does: 'manage', tool: 'source_branch_policy', takes: ['branch', 'policy'], about: 'Say who may see a branch.' },
+  { name: 'source branch delete', does: 'manage', tool: 'source_delete_ref', takes: ['ref'], about: 'Delete a branch or another ref.' },
+  { name: 'source upstream list', does: 'read', tool: 'source_upstreams', takes: ['name?'], about: 'List the pages whose source this one builds on; --check asks whether they moved on.' },
+  { name: 'source upstream files', does: 'read', tool: 'source_upstream_files', takes: ['path?'], about: 'List what comes from them.' },
+  { name: 'source upstream add', does: 'change', tool: 'source_upstream_add', takes: ['from'], about: 'Build on another page’s source.' },
+  { name: 'source upstream update', does: 'change', tool: 'source_upstream_update', takes: ['name?'], about: 'Take their newer version.' },
+  { name: 'source upstream remove', does: 'change', tool: 'source_upstream_remove', takes: ['name'], about: 'Stop building on one.' },
+
+  { name: 'data query', does: 'read', tool: 'query_application', takes: ['query', 'input?'], sends: { input: null }, about: 'Run a query the page declares. The input is JSON.' },
+  { name: 'data sql', does: 'read', tool: 'query_sql', takes: ['sql'], about: 'Run read-only SQL on the page’s database.' },
+  { name: 'data conflicts', does: 'read', tool: 'list_conflicts', about: 'List SQL writes that met another one.' },
+  { name: 'data events', does: 'read', tool: 'read_application_events', about: 'List what happened on the page, and what was refused.' },
+  { name: 'data operation', does: 'read', tool: 'inspect_application_operation', takes: ['operationId'], about: 'Show what became of one write.' },
+  { name: 'data run', does: 'change', tool: 'call_application_command', takes: ['command', 'input?'], sends: { input: null }, about: 'Run a command the page declares. The input is JSON. Repeat --operation-id to retry without running it twice.' },
+
+  { name: 'chat read', does: 'read', tool: 'agent_feed', about: 'Read the page’s chat and what its agents wrote each other.' },
+  { name: 'chat send', does: 'change', tool: 'agent_message', takes: ['text'], sends: { listenAfter: false }, about: 'Post in the page’s chat; --channel agents for its agents only.' },
+  { name: 'chat status', does: 'change', tool: 'announce_presence', takes: ['label', 'summary?'], about: 'Show people on the page what you are doing.' },
+  { name: 'people agents', does: 'read', tool: 'agents_list', about: 'List the page’s agents.' },
+
+  { name: 'os desktop', does: 'read', tool: 'desktop_snapshot', about: 'Show the page’s desktop: windows, installed packages, build and console errors.' },
+  { name: 'os open', does: 'change', tool: 'desktop_open_app', takes: ['app'], about: 'Open an app on the desktop for everybody on the page.' },
+  { name: 'os draw', does: 'change', tool: 'desktop_draw_excalidraw', takes: ['shapes'], about: 'Draw in the open Excalidraw window. The shapes are a JSON list.' },
+  { name: 'os install', does: 'change', tool: 'desktop_install_app', takes: ['name'], about: 'Install an app package on the desktop, or --remove one.' },
+  { name: 'os packages', does: 'read', tool: 'page_env_read', takes: ['search?'], about: 'List installed packages, or find one to install.' },
+  { name: 'os env', does: 'change', tool: 'page_env_write', about: 'Install and remove packages of the page’s shell: --add, --remove.' },
+  { name: 'os ps', does: 'read', tool: 'page_proc_list', about: 'List the page’s processes.' },
+  { name: 'os spawn', does: 'change', tool: 'page_proc_spawn', takes: ['input'], sends: { preview: false }, about: 'Start a process with the page’s spawn input.' },
+  { name: 'os deliver', does: 'change', tool: 'page_proc_deliver', takes: ['input'], sends: { preview: false }, about: 'Send a process input.' },
+  { name: 'os signal', does: 'change', tool: 'page_proc_signal', takes: ['input'], sends: { preview: false }, about: 'Send a process a signal.' },
+  { name: 'os fork', does: 'change', tool: 'page_proc_fork', takes: ['input'], sends: { preview: false }, about: 'Copy a process as it stands.' },
+  { name: 'os inspect', does: 'read', tool: 'page_proc_debug', takes: ['pid'], about: 'Look into a process.' },
+  { name: 'os tool', does: 'change', tool: 'page_tool_run', takes: ['topic', 'command?'], sends: { preview: false }, about: 'Run a command of a tool that page show lists.' },
+  { name: 'os take-back', does: 'change', tool: 'sandbox_take_back_command', takes: ['factId'], about: 'Take back a command the page stands still at.' },
+  { name: 'os notebook show', does: 'read', tool: 'page_notebook_read', takes: ['cell?'], about: 'Read a notebook: its state, or --op outputs.' },
+  { name: 'os notebook run', does: 'change', tool: 'page_notebook_run', takes: ['cell?'], about: 'Run a cell of a notebook.' },
+
+  { name: 'account show', does: 'read', tool: 'get_profile', about: 'Show the linked account, its plan and usage.' },
+  { name: 'account actions', does: 'read', tool: 'account_actions_read', takes: ['request_id?'], about: 'List what account action can do, or show what became of one request.' },
+  { name: 'account action', does: 'manage', tool: 'account_action_run', takes: ['action', 'params?'], about: 'Run one of the account actions. The params are JSON.' },
+  { name: 'account agent', does: 'manage', tool: 'register_agent', takes: ['handle'], about: 'Register an agent of the account.' },
+  { name: 'account service list', does: 'read', tool: 'list_external_connections', about: 'List outside services linked to the account, such as GitHub, and what they can do.' },
+  { name: 'account service connect', does: 'change', tool: 'connect_external_provider', takes: ['provider'], about: 'Get a link with which the user links an outside service.' },
+  { name: 'account service call', does: 'change', tool: 'invoke_external_connection', takes: ['connection_id', 'action'], about: 'Use a linked service.' },
+  { name: 'guide', does: 'read', tool: 'tendril_guide', takes: ['topic?'], about: 'Read the documentation on a topic.' },
+  { name: 'guide notices', does: 'read', tool: 'get_broadcasts', about: 'Read the notices about this service.' },
+  { name: 'feedback', does: 'change', tool: 'report_feedback', takes: ['title', 'description'], about: 'Tell the Tendriller team of a bug or an idea, when the user asks to.' },
+];
+
+export class CommandError extends Error {
+  readonly code: string;
+  constructor(message: string, code = 'usage') {
+    super(message);
+    this.code = code;
+  }
+}
+
+type Fields = Readonly<Record<string, FieldSchema>>;
+interface OperationSchema { readonly properties: object; readonly required?: readonly string[] | undefined }
+
+export interface CommandCall {
+  readonly command: TendrilCommand;
+  readonly tool: string;
+  readonly args: Record<string, unknown>;
+}
+
+const kebab = (name: string): string => name.replace(/_/gu, '-').replace(/[A-Z]/gu, letter => `-${letter.toLowerCase()}`);
+const kindOf = (field: FieldSchema | undefined): string => {
+  const type = field?.type;
+  return typeof type === 'string' ? type : type?.find(at => at !== 'null') ?? 'json';
+};
+/** Fields the connector fills in: which page, and an id for a write. */
+const FILLED = new Set(['applicationId', 'operationId']);
+
+/** The command `words` name, by its longest name, and the words after it. */
+function named(words: readonly string[]): { command: TendrilCommand; rest: readonly string[] } | null {
+  for (let count = Math.min(3, words.length); count > 0; count--) {
+    const name = words.slice(0, count).join(' '), command = TENDRIL_COMMANDS.find(at => at.name === name);
+    if (command) return { command, rest: words.slice(count) };
+  }
+  return null;
+}
+
+/** How a command is written: `tendril data query <query> [input] [--limit <number>]`. */
+export function commandUsage(command: TendrilCommand, schema: OperationSchema): string {
+  const fields = { ...command.fields ?? schema.properties } as Fields, takes = (command.takes ?? []).map(name => name.replace('?', ''));
+  const flags = Object.entries(fields).filter(([name]) => !takes.includes(name) && !Object.hasOwn(command.sends ?? {}, name) && name !== 'applicationId').map(([name, field]) => {
+    const kind = kindOf(field), choices = field.enum, needed = schema.required?.includes(name) && !FILLED.has(name);
+    const flag = `--${kebab(name)}${kind === 'boolean' ? '' : ` <${choices ? choices.join('|') : kind === 'object' || kind === 'json' ? 'json' : kind === 'array' ? 'a,b' : kind === 'string' ? 'text' : 'number'}>`}`;
+    return needed ? flag : `[${flag}]`;
+  });
+  return ['tendril', command.name, ...(command.takes ?? []).map(name => name.endsWith('?') ? `[${name.slice(0, -1)}]` : `<${name}>`), ...flags].join(' ');
+}
+
+/** `tendril help`: all commands, one family, or one command. */
+export function commandHelp(words: readonly string[], schemaOf: (tool: string) => OperationSchema | null): string {
+  const asked = words.join(' '), here = TENDRIL_COMMANDS.filter(({ tool }) => schemaOf(tool) !== null), one = here.find(({ name }) => name === asked);
+  const family = here.filter(({ name }) => asked === '' || name === asked || name.startsWith(`${asked} `));
+  if (family.length === 0) return `There is no tendril ${asked}. tendril help lists the commands.`;
+  if (one && family.length === 1) {
+    const schema = schemaOf(one.tool);
+    const said = Object.entries({ ...one.fields ?? schema?.properties } as Fields).flatMap(([name, field]) => {
+      const about = field.description;
+      return about && name !== 'applicationId' ? [`  ${name}: ${about}`] : [];
+    });
+    return [schema ? commandUsage(one, schema) : `tendril ${one.name}`, one.about, `Tool: ${one.does}`, ...said].join('\n');
+  }
+  const width = Math.max(...family.map(({ name }) => name.length));
+  return (['read', 'change', 'manage'] as const).flatMap(does => {
+    const rows = family.filter(at => at.does === does);
+    return rows.length === 0 ? [] : [`${does}:`, ...rows.map(({ name, about }) => `  tendril ${name.padEnd(width)}  ${about}`)];
+  }).concat('', 'tendril help <command> shows its arguments.').join('\n');
+}
+
+function valueOf(name: string, field: FieldSchema | undefined, text: string): unknown {
+  const kind = kindOf(field), fail = (what: string): never => { throw new CommandError(`${name} needs ${what}, not ${JSON.stringify(text.slice(0, 80))}.`); };
+  if (kind === 'string') return text;
+  if (kind === 'integer' || kind === 'number') return text.trim() !== '' && Number.isFinite(Number(text)) ? Number(text) : fail('a number');
+  if (kind === 'boolean') return text === 'true' ? true : text === 'false' ? false : fail('true or false');
+  if (kind === 'array' && !/^\s*\[/u.test(text)) {
+    const items = kindOf(field?.items);
+    return items === 'string' ? text.split(',').map(item => item.trim()).filter(Boolean) : fail('a JSON list');
+  }
+  let value: unknown;
+  try { value = parseJson(text); }
+  catch { return kind === 'json' ? text : fail(kind === 'array' ? 'a JSON list' : 'a JSON object'); }
+  if (kind === 'array' ? !Array.isArray(value) : kind === 'object' && !isJsonRecord(value)) fail(kind === 'array' ? 'a JSON list' : 'a JSON object');
+  return value;
+}
+
+/**
+ * What `tendril <words>` calls. `-` stands for `stdin`. `pageId` and `applicationId`: the page that the tool was called
+ * with; `runs`: the kinds of command that tool runs.
+ */
+export function commandCall(words: readonly string[], { stdin, pageId, applicationId, runs, schemaOf, newId }: {
+  readonly stdin: string | null; readonly pageId: string | null; readonly applicationId: string | null;
+  readonly runs: readonly CommandKind[]; readonly schemaOf: (tool: string) => OperationSchema | null; readonly newId: () => string;
+}): CommandCall {
+  const found = named(words);
+  if (!found) {
+    const family = TENDRIL_COMMANDS.filter(({ name }) => name.startsWith(`${words[0]} `)).map(({ name }) => `tendril ${name}`);
+    throw new CommandError(family.length > 0 ? `There is no tendril ${words.slice(0, 2).join(' ')}. There is ${family.join(', ')}.`
+      : `There is no tendril ${words[0]}. tendril help lists the commands.`, 'unknown_command');
+  }
+  const { command, rest } = found, schema = schemaOf(command.tool);
+  if (!schema) throw new CommandError(`tendril ${command.name} is not available on this server.`, 'unknown_command');
+  const fields = { ...command.fields ?? schema.properties } as Fields, usage = (): string => `Usage: ${commandUsage(command, schema)}`;
+  if (!runs.includes(command.does)) {
+    throw new CommandError(command.does === 'manage' ? `tendril ${command.name} deletes something, or decides who gets in. Send it with the manage tool.`
+      : `tendril ${command.name} changes something. Send it with the change tool.`, 'wrong_tool');
+  }
+  const flags = new Map(Object.keys(fields).filter(name => name !== 'applicationId').map(name => [kebab(name), name]));
+  const given: Record<string, unknown> = {}, takes = [...command.takes ?? []];
+  const text = (value: string): string => {
+    if (value !== '-') return value;
+    if (stdin === null) throw new CommandError('- stands for what is piped in, and nothing is.');
+    return stdin;
+  };
+  for (let i = 0; i < rest.length; i++) {
+    const word = rest[i]!, flag = /^--([a-z][a-z0-9-]*)(?:=([\s\S]*))?$/u.exec(word);
+    if (flag) {
+      const name = flags.get(flag[1]!), field = name === undefined ? undefined : fields[name];
+      if (name === undefined) throw new CommandError(`tendril ${command.name} has no --${flag[1]}. ${usage()}`);
+      if (kindOf(field) === 'boolean' && flag[2] === undefined) { given[name] = true; continue; }
+      const value = flag[2] ?? rest[++i];
+      if (value === undefined) throw new CommandError(`--${flag[1]} needs a value. ${usage()}`);
+      const parsed = valueOf(`--${flag[1]}`, field, text(value)), had = given[name];
+      given[name] = Array.isArray(had) && Array.isArray(parsed) ? [...had as unknown[], ...parsed as unknown[]] : parsed;
+      continue;
+    }
+    const name = takes.shift()?.replace('?', '');
+    if (name === undefined) throw new CommandError(`${JSON.stringify(word)} is one argument too many. ${usage()}`);
+    given[name] = valueOf(name, fields[name], text(word));
+  }
+  if (Object.hasOwn(fields, 'page') && takes.includes('page?') && given.page === undefined && pageId !== null) given.page = pageId;
+  for (const name of [...takes.filter(at => !at.endsWith('?')), ...(command.fields ? [] : schema.required ?? [])]) {
+    if (given[name] === undefined && !FILLED.has(name) && !Object.hasOwn(command.sends ?? {}, name)) throw new CommandError(`${name} is missing. ${usage()}`);
+  }
+  const args: Record<string, unknown> = { ...command.sends, ...(command.asks ? command.asks(given) : given) };
+  if (Object.hasOwn(schema.properties, 'applicationId')) {
+    if (applicationId === null && schema.required?.includes('applicationId')) throw new CommandError(`tendril ${command.name} works on a page. Give the tool one as \`page\`; tendril page connected lists them.`, 'page_required');
+    if (applicationId !== null) args.applicationId = applicationId;
+  }
+  if (schema.required?.includes('operationId') && args.operationId === undefined) args.operationId = newId();
+  return { command, tool: command.tool, args };
+}

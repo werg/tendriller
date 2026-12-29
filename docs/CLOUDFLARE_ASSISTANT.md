@@ -65,6 +65,16 @@ service access to the private topics included in that OAuth grant. The public
   `mcp_tool_unported` / `source_unported`; run them on a local peer
   (`tendril mcp-stdio`).
 
+## Command tools (not listed yet)
+
+`read`, `change` and `manage` take a line of shell with `tendril` as one of its commands
+(`server/src/mcp-commands.ts`): `tendril data query items | jq length`. The commands are one table,
+`contract/tendril-commands.ts`; each belongs to one of the three tools, and calls the tool behind it with that
+tool's own scopes, rights and limits. What the page's shell has to run is cut out of the line at its top level
+(`contract/shell-line.ts`). `/mcp` answers these tools but does not list them until the server runs a page's shell:
+today a line can hold `tendril` commands only. `server/test/mcp-commands.public.test.ts` fails when a listed tool has
+neither a command nor a reason.
+
 ## Guides and conversation delivery
 
 Call `tendril_guide` with `topic: "start"` for the [MCP workflow](MCP_AGENT_GUIDE.md), `topic: "build"` to create a new app, or `topic: "connect"` to read this guide inside MCP. An empty `list_tendrils` means no assistant-connected apps exist for the linked account, not a missing plugin. All links use the connected `serviceOrigin`. For replies after this turn ends,

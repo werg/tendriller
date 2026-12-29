@@ -2,6 +2,7 @@ import { setAgentGrant } from '../src/agents';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.ts';
 import { beforeAll, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
+import type { CommandLineResult } from '../src/mcp-commands';
 import type { Env } from '../src/env';
 import { route } from '../src/router';
 import { base64url, challengeFor, oauthConfig, signAccessToken } from '../src/accounts/oauth-support';
@@ -688,6 +689,27 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(failure(await call('read_application_events', { cursor: 'nope' }))).toContain('cursor_invalid');
   const unknown = await call('call_application_command', { command: 'dropNotes', input: {}, operationId: 'hosted-drop' });
   expect(failure(unknown)).toContain('command_not_found');
+
+  // The same through the command tools, which find the one connected page by themselves
+  const line = async (tool: string, command: string, args: object = {}) => {
+    const { body, result, value } = await mcpCall(f.settings, issued.access_token, tool, { command, ...args });
+    return { ...value as unknown as CommandLineResult, isError: result?.isError, body: JSON.stringify(body) };
+  };
+  const all = await line('read', 'tendril data query notes && tendril page connected');
+  expect(all.exitCode, all.body).toBe(0);
+  expect(all.stdout.trim().split('\n').map((row: string) => JSON.parse(row))).toEqual([
+    expect.objectContaining({ value: [{ id: 'n1', text: 'from hosted MCP' }] }), expect.objectContaining({ applications: [expect.objectContaining({ pageId: f.page.id })] })]);
+  const piped = await line('change', "tendril data run putNote - <<<'{}' ; tendril data run putNote '{\"id\":\"n3\",\"text\":\"a line\"}' && tendril data query notes", { page: f.page.id });
+  expect(piped.stderr, piped.body).toContain('tendril os exec');
+  const saved = await line('change', 'tendril data run putNote - && tendril data query notes', { page: f.page.id, stdin: '{"id":"n3","text":"a line"}' });
+  expect(saved.stdout, saved.body).toContain('{"id":"n3","text":"a line"}');
+  expect(await line('read', 'tendril data run putNote {}')).toMatchObject({ isError: true, exitCode: 2, stderr: expect.stringContaining('change tool') });
+  expect(await line('read', 'tendril data query missing')).toMatchObject({ isError: true, exitCode: 1, stderr: expect.stringContaining('(') });
+  expect(await line('change', 'tendril source branch default main')).toMatchObject({ exitCode: 2, stderr: expect.stringContaining('manage tool') });
+  expect(await line('read', 'ls /mnt')).toMatchObject({ exitCode: 126, stderr: expect.stringContaining('tendril os exec') });
+  expect((await line('read', 'tendril page show', { page: 'aaaaaaaaaaaa' })).body).toContain('application_not_connected');
+  // Not offered before this server runs a page's shell
+  expect(names).not.toContain('change');
 
   // No plaintext at rest in the hosted device's state
   const leaked = await inDO(f.page.id, d => d.db.all<{ k: string; v: ArrayBuffer }>('SELECT k, v FROM mcp_store')

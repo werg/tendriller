@@ -88,6 +88,13 @@ export async function listConnected(env: Env, account: string, grantId: string, 
   return { applications, nextCursor: results.length > CONNECTED_PAGE_LIMIT ? (visible.at(-1)?.page_id ?? null) : null };
 }
 
+/** The page `pageId`, if this grant may use it. */
+export async function connectedPage(env: Env, account: string, grantId: string, pageId: string): Promise<ConnectedApp | null> {
+  const row = await env.ACCOUNTS.prepare(`${SELECT} AND t.id=?`).bind(grantId, account, pageId).first<Row>();
+  const known = row && await indexApplication(env, row);
+  return known ? appOf(known) : null;
+}
+
 /** The page an assistant names by its application id, connecting it there first when it may use the page and is new to it. */
 export async function resolveConnection(env: Env, account: string, grantId: string, applicationId: string): Promise<ConnectedApp & { handle: string; publicKey: string }> {
   const row = await env.ACCOUNTS.prepare(`${SELECT} AND ${APPLICATION}=?`)
