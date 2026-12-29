@@ -24,12 +24,13 @@ import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import { MemoryBytesStore, QuickJsSandbox, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { createOsFromBytes } from '@chronolog/wasm-os/browser';
-import { putWasiToolPackage } from './node_modules/@chronolog/wasm-os/dist/wasi-package.js';
+import { putBlobDag } from '@chronolog/peer-session/kernel';
+import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chronolog/wasm-os/dist/wasi-package.js';
 import { runPageShell } from './server/src/shell/run.ts';
 import { shellRunLane } from './server/src/shell/lane.ts';
 
 const bytesOf = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
-async function page(env, bytes, tools, lanes, name) {
+async function page(env, bytes, tools, image, lanes, name) {
   // Another version of the shell: the same one with an empty custom section
   const shellWasmBytes = name === 'old' ? Uint8Array.from([...bytes, 0, 1, 0]) : bytes;
   const lane = shellRunLane(env.SHELL_RUNNER);
@@ -43,17 +44,21 @@ async function page(env, bytes, tools, lanes, name) {
   const std = await seedStandardModules(app.cas);
   await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: { takesFrom: ['os/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
   const packages = {};
-  for (const [tool, text] of Object.entries(tools)) packages[tool] = (await putWasiToolPackage(app.cas, { name: tool, version: '1', wasmBytes: bytesOf(text), limits: { maxMemoryBytes: ${MAX_MEMORY_BYTES} }, prebuild: false })).ref;
+  for (const text of image.builds) await putBlobDag(app.cas, bytesOf(text), 'public');
+  for (const [tool, text] of Object.entries(tools)) {
+    const wasmBytes = bytesOf(text), limits = { maxMemoryBytes: ${MAX_MEMORY_BYTES} };
+    packages[tool] = (await putWasiToolPackage(app.cas, { name: tool, version: '1', wasmBytes, limits, builds: await pinnedWasiToolBuilds(image.index, wasmBytes, limits) })).ref;
+  }
   await createOsFromBytes(app, { name: 'dev', drive: 'vfs', shellWasmBytes, packages });
   return app;
 }
 export default {
   async fetch(request, env) {
-    const { shell, tools, runs } = await request.json();
+    const { shell, tools, image, runs } = await request.json();
     const bytes = bytesOf(shell), pages = {}, lanes = [];
     const answers = [];
     for (const together of runs) answers.push(...await Promise.all(together.map(async ([name, cmd, options]) => {
-      const app = await (pages[name] ??= page(env, bytes, tools, lanes, name));
+      const app = await (pages[name] ??= page(env, bytes, tools, image, lanes, name));
       try { return await runPageShell(app, { topic: 'os/dev', cmd, keep: true, timeoutMs: 20_000, ...options }); }
       catch (error) { return { error: String(error?.message ?? error), code: error?.code ?? null, stops: app.session.interruptedFolds.size }; }
     })));
@@ -104,8 +109,13 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   const shell = readFileSync(join(root, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')).toString('base64');
   // The programs that stand beside the shell in a page's image, as packages of its OS
   const tools = Object.fromEntries(Object.entries(PROGRAMS).filter(([name]) => name !== 'sh').map(([name, path]) => [name, readFileSync(join(root, 'node_modules', path)).toString('base64')]));
+  // jq, rg and fd come with the build that the image made of them, which is another than the runner's
+  const nix = join(root, 'node_modules/@chronolog/wasm-os-nixpkgs'), index = JSON.parse(readFileSync(join(nix, 'tool-builds.json'), 'utf8')) as { programs: Record<string, { tool: string; root: string }> };
+  const pinned = Object.values(index.programs).filter(({ tool }) => Object.hasOwn(tools, tool));
+  assert.deepEqual(pinned.map(({ tool }) => tool).sort(), ['fd', 'jq', 'rg']);
+  const image = { index, builds: pinned.map(({ root: hash }) => readFileSync(join(nix, 'artifacts/tool-builds', `${hash}.wasm`)).toString('base64')) };
   const ask = async (...runs: (readonly [page: string, cmd: string, options?: object])[][]): Promise<Answer[]> =>
-    await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ shell, tools, runs }) })).json() as Answer[];
+    await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ shell, tools, image, runs }) })).json() as Answer[];
 
   // Pipes, a file that stays, git, a subshell in the background
   const ran = (stdout: string, rest: Partial<Answer> = {}): Answer => ({ exitCode: 0, stdout, stderr: '', cwd: '/mnt', changes: false, files: [], kept: false, ...rest });
