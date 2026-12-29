@@ -9,6 +9,7 @@ import { linkBuiltPackages } from './lib/link-packages.ts';
 import './compile-program-sources.ts';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { build, transformSync, type BuildOptions, type Metafile, type Plugin } from 'esbuild';
+import { buildShellRunner } from './shell-programs.ts';
 import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.ts';
 import { groupChunks } from './lib/group-chunks.ts';
 import { pageRoots } from './lib/page-roots.ts';
@@ -1374,7 +1375,11 @@ async function buildEngine(): Promise<void> {
 export async function buildAll(): Promise<void> {
   await ensureDesktopAssets({ root });
   await buildPublicArtifacts();
-  if (!process.argv.includes('--artifacts-only')) await buildEngine();
+  if (!process.argv.includes('--artifacts-only')) {
+    await buildEngine();
+    // No source that a watch rebuilds for is in it but its own
+    if (!watching || !existsSync(join(dist, 'shell'))) await buildShellRunner(root, join(dist, 'shell'));
+  }
   console.log('Built core SDK, runtime and engine artifacts');
 }
 

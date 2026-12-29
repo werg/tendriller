@@ -126,6 +126,7 @@ export function deploymentConfig(plan: Pick<DeploymentPlan, 'worker' | 'service'
     ...durableObjectConfig(),
     d1_databases: [{ binding: 'ACCOUNTS', database_name: plan.database, database_id: databaseId, migrations_dir: 'migrations' }],
     r2_buckets: [{ binding: 'FILES', bucket_name: plan.bucket }],
+    services: [{ binding: 'SHELL_RUNNER', service: `${plan.worker}-shell`, entrypoint: 'ShellRunner' }],
     triggers: { crons: ['*/15 * * * *'] },
     ratelimits: ([
       ['CREATE_RATE', '101', 30], ['AGENT_RATE', '102', 300], ['PAGE_RATE', '107', 3000],

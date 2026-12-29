@@ -5,7 +5,7 @@
 //
 // Builds core/runtime/engine/tools, seals a fresh dist/manifest.json for HEAD,
 // applies remote D1 migrations, publishes immutable runtime assets to R2,
-// deploys the Worker, fills shared OS images, and runs live verification.
+// deploys the shell runner and the Worker, fills shared OS images, and runs live verification.
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -16,9 +16,9 @@ import { writeDeployConfig } from './deploy-config.ts';
 import { deploymentChannel } from './release-pins.ts';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const TARGETS: Record<'staging' | 'production', { config: string; deployConfig: string; url: string }> = {
-  staging: { config: 'server/wrangler.staging.jsonc', deployConfig: 'server/wrangler.staging.deploy.jsonc', url: 'https://staging.tendriller.dev' },
-  production: { config: 'server/wrangler.production.jsonc', deployConfig: 'server/wrangler.production.deploy.jsonc', url: 'https://tendriller.dev' },
+const TARGETS: Record<'staging' | 'production', { config: string; deployConfig: string; shell: string; url: string }> = {
+  staging: { config: 'server/wrangler.staging.jsonc', deployConfig: 'server/wrangler.staging.deploy.jsonc', shell: 'tendriller-staging-s11-shell', url: 'https://staging.tendriller.dev' },
+  production: { config: 'server/wrangler.production.jsonc', deployConfig: 'server/wrangler.production.deploy.jsonc', shell: 'tendriller-production-s11-shell', url: 'https://tendriller.dev' },
 };
 
 const { values, positionals } = parseArgs({
@@ -65,6 +65,8 @@ const deployed = writeDeployConfig(resolve(ROOT, target.config), {
 });
 console.log(`Wrote ${deployed.path}` + (channel ? ` (channel ${channel.logId.slice(0, 12)})` : ''));
 
+// The Worker binds its shell runner by name, so that is there first
+run('npx', ['wrangler', 'deploy', '--config', 'server/wrangler.shell.jsonc', '--name', target.shell]);
 run('npx', [
   'wrangler',
   'deploy',

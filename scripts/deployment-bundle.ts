@@ -14,7 +14,7 @@ import { ownedTempDir } from './lib/owned-temp-dir.ts';
 
 // The only paths a sealed deployment contains. runtime-release.json is a gitignored
 // build output that source-bundled Workers import.
-const paths = ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools', 'server/public', 'server/src/runtime-release.json'];
+const paths = ['dist/engine', 'dist/shell', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools', 'server/public', 'server/src/runtime-release.json'];
 /** Whether an archive entry belongs to the sealed deployment: one of `paths` or inside one. */
 export const isDeploymentPath = (path: string): boolean => !path.split('/').includes('..') &&
   paths.some(prefix => path === prefix || path.startsWith(prefix + '/'));

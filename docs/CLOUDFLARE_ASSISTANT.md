@@ -78,7 +78,7 @@ The rest of the line runs in the page's own Chronolog OS shell, cut out at the l
 connection's raw read right, or raw write right to keep anything, as `page_vfs_read` and `page_vfs_write` do.
 
 - **Where it runs:** in a Worker of its own, the `SHELL_RUNNER` binding (`server/src/shell/runner.ts`,
-  `scripts/shell-programs.ts`), because a Worker compiles no WebAssembly at run time and the shell's memory must not be a
+  `scripts/shell-programs.ts`, deployed with `server/wrangler.shell.jsonc`), because a Worker compiles no WebAssembly at run time and the shell's memory must not be a
   page's. `/mcp` lists the three tools only where that binding is set. Without it a line can hold `tendril` commands only.
 - **What it has:** the shell with its own commands (`ls`, `cat`, `find`, `sort`, `git`, `tar` and others) and grep, sed,
   awk, diff, cmp, patch, jq, rg, fd, tree, gzip, zip, unzip, base64, xxd and which. A page's other programs, Python,

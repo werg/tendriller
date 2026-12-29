@@ -413,7 +413,7 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.ts');
   const f = fixture(t);
   f.prepare();
-  for (const path of ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
+  for (const path of ['dist/engine', 'dist/shell', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
     mkdirSync(join(f.root, path), { recursive: true });
     writeFileSync(join(f.root, path, 'qualified.mjs'), `exact ${path} bytes`);
   }
@@ -473,7 +473,7 @@ test('sealing omits development runtime residue while restored-graph checks reje
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.ts');
   const f = fixture(t);
   f.prepare();
-  for (const path of ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
+  for (const path of ['dist/engine', 'dist/shell', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
     mkdirSync(join(f.root, path), { recursive: true });
     writeFileSync(join(f.root, path, 'bytes.mjs'), 'qualified');
   }

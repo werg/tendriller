@@ -18,6 +18,7 @@ interface WranglerConfigShape {
   d1_databases?: { binding: string; database_name: string }[];
   r2_buckets?: { binding: string; bucket_name: string }[];
   durable_objects: { bindings: { name: string; class_name: string }[] };
+  services?: { binding: string; service: string; entrypoint?: string }[];
   exports: Record<string, { type?: string; storage?: string; state?: string }>;
   env?: Record<string, { vars?: Record<string, string> }>;
 }
@@ -202,4 +203,16 @@ test('builtIdentity refuses a stale dist/manifest.json whose runtime does not ma
     sourceCommit: 'c'.repeat(40),
     compositionId: 'd'.repeat(64),
   });
+});
+
+test('each deployed Worker binds a shell runner of its own, which is deployed before it', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/service.yml', import.meta.url), 'utf8'), deploy = readFileSync(new URL('../deploy.ts', import.meta.url), 'utf8');
+  for (const stage of ['staging', 'production'] as const) {
+    const config = JSON.parse(readFileSync(new URL(`../../server/wrangler.${stage}.jsonc`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')) as WranglerConfigShape;
+    const service = `${config.name}-shell`;
+    assert.deepEqual(config.services, [{ binding: 'SHELL_RUNNER', service, entrypoint: 'ShellRunner' }]);
+    const runner = workflow.indexOf(`wrangler deploy --config server/wrangler.shell.jsonc --name ${service}\n`), worker = workflow.indexOf(`wrangler deploy --config server/wrangler.${stage}.deploy.jsonc`);
+    assert.ok(runner > 0 && runner < worker, `${stage}: the workflow deploys the shell runner first`);
+    assert.ok(deploy.includes(`shell: '${service}'`), `${stage}: scripts/deploy.ts deploys the shell runner`);
+  }
 });
