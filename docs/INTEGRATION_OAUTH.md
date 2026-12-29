@@ -38,7 +38,7 @@ Anyone can register anything, so a registration proves nothing about who made th
 - **Authentication:** PKCE S256 always, and a client secret when the app asks for `client_secret_basic` or `client_secret_post` (the default is `client_secret_basic`). The host keeps only the secret's SHA-256. An app with a secret may send it either way.
 - **Resource:** such an app may leave out `resource`, as Copilot Studio does; it then means this host's `/mcp`. Any other value is refused.
 - **Errors before consent:** shown on the host, never sent to the callback, so that a link here cannot be used to send people to another site.
-- **Limits:** `AUTH_RATE` holds per address. At most 5,000 registrations that nobody has signed in with are kept, each for 7 days; when there are more, the oldest go first, and new ones are refused only while all of them are under 15 minutes old. One that was used goes 90 days after its last use, once no sign-in with it is left.
+- **Limits:** `AUTH_RATE` holds per address. At most 5,000 registrations that nobody has signed in with are kept, each for 7 days; when there are more, the oldest go first, so no new one is ever refused for want of room. One that was used goes 90 days after its last use, once no sign-in with it is left.
 
 ## Configuration schema (`OAUTH_CONFIG_JSON`)
 

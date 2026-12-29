@@ -202,9 +202,14 @@ describe('an assistant that registers itself', () => {
     expect(left).toEqual(expect.arrayContaining([kept.client_id, 'used-new']));
     expect(left).not.toContain('unused-new');
     expect(await env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM integration_oauth_clients WHERE used_at IS NULL').first('n')).toBe(UNUSED_MAX);
-    // All of them only just made: none is taken from somebody who may be signing in
+    // All of them only just made, as when somebody keeps it full: a real assistant still registers, the oldest goes
     await env.ACCOUNTS.prepare('UPDATE integration_oauth_clients SET created_at=? WHERE used_at IS NULL').bind(Date.now()).run();
-    expect((await register(GEMINI)).status).toBe(429);
+    await env.ACCOUNTS.prepare('UPDATE integration_oauth_clients SET created_at=created_at-1000 WHERE id=?').bind(next.client_id).run();
+    const late = await registered(GEMINI), then = await ids();
+    expect(then).toContain(late.client_id);
+    expect(then).toEqual(expect.arrayContaining([kept.client_id, 'used-new']));
+    expect(then).not.toContain(next.client_id);
+    expect(await env.ACCOUNTS.prepare('SELECT COUNT(*) AS n FROM integration_oauth_clients WHERE used_at IS NULL').first('n')).toBe(UNUSED_MAX);
   });
 
   it('stays out where the operator closed it', async () => {
