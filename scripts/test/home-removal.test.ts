@@ -721,6 +721,31 @@ test('where several people approve, a new Home key they do not confirm is report
   assert.deepEqual(((await reopened.methods['homeRemoval.state']()) as { removals: unknown[] }).removals, []);
 });
 
+test('where several people approve, Try again pressed while Home goes on by itself still asks them once more', { timeout: 120_000 }, async () => {
+  const { world, phone, laptop, mine, lost, asked, remove } = await quorumPage();
+  await remove(laptop.app.publicKeyHex, lost.map(d => d.app.id));
+  const [first] = await asked();
+  await mine.app.sync();
+  await mine.app.withdrawProposal(first.proposalId);
+  await until(async () => (await asked()).length === 0, 'the proposal is gone');
+  await phone.app.close();
+  // Hold Home's own run at its first step on the page
+  const held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  world.state.before = async (method, id) => {
+    if (id !== 'pagepagepage' || method !== 'hold-devices') return;
+    world.state.before = null;
+    held.resolve();
+    await release.promise;
+  };
+  const reopened = await openHome(world, PHONE, phone.store);
+  await held.promise;
+  const pressed = reopened.methods['homeRemoval.continue'](laptop.app.publicKeyHex);
+  release.resolve();
+  await pressed;
+  const [second, ...more] = await asked();
+  assert.deepEqual([second !== undefined && second.proposalId !== first.proposalId, more.length], [true, 0]);
+});
+
 test('where several people approve, another removal while the new Home key waits puts another one to them', { timeout: 120_000 }, async () => {
   const { page, phone, laptop, mine, lost, others: [tablet], partner, logId, directory, registers, asked, remove } = await quorumPage([TABLET]);
   assert.deepEqual(states(await remove(laptop.app.publicKeyHex, lost.map(d => d.app.id), [tablet.page.app.id])), { pagepagepage: 'open: relink' });

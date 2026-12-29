@@ -72,7 +72,7 @@ export type SignOut = (device: string) => Promise<{
 }>;
 
 interface RemovalWork {
-  running: Promise<void> | null;
+  running: { readonly done: Promise<void>; readonly only: ReadonlySet<string> | null; readonly again: boolean } | null;
   home: RemovalView['home'];
   pages: Map<string, RemovalPage>;
   summaries: Map<string, PageAccessSummary>;
@@ -628,8 +628,13 @@ export function homeRemovalExtensions(
   /** Start or go on with a removal; one run a device at a time. */
   async function go(device: string, only: ReadonlySet<string> | null = null, again = true): Promise<void> {
     const at = progress(device);
-    at.running ??= run(device, only, again).finally(() => { at.running = null; });
-    return at.running;
+    // A run under way stands in for this one only if it goes through these pages and asks as much:
+    // Home's own run puts nothing to approvers again, so Try again waits for it and runs after it
+    const covers = (under: NonNullable<RemovalWork['running']>) => (under.again || !again)
+      && (under.only === null || (only !== null && [...only].every(id => under.only!.has(id))));
+    while (at.running && !covers(at.running)) await at.running.done.catch(() => {});
+    at.running ??= { done: run(device, only, again).finally(() => { at.running = null; }), only, again };
+    return at.running.done;
   }
 
   // Closed in the middle, Home goes on when it opens again: once, after everything a person waits for
