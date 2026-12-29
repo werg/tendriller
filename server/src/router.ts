@@ -18,8 +18,7 @@ import { routeGroupsApi } from "./groups/org-groups";
 import { dashboard } from "./accounts/keys";
 import { getAccountHomes } from "./home-tendrils";
 import { handleTeamsApiRoute, registerOfficialTemplate, routeDirectoryUrl, routeTeamInvite } from "./teams";
-import { accountLanding } from "./accounts/access";
-import { resolvePersonalHome } from "./steward";
+import { accountLanding, openHome } from "./accounts/access";
 import { routeAccountPagesApi } from "./accounts/pages-api";
 import { allocateFork, appConfig, forkSourceName } from "./owner-pages";
 import { requireWritesOpen } from "./service-state";
@@ -871,7 +870,7 @@ async function routeInner(
   if (path === "/dashboard/access" && req.method === "GET") {
     context?.waitUntil(syncReleaseBroadcasts(env).catch(() => {}));
   }
-  if (path === "/dashboard" || path.startsWith("/dashboard/")) return dashboard(req, env, url);
+  if (path === "/dashboard" || path.startsWith("/dashboard/")) return dashboard(req, env, url, context);
 
   if (path === "/home" && (req.method === "GET" || req.method === "HEAD")) {
     const session = env.ACCOUNTS ? await serviceSession(req, env, true, true).catch(() => null) : null;
@@ -883,7 +882,7 @@ async function routeInner(
     }
     const destination = (session.suspendedAt || session.deletingAt)
       ? "/dashboard"
-      : (await resolvePersonalHome(env, session.accountId)) ?? await accountLanding(env, session.accountId);
+      : (await openHome(env, session.accountId)) ?? await accountLanding(env, session.accountId);
     return new Response(null, {
       status: 302,
       headers: { Location: destination, "Cache-Control": "private, no-store", Vary: "Cookie" },
@@ -896,7 +895,8 @@ async function routeInner(
     return new Response(req.method === "HEAD" ? null : landingPage(publicBase(env), {
       signedIn: Boolean(session),
       email: session?.email ?? null,
-      homeUrl: homes?.account?.bare_url ?? null,
+      // While its setup waits, `/home` opens Home with what finishes it
+      homeUrl: homes?.account ? (session?.accessMode === 'setting-up' ? '/home' : homes.account.bare_url) : null,
     }), {
       headers: {
         "Content-Type": "text/html; charset=utf-8",
