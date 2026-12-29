@@ -251,6 +251,9 @@ async function connect() {
     // A read view answers `query`
     live = createLiveView(current as unknown as Parameters<typeof createLiveView<SessionView>>[0], createSessionReader() as unknown as Parameters<typeof createLiveView<SessionView>>[1], { pauseWhenHidden: true, onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${(error as Error).message}. The last snapshot stays on screen.`; } });
     live.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); render(snapshot); });
+    // Page options, Agents & MCP: the owner connects an assistant to this page
+    void import('@tendriller/kit/helpers/hosted-mcp').then(({ enableHostedMcp }) => { if (!shutDown) hostedMcp = enableHostedMcp({ session: opened }); })
+      .catch(error => console.error('Connecting an assistant is not available', error));
     watchPresence(session);
     await mountChat();
     route();
@@ -265,8 +268,9 @@ async function connect() {
 route();
 closeTicker = tickRelativeTimes();
 void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) render(saved as NonNullable<typeof shown>); });
+let hostedMcp: ReturnType<typeof import('@tendriller/kit/helpers/hosted-mcp').enableHostedMcp> | undefined;
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; hostedMcp?.close(); closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().catch(() => {}); });
 window.tendril?.local?.onClose?.(shutdown);
