@@ -626,6 +626,9 @@ const boot = async () => {
   }
   // Anything the person opens or starts: the fork scene's warm (below) yields to it
   let yieldSceneWarm = () => {};
+  let yields = 0;
+  // The same warm, started without waiting for quiet
+  let warmSceneNow = () => {};
 
   async function submitLocalProcBatch(
     updates: Parameters<DesktopContext['submitLocalProcBatch']>[0],
@@ -2652,7 +2655,8 @@ const boot = async () => {
         detail: { accepted: Boolean(result?.outcomes?.every(o => o?.outcome === 'accepted')), status: proc?.status ?? null } });
     },
   });
-  yieldSceneWarm = () => forkSceneWarm.yieldTo();
+  yieldSceneWarm = () => { yields++; forkSceneWarm.yieldTo(); };
+  warmSceneNow = () => forkSceneWarm.now();
   // Someone about to start it warms it at once
   for (const target of [$('launch-demo'), ...document.querySelectorAll('[data-scene="fork"]')]) {
     for (const type of ['pointerenter', 'focus', 'touchstart']) target?.addEventListener(type, () => forkSceneWarm.now(), { passive: true });
@@ -3377,7 +3381,16 @@ const boot = async () => {
       topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic as (pid?: string) => string, vfsTopic: 'vfs',
     });
     admissionCache = createAdmissionCache(session);
-    shellWarmer = createShellWarmer({ session, savesData, onError: backgroundError });
+    shellWarmer = createShellWarmer({
+      session, savesData, onError: backgroundError,
+      // A terminal's first line waits for the shell, and its first Python for what the fork scene's
+      // warm fetches. Unless the person has started something meanwhile, that warm follows at once
+      runAhead: async branch => {
+        const before = yields;
+        await os.run('true', { preview: true, branch: await (branch as ReturnType<typeof ensureLocalSandboxBranch>) as unknown as NonNullable<Parameters<DesktopOs['run']>[1]>['branch'] });
+        if (yields === before) warmSceneNow();
+      },
+    });
     prefetchProcess = createProcessPrefetcher(session, { savesData, onError: backgroundError });
     // Owner/admin inline Welcome copy editor backed by admin-only /system/welcome-copy.json (vfs:admin_only).
     if ($('welcome')) {

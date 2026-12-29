@@ -164,7 +164,7 @@ if (values.help) {
   process.exit(0);
 }
 
-const targetUrl = new URL(values.url);
+let targetUrl = new URL(values.url);
 const rttMs = Number(values.rtt);
 const downBps = Math.round((Number(values['down-mbps']) * 1024 * 1024) / 8);
 const upBps = Math.round((Number(values['up-mbps']) * 1024 * 1024) / 8);
@@ -829,8 +829,40 @@ async function runStage(name: string, fn: () => Promise<ActionResult>): Promise<
   }
 }
 
+/**
+ * The page the peers meet on. A page that opens as a private VM (the public demo does) is not
+ * shared by its address: its visitor makes a Shared VM from it, and the peers open that one.
+ */
+async function sharedPage(url: URL): Promise<URL> {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.goto(url.href, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, null, { timeout: 90_000 });
+    if (await page.evaluate(() => document.documentElement.dataset.osMode === 'shared')) return url;
+    await page.locator('#welcome-close').click({ timeout: 3_000 }).catch(() => {});
+    await page.locator('#sb-session').click();
+    const share = page.locator('#session-share');
+    if (await share.isVisible().catch(() => false)) await share.click();
+    else await page.locator('#session-switch-vm').click();
+    await page.locator('#shared-rooms-dialog').waitFor({ state: 'visible', timeout: 15_000 });
+    const popup = context.waitForEvent('page', { timeout: 30_000 });
+    await page.locator('#sr-launch').click();
+    const vm = await popup;
+    await page.locator('.sr-invite-result a', { hasText: 'Enter Shared VM' }).first().waitFor({ timeout: 120_000 });
+    await vm.waitForFunction(() => performance.getEntriesByName('desktop.session-ready').length > 0, null, { timeout: 90_000 });
+    const shared = new URL(vm.url());
+    shared.hash = '';
+    return shared;
+  } finally {
+    await context.close();
+  }
+}
+
 try {
   // 1. Cold multi-browser arrival
+  targetUrl = await sharedPage(targetUrl);
+  report.config.url = targetUrl.href;
   for (let i = 0; i < peerCount; i++) {
     peers.push(await openInstrumentedPeer(browser, `peer${i + 1}`));
   }

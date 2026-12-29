@@ -17,17 +17,29 @@ const warn = (error: unknown, operation: string) => console.warn(operation, erro
  * once a terminal mounts, pre-spawn the nested `chronolog-reducer:run` Worker without
  * running a command or taking the OS's turn.
  */
-export function createShellWarmer({ session, savesData, isHidden = () => document.hidden, onError = warn }: {
+export function createShellWarmer({ session, savesData, isHidden = () => document.hidden, onError = warn, runAhead = null }: {
   session: WarmSession;
   savesData: () => boolean;
   isHidden?: () => boolean;
   onError?: (error: unknown, operation: string) => unknown;
+  /** Does on `branch` what a first line waits for, writing nothing. */
+  runAhead?: ((branch: unknown) => Promise<unknown>) | null;
 }) {
   let prefetchStarted = false;
+  let ranAhead = false;
   let workerWarmStarted = false;
   let pendingWarm: (() => void) | null = null;
-  function warm(_branch: unknown = null, { prefetchOnly = false } = {}) {
+  function warm(branch: unknown = null, { prefetchOnly = false } = {}) {
     if (isHidden() || savesData()) return;
+    // A browser's first line waits while programs are downloaded and rewritten for it to pause and be
+    // metered. Running them ahead does that while the person reads; this browser keeps the results
+    if (runAhead && branch && !prefetchOnly && !ranAhead) {
+      ranAhead = true;
+      void runAhead(branch).catch(error => {
+        ranAhead = false;
+        onError(error, 'Running ahead of the terminal');
+      });
+    }
     if (!prefetchStarted) {
       prefetchStarted = true;
       void session.extensions.call('os.prefetchShell', [{ warmWorker: false }]).catch(error => {
