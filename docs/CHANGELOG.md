@@ -26,6 +26,22 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-29-no-image-generation"></a>
+
+### 2026-12-29 · [Breaking] Page AI no longer generates images
+
+Core `0.3.0-rc.17` · Slug `2026-12-29-no-image-generation` · Changelog only
+
+`ai.image()` and `POST /_tendril/ai/image` are gone. Chat, decisions, embeddings and speech to text stay, and chat still reads images.
+
+Gone:
+
+- `image()` of `createPageAi()`, and the type `PageAiImageInput`.
+- `POST /_tendril/ai/image`.
+- `imageModel` in the account action `page.ai.configure`, and the `image` task and models in the Page AI settings.
+
+Reference: [/docs/AI_COMPUTE.md](https://tendriller.dev/docs/AI_COMPUTE.md)
+
 <a id="2026-12-28-namlu-support-off"></a>
 
 ### 2026-12-28 · [Breaking] Namlu support is off

@@ -54,9 +54,6 @@ export interface HostedUnitEstimateInput {
   readonly outputTokens?: number;
   readonly inputChars?: number;
   readonly outputChars?: number;
-  readonly imageWidth?: number;
-  readonly imageHeight?: number;
-  readonly imageSteps?: number;
   readonly audioBytes?: number;
 }
 
@@ -82,19 +79,6 @@ export function estimateWorkersAiCostUsd(input: HostedUnitEstimateInput): number
     return (inTok / 1_000_000) * rate.inputPerM + (outTok / 1_000_000) * rate.outputPerM;
   }
 
-  if (input.task === "image") {
-    const width = Math.max(256, Math.min(1024, input.imageWidth ?? 1024));
-    const height = Math.max(256, Math.min(1024, input.imageHeight ?? 1024));
-    const tiles = Math.max(1, Math.ceil(width / 512) * Math.ceil(height / 512));
-    const steps = Math.max(1, Math.min(20, input.imageSteps ?? 4));
-    if (input.modelId === "@cf/black-forest-labs/flux-1-schnell") {
-      // Published Cloudflare pricing: $0.0000528/tile + $0.0001056/step (~$0.00063 at 1024x1024, 4 steps)
-      return tiles * 0.0000528 + steps * 0.0001056;
-    }
-    // Heavier diffusion models (e.g. lucid-origin / flux-2-dev): conservative $0.015 base scaled by tiles
-    return Math.max(0.012, tiles * 0.004 + steps * 0.0006);
-  }
-
   if (input.task === "embed") {
     const rate = EMBED_MODEL_RATES[input.modelId] ?? FALLBACK_EMBED_RATE_PER_M;
     const inTok = Math.max(
@@ -118,6 +102,5 @@ export function estimateWorkersAiCostUsd(input: HostedUnitEstimateInput): number
 export function computeHostedAiUnits(input: HostedUnitEstimateInput): number {
   if (input.provider !== "workers-ai") return 0;
   const costUsd = estimateWorkersAiCostUsd(input);
-  const minUnits = input.task === "image" && input.modelId !== "@cf/black-forest-labs/flux-1-schnell" ? 2 : 1;
-  return Math.max(minUnits, Math.ceil(costUsd / MAX_COGS_USD_PER_UNIT));
+  return Math.max(1, Math.ceil(costUsd / MAX_COGS_USD_PER_UNIT));
 }

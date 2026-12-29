@@ -41,8 +41,6 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
       { provider: "workers-ai" as const, modelId: "@cf/openai/gpt-oss-120b", task: "chat" as const, inputTokens: 80_000, outputTokens: 4_000 },
       { provider: "workers-ai" as const, modelId: "@cf/qwen/qwen3-30b-a3b-fp8", task: "chat" as const, inputTokens: 32_000, outputTokens: 2_000 },
       { provider: "workers-ai" as const, modelId: "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", task: "chat" as const, inputTokens: 16_000, outputTokens: 4_000 },
-      { provider: "workers-ai" as const, modelId: "@cf/black-forest-labs/flux-1-schnell", task: "image" as const, imageWidth: 1024, imageHeight: 1024, imageSteps: 4 },
-      { provider: "workers-ai" as const, modelId: "@cf/leonardo/lucid-origin", task: "image" as const, imageWidth: 1024, imageHeight: 1024, imageSteps: 8 },
       { provider: "workers-ai" as const, modelId: "@cf/baai/bge-m3", task: "embed" as const, inputTokens: 16_000 },
       { provider: "workers-ai" as const, modelId: "@cf/openai/whisper-large-v3-turbo", task: "audio" as const, audioBytes: 4 * 1024 * 1024 },
       { provider: "workers-ai" as const, modelId: "@cf/unknown/expensive-model", task: "chat" as const, inputTokens: 50_000, outputTokens: 4_000 },
@@ -60,7 +58,6 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
     // Normal 4k/1k gpt-oss-120b call = 1 unit; giant 80k/4k call scales up proportionally (4 units)
     expect(computeHostedAiUnits(scenarios[0]!)).toBe(1);
     expect(computeHostedAiUnits(scenarios[1]!)).toBe(4);
-    expect(computeHostedAiUnits(scenarios[4]!)).toBe(1); // FLUX.1 Schnell is ~$0.00063 -> 1 unit
 
     // BYOK always charges 0 hosted units
     expect(computeHostedAiUnits({
@@ -72,7 +69,7 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
     })).toBe(0);
   });
 
-  it("gates enabling to Pro/Team, runs Workers AI chat/decide/image/embed/audio via kit helper, enforces daily caps & Paranoid, and supports 0-unit BYOK", { timeout: 60_000 }, async () => {
+  it("gates enabling to Pro/Team, runs Workers AI chat/decide/embed/audio via kit helper, enforces daily caps & Paranoid, and supports 0-unit BYOK", { timeout: 60_000 }, async () => {
     const h = await create();
     const base = h.page_url.endsWith("/") ? h.page_url : `${h.page_url}/`;
     const origin = new URL(base).origin;
@@ -96,9 +93,6 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
     await app.setOpenRole("writer");
 
     const aiMock = vi.fn(async (model: string, input: Record<string, unknown>) => {
-      if (model.includes("flux")) {
-        return new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3]);
-      }
       if (model.includes("bge")) {
         const texts = (input.text as string[]) ?? [];
         return { data: texts.map(() => [0.1, 0.2, 0.3, 0.4]) };
@@ -173,8 +167,8 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
           enabled: true,
           provider: "workers-ai",
           callerPolicy: "owner_only",
-          dailyUnitCap: 10,
-          tasks: { chat: true, decide: true, image: true, embed: true, audio: true },
+          dailyUnitCap: 9,
+          tasks: { chat: true, decide: true, embed: true, audio: true },
         }),
       }), env);
       expect(putRes.status, await putRes.clone().text()).toBe(200);
@@ -185,8 +179,8 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
         available: true,
         provider: "workers-ai",
         callerPolicy: "owner_only",
-        dailyUnitCap: 10,
-        remainingToday: 10,
+        dailyUnitCap: 9,
+        remainingToday: 9,
       });
 
       // 1. Structured JSON chat (1 unit)
@@ -229,30 +223,24 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
         quality: { type: "score", score: 8.5 },
       });
 
-      // 3. Flux image generation (1 unit)
-      const imgOut = await kit.image({ prompt: "Warm botanical icon of a sprouting tendril", width: 512, height: 512 });
-      expect(imgOut.ok).toBe(true);
-      expect(imgOut.unitsCharged).toBe(1);
-      expect(String(imgOut.dataUrl).startsWith("data:image/png;base64,")).toBe(true);
-
-      // 4. Embeddings for sqlite-vec (1 unit)
+      // 3. Embeddings for sqlite-vec (1 unit)
       const embOut = await kit.embed(["chronolog", "tendriller"]);
       expect(embOut).toMatchObject({ ok: true, dimensions: 4, unitsCharged: 1 });
       expect(embOut.embeddings).toHaveLength(2);
 
-      // 5. Audio transcription (1 unit)
+      // 4. Audio transcription (1 unit)
       const audioOut = await kit.transcribe(new Uint8Array([1, 2, 3, 4, 5]), { mimeType: "audio/webm" });
       expect(audioOut).toMatchObject({ ok: true, text: "Buy oat milk and apples.", language: "en", unitsCharged: 1 });
 
-      // 6. Large 64k-input / 4k-output call scales proportionally (4 units -> protects margin!)
+      // 5. Large 64k-input / 4k-output call scales proportionally (4 units -> protects margin!)
       const bigOut = await kit.json({ prompt: "BIG_CONTEXT_TEST" });
       expect(bigOut.unitsCharged).toBe(4);
 
-      // Total billed so far = 1 (json) + 1 (stream) + 1 (decide) + 1 (image) + 1 (embed) + 1 (audio) + 4 (big) = 10 units
+      // Total billed so far = 1 (json) + 1 (stream) + 1 (decide) + 1 (embed) + 1 (audio) + 4 (big) = 9 units
       const entAfter = await getAccountEntitlements(env, h.account!);
-      expect(entAfter.usage.cloudAgentTurns).toBe(10);
+      expect(entAfter.usage.cloudAgentTurns).toBe(9);
 
-      // Daily cap (10/10) is now reached -> next call is blocked with 429!
+      // Daily cap (9/9) is now reached -> next call is blocked with 429!
       await expect(kit.embed(["over daily cap"])).rejects.toMatchObject({
         status: 429,
         code: "page_ai_daily_cap_exceeded",
@@ -297,21 +285,13 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
             headers: { "Content-Type": "application/json" },
           });
         }
-        if (u.endsWith("/images/generations")) {
-          return new Response(JSON.stringify({ data: [{ b64_json: "iVBORw0KGgo=" }] }), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
-        }
         throw new Error(`Unexpected BYOK fetch URL: ${u}`);
       });
 
       const beforeByokUsage = (await getAccountEntitlements(env, h.account!)).usage.cloudAgentTurns;
       const byokEmbed = await kit.embed(["hello byok"]);
       expect(byokEmbed).toMatchObject({ ok: true, provider: "openai-compatible", isByok: true, unitsCharged: 0, dimensions: 3 });
-      const byokImage = await kit.image({ prompt: "BYOK mountain sketch" });
-      expect(byokImage).toMatchObject({ ok: true, provider: "openai-compatible", isByok: true, unitsCharged: 0 });
-      expect(fetchSpy).toHaveBeenCalledTimes(2);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
       // Confirm 0 hosted units were billed for BYOK calls!
       expect((await getAccountEntitlements(env, h.account!)).usage.cloudAgentTurns).toBe(beforeByokUsage);
 

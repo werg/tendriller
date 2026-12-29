@@ -28,7 +28,6 @@ import {
   runChatComputeStream,
   runDecideCompute,
   runEmbedCompute,
-  runImageCompute,
   type PageAiResultEnvelope,
 } from "./compute";
 import {
@@ -67,7 +66,6 @@ function toSummary(row: ConfigJoinRow): PageAiConfigSummary {
     models: {
       chat: row.default_chat_model,
       decide: row.default_decide_model,
-      image: row.default_image_model,
       embed: row.default_embed_model,
       audio: row.default_audio_model,
     },
@@ -120,7 +118,6 @@ export interface UpsertPageAiConfigInput {
   models?: unknown;
   chatModel?: unknown;
   decideModel?: unknown;
-  imageModel?: unknown;
   embedModel?: unknown;
   audioModel?: unknown;
   tasks?: unknown;
@@ -176,7 +173,6 @@ export async function upsertPageAiConfig(
   const modelsObj = isPlainObject(input.models) ? input.models : {};
   const chatModel = validateTaskModel(provider, "chat", input.chatModel ?? modelsObj.chat);
   const decideModel = validateTaskModel(provider, "decide", input.decideModel ?? modelsObj.decide);
-  const imageModel = validateTaskModel(provider, "image", input.imageModel ?? modelsObj.image);
   const embedModel = validateTaskModel(provider, "embed", input.embedModel ?? modelsObj.embed);
   const audioModel = validateTaskModel(provider, "audio", input.audioModel ?? modelsObj.audio);
   const tasks = parsePageAiTasks(input.tasks);
@@ -188,14 +184,13 @@ export async function upsertPageAiConfig(
 
   await env.ACCOUNTS.prepare(
     `INSERT INTO page_ai_configs
-      (page_id, account_id, enabled, provider, default_chat_model, default_decide_model, default_image_model, default_embed_model, default_audio_model, tasks_json, caller_policy, daily_unit_cap, allow_model_override, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (page_id, account_id, enabled, provider, default_chat_model, default_decide_model, default_embed_model, default_audio_model, tasks_json, caller_policy, daily_unit_cap, allow_model_override, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(page_id) DO UPDATE SET
        enabled = excluded.enabled,
        provider = excluded.provider,
        default_chat_model = excluded.default_chat_model,
        default_decide_model = excluded.default_decide_model,
-       default_image_model = excluded.default_image_model,
        default_embed_model = excluded.default_embed_model,
        default_audio_model = excluded.default_audio_model,
        tasks_json = excluded.tasks_json,
@@ -205,7 +200,7 @@ export async function upsertPageAiConfig(
        updated_at = excluded.updated_at`,
   ).bind(
     pageId, accountId, enabled, provider,
-    chatModel, decideModel, imageModel, embedModel, audioModel,
+    chatModel, decideModel, embedModel, audioModel,
     JSON.stringify(tasks), callerPolicy, dailyUnitCap, allowModelOverride, now, now,
   ).run();
 
@@ -284,8 +279,6 @@ function normalizeTaskSlug(slug: string): PageAiTaskKind | null {
     case "chat": return "chat";
     case "decide":
     case "classify": return "decide";
-    case "image":
-    case "images": return "image";
     case "embed":
     case "embeddings": return "embed";
     case "audio":
@@ -308,7 +301,6 @@ function configuredModelForTask(config: PageAiConfigRecord, task: PageAiTaskKind
   switch (task) {
     case "chat": return config.default_chat_model;
     case "decide": return config.default_decide_model;
-    case "image": return config.default_image_model;
     case "embed": return config.default_embed_model;
     case "audio": return config.default_audio_model;
   }
@@ -316,7 +308,7 @@ function configuredModelForTask(config: PageAiConfigRecord, task: PageAiTaskKind
 
 /**
  * Unified page handler for `GET /_tendril/ai` and `POST /_tendril/ai/:task`.
- * Stateless, harness-independent LLM / decision / image / embedding / audio compute.
+ * Stateless, harness-independent LLM / decision / embedding / audio compute.
  */
 export async function handlePageAi(
   t: Tendril,
@@ -386,14 +378,12 @@ export async function handlePageAi(
       effectiveProviders: {
         chat: effectiveProviderForTask(row, "chat"),
         decide: effectiveProviderForTask(row, "decide"),
-        image: effectiveProviderForTask(row, "image"),
         embed: effectiveProviderForTask(row, "embed"),
         audio: effectiveProviderForTask(row, "audio"),
       },
       models: {
         chat: row.default_chat_model,
         decide: row.default_decide_model,
-        image: row.default_image_model,
         embed: row.default_embed_model,
         audio: row.default_audio_model,
       },
@@ -403,7 +393,7 @@ export async function handlePageAi(
 
   const task = taskSlug ? normalizeTaskSlug(taskSlug) : null;
   if (!task) {
-    throw new HttpError(404, "unknown_ai_task", "Use /_tendril/ai/chat, /decide, /image, /embed, or /transcribe.");
+    throw new HttpError(404, "unknown_ai_task", "Use /_tendril/ai/chat, /decide, /embed, or /transcribe.");
   }
   if (!tasks[task]) {
     throw new HttpError(403, "task_disabled", `The "${task}" AI task is disabled on this tendril.`);
@@ -494,9 +484,6 @@ export async function handlePageAi(
         break;
       case "decide":
         result = await runDecideCompute(execCtx, body, req.signal);
-        break;
-      case "image":
-        result = await runImageCompute(execCtx, body, req.signal);
         break;
       case "embed":
         result = await runEmbedCompute(execCtx, body, req.signal);

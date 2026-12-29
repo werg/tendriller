@@ -10,13 +10,12 @@ import {
   type CloudAgentProviderId,
 } from "../cloud-agents/types";
 
-export type PageAiTaskKind = "chat" | "decide" | "image" | "embed" | "audio";
+export type PageAiTaskKind = "chat" | "decide" | "embed" | "audio";
 export type PageAiCallerPolicy = "owner_only" | "members" | "visitors";
 
 export interface PageAiTasks {
   chat: boolean;
   decide: boolean;
-  image: boolean;
   embed: boolean;
   audio: boolean;
 }
@@ -24,7 +23,6 @@ export interface PageAiTasks {
 export const DEFAULT_PAGE_AI_TASKS: Readonly<PageAiTasks> = Object.freeze({
   chat: true,
   decide: true,
-  image: true,
   embed: true,
   audio: true,
 });
@@ -32,7 +30,6 @@ export const DEFAULT_PAGE_AI_TASKS: Readonly<PageAiTasks> = Object.freeze({
 export const DEFAULT_PAGE_AI_MODELS = Object.freeze({
   chat: DEFAULT_WORKERS_AI_MODEL,
   decide: "@cf/zai-org/glm-4.7-flash",
-  image: "@cf/black-forest-labs/flux-1-schnell",
   embed: "@cf/baai/bge-m3",
   audio: "@cf/openai/whisper-large-v3-turbo",
 });
@@ -61,10 +58,6 @@ export const PAGE_AI_CURATED_MODELS: readonly PageAiModelCatalogEntry[] = Object
   { task: "decide", provider: "workers-ai", id: "@cf/zai-org/glm-4.7-flash", name: "GLM 4.7 Flash Classifier (Workers AI)", units: 1, note: "Fast structured choice/bool/score decisions" },
   { task: "decide", provider: "workers-ai", id: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout Classifier (Workers AI)", units: 1, note: "Multimodal & text triage" },
   { task: "decide", provider: "workers-ai", id: "@cf/openai/gpt-oss-120b", name: "GPT-OSS 120B Decision (Workers AI)", units: 1, note: "High-accuracy complex routing & rubric scoring" },
-  // Image Generation
-  { task: "image", provider: "workers-ai", id: "@cf/black-forest-labs/flux-1-schnell", name: "FLUX.1 Schnell (Workers AI)", units: 1, note: "Default · fast high-quality image generation (1 unit)" },
-  { task: "image", provider: "workers-ai", id: "@cf/leonardo/lucid-origin", name: "Lucid Origin (Workers AI)", units: 2, note: "Stylized illustrations & UI graphics (2 units)" },
-  { task: "image", provider: "openai", id: "gpt-image-1", name: "GPT Image 1 (BYOK)", units: 0, note: "OpenAI · 0 hosted units" },
   // Embeddings (for sqlite-vec hybrid search)
   { task: "embed", provider: "workers-ai", id: "@cf/baai/bge-m3", name: "BGE-M3 1024-dim (Workers AI)", units: 1, note: "Default · multilingual dense embeddings for sqlite-vec" },
   { task: "embed", provider: "workers-ai", id: "@cf/baai/bge-small-en-v1.5", name: "BGE Small EN 384-dim (Workers AI)", units: 1, note: "Compact 384-dim English embeddings" },
@@ -81,7 +74,6 @@ export interface PageAiConfigRecord {
   readonly provider: CloudAgentProviderId;
   readonly default_chat_model: string;
   readonly default_decide_model: string;
-  readonly default_image_model: string;
   readonly default_embed_model: string;
   readonly default_audio_model: string;
   readonly tasks_json: string;
@@ -101,7 +93,6 @@ export interface PageAiConfigSummary {
   readonly models: {
     readonly chat: string;
     readonly decide: string;
-    readonly image: string;
     readonly embed: string;
     readonly audio: string;
   };
@@ -176,7 +167,6 @@ export function parsePageAiTasks(raw: unknown): PageAiTasks {
   return {
     chat: bool("chat"),
     decide: bool("decide"),
-    image: bool("image"),
     embed: bool("embed"),
     audio: bool("audio"),
   };
