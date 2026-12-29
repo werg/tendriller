@@ -78,6 +78,7 @@ import { checkPageSource, readPageSource } from './shell/page-check';
 import { buildRelease, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack } from './shell/page-publish';
 import { publishingHost, readConfiguration, releaseUrl, requirePublishingAllowed } from './publishing-host';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
+import { fault, knownCode } from './mcp-errors';
 import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
 interface McpConnectionRow {
@@ -107,12 +108,12 @@ const MATERIALIZE_WAIT_MS = 10_000;
 
 type Bound = LogApplicationSession & { command(name: string, input?: unknown, options?: { operationId?: string }): Promise<LogOperation>; query(name: string, input?: unknown): Promise<{ revision: unknown; value: unknown }> };
 
-function mapApplicationError(error: unknown, kind: 'command' | 'query', name: string): Error {
+export function mapApplicationError(error: unknown, kind: 'command' | 'query', name: string): Error {
   if (error instanceof HttpError) return error;
   if (isStopError(error)) return error; // `hosted` words it
-  const message = error instanceof Error ? error.message : String(error);
-  const code = error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string'
-    ? (error as { code: string }).code : '';
+  const code = knownCode(error);
+  if (code === null) return fault(error);
+  const message = (error as Error).message;
   if (kind === 'command' && (code === 'UNKNOWN_COMMAND' || message.startsWith('UNKNOWN_COMMAND'))) {
     return new HttpError(404, 'command_not_found', `Unknown command "${name}".`);
   }
@@ -313,6 +314,8 @@ async function runSql(app: LogApplicationSession, method: string, params: Record
     if (method === 'query_sql' && /not authorized|authorization denied|readonly/i.test(msg)) {
       throw new HttpError(403, 'sql_read_only', 'query_sql only permits read-only SQL queries.');
     }
+    // The SQL engine's words arrive as the program's (`reducer:crash: …`)
+    if (knownCode(err) === null) throw fault(err);
     throw new HttpError(400, method === 'query_sql' ? 'sql_query_failed' : 'conflicts_query_failed', msg);
   }
 }
@@ -358,8 +361,9 @@ async function runSource(t: Tendril, app: LogApplicationSession, method: string,
     return method.startsWith('source_upstream') ? await withHostedUpstreams(t.env, t.ctx, runTool) : await runTool();
   } catch (error) {
     if (error instanceof HttpError) throw error;
-    const code = (error as { code?: unknown }).code;
-    throw new HttpError(409, typeof code === 'string' && /^[a-z][a-z0-9_:]{0,63}$/u.test(code) ? code : 'source_failed', error instanceof Error ? error.message : String(error));
+    const code = knownCode(error);
+    if (code === null) throw fault(error);
+    throw new HttpError(409, /^[a-z][a-z0-9_:]{0,63}$/u.test(code) ? code : 'source_failed', (error as Error).message);
   }
 }
 
@@ -478,7 +482,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
       VALUES(?,?,?,?,?,?,?,?,1)
       ON CONFLICT(page_id,grant_id) DO UPDATE SET handle=excluded.handle,public_key=excluded.public_key,label=excluded.label,picked=1`)
       .bind(t.tid, grantId, accountId, applicationId, handle, publicKey, label, now).run();
-    await noteAssistantChoice(t.env, t.tid, grantId, false);
+    await noteAssistantChoice(t, grantId, false);
     return json({ connected: true, grant_id: grantId, agent_id: `mcp:${grantId}`, handle, bio, public_key: publicKey, label, capabilities }, 201);
   }
 
@@ -490,7 +494,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
       throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');
     }
     // First, so that no call connects it again meanwhile
-    await noteAssistantChoice(t.env, t.tid, grantId, true);
+    await noteAssistantChoice(t, grantId, true);
     forgetConnection(t, grantId, { by: `owner:${accountId}` });
     return json({ disconnected: true, grant_id: grantId });
   }
@@ -625,7 +629,10 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       let bound: Bound | null = null;
       if (definition) {
         try { bound = bindApplicationSession(app as never, definition) as unknown as Bound; }
-        catch (error) { throw new HttpError(409, 'definition_invalid', error instanceof Error ? error.message : String(error)); }
+        catch (error) {
+          if (knownCode(error) === null) throw fault(error);
+          throw new HttpError(409, 'definition_invalid', (error as Error).message);
+        }
       }
       let outside = method === 'describe_application' ? null : notLetIn(t, app);
       // A device of the owner that has the page open hands over the keys in a moment

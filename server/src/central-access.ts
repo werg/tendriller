@@ -22,6 +22,7 @@
 // also holds for a page that became theirs later (claimed, or back from a team). A page's own switch
 // still turns it on for that page, for as long as the page is that person's.
 
+import { noteCentralChoice } from './assistant-access';
 import { branded } from './brand';
 import { HttpError, json, readJson } from './http';
 import { homeInboxKey } from './home-tendrils';
@@ -65,6 +66,15 @@ interface CentralRecord {
 /** The keyring the host keeps, while it keeps one. */
 const keyringOfRecord = (r: CentralRecord | null): HostKeyring | null => r?.state === 'on' && r.secret && r.logId ? { secretHex: r.secret, saltHex: r.logId } : null;
 const record = (t: Tendril): CentralRecord | null => t.db.get<CentralRecord | null>(RECORD_KEY, null);
+
+/** Whether the page's owner turned the host's key off for this very page (not: for their whole account). */
+export function centralTurnedOff(t: Tendril): boolean {
+  const current = record(t);
+  return current?.state === 'off' && !current.byAccount;
+}
+
+/** After the choice changed where nobody waits for it: tell the index (assistant-access.ts). */
+const tellChoice = (t: Tendril): void => t.ctx.waitUntil(noteCentralChoice(t).catch((error: unknown) => { console.error('page choice not indexed', t.tid, error); }));
 
 /** Whether the page log can carry central access: it has key groups and trusts the host's sign-ins; `signInEnters`: some get a role by signing in alone. */
 async function eligibility(t: Tendril): Promise<{ logId: string; private: boolean; paranoid: boolean; signInEnters: boolean } | null> {
@@ -161,10 +171,11 @@ export async function centralAccessStatus(t: Tendril): Promise<{
  * keyring from the log, rotating the page keys) or on again (a fresh keyring the owner's device admits).
  */
 export async function setCentralAccess(t: Tendril, on: boolean): Promise<void> {
-  if (!on) { t.db.set(RECORD_KEY, { state: 'off' } satisfies CentralRecord); forgetKeyringSession(t); return; }
+  if (!on) { t.db.set(RECORD_KEY, { state: 'off' } satisfies CentralRecord); forgetKeyringSession(t); await noteCentralChoice(t); return; }
   const current = record(t);
   if (current?.state === 'off') t.db.del(RECORD_KEY);
   await centralAccessOffer(t, { chosen: true });
+  await noteCentralChoice(t);
 }
 
 /**
@@ -190,6 +201,7 @@ export function endSignInKey(t: Tendril): boolean {
   if (!before || signInLinksOpen(t)) return false;
   t.db.set(RECORD_KEY, { state: 'off', ...before } satisfies CentralRecord);
   forgetKeyringSession(t);
+  tellChoice(t);
   return true;
 }
 
@@ -233,7 +245,9 @@ function forgetCentralAccess(t: Tendril): void {
 
 /** Forget that central access was turned off: it is offered again, as on a new page. */
 export function forgetCentralChoice(t: Tendril): void {
-  if (record(t)?.state === 'off') t.db.del(RECORD_KEY);
+  if (record(t)?.state !== 'off') return;
+  t.db.del(RECORD_KEY);
+  tellChoice(t);
 }
 
 /** Whether the host holds a secret that opens this page; one its owner lets it keep only until Home opens the page goes here too. */
@@ -253,7 +267,7 @@ export function forgetCentralKey(t: Tendril): void {
 export function noteCentralAuthority(t: Tendril, after: Pick<AuthorityRegisters, 'revoked'>, before?: object): void {
   const current = record(t);
   if (!current?.secret || !current.keyring) return;
-  if (after.revoked.has(principalOfSubject(deviceSubjectOf(current.keyring)))) { t.db.set(RECORD_KEY, { state: 'off' } satisfies CentralRecord); forgetKeyringSession(t); return; }
+  if (after.revoked.has(principalOfSubject(deviceSubjectOf(current.keyring)))) { t.db.set(RECORD_KEY, { state: 'off' } satisfies CentralRecord); forgetKeyringSession(t); tellChoice(t); return; }
   // A change that only took people away (a roster member's removal reaching every team page) leaves
   // no one needing a key: no delivery, and no keyring boot to check that on each page
   if (before && onlyWithdrewImportedGrants(before, after)) return;

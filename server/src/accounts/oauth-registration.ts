@@ -15,9 +15,9 @@ import { openClient, registeredItself, shownName } from './oauth-open-clients';
 import { base64url, oauthJson, randomToken, reject, type OAuthClient, type OAuthConfig } from './oauth-support';
 
 const BODY_BYTES = 16 * 1024, BODY_MS = 5000, CALLBACKS_MAX = 10, DAY = 86_400_000;
-/** Registrations nobody has signed in with: how many are kept, for how long, and for how long at least when there are more. */
+/** Registrations nobody has signed in with: how many are kept, and for how long. */
 export const UNUSED_MAX = 5000;
-const UNUSED_MS = 7 * DAY, UNUSED_LEAST_MS = 15 * 60_000;
+const UNUSED_MS = 7 * DAY;
 /** A registration somebody did sign in with goes this long after its last use, once no sign-in of it is left. */
 const USED_MS = 90 * DAY;
 /** Apps that take people back by a link of their own. Any program can claim such a link, so only those known to need it. */
@@ -68,15 +68,13 @@ export async function register(req: Request, env: Env, config: OAuthConfig): Pro
   const place = callbackPlace(config, first)!;
   const name = shownName(asked.client_name, place === 'app' ? 'an unnamed app' : place);
   const id = 'reg_' + base64url(crypto.getRandomValues(new Uint8Array(16))), secret = method === 'none' ? null : randomToken(), now = Date.now();
-  const results = await env.ACCOUNTS.batch([
-    // So many that nobody used: the oldest make room, but none that a person may be signing in with just now
-    env.ACCOUNTS.prepare(`DELETE FROM integration_oauth_clients WHERE used_at IS NULL AND created_at<? AND id IN (
-      SELECT id FROM integration_oauth_clients WHERE used_at IS NULL ORDER BY created_at DESC LIMIT -1 OFFSET ?)`).bind(now - UNUSED_LEAST_MS, UNUSED_MAX - 1),
-    env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_clients(id,name,redirect_uris,auth_method,secret_hash,created_at)
-      SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM integration_oauth_clients WHERE used_at IS NULL)<?`)
-      .bind(id, name, JSON.stringify(redirectUris), method, secret === null ? null : await sha256Hex(secret), now, UNUSED_MAX),
+  await env.ACCOUNTS.batch([
+    // So many that nobody used: the oldest make room. Nobody is refused, or filling this would shut every real client out
+    env.ACCOUNTS.prepare(`DELETE FROM integration_oauth_clients WHERE id IN (
+      SELECT id FROM integration_oauth_clients WHERE used_at IS NULL ORDER BY created_at DESC LIMIT -1 OFFSET ?)`).bind(UNUSED_MAX - 1),
+    env.ACCOUNTS.prepare('INSERT INTO integration_oauth_clients(id,name,redirect_uris,auth_method,secret_hash,created_at) VALUES(?,?,?,?,?,?)')
+      .bind(id, name, JSON.stringify(redirectUris), method, secret === null ? null : await sha256Hex(secret), now),
   ]);
-  if (results[1]?.meta.changes !== 1) reject('temporarily_unavailable', 'Too many assistants are registering; try again in a few minutes', 429);
   return oauthJson({
     client_id: id, client_id_issued_at: Math.floor(now / 1000), ...(secret === null ? {} : { client_secret: secret, client_secret_expires_at: 0 }),
     client_name: name, redirect_uris: redirectUris, token_endpoint_auth_method: method,
