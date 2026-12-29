@@ -861,7 +861,10 @@ test('a copy of a page that has run processes opens: what only the family bindin
   // A new copy reads its parent's public programs from the parent's address
   t.mock.method(globalThis, 'fetch', parentHost.fetchAs(null));
   const forks = forkExtensions(parent.app, { configuration: { page_url: `${BASE}/` } }).methods;
-  const add = (page: TestPage, topic: string, text: string) => page.app.write(topic, 'add', { command: 'add', arguments: { text } }).then(sent => sent.finalized()).then(done => assert.equal(done.outcome, 'accepted', `${topic}: ${done.rejectionCode}`));
+  const add = async (page: TestPage, topic: string, text: string) => {
+    const done = await (await page.app.write(topic, 'add', { command: 'add', arguments: { text } })).finalized();
+    assert.equal(done.outcome, 'accepted', `${topic}: ${done.rejectionCode}`);
+  };
   await add(parent, 'notes', 'kept in the copy');
   // A warm template and a process, each a topic of its own under the family
   for (const topic of ['proc-tree/tpl-python', 'proc-tree/sh-1']) await add(parent, topic, 'ran here');
