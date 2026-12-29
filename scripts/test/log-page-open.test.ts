@@ -63,6 +63,39 @@ test('a device that kept the page opens without the log service and catches up i
   for (const s of [again, second]) await s.app.close();
 });
 
+test('a returning visitor without an account opens a public page without the log service', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const open = (store: MemoryBytesStore, fetch: typeof globalThis.fetch) =>
+    openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch, builtins, syncIntervalMs: 0 });
+  const owner = await open(new MemoryBytesStore(), host.fetchAs('acct:owner'));
+  assert.deepEqual(await owner.background, { failures: [] });
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
+
+  // The first visit has nothing to show yet, so it waits for the service
+  const visitorStore = new MemoryBytesStore();
+  const early = gate(host.fetchAs(null));
+  const arriving = open(visitorStore, early.fetch);
+  assert.equal(await settle(arriving, 1_500), 'waiting', 'a first visit waits for the log service');
+  early.open();
+  const visit = await arriving;
+  assert.equal(visit.joined, false);
+  assert.deepEqual(await visit.background, { failures: [] });
+  await visit.app.close();
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'later' } })).finalized();
+
+  const held = gate(host.fetchAs(null));
+  const opening = open(visitorStore, held.fetch);
+  assert.equal(await settle(opening, 10_000), 'opened', 'a visitor who kept the page never waits on the log service');
+  const again = await opening;
+  assert.equal(again.joined, false);
+  assert.deepEqual((again.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept'], 'it shows what it kept at once');
+  held.open();
+  assert.deepEqual(await again.background, { failures: [] });
+  assert.deepEqual((again.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept', 'later']);
+  for (const s of [again, owner]) await s.app.close();
+});
+
 test('a new device syncs and joins before the open returns', { timeout: 120_000 }, async () => {
   const host = pageHost();
   const builtins = createBuiltinRuntime();
