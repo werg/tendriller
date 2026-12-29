@@ -110,7 +110,12 @@ connection's raw read right, or raw write right to keep anything, as `page_vfs_r
   is kept after that.
 - **Limits:** 20 seconds a run, and 48 MB for each program. A run that ends without an answer changes nothing: it is
   tried before it is written to the page's log.
-- **A new page** has a shell once somebody has opened it in a browser.
+- **A new page** that an assistant made begins with its first `tendril source commit`, which has the page's `tendril.json`
+  (`server/src/hosted-page-log.ts`). The connection's device makes the page's log and hands it to the owner's account in
+  the log's first fact, with the keys sealed for the host's central access and the owner's Home. It gives the source and
+  the releases their programs, and is a writer that publishes from then on. So the page can be published before anybody
+  opened it. Its other topics get their programs, and the page its shell, once its owner has it open.
+  Without a Home and with central access off, nobody else could open the page, so its owner opens it first.
 
 ## Guides and conversation delivery
 

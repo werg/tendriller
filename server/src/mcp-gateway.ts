@@ -146,7 +146,7 @@ const tools = [
     }, []),
   tool('archive_page', 'Archive a page to free an active-page slot. Nothing is deleted on any device; the page stays listed and can be restored.',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
-  tool('create_page', 'Create a new Tendriller page owned by the linked account. Returns the new page id and URL. Every assistant connected to the account may use the page, those connected later too.',
+  tool('create_page', 'Create a new Tendriller page owned by the linked account. Returns the new page id and URL. Its first source commit, with its tendril.json, begins the page. Every assistant connected to the account may use the page, those connected later too.',
     'tendrils:create', {
       name: { type: 'string', minLength: 1, maxLength: 100, description: 'Display name for the new page.' },
       publicRead: { type: 'boolean', description: 'When true, allow signed-out visitors to read the page.' },

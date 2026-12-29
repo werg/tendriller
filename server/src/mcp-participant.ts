@@ -17,7 +17,7 @@ import type { LogApplicationSession, LogOperation } from '@chronolog/peer-sessio
 import type { BytesStore } from '@chronolog/peer-session';
 import { readHistoryEvents } from '../../contract/history-events.ts';
 import { activeGrant } from './accounts/oauth-data';
-import { forgetConnection, noteAssistantChoice, pageAssistants, requireAssistantPageRoom } from './assistant-access';
+import { assistantLogAccounts, forgetConnection, noteAssistantChoice, pageAssistants, requireAssistantPageRoom } from './assistant-access';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, validAgentBio, validAgentHandle } from './agent-grants';
@@ -26,7 +26,8 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { unbase64url } from './mcp-crypto';
 import type { UpstreamContext } from '../../contract/source-upstreams.ts';
 import { withHostedUpstreams } from './source-upstreams';
-import { hostedReducerSandbox, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
+import { startHostedPageLog } from './hosted-page-log';
+import { hostedReducerSandbox, NO_LOG, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, missingFileApproval, rawAccessAllowed, validComputerInput, writtenFiles } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.ts';
 import { allPublic, readersOf } from '../../contract/topic-readers.ts';
@@ -397,6 +398,12 @@ function notLetIn(t: Tendril, app: LogApplicationSession): string | null {
   return 'The assistant waits for the keys of this page. A device of its owner hands them over while the page is open there; then try again.';
 }
 
+/** The `tendril.json` of a commit's `patch`, if it has one that reads. */
+function committedManifest(patch: unknown): Record<string, unknown> | null {
+  const text = isPlainObject(patch) ? patch['tendril.json'] : null;
+  try { const read: unknown = JSON.parse(String(text)); return isPlainObject(read) ? read : null; } catch { return null; }
+}
+
 async function settleWithin(op: LogOperation, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -605,7 +612,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   const definition = pageDefinition(t) as ApplicationDefinition | null;
   /** Run `work` with this connection's session on the page log, bound to the page's definition. */
   const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>, programs = false, held: HeldSignals | null = null): Promise<T> => {
-    if (pageLogId(t) === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
+    const starts = pageLogId(t) === null && method === 'source_commit';
+    if (pageLogId(t) === null && !starts) throw new HttpError(409, 'application_uninitialized', NO_LOG);
     const ensureCurrent = () => {
       const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
         'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', conn.grant_id);
@@ -627,7 +635,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
       if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
       try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
-    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held }).catch(error => { throw namedError(error); });
+    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
+      ...(starts ? { start: async (identity, accountId) => startHostedPageLog(t, identity, accountId, { manifest: committedManifest(params.patch), assistants: await assistantLogAccounts(t) }) } : {}) }).catch(error => { throw namedError(error); });
   };
 
   if (method === 'agents_list') {

@@ -45,7 +45,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'page errors', does: 'read', tool: 'page_errors', about: 'List errors of the last two minutes from browsers that have the page open. Have somebody open the page, then ask.' },
   { name: 'page publish', does: 'change', tool: 'page_publish', takes: ['branch?'], about: 'Build the page from its source and publish it for everyone who visits. `page publish preview` publishes the source branch preview beside it.' },
   { name: 'page rollback', does: 'change', tool: 'page_rollback', takes: ['revision?'], about: 'Give visitors an earlier release again, the one before the current one when none is named.' },
-  { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], about: 'Make a page.' },
+  { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], about: 'Make a page. Commit its source next, with a tendril.json, then `tendril page check` and `tendril page publish`.' },
   { name: 'page restore', does: 'change', tool: 'restore_page', takes: ['page?'], about: 'Bring an archived page back.' },
   { name: 'page pin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: true }, about: 'Keep a page from being archived by itself.' },
   { name: 'page unpin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: false }, about: 'Take the pin off again.' },

@@ -9,6 +9,7 @@ import { cachedGenesis } from './log-authority';
 import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import type { BytesStore } from '@chronolog/peer-session';
+import type { LogPrincipalIdentity } from '@chronolog/peer-session/log-service';
 import {
   LogApplicationSession,
   MemoryBytesStore,
@@ -18,6 +19,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { centralKeysForJoin } from './central-access';
+import { finishHostedPageLog } from './hosted-page-log';
 import { HttpError } from './http';
 import { asBytes } from './bytes';
 import { bytesToHex, sealHostedKeys, sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
@@ -42,6 +44,9 @@ export interface HostedConnection {
   readonly public_key: string;
   readonly wrapped_keys: ArrayBuffer | Uint8Array;
 }
+
+/** What an assistant is told of a page that has no log. */
+export const NO_LOG = 'Nothing was put on this page yet. An assistant begins a page that an assistant made with its first commit: tendril source commit, with its tendril.json. Any other page begins when its owner opens it once.';
 
 /** Storage key of the in-flight hosted run marker (`enterHostedRun`). */
 const HOSTED_RUN_KEY = 'hosted_run';
@@ -233,14 +238,16 @@ export async function withHostedLogSession<T>(
     watchdogMs,
     programs = false,
     held = null,
+    start,
   }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void>; withdrawPresence?: boolean; watchdogMs?: number;
     /** Whether `work` runs programs of the page, which the shell runner does. */
     programs?: boolean;
     /** The signals `work` hears. Without it, none that were sent before it began. */
-    held?: HeldSignals | null } = {},
+    held?: HeldSignals | null;
+    /** Starts the page's log where it has none, as the connection's device (hosted-page-log.ts). */
+    start?: ((identity: LogPrincipalIdentity, accountId: string) => Promise<void>) | undefined } = {},
 ): Promise<T> {
-  const logId = pageLogId(t);
-  if (logId === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
+  if (pageLogId(t) === null && !start) throw new HttpError(409, 'application_uninitialized', NO_LOG);
   const aad = `${t.tid}:${applicationId}:${row.grant_id}`;
   const material = await unsealHostedKeys(wrapPrivateKey, wrapPublicKey, asBytes(row.wrapped_keys), aad);
   if (material.signingPublicKey !== row.public_key) {
@@ -250,6 +257,9 @@ export async function withHostedLogSession<T>(
   const signingSeed = parseHex(normalizeSigningSeedHex(material.signingSeedHex));
   const identity = createLogIdentity({ signingSeed, wrapSeed: wrapPrivateKey.slice() });
   signingSeed.fill(0);
+  await start?.(identity, accountId);
+  const logId = pageLogId(t);
+  if (logId === null) throw new HttpError(409, 'application_uninitialized', NO_LOG);
   const context = (key: string) => `${t.tid}:${logId}:${row.grant_id}:${row.public_key}:device:${key}`;
 
   // The device's state, unsealed into RAM in parallel
@@ -304,6 +314,7 @@ export async function withHostedLogSession<T>(
       await keys.store();
       if (keys.lockboxes.length > 0) await app.sync();
     }
+    await finishHostedPageLog(t, app, accountId);
     // A tool reads the page's data: a new device's checkpoint, read in the background, included
     await app.caughtUp();
     const value = await work(withStops(app), store);

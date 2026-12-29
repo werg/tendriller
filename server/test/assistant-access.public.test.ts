@@ -19,7 +19,7 @@ import { pageOwnerExtensions } from '../../session/log-admission.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
 import { create, inDO, type Handle } from './helpers';
-import { close, enter, homeAndPage, open, ownerOf, texts, until, write, type Device, type Person } from './helpers/alone';
+import { close, enter, homeAndPage, homeOf, open, ownerOf, texts, until, write, type Device, type Person } from './helpers/alone';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
 const CLIENTS = { chatgpt: 'https://chatgpt.com/cb', helper: 'https://helper.example/cb' } as const;
@@ -132,6 +132,38 @@ describe('a page an assistant made', () => {
     await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account=? WHERE id=?').bind(nextOwner, made.id).run();
     expect(await pagesOf(next)).toEqual([]);
     expect(await pagesOf(maker)).toEqual([]);
+  });
+
+  it('is begun, published and handed over by it, with nobody opening the page first', { timeout: 120_000 }, async () => {
+    const h = await create(), owner = ownerOf(h), home = await homeOf(h, owner);
+    const maker = await connect(owner, 'picked'), other = await connect(owner, 'picked', { client: 'helper' });
+    const made = (await maker.tool('create_page', { name: 'Shopping' })).value as { id: string; application: { id: string } }, applicationId = made.application.id;
+    await configured(made.id);
+    await buildsIn(made.id);
+    // Nothing is there to read, and it is told how the page begins
+    expect((await maker.tool('source_log', { applicationId })).error).toContain('tendril source commit');
+    const commit = committer(maker, applicationId), manifest = { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shopping' }) };
+    expect((await maker.tool('source_commit', { applicationId, ref: 'refs/heads/main', message: 'x', patch: { 'index.html': 'x' }, operationId: 'o' })).error).toContain('manifest_missing');
+    expect(await inDO(made.id, t => pageLogId(t))).toBeNull();
+    await commit('milk', 'main', manifest);
+    const published = await maker.tool('page_publish', { applicationId });
+    expect(published.error).toBeNull();
+    expect(published.value).toMatchObject({ ok: true });
+
+    // The page is its owner's: their device opens it with nobody else there, and reads what was published
+    const { page_url } = await inDO(made.id, t => ({ page_url: t.mainPageUrl() }));
+    const page = await open(await enter({ ...h, id: made.id, page_url }, owner), { sandbox: hostedReducerSandbox() });
+    expect((await page.background).failures).toEqual([]);
+    expect(await capturePrivateReleases(page.app).then(({ releases }) => releases.flatMap(r => r.files).map(f => new TextDecoder().decode(f.bytes)).join())).toContain('milk');
+    const regs = () => registersOf(page.app)!, assistant = `mcp:${maker.grant}`;
+    expect([accountRoleOf(regs(), owner.account), accountRoleOf(regs(), assistant), page.app.can('admit', page.app.members().find(m => m.accountId === assistant)!.principalHex)]).toEqual(['owner', 'writer', false]);
+    expect(publishingRights(regs(), `acct:${assistant}`).lacking).toEqual([]);
+    // Another assistant of the account was let in as the page began
+    expect((await other.tool('source_log', { applicationId })).value.commits).toHaveLength(1);
+    // And its maker goes on
+    await commit('bread');
+    expect((await maker.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
+    await close(page); await close(home);
   });
 
   it('stays closed while it is archived or a team’s, and counts toward the pages of the plan', async () => {
