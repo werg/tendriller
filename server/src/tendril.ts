@@ -21,10 +21,12 @@ import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
 import { cloudAgentToolRequest, mcpRequest } from './mcp-participant';
+import { assistantRequest, assistantsWaiting, noteAssistantChoice } from './assistant-access';
 import { endEventSubscriptions, nextEventDeadline, runPageEvents } from './mcp-events';
 import { acceptWaitSocket, isWaitSocket, WAIT_HEADER } from './mcp-wait-hold';
 import { bootstrapStewardPage } from './steward';
 import { handleUpstreamNotify, handleUpstreamSubscribe, readPublicUpstreamHead, registerDefaultUpstreamWatch } from './upstream-hints';
+import { deleteHostedDevice } from './mcp-log-session';
 import { requireWritesOpen } from './service-state';
 import { addActivity, pruneActivity } from './activity';
 import { handleAgent } from './agent';
@@ -493,6 +495,7 @@ export class Tendril extends DurableObject<Env> {
       if (isArchived(this) && (kind === 'mcp' || kind === 'mcp-wait' || (kind === 'hub' && url.pathname === '/hub/stream/open'))) throw archivedError(this);
       if (kind === 'hub' && req.method === 'POST') return await this.handleHubStream(req, url);
       if (kind === 'mcp-wait') return await acceptWaitSocket(this, req, url);
+      if (kind === 'mcp' && req.method === 'POST' && url.pathname !== '/mcp') return await assistantRequest(this, req, url.pathname);
       if (kind === 'mcp' && req.method === 'POST') { const response = await mcpRequest(this, req); noteActivity(this); return response; }
       if (kind === 'agent-grant') return await handleAgentGrants(this, req, url);
       if (kind === 'org-departure' && req.method === 'POST') {
@@ -513,6 +516,7 @@ export class Tendril extends DurableObject<Env> {
           }
           return json(summary);
         }
+        if (url.pathname === "/account/assistants-waiting" && req.method === "GET") return json({ accounts: await assistantsWaiting(this) });
         if (url.pathname === "/account/host-key" && (req.method === "GET" || req.method === "DELETE")) return pageHostKey(this, req);
         if (url.pathname === "/account/subdomain" && req.method === "POST") {
           const body = await readJson(req, 4096);
@@ -644,12 +648,14 @@ export class Tendril extends DurableObject<Env> {
           const by = typeof body.by === "string" && body.by.trim() ? body.by.trim().slice(0, 120) : `owner:${accountId}`;
           this.transaction(() => {
             this.db.run("DELETE FROM mcp_connections WHERE grant_id = ?", grantId);
+            deleteHostedDevice(this, grantId);
             endEventSubscriptions(this, grantId);
             reconcilePrimaryAgent(this);
             addActivity(this, { kind: "mcp_disconnected", summary: `Disconnected hosted MCP @${existing.handle}`, by });
             this.afterCommit(() => notifyRosterChanged(this));
           });
-          await this.env.ACCOUNTS.prepare("DELETE FROM mcp_connections WHERE page_id = ? AND grant_id = ?").bind(this.tid, grantId).run();
+          // `with_access`: it lost all the account's pages, not this one (assistant-access.ts `setPageAccess`)
+          if (body.with_access !== true) await noteAssistantChoice(this.env, this.tid, grantId, true);
           return json({ ok: true, disconnected: grantId });
         }
         if (url.pathname.startsWith("/account/log/")) {

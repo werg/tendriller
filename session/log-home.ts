@@ -34,6 +34,9 @@ import type { ProposedKeyring } from './log-home-relink.ts';
 import { HOME_GUARDIAN_ENTRY, homeGuardianExtensions, homeGuardianRoutes } from './log-home-guardians.ts';
 import type { HomeGuardianRoutes } from './log-home-guardians.ts';
 export { homeGuardianRoutes };
+import { assistantsRoute, letAssistantsIn } from './log-assistants.ts';
+import type { AssistantsAnswer, AssistantsRoute } from './log-assistants.ts';
+export { assistantsRoute };
 import { homeFacetsExtensions } from './log-home-facets.ts';
 import { completeRecoveryWithKeyring, recoveryStatus, setGuardians } from './log-recovery.ts';
 import type { GuardiansInput } from './log-recovery.ts';
@@ -215,6 +218,7 @@ export interface HomeExtensionsOptions {
   pages?: HomePageRoutes | null;
   central?: CentralAccessRoute | null;
   hostKeys?: HostKeysRoute | null;
+  assistants?: AssistantsRoute | null;
   roster?: LogServiceApi | null;
   guardians?: HomeGuardianRoutes | null;
   ensureZkSeatWasm?: (() => Promise<void>) | null;
@@ -423,6 +427,7 @@ async function passkeyCipher(prf: string | null | undefined, logId: string, enro
  * (`_tendril/account/recovery-backup`); `pages` (`homePageRoutes(base)`) reaches the account's
  * pages' logs through Home; `central` (`centralAccessRoute(...)`) is Home's own central access;
  * `hostKeys` (`hostKeysRoute(base)`) is the account's choice whether the host keeps keys at all;
+ * `assistants` (`assistantsRoute(base)`) names the pages where a connected assistant waits to be let in;
  * `roster` (`rosterDelegationSource(base)`) reaches the team's roster log on an organization's Home
  * (Home's own log follows it, set up as Home opens, session/log-page.ts), so Home's sheet turns
  * following it on for a page along with Home's list.
@@ -436,6 +441,7 @@ export function homeExtensions(
     pages = null,
     central = null,
     hostKeys = null,
+    assistants = null,
     roster: rosterSource = null,
     guardians: guardianRoute = null,
     ensureZkSeatWasm = null,
@@ -1065,6 +1071,36 @@ export function homeExtensions(
     } finally { now?.fill(0); }
   }
 
+  /**
+   * Let the account's connected assistants in on the pages they may use, as each page's Home keyring.
+   * Home looks once after an assistant was connected or given more; a page that did not answer is
+   * tried again the next time, and one Home does not manage (`unlinked`) lets them in as its owner
+   * opens it.
+   */
+  async function letIn(): Promise<{ letIn: number; unlinked: string[]; failed: { id: string; message: string }[] }> {
+    if (!assistants) throw refused('ASSISTANTS_UNAVAILABLE', 'This is not available here.');
+    const unlinked: string[] = [], failed: { id: string; message: string }[] = [];
+    let count = 0, grants: readonly string[] = [], after: string | null | undefined = '';
+    do {
+      const { grants: unseen = [], pages: waiting = [], next }: AssistantsAnswer = await assistants({ after });
+      grants = after === '' ? unseen : grants;
+      for (const { id, accounts } of waiting) {
+        try {
+          const done = await actOn(id, ({ page }) => letAssistantsIn(page, accounts));
+          if (typeof done === 'number') count += done;
+        } catch (error) {
+          const { code, message } = error as { code?: string; message?: string };
+          if (code === 'HOME_PAGE_UNLINKED' || code === 'HOME_PAGE_PARANOID') unlinked.push(id);
+          else failed.push({ id, message: String(message ?? error).slice(0, 300) });
+        }
+      }
+      after = next;
+    } while (after);
+    if (grants.length && !failed.length) await assistants({ grants });
+    return { letIn: count, unlinked, failed };
+  }
+  let lettingIn: ReturnType<typeof letIn> | null = null;
+
   /** One run at a time. */
   let leaving: { readonly whole: ReturnType<typeof leave>; readonly forgotten: ReturnType<typeof leave> } | null = null;
   function leaveHost({ wait = false } = {}) {
@@ -1254,6 +1290,7 @@ export function homeExtensions(
       },
       /** The host keeps no key from now on (`leave`): answers once it holds none, or with `wait` once every page has its new keys. */
       'hostKeys.leave': (options?: { wait?: boolean }) => leaveHost(options),
+      'homeAssistants.letIn': () => (lettingIn ??= letIn().finally(() => { lettingIn = null; })),
       /**
        * Link a page to Home: a new secret for its log (or the one Home keeps for it at the same
        * origin), kept in Home's access group. The page's administrator enrolls the keyring it derives.
@@ -1335,7 +1372,7 @@ export function homeExtensions(
       ...removal.access,
       'recovery.setup': 'write', 'recovery.clear': 'write', 'recovery.complete': 'write',
       'homeCentral.status': 'read', 'homeCentral.set': 'write',
-      'hostKeys.status': 'read', 'hostKeys.leave': 'write',
+      'hostKeys.status': 'read', 'hostKeys.leave': 'write', 'homeAssistants.letIn': 'write',
       'homeDevices.roster': 'read', 'admission.removeHomeDevice': 'write',
       'homeDelegation.publish': 'write', 'homeDelegation.status': 'read', 'homeDelegation.failure': 'read', 'homeDelegation.behind': 'read',
       'homeRecovery.methods': 'read', 'homeRecovery.settled': 'read', 'homeRecovery.open': 'read', 'homeRecovery.openHosted': 'read', 'homeRecovery.openPasskey': 'read',

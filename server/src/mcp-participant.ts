@@ -17,6 +17,7 @@ import type { LogApplicationSession, LogOperation } from '@chronolog/peer-sessio
 import type { BytesStore } from '@chronolog/peer-session';
 import { readHistoryEvents } from '../../contract/history-events.ts';
 import { activeGrant } from './accounts/oauth-data';
+import { noteAssistantChoice, pageAssistants, requireAssistantPageRoom } from './assistant-access';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, reconcilePrimaryAgent, validAgentBio, validAgentHandle } from './agent-grants';
@@ -45,6 +46,7 @@ import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type Mcp
 import { pageLogId, pageLogParanoid } from './log-service';
 import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
+import { publicBase } from './urls';
 import { notifySetupChanged } from './setup-watch';
 import type { Tendril } from './tendril';
 import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
@@ -379,6 +381,18 @@ function recipientKeys(t: Tendril, to: unknown): string[] {
   });
 }
 
+/** How long a call waits for the page's keys before it says that they are missing. */
+const KEYS_WAIT_MS = 4_000;
+/** Why an assistant that may use the page can't read it yet, or null: nobody who governs the page has let it in, or handed it the keys. */
+function notLetIn(t: Tendril, app: LogApplicationSession): string | null {
+  if (!app.can('read')) {
+    return `This page has not let the assistant in yet. It does as soon as the owner opens their Home (${publicBase(t.env)}/home) or this page once; then try again.`;
+  }
+  const groups = app.session.authority?.latest().registers.groups;
+  if (!app.status.awaitingKeys || !groups?.size || [...groups].some(([group, { currentEpoch }]) => app.session.getGroupKey(group, currentEpoch) !== null)) return null;
+  return 'The assistant waits for the keys of this page. A device of its owner hands them over while the page is open there; then try again.';
+}
+
 async function settleWithin(op: LogOperation, ms: number) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -395,17 +409,10 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
 
   if (sub === 'mcp/grants' && m === 'GET') {
     const oauth = await mcpOAuth(t.env);
-    const grants = oauth
-      ? (await t.env.ACCOUNTS.prepare(`SELECT id,client_id,scope,wrap_public_key,created_at,expires_at
-          FROM integration_oauth_grants WHERE account_id=? AND resource=? AND revoked_at IS NULL AND expires_at>?
-          ORDER BY created_at DESC LIMIT 50`).bind(accountId, oauth.resource, Date.now()).all<{
-            id: string; client_id: string; scope: string; wrap_public_key: string; created_at: number; expires_at: number;
-          }>()).results.map(row => ({
-            ...row,
-            client_name: oauth.clients.find(c => c.id === row.client_id)?.name ?? row.client_id,
-          }))
-      : [];
-    const connections = t.db.all<McpConnectionRow>('SELECT * FROM mcp_connections ORDER BY created_at').map(row => ({
+    const grants = oauth ? await pageAssistants(t, oauth, accountId) : [];
+    // A connection that came with "All my pages" ends with it, whatever this page still keeps of it
+    const serves = new Set(grants.filter(grant => grant.access !== null).map(grant => grant.id));
+    const connections = t.db.all<McpConnectionRow>('SELECT * FROM mcp_connections ORDER BY created_at').filter(row => serves.has(row.grant_id)).map(row => ({
       grant_id: row.grant_id,
       handle: row.handle,
       bio: row.bio,
@@ -415,7 +422,8 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
       created_at: row.created_at,
       updated_at: row.updated_at,
     }));
-    return json({ configured: Boolean(oauth), grants, connections, application: selectedApplication(t) });
+    return json({ configured: Boolean(oauth), grants, connections, application: selectedApplication(t),
+      ...(oauth ? { connector: oauth.resource, manage: `${oauth.issuer}/oauth/connections` } : {}) });
   }
 
   if (sub === 'mcp/connect' && m === 'POST') {
@@ -438,27 +446,7 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
     const existing = pageAgents(t).agents.find(item => item.handle.toLowerCase() === handle && item.id !== `mcp:${grantId}`);
     if (existing) throw new HttpError(409, 'agent_handle_in_use', `@${handle} is already used by another agent on this page.`);
 
-    const alreadyConnectedPage = Boolean(t.db.one('SELECT 1 AS x FROM mcp_connections LIMIT 1'));
-    if (!alreadyConnectedPage) {
-      const ent = await getAccountEntitlements(t.env, accountId, t.now());
-      if (ent.quotas.mcpPages !== null) {
-        const countRow = await t.env.ACCOUNTS.prepare(`SELECT COUNT(DISTINCT page_id) AS n FROM mcp_connections
-          WHERE account_id = ? AND page_id != ?`).bind(accountId, t.tid).first<{ n: number }>();
-        const usedPages = countRow?.n ?? 0;
-        if (usedPages >= ent.quotas.mcpPages) {
-          throw quotaError({
-            env: t.env,
-            quota: 'mcp_pages',
-            plan: ent.plan,
-            used: usedPages,
-            limit: ent.quotas.mcpPages,
-            resetsAt: null,
-            message: `Your ${ent.plan} plan supports hosted MCP on up to ${ent.quotas.mcpPages} ${ent.quotas.mcpPages === 1 ? 'page' : 'pages'}. Disconnect another page, upgrade, or run tendril agent run locally.`,
-            localAlternative: 'Run `tendril agent run` locally to connect unlimited pages without hosted MCP page limits.',
-          });
-        }
-      }
-    }
+    await requireAssistantPageRoom(t, accountId);
 
     const now = t.now();
     const copy = new Uint8Array(wrappedKeys.byteLength);
@@ -475,10 +463,11 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
       addActivity(t, { kind: 'mcp_connect', summary: `Connected hosted MCP agent @${handle}`, by: `owner:${accountId}` });
       t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
     });
-    await t.env.ACCOUNTS.prepare(`INSERT INTO mcp_connections(page_id,grant_id,account_id,application_id,handle,public_key,label,created_at)
-      VALUES(?,?,?,?,?,?,?,?)
-      ON CONFLICT(page_id,grant_id) DO UPDATE SET handle=excluded.handle,public_key=excluded.public_key,label=excluded.label`)
+    await t.env.ACCOUNTS.prepare(`INSERT INTO mcp_connections(page_id,grant_id,account_id,application_id,handle,public_key,label,created_at,picked)
+      VALUES(?,?,?,?,?,?,?,?,1)
+      ON CONFLICT(page_id,grant_id) DO UPDATE SET handle=excluded.handle,public_key=excluded.public_key,label=excluded.label,picked=1`)
       .bind(t.tid, grantId, accountId, applicationId, handle, publicKey, label, now).run();
+    await noteAssistantChoice(t.env, t.tid, grantId, false);
     return json({ connected: true, grant_id: grantId, agent_id: `mcp:${grantId}`, handle, bio, public_key: publicKey, label, capabilities }, 201);
   }
 
@@ -486,8 +475,13 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
   if (delMatch && delMatch[1] && m === 'DELETE') {
     const grantId = delMatch[1];
     const row = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', grantId);
-    if (!row) throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');
-    t.transaction(() => {
+    // One that may use the page and has not called yet is kept off it the same way
+    if (!row && !await t.env.ACCOUNTS.prepare('SELECT 1 AS x FROM integration_oauth_grants WHERE id=? AND account_id=?').bind(grantId, accountId).first()) {
+      throw new HttpError(404, 'not_found', 'No hosted MCP connection for that grant.');
+    }
+    // First, so that no call connects it again meanwhile
+    await noteAssistantChoice(t.env, t.tid, grantId, true);
+    if (row) t.transaction(() => {
       t.db.run('DELETE FROM mcp_connections WHERE grant_id=?', grantId);
       deleteHostedDevice(t, grantId);
       endEventSubscriptions(t, grantId);
@@ -495,7 +489,6 @@ export async function handlePageMcp(t: Tendril, req: Request, sub: string, princ
       addActivity(t, { kind: 'mcp_disconnect', summary: `Disconnected hosted MCP agent @${row.handle}`, by: `owner:${accountId}` });
       t.afterCommit(() => { notifyRosterChanged(t); notifySetupChanged(t); });
     });
-    await t.env.ACCOUNTS.prepare('DELETE FROM mcp_connections WHERE page_id=? AND grant_id=?').bind(t.tid, grantId).run();
     return json({ disconnected: true, grant_id: grantId });
   }
 
@@ -630,6 +623,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         try { bound = bindApplicationSession(app as never, definition) as unknown as Bound; }
         catch (error) { throw new HttpError(409, 'definition_invalid', error instanceof Error ? error.message : String(error)); }
       }
+      let outside = method === 'describe_application' ? null : notLetIn(t, app);
+      // A device of the owner that has the page open hands over the keys in a moment
+      for (const until = Date.now() + KEYS_WAIT_MS; outside && app.can('read') && Date.now() < until; outside = notLetIn(t, app)) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+        await app.sync();
+      }
+      if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
       try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
     }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs });
   };
@@ -663,7 +663,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           topics: bound,
           tools,
           stopped: await summarizeStops((await withStops(app).stopped.list()).filter(stop => !onlyHere(stop))),
-          behind: readsBehind(app),
+          behind: readsBehind(app) ?? notLetIn(t, app),
           // Only some pages have a moderate right, and `can` refuses a name its page doesn't know
           mayTakeBack: registers !== undefined && capable(app.genesis, registers, app.publicKeyHex, 'moderate'),
           membership: {

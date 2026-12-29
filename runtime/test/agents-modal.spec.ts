@@ -122,13 +122,16 @@ test.beforeAll(async () => {
           if (href.endsWith('_tendril/mcp/grants')) {
             return Response.json({
               configured: true,
-              grants: [{ id: 'og_1', client_id: 'chatgpt', client_name: 'ChatGPT', wrap_public_key: 'd'.repeat(64) }],
+              connector: 'https://service.test/mcp',
+              manage: 'https://service.test/oauth/connections',
+              grants: window.assistants ?? [{ id: 'og_1', client_id: 'chatgpt', client_name: 'ChatGPT', wrap_public_key: 'd'.repeat(64), access: mcpConnected ? 'picked' : null, taken_off: false }],
               connections: mcpConnected ? [{ grant_id: 'og_1', handle: 'chatgpt', label: 'Notes' }] : [],
             });
           }
           if (href.includes('_tendril/mcp/og_1') && init.method === 'DELETE') {
             mcpConnected = false;
             window.mcpDisconnected.push('og_1');
+            if (window.assistants) window.assistants = window.assistants.map(a => a.id === 'og_1' ? { ...a, access: null, taken_off: true } : a);
             return Response.json({ disconnected: true, grant_id: 'og_1' });
           }
           return origFetch(input, init);
@@ -207,6 +210,7 @@ interface AgentsModalWindow extends Window {
   primaryChanges?: string[];
   mcpConnectCalls?: Array<{ grantId: string; handle: string }>;
   mcpDisconnected?: string[];
+  assistants?: object[];
   extraJoinedAgent?: AgentsModalAgent;
   agentsStore?: { api: { refresh: () => Promise<void> } };
   mcpDisconnector?: { off: () => void; on: () => void };
@@ -352,6 +356,30 @@ test('Page options -> Agents & MCP supports primary selection and one-click Host
   await mcpBox.getByRole('button', { name: 'Disconnect' }).click();
   await expect(mcpBox).toContainText('Not connected');
   expect(await page.evaluate(() => (window as AgentsModalWindow).mcpDisconnected)).toEqual(['og_1']);
+});
+
+test('Hosted MCP says why each assistant can use the page, and how to add one', async ({ page }) => {
+  await page.goto(origin);
+  await page.waitForFunction(() => (window as AgentsModalWindow).ready || false, null, { timeout: 5000 });
+  await page.evaluate(() => {
+    const assistant = (id: string, client_name: string, access: string | null) => ({ id, client_id: client_name, client_name, wrap_public_key: 'd'.repeat(64), access, taken_off: false });
+    (window as AgentsModalWindow).assistants = [assistant('og_1', 'ChatGPT', 'all_pages'), assistant('og_2', 'Claude', 'made_by_assistant'), assistant('og_3', 'https://claude.ai/oauth', null)];
+  });
+  await page.getByRole('button', { name: 'Page options' }).click();
+  await page.getByRole('button', { name: /Agents & MCP/ }).click();
+  await page.getByRole('tab', { name: 'Hosted MCP' }).click();
+  const box = page.locator('.agent-mcp-box'), cards = box.locator('li.agent-card');
+  await expect(cards.nth(0)).toContainText('Can use this page');
+  await expect(cards.nth(0)).toContainText('You let it use all your pages.');
+  await expect(cards.nth(1)).toContainText('An assistant made this page, so all your assistants can use it.');
+  await expect(cards.nth(2)).toContainText('Not connected');
+  await expect(box).toContainText('This list has the assistants signed in to your Tendriller account.');
+  await expect(box.getByText('https://service.test/mcp', { exact: true })).toBeVisible();
+  await expect(box.getByRole('link', { name: 'Choose pages for each assistant' })).toHaveAttribute('href', 'https://service.test/oauth/connections');
+
+  await cards.nth(0).getByRole('button', { name: 'Take off this page' }).click();
+  await expect(cards.nth(0)).toContainText('You took it off this page.');
+  await expect(cards.nth(0).getByRole('button', { name: 'Connect to this page' })).toBeVisible();
 });
 
 test('Hosted MCP keeps the typed handle when the roster re-renders the cards before Connect', async ({ page }) => {

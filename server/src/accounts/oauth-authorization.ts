@@ -4,14 +4,16 @@ import type { Env } from '../env';
 import { sha256Hex } from '../ids';
 import { generateWrapKeyPair, sealTokenWrapKey } from '../mcp-crypto';
 import { authorizationRedirect, browserIdentity, consumeIntent, intent, redirect, sameOrigin } from './oauth-data';
-import { authorizationPage, decisionForm, escapeHtml } from './oauth-management';
+import { isPageAccess, type PageAccess } from '../assistant-access';
+import { accountHostKeys } from '../host-keys';
+import { authorizationPage, decisionForm, escapeHtml, pageAccessChoice } from './oauth-management';
 import { GRANT_NEVER_EXPIRES, checkedChallenge, checkedParameters, form, oauthJson, OAuthFailure, randomToken, reject, text, type OAuthClient, type OAuthConfig } from './oauth-support';
 
 const descriptions: Record<string, string> = {
   'tendrils:list': 'List pages your account can access, and see when someone writes on them',
   'tendrils:create': 'Create a page for your verified account email',
-  'applications:read': 'Read separately connected application data',
-  'applications:write': 'Run separately permitted application commands',
+  'applications:read': 'Read the pages it may use',
+  'applications:write': 'Change the pages it may use',
   'pages:publish': 'Prepare and publish an explicitly reviewed, signed page release',
 };
 export function requestedScopes(raw: string | null, permitted: string[]): string[] {
@@ -53,23 +55,34 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
       return authorizationRedirect(config, uri!, state, { error: error.code, error_description: error.message });
     }
     const local = loopbackHost(uri!);
+    // What they chose for this client before, if they are connecting it again
+    const [before, hostKeys] = await Promise.all([
+      env.ACCOUNTS.prepare(`SELECT page_access FROM integration_oauth_grants WHERE account_id=? AND client_id=? AND resource=? AND revoked_at IS NULL AND expires_at>?
+        ORDER BY created_at DESC LIMIT 1`).bind(browser.id, clientId, config.resource, Date.now()).first<PageAccess>('page_access'),
+      accountHostKeys(env, browser.id),
+    ]);
+    const mayAll = hostKeys === 'kept';
+    const choice = scope!.split(' ').includes('applications:read') ? pageAccessChoice(client!.name, before === 'all' && !mayAll ? 'picked' : before, { hostKeys: mayAll, writes: scope!.split(' ').includes('applications:write') }) : '';
     const token = await intent(env, browser, 'authorize', { clientId, uri, state, scope, challenge, resource: config.resource, policy: await policy(config, client!) });
     return authorizationPage('Connect an integration', `<section class="card"><span class="eyebrow">Integration access</span><h1>Connect ${escapeHtml(client!.name)}</h1>
       <p class="lead">Continue as <strong>${escapeHtml(browser.email ?? 'your signed-in account')}</strong> for <code>${escapeHtml(config.resource)}</code>.</p>
       <ul class="list" style="margin:1rem 0">${scope! ? scope!.split(' ').map(name => `<li class="list-item"><div class="list-item-main"><div class="list-item-title">${escapeHtml(descriptions[name] ?? name)}</div><p class="list-item-sub"><code>${escapeHtml(name)}</code></p></div></li>`).join('') : '<li class="list-item"><div class="list-item-main">Identify your linked account</div></li>'}</ul>
-      <p class="muted" style="font-size:.88rem">${client!.allowRefresh ? `Access tokens expire after ${config.accessTokenTtlSeconds} seconds and renew ${config.grantTtlSeconds === null ? 'until you disconnect it' : `for up to ${lifetime(config.grantTtlSeconds)} until revoked`}.` : `This authorization expires after ${config.accessTokenTtlSeconds} seconds and cannot renew.`} Individual apps keep their own permissions.</p>
+      <p class="muted" style="font-size:.88rem">${client!.allowRefresh ? `Access tokens expire after ${config.accessTokenTtlSeconds} seconds and renew ${config.grantTtlSeconds === null ? 'until you disconnect it' : `for up to ${lifetime(config.grantTtlSeconds)} until revoked`}.` : `This authorization expires after ${config.accessTokenTtlSeconds} seconds and cannot renew.`}</p>
       <p class="muted" style="font-size:.88rem">${local ? `This gives access to a program on this computer (<code>${escapeHtml(local)}</code>). Allow it only if you just started connecting ${escapeHtml(client!.name)} here.` : `You return to <code>${escapeHtml(new URL(uri!).host)}</code>.`}</p>
-      ${decisionForm(token, 'Allow access')}</section><p style="margin-top:1rem"><a href="/oauth/connections">Review existing authorizations</a></p>`, new URL(uri!).origin);
+      ${decisionForm(token, 'Allow access', choice)}</section><p style="margin-top:1rem"><a href="/oauth/connections">Review existing authorizations</a></p>`, new URL(uri!).origin);
   }
   sameOrigin(req, config);
   const browser = await browserIdentity(req, env);
   if (!browser) reject('access_denied', 'Sign in before authorizing a client', 401);
   const params = await form(req);
-  if ([...params.keys()].some(key => !['intent', 'decision'].includes(key)) || !['allow', 'deny'].includes(params.get('decision') ?? '')) reject('invalid_request', 'Choose allow or deny');
+  if ([...params.keys()].some(key => !['intent', 'decision', 'access'].includes(key)) || !['allow', 'deny'].includes(params.get('decision') ?? '')) reject('invalid_request', 'Choose allow or deny');
   const value = await consumeIntent(env, browser!, 'authorize', text(params.get('intent'), 'authorization form', 128));
   const client = config.clients.find(item => item.id === value.clientId);
   if (!client || !redirectRegistered(client, value.uri as string) || value.resource !== config.resource || value.policy !== await policy(config, client))
     reject('access_denied', 'Client configuration changed; review a new authorization request', 403);
+  // A form without the choice (or one that never offered it) gives nothing beyond the pages they pick
+  const access = params.get('access') ?? 'picked';
+  if (!isPageAccess(access)) reject('invalid_request', 'Choose which pages this client may use');
   if (params.get('decision') === 'deny') return authorizationRedirect(config, value.uri as string, value.state as string, { error: 'access_denied' });
   const now = Date.now(), grantId = 'og_' + randomToken(), code = randomToken(), codeHash = await sha256Hex(code);
   const ttl = client!.allowRefresh ? config.grantTtlSeconds : config.accessTokenTtlSeconds;
@@ -81,11 +94,11 @@ export async function authorize(req: Request, env: Env, config: OAuthConfig, url
     AND NOT EXISTS(SELECT 1 FROM integration_oauth_refresh r WHERE r.grant_id=integration_oauth_grants.id)`)
     .bind(browser!.id, GRANT_NEVER_EXPIRES, now - 600_000).run();
   const results = await env.ACCOUNTS.batch([
-    env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at)
-      SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id
+    env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_grants(id,account_id,client_id,resource,scope,wrap_public_key,created_at,expires_at,page_access)
+      SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM sessions s JOIN accounts a ON a.id=s.account_id
         WHERE s.hash=? AND s.account_id=? AND s.expires_at>? AND a.suspended_at IS NULL AND a.deleting_at IS NULL)
       AND (SELECT COUNT(*) FROM integration_oauth_grants WHERE account_id=?)<100`)
-      .bind(grantId, browser!.id, client!.id, config.resource, value.scope, wrap.publicKeyHex, now, expiresAt, browser!.sessionHash, browser!.id, now, browser!.id),
+      .bind(grantId, browser!.id, client!.id, config.resource, value.scope, wrap.publicKeyHex, now, expiresAt, access, browser!.sessionHash, browser!.id, now, browser!.id),
     env.ACCOUNTS.prepare(`INSERT INTO integration_oauth_codes(hash,grant_id,redirect_uri,challenge,sealed_wrap_key,expires_at)
       SELECT ?,id,?,?,?,? FROM integration_oauth_grants WHERE id=?`)
       .bind(codeHash, value.uri, value.challenge, sealedWrapKey, Math.min(expiresAt, now + 120000), grantId),

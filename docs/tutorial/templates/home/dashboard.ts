@@ -220,7 +220,7 @@ interface DomainsData {
 interface ConnectionsData {
   mcpPages?: { label?: string; page_id: string; handle: string; client_id: string }[];
   external?: { connections?: { id: string; provider?: string; label?: string }[] };
-  oauthClients?: { id: string; clientId: string; scope?: string; delegation?: string; active?: boolean }[];
+  oauthClients?: { id: string; clientId: string; scope?: string; delegation?: string; pageAccess?: 'all' | 'picked'; active?: boolean }[];
 }
 
 /** A link as Home's `directory` query answers it (./domain.ts). */
@@ -2658,6 +2658,24 @@ function renderAccountTab() {
             toast(`${g.clientId} delegation set to ${value}`);
             await refreshConnectionsData();
           });
+          // Which pages it may use (server/src/assistant-access.ts); one that reads no pages has nothing to choose
+          const pagesSel: HTMLSelectElement | null = g.scope?.split(' ').includes('applications:read') ? el('select.ds-input', {
+            style: 'width:auto;padding:.2rem .45rem;font-size:.82rem',
+            'aria-label': `Pages ${g.clientId} may use`,
+            onchange: async () => {
+              pagesSel!.disabled = true;
+              try {
+                await accountPost(`./_tendril/account/oauth-clients/${encodeURIComponent(g.id)}/pages`, { access: pagesSel!.value });
+                toast(pagesSel!.value === 'all' ? `${g.clientId} may use all your pages` : `${g.clientId} may use the pages you pick`);
+                if (pagesSel!.value === 'all') { assistantsAsked = false; letAssistantsIn(); }
+                await refreshConnectionsData();
+              } catch (err) {
+                pagesSel!.value = g.pageAccess ?? 'picked';
+                toast(messageOf(err) || 'Could not change its pages', { tone: 'danger' });
+              } finally { pagesSel!.disabled = false; }
+            },
+          }, el('option', { value: 'picked' }, 'Only pages I pick'), el('option', { value: 'all', disabled: (accountOverview?.account?.hostKeys ?? 'kept') !== 'kept' }, 'All my pages')) : null;
+          if (pagesSel) pagesSel.value = g.pageAccess ?? 'picked';
           const rBtn: HTMLButtonElement = el('button.ds-btn.ghost.sm', {
             type: 'button',
             onclick: async () => {
@@ -2667,7 +2685,7 @@ function renderAccountTab() {
               await refreshConnectionsData();
             },
           }, 'Revoke');
-          return el('div.home-code-row', el('strong', { style: 'flex:1' }, `${g.clientId} · ${g.scope || 'account'}`), delSel, rBtn);
+          return el('div.home-code-row', el('strong', { style: 'flex:1' }, `${g.clientId} · ${g.scope || 'account'}`), pagesSel, delSel, rBtn);
         }),
       ));
     }
@@ -3180,6 +3198,19 @@ function finishHostKeys() {
   void session.extensions.call('hostKeys.leave', []).catch((error: unknown) => { hostKeysResumed = false; console.warn('Replacing Home keys', error); });
 }
 
+let assistantsAsked = false;
+/** Let assistants connected since Home last opened in on the pages they may use, so nobody has to open each page. */
+function letAssistantsIn() {
+  if (assistantsAsked || !session?.extensions || scopeParam !== 'account' || !admissionState?.administrator) return;
+  assistantsAsked = true;
+  void (session.extensions.call('homeAssistants.letIn', []) as Promise<{ letIn: number; failed: { id: string; message: string }[] }>).then(({ failed }) => {
+    if (!failed.length) return;
+    assistantsAsked = false;
+    console.warn('Letting assistants in', failed);
+    toast(`Your assistants can't use ${failed.length === 1 ? 'one of your pages' : `${failed.length} of your pages`} yet: ${failed[0]!.message}`, { tone: 'danger' });
+  }, (error: unknown) => { assistantsAsked = false; console.warn('Letting assistants in', error); });
+}
+
 async function refreshAccountOverview() {
   if (scopeParam !== 'account') return;
   try {
@@ -3612,6 +3643,7 @@ async function readDirectory() {
     // Home's own keys (its inbox, its trusted-contact key) are kept in the same directory; they are not pages
     enrolledChildren = entries.filter(row => row.pageId !== 'home-inbox' && row.pageId !== 'home-guardian');
     finishHostKeys();
+    if (holdsAccess) letAssistantsIn();
     if (holdsAccess && !inboxEnsured && opened.extensions?.call) {
       // Publish Home's inbox key, so the account's private pages link to Home on their own
       inboxEnsured = true;
