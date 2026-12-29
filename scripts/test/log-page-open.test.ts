@@ -111,6 +111,18 @@ test('a creator that gathers its first writes gives the host all of them in one 
   for (const s of [again, second]) await s.app.close();
 });
 
+test('a log that goes to the host as it is made waits for its caller, and one the caller refuses never gets there', { timeout: 120_000 }, async () => {
+  const host = pageHost(), builtins = createBuiltinRuntime(), sent = counted(host.fetchAs('acct:owner'));
+  let atHost = -1;
+  const first = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: sent.fetch, builtins, syncIntervalMs: 0, beforeOpen: async () => { atHost = sent.writes.length; } });
+  assert.equal(atHost, 0);
+  assert.equal(sent.writes[0], 'openLog');
+  await first.app.close();
+  const none = pageHost(), refused = counted(none.fetchAs('acct:owner'));
+  await assert.rejects(openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: refused.fetch, builtins, syncIntervalMs: 0, beforeOpen: async () => { throw new Error('nobody listens'); } }), /nobody listens/);
+  assert.deepEqual(refused.writes, []);
+});
+
 test('first writes that the host refuses together, or whose answer is lost, still arrive', { timeout: 120_000, skip: !gathers && 'this Chronolog sends each write by itself' }, async () => {
   const builtins = createBuiltinRuntime(), add = (page: TestPage) => page.app.write('notes', 'add', { command: 'add', arguments: { text: 'one' } });
   // Refused: the log opens with its first facts, and each write goes by itself

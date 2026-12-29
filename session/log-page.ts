@@ -726,7 +726,7 @@ export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
-  deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
+  deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, beforeOpen, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }: OpenLogPageOptions): Promise<OpenedLogPage> {
   // Whom this device believes about machine runs (`chronolog:derive`)
   // An auditor recomputes, and trusts no checkpoint.
@@ -995,6 +995,7 @@ export async function openLogPage({
         // The host keeps the seal beside the log it opens
         const seal = home ? { homeSeal: home.seal } : {};
         if (!gathers) {
+          await beforeOpen?.();
           const opened = await open({ ...params, entries, ...seal });
           await answerFirstPresence(host, lockboxes);
           return opened;
@@ -1003,11 +1004,15 @@ export async function openLogPage({
         await answerFirstPresence(host, lockboxes);
         unopened = true;
         begins = entries.map(({ domain: _domain, ...given }) => given) as NonNullable<OpenLogApplicationOptions['begins']>;
-        const { holdsContent, getContent } = host;
+        const { holdsContent, getContent, keys: keysOf, storeLockboxes } = host;
+        // Of the log itself it could only say that there is none, a round trip later
+        const notThere = () => Promise.reject(Object.assign(Error("The log is not at its host yet"), { code: 'LOG_NOT_OPENED' }));
         Object.assign(host, {
           openLog: later => open({ ...later, ...seal }),
           holdsContent: (id, hashes) => holdsContent(unopened ? null : id, hashes),
           getContent: (id, hashes, options) => getContent(unopened ? null : id, hashes, options),
+          keys: (...asked) => unopened ? notThere() : keysOf(...asked),
+          storeLockboxes: (...stored) => unopened ? notThere() : storeLockboxes(...stored),
         } satisfies Partial<LogServiceApi>);
         return params.genesis;
       } } as unknown as LogServiceApi;
