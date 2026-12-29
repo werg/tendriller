@@ -72,7 +72,7 @@ import { hostedPageEnvKit } from './page-env-kit';
 import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { MAX_LINE, NO_SHELL } from './mcp-commands';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
-import { hostedCallError, onlyHere, programToolError, readsBehind } from './mcp-programs';
+import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
 interface McpConnectionRow {
   grant_id: string;
@@ -328,14 +328,8 @@ async function runQuery(bound: Bound | null, definition: ApplicationDefinition |
 }
 
 /** A tool for the page's files, desktop and packages. What it refuses (no such file, text to replace not found) reaches the agent in its words. */
-async function runSandbox(t: Tendril, app: LogApplicationSession, method: string, args: Record<string, unknown>, deviceKey: string | null) {
-  try {
-    return await dispatchSandboxMcpTool(app, method, args, { deviceKey, envKit: async () => hostedPageEnvKit(t.env) });
-  } catch (error) {
-    const code = (error as { code?: unknown } | null)?.code;
-    if (error instanceof HttpError || isStopError(error) || !(error instanceof Error) || typeof code !== 'string' || !/^[a-z][a-z0-9_]{0,63}$/u.test(code)) throw error;
-    throw new HttpError(code.endsWith('not_found') ? 404 : 409, code, error.message);
-  }
+function runSandbox(t: Tendril, app: LogApplicationSession, method: string, args: Record<string, unknown>, deviceKey: string | null) {
+  return dispatchSandboxMcpTool(app, method, args, { deviceKey, envKit: async () => hostedPageEnvKit(t.env) });
 }
 
 /** A tool of the page's own source repository; commits carry `author`. */
@@ -626,7 +620,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
       if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
       try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
-    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs });
+    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs }).catch(error => { throw namedError(error); });
   };
 
   if (method === 'agents_list') {
@@ -1142,7 +1136,7 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
     }, {
       watchdogMs,
       storeRoom: async () => {},
-    });
+    }).catch(error => { throw namedError(error); });
 
   if (method === 'agents_list') {
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');

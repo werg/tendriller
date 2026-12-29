@@ -10,29 +10,23 @@
 // (session/home-link.ts). Home also manages the page's access as that keyring (session/log-home.ts
 // `homePages.*`: join requests, devices, invites that carry keys, central access) without the page
 // being open. Paranoid (approval) pages have no keyrings.
-import { admitKeyringAs, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
+import { deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
 import type { WrapKeyPair } from '@chronolog/peer-session';
 import type { LogServiceApi } from '@chronolog/peer-session/log-service';
 import { bytesToHex } from './log-primitives.ts';
 import type { LogApplicationSession, LogPrincipalIdentity } from './log-primitives.ts';
-import { openKeyBytes, sealKeyBytes } from '../contract/key-envelope.ts';
-import type { KeyEnvelope } from '../contract/key-envelope.ts';
-import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId, keyringIdentity } from '../contract/keyring.ts';
+import { openKeyBytes } from '../contract/key-envelope.ts';
+import { HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, homeInboxId } from '../contract/keyring.ts';
 import { delegateToHome, delegateToRoster } from './log-home-delegation.ts';
 import type { DelegationOutcome } from './log-home-delegation.ts';
-import type { FirstKeyring } from './log-member-keys.ts';
+import { HOME_SEAL_DOMAIN, homeKeyringIdentity, sealContext, sealHomeKeyring, WRAP_KEY, wipeKeyring } from '../contract/first-keyrings.ts';
+import type { HomeSeal, HomeSealRef } from '../contract/first-keyrings.ts';
 import type { HomePageRoutes } from './log-home.ts';
 import { registersOf } from './log-grants.ts';
 
 /** A page's Home seal as the host names it: its keyring and the id of the inbox key it is sealed to. */
-export interface HomeSealRef {
-  readonly keyring: string;
-  readonly inbox: string;
-}
-
-export interface HomeSeal extends HomeSealRef {
-  readonly box: KeyEnvelope;
-}
+export { firstHomeKeyring, HOME_SEAL_DOMAIN, homeKeyringIdentity, sealHomeKeyring } from '../contract/first-keyrings.ts';
+export type { HomeSeal, HomeSealRef } from '../contract/first-keyrings.ts';
 
 /** Whether the host took a replacement, and the seal it holds after the call. */
 export interface HomeSealAnswer {
@@ -72,62 +66,6 @@ export interface HomeLinkResult {
   readonly pending?: true;
   readonly delegation?: DelegationOutcome;
   readonly roster?: DelegationOutcome;
-}
-
-export const HOME_SEAL_DOMAIN = 'tendriller/home-keyring/v1';
-const WRAP_KEY = /^[0-9a-f]{2368}$/u;
-
-const sealContext = (logId: string, keyringHex: string): string => JSON.stringify([logId, keyringHex]);
-/** A keyring's secret, sealed to Home's inbox key for the host to keep. */
-export const sealHomeKeyring = (homeInbox: string, secret: Uint8Array, logId: string, keyringHex: string): Promise<KeyEnvelope> =>
-  sealKeyBytes(homeInbox, secret, HOME_SEAL_DOMAIN, sealContext(logId, keyringHex));
-
-/**
- * A keyring's log identity from its secret on this log; the caller wipes it.
- */
-export async function homeKeyringIdentity(secret: Uint8Array, logId: string): Promise<LogPrincipalIdentity> {
-  return keyringIdentity(secret, logId);
-}
-const wipe = (keyring: LogPrincipalIdentity): void => {
-  keyring.signingSeed.fill(0);
-  keyring.wrapSecretKey.fill(0);
-};
-
-/**
- * Home's keyring for a log that is being made, on it from its first entry, with the seal the host
- * keeps beside the log (null: Home has published no inbox key). It gets the page's keys in the
- * request that makes the log (`firstLockboxes`), which carries the seal too: Home opens the page
- * from its first moment.
- */
-export async function firstHomeKeyring(
-  homeInbox: string | null | undefined,
-  logId: string,
-): Promise<(FirstKeyring & { readonly seal: HomeSeal }) | null> {
-  if (typeof homeInbox !== 'string' || !WRAP_KEY.test(homeInbox)) return null;
-  const secret = crypto.getRandomValues(new Uint8Array(32));
-  let identity: LogPrincipalIdentity | undefined;
-  try {
-    identity = await homeKeyringIdentity(secret, logId);
-    const keyring = identity.publicKeyHex;
-    const wrapKey = bytesToHex(identity.wrapPublicKey);
-    const [inbox, box] = await Promise.all([
-      homeInboxId(homeInbox),
-      sealHomeKeyring(homeInbox, secret, logId, keyring),
-    ]);
-    const principalHex = principalOfSubject(deviceSubjectOf(keyring));
-    return {
-      keyring,
-      wrapKey,
-      seal: { keyring, inbox, box },
-      assertions: [
-        ...admitKeyringAs(principalHex, HOME_KEYRING_ROLE, HOME_KEYRING_SCOPE, false),
-        { relation: 'member_wrap_key', principalHex, wrapKeyHex: wrapKey },
-      ],
-    };
-  } finally {
-    secret.fill(0);
-    if (identity) wipe(identity);
-  }
 }
 
 /**
@@ -329,7 +267,7 @@ async function replaceKeyring(
     return { linked: true, removed: await retireOtherKeyrings(app, keyring.id) };
   } finally {
     secret.fill(0);
-    if (keyring) wipe(keyring);
+    if (keyring) wipeKeyring(keyring);
   }
 }
 
@@ -381,7 +319,7 @@ export async function renewHomeKeyring(
     return secret;
   } finally {
     if (!kept) secret.fill(0);
-    wipe(keyring);
+    wipeKeyring(keyring);
   }
 }
 
@@ -436,6 +374,6 @@ export async function openHomeSeal({
       secret.fill(0);
       throw Object.assign(Error("This page's Home link does not match its keyring."), { code: 'HOME_SEAL_INVALID' });
     }
-  } finally { wipe(keyring); }
+  } finally { wipeKeyring(keyring); }
   return secret;
 }
