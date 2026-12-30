@@ -40,7 +40,8 @@ import { firstHomeKeyring, linkPageToHome } from './log-home-keyring.ts';
 import type { HomeSeal, HomeSealRef, HomeSealRoute } from './log-home-keyring.ts';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.ts';
 import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.ts';
-import { AGENTS_GROUP } from './log-assistants.ts';
+import { AGENTS_GROUP, confirmPublishers, publishingGrants } from './log-assistants.ts';
+import { givesPublishing, publishingRights } from '../contract/assistant-publishing.ts';
 import { firstLockboxes } from './log-member-keys.ts';
 import { retireInviteKeyrings } from './log-invite-keyring.ts';
 import { pageNames, pageNameTarget } from './log-names.ts';
@@ -510,7 +511,8 @@ export async function giveAwayAgentCreation(app: LogApplicationSession, owner: s
  * Keep the page's agents' log roles in step with the host's grants (an admin's device does
  * this). An agent's role follows its scopes: `host:manage` makes it an admin, any other grant a
  * writer and courier (it writes, and its always-on device delivers page keys to new members when
- * no person's device is online); a member's own (sponsored) agent is a writer only. A hosted MCP connection's account is a writer or a reader. Devices
+ * no person's device is online); a member's own (sponsored) agent is a writer only. A hosted MCP connection's account is a writer or a reader,
+ * and a writer publishes the page's branches where the host says so. Devices
  * of an agent or connection that is gone are removed (the host no longer attests them, so they
  * cannot come back) — except the log's creator, which only the creator can remove.
  */
@@ -539,14 +541,24 @@ export async function syncAgentRoles(
   const assertions: AuthorityAssertion[] = [];
   // Under a quorum that covers administrators, an agent's change to or from that role is proposed
   const proposed: AuthorityAssertion[][] = [];
+  const publishing = regs === null || !givesPublishing(regs) ? [] : (hosted ?? []).filter(h => h?.publishes === true && want.get(h.accountId)?.includes('writer')), publishers = new Set(publishing.map(h => accountSubject(h.accountId)));
+  assertions.push(...await publishingGrants(app, publishing));
+  // What it may publish was just seen to
+  const pageRoles = (subject: string): string[] => {
+    const publishes = regs && subject.startsWith(accountSubject('mcp:')) ? publishingRights(regs, subject).held.filter(({ target }) => target === PAGE).map(({ role }) => role) : [];
+    return grantsTo(regs, subject).filter(role => !publishes.includes(role));
+  };
   const change = (changes: AuthorityAssertion[]): void => {
     if (changes.length === 0) return;
     if (app.quorum?.gated.includes('anchor') && changes.some(a => 'role' in a && a.role === 'admin')) proposed.push(changes);
     else assertions.push(...changes);
   };
+  // One that may not publish any more, or is gone, or where several people confirm who administers the page by now
+  const others = new Set(liveGrants(regs).map(g => g.subject).filter(subject => subject.startsWith(accountSubject('mcp:')) && !publishers.has(subject)));
+  if (regs) for (const subject of [...others].sort()) change(publishingRights(regs, subject).held.map(right => ({ relation: 'revoke_grant' as const, subject, ...right })));
   for (const [accountId, roles] of [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (owning(accountId)) continue;
-    const subject = accountSubject(accountId), held = grantsTo(regs, subject);
+    const subject = accountSubject(accountId), held = pageRoles(subject);
     change([
       ...roles.filter(role => !held.includes(role)).map(role => ({ relation: 'grant' as const, subject, role, target: PAGE })),
       ...held.filter(role => !roles.includes(role)).map(role => ({ relation: 'revoke_grant' as const, subject, role, target: PAGE })),
@@ -556,7 +568,7 @@ export async function syncAgentRoles(
   const gone = new Set(liveGrants(regs).filter(g => g.target === PAGE && g.subject.startsWith('acct:')).map(g => g.subject.slice('acct:'.length))
     .filter(accountId => (AGENT_ACCOUNT.test(accountId) || HOSTED_ACCOUNT.test(accountId)) && !want.has(accountId) && !owning(accountId)));
   for (const accountId of [...gone].sort()) {
-    change(grantsTo(regs, accountSubject(accountId)).map(role => ({ relation: 'revoke_grant' as const, subject: accountSubject(accountId), role, target: PAGE })));
+    change(pageRoles(accountSubject(accountId)).map(role => ({ relation: 'revoke_grant' as const, subject: accountSubject(accountId), role, target: PAGE })));
   }
   // The page's agents group (`grp:agents`: a key group declared for `agents` reads through it)
   const agentsGroup = new Set([...(regs?.groupMembers.values() ?? [])].filter(m => m.group === AGENTS_GROUP).map(m => m.member));
@@ -588,6 +600,7 @@ export async function syncAgentRoles(
       }
     }
   }
+  await confirmPublishers(app).catch(() => {});
   let removed = 0;
   for (const member of app.members()) {
     if (!member.accountId || want.has(member.accountId) || member.accountId === app.genesis.creatorAccountId) continue;
@@ -615,6 +628,7 @@ export function watchAccountRoles(
   const confirmAgents = async (): Promise<void> => {
     if (stopped || !app.can('admit') || app.quorum?.gated.includes('anchor')) return;
     const regs = registersOf(app);
+    await confirmPublishers(app);
     for (const m of app.members()) {
       if (!m.accountId || !AGENT_ACCOUNT.test(m.accountId) || confirmed.has(m.principalHex)) continue;
       if (regs?.settledJoins.get(m.principalHex) !== false) continue;
