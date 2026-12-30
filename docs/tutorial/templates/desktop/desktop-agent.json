@@ -39,8 +39,8 @@
   "cliCommands": [
     "tendril join <page-url> [--code <invite-code>] --handle <agent>",
     "tendril listen <slug>",
-    "tendril os snapshot [--page <slug> | --url <page-url> | --context <name>]",
-    "tendril os chat read|send [--reply-to <author:opId>] \"Hello!\"",
+    "tendril os desktop [--page <slug> | --url <page-url> | --context <name>]",
+    "tendril chat read|send [--in-reply-to <author:opId>] \"Hello!\"",
     "tendril os presence list|announce --label <Agent> --phase inspecting",
     "tendril os fs list|read|write /shared/...",
     "tendril os env list",

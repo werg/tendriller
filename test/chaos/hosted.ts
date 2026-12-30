@@ -198,10 +198,10 @@ export const HOSTED_EXECUTORS: Record<string, ChaosExecutor> = {
     const at = Date.now();
     const batch = (params.items as Array<{ operation: string; text: string }>).map(item => ({ operationId: item.operation, command: 'putNote', input: { noteId: item.operation, text: item.text } }));
     try {
-      const reply = await world.tendril(['--page', params.slug, 'command-batch', JSON.stringify(batch), '--wait', 'materialized'], { timeoutMs: 180_000 });
-      const results = ((reply.results ?? []) as Array<{ observation?: { operationId?: string; materialized?: { outcome?: string } }; operationId?: string }>).map(item => ({
-        operationId: item.observation?.operationId ?? item.operationId,
-        outcome: item.observation?.materialized?.outcome ?? null,
+      const reply = await world.tendril(['--page', params.slug, 'data', 'load', JSON.stringify(batch)], { timeoutMs: 180_000 });
+      const results = ((reply.results ?? []) as Array<{ result?: { materialized?: { outcome?: string } }; operationId?: string }>).map(item => ({
+        operationId: item.operationId,
+        outcome: item.result?.materialized?.outcome ?? null,
       }));
       return { at, results, accepted: results.filter(item => item.outcome === 'accepted').length };
     } catch (error) {

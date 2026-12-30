@@ -48,8 +48,8 @@ export const FORK_EXECUTORS: Record<string, ChaosExecutor> = {
 
   async 'fork.edit'(world, _runtime, params) {
     try {
-      const reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
-        '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
+      const reply = await world.tendril(['--page', params.slug, 'data', 'run', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
+        '--operation-id', params.operation], { timeoutMs: 60_000 });
       return { outcome: reply.materialized?.outcome ?? null, operationId: reply.operationId ?? params.operation };
     } catch (error) { return { uncertain: true, error: failure(error) }; }
   },
@@ -63,9 +63,9 @@ export const FORK_EXECUTORS: Record<string, ChaosExecutor> = {
     try { published = await world.tendril(['source', 'publish', params.slug, dir, '--from-dir=true', '--message', `chaos ${params.seq}`], { timeoutMs: 300_000 }); }
     catch (error) { throw Error(`source publish: ${failure(error)}`); }
     sample(runtime, 'source.publish', Date.now() - started);
-    const served = await poll(() => world.tendril<{ release?: { treeRoot?: string; derivation?: unknown } }>(['--page', params.slug, 'publication'], { timeoutMs: 60_000 }),
-      reply => reply !== null && !('error' in reply) && reply.release?.treeRoot === published.treeRoot, { timeoutMs: 60_000, intervalMs: 2_000 });
-    const release = served.value && !('error' in served.value) ? served.value.release ?? null : null;
+    const served = await poll(() => world.tendril<{ releases?: { treeRoot?: string; derivation?: unknown }[] }>(['--page', params.slug, 'page', 'releases'], { timeoutMs: 60_000 }),
+      reply => reply !== null && !('error' in reply) && reply.releases?.[0]?.treeRoot === published.treeRoot, { timeoutMs: 60_000, intervalMs: 2_000 });
+    const release = served.value && !('error' in served.value) ? served.value.releases?.[0] ?? null : null;
     let derived: unknown;
     if (release?.derivation) {
       const reply = await world.tendril(['--page', params.slug, 'derive', typeof release.derivation === 'string' ? release.derivation : JSON.stringify(release.derivation)], { timeoutMs: 300_000 })

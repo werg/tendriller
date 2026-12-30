@@ -123,7 +123,7 @@ export const HOSTED_ACTIONS = {
   },
   'open.fill': {
     weight: 0,
-    description: 'The agent program saves 64 notes on the open page in one command-batch (public ops toward the host\'s 256-op archive segments).',
+    description: 'The agent program saves 64 notes on the open page in one load (public ops toward the host\'s 256-op archive segments).',
     pre: (model: Model) => hasOpen(model) && model.agent === 'running' && model.host === 'running',
     plan(rng: Rng, model: Model, context: { runId?: string }) {
       const slug = rng.pick(model.config.open), n = model.counters.note;

@@ -208,8 +208,8 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
         },
         cliCommands: [
           `tendril join ${pageUrl}${transitory ? '' : ' --code <invite-code>'} --handle agent`,
-          `tendril os snapshot ${targetFlag}`,
-          `tendril os chat send ${targetFlag} --handle agent "Hello!"`,
+          `tendril os desktop ${targetFlag}`,
+          `tendril chat send ${targetFlag} --from-handle agent "Hello!"`,
           // `listen` is for a page of the agent's workspace; in an open room an agent waits over MCP
           ...(principal.openPublic ? [] : [`tendril listen <slug>`]),
           `tendril os presence announce ${targetFlag} --label Agent --phase inspecting --summary "Connected to VM"`,
@@ -629,7 +629,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const label = rawLabel || null;
     const email = validOptionalEmail(b.email);
     const view = typeof b.view === "string" ? b.view.trim() || null : null;
-    if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril source route <slug> link:<id> <branch>)");
+    if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril --page <slug> source branch route link:<id> <branch>)");
     if (email !== null && b.role !== "guest") throw new HttpError(400, "bad_request", "Email restriction is only supported on guest invite links");
     const linkMade = b.role === "guest" ? await settleSignInLink(t, b.keys, allows(principal, "page.owner")) : null;
     const link = await t.createLink(b.role, label, expiresIn, false, () => {

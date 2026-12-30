@@ -280,20 +280,6 @@ const tools = [
       },
     },
     ['targets']),
-  tool('call_application_commands_batch', 'Execute a sequential batch of up to 16 idempotent declared commands. Each command keeps its own stable operationId.',
-    'applications:write',
-    {
-      ...app,
-      commands: {
-        type: 'array', maxItems: 16, items: {
-          type: 'object', additionalProperties: false,
-          properties: { command: schemaString, input: {}, operationId: schemaString },
-          required: ['command', 'input', 'operationId'],
-        },
-      },
-      stopOnError: { type: 'boolean' },
-    },
-    ['applicationId', 'commands'], false),
   tool('page_os_exec', 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. Unified Chronolog POSIX/Plan 9 mounts are live at /mnt (shared drive), /src (writable Git source repo), /db (zero-copy /db/main.sqlite + /db/<topic>/tables/*.{jsonl,csv} + writable /db/exec), /www (served $publications bundle), /proc (live processes), and /sys (topics JSON + writable /sys/topics/<t>/ctl). What a command changes is one atomic write; one that changed nothing is answered without a write.',
     'applications:write',
     {
@@ -554,54 +540,6 @@ async function commandPage(env: Env, principal: McpPrincipal, page: unknown): Pr
   const found = await connectedPage(env, principal.account, principal.grant, string(page, 12));
   if (!found) throw new HttpError(404, 'application_not_connected', 'This assistant may not use that page, or there is no such page. `tendril page connected` lists the ones it may use. The owner connects others on the page itself, under Page options, Agents & MCP, or gives it all their pages at /oauth/connections.');
   return found;
-}
-
-function parseCommandBatch(value: unknown) {
-  const batch = fields(value, ['commands', 'stopOnError'], ['commands']);
-  if (!Array.isArray(batch.commands) || batch.commands.length > 16)
-    throw new HttpError(400, 'batch_limit_exceeded', 'Supply an array of 0..16 commands.');
-  if (batch.stopOnError !== undefined && typeof batch.stopOnError !== 'boolean')
-    throw new HttpError(400, 'invalid_arguments');
-  const commands = batch.commands.map(item => {
-    const parsed = fields(item, ['command', 'input', 'operationId'], ['command', 'input', 'operationId']);
-    string(parsed.command, 128);
-    string(parsed.operationId, 512);
-    return parsed;
-  });
-  return { commands, stopOnError: batch.stopOnError === true };
-}
-
-async function submitCommandBatch(env: Env, pageId: string, req: Request, applicationId: string, principal: McpPrincipal, input: unknown) {
-  const { commands, stopOnError } = parseCommandBatch(input);
-  const results = [];
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(new Error('BATCH_TIMEOUT')), 25_000);
-  const signal = AbortSignal.any([req.signal, ac.signal]);
-  const bounded = new Request(req.url, { signal });
-  try {
-    for (const item of commands) {
-      if (signal.aborted) break;
-      try {
-        const { value } = await pageMcpRequest(env, pageId, bounded, principal, applicationId, 'call_application_command', item);
-        results.push({ ok: true, operationId: item.operationId, command: item.command, result: value });
-        if (stopOnError && isPlainObject(value) && (!isPlainObject(value.materialized) || value.materialized.outcome !== 'accepted')) break;
-      } catch (error) {
-        const expected = error instanceof HttpError;
-        results.push({
-          ok: false, operationId: item.operationId, command: item.command,
-          error: {
-            code: expected ? error.code : 'mcp_unavailable',
-            message: expected ? error.message : 'Command failed',
-            ...extractQuotaFields(error),
-          },
-        });
-        if (stopOnError) break;
-      }
-    }
-  } finally {
-    clearTimeout(timer);
-  }
-  return { applicationId, results, complete: results.length === commands.length, nextIndex: results.length };
 }
 
 // ── wait_for_messages as an MCP task / live long-poll (mcp-wait.ts) ──
@@ -1347,11 +1285,6 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       }
       const applicationId = string(args.applicationId, 64, APP_ID);
       const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
-      if (selected.name === 'call_application_commands_batch') {
-        const { commands, stopOnError } = args;
-        return complete(toolResult(await submitCommandBatch(env, connected.pageId, req, applicationId, principal,
-          { commands, ...(stopOnError === undefined ? {} : { stopOnError }) }), modern));
-      }
       if (selected.name === 'agent_message') {
         const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
         const { _listen, _text, ...posted } = value as AgentMessageValue;
@@ -1445,17 +1378,11 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
     }
   };
 
-  if (action === 'commands') {
+  if (action === 'commands' || action === 'commands/batch') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     requireScope(principal, 'applications:write');
-    const body = await readJsonBody();
-    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'call_application_command', body);
+    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, action === 'commands' ? 'call_application_command' : 'call_application_commands_batch', await readJsonBody());
     return json(value);
-  }
-  if (action === 'commands/batch') {
-    if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
-    requireScope(principal, 'applications:write');
-    return json(await submitCommandBatch(env, connected.pageId, req, applicationId, principal, await readJsonBody()));
   }
   if (opIdParam !== undefined) {
     if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');

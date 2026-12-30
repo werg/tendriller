@@ -670,7 +670,7 @@ export class Tendril extends DurableObject<Env> {
           const label = typeof body.label === "string" ? body.label.trim().slice(0, 100) || null : null;
           const email = validOptionalEmail(body.email);
           const view = typeof body.view === "string" ? body.view.trim() || null : null;
-          if (body.branch !== undefined && body.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril source route <slug> link:<id> <branch>)");
+          if (body.branch !== undefined && body.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril --page <slug> source branch route link:<id> <branch>)");
           // Agents the owner trusts come this way too: letting the host keep a key is for the page itself
           if (body.role === "guest") await settleSignInLink(this, body.keys, false);
           const link = await this.createLink(body.role, label, parseShareExpiry(body.expires_in), false, () => {

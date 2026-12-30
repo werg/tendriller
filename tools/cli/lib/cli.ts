@@ -101,7 +101,7 @@ Start with a service origin or room URL (no workspace required):
   feedback --title TEXT --description TEXT [--kind bug|ux|dx|performance|feature] [--severity low|medium|high|blocker] [--tool NAME] [--page SLUG] [--error-code CODE] [--repro TEXT] [--server URL] [--forward]
                                         File a bug or DX feedback report into the local stash (~/.tendriller/feedback/reports.jsonl, or forward with --forward)
   feedback list [--limit N] [--kind K] [--severity S]  List locally stashed feedback reports
-  os chat receipt|presence|fs|env|network|app ... [--page SLUG | --url URL | --context NAME] [--prune] [--name NAME] [--cargo] [--preview]
+  os fs|env|network|presence|chat|app ... [--page SLUG | --url URL | --context NAME] [--prune] [--name NAME] [--cargo] [--preview]
                                         A page's computer: receipts, live presence, files, packages, network and app packages (run \`tendril os help\`)
   handoff source <out.tgz> [--project DIR]  Pack non-secret source files for another sandbox
   upgrade [--server URL] [--channel dev|staging|production] [--check]
@@ -570,7 +570,7 @@ async function attachJoined({ root, joinedResult, joinedSlug, flags, signal }: {
     ...(daemon ? { daemon } : {}),
     ...joinedResult,
     next: joinedSlug
-      ? `Connected to "${joinedSlug}". Run \`tendril os snapshot\`, \`tendril os chat send --handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril listen ${joinedSlug}\`.`
+      ? `Connected to "${joinedSlug}". Run \`tendril os desktop\`, \`tendril chat send --from-handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril listen ${joinedSlug}\`.`
       : joinedResult.next,
   };
 }
@@ -852,7 +852,7 @@ async function workspaceCommand(
         name: ctxName,
         url: cleanUrl,
         current: ctx.current,
-        next: `Selected public room "${ctxName}" (${cleanUrl}). Run \`tendril os snapshot\`, \`tendril os chat send --handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril os chat read\` for answers. To wait for them, run \`tendril mcp-stdio --url ${cleanUrl}\` and call \`wait_for_messages\`.`,
+        next: `Selected public room "${ctxName}" (${cleanUrl}). Run \`tendril os desktop\`, \`tendril chat send --from-handle ${flags.handle || 'agent'} "Hello!"\`, and \`tendril chat read\` for answers. To wait for them, run \`tendril mcp-stdio --url ${cleanUrl}\` and call \`wait_for_messages\`.`,
       };
     }
     // Private / account-enrolled page (or account-level join code without a page target):
@@ -2196,7 +2196,7 @@ export async function pageAdmission(
         ? `The link fragment carries the invite secret; share it only with the invitee. On sign-in they are auto-admitted and confidentially routed to encrypted branch '${branch}' (group '${encryptedRouteGroup}') without revealing the branch name to the host. Revoke with page revoke-invite.`
         : restrictBranch
           ? `The link fragment carries the invite secret; share it only with the invitee. Branch '${branch}' is restricted${flags.hidden ? ' and hidden' : ''} to this invite and auto-routed on sign-in. Revoke with page revoke-invite.`
-          : `The link fragment carries the invite secret; share it only with the invitee. On sign-in they are auto-admitted and routed to branch '${branch}'. Pass --restricted [--hidden] (or run \`tendril source branch-policy\`) to restrict branch reads. Revoke with page revoke-invite.`
+          : `The link fragment carries the invite secret; share it only with the invitee. On sign-in they are auto-admitted and routed to branch '${branch}'. Pass --restricted [--hidden] (or run \`tendril source branch access\`) to restrict branch reads. Revoke with page revoke-invite.`
       : 'The link fragment carries the invite secret; share it only with the invitee. Revoke with page revoke-invite.',
   };
 }
@@ -2243,6 +2243,8 @@ async function runOnPage({ words, target }: NonNullable<ReturnType<typeof readPa
   if (seconds < 0 || seconds > 86_400) throw invalid('--timeout must be between 0 and 86400 seconds (a day)');
   if (!target.page && !target.workspace) await (await import('./desktop-project.ts')).desktopTarget(target as Flags);
   if (target.url !== undefined && (target.page !== undefined || target.workspace !== undefined)) throw invalid('Use either --url or a workspace page.');
+  // A visitor by address is somebody new each time, and has no write of before
+  if (target.url !== undefined && namedCommand(words)?.command.name === 'data operation') throw invalid('What became of a write is known to the workspace that made it. Select that original workspace or project context.');
   const workspaceDir = target.workspace ?? (process.env.TENDRIL_WORKSPACE || undefined);
   const lifetime = new AbortController();
   const abort = () => lifetime.abort(Object.assign(Error('Invocation interrupted; ask what became of a write with `tendril data operation ID`'), { code: 'invocation_interrupted' }));

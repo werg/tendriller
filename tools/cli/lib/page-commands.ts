@@ -62,6 +62,16 @@ export async function runPageCommand(words: readonly string[], session: Attached
     });
   } catch (error) { throw error instanceof CommandError ? invalid(error.message) : error; }
   const reads = call.command.does === 'read';
-  const value = await session.extensions.call(reads ? 'tendril.read' : 'tendril.write', [call.tool, call.args]);
+  let value: unknown;
+  try { value = await session.extensions.call(reads ? 'tendril.read' : 'tendril.write', [call.tool, call.args]); } catch (error) {
+    // The answer can be lost where the write was not: say what became of it here
+    const operationId = call.args.operationId as string | undefined;
+    if (operationId !== undefined && error instanceof Error && Object.isExtensible(error)) {
+      const operation = await session.operations.get(operationId).catch(() => null);
+      Object.assign(error, { operation: await operation?.inspect() ?? { operationId, stored: false } });
+    }
+    if ((error as { code?: string }).code === 'EXTENSION_UNKNOWN') Object.assign(error as Error, { hint: 'The program that holds this page is from before this command: `tendril workspace upgrade`, then start `tendril agent run` again.' });
+    throw error;
+  }
   return { text: commandOutput(reads ? value : await withRefused(session, value as object, commandFailed(value) ? [String(call.args.operationId)] : []), json), failed: commandFailed(value) };
 }

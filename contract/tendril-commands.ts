@@ -85,6 +85,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'data events', does: 'read', tool: 'read_application_events', about: 'List what happened on the page, and what was refused.' },
   { name: 'data operation', does: 'read', tool: 'inspect_application_operation', takes: ['operationId'], about: 'Show what became of one write.' },
   { name: 'data run', does: 'change', tool: 'call_application_command', takes: ['command', 'input?'], sends: { input: null }, about: 'Run a command the page declares. The input is JSON. Repeat --operation-id to retry without running it twice.' },
+  { name: 'data load', does: 'change', tool: 'call_application_commands_batch', takes: ['commands'], sends: { stopOnError: true }, about: 'Run a list of commands in order, up to the first that fails: \'[{"command": "addNote", "input": {"text": "a"}}]\', or - to read it from a pipe. At most 64.' },
   { name: 'data signal', does: 'change', tool: 'page_signal', takes: ['topic', 'message'], about: 'Send a live message to who has the page open now. The message is JSON, and nothing keeps it.' },
 
   { name: 'chat read', does: 'read', tool: 'agent_feed', about: 'Read the page’s chat and what its agents wrote each other.' },

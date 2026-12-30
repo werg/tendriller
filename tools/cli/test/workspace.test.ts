@@ -243,9 +243,9 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert(reports.some(value => value.state === 'fixture_opened' && value.hostPage === `${fake.origin}/api/agent/pages/${PAGE}`));
   const self = JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout);
   assert.equal(self.identity.publicKey, opened.publicKey); assert.equal(self.mode, 'attach'); assert.equal(self.applicationId, opened.applicationId);
-  const applied = JSON.parse((await tendril(directory, ['--page', PAGE, 'command', 'add', '"from the terminal"', '--operation', 'first', '--wait', 'materialized'])).stdout);
+  const applied = JSON.parse((await tendril(directory, ['--page', PAGE, 'data', 'run', 'add', '"from the terminal"', '--operation-id', 'first'])).stdout);
   assert.equal(applied.stored, true); assert.equal(applied.materialized.outcome, 'accepted');
-  const notes = JSON.parse((await tendril(directory, ['--page', 'notes', 'query', 'notes', 'null'])).stdout);
+  const notes = JSON.parse((await tendril(directory, ['--page', 'notes', 'data', 'query', 'notes'])).stdout);
   assert.deepEqual(notes.value, [{ text: 'from the terminal' }]);
   const watched = await tendril(directory, ['watch', '--events', '--timeout', '2']).catch((error: CliError) => ({ stdout: error.stdout ?? '', stderr: error.stderr ?? '' }));
   const batch = JSON.parse(watched.stdout.trim().split('\n')[0]);
@@ -278,9 +278,9 @@ test('reducers publish rebinds a live page\'s topic through tendril agent run', 
   assert.match(published.casUri, /^cas:sha256-[0-9a-f]{64}$/u);
   const live = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'inspect'])).stdout);
   assert.equal(live.topics.notes.module, published.casUri, 'the log binds the module by content address');
-  const counted = JSON.parse((await tendril(directory, ['--page', 'notes', 'command', 'add', '"one"', '--operation', 'count-1', '--wait', 'finalized'])).stdout);
+  const counted = JSON.parse((await tendril(directory, ['--page', 'notes', 'data', 'run', 'add', '"one"', '--operation-id', 'count-1'])).stdout);
   assert.equal(counted.materialized.outcome, 'accepted');
-  assert.deepEqual(JSON.parse((await tendril(directory, ['--page', 'notes', 'topic', 'notes'])).stdout), { n: 1 });
+  assert.deepEqual(JSON.parse((await tendril(directory, ['--page', 'notes', 'data', 'query', 'notes'])).stdout).value, { n: 1 });
 
   // A packed reducer goes into the log's content with its package nodes, then binds the same way
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'packed-fixture', version: '0.0.0', type: 'module' }));
@@ -435,7 +435,7 @@ test('a second live agent program is refused, and a kill -9 leaves nothing that 
   const third = startAgent(t, directory);
   const reopened = await third.waitFor(value => value.state === 'running' && value.page === PAGE);
   assert.equal(reopened.publicKey, opened.publicKey, 'the same signing identity resumes');
-  const applied = JSON.parse((await tendril(directory, ['--page', 'notes', 'command', 'add', '"after the crash"', '--operation', 'post-crash', '--wait', 'materialized'])).stdout);
+  const applied = JSON.parse((await tendril(directory, ['--page', 'notes', 'data', 'run', 'add', '"after the crash"', '--operation-id', 'post-crash'])).stdout);
   assert.equal(applied.materialized.outcome, 'accepted');
   // And again immediately after a second kill -9, with the previous owner's files still on disk.
   third.agent.kill('SIGKILL');

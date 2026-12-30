@@ -35,8 +35,8 @@ export interface PageHost {
   readonly pageId: string;
   /** Who writes: the key of this device, and the name in its commits and beside its messages. */
   readonly self: { readonly key: string; readonly label: string };
-  /** Several agents write from this device, and a message says which one it is from. */
-  readonly manyWrite?: boolean;
+  /** The caller's own computer: it may say which of its agents a message is from, and when something happened that it records later. */
+  readonly ownDevice?: boolean;
   agents(): readonly PageAgent[] | Promise<readonly PageAgent[]>;
   readonly source: Parameters<typeof createSourceRepo>[0];
   readonly commits?: Omit<SourceToolContext, 'upstreams'>;
@@ -52,7 +52,7 @@ export interface PageHost {
 }
 
 type BoundPage = Omit<LogApplicationSession, 'query'> & {
-  command(name: string, input?: unknown, options?: { operationId?: string }): Promise<LogOperation>;
+  command(name: string, input?: unknown, options?: { operationId?: string; authorTimeMs?: number }): Promise<LogOperation>;
   query(name: string, input?: unknown): Promise<{ revision: unknown; value: unknown }>;
 };
 
@@ -108,10 +108,13 @@ function route({ definition, limits = NO_LIMITS }: OpenPage, name: string) {
  * Write one command. An operation id that was used before names the same write again, so a retry
  * answers that one's outcome; for another request it is refused.
  */
-async function write(page: OpenPage, tool: string, name: string, input: unknown, given: unknown) {
+async function write(page: OpenPage, tool: string, name: string, input: unknown, given: unknown, happened?: unknown) {
   const { app, bound, definition, limits = NO_LIMITS, requests: store, self } = page, to = route(page, name);
   if (!bound) throw unknownName('command', name);
   const operationId = given === undefined ? crypto.randomUUID() : text(given, 'operationId', 512);
+  if (happened !== undefined && !page.ownDevice) throw new Refusal(403, 'author_time_not_permitted', 'A connected assistant writes at the time it is.');
+  if (happened !== undefined && (!Number.isSafeInteger(happened) || (happened as number) < 0)) throw new Refusal(400, 'invalid_arguments', 'authorTimeMs is a whole number of milliseconds since 1970.');
+  const when = happened === undefined ? {} : { authorTimeMs: happened as number };
   const fingerprint = store && bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([tool, name, normalizeJsonValue(input ?? null)])))));
   const requests = store ? await readRequests(store) : {}, known = requests[operationId];
   if (known && known.fingerprint !== fingerprint) throw new Refusal(409, 'operation_id_conflict', 'operationId was already used for a different request.');
@@ -126,13 +129,37 @@ async function write(page: OpenPage, tool: string, name: string, input: unknown,
         view.release();
         const files = writtenFiles((await app.simulate({ operationId, updates: [update] }) as { outcomes?: Parameters<typeof writtenFiles>[0] }).outcomes);
         if (files) throw new Refusal(403, 'files_not_approved', `Nothing was run: the program would change ${files.join(', ') || 'files'}. ${missing}`);
-        op = await app.submit({ operationId, updates: [update], expects });
-      } else op = await bound.command(name, input, { operationId });
+        op = await app.submit({ operationId, updates: [update], expects, ...when });
+      } else op = await bound.command(name, input, { operationId, ...when });
     } catch (error) { throw applicationError(error, 'command', name); }
     if (store) await store.put(REQUESTS_KEY, new TextEncoder().encode(JSON.stringify({ ...requests, [operationId]: { fingerprint, operationId } })));
   }
   const materialized = await settled(op), { stored, pending, finalized, excluded } = await op.inspect();
   return { operationId, opId: op.id, author: self.key, handle: self.label, stored, materialized, pending, finalized, excluded };
+}
+
+/** The most commands of one batch, and how long it goes on starting them. */
+const BATCH_COMMANDS = 64, BATCH_MS = 25_000;
+/** Run commands in order, each a write of its own. `nextIndex` is the first one that was not run. */
+async function batch(page: OpenPage, { commands, stopOnError }: Args) {
+  if (!Array.isArray(commands) || commands.length > BATCH_COMMANDS || !commands.every(isRecord)) throw new Refusal(400, 'invalid_arguments', `commands is a list of at most ${BATCH_COMMANDS}, each { command, input }.`);
+  // One that could not be run at all stops the batch before the first is written
+  for (const { command, operationId } of commands) { route(page, text(command, 'command', 128)); if (operationId !== undefined) text(operationId, 'operationId', 512); }
+  const results: object[] = [], until = Date.now() + BATCH_MS;
+  let failed = false;
+  for (const { command, input, operationId, authorTimeMs } of commands) {
+    if (Date.now() > until || (failed && stopOnError === true)) break;
+    try {
+      const result = await write(page, 'call_application_command', command as string, input ?? null, operationId, authorTimeMs);
+      const refused = (result.materialized as { outcome?: string } | null)?.outcome === 'rejected';
+      failed ||= refused;
+      results.push({ ok: !refused, operationId: result.operationId, command, result });
+    } catch (error) {
+      failed = true;
+      results.push({ ok: false, operationId, command, error: { code: knownCode(error) ?? 'failed', message: (error as Error).message } });
+    }
+  }
+  return { ok: !failed && results.length === commands.length, results, complete: results.length === commands.length, nextIndex: results.length };
 }
 
 async function readRequests(store: BytesStore): Promise<Record<string, { fingerprint: string; operationId: string }>> {
@@ -146,7 +173,9 @@ async function query({ bound, definition, limits = NO_LIMITS }: OpenPage, name: 
   if (limits.queries && !limits.queries.includes(name)) throw new Refusal(403, 'operation_not_approved');
   if (!bound || !Object.hasOwn(definition?.queries ?? {}, name)) throw unknownName('query', name);
   try {
-    const { revision, value } = await bound.query(name, input ?? null);
+    // Without an input a query gets what it declares for one: nothing, or an object with nothing in it
+    const none = (definition!.queries![name] as { readonly input?: { readonly type?: unknown } }).input?.type === 'object' ? {} : null;
+    const { revision, value } = await bound.query(name, input ?? none);
     return { revision, value };
   } catch (error) { throw applicationError(error, 'query', name); }
 }
@@ -321,11 +350,12 @@ const OPERATIONS: Readonly<Record<string, PageOperation>> = {
       return { operationId, operation: op ? await op.inspect() : null };
     },
   },
-  call_application_command: { access: 'write', run: (page, args) => write(page, 'call_application_command', text(args.command, 'command', 128), args.input ?? null, args.operationId) },
+  call_application_command: { access: 'write', run: (page, args) => write(page, 'call_application_command', text(args.command, 'command', 128), args.input ?? null, args.operationId, args.authorTimeMs) },
+  call_application_commands_batch: { access: 'write', run: batch },
   agent_message: {
     access: 'write',
     async run(page, args) {
-      if (args.fromHandle !== undefined && !page.manyWrite) throw new Refusal(403, 'handle_not_permitted', `This writes as @${page.self.label}, and under no other name.`);
+      if (args.fromHandle !== undefined && !page.ownDevice) throw new Refusal(403, 'handle_not_permitted', `This writes as @${page.self.label}, and under no other name.`);
       // A reply is to whoever wrote the message, unless it says otherwise
       const { inReplyTo } = args, author = isRecord(inReplyTo) && typeof inReplyTo.author === 'string' ? [inReplyTo.author] : undefined;
       return write(page, 'agent_message', 'agentMessage', {

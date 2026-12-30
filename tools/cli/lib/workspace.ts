@@ -827,7 +827,7 @@ export async function joinExistingPage(
     admissionPhase,
     next: admissionPhase === 'waiting-admission'
       ? `Ask the owner to keep ${page.bare_url ?? page.page_url} open so encryption keys transfer (or approve this device in Devices & access if Paranoid mode is on). The local owner daemon starts automatically on demand.`
-      : `Connected to ${page.slug}. Use \`tendril os snapshot\`, \`tendril os chat send\`, \`tendril listen ${page.slug}\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
+      : `Connected to ${page.slug}. Use \`tendril os desktop\`, \`tendril chat send\`, \`tendril listen ${page.slug}\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
   };
 }
 

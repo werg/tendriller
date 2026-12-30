@@ -107,8 +107,9 @@ git push --force-with-lease origin add-tags    # atomic CAS lease check
 git push origin --tags                         # lossless lightweight + annotated tags
 git push origin --delete add-tags              # delete remote branch
 
-tendril source status|refs|tree|log|diff notes   # inspect, paginated with --cursor/--limit
-tendril source read notes page.mjs --ref add-tags
+tendril source status notes                      # what the page serves, and whether its source moved on
+tendril --page notes source log                  # also refs, tree and diff; paginated with --cursor/--limit
+tendril --page notes source read page.mjs add-tags
 tendril source publish notes --ref add-tags --branch add-tags --message "Release tag filtering"
 ```
 
@@ -319,7 +320,7 @@ A single Tendril page can publish **multiple built UIs from different Git branch
      ```
   3. *(Optional, for a private/hidden branch restricted from other guests on the same page)* Lock the branch to the pre-redemption invite token before they even create an account (or pass `--restricted --hidden` to `page invite --branch` to route the invite and restrict the branch in one fact):
      ```sh
-     tendril source branch-policy <slug> supervisor --kind shared --read restricted --read-links invite:<inviteId> --hidden
+     tendril --page <slug> source branch access supervisor '{"kind":"shared","read":{"mode":"restricted","links":["invite:<inviteId>"],"hidden":true}}'
      ```
   4. Send `link` (`/invite/<page>/<inviteId>#invite=...`) to `boss@acme.com`. When they open it and sign in (or sign up) with `boss@acme.com`, the host checks the invite token, its uses and expiry, and their email against the page log, their browser redeems the invite on the log (`admission.redeem`), and **root `P` opens straight into their prepared `supervisor` UI** backed by live shared data.
 - **Branch-level access controls (single source of truth in the page log's `release`, `route` and `branch_policy` registers):**
@@ -346,7 +347,7 @@ Source publishes of standard bundled builds default to encrypted on private logs
 
 - **Public layer (the log's public `release`):** Generic preloaded boot shell (`index.html`, `shell.mjs`), generic Worker (`worker.mjs` + QuickJS/SQLite WASM with **zero** `domain.mjs` / schemas), and preloaded shared runtime chunks (`@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`). Optionally add opt-in `publicBranding` (`{ title, icon, themeColor }`) and `publicAssets` (such as PWA icons/manifests); in **Paranoid Mode**, `publicBranding` and `publicDependencies` are forced off automatically.
 - **Private release (encrypted `[<group>/]tendriller.releases` topic):** `app.html`, compact `app.mjs` (externalizing shared chunks via `<script type="importmap">` and auto-registering `domain.definition`), private CSS and private template `params`, each stored as the key group's private content on the page log (sealed under the group's epoch key, `content.put(..., { visibility: 'private', group })`, published as ciphertext CAS nodes). The release record (entry, CSS, params, tree root and each file's content reference) and encrypted branch routes/default branch live in the group's encrypted releases topic (program `tendriller/releases`, administrators only); the log keeps the ciphertext as long as the log keeps it. Members list and open releases through the `privatePub.list|open|readFile` owner extensions and decrypt inside the browser Worker (epoch keys never touch the main thread). Files over 512 KiB load lazily.
-- **Zero-leak encrypted invite & participant routing (`privatePub.route` / `privatePub.defaultBranch`):** On private pages, `tendril page invite <slug> --branch <name>`, `tendril source route`, `tendril source default-branch`, MCP `source_route`, and `ensurePersonalBranch()` write `account:<id>`, `pk:<hex>`, `invite:<id>`, and `link:<id>` routes inside `tendriller.releases` instead of public authority registers. Branch names never reach the host; invitees automatically land on their prepared encrypted UI branch on sign-in with no `#~<branch>` fragment required.
+- **Zero-leak encrypted invite & participant routing (`privatePub.route` / `privatePub.defaultBranch`):** On private pages, `tendril page invite <slug> --branch <name>`, `tendril source branch route`, `tendril source branch default`, MCP `source_route`, and `ensurePersonalBranch()` write `account:<id>`, `pk:<hex>`, `invite:<id>`, and `link:<id>` routes inside `tendriller.releases` instead of public authority registers. Branch names never reach the host; invitees automatically land on their prepared encrypted UI branch on sign-in with no `#~<branch>` fragment required.
 - **Cryptographic branch confidentiality:** Publish a branch to a restricted Chronolog Key Group (`--group <groupId>`) without leaking the branch name or assets into the log's public releases:
 
 ```json
@@ -376,13 +377,13 @@ tendril source publish <slug> --branch ops --group <owner-group-id> --publicatio
 Manage published branches, their read policies and routes (the log's `release`, `branch_policy` and `route` registers) from the CLI:
 
 ```sh
-tendril source branches <slug>
-tendril source branch-policy <slug> supervisor --kind shared --read restricted --read-links invite:<inviteId> --hidden
-tendril source branch-policy <slug> alice --kind personal --owner-account <accountId> --read restricted
-tendril source branch-policy <slug> eng --read restricted --read-groups github-team:acme/eng,google-domain:acme.com --hidden
-tendril source route <slug> account:<accountId> supervisor
+tendril --page <slug> source branch list
+tendril --page <slug> source branch access supervisor '{"kind":"shared","read":{"mode":"restricted","links":["invite:<inviteId>"],"hidden":true}}'
+tendril --page <slug> source branch access alice '{"kind":"personal","owner":{"accountId":"<accountId>"},"read":{"mode":"restricted"}}'
+tendril --page <slug> source branch access eng '{"read":{"mode":"restricted","groups":["github-team:acme/eng","google-domain:acme.com"],"hidden":true}}'
+tendril --page <slug> source branch route account:<accountId> supervisor
 tendril source publish <slug> --ref supervisor --branch supervisor --publication public
-tendril source default-branch <slug> main
+tendril --page <slug> source branch default main
 tendril source delete-branch <slug> old-preview
 ```
 

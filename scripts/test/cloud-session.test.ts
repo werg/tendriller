@@ -165,7 +165,7 @@ test('a cloud session sets a page up, and the next container takes it up again',
   assert.deepEqual([ended.slug, ended.action], ['notes', 'kept']);
   // It is the same agent, with the page's keys, and any later command saves to the copy
   await writeFile(join(workspaceOf('second'), 'pages/notes/plan.md'), 'next: a heading\n');
-  const answer = await ok<Record<string, unknown>>(second, '--page', 'notes', 'command', 'putNote', JSON.stringify({ noteId: 'answer', text: 'three' }), '--operation', 'answer-1', '--wait', 'materialized');
+  const answer = await ok<Record<string, unknown>>(second, '--page', 'notes', 'data', 'run', 'putNote', JSON.stringify({ noteId: 'answer', text: 'three' }), '--operation-id', 'answer-1');
   assert.equal(JSON.stringify(answer).includes('accepted'), true, JSON.stringify(answer));
   assert.equal(await readFile(join(folder, 'pages/notes/plan.md'), 'utf8'), 'next: a heading\n', 'a command on a page saves too');
   await write('four');

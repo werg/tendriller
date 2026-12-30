@@ -43,7 +43,7 @@ export function tendrilExtensions(app: LogApplicationSession, { definition = nul
   const owner = { ...sourceExtensions(app).methods, ...branchExtensions(app).methods, ...privateReleaseExtensions(app).methods } as unknown as Readonly<Record<string, ((...args: unknown[]) => unknown) | undefined>>;
   const host = (): PageHost => ({
     app, definition: definition as ApplicationDefinition | null ?? chatOf(app), pageId,
-    manyWrite: true, self: { key: app.publicKeyHex, label: typeof label === 'function' ? label() : label },
+    ownDevice: true, self: { key: app.publicKeyHex, label: typeof label === 'function' ? label() : label },
     agents: agents ?? (() => agentsOnLog(app)),
     envKit: envKit ?? (() => Promise.reject(new Refusal(409, 'os_unavailable', 'This device cannot read the package catalogue.'))),
     withUpstreams: work => work(upstreams),

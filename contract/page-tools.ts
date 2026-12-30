@@ -18,6 +18,7 @@ export interface PageTool {
 const tool = (name: string, description: string, access: PageTool['access'], properties: PageTool['properties'], required: readonly string[] = []): PageTool =>
   ({ name, description, access, properties, required });
 const schemaString = { type: 'string', minLength: 1 };
+const authorTimeMs = { type: 'integer', minimum: 0, description: 'When it happened, in milliseconds since 1970, for what is recorded later. Only from your own computer: a connected assistant writes at the time it is.' };
 
 export const PAGE_TOOLS: readonly PageTool[] = [
   tool('describe_application', 'Inspect allowed commands, queries, page agent @handle roster, and primary-agent status.',
@@ -65,8 +66,20 @@ export const PAGE_TOOLS: readonly PageTool[] = [
       unresolvedOnly: { type: 'boolean' },
     }),
   tool('call_application_command', 'Execute a declared application command directly as this hosted Chronolog participant. Keep operationId and input unchanged on retry.',
-    'write', { command: schemaString, input: {}, operationId: schemaString },
+    'write', { command: schemaString, input: {}, operationId: schemaString, authorTimeMs },
     ['command', 'input', 'operationId']),
+  tool('call_application_commands_batch', 'Run up to 64 declared commands in order, each a write of its own. Keep a command’s operationId unchanged on retry. `nextIndex` is the first one that was not run.',
+    'write',
+    {
+      commands: {
+        type: 'array', maxItems: 64, items: {
+          type: 'object', additionalProperties: false,
+          properties: { command: schemaString, input: {}, operationId: schemaString, authorTimeMs }, required: ['command', 'input'],
+        },
+      },
+      stopOnError: { type: 'boolean' },
+    },
+    ['commands']),
   tool('inspect_application_operation', 'Inspect an operation’s stored and materialized status by its original operationId.',
     'read', { operationId: schemaString }, ['operationId']),
   tool('read_application_events', 'Read what happened on a connected page: commands in authored order as they happen — final ones, then the ones not final yet (`final: false`) as soon as the page folds them, never waiting for finality (author, time, topic, command, input, outcome, final). Each comes once; the same opId comes again only if its outcome changes (`revised: true`), if it settles with another outcome (`final: true, revised: true`), or if it is refused (`refused: true`, outcome `refused`). The returned cursor continues from there.',
