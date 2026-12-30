@@ -7,7 +7,14 @@ import { givesPublishing } from '../../../contract/assistant-publishing.ts';
 import type { PageBuildProblem } from '../../../contract/page-build.ts';
 import { assertNoLinkKey, assertNoOwnerLinks } from '../../../contract/owner-links.ts';
 import { readOrigin } from '../../../contract/page-template.ts';
-import { mayPublishPrivately, privateReleaseHistory, readPrivateReleases, restorePrivateRelease } from '../../../contract/private-publication.ts';
+import {
+  DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT,
+  MAX_PRIVATE_RELEASE_HISTORY_LIMIT,
+  mayPublishPrivately,
+  privateReleaseHistory,
+  readPrivateReleases,
+  restorePrivateRelease,
+} from '../../../contract/private-publication.ts';
 import { logReleaseHistory, mayPublishBranch, preparePublication, publicationType, type PageHostRequest } from '../../../contract/publication.ts';
 import { asLogSession, isPrivateSession, publishSandboxBuild, type PageBuildSession, type PublishSandboxBuildOptions } from '../../../contract/sandbox-publish.ts';
 import { HttpError, isPlainObject } from '../http.ts';
@@ -135,7 +142,7 @@ function readManifest(files: ReadonlyMap<string, Uint8Array>): Manifest {
 export interface BuiltPage { readonly ok: boolean; readonly problems: readonly PageBuildProblem[]; readonly release: Omit<PublishSandboxBuildOptions, 'request' | 'session' | 'branch'> | null }
 
 /** Build `source` as the page `as` publishes it. `before`: the `configuration.json` that its public release has now. */
-export async function buildRelease(runner: ShellRunnerBinding, source: PageSource, as: PublishedAs, base: ReleaseBase, before: Readonly<Record<string, unknown>>): Promise<BuiltPage> {
+export async function buildRelease(runner: ShellRunnerBinding, source: PageSource, as: PublishedAs, base: ReleaseBase, before: Readonly<Record<string, unknown>>, branch = DEFAULT_BRANCH): Promise<BuiltPage> {
   const manifest = readManifest(source.files), { privateApp: _shell, params: said, ...kept } = before;
   if (manifest.encrypted === false && base.privateApp) throw onDevice('This private page publishes its app for everybody to read.');
   if (manifest.encrypted === true && !base.privateApp) throw new HttpError(409, 'encrypted_publication_unsupported', 'This page is public, so it has no encrypted release. Take "publication" out of its tendril.json.');
@@ -144,7 +151,10 @@ export async function buildRelease(runner: ShellRunnerBinding, source: PageSourc
   const params = origin?.params ?? { ...(isPlainObject(said) ? said : {}), ...base.params };
   // `$signer.publicKey` names the device that made the page, which its releases go on naming
   const own = Object.fromEntries(Object.entries(manifest.configuration).map(([name, value]) => [name, value === '$signer.publicKey' ? kept[name] ?? as.publisher : value]));
-  const configuration = { ...kept, ...own, ...as.identity, ...(origin ? { template: origin.template } : {}), ...(!base.privateApp && Object.keys(params).length > 0 ? { params } : {}) };
+  // On a private page, only main's publication puts its configuration in front of everybody
+  const configuration = base.privateApp && branch !== DEFAULT_BRANCH
+    ? { ...kept, ...as.identity }
+    : { ...kept, ...own, ...as.identity, ...(origin ? { template: origin.template } : {}), ...(!base.privateApp && Object.keys(params).length > 0 ? { params } : {}) };
   // Whoever may open the page reads this, on a private page too
   assertNoOwnerLinks(configuration, { secrets: [as.linkKey] });
   const { ok, problems, built } = await runner.build(source.files, base.privateApp ? undefined : { configuration, pageName: as.name, params });
@@ -160,7 +170,6 @@ export async function buildRelease(runner: ShellRunnerBinding, source: PageSourc
   assertNoLinkKey(page.entries ?? [], as.linkKey);
   return { ok: true, problems: [], release: {
     built: page, configuration, params, pageName: as.name, publication: manifest.publication, sourceCommit: source.commitSha,
-    skipPublicShell: base.hasShell && Object.keys(manifest.publication).length === 0,
   } };
 }
 
@@ -175,9 +184,10 @@ export async function publishRelease(app: LogApplicationSession, release: NonNul
 export async function rollBack(app: LogApplicationSession, branch: string, revision: number | undefined, request: PageHostRequest): Promise<{ readonly branch: string; readonly from: number; readonly treeRoot: string }> {
   requirePublishing(app, branch);
   const encrypted = isPrivateSession(app as unknown as PageBuildSession);
-  const history = encrypted ? await privateReleaseHistory(asLogSession(app as unknown as PageBuildSession), { branch }) : logReleaseHistory(app, branch), last = history.at(-1);
+  const history = encrypted
+    ? await privateReleaseHistory(asLogSession(app as unknown as PageBuildSession), { branch, limit: revision === undefined ? DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT : MAX_PRIVATE_RELEASE_HISTORY_LIMIT })
+    : logReleaseHistory(app, branch), last = history.at(-1);
   if (!last) throw new HttpError(404, 'release_unknown', `Branch "${branch}" has no release.`);
-  // A private page's withdrawn branch counts from 1 again: a number names the newest release that has it, as `serving` does
   const target = history.findLast(release => revision === undefined ? release.treeRoot !== last.treeRoot : release.revision === revision);
   if (!target) throw new HttpError(404, 'release_unknown', revision === undefined ? `Branch "${branch}" had no other release before this one.` : `Branch "${branch}" has no release ${revision}. See tendril page releases.`);
   if ('css' in target) {

@@ -117,14 +117,22 @@ export type HeldSignals = (signerId: string) => ReturnType<typeof heldSignals>;
 /**
  * Wrap the in-process LogService so closing a short-lived HTTP MCP session does not immediately
  * broadcast a signed `online: false` presence leave frame (unless `withdrawPresence` is true).
+ * `admit` is asked before each thing the session states on the log or sends to the page.
  */
 function presenceAwareHost(
   service: ReturnType<typeof logServiceHost>['service'],
   suppressSignals: () => boolean,
   held: HeldSignals | null = null,
+  admit: () => Promise<void> = async () => {},
 ): ReturnType<typeof logServiceHost>['service'] {
   return new Proxy(service, {
     get(target, prop, receiver) {
+      if (prop === 'submitEntries' || prop === 'submitTogether' || prop === 'putContent' || prop === 'storeLockboxes' || prop === 'publishCheckpoint') {
+        return async (...args: unknown[]) => {
+          await admit();
+          return (Reflect.get(target, prop, receiver) as (...given: unknown[]) => unknown).apply(target, args);
+        };
+      }
       // A session here has no socket: it hears what the page's relay still holds, and nothing after
       if (prop === 'watchSignals' && held !== null) {
         return async (request: Parameters<typeof target.watchSignals>[0], onSignals: Parameters<typeof target.watchSignals>[1], signal: AbortSignal) => {
@@ -138,6 +146,7 @@ function presenceAwareHost(
       if (prop === 'relaySignalFrame') {
         return async (logId: string, frame: unknown, to: unknown = null, keys: unknown = undefined) => {
           if (suppressSignals()) return { ring: 'suppressed', seq: 0 };
+          await admit();
           return target.relaySignalFrame(logId, frame as never, to as never, keys as never);
         };
       }
@@ -167,10 +176,6 @@ export async function publishAgentPresence(
   });
 }
 
-/**
- * Run `work` with the hosted connection's session on the page log. `ensureCurrent` runs before the
- * device state is saved (the connection may have been revoked meanwhile).
- */
 /**
  * Persist only keys mutated since `startSeq` (covering put, putMany, delete, deleteMany,
  * compareAndSwap, conditionalBatch, putAllIfEmpty, and putStreamIfEmpty via MemoryBytesStore's
@@ -227,6 +232,12 @@ async function persistChangedStoreEntries(
   }
 }
 
+/**
+ * Run `work` with the hosted connection's session on the page log. `ensureCurrent` runs before the
+ * device state is saved (the connection may have been revoked meanwhile). `admit` refuses where what
+ * let the call in was taken back: before `work`, and before each thing the session states or sends,
+ * however long `work` took to get there. A call it refused fails with that refusal.
+ */
 export async function withHostedLogSession<T>(
   t: Tendril,
   row: HostedConnection,
@@ -236,13 +247,14 @@ export async function withHostedLogSession<T>(
   work: (app: LogApplicationSession, store: BytesStore) => Promise<T>,
   {
     ensureCurrent = () => {},
+    admit = async () => {},
     storeRoom = async (_bytes: number) => {},
     withdrawPresence = false,
     watchdogMs,
     programs = false,
     held = null,
     start,
-  }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void>; withdrawPresence?: boolean; watchdogMs?: number;
+  }: { ensureCurrent?: () => void; admit?: () => Promise<void>; storeRoom?: (bytes: number) => Promise<void>; withdrawPresence?: boolean; watchdogMs?: number;
     /** Whether `work` runs programs of the page, which the shell runner does. */
     programs?: boolean;
     /** The signals `work` hears. Without it, none that were sent before it began. */
@@ -260,7 +272,10 @@ export async function withHostedLogSession<T>(
   const signingSeed = parseHex(normalizeSigningSeedHex(material.signingSeedHex));
   const identity = createLogIdentity({ signingSeed, wrapSeed: wrapPrivateKey.slice() });
   signingSeed.fill(0);
-  await start?.(identity, accountId);
+  if (start) {
+    await admit();
+    await start(identity, accountId);
+  }
   const logId = pageLogId(t);
   if (logId === null) throw new HttpError(409, 'application_uninitialized', NO_LOG);
   const context = (key: string) => `${t.tid}:${logId}:${row.grant_id}:${row.public_key}:device:${key}`;
@@ -285,12 +300,18 @@ export async function withHostedLogSession<T>(
 
   const service = logServiceHost(t).service;
   let closing = false;
+  // Kept, as a session takes a host that throws for one it did not reach
+  let refused: unknown;
+  const admitted = async (): Promise<void> => {
+    try { await admit(); }
+    catch (error) { refused = error; throw error; }
+  };
   await enterHostedRun(t, `${logId}:${row.grant_id}:${[...saved.values()].sort().join('').length}:${await digestHex(new TextEncoder().encode([...saved].sort().join()))}`);
   const lane = programs && t.env.SHELL_RUNNER ? shellRunLane(t.env.SHELL_RUNNER) : null;
   const app = await LogApplicationSession.open({
     genesis: await cachedGenesis(service, logId),
     identity,
-    host: presenceAwareHost(service, () => closing && !withdrawPresence, held),
+    host: presenceAwareHost(service, () => closing && !withdrawPresence, held, admitted),
     store,
     builtins: isolateBuiltins(),
     ...hostedReducerHost(watchdogMs),
@@ -320,11 +341,16 @@ export async function withHostedLogSession<T>(
     await finishHostedPageLog(t, app, accountId);
     // A tool reads the page's data: a new device's checkpoint, read in the background, included
     await app.caughtUp();
+    await admitted();
     const value = await work(withStops(app), store);
+    if (refused !== undefined) throw refused;
     await app.sync();
+    if (refused !== undefined) throw refused;
     ensureCurrent();
     await persistChangedStoreEntries(t, store, startSeq, saved, prefix, material.signingSeedHex, context, storeRoom);
     return value;
+  } catch (error) {
+    throw refused ?? error;
   } finally {
     closing = true;
     t.db.del(HOSTED_RUN_KEY);

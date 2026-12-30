@@ -189,6 +189,7 @@ export async function publishSandboxBuild({
       params,
       pageName,
       publication,
+      branch,
       paranoid,
       buildAttestation,
     });

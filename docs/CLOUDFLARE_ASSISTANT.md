@@ -99,9 +99,10 @@ that it is not sent again.
 
 The rest of the line runs in the page's own Chronolog OS shell, cut out at the line's top level
 (`contract/shell-line.ts`). What a `tendril` command came to holds for the line as in one shell: `&&`, `||`, `$?`,
-`set -e` and `pipefail`, also where its output goes to a file. The shell has no `tendril` of its own, so a line with one
-in `if`, a loop, a function, `( )`, `{ }`, `$( )` or after `!` or `time` is refused before any of it runs. A `trap` does
-not hold from one side of a `tendril` command to the other. `change` keeps what it writes; `read` and `manage` do not. Such a run needs the
+`PIPESTATUS`, `set -e` and `pipefail`, also where its output goes to a file. The shell has no `tendril` of its own, so a
+line with one in `if`, a loop, a function, `( )`, `{ }`, `$( )` or after `!` or `time` is refused before any of it runs.
+So is one with both a `trap` and a `tendril` command, unless the trap is inside `( )`: a trap would not hold from one
+side of such a command to the other. `change` keeps what it writes; `read` and `manage` do not. Such a run needs the
 connection's raw read right, or raw write right to keep anything.
 
 - **Where it runs:** in a Worker of its own, the `SHELL_RUNNER` binding (`server/src/shell/runner.ts`,
@@ -120,7 +121,8 @@ connection's raw read right, or raw write right to keep anything.
   - `--ref` chooses no other commit for `main`, nor for a branch that visitors get instead of it.
   - On a private page it publishes nobody's personal branch, and `publication.encryptedAssets` are part of an encrypted
     release only.
-  - What the owner takes back while a page is building is not published.
+  - What the owner takes back while a page is building or its files are uploaded is not published. So it is for every
+    tool that writes: the connection, its grant and its rights are asked again before each statement on the log.
   - A release of which any file holds the page's own link is refused.
   - The first release on `main` answers `listening`: the service keeps what people write from before it, and
     `wait_for_messages` with its `after` misses none of that. Nothing waits by itself. A connection that may not read pages

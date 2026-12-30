@@ -30,7 +30,7 @@ async function run(kind: CommandKind, line: string, shell: Shell | null = () => 
     shell: shell && (async ({ cmd, stdin, keep }) => {
       const { out = '', code = 0, writes, exits } = shell(cmd, stdin);
       ran.push(`${cmd.replace(/\n__tendril=[\s\S]*$/u, ' …')}${stdin === undefined ? '' : ` < ${JSON.stringify(stdin)}`}`);
-      return { exitCode: code, stdout: out + (cmd.includes('declare -p') && !exits ? `${STATE}declare -x USER="user"\ndeclare -- X="1"\n` : ''), stderr: '', cwd: '/src', changes: writes !== undefined, files: writes ? [writes] : [], kept: keep && writes !== undefined };
+      return { exitCode: code, stdout: out + (cmd.includes('declare -p') && !exits ? `${STATE}\u001e0 \u001edeclare -x USER="user"\ndeclare -- X="1"\n` : ''), stderr: '', cwd: '/src', changes: writes !== undefined, files: writes ? [writes] : [], kept: keep && writes !== undefined };
     }),
   };
   return { ...await runCommandLine(kind, { line }, host), calls, ran };
@@ -43,7 +43,8 @@ describe('a line of a command tool', () => {
 
   it('passes output from tendril to the shell and back', async () => {
     const { stdout, ran, calls } = await run('change', 'tendril source read a.ts | wc -l | tendril data run count - > /mnt/o', (cmd, stdin) => ({ out: cmd.startsWith('wc') ? '2\n' : stdin ?? '' }));
-    expect(ran).toEqual(['wc -l … < "one\\ntwo\\n"', '"{\\"tool\\":\\"call_application_command\\"}\\n"'].map((text, index) => index ? `cat > /mnt/o < ${text}` : text).map((text, index) => index ? expect.stringContaining('cat > /mnt/o') : text));
+    // The file is opened before the command runs, and written after it
+    expect(ran).toEqual(['wc -l … < "one\\ntwo\\n"', ": > '/mnt/o'", `cat >> '/mnt/o' < "{\\"tool\\":\\"call_application_command\\"}\\n"`]);
     expect(calls).toEqual([['source_read', { path: 'a.ts', applicationId: 'f'.repeat(64) }], ['call_application_command', { command: 'count', input: 2, applicationId: 'f'.repeat(64), operationId: expect.stringMatching(/^mcp\./u) }]]);
     expect(stdout).toBe('{"tool":"call_application_command"}\n');
   });
@@ -51,8 +52,8 @@ describe('a line of a command tool', () => {
   it('keeps variables and the last exit code from one part to the next', async () => {
     const { ran, calls } = await run('read', 'X=1; tendril data query "$X"; echo $X', cmd => cmd.includes('printf \'%s\u001e\'') ? { out: 'data\u001equery\u001e1\u001e' } : {});
     expect(calls).toEqual([['query_application', { input: null, query: '1', applicationId: 'f'.repeat(64) }]]);
-    expect(ran[1]).toMatch(/^declare -- X="1"\n\(exit 0\) && :\nprintf/u);
-    expect(ran[2]).toBe('declare -- X="1"\n(exit 0) && :\necho $X');
+    expect(ran[1]).toMatch(/^declare -- X="1"\n\(exit 0\)\nprintf/u);
+    expect(ran[2]).toBe('declare -- X="1"\n(exit 0)\necho $X');
   });
 
   it('follows && and || on what each command came to, and ends at exit', async () => {
