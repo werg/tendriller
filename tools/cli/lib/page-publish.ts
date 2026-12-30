@@ -1206,7 +1206,7 @@ async function publishEncryptedPlan(
       group,
       branch,
       paranoid,
-      publicShellUpdated: publishPublicShell,
+      publicShellUpdated: publishPublicShell && !published.publicUnchanged,
     },
   };
 }
