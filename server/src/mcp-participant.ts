@@ -550,12 +550,15 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   const authorizedAt = t.now();
   await refuseParanoidPage(t);
   const oauth = await mcpOAuth(t.env);
+  /** The scopes this call was let in with. */
+  const asked = new Set<string>();
   const checkGrant = async (scope: string) => {
     requireScope(principal, scope);
     const grant = oauth && await activeGrant(t.env, oauth, principal.grant, principal.account);
     if (!grant?.scope.split(' ').includes(scope) || grant.client_id !== principal.client) {
       throw new HttpError(403, 'authorization_revoked');
     }
+    asked.add(scope);
   };
 
   if (!conn) {
@@ -626,6 +629,17 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       throw new HttpError(403, 'authorization_revoked');
     }
   };
+  /** Ask again what let the call in: the connection, and for one that writes, its grant, that writes are open and that it may publish. */
+  const admit = async () => {
+    if (asked.has('applications:write')) {
+      await checkGrant('applications:write');
+      // A live message is kept nowhere, so a service that takes no writes still sends it
+      if (method !== 'page_signal') await requireWritesOpen(t.env);
+      if (method === 'page_publish' || method === 'page_rollback') await requirePublishingAllowed(t.env, principal.grant);
+    }
+    // Last: nothing waits between this and what it lets through
+    ensureCurrent();
+  };
   /** Run `work` with this connection's session on the page log, bound to the page's definition. */
   const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>, programs = false, held: HeldSignals | null = null): Promise<T> => {
     const starts = pageLogId(t) === null && (method === 'source_commit' || method === 'page_start');
@@ -647,7 +661,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
       if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
       try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
-    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
+    }, { ensureCurrent, admit, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
       ...(starts ? { start: async (identity, accountId) => startHostedPageLog(t, identity, accountId, { manifest: committedManifest(committed), assistants: await assistantLogAccounts(t) }) } : {}) }).catch(error => { throw namedError(error); });
   };
 
@@ -1005,14 +1019,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const hearing = first ? pageHearing(t.tid, passive ? null : (await startOwnerWait(t, {})).after) : null;
     const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), publisher: conn.public_key, linkKey: new URL(t.mainPageUrl()).pathname.split('/')[2] ?? '', identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base)).catch(error => { throw namedError(error); });
     if (!built.release) return json({ value: { ok: false, branch, commitSha: source.commitSha, problems: built.problems } });
-    const published = await t.serializeMcp(() => hosted(async ({ app }) => {
-      // The build took a while: what its owner took back meanwhile is not done
-      ensureCurrent();
-      await checkGrant('applications:write');
-      await requireWritesOpen(t.env);
-      await requirePublishingAllowed(t.env, principal.grant);
-      return publishRelease(app, built.release!, branch, host);
-    }));
+    const published = await t.serializeMcp(() => hosted(({ app }) => publishRelease(app, built.release!, branch, host)));
     await serveSettledReleases(t);
     return json({ value: { ok: true, branch, commitSha: source.commitSha, ...published, url: releaseUrl(t, branch, base.privateApp), ...(hearing ? { listening: hearing } : {}) } });
   }

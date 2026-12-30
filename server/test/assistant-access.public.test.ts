@@ -619,6 +619,84 @@ describe('a private page that follows its owner’s Home', () => {
     await close(page); await close(home);
   });
 
+  it('states nothing for an assistant whose right was taken back while the call ran', { timeout: 200_000 }, async () => {
+    const { p, owner, home, page: made } = await homeAndPage(), applicationId = await appId(p);
+    await close(made);
+    const page = await open(await enter(p, owner), { store: made.store, builtins: isolateBuiltins() });
+    await page.background;
+    await configured(p.id);
+    await buildsIn(p.id);
+    await stateNotes(page, p);
+    await (pageOwnerExtensions(page.app).methods as unknown as Record<string, () => Promise<unknown>>)['source.init']!();
+    const a = await connect(owner, 'all');
+    await home.home['homeAssistants.letIn']!();
+    const commit = committer(a, applicationId);
+    // With a file for everyone to read, so each publication uploads one
+    const next = (word: string) => commit(word, 'main', { 'logo.txt': word, 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', publication: { publicAssets: ['logo.txt'] } }) });
+    await next('one');
+    await home.home['homeAssistants.letIn']!();
+    expect((await a.tool('page_publish', { applicationId, passive: true })).error).toBeNull();
+    const released = async () => { await page.app.sync(); return [page.app.releases().main!.treeRoot, readPrivateReleases(page.app).default!.branches.main!.revision]; };
+    const revoke = () => env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET revoked_at=? WHERE id=?').bind(Date.now(), a.grant).run();
+    const restoreGrant = () => env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET revoked_at=NULL, may_publish=1 WHERE id=?').bind(a.grant).run();
+
+    // Taken back while the files of the release were on their way
+    for (const [takeBack, said] of [
+      [() => env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run(), 'publish_not_allowed'],
+      [revoke, 'authorization_revoked'],
+    ] as const) {
+      await next(said);
+      const before = await released();
+      let taken = false;
+      const files = await inDO(p.id, t => {
+        const at = t.env.FILES;
+        t.env.FILES = new Proxy(at, { get: (bucket, key) => {
+          const value = Reflect.get(bucket, key) as unknown;
+          if (typeof value !== 'function') return value;
+          if (key !== 'put') return value.bind(bucket);
+          return async (name: string, ...rest: unknown[]) => {
+            if (!taken && !name.includes('log-store')) { taken = true; await takeBack(); }
+            return (value as (...given: unknown[]) => unknown).call(bucket, name, ...rest);
+          };
+        } });
+        return at;
+      });
+      expect((await a.tool('page_publish', { applicationId })).error).toContain(said);
+      await inDO(p.id, t => { t.env.FILES = files; });
+      await restoreGrant();
+      expect([taken, await released()]).toEqual([true, before]);
+      // And with the right back, the same publication goes out
+      expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
+      expect((await released())[1]).toBe((before[1] as number) + 1);
+    }
+
+    // Any tool that writes: revoked just after the call was let in
+    const add = (text: string) => a.tool('call_application_command', { applicationId, command: 'addNote', input: { text }, operationId: crypto.randomUUID() });
+    expect((await add('before')).error).toBeNull();
+    let revoked = false;
+    const database = await inDO(p.id, t => {
+      const at = t.env.ACCOUNTS;
+      const then = (statement: D1PreparedStatement): D1PreparedStatement => ({
+        bind: (...values: unknown[]) => then(statement.bind(...values)),
+        first: async (...given: []) => {
+          const row = await statement.first(...given);
+          if (!revoked) { revoked = true; await revoke(); }
+          return row;
+        },
+      }) as D1PreparedStatement;
+      t.env.ACCOUNTS = new Proxy(at, { get: (db, key) => key === 'prepare'
+        ? (sql: string) => sql.includes('FROM integration_oauth_grants g JOIN accounts') ? then(db.prepare(sql)) : db.prepare(sql)
+        : typeof Reflect.get(db, key) === 'function' ? (Reflect.get(db, key) as (...given: unknown[]) => unknown).bind(db) : Reflect.get(db, key) });
+      return at;
+    });
+    expect((await add('after')).error).toContain('authorization_revoked');
+    await inDO(p.id, t => { t.env.ACCOUNTS = database; });
+    await restoreGrant();
+    await page.app.sync();
+    expect([revoked, texts(page).filter(text => text === 'before' || text === 'after')]).toEqual([true, ['before']]);
+    await close(page); await close(home);
+  });
+
   it('it exports the page’s data, tries a command without running it, and sends the open page a live message', { timeout: 120_000 }, async () => {
     const { p, owner, home, page } = await homeAndPage();
     await configured(p.id);
