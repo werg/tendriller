@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { parseCasRef, type evaluateDerivation } from '@chronolog/peer-session/kernel';
+import { staticMjsImportsOf } from '../lib/group-bundle-chunks.ts';
 import { buildPageDirectory, collectPageBuild, createPageBuildRunner, loadPageBuilder, pinnedPageBuild, preparePageBuild, runPreparedBuild } from '../lib/page-derivation.ts';
 import { INSTANCE_FORMAT, copyTemplateToPage, pageSource } from '../lib/template-registry.ts';
 import type { createRuntimePageRunner } from '../lib/runtime-bundle.ts';
@@ -321,6 +322,7 @@ for (const [engine, esbuildOf] of engines) test(`a module with its declarations 
   const prepared = await preparePageBuild({ pageFiles, mode: 'bundle', params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: { applicationId: 'a'.repeat(64), page_url: 'https://typed.example/' }, html: { params: {}, pageName: 'Typed' } },
     collect: { workspaceRoot: root, pageDir: page, rootDir: page, entry: 'page.mjs', workerEntry: 'worker.mjs', sharedDir: join(root, 'shared') } });
   const built = await runPreparedBuild(prepared);
-  const bundle = new TextDecoder().decode(built.get('page.mjs'));
-  for (const text of ['sub module', 'plain module', 'local module']) assert.ok(bundle.includes(text), `${text} is in the page`);
+  // What the page loads: page.mjs and what it imports, where the modules it shares with the Worker are
+  const loaded = ['page.mjs', ...staticMjsImportsOf(built, 'page.mjs').closure].map(path => new TextDecoder().decode(built.get(path))).join('\n');
+  for (const text of ['sub module', 'plain module', 'local module']) assert.ok(loaded.includes(text), `${text} is in the page`);
 });

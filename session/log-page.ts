@@ -1122,10 +1122,12 @@ export async function openLogPage({
       return { app, ice, created, joined, identity, accountId, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
         bindTopics: noop, bound: Promise.resolve(), refreshRoles: noop, inviteEmail, departures, names, background: Promise.resolve({ failures: [] }) };
     }
-    // A device that kept this very log and is a member opens from its own store, with no round trip
-    // to the log service before the page shows (AGENTS.md rule 8): syncing catches up in the
-    // background. A new device syncs first, since it joins on what the log holds.
-    const warm = !created && !restoring && seed === null && kept?.genesis?.logId === genesis.logId && app.isMember();
+    // A device that kept this very log opens from its own store, with no round trip to the log
+    // service before the page shows (AGENTS.md rule 8): syncing catches up in the background. That
+    // holds for a member, and for a visitor with no account or invitation, who has nothing to join
+    // with. Anyone else syncs first, since they join on what the log holds.
+    const warm = !created && !restoring && seed === null && kept?.genesis?.logId === genesis.logId
+      && (app.isMember() || (!page.accountId && !page.invite));
     const keepOpened = () => store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
     const catchUp = async () => {
       // This device made all there is, and keeps the log once the host has it (`handIn`)
