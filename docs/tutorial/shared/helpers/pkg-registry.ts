@@ -13,9 +13,14 @@
  * the exact CAS-pinned package tree offline with zero re-downloading.
  */
 
-import { sha256Hex } from './wasm-builder.ts';
-
+const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
+
+async function sha256Hex(input: string | Uint8Array): Promise<string> {
+  const bytes = typeof input === 'string' ? TEXT_ENCODER.encode(input) : input;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
 const MAX_SINGLE_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_PACKAGE_BYTES = 8 * 1024 * 1024;
 

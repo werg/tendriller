@@ -1,4 +1,3 @@
-import { planBuild, buildPackage, publicationPlan } from '@tendriller/kit/helpers/build-plan';
 import { stepValidation } from './step-program.ts';
 import { catalog } from './gui-catalog.ts';
 import { DESKTOP_PACK_DIGESTS } from './desktop-assets.ts';
@@ -24,10 +23,6 @@ const packDigests = DESKTOP_PACK_DIGESTS as Readonly<Record<string, string>>;
 const appBuilds = Object.fromEntries(catalog.filter(app=>app.runtime!=='live').map(app=>[app.id,packDigests[app.id]]));
 const wmProgramSource = `
 import { open as openImage } from 'chronolog:pages';
-import { sha256 } from 'chronolog:crypto';
-const publicationPlan = (${publicationPlan.toString()});
-const planBuild = (${planBuild.toString()});
-const buildPackage = (${buildPackage.toString()});
 ${stepValidation}
 const profiles = ${JSON.stringify(Object.fromEntries(catalog.filter(app=>app.runtime!=='live').map(app=>[app.id,app.seats||0])))};
 const appBuilds = ${JSON.stringify(appBuilds)};
@@ -130,7 +125,6 @@ function normalize(state) {
       nextOrder: 1,
       windows: {},
       apps: {}, packages: {},
-      builds: {},
       running: {},
       unlisted: 0,
       games: [],
@@ -148,21 +142,12 @@ function normalize(state) {
     nextOrder: Number.isSafeInteger(state.nextOrder) && state.nextOrder > 0 ? state.nextOrder : 1,
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
-    builds: { ...(state.builds ?? {}) },
     running: { ...(state.running ?? {}) },
     unlisted: Number.isSafeInteger(state.unlisted) && state.unlisted > 0 ? state.unlisted : 0,
     games: Array.isArray(state.games) ? state.games : [],
   };
 }
 
-function derivedResult(ctx,tx){
-      // What the run before it in this write answered: its record, as the OS's program made it
-      const os=ctx.topic('os/desktop'), row=ctx.resultOf(0);
-      if(tx.updateIndex!==1 || tx.updates.length!==2 || tx.updates[0].topic!=='os/desktop' ||
-         !os || typeof row?.opId!=='string')
-        return null;
-      return {os,row};
-}
 const implementation = {
   reduce(state, tx, ctx) {
     const cur = normalize(state);
@@ -191,46 +176,13 @@ const implementation = {
           Object.hasOwn(profiles, name)) return { ok: false, code: 'wm:invalid_package' };
       const prior = cur.packages[name];
       if ((prior?.build ?? null) !== input.base) return { ok: false, code: 'wm:package_changed' };
-
-      let derivation=null;
-      if (input.recipe != null) {
-        const receipt=cur.builds[input.recipe];
-        const raw=input.artifact;
-        if(!receipt || receipt.drvHash!==input.recipe || receipt.drv.kind!=='rgba-wasm' ||
-          name!=='pkg-'+receipt.drv.name || title!==receipt.drv.title ||
-          typeof raw!=='string' || raw.length>1048576 ||
-          sha256(buildPackage(receipt.drv,input.recipe,raw))!==build)
-          return {ok:false,code:'wm:invalid_artifact'};
-        const file=openImage();
-        try {
-          file.write(0,{base64:raw});
-          const digest=sha256(file.read(0,file.size()));
-          if(file.readBase64(0,file.size())!==raw || digest!==receipt.rawDigest)
-            return {ok:false,code:'wm:artifact_mismatch'};
-        } finally {file.close()}
-        const proof=derivedResult(ctx,tx), d=receipt.drv;
-        const cmd=tx.updates[0].input.command;
-        const check=publicationPlan(d,build,bytes,input.prefix);
-        if(!proof || !check?.cmd || proof.os.packages?.[d.compiler.tool]?.ref!==d.compiler.ref ||
-          proof.os.packages?.['wasm-tools']?.ref!==d.validatorRef ||
-          cmd?.cmd!==check.cmd || cmd.cwd!=='/mnt/shared' || Object.keys(cmd).length!==2 ||
-          proof.row.command.cmd!==cmd.cmd || proof.row.result.exitCode!==0 ||
-          proof.row.result.stdout.trim()!==check.stdout)
-          return {ok:false,code:'wm:stale_build'};
-        derivation=receipt;
-      }
       const prefix = input.prefix === '/shared/packages' ? '/shared/packages' : '/system';
       if (input.remove === true) {
         if (!admin && (!prior || prior.owner !== who)) return { ok: false, code: 'wm:admin_only' };
         if (!prior) return { ok: false, code: 'wm:package_changed' };
         delete cur.packages[name];
       } else {
-        // Non-admin room participants may publish community packages with a checked build receipt into /shared/packages
-        // (or update packages they own). Admin retains full authority.
-        if (!admin) {
-          if (!derivation || prefix !== '/shared/packages') return { ok: false, code: 'wm:admin_only' };
-          if (prior && prior.owner !== who) return { ok: false, code: 'wm:package_owner' };
-        }
+        if (!admin) return { ok: false, code: 'wm:admin_only' };
         if (typeof build !== 'string' || !/^[0-9a-f]{64}$/.test(build) ||
            !Number.isInteger(bytes) || bytes < 1 || bytes > 1048576 ||
            typeof title !== 'string' || !title.trim() || title.length > 48 ||
@@ -241,39 +193,9 @@ const implementation = {
           title: title.trim(),
           bytes,
           ...(prefix === '/shared/packages' ? { prefix } : {}),
-          ...(derivation ? { derivation, owner: prior?.owner ?? who } : {}),
         };
       }
       return { ok: true, state: cur };
-    }
-    if(input.action==='recordBuild'){
-      const proof=derivedResult(ctx,tx);
-      if(!proof)return {ok:false,code:'wm:missing_build'};
-      const {os,row}=proof;
-      if(typeof input.recipe!=='string'||input.recipe.length>4096)return {ok:false,code:'wm:invalid_build'};
-      let drv;
-      try{drv=JSON.parse(input.recipe)}catch{return {ok:false,code:'wm:invalid_build'}}
-      const drvHash=sha256(input.recipe), plan=planBuild(drv,drvHash);
-      const cmd=tx.updates[0].input.command;
-      if(!plan || os.packages?.[drv.compiler.tool]?.ref!==drv.compiler.ref || !drv.compiler.ref ||
-          !drv.validatorRef || os.packages?.['wasm-tools']?.ref!==drv.validatorRef ||
-          cmd?.cmd!==plan.cmd || row.command.cmd!==plan.cmd || cmd.cwd!=='/mnt/shared' ||
-          Object.keys(cmd).length!==2 || (drv.kind==='rgba-wasm' && !drv.display))
-        return {ok:false,code:'wm:invalid_build'};
-      const {usage,stdout,exitCode}=row.result;
-      if(exitCode!==0)return {ok:false,code:'wm:compiler_failed'};
-      const lines=stdout.trim().split('\\n');
-      const rawDigest=lines[1]?.slice(0,64);
-      if(!Number.isSafeInteger(usage?.wasmOps) || usage.wasmOps<1 ||
-        lines.length!==2 || lines[0]!==drv.sourceSha256+'  '+plan.src ||
-        !/^[a-f0-9]{64}$/.test(rawDigest) || lines[1]!==rawDigest+'  '+plan.out)
-        return {ok:false,code:'wm:build_digest'};
-      const keys=Object.keys(cur.builds);
-      if(!cur.builds[drvHash] && keys.length>=24)
-        delete cur.builds[keys.sort((a,b)=>cur.builds[a].createdAtMs-cur.builds[b].createdAtMs || (a<b?-1:1))[0]];
-      cur.builds[drvHash]={drvHash,drv,rawDigest,usage,operationId:tx.operationId,
-        intent:tx.opId,author:tx.author,createdAtMs:at};
-      return {ok:true,state:cur};
     }
     if (input.action === 'registerApp') {
       const name = typeof input.name === 'string' ? input.name.trim() : '';
@@ -617,7 +539,6 @@ const implementation = {
       try {return file.readBase64(0,point.length)} finally {file.close()}
     }
     const list = Object.values(cur.windows).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    const buildList = Object.values(cur.builds).sort((a, b) => (b.createdAtMs ?? 0) - (a.createdAtMs ?? 0));
     const compactWindow = w => ({
       id: w.id,
       kind: w.kind,
@@ -655,7 +576,6 @@ const implementation = {
         openWindows: list.map(compactWindow),
         installedPackages: Object.values(cur.packages).map(p => ({ name: p.name, title: p.title, build: p.build, bytes: p.bytes })),
         registeredApps: Object.keys(cur.apps),
-        buildCount: buildList.length,
       };
     }
     return {
@@ -667,8 +587,6 @@ const implementation = {
       windows: cur.windows,
       list,
       apps: cur.apps, packages:cur.packages,
-      builds: cur.builds,
-      buildList,
       // Shared processes started with a window and not yet seen to end, oldest first
       unlisted: cur.unlisted,
       games: cur.games,
@@ -760,8 +678,6 @@ export interface DesktopWmState {
   list: Record<string, unknown>[];
   apps: Record<string, Record<string, unknown>>;
   packages: Record<string, Record<string, unknown>>;
-  builds: Record<string, Record<string, unknown>>;
-  buildList: Record<string, unknown>[];
   unlisted: number;
   running: Record<string, unknown>[];
 }
@@ -877,8 +793,6 @@ export const definition = defineApplication({
           title: { type: 'string', description: 'Human-readable app title shown in the Apps drawer.' },
           bytes: { type: 'integer', minimum: 1, description: 'Byte length of the package.' },
           base: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Expected previous build digest or null for first install.' },
-          recipe: { type: 'string', description: 'Optional build receipt derivation hash from recordBuild.' },
-          artifact: { type: 'string', description: 'Optional base64 raw Wasm artifact matching recipe.' },
           remove: { type: 'boolean', description: 'Set true to uninstall this package.' },
         },
         required: ['name'],
@@ -886,19 +800,6 @@ export const definition = defineApplication({
       },
       topic: 'wm',
       command: 'installPackage',
-    }),
-    recordBuild: defineCommand({
-      description: 'Consume a pinned OS compiler result in the same intent (admin only).',
-      input: {
-        type: 'object',
-        properties: {
-          drv: { type: 'object', properties: {}, additionalProperties: true, description: 'Derivation descriptor for the compiled Wasm module.' },
-          outPath: { type: 'string', description: 'VFS output path produced by the build.' },
-        },
-        additionalProperties: true,
-      },
-      topic: 'wm',
-      command: 'recordBuild',
     }),
     registerApp: defineCommand({
       description: 'Register a pre-compiled proc-tree Wasm app descriptor under a name nobody has. Only you or an administrator can change it then.',
@@ -1187,7 +1088,7 @@ export const definition = defineApplication({
       query: 'image',
     }),
     wm: defineQuery<typeof wmQueryInput, DesktopWmState>({
-      description: 'Full window-manager state: all shared windows, desktopMeta, previewStatus, registered Wasm apps, packages, and builds.',
+      description: 'Full window-manager state: all shared windows, desktopMeta, previewStatus, registered Wasm apps, and packages.',
       input: wmQueryInput,
       topic: 'wm',
       query: 'wm',
