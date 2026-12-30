@@ -7,10 +7,10 @@
         "tendril_guide": {
           "eager": true
         },
-        "list_tendrils": {
+        "read": {
           "eager": true
         },
-        "query_sql": {
+        "change": {
           "eager": true
         },
         "open_tendriller_inbox": {

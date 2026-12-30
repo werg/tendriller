@@ -38,6 +38,7 @@ import type { LogOwnerPort } from '@chronolog/peer-session/log-service';
 import { principalOfSubject } from '@chronolog/peer-session';
 import { connectPageOwner } from '../../session/native.ts';
 import type { PageSession } from '../../session/page-session.ts';
+import { readReleases } from '../../contract/page-reads.ts';
 import { privateReleaseExtensions, privateReleaseHistory } from '../../session/private-publication.ts';
 import type { PublishedPrivateRelease } from '../../session/private-publication.ts';
 import type { PrivateReleasesState } from '../../contract/private-publication.ts';
@@ -474,6 +475,16 @@ test("rollback targets on a private page are the group's earlier private release
   // Checkpoint-booted session with no post-checkpoint release commands still reports the serving release with its revision
   const checkpointedApp = proxyWithSession({ finalCommands: () => [], provisionalCommands: () => [], lacksEarlier: () => false });
   assert.deepEqual((await privateReleaseHistory(checkpointedApp)).map(r => [r.revision, r.treeRoot]), [[5, fifth.treeRoot]]);
+});
+
+test('a private page lists what it published for everybody, and its own app once it has one', async t => {
+  const { app, session } = await logPage(t, { content: { group: 'ab'.repeat(32) } });
+  assert.deepEqual((await readReleases(app, 'main')).releases, []);
+  await app.publishRelease(release(1));
+  const [open] = (await readReleases(app, 'main')).releases;
+  assert.equal(open?.treeRoot, release(1).treeRoot);
+  const own = await session.extensions.call('privatePub.publish', [{ files: [{ path: 'app.html', bytes: new TextEncoder().encode('<title>Own</title>'), type: 'text/html' }], entry: 'app.html' }]) as PublishedPrivateRelease;
+  assert.deepEqual((await readReleases(app, 'main')).releases.map(r => r.treeRoot), [own.treeRoot]);
 });
 
 // `checkNow()` resolves to nothing (the outcome is the watcher's `snapshot()`), so the banner's

@@ -94,7 +94,7 @@ attachment:
 ```sh
 tendril page build notes
 tendril --page notes publish pages/notes/dist --operation notes-review-1
-tendril --page notes publication
+tendril --page notes page releases
 ```
 
 The [publication capability](CLI.md#publication-capability-and-retained-bindings)

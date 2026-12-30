@@ -75,7 +75,7 @@ test('offline authoring, multi-tab convergence, and mobile 390px viewport layout
     await expect(mobilePage.locator('#notes')).toContainText(offlineNote, { timeout: 60_000 });
 
     await expect.poll(async () => {
-      const queried = await ws.tendril('query', 'notes', '--page', 'field');
+      const queried = await ws.tendril('data', 'query', 'notes', '--page', 'field');
       return JSON.stringify(queried);
     }, { timeout: 60_000, intervals: [1000, 2000] }).toContain(offlineNote);
 
@@ -113,8 +113,8 @@ test('published branch view (P~supervisor/), restricted hidden branch 404, and m
     await ws.waitFor(e => e.page === pageId && e.canAuthor === true, 'ops page can author', 90_000);
 
     // Seed a note before creating the supervisor branch view.
-    await ws.tendril('command', 'putNote', JSON.stringify({ noteId: 'pre-1', text: 'Shared operational note' }),
-      '--operation', 'ops-seed-1', '--page', 'ops', '--wait', 'materialized');
+    await ws.tendril('data', 'run', 'putNote', JSON.stringify({ noteId: 'pre-1', text: 'Shared operational note' }),
+      '--operation-id', 'ops-seed-1', '--page', 'ops');
 
     // Eject and publish a distinct `supervisor` branch UI over the SAME Chronolog state, then lock it hidden.
     await ws.tendril('page', 'eject', 'ops');
@@ -122,7 +122,7 @@ test('published branch view (P~supervisor/), restricted hidden branch 404, and m
     const originalHtml = await readFile(htmlPath, 'utf8');
     await writeFile(htmlPath, originalHtml.replace('<body>', '<body><p id="branch-banner">SUPERVISOR_VIEW_ACTIVE</p>'));
     await ws.tendril('source', 'publish', 'ops', '--branch', 'supervisor', '--from-dir', '--publication', 'public', '--message', 'Supervisor view', '--timeout', '105');
-    await ws.tendril('source', 'branch-policy', 'ops', 'supervisor', '--read', 'restricted', '--hidden');
+    await ws.tendril('--page', 'ops', 'source', 'branch', 'access', 'supervisor', JSON.stringify({ read: { mode: 'restricted', hidden: true } }));
 
     // Owner opens `P/~supervisor/` and sees BOTH the supervisor UI marker AND the same Chronolog note!
     const supervisorUrl = pageUrl.replace(/\/+$/, '') + '/~supervisor/';

@@ -1225,7 +1225,7 @@ setInterval(() => {
       // The agent authors through the attach CLI; the warm browser profile observes.
       const outcome = await converge('agent', async (text) => {
         const t0 = Date.now();
-        const reply = await cli(['--page', 'small', 'command', 'putNote', JSON.stringify({ noteId: randomUUID(), text }), '--operation', randomUUID(), '--wait', 'materialized']);
+        const reply = await cli(['--page', 'small', 'data', 'run', 'putNote', JSON.stringify({ noteId: randomUUID(), text }), '--operation-id', randomUUID()]);
         return { t0, cliMs: reply.ms };
       });
       const samples = outcome.samples.map((sample) => ({

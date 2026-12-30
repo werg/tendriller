@@ -39,6 +39,16 @@ export function networkFlag(given: string | readonly string[] | undefined): Netw
   return text === 'any' || text === 'ask' ? text : text.split(/[\s,]+/u).filter(Boolean);
 }
 
+/** The topic of the page's OS, or null for a page without one. An attached session has no authority to ask, only the topics it reads. */
+export async function osTopicOf(session: object): Promise<string | null> {
+  const { findOsTopic } = await import('@tendriller/core/tool-discovery');
+  const found = await findOsTopic(session as Parameters<typeof findOsTopic>[0]);
+  if (found !== null) return found;
+  const view = await (session as { readView?(): Promise<{ readonly topics?: readonly string[]; release?(): void }> }).readView?.();
+  view?.release?.();
+  return view?.topics?.find(topic => topic.startsWith('os/')) ?? null;
+}
+
 export interface OnlineCommand {
   /** The OS's name, without `os/`. */
   name: string;

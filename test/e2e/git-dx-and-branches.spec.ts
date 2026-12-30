@@ -55,8 +55,8 @@ test('self-hosted Git DX (git clone tendril:// + git push -o publish) updates ma
 
     // Seed initial source commit into `chronolog/source` and seed a note in state.
     await ws.tendril('source', 'publish', 'gitapp', '--branch', 'main', '--from-dir', '--publication', 'public', '--message', 'Initial main source', '--timeout', '105');
-    await ws.tendril('command', 'putNote', JSON.stringify({ noteId: 'git-note-1', text: 'State shared across Git branches' }),
-      '--operation', 'git-dx-seed-1', '--page', 'gitapp', '--wait', 'materialized');
+    await ws.tendril('data', 'run', 'putNote', JSON.stringify({ noteId: 'git-note-1', text: 'State shared across Git branches' }),
+      '--operation-id', 'git-dx-seed-1', '--page', 'gitapp');
 
     // Expose `git-remote-tendril` on PATH (mirroring real npm install .bin layout) and set local TLS preload for child Node helpers.
     const binDir = join(ws.app, 'node_modules/.bin');

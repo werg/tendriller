@@ -12,7 +12,7 @@ const SCHEMAS: Record<string, { properties: object; required?: string[] }> = {
   account_action_run: { properties: { action: { type: 'string' }, params: { type: 'object' }, check: { type: 'boolean' } }, required: ['action'] },
   page_env_write: { properties: { ...app, add: { type: 'array', items: { type: 'string' } } }, required: ['applicationId'] },
   list_pages: { properties: { search: { type: 'string' }, limit: { type: 'integer' } } },
-  agent_message: { properties: { ...app, text: { type: 'string' }, listenAfter: { type: 'boolean' } }, required: ['applicationId', 'text'] },
+  agent_message: { properties: { ...app, text: { type: 'string' } }, required: ['applicationId', 'text'] },
   sandbox_take_back_command: { properties: { ...app, factId: { type: 'string' }, confirmed: { type: 'boolean' } }, required: ['applicationId', 'factId'] },
 };
 const call = (words: string[], runs: CommandKind[] = ['read', 'change', 'manage'], given: { stdin?: string; page?: boolean } = {}): [string, Record<string, unknown>] => {
@@ -70,9 +70,10 @@ test('what lets people in or cannot be undone is for manage', () => {
 test('what a command always sends is no flag of it', () => {
   // Listening would answer with a task, after the message is posted
   assert.throws(() => call(['chat', 'send', 'hi', '--listen-after']), { code: 'usage', message: /has no --listen-after/u });
-  assert.deepEqual(call(['chat', 'send', 'hi']), ['agent_message', { listenAfter: false, text: 'hi', applicationId: 'app' }]);
+  assert.deepEqual(call(['chat', 'send', 'hi']), ['agent_message', { text: 'hi', applicationId: 'app' }]);
   // Where it is an argument too, it is one
   assert.deepEqual(call(['data', 'query', 'items', '--input', '[1]'])[1].input, [1]);
+  assert.deepEqual(call(['chat', 'send', '--', '--channel'], ['change'])[1].text, '--channel');
   assert.doesNotMatch(commandHelp(['chat', 'send'], name => SCHEMAS[name] ?? null), /listen/u);
 });
 

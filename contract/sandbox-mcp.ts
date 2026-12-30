@@ -1,26 +1,20 @@
 // Pure, layer-neutral MCP dispatcher for Chronolog OS / sandbox / Desktop tools (`contract/` layer).
-// Shared by BOTH Hosted MCP (`server/src/mcp-participant.ts`) and local stdio MCP (`tools/cli/lib/mcp-stdio.mjs`)
+// Shared by BOTH Hosted MCP (`server/src/mcp-participant.ts`) and the page's own commands (`contract/page-operations.ts`)
 // so argument normalization, read/write access classification, and invocation semantics never drift.
 import {
   desktopDrawExcalidraw,
   desktopInstallApp,
-  desktopNotebookRun,
   desktopOpenApp,
   desktopSnapshot,
-  execOsSandbox,
-  forkAndTestSandbox,
   invokeLogTool,
   notebookSandboxOp,
   pageFsOp,
-  runSourceCheck,
 } from './sandbox-tools.ts';
 import { pageEnv } from './page-env.ts';
 import { summarizeStops, withStops } from './page-stops.ts';
-import { runSandboxTestSuite } from './sandbox-test-runner.ts';
-import { runSpeculativeMachineForks } from './machine-fork-compare.ts';
 import { buildProcExecutionTimeline, replayProcFromFrame } from './proc-debugger.ts';
 import type { ProcSnapshot } from './proc-debugger.ts';
-import type { EnvLock, EnvManifest, PageEnvKit, SandboxSession, SandboxSourceFiles } from './sandbox-tools-types.d.mts';
+import type { EnvLock, EnvManifest, PageEnvKit, SandboxSession } from './sandbox-tools-types.d.mts';
 
 /** A tool as both MCP servers list it. */
 export interface DevBoxMcpToolSpec {
@@ -36,22 +30,16 @@ export interface DevBoxMcpToolSpec {
 
 export const SANDBOX_MCP_TOOL_NAMES: ReadonlySet<string> = new Set([
   'page_tool_run',
-  'page_os_exec',
   'page_fs_read',
   'page_fs_write',
-  'page_fork_and_test',
   'page_notebook_read',
   'page_notebook_run',
   'desktop_snapshot',
   'desktop_open_app',
   'desktop_draw_excalidraw',
-  'desktop_notebook_run',
   'page_env_read',
   'page_env_write',
   'desktop_install_app',
-  'source_check',
-  'page_test',
-  'page_machine_fork',
   'page_proc_debug',
   'sandbox_take_back_command',
 ]);
@@ -60,7 +48,7 @@ export const isSandboxMcpTool = (name: string): boolean => SANDBOX_MCP_TOOL_NAME
 
 /**
  * Shared JSON schema specifications for the unified Dev Box MCP tools, consumed by BOTH
- * Hosted Cloud MCP (`server/src/mcp-gateway.ts`) and local stdio MCP (`tools/cli/lib/mcp-stdio.mjs`)
+ * Hosted Cloud MCP (`server/src/mcp-gateway.ts`) and the page's own commands (`contract/page-operations.ts`)
  * so tool discovery and validation stay 100% in sync.
  */
 const RAW_DEVBOX_MCP_TOOL_SPECS: readonly DevBoxMcpToolSpec[] = [
@@ -112,71 +100,6 @@ const RAW_DEVBOX_MCP_TOOL_SPECS: readonly DevBoxMcpToolSpec[] = [
     required: ['name'],
   },
   {
-    name: 'page_test',
-    description: 'Run deterministic in-log tests & typechecks (JS node:test/assert in QuickJS, Oxc --lint, Python unittest, or C wcc+wasm-tools) inside an isolated branch and return a canonical tendriller/test-receipt/v1.',
-    scope: 'applications:read',
-    readOnly: true,
-    properties: {
-      topic: { type: 'string', minLength: 1, maxLength: 128 },
-      drive: { type: 'string', minLength: 1, maxLength: 64 },
-      pageDir: { type: 'string', maxLength: 256 },
-      kind: { type: 'string', enum: ['auto', 'js', 'typecheck', 'python', 'c'] },
-      testFiles: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            path: { type: 'string', maxLength: 512 },
-            text: { type: 'string' },
-          },
-          required: ['path'],
-          additionalProperties: false,
-        },
-      },
-      preview: { type: 'boolean' },
-    },
-    required: [],
-  },
-  {
-    name: 'page_machine_fork',
-    description: 'O(1) CoW-fork the entire Dev Box across N competing speculative candidates in parallel, apply edits, run builds/tests on isolated branches, and return a ranked side-by-side comparison with the winning candidate.',
-    scope: 'applications:read',
-    readOnly: true,
-    properties: {
-      topic: { type: 'string', minLength: 1, maxLength: 128 },
-      drive: { type: 'string', minLength: 1, maxLength: 64 },
-      candidates: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            label: { type: 'string', maxLength: 128 },
-            edits: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  path: { type: 'string', maxLength: 512 },
-                  text: { type: 'string' },
-                },
-                required: ['path', 'text'],
-                additionalProperties: false,
-              },
-            },
-            cmd: { type: 'string' },
-            testKind: { type: 'string', enum: ['auto', 'js', 'typecheck', 'python', 'c'] },
-            testFiles: { type: 'array' },
-            buildPageDir: { type: 'string', maxLength: 256 },
-            pageDir: { type: 'string', maxLength: 256 },
-            lint: { type: 'boolean' },
-          },
-          additionalProperties: false,
-        },
-      },
-    },
-    required: ['candidates'],
-  },
-  {
     name: 'page_proc_debug',
     description: 'Inspect deterministic per-quantum execution timelines (stdout/stderr/VFS deltas, checkpointRoot) for a Chronolog OS process or CoW-fork & replay forward from a chosen step with file/stdin patches.',
     scope: 'applications:read',
@@ -226,16 +149,10 @@ const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null &
 export function sandboxMcpToolAccess(name: string, params: unknown = {}): 'read' | 'write' {
   const p = isPlainObject(params) ? params : {};
   if (name === 'page_tool_run') return p.preview !== false ? 'read' : 'write';
-  if (name === 'page_os_exec') return p.preview === true ? 'read' : 'write';
   if (name === 'page_fs_read' || name === 'page_notebook_read' || name === 'page_env_read') return 'read';
   if (name === 'page_fs_write' || name === 'page_notebook_run') return 'write';
-  if (name === 'page_fork_and_test') {
-    const needsWrite = p.publishOnPass === true || (typeof p.proposeTitle === 'string' && p.proposeTitle.trim().length > 0);
-    return needsWrite ? 'write' : 'read';
-  }
-  if (name === 'desktop_snapshot' || name === 'source_check' || name === 'page_machine_fork' || name === 'page_proc_debug') return 'read';
-  if (name === 'page_test') return p.preview !== false ? 'read' : 'write';
-  if (name === 'desktop_open_app' || name === 'desktop_draw_excalidraw' || name === 'desktop_notebook_run') return 'write';
+  if (name === 'desktop_snapshot' || name === 'page_proc_debug') return 'read';
+  if (name === 'desktop_open_app' || name === 'desktop_draw_excalidraw') return 'write';
   if (name === 'page_env_write') return p.preview === true ? 'read' : 'write';
   if (name === 'desktop_install_app') return p.preview === true ? 'read' : 'write';
   return 'write';
@@ -275,18 +192,6 @@ export async function dispatchSandboxMcpTool(
     });
   }
 
-  if (name === 'page_os_exec') {
-    return execOsSandbox(session, {
-      ...str('topic'),
-      ...str('cmd'),
-      ...(Array.isArray(p.argv) ? { argv: p.argv } : {}),
-      ...str('cwd'),
-      ...str('stdin'),
-      preview: p.preview === true,
-      ...str('operationId'),
-    });
-  }
-
   if (name === 'page_fs_read' || name === 'page_fs_write') {
     const allowed = name === 'page_fs_read' ? ['read', 'list', 'symbols', 'search'] : ['write', 'edit', 'rm'];
     const op = typeof p.op === 'string' ? p.op : allowed[0];
@@ -310,18 +215,6 @@ export async function dispatchSandboxMcpTool(
       ...(p.expectedVersion === null ? { expectedVersion: null } : {}),
       ...str('expectedVersion'),
       ...(typeof p.expectedVersion === 'number' && Number.isSafeInteger(p.expectedVersion) ? { expectedVersion: p.expectedVersion } : {}),
-    });
-  }
-
-  if (name === 'page_fork_and_test') {
-    return forkAndTestSandbox(session, {
-      ...str('cmd'),
-      ...(Array.isArray(p.edits) ? { edits: p.edits } : {}),
-      ...str('topic'),
-      ...str('drive'),
-      publishOnPass: p.publishOnPass === true,
-      ...str('proposeTitle'),
-      ...str('proposalPath'),
     });
   }
 
@@ -373,18 +266,6 @@ export async function dispatchSandboxMcpTool(
     });
   }
 
-  if (name === 'desktop_notebook_run') {
-    return desktopNotebookRun(session, {
-      ...str('windowId'),
-      ...str('pid'),
-      ...str('topic'),
-      ...str('cell'),
-      source: typeof p.source === 'string' ? p.source : '',
-      ...(typeof p.maxQuanta === 'number' ? { maxQuanta: p.maxQuanta } : {}),
-      deviceKey: deviceKey ?? session.publicKeyHex ?? null,
-    });
-  }
-
   if (name === 'page_env_read') {
     if (!envKit) throw Object.assign(new Error('This connection cannot read the package catalogue.'), { code: 'os_unavailable' });
     return pageEnv(session, await envKit(), {
@@ -428,38 +309,6 @@ export async function dispatchSandboxMcpTool(
       remove: p.remove === true,
       preview: p.preview === true,
       ...str('operationId'),
-    });
-  }
-
-  if (name === 'source_check') {
-    return runSourceCheck(session, {
-      ...str('ref'),
-      ...str('topic'),
-      ...str('drive'),
-      ...str('cmd'),
-      lint: p.lint !== false,
-      build: p.build !== false,
-      minify: p.minify !== false,
-      ...(isPlainObject(p.sourceFiles) ? { sourceFiles: p.sourceFiles as SandboxSourceFiles } : {}),
-    });
-  }
-
-  if (name === 'page_test') {
-    return runSandboxTestSuite(session, {
-      ...str('topic'),
-      ...str('drive'),
-      ...str('pageDir'),
-      kind: typeof p.kind === 'string' ? p.kind : 'auto',
-      ...(Array.isArray(p.testFiles) ? { testFiles: p.testFiles } : {}),
-      preview: p.preview !== false,
-    });
-  }
-
-  if (name === 'page_machine_fork') {
-    return runSpeculativeMachineForks(session, {
-      ...str('topic'),
-      ...str('drive'),
-      candidates: Array.isArray(p.candidates) ? p.candidates : [],
     });
   }
 

@@ -1,5 +1,6 @@
 // Which pages a connected assistant may use without its owner opening each one (server/src/assistant-access.ts),
 // driven as the people and programs involved do it: the consent form, `/mcp`, the page's owner device and Home.
+import { asLine, readBack } from './as-line';
 import { env } from 'cloudflare:workers';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
@@ -72,8 +73,10 @@ async function connect(who: Person, access: 'all' | 'picked' | null, { client = 
     client_id: clientId, grant_type: 'authorization_code', resource: RESOURCE, redirect_uri: redirect, code: new URL(answer.headers.get('Location')!).searchParams.get('code')!, code_verifier: verifier }) })).json() as { access_token: string };
   const { sid } = JSON.parse(atob(issued.access_token.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { sid: string };
   const tool: Assistant['tool'] = async (name, args = {}) => {
+    const asked = await asLine(name, args as Record<string, unknown>);
     const body = await (await call('/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + issued.access_token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })).json() as { result?: { isError?: boolean; structuredContent: any }; error?: object };
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: asked }) })).json() as { result?: { isError?: boolean; structuredContent: any }; error?: object };
+    if (body.result) body.result = readBack(asked, body.result);
     const failed = body.error !== undefined || body.result?.isError === true;
     return { error: failed ? JSON.stringify(body) : null, value: body.result?.structuredContent };
   };
@@ -224,7 +227,7 @@ describe('a page an assistant made', () => {
     const started = await start({ params: { rows: 5 } });
     expect(started.error).toBeNull();
     expect(started.value).toMatchObject({ template: 'list', files: expect.arrayContaining(['index.html', 'origin.json']), commitSha: expect.any(String) });
-    const origin = readOrigin((await a.tool('source_read', { applicationId, path: 'origin.json' })).value.content);
+    const origin = readOrigin(JSON.stringify((await a.tool('source_read', { applicationId, path: 'origin.json' })).value));
     expect(origin).toEqual({ template: { name: 'list', version: '1.2.0' }, params: { title: 'Shopping', rows: 5 } });
     expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
     expect((await start({})).error).toContain('page_has_source');
@@ -281,20 +284,6 @@ describe('a page an assistant made', () => {
 });
 
 describe('the choice at sign-in', () => {
-  it('gives the right to publish only to who read that they give it', async () => {
-    const cookie = await signedIn(ownerOf(await create())), verifier = 'x'.repeat(50);
-    const allowed = async (before: () => Promise<unknown>) => {
-      const consent = await (await call('/oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: 'chatgpt', redirect_uri: CLIENTS.chatgpt, resource: RESOURCE, scope: SCOPES,
-        code_challenge_method: 'S256', code_challenge: await challengeFor(verifier), state: 'state' }), { headers: { Cookie: cookie } })).text();
-      await before();
-      expect((await form('/oauth/authorize', cookie, { intent: intentIn(consent), decision: 'allow', access: 'picked' })).status).toBe(303);
-      return env.ACCOUNTS.prepare('SELECT may_publish FROM integration_oauth_grants ORDER BY rowid DESC LIMIT 1').first<number>('may_publish');
-    };
-    expect(await allowed(async () => {})).toBe(1);
-    // A form from before it said so, answered after
-    expect(await allowed(() => env.ACCOUNTS.prepare("UPDATE integration_oauth_intents SET payload=json_remove(payload,'$.publishes')").run())).toBe(0);
-  });
-
   it('asks in plain words, chooses nothing beforehand, and without an answer gives only the pages they pick', async () => {
     const h = await create(), owner = ownerOf(h), a = await connect(owner, null);
     for (const text of ['Only pages I pick', 'All my pages', 'can read, change and publish every page of yours', 'publish them to everyone who visits', 'it can do whatever you can there', 'Paranoid mode']) expect(a.consent).toContain(text);
@@ -466,7 +455,7 @@ describe('a private page that follows its owner’s Home', () => {
     await close(back); await close(home);
   });
 
-  it('one that may change a page may publish it, and one connected before that was so once its owner allows it', { timeout: 120_000 }, async () => {
+  it('one that may change a page may publish it, and one that only reads may not', { timeout: 120_000 }, async () => {
     const { p, owner, home, page } = await homeAndPage();
     await configured(p.id);
     const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' }), account = `mcp:${a.grant}`;
@@ -491,30 +480,12 @@ describe('a private page that follows its owner’s Home', () => {
     expect(confirmed(page)).toBe(true);
     expect([binds(page, 'branch:main'), binds(page, 'page'), page.app.can('tendriller.publish', device), page.app.can('administrator', device)]).toEqual([true, false, true, false]);
 
-    // Connected before publishing was part of changing a page: not until its owner says so
-    await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
-    await close(page);
-    const again = await open(await enter(p, owner), { store: page.store });
-    await again.background;
-    expect(rights(again)).toEqual([]);
-    expect(accountRoleOf(registersOf(again.app), account)).toBe('writer');
-    const grants = async () => (await (await again.fetch(new URL('_tendril/mcp/grants', again.at.base).href)).json() as { grants: { id: string; publishes: string }[] }).grants;
-    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'ask' }), expect.objectContaining({ id: reads.grant, publishes: 'no' })]));
-    const connections = async () => (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
-    const html = await connections();
-    expect(html.match(/name="publish"/gu)).toHaveLength(1);
-    expect((await form('/oauth/connections', a.cookie, { intent: intentIn(html), grant_id: reads.grant, publish: 'allow' })).status).toBeGreaterThanOrEqual(400);
-    expect((await form('/oauth/connections', a.cookie, { intent: intentIn(await connections()), grant_id: a.grant, publish: 'allow' })).status).toBe(303);
-    expect(await connections()).not.toContain('name="publish"');
-    // Home gives it the right with nobody opening the page
-    await home.home['homeAssistants.letIn']!();
-    await again.app.sync();
-    expect(rights(again)).toEqual(all);
-    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'yes' })]));
+    const grants = async () => (await (await page.fetch(new URL('_tendril/mcp/grants', page.at.base).href)).json() as { grants: { id: string; publishes: string }[] }).grants;
+    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'yes' }), expect.objectContaining({ id: reads.grant, publishes: 'no' })]));
     // Several people confirm who owns the page from now on: no assistant publishes there
-    expect((await again.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok).toBe(true);
+    expect((await page.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok).toBe(true);
     expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'no' })]));
-    await close(again); await close(home);
+    await close(page); await close(home);
   });
 
   it('publishes a page from its source, says what is wrong with it, and takes a release back', { timeout: 120_000 }, async () => {
@@ -562,10 +533,8 @@ describe('a private page that follows its owner’s Home', () => {
     await page.app.sync();
     expect([now().treeRoot, readPrivateReleases(page.app).default!.branches.main!.revision]).toEqual([first.value.treeRoot, 3]);
 
-    // One that only reads never does, nor one whose owner has yet to allow it
+    // One that only reads never does
     expect((await reads.tool('page_publish', { applicationId })).error).not.toBeNull();
-    await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
-    for (const name of ['page_publish', 'page_rollback']) expect((await a.tool(name, { applicationId })).error).toContain('publish_not_allowed');
     await close(page); await close(home);
   });
 
@@ -613,13 +582,13 @@ describe('a private page that follows its owner’s Home', () => {
     await inDO(p.id, t => {
       const runner = t.env.SHELL_RUNNER!;
       t.env.SHELL_RUNNER = { ...runner, build: async (files, release) => {
-        await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
+        await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET revoked_at=1 WHERE id=?').bind(a.grant).run();
         return runner.build(files, release);
       } };
     });
     await page.app.sync();
     const before = readPrivateReleases(page.app).default!.branches.main!.revision;
-    expect((await publish()).error).toContain('publish_not_allowed');
+    expect((await publish()).error).toContain('authorization_revoked');
     await page.app.sync();
     expect(readPrivateReleases(page.app).default!.branches.main!.revision).toBe(before);
     await close(page); await close(home);
@@ -644,14 +613,16 @@ describe('a private page that follows its owner’s Home', () => {
     expect((await a.tool('page_publish', { applicationId, passive: true })).error).toBeNull();
     const released = async () => { await page.app.sync(); return [page.app.releases().main!.treeRoot, readPrivateReleases(page.app).default!.branches.main!.revision]; };
     const revoke = () => env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET revoked_at=? WHERE id=?').bind(Date.now(), a.grant).run();
-    const restoreGrant = () => env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET revoked_at=NULL, may_publish=1 WHERE id=?').bind(a.grant).run();
+    const restoreGrant = () => env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET revoked_at=NULL WHERE id=?').bind(a.grant).run();
 
     // Taken back while the files of the release were on their way
-    for (const [takeBack, said] of [
-      [() => env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run(), 'publish_not_allowed'],
-      [revoke, 'authorization_revoked'],
+    for (const [label, takeBack, restore] of [
+      ['connection-changed',
+        () => inDO(p.id, t => { t.db.run('UPDATE mcp_connections SET updated_at=updated_at+1 WHERE grant_id=?', a.grant); }),
+        async () => {}],
+      ['grant-revoked', revoke, restoreGrant],
     ] as const) {
-      await next(said);
+      await next(label);
       const before = await released();
       let taken = false;
       const files = await inDO(p.id, t => {
@@ -667,9 +638,9 @@ describe('a private page that follows its owner’s Home', () => {
         } });
         return at;
       });
-      expect((await a.tool('page_publish', { applicationId })).error).toContain(said);
+      expect((await a.tool('page_publish', { applicationId })).error).toContain('authorization_revoked');
       await inDO(p.id, t => { t.env.FILES = files; });
-      await restoreGrant();
+      await restore();
       expect([taken, await released()]).toEqual([true, before]);
       // And with the right back, the same publication goes out
       expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
@@ -901,7 +872,7 @@ it('tells an assistant a reference, not the words of a fault of the service', as
     return typeof value === 'function' ? value.bind(db) : value;
   } }) } as Env;
   const request = new Request(ISSUER + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + a.token, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.19.0.1' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_tendrils', arguments: {} } }) });
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read', arguments: { command: 'tendril page connected' } } }) });
   const answer = await (await route(request, broken)).text();
   expect(answer).not.toContain('secret_column');
   expect(answer).toMatch(/Application connection unavailable \(reference [0-9a-f]{8}\)/u);

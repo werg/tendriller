@@ -1,10 +1,10 @@
-// What a hosted connection reads of a page's log about the page itself: its people and its releases.
+// What a page's log says about the page itself: its people, its releases and what its browsers reported.
 import { ANYONE, PAGE, SIGNED_IN } from '@chronolog/peer-session';
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
-import { normalizePageErrorPayload, PAGE_ERROR_SIGNAL_TOPIC, type PageError } from '../../contract/page-errors.ts';
-import { DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT, privateReleaseHistory, readPrivateReleases } from '../../contract/private-publication.ts';
-import { logReleaseHistory } from '../../contract/publication.ts';
-import { allPublic } from '../../contract/topic-readers.ts';
+import { normalizePageErrorPayload, PAGE_ERROR_SIGNAL_TOPIC, type PageError } from './page-errors.ts';
+import { DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT, privateReleaseHistory, readPrivateReleases } from './private-publication.ts';
+import { logReleaseHistory } from './publication.ts';
+import { allPublic } from './topic-readers.ts';
 
 /** An agent program's account, and a hosted assistant's. */
 const AGENT = /^(?:agent|mcp):/u;
@@ -45,12 +45,12 @@ export function readPeople(app: LogApplicationSession, ownKey: string, handles: 
   };
 }
 
-/** A branch's releases, newest first. `serving`: the one visitors get now, none after it was withdrawn. A private page's are its app's, whose files only its members read. */
+/** A branch's releases, newest first. `serving`: the one visitors get now, none after it was withdrawn. A private page's are its app's, whose files only its members read, unless it published for everybody. */
 export async function readReleases(app: LogApplicationSession, branch: string) {
   const size = (files: Iterable<{ readonly size: number }>): number => [...files].reduce((sum, file) => sum + file.size, 0);
   if (!allPublic(app.genesis)) {
     const releases = (await privateReleaseHistory(app, { branch })).map(({ revision, treeRoot, entry, files, publishedAtMs }) => ({ revision, treeRoot, entry, publishedAt: publishedAtMs, files: files.length, size: size(files) })).reverse();
-    return { branch, serving: readPrivateReleases(app).default?.branches[branch]?.revision ?? null, releases };
+    if (releases.length > 0) return { branch, serving: readPrivateReleases(app).default?.branches[branch]?.revision ?? null, releases };
   }
   const now = app.releases()[branch] ?? null;
   const releases = logReleaseHistory(app, branch).slice(-DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT).map(({ revision, treeRoot, entry, files, author }) => ({ revision, treeRoot, entry, author, files: Object.keys(files).length, size: size(Object.values(files)) })).reverse();

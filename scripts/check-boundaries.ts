@@ -52,6 +52,9 @@ const contractCodecImports = new Map<string, Set<string>>([
   ['contract/vfs-write-tree.ts', new Set(['@chronolog/peer-session/kernel'])],
   // An own program is held to the runtime's admission check before it is installed
   ['contract/page-env.ts', new Set(['@chronolog/peer-session/kernel'])],
+  // The operations on a page run beside its log session, whoever holds that
+  ['contract/page-operations.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
+  ['contract/page-reads.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
   // A page stopped at a command: Chronolog OS says which one, loaded only once a page stopped
   ['contract/page-stops.ts', new Set(['@chronolog/wasm-os/stopped'])],
   // A command on a page's OS runs as Chronolog OS runs it, loaded only once one is run
@@ -79,7 +82,7 @@ const lowerLayers = new Map<string, RegExp>([
 ]);
 const importSpecifier = /(?:\bfrom|\bimport\s*\(|\bimport|\brequire\s*\()\s*["']([^"']+)["']/g;
 const hostedMcpImports = new Set([
-  'server/src/release-log.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-page-reads.ts', 'server/src/mcp-programs.ts',
+  'server/src/release-log.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-programs.ts',
   'server/src/mcp-public.ts',
   'server/src/mcp-events.ts',
   'server/src/mcp-log-session.ts',
@@ -134,7 +137,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) {
         // The page compiler, which the runner Worker has beside the shell
         (rel === 'server/src/shell/runner.ts' && spec === '@chronolog/wasm-os-tools/tendril-build.wasm') ||
         // A shell command's answer, read back from the page's content
-        (rel === 'server/src/shell/run.ts' && spec === '@chronolog/wasm-os/run-output') ||
+        (rel === 'contract/page-shell.ts' && spec === '@chronolog/wasm-os/run-output') ||
         (rel === 'server/src/mldsa65.ts' && mldsa65Install.has(spec)) ||
         (rel === 'server/src/quickjs.ts' && quickJsInstall.has(spec));
       assert.ok((allowedChronolog || !application.test(spec)) && !tooling.test(spec), `${rel} imports application/tool implementation ${spec}`);

@@ -278,8 +278,8 @@ tendril --page notes watch --events \
   --topics '["agent/request"]' --cursor "$HANDLED_CURSOR"
 
 # Or explicitly fetch one batch from that same checkpoint.
-tendril --page notes events \
-  --topics '["agent/request"]' --cursor "$HANDLED_CURSOR"
+tendril --page notes data events \
+  --topics agent/request --cursor "$HANDLED_CURSOR"
 
 # Without --page, one combined stream covers every initialized page; its
 # --cursor is a JSON object of page id to cursor.

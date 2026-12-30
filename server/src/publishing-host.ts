@@ -1,20 +1,12 @@
-// The host's side of a hosted connection that publishes (server/src/shell/page-publish.ts): whether its owner lets
-// it, the page's files, and where the release is seen.
-import { publicBase } from './urls';
+// The host's side of a hosted connection that publishes (server/src/shell/page-publish.ts): the page's files,
+// and where the release is seen.
 import { HttpError, isPlainObject } from './http';
 import { handleLogAssets } from './log-publications';
 import { pageLogId } from './log-service';
 import { accountPrincipal, storedFileImmutable } from './shared-files';
-import type { Env } from './env';
 import type { PageHostRequest } from '../../contract/publication.ts';
 import type { ReleaseBase } from './shell/page-publish.ts';
 import type { Tendril } from './tendril';
-
-/** Refuse a connection whose owner was not told that changing pages includes publishing them (`may_publish`, assistant-access.ts). */
-export async function requirePublishingAllowed(env: Env, grantId: string): Promise<void> {
-  if (await env.ACCOUNTS.prepare('SELECT may_publish FROM integration_oauth_grants WHERE id=?').bind(grantId).first<number>('may_publish') === 1) return;
-  throw new HttpError(403, 'publish_not_allowed', `This assistant was connected before it could publish. Its owner allows that once, at ${publicBase(env)}/oauth/connections, under "Let it publish too".`);
-}
 
 /** The page's host routes that a publication uses, for `accountId`, the page's owner. */
 export const publishingHost = (t: Tendril, accountId: string, admit?: () => Promise<void>): PageHostRequest => async (path, { method = 'GET', body } = {}) => {

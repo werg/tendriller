@@ -14,7 +14,7 @@
 // memo loses nothing but work.
 //
 // Content-free: completion reads only envelope authors (owner-writes.ts); the result names the page,
-// never what the owner wrote. The agent reads that with agent_feed.
+// never what the owner wrote. The agent reads that with `tendril chat read`.
 
 import { HttpError, isPlainObject } from './http';
 import { sha256Hex } from './ids';
@@ -53,8 +53,8 @@ export interface WaitCheck {
 export const WAIT_TOOL_DESCRIPTION =
   'Wait until a person writes on a page: its owner, an invited member or a guest who may write. This assistant’s own messages and other agents’ do not count. ' +
   'Returns new chat messages, or says that the time ran out (25 seconds by default, at most 45). Clients with MCP tasks get a task that ends when someone writes. ' +
-  'With `applicationId`, waits on a connected page. With `page` (an id from list_pages), waits on any page the linked account owns; the result then says that a person wrote, not what. ' +
-  '`agent_message` already waits after posting, unless told not to.';
+  'On a page of the account that this assistant was not let into, it says that a person wrote, not what. ' +
+  '`tendril chat send` answers with an `after` that hears whatever came since.';
 
 /** `tw1`: a connected page. `tw2`: the content-free wait on a page the account owns (mcp-owned-wait.ts). */
 const TASK_ID_RE = /^tw[12]\.([a-z2-7]{12})\.([0-9a-z]{1,11})\.([A-Za-z0-9_-]{8,78})\.([A-Za-z0-9_-]{22})$/u;
@@ -308,14 +308,13 @@ export const waitMemoKey = async (taskId: string) => (await sha256Hex(`tendrille
 /** The page as a result names it. */
 export const pageLabel = (name: string, pageId: string) => (name ? `"${name}" (${pageId})` : pageId);
 
-export function completedText(name: string, pageId: string, applicationId: string, next: string): string {
+export function completedText(name: string, pageId: string, next: string): string {
   return formatListenText({
     status: 'activity',
     pageLabel: pageLabel(name, pageId),
-    targetArg: `applicationId: "${applicationId}"`,
+    targetArg: `page: "${pageId}"`,
     after: next,
     waitTool: WAIT_TOOL,
-    replyTool: 'agent_message',
     plain: true,
   });
 }

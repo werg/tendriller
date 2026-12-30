@@ -328,8 +328,8 @@ tendril --page my-page notify --title 'Review ready' \
 ```
 
 The same host operation is `POST /api/agent/pages/<id>/push` with the agent
-credential (scope `notifications:send`) and a JSON payload, or `notify_user` in the session CLI's
-[stdio MCP interface](tools/CLI.md). The account-linked application gateway's
+credential (scope `notifications:send`) and a JSON payload, or `tendril notify` in the
+[CLI](tools/CLI.md). The account-linked application gateway's
 declared application commands are a separate surface; do not assume it advertises
 this CLI tool. Keep sender credentials and private VAPID keys out of authored code.
 

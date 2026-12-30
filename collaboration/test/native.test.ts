@@ -88,11 +88,21 @@ test('two authenticated native clients share one signer, isolate identical local
   assert.deepEqual((await notes(second.session)).map(n => n.text).sort(), ['planned', 'reviewed']);
   await first.detach();
   assert.equal((await (await second.session.operations.get('same-local-id'))!.inspect()).operationId, b.operationId);
+  // A command of a batch goes by the same names, so its write is found again
+  const batch = await (second.session as unknown as { extensions: { call(name: string, args: unknown[]): Promise<{ results: { operationId: string }[] }> } }).extensions
+    .call('tendril.write', ['call_application_commands_batch', { commands: [{ command: 'add', input: 'in a batch', operationId: 'of-a-batch' }] }]);
+  assert.equal(batch.results[0]?.operationId, second.session.scopeOperationId('of-a-batch'));
+  assert.equal((await (await second.session.operations.get('of-a-batch'))!.inspect()).stored, true);
+  // A scoped id is longer than the caller's own, and the tools of the source take it too
+  const policy = { read: { mode: 'restricted', hidden: true } };
+  const set = await (second.session as unknown as { extensions: { call(name: string, args: unknown[]): Promise<{ policy: unknown }> } }).extensions
+    .call('tendril.write', ['source_branch_policy', { branch: 'inside', policy, operationId: 'of-a-branch' }]);
+  assert.deepEqual(set.policy, policy);
   await second.detach(); await supervisor.close();
   supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner });
   const returning = await f.attach(firstKey); t.after(() => returning.detach());
   assert.equal((await (await returning.session.operations.get('same-local-id'))!.inspect()).operationId, a.operationId);
-  assert.equal((await notes(returning.session)).length, 2);
+  assert.equal((await notes(returning.session)).length, 3);
 });
 
 test('two actual terminal processes attach without reopening storage and retain independent operation namespaces', { timeout: 30_000 }, async t => {
@@ -109,7 +119,7 @@ token:process.env.TENDRILLER_NATIVE_ATTACHMENT_KEY,connect:connectPageOwner,sign
   const cli = fileURLToPath(new URL('../../tools/cli/test/support/run-cli.ts', import.meta.url));
   const run = (token: string, text: string): Promise<{ stored: boolean; operationId: string }> => {
     const child = spawn(process.execPath, [cli, '--fixture', bootstrap, '--page', 'retained-main',
-      'command', 'add', JSON.stringify(text), '--operation', 'same-terminal-id'], {
+      'data', 'run', 'add', JSON.stringify(text), '--operation-id', 'same-terminal-id'], {
       env: { ...process.env, TENDRILLER_NATIVE_ATTACHMENT_KEY: token }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });

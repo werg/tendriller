@@ -141,10 +141,10 @@ test('ChatGPT client can link and revoke its account through the live OAuth issu
   expect(exchange.status()).toBe(200);
   const { access_token: access } = await exchange.json();
   const profile = () => page.request.post(resource, { headers: { Authorization: `Bearer ${access}` },
-    data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_profile', arguments: {} } } });
+    data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read', arguments: { command: 'tendril account show' } } } });
   const linked = await profile();
   expect(linked.status()).toBe(200);
-  expect((await linked.json()).result.structuredContent.id).toBeTruthy();
+  expect(JSON.parse((await linked.json()).result.structuredContent.stdout).id).toBeTruthy();
 
   await page.goto(`${staging}/oauth/connections`);
   await page.getByRole('button', { name: 'Revoke authorization' }).click();

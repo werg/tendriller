@@ -60,7 +60,7 @@ Instead of duplicating Chronolog execution logic, `CloudAgent` registers a `pi-d
 | **Self-Hosted Git Source** | `source_refs`, `source_branches`, `source_tree`, `source_read`, `source_log`, `source_diff`, `source_commit`, `source_publication` | `source`, with `read` / `write` |
 | **External OAuth** | `list_external_connections` | (account) |
 
-**No programs run here.** `page_os_exec`, `page_build`, `page_fork_and_test`, `page_test`, `page_machine_fork`, `source_check` and `desktop_notebook_run` are not offered (`PROGRAM_TOOLS`, `contract/page-mcp.ts`): the agent asks someone on the page to run them. `page_notebook_run` is offered, but running or continuing a cell steps a Python process, which the same limit stops.
+**No programs run here.** The agent asks someone on the page to run them. `page_notebook_run` is offered, but running or continuing a cell steps a Python process, which the same limit stops.
 
 **MCP gap closed:** `create_page` is also added to hosted `/mcp` so both external MCP assistants and internal `CloudAgent` DOs can provision new pages under the linked account from starter templates.
 

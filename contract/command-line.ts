@@ -1,17 +1,13 @@
-// The command tools of hosted MCP: `read`, `change` and `manage` take a line of shell. What the page's shell runs goes
-// to the page, and each `tendril` command between calls the tool behind it (contract/tendril-commands.ts)
-// as a call of that tool would, with the same scopes, rights and limits. Folder, variables, options, `$?` and
+// The command tools of every MCP server: `read`, `change` and `manage` take a line of shell. What the page's shell
+// runs goes to the page, and each `tendril` command between calls the tool behind it (tendril-commands.ts) as a
+// call of that tool would, with the same scopes, rights and limits. Folder, variables, options, `$?` and
 // `PIPESTATUS` go on from one part of the line to the next.
-import { shellSteps, ShellLineError, type ShellPart, type ShellStep, type ShellWord } from '../../contract/shell-line.ts';
-import { commandCall, CommandError, commandHelp, type CommandKind } from '../../contract/tendril-commands.ts';
-import { HttpError, isPlainObject } from './http.ts';
+import { shellSteps, ShellLineError, type ShellPart, type ShellStep, type ShellWord } from './shell-line.ts';
+import { commandCall, CommandError, commandFailed, commandHelp, commandOutput, type CommandKind } from './tendril-commands.ts';
 
 /** Commands that each tool runs. A changing tool reads too, since a line often does both. */
 const RUNS: Readonly<Record<CommandKind, readonly CommandKind[]>> = { read: ['read'], change: ['read', 'change'], manage: ['read', 'manage'] };
 export const COMMAND_TOOLS: ReadonlySet<string> = new Set(Object.keys(RUNS));
-
-/** Operations that only a command reaches: a line of the three tools, not a tool more in everybody's list. */
-export const COMMAND_ONLY: ReadonlySet<string> = new Set(['page_check', 'page_people', 'page_releases', 'page_errors', 'page_publish', 'page_templates', 'page_start', 'page_rollback', 'page_export', 'page_simulate', 'page_signal', 'get_changelog']);
 
 /** More than this of an answer is cut: an assistant reads all it is sent. */
 const OUTPUT_LIMIT = 60_000;
@@ -41,10 +37,17 @@ export interface CommandHost {
   /** The page of the call: its id and application id, or null for a call that named none. */
   readonly page: { readonly pageId: string; readonly applicationId: string } | null;
   schemaOf(tool: string): { readonly properties: object; readonly required?: readonly string[] } | null;
-  /** Call a tool of the table; an error it answers is thrown. */
-  call(tool: string, args: Record<string, unknown>): Promise<{ readonly value: unknown; readonly text: string | null }>;
+  /** Call a tool of the table, which its command has by `does`; an error it answers is thrown. */
+  call(tool: string, args: Record<string, unknown>, does: CommandKind): Promise<{ readonly value: unknown; readonly text: string | null }>;
   /** Run a line in the shell of the page; null where this server runs none. */
   readonly shell: ((input: { readonly cmd: string; readonly cwd?: string | undefined; readonly stdin?: string | undefined; readonly keep: boolean }) => Promise<ShellRun>) | null;
+  /**
+   * A tendril command that this host does its own way, such as one of the CLI on the computer it runs on, or help on
+   * one; null for any other, which goes by the table.
+   */
+  readonly program?: (words: readonly string[], stdin: string | null) => Promise<{ readonly code: number; readonly out: string; readonly err: string } | null>;
+  /** What a page or tool refused, in words for the line's own errors; null for a fault or a limit of the connection, which ends the line. */
+  refusal(error: unknown): string | null;
   /** An error that stopped a line partway, in words the assistant may read. */
   fault(error: unknown): string;
 }
@@ -76,18 +79,8 @@ printf '%s' '${MARK}'; trap -p; printf '${RS}'; printf '%s ' "\${__tendril_pipe[
 /** What the shell says where it meets `tendril` itself. */
 const MISSED = /tendril: (?:command )?not found/u;
 
-/** What a tool answered, as a command prints it. */
-function printed(value: unknown, text: string | null): string {
-  if (text !== null) return text.endsWith('\n') ? text : `${text}\n`;
-  if (isPlainObject(value) && typeof value.content === 'string' && value.encoding !== 'base64') return value.content;
-  return `${typeof value === 'string' ? value : JSON.stringify(value)}\n`;
-}
-
-/** What a page or tool refuses, in words. The limits of the connection itself are its caller's to answer. */
-function refusal(error: unknown): string {
-  if (!(error instanceof HttpError) || error.code === 'rate_limited' || error.code === 'quota_exceeded') throw error;
-  return error.message === error.code ? error.code : `${error.message} (${error.code})`;
-}
+/** What a tool answered, as a command prints it: its own words where it has some. */
+const printed = (value: unknown, text: string | null): string => text === null ? commandOutput(value) : text.endsWith('\n') ? text : `${text}\n`;
 
 /** `stopped`: it did not run, so nothing after it in its pipe does. `pipe`: the statuses of a pipeline within it.
  * `lost`: it wrote something that this tool does not keep. */
@@ -111,6 +104,11 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
   const length = Math.max(steps.length, parts.filter(part => part.kind === 'tendril').length);
   if (length > STEP_LIMIT) return { exitCode: 2, stdout: '', stderr: `The line has ${length} commands, and may have ${STEP_LIMIT}. Send it in parts.\n` };
   const { shell } = host;
+  const refusal = (error: unknown): string => {
+    const said = host.refusal(error);
+    if (said === null) throw error;
+    return said;
+  };
   // Without a shell nothing says how a test before ||, `set -e` or `$x` comes out, so nothing of such a line runs
   if (shell === null && parts.some(part => part.kind === 'shell' || part.outputs.length > 0 || part.words.some(({ text }) => text === null))) {
     return { exitCode: 126, stdout: '', stderr: `${NO_SHELL} Nothing of this line was run. (needs_own_device)\n` };
@@ -200,7 +198,7 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
     };
     const words = await expand(part.words);
     if (!Array.isArray(words)) return words;
-    if (part.outputs.length === 0) return command(words, input, said);
+    if (part.outputs.length === 0) return command(words, input, part.errors, said);
     const targets: string[] = [];
     for (const { target } of part.outputs) {
       const at = await expand([target]);
@@ -219,24 +217,31 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
       stderr += `tendril ${words.slice(0, 2).join(' ')} did not run: its output cannot be written.\n`;
       return { code: opened.code || 1, out: '' };
     }
-    const ran = await command(words, input, said);
+    const ran = await command(words, input, part.errors, said);
     // Writing a command's output to a file is part of that command: how that went does not stand for how it did
     const written = await inShell(`cat >> ${quoted(targets.at(-1)!)}`, ran.out);
     return { code: written.code || ran.code, out: written.out, ...(written.stopped ? { stopped: written.stopped } : {}) };
   };
 
-  const command = async (words: readonly string[], input: string | null, said: (exit: number, words: string) => Ran): Promise<Ran> => {
+  const command = async (words: readonly string[], input: string | null, errors: Extract<ShellPart, { kind: 'tendril' }>['errors'], said: (exit: number, words: string) => Ran): Promise<Ran> => {
+    const own = await host.program?.(words, input) ?? null;
+    if (own !== null) {
+      done++;
+      if (errors === 'join') return { code: own.code, out: own.out + own.err };
+      if (errors === 'show') stderr += own.err;
+      return { code: own.code, out: own.out };
+    }
     const helps = words[0] === 'help' || words.length === 0 ? words.slice(1) : words.some(word => word === '--help' || word === '-h') ? words.filter(word => !word.startsWith('-')) : null;
     if (helps !== null) return { code: 0, out: `${commandHelp([...helps], tool => host.schemaOf(tool))}\n` };
     try {
-      const { tool, args } = commandCall(words, {
+      const { tool, args, command } = commandCall(words, {
         stdin: input, pageId: host.page?.pageId ?? null, applicationId: host.page?.applicationId ?? null,
         runs: RUNS[kind], schemaOf: tool => host.schemaOf(tool), newId: () => `mcp.${crypto.randomUUID()}`,
       });
-      const { value, text } = await host.call(tool, args);
+      const { value, text } = await host.call(tool, args, command.does);
       done++;
       // An answer that says what is wrong is a failure too: `tendril page check && …`
-      return { code: isPlainObject(value) && value.ok === false ? 1 : 0, out: printed(value, text) };
+      return { code: commandFailed(value) ? 1 : 0, out: printed(value, text) };
     } catch (error) {
       if (error instanceof CommandError) return said(2, `tendril: ${error.message}`);
       return said(1, `tendril: ${refusal(error)}`);

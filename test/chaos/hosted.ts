@@ -1,3 +1,4 @@
+import { commandLineFor } from '../../contract/tendril-commands.ts';
 import { createSigningIdentity, createWrapKeyPair, exportSigningIdentity } from '@chronolog/peer-session';
 import { sealKeyEnvelope } from '../../contract/key-envelope.ts';
 // Executors and heal check of the hosted MCP actions (hosted-actions.ts). The harness mints its own
@@ -80,22 +81,27 @@ interface McpStructuredContent {
   [key: string]: unknown;
 }
 
-/** One MCP tools/call; returns { reply, value, error } (error: the structured error code/message). */
+/** One operation, as the line of `tendril` for it; returns { reply, value, error } (error: what was refused, in words). */
 export async function mcpCall(
   world: ChaosWorld,
   token: string,
-  name: string,
-  args: Record<string, unknown> = {},
+  operation: string,
+  { applicationId: _applicationId, page, ...args }: Record<string, unknown> = {},
 ): Promise<{ reply: McpJsonRpcReply; status: number; value?: McpStructuredContent; error?: unknown }> {
+  const command = commandLineFor(operation, args);
+  if (!command) throw Error(`No command does ${operation}`);
   const response = await fetch(world.host.service + '/mcp', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: command.does, arguments: { command: command.line, ...(page === undefined ? {} : { page }) } } }),
   });
   const reply = await response.json().catch(() => ({ status: response.status })) as McpJsonRpcReply;
-  const result = reply?.result;
-  if (!response.ok || reply?.error || result?.isError) return { reply, status: response.status, error: result?.structuredContent ?? reply?.error ?? { status: response.status } };
-  return { reply, status: response.status, value: result?.structuredContent as McpStructuredContent | undefined };
+  const ran = reply?.result?.structuredContent as { exitCode?: number; stdout?: string; stderr?: string } | undefined;
+  if (!response.ok || reply?.error || reply?.result?.isError || ran?.exitCode !== 0) {
+    const said = ran?.stderr && { message: ran.stderr, code: /\(([a-z][a-z0-9_]*)\)\s*$/u.exec(ran.stderr)?.[1] };
+    return { reply, status: response.status, error: said || (reply?.error ?? { status: response.status }) };
+  }
+  return { reply, status: response.status, value: JSON.parse(ran.stdout ?? 'null') as McpStructuredContent };
 }
 
 const notesOf = (value: McpStructuredContent | undefined) =>
@@ -144,7 +150,7 @@ export const HOSTED_EXECUTORS: Record<string, ChaosExecutor> = {
     if (!mcp) throw Error(`MCP connection failed for ${params.slug}`);
     const at = Date.now();
     const write = mcpCall(world, mcp.token, 'call_application_command', {
-      applicationId: mcp.applicationId, command: 'putNote',
+      page: world.golden.open![mcp.slug].id, command: 'putNote',
       input: { noteId: params.operation, text: params.text }, operationId: params.operation,
     });
     const visitor = params.visitorNote ? EXECUTORS['browser.addNote'](world, runtime, { ...params.visitorNote, waitMs: 10_000 })
@@ -170,11 +176,11 @@ export const HOSTED_EXECUTORS: Record<string, ChaosExecutor> = {
     const mcp = await connected(world, runtime, params.slug);
     if (!mcp) throw Error(`MCP connection failed for ${params.slug}`);
     const started = Date.now();
-    const read = await mcpCall(world, mcp.token, 'query_application', { applicationId: mcp.applicationId, query: 'notes', input: null });
+    const read = await mcpCall(world, mcp.token, 'query_application', { page: world.golden.open![mcp.slug].id, query: 'notes', input: null });
     const violations: Violation[] = checkCpuBudgetReply(read.reply);
     let events: Record<string, unknown> | null = null;
     if (params.events) {
-      const history = await mcpCall(world, mcp.token, 'read_application_events', { applicationId: mcp.applicationId, topics: ['note.put'] });
+      const history = await mcpCall(world, mcp.token, 'read_application_events', { page: world.golden.open![mcp.slug].id, topics: ['note.put'] });
       violations.push(...checkCpuBudgetReply(history.reply));
       const historyVal = history.value?.value;
       const historyEvents = historyVal && !Array.isArray(historyVal) ? historyVal.events : undefined;
@@ -198,10 +204,10 @@ export const HOSTED_EXECUTORS: Record<string, ChaosExecutor> = {
     const at = Date.now();
     const batch = (params.items as Array<{ operation: string; text: string }>).map(item => ({ operationId: item.operation, command: 'putNote', input: { noteId: item.operation, text: item.text } }));
     try {
-      const reply = await world.tendril(['--page', params.slug, 'command-batch', JSON.stringify(batch), '--wait', 'materialized'], { timeoutMs: 180_000 });
-      const results = ((reply.results ?? []) as Array<{ observation?: { operationId?: string; materialized?: { outcome?: string } }; operationId?: string }>).map(item => ({
-        operationId: item.observation?.operationId ?? item.operationId,
-        outcome: item.observation?.materialized?.outcome ?? null,
+      const reply = await world.tendril(['--page', params.slug, 'data', 'load', JSON.stringify(batch)], { timeoutMs: 180_000 });
+      const results = ((reply.results ?? []) as Array<{ result?: { materialized?: { outcome?: string } }; operationId?: string }>).map(item => ({
+        operationId: item.operationId,
+        outcome: item.result?.materialized?.outcome ?? null,
       }));
       return { at, results, accepted: results.filter(item => item.outcome === 'accepted').length };
     } catch (error) {
@@ -236,7 +242,7 @@ export async function hostedHeal({
   const started = Date.now();
   const settled = await poll(async () => {
     const agent = await readAgentRows(world, mcp.slug).catch((error: { stderr?: unknown; message?: unknown }) => ({ error: String(error.stderr || error.message).slice(0, 300) }));
-    const read = await mcpCall(world, mcp.token, 'query_application', { applicationId: mcp.applicationId, query: 'notes', input: null });
+    const read = await mcpCall(world, mcp.token, 'query_application', { page: world.golden.open![mcp.slug].id, query: 'notes', input: null });
     const want = 'error' in agent ? null : new Set(agent.map(row => tokenOf(row.text ?? '')).filter((t): t is string => Boolean(t)));
     const have = read.error ? null : new Set(notesOf(read.value).map(row => tokenOf(row.text ?? '')).filter((t): t is string => Boolean(t)));
     const current = {

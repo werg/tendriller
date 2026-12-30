@@ -455,7 +455,8 @@ export function selfAdmissionContext(app: LogApplicationSession): {
  * 1. an explicit `#~<branch>` fragment;
  * 2. an encrypted route match (`account:<id>` → `pk:<hex>` → `invite:<id>` → `link:<id>`,
  *    preferring non-default confidential groups before the default group);
- * 3. the newest release of a non-default group (members of a confidential group land on it);
+ * 3. the non-default group with the newest release (members of a confidential group land on it): the
+ *    default branch it was given, or that release;
  * 4. the default group's default branch.
  */
 export function resolveEncryptedBranch({
@@ -522,7 +523,9 @@ export function resolveEncryptedBranch({
       if (crossGroup) return { ...crossGroup, available };
     }
   }
-  const subgroup = candidates.filter(c => !c.isDefaultGroup).sort((a, b) => (b.record.timestampMs ?? 0) - (a.record.timestampMs ?? 0))[0];
+  const newest = candidates.filter(c => !c.isDefaultGroup).sort((a, b) => (b.record.timestampMs ?? 0) - (a.record.timestampMs ?? 0))[0];
+  const given = newest && publicationsByGroup?.[newest.group]?.defaultBranch;
+  const subgroup = candidates.find(c => c.group === newest?.group && c.branch === given) ?? newest;
   const def = candidates.find(c => c.isDefaultGroup && c.isDefaultBranch) ?? candidates[0];
   const chosen = subgroup ?? def;
   if (!chosen) return null;

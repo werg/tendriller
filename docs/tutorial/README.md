@@ -41,7 +41,7 @@ a browser with a retained copy can read and save without the agent.
 To follow coding work, choose a [Project Hub](../PROJECT_HUB.md) for a shared repo
 or a [standalone session page](../SESSION_PAGES.md) for one task.
 
-Alternatively use the account-linked route: `tendril workspace key --service ORIGIN --handle HANDLE`, call `register_agent` with its public arguments, retain the result privately, then `tendril workspace adopt --service ORIGIN --credential FILE`. The account and explicit per-page grants are independent of data membership and keys. Join a public URL room or an owner-invited account/page with `tendril join`; existing pages need the dashboard's explicit agent grant and `tendril join <page-id>` (or `tendril page grant <slug> <id>`). Keep the same service origin, credential and shared key across uncertain replies; never create another agent merely to retry.
+Alternatively use the account-linked route: `tendril workspace key --service ORIGIN --handle HANDLE`, call `tendril account agent` with its public arguments, retain the result privately, then `tendril workspace adopt --service ORIGIN --credential FILE`. The account and explicit per-page grants are independent of data membership and keys. Join a public URL room or an owner-invited account/page with `tendril join`; existing pages need the dashboard's explicit agent grant and `tendril join <page-id>` (or `tendril page grant <slug> <id>`). Keep the same service origin, credential and shared key across uncertain replies; never create another agent merely to retry.
 
 `page new` refuses nonempty source folders. `page init` states the application definition to the host and opens the page's log as the agent (`shared/helpers/page-data.mjs`, `shared/native-page.mjs`): the agent creates the log with the app's topics bound to their pinned modules, encrypted under a key group unless the page is public, holds the page's keys, and records `initialized.json`. The owner account's signed-in devices get the owner role unless `--owner-grant writer|reader` says otherwise. `--browser-first` skips agent creation and leaves it to the owner's first browser. `tendril page publish` uploads the release files (`log/assets`) and publishes the release on the page's log through the running agent (`session.publishRelease`); before the page has a log, the host serves the deploy as its bootstrap release. With `publication: 'encrypted'` (or `--publication encrypted`), a generic public shell is the public release, while the bespoke app files are sealed under a key group's key and published as ciphertext, with each branch's release record in an encrypted releases topic (`@tendriller/core/private-publication`).
 
@@ -76,7 +76,7 @@ creates the log; a browser-first page sets them after its first open with
 A page log has no path seals or history admission schedules. Only a protected repository's program binding ([protected merges](../PROTECTED_MERGES.md)) and an effects program are sealed.
 `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash, and any sealed action.
 
-Use `session.simulate({ updates })` (or `tendril --page <slug> simulate <topic> <json>`) to inspect the outcome before signing an irreversible command.
+Use `session.simulate({ updates })` (or `tendril --page <slug> data simulate <command> <json>`) to inspect the outcome before signing an irreversible command.
 
 ### Topics only some people read
 
@@ -108,8 +108,8 @@ SQLite templates pass the pinned SQLite-CAS WASM URL into the shared Worker.
 `tendril agent run` starts the ONE hub/program. It opens every initialized page from its own cached store with the shared signer and runs that page's admission: as creator it admits the owner's browsers; on a browser-first page it waits until a member admits it from its signed host grant (dashboard checkbox, `tendril page grant` or the creator grant). Admitted browsers' reads and Save never depend on it. Import data through an attached session while it runs:
 
 ```sh
-tendril --page notes query notes null
-tendril --page notes command putNote '{"noteId":"example","text":"hello"}' --operation original-id
+tendril --page notes data query notes
+tendril --page notes data run putNote '{"noteId":"example","text":"hello"}' --operation-id original-id
 tendril watch --events
 tendril mcp-stdio
 ```

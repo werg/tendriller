@@ -58,7 +58,7 @@ async function allow(cookie: string, page: Response): Promise<{ html: string; to
   return { html, to: new URL(answer.headers.get('Location')!) };
 }
 const listed = async (token: string, on?: Env) => (await call('/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_pages', arguments: {} } }) }, on)).status;
+  body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read', arguments: { command: 'tendril page list' } } }) }, on)).status;
 interface Tokens { access_token: string; refresh_token: string }
 
 describe('an assistant that registers itself', () => {

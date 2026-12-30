@@ -12,23 +12,22 @@ const HOSTED: Record<string, string> = {
   'page new': 'page new', 'page list': 'page list', 'page info': 'page show', 'page errors': 'page errors', 'page archive': 'page archive',
   'page restore': 'page restore', 'page pin': 'page pin', 'page unpin': 'page unpin', 'page build': 'page check', 'page publish': 'page publish', 'template list': 'page templates', 'template show': 'page templates', 'source publish': 'page publish', 'page devices': 'people list',
   'page fork': 'account action', 'page subdomain': 'account action', 'page grant': 'account action', 'page purge-rooms': 'account action',
-  'source status': 'source published', 'source refs': 'source refs', 'source tree': 'source tree', 'source log': 'source log', 'source diff': 'source diff',
-  'source read': 'source read', 'source push': 'source commit', 'source branches': 'source branch list', 'source upstreams': 'source upstream list',
+  'source status': 'source published', 
+  'source push': 'source commit', 'source upstreams': 'source upstream list',
   'team *': 'account action', 'action *': 'account action', 'home *': 'account action',
   'agent profile': 'account agent', 'connection providers': 'account service list', 'connection connect': 'account service connect',
   'connection list': 'account service list', 'connection revoke': 'account action',
   info: 'page show', 'info link list': 'page show', 'activity remove': 'page delete',
-  'os snapshot': 'os desktop', 'os chat': 'chat read', 'os presence': 'chat status', 'os env': 'os env', 'os app': 'os install',
-  ps: 'os ps', inspect: 'os inspect', logs: 'os inspect',
-  'self query': 'data query', 'self describe': 'page show', command: 'data run', operation: 'data operation', 'operation retry': 'data run',
-  refusals: 'data events', 'refusals send-again': 'data run', events: 'data events', signal: 'data signal', simulate: 'data simulate', 'page export': 'data export', topic: 'page show', 'topic sql': 'data sql',
-  reducers: 'page show', definition: 'page show', 'definition publication': 'page releases',
+  'os chat': 'chat read', 'os presence': 'chat status', 'os env': 'os env', 'os app': 'os install',
+  retry: 'data run', ps: 'os ps', inspect: 'os inspect', logs: 'os inspect',
+  
+  refusals: 'data events', 'refusals send-again': 'data run', 'page export': 'data export', 
+  reducers: 'page show', 
 };
 
 /** Commands an assistant needs no hosted match for, by why. */
 const NOT_NEEDED: Record<string, readonly string[]> = {
   'the command tools run the page’s shell and files themselves': ['exec', 'shell', 'cp', 'os fs'],
-  'several commands fit in one line': ['command-batch'],
   'wait_for_messages, a tool of its own': ['listen', 'watch'],
   'a page’s own commands, through data run and data query': ['session *', 'hub *'],
   'sets up, checks or runs software on this computer': [
@@ -49,10 +48,12 @@ const NOT_NEEDED: Record<string, readonly string[]> = {
 const MISSING: Record<string, readonly string[]> = {
   'the rights of an administrator, for a page’s topics and programs': ['source init', 'reducers publish', 'page sync-template'],
   'the rights of an administrator': [
-    'source branch-policy', 'source delete-branch', 'source route', 'source delete-ref', 'source default-branch',
+    'os network',
+    'source delete-branch',
     'page groups', 'page approve', 'page remove-device', 'page remove-account', 'page let-back-in', 'page access', 'page guests', 'page ban', 'page withdraw',
     'page retention', 'page paranoid', 'page owner-grant', 'page invite', 'page revoke-invite', 'page checkpoint', 'info meta',
   ],
+  'a right to write SQL that no command of the page does': ['sql'],
   'a right to notify people': ['notify'],
   'work on the host only': ['page follow', 'page merge', 'template sources', 'template search', 'template publish', 'forks', 'blueprint export', 'content put', 'content get', 'activity', 'admission name'],
 };
@@ -82,7 +83,9 @@ test('every CLI command has a hosted match, a reason to have none, or is listed 
   const commands = commandsIn(usage);
   assert.ok(commands.length > 200, `the usage text names ${commands.length} commands`);
   const patterns = [...Object.keys(HOSTED), ...Object.values(NOT_NEEDED).flat(), ...Object.values(MISSING).flat()];
-  assert.deepEqual(commands.filter(command => !patterns.some(pattern => covers(pattern, command))), [], 'name these in HOSTED, NOT_NEEDED or MISSING');
+  // The CLI runs a page's commands from the same table
+  const same = (command: string): boolean => TENDRIL_COMMANDS.some(({ name }) => name === command || name.startsWith(`${command} `));
+  assert.deepEqual(commands.filter(command => !same(command) && !patterns.some(pattern => covers(pattern, command))), [], 'name these in HOSTED, NOT_NEEDED or MISSING');
   assert.deepEqual(patterns.filter(pattern => !commands.some(command => covers(pattern, command))), [], 'the CLI has these no more');
   assert.deepEqual(patterns.filter((pattern, at) => patterns.indexOf(pattern) !== at), [], 'named twice');
 });

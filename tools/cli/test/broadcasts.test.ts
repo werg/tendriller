@@ -10,15 +10,8 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { generateBroadcastKeyPair, signBroadcastPayload } from '@tendriller/core/broadcasts';
 import { acknowledgeAllWorkspaceBroadcasts, acknowledgeWorkspaceBroadcast, detectWorkspaceVersions, openWorkspace, syncWorkspaceBroadcasts } from '../lib/workspace.ts';
-import { handleStdioMcpMessage, type McpPages } from '../lib/mcp-stdio.ts';
 import type { WorkspaceBroadcastFeedOptions } from '../lib/system-broadcasts.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
-import { fake } from '../../../scripts/test/helpers/fake.ts';
-
-function mcpResult<T>(res: Awaited<ReturnType<typeof handleStdioMcpMessage>>): T {
-  assert.ok(res && 'result' in res, `expected MCP result, got ${JSON.stringify(res)}`);
-  return res.result as T;
-}
 
 test('workspace detects installed versions, verifies signed broadcasts, matches constraints, and persists acknowledgements', async (t) => {
   const dir = tempDir(t, 'tendriller-bc-ws-');
@@ -110,23 +103,8 @@ test('workspace detects installed versions, verifies signed broadcasts, matches 
   assert.equal(synced.active.length, 1);
   assert.equal(synced.active[0].id, upgradeNotice.payload.id);
 
-  // Local stdio MCP exposes get_broadcasts tool so the agent decides how to act.
-  const mcpRes = await handleStdioMcpMessage(fake<McpPages>({
-    list: async () => [],
-    broadcasts: async ({ acknowledgeId }: { acknowledgeId?: string } = {}) => acknowledgeId
-      ? { scope: 'host-local', ...await acknowledgeWorkspaceBroadcast(workspace, acknowledgeId) }
-      : syncWorkspaceBroadcasts(workspace),
-  }), { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'get_broadcasts', arguments: {} } });
-  assert.equal(mcpResult<{ structuredContent: { active: unknown[] } }>(mcpRes).structuredContent.active.length, 1);
-
   // Acknowledging removes it from active() without deleting history.
-  const ackRes = await handleStdioMcpMessage(fake<McpPages>({
-    list: async () => [],
-    broadcasts: async ({ acknowledgeId }: { acknowledgeId?: string } = {}) => acknowledgeId
-      ? { scope: 'host-local', ...await acknowledgeWorkspaceBroadcast(workspace, acknowledgeId) }
-      : syncWorkspaceBroadcasts(workspace),
-  }), { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'get_broadcasts', arguments: { acknowledgeId: upgradeNotice.payload.id } } });
-  assert.equal(mcpResult<{ structuredContent: { acknowledged: boolean } }>(ackRes).structuredContent.acknowledged, true);
+  assert.equal((await acknowledgeWorkspaceBroadcast(workspace, upgradeNotice.payload.id)).acknowledged, true);
 
   const afterAck = await syncWorkspaceBroadcasts(workspace);
   assert.equal(afterAck.active.length, 0);
@@ -389,7 +367,7 @@ test('workspace MCP notices keep the release cut and host signature in separate 
   };
   const workspace = await openWorkspace({ root: dir, fetch: fetcher });
   const { workspaceBroadcastFeed } = await import('../lib/system-broadcasts.ts');
-  const pages = { list: async () => [], broadcasts: (options?: WorkspaceBroadcastFeedOptions) => workspaceBroadcastFeed(workspace, { ...options, fetcher }) };
+  const read = (options?: WorkspaceBroadcastFeedOptions) => workspaceBroadcastFeed(workspace, { ...options, fetcher }) as unknown as Promise<FeedContent>;
   type FeedContent = {
     scope: string;
     active: { id: string; title: string; provenance: string; signature?: string }[];
@@ -400,12 +378,6 @@ test('workspace MCP notices keep the release cut and host signature in separate 
       active: { id: string; title: string; body: string; provenance: string; signature?: string }[];
     };
   };
-  const call = (args: Record<string, unknown> = {}) => handleStdioMcpMessage(fake<McpPages>(pages), {
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'tools/call',
-    params: { name: 'get_broadcasts', arguments: args },
-  });
   const cli = fileURLToPath(new URL('../bin/tendril.ts', import.meta.url));
   const run = promisify(execFile);
   const command = (...args: string[]) => run(process.execPath, [cli, 'broadcasts', '--workspace', dir, ...args], {
@@ -415,7 +387,7 @@ test('workspace MCP notices keep the release cut and host signature in separate 
   const first = await command();
   assert.equal(first.active[0].title, 'Host maintenance');
   assert.equal(first.releaseChannel.active[0].title, 'Channel security release');
-  const feed = mcpResult<{ structuredContent: FeedContent }>(await call()).structuredContent;
+  const feed = (await read());
   assert.equal(feed.scope, 'host-local');
   assert.equal(feed.active[0].title, 'Host maintenance');
   assert.equal(feed.active[0].provenance, 'host-local');
@@ -429,19 +401,18 @@ test('workspace MCP notices keep the release cut and host signature in separate 
 
   offline = true;
   const requestsBeforeInitialize = requests;
-  const init = mcpResult<{ instructions: string }>(await handleStdioMcpMessage(fake<McpPages>(pages), { jsonrpc: '2.0', id: 2, method: 'initialize' }));
-  assert.match(init.instructions, /Host-local.*Host maintenance/);
-  assert.match(init.instructions, /Release channel.*Channel security release/);
+  const cached = await read({ cached: true });
+  assert.deepEqual([cached.active[0].title, cached.releaseChannel.active[0].title], ['Host maintenance', 'Channel security release']);
   assert.equal(requests, requestsBeforeInitialize);
 
-  await call({ acknowledgeId: id });
-  const afterHostAck = mcpResult<{ structuredContent: FeedContent }>(await call()).structuredContent;
+  await read({ acknowledgeId: id });
+  const afterHostAck = (await read());
   assert.equal(afterHostAck.active.length, 0);
   assert.equal(afterHostAck.releaseChannel.active[0].id, id);
 
-  const afterChannelAck = mcpResult<{ structuredContent: FeedContent }>(await call({ acknowledgeAdvisoryId: id })).structuredContent;
+  const afterChannelAck = await read({ acknowledgeAdvisoryId: id });
   assert.equal(afterChannelAck.scope, 'release-channel');
   assert.equal(afterChannelAck.acknowledged, true);
-  assert.equal(mcpResult<{ structuredContent: FeedContent }>(await call()).structuredContent.releaseChannel.active.length, 0);
+  assert.equal((await read()).releaseChannel.active.length, 0);
   assert.equal((await command('--ack-advisory', id)).scope, 'release-channel');
 });

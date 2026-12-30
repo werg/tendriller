@@ -15,12 +15,6 @@ import {
   type ProcReplayRequest,
 } from '../../contract/proc-debugger.ts';
 import {
-  TEST_RECEIPT_FORMAT,
-  runSandboxTestSuite,
-} from '../../contract/sandbox-test-runner.ts';
-import { runSpeculativeMachineForks } from '../../contract/machine-fork-compare.ts';
-import { sandboxMcpToolAccess } from '../../contract/sandbox-mcp.ts';
-import {
   dispatchVirtualPortRequest,
   listVirtualPorts,
   registerVirtualPort,
@@ -154,7 +148,7 @@ test('SLSA build provenance binds inputs, SRI lockfile, test receipt, and reject
     lockfile,
     compilerRef: 'cas:sha256-' + '1'.repeat(64),
     sdkImportmap: { imports: { '@tendriller/kit': '/_tendril/sdk/kit.mjs' } },
-    testReceipt: { format: TEST_RECEIPT_FORMAT, ok: true, passed: 3, failed: 0, total: 3 },
+    testReceipt: { format: 'example-test-receipt/v1', ok: true, passed: 3, failed: 0, total: 3 },
     buildResult: { treeRoot: 'cas:sha256-' + '2'.repeat(64), entry: 'index.html', entries, lint: { ok: true } },
   });
 
@@ -207,89 +201,4 @@ test('Deterministic Time-Travel Process Debugger builds per-step deltas, jumps t
   assert.equal(replay.ok, true);
   assert.equal(present(replayed.args).fromFrame.step, 1);
   assert.equal(present(replayed.args).fromFrame.checkpointRoot, 'cas:sha256-' + 'b'.repeat(64));
-});
-
-test('only running tests outside a preview needs write access', async () => {
-  assert.equal(sandboxMcpToolAccess('page_test', { preview: true }), 'read');
-  assert.equal(sandboxMcpToolAccess('page_test', { preview: false }), 'write');
-  assert.equal(sandboxMcpToolAccess('page_machine_fork', {}), 'read');
-  assert.equal(sandboxMcpToolAccess('page_proc_debug', {}), 'read');
-});
-
-test('End-to-end Chronolog OS: in-log node:test runner and speculative machine fork compare', async () => {
-  const {
-    LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, notaryPolicy,
-  } = await import('@chronolog/peer-session/log-service');
-  const { seedStandardModules } = await import('@chronolog/peer-session/kernel');
-  const osMod = await import('@chronolog/wasm-os');
-
-  const identity = createLogIdentity();
-  const hostIdentity = createLogIdentity();
-  const host = new LogService({ identity: hostIdentity, store: new MemoryBytesStore() });
-  const genesis = await createLog(host, {
-    creator: identity,
-    finality: notaryPolicy(hostIdentity.publicKeyHex, { quietMs: 60_000, intervalMs: 50 }),
-  });
-  const app = await LogApplicationSession.open({
-    host, genesis, identity, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' } },
-  });
-  try {
-    await app.sync();
-    const imports = await seedStandardModules(app.cas);
-    await app.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports });
-    await app.sync();
-    await osMod.createOs(app, { name: 'dev', drive: 'vfs' });
-
-    // 1. Real in-log `node:test` + `node:assert/strict` execution inside QuickJS Wasm!
-    const receipt = await runSandboxTestSuite(app, {
-      topic: 'os/dev',
-      kind: 'js',
-      testFiles: [{
-        path: 'math.test.mjs',
-        text: `
-          import test from 'node:test';
-          import assert from 'node:assert/strict';
-          test('adds numbers cleanly in QuickJS', () => {
-            assert.equal(2 + 2, 4);
-            assert.deepEqual({ a: [1, 2] }, { a: [1, 2] });
-          });
-        `,
-      }],
-    });
-    assert.equal(receipt.ok, true);
-    assert.equal(receipt.passed, 1);
-    assert.equal(receipt.failed, 0);
-
-    // 2. Multi-agent speculative machine forks comparing two competing implementations in parallel!
-    const cmp = await runSpeculativeMachineForks(app, {
-      topic: 'os/dev',
-      candidates: [
-        {
-          label: 'agent-buggy',
-          edits: [{ path: '/shared/lib.mjs', text: 'export const double = x => x + 1;\n' }],
-          testKind: 'js',
-          testFiles: [{
-            path: 'lib.test.mjs',
-            text: `import test from 'node:test'; import assert from 'node:assert/strict'; import { double } from '/mnt/shared/lib.mjs'; test('double', () => assert.equal(double(5), 10));`,
-          }],
-        },
-        {
-          label: 'agent-fixed',
-          edits: [{ path: '/shared/lib.mjs', text: 'export const double = x => x * 2;\n' }],
-          testKind: 'js',
-          testFiles: [{
-            path: 'lib.test.mjs',
-            text: `import test from 'node:test'; import assert from 'node:assert/strict'; import { double } from '/mnt/shared/lib.mjs'; test('double', () => assert.equal(double(5), 10));`,
-          }],
-        },
-      ],
-    });
-    assert.equal(cmp.ok, true);
-    assert.equal(cmp.winner, 'agent-fixed');
-    assert.equal(cmp.candidates.find(c => c.label === 'agent-buggy')?.ok, false);
-    assert.equal(cmp.candidates.find(c => c.label === 'agent-fixed')?.ok, true);
-  } finally {
-    await app.close();
-  }
 });

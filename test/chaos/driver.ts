@@ -619,7 +619,7 @@ export const EXECUTORS: Record<string, ChaosExecutor<any>> = {
           })) ?? null,
         };
       }, { id: submitted.id }).catch((error: Error) => ({ error: String(error?.message ?? error).slice(0, 300) }));
-      const agent = await world.tendril(['--page', params.slug, 'operation', operationId], { timeoutMs: 30_000 }).catch((error: ExecException) => ({ error: String(error.stderr || error.message).slice(-300) }));
+      const agent = await world.tendril(['--page', params.slug, 'data', 'operation', operationId], { timeoutMs: 30_000 }).catch((error: ExecException) => ({ error: String(error.stderr || error.message).slice(-300) }));
       throw Error(`The slow operation was not accepted: ${JSON.stringify(replay)} diagnosis: ${JSON.stringify({ tab: diagnosis, agent }).slice(0, 3_000)}`);
     }
     sample(runtime, 'slow.replay', replay.ms);
@@ -1065,13 +1065,13 @@ export async function readExcludedFacts(page: Page, operationIds: string[]) {
 
 export async function readAgentRows(world: ChaosWorld, slug: string): Promise<Array<{ text: string; author: string; operationId: string }>> {
   if (isSqlWorld(world)) {
-    const reply = await world.tendril<{ value?: { rows?: Array<[unknown, unknown]> } }>(['--page', slug, 'query', 'sql', JSON.stringify({ sql: 'SELECT id, owner FROM inventory ORDER BY id' })], { timeoutMs: 30_000 });
+    const reply = await world.tendril<{ value?: { rows?: Array<[unknown, unknown]> } }>(['--page', slug, 'data', 'sql', 'SELECT id, owner FROM inventory ORDER BY id', '--format', 'rows'], { timeoutMs: 30_000 });
     return (reply.value?.rows ?? []).map(([id, owner]) => ({ text: String(id), author: String(owner), operationId: String(id) }));
   }
   const notes: Array<{ text: string; author: string; operationId: string; authorTimestampMs: unknown; id: unknown }> = [];
   let before: { authorTimestampMs: string; id: string } | null = null;
   for (;;) {
-    const reply: { value?: Array<{ text: string; author: string; operationId: string; authorTimestampMs: unknown; id: unknown }> } = await world.tendril(['--page', slug, 'query', 'notes', JSON.stringify({ limit: 500, ...(before ? { before } : {}) })], { timeoutMs: 30_000 });
+    const reply: { value?: Array<{ text: string; author: string; operationId: string; authorTimestampMs: unknown; id: unknown }> } = await world.tendril(['--page', slug, 'data', 'query', 'notes', JSON.stringify({ limit: 500, ...(before ? { before } : {}) })], { timeoutMs: 30_000 });
     const pageItems = reply.value ?? [];
     notes.unshift(...pageItems);
     if (pageItems.length < 500) break;
@@ -1082,12 +1082,12 @@ export async function readAgentRows(world: ChaosWorld, slug: string): Promise<Ar
 
 async function nativeCommand(world: ChaosWorld, params: { slug: string; token: string; n: number; operation: string; text: string }) {
   if (isSqlWorld(world)) {
-    const reply = await world.tendril(['--page', params.slug, 'command', 'addBin', JSON.stringify({ id: params.token, units: (params.n % 99) + 1 }),
-      '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
+    const reply = await world.tendril(['--page', params.slug, 'data', 'run', 'addBin', JSON.stringify({ id: params.token, units: (params.n % 99) + 1 }),
+      '--operation-id', params.operation], { timeoutMs: 60_000 });
     return { outcome: reply.materialized?.outcome ?? null, stored: reply.stored ?? null, operationId: reply.operationId ?? null, opId: reply.opId ?? null, retained: params.token };
   }
-  const reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
-    '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
+  const reply = await world.tendril(['--page', params.slug, 'data', 'run', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
+    '--operation-id', params.operation], { timeoutMs: 60_000 });
   return { outcome: reply.materialized?.outcome ?? null, stored: reply.stored ?? null, operationId: reply.operationId ?? null, opId: reply.opId ?? null };
 }
 

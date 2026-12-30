@@ -250,8 +250,8 @@ export interface PageAssistant {
   readonly handle: string;
   /** Why it may use this page; null: it may not. */
   readonly access: ConnectedApp['access'] | null;
-  /** Whether it may publish this page: `ask` where only its owner's word is missing (`allowPublishing`), `no` where it only reads or runs chosen commands. */
-  readonly publishes: 'yes' | 'ask' | 'no';
+  /** Whether it may publish this page: `no` where it only reads or runs chosen commands. */
+  readonly publishes: 'yes' | 'no';
   /** The owner took it off this page. */
   readonly taken_off: boolean;
   /** The owner took an assistant off this page, and this one cannot be told from it. */
@@ -273,22 +273,22 @@ const connectionsHere = (t: Tendril): ReadonlyMap<string, string> =>
 /** The account's live assistants and what each may do with this page. */
 export async function pageAssistants(t: Tendril, oauth: OAuthConfig, accountId: string): Promise<PageAssistant[]> {
   const [{ results }, central] = await Promise.all([
-    t.env.ACCOUNTS.prepare(`SELECT g.id,g.client_id,g.client_name,g.client_callback,g.scope,g.wrap_public_key,g.created_at,g.expires_at,g.may_publish,c.picked,t.made_by_assistant AS made,(${MAY_USE}) AS may,
+    t.env.ACCOUNTS.prepare(`SELECT g.id,g.client_id,g.client_name,g.client_callback,g.scope,g.wrap_public_key,g.created_at,g.expires_at,c.picked,t.made_by_assistant AS made,(${MAY_USE}) AS may,
         EXISTS(${REMOVED} AND o.client_key=${CLIENT}) AS off,(${UNSURE}) AS unsure
       FROM integration_oauth_grants g JOIN tendrils t ON t.id=? LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=g.id
       WHERE g.account_id=? AND g.resource=? AND ${LIVE} ORDER BY g.created_at DESC LIMIT 50`)
-      .bind(t.tid, accountId, oauth.resource, Date.now()).all<Omit<PageAssistant, 'handle' | 'access' | 'publishes' | 'taken_off' | 'unsure' | 'client_name'> & { may_publish: number; client_name: string | null; client_callback: string | null; picked: number | null; made: number; may: number; off: number; unsure: number }>(),
+      .bind(t.tid, accountId, oauth.resource, Date.now()).all<Omit<PageAssistant, 'handle' | 'access' | 'publishes' | 'taken_off' | 'unsure' | 'client_name'> & { client_name: string | null; client_callback: string | null; picked: number | null; made: number; may: number; off: number; unsure: number }>(),
     centralAccessStatus(t),
   ]);
   const connectsAlone = !centralTurnedOff(t) && (central.state !== 'off' || await accountHostKeys(t.env, accountId) !== 'kept');
   const regs = await pageLogRegisters(t), publishable = !regs || givesPublishing(regs);
   const taken = new Set(pageAgents(t).agents.map(agent => agent.handle.toLowerCase())), connections = connectionsHere(t);
-  return results.map(({ picked, made, may, off, unsure, may_publish, client_callback, ...row }) => ({
+  return results.map(({ picked, made, may, off, unsure, client_callback, ...row }) => ({
     ...row,
     client_name: clientLabel(oauth, { ...row, client_callback }),
     handle: assistantHandle(handleName(oauth, row), taken),
     access: picked === 1 ? 'picked' : may !== 1 || picked === null && !connectsAlone ? null : made === 1 ? 'made_by_assistant' : 'all_pages',
-    publishes: !publishable || !changesHere(row.scope.split(' '), connections.get(row.id)).all ? 'no' : may_publish === 1 ? 'yes' : 'ask',
+    publishes: !publishable || !changesHere(row.scope.split(' '), connections.get(row.id)).all ? 'no' : 'yes',
     taken_off: off === 1,
     unsure: unsure === 1 && off !== 1 && picked !== 1,
   }));
@@ -344,15 +344,15 @@ const AHEAD_MAX = 12;
 export async function assistantLogAccounts(t: Tendril): Promise<AssistantAccount[]> {
   // The keyring may have left the log without the index hearing of it
   if (centralTurnedOff(t)) await noteCentralChoice(t);
-  const { results } = await t.env.ACCOUNTS.prepare(`SELECT g.id,g.scope,g.may_publish,c.grant_id AS connected FROM tendrils t JOIN integration_oauth_grants g ON g.account_id=t.owner_account
+  const { results } = await t.env.ACCOUNTS.prepare(`SELECT g.id,g.scope,c.grant_id AS connected FROM tendrils t JOIN integration_oauth_grants g ON g.account_id=t.owner_account
     LEFT JOIN mcp_connections c ON c.page_id=t.id AND c.grant_id=g.id
-    WHERE t.id=? AND ${LIVE} AND ${MAY_USE} ORDER BY g.created_at DESC,g.id LIMIT 200`).bind(t.tid, Date.now()).all<{ id: string; scope: string; may_publish: number; connected: string | null }>();
+    WHERE t.id=? AND ${LIVE} AND ${MAY_USE} ORDER BY g.created_at DESC,g.id LIMIT 200`).bind(t.tid, Date.now()).all<{ id: string; scope: string; connected: string | null }>();
   const connections = connectionsHere(t);
   let ahead = 0;
-  return results.flatMap(({ id, scope, may_publish, connected }) => {
+  return results.flatMap(({ id, scope, connected }) => {
     const scopes = scope.split(' ');
     if (connected === null && (!scopes.includes('applications:read') || ++ahead > AHEAD_MAX)) return [];
-    const { write, all } = changesHere(scopes, connections.get(id)), publishes = all && may_publish === 1;
+    const { write, all: publishes } = changesHere(scopes, connections.get(id));
     return [{ accountId: `mcp:${id}`, role: write ? 'writer' as const : 'reader' as const, ...(publishes ? { publishes } : {}) }];
   }).sort((a, b) => (a.accountId < b.accountId ? -1 : 1));
 }
@@ -428,11 +428,4 @@ export async function setPageAccess(env: Env, accountId: string, grantId: string
   })();
   if (waitUntil) waitUntil(forget); else await forget;
   return true;
-}
-
-/** Its owner lets an assistant they connected earlier publish what it may change. Home gives it the right on their pages next. */
-export async function allowPublishing(env: Env, accountId: string, grantId: string): Promise<boolean> {
-  const changed = await env.ACCOUNTS.prepare(`UPDATE integration_oauth_grants SET may_publish=1, access_at=?1
-    WHERE id=?2 AND account_id=?3 AND revoked_at IS NULL AND ' '||scope||' ' LIKE '% applications:write %'`).bind(Date.now(), grantId, accountId).run();
-  return (changed.meta.changes ?? 0) > 0;
 }

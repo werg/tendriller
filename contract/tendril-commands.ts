@@ -11,8 +11,8 @@ interface FieldSchema {
   readonly items?: FieldSchema;
   readonly description?: string;
   readonly pattern?: string;
+  readonly properties?: Readonly<Record<string, unknown>>;
 }
-
 
 /** `read` changes nothing, `change` creates and edits, `manage` deletes, or lets people and pages in or out. */
 export type CommandKind = 'read' | 'change' | 'manage';
@@ -85,14 +85,22 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'data events', does: 'read', tool: 'read_application_events', about: 'List what happened on the page, and what was refused.' },
   { name: 'data operation', does: 'read', tool: 'inspect_application_operation', takes: ['operationId'], about: 'Show what became of one write.' },
   { name: 'data run', does: 'change', tool: 'call_application_command', takes: ['command', 'input?'], sends: { input: null }, about: 'Run a command the page declares. The input is JSON. Repeat --operation-id to retry without running it twice.' },
+  { name: 'data load', does: 'change', tool: 'call_application_commands_batch', takes: ['commands'], sends: { stopOnError: true }, about: 'Run a list of commands in order, up to the first that fails: \'[{"command": "addNote", "input": {"text": "a"}}]\', or - to read it from a pipe. At most 64.' },
   { name: 'data signal', does: 'change', tool: 'page_signal', takes: ['topic', 'message'], about: 'Send a live message to who has the page open now. The message is JSON, and nothing keeps it.' },
 
   { name: 'chat read', does: 'read', tool: 'agent_feed', about: 'Read the page’s chat and what its agents wrote each other.' },
-  { name: 'chat send', does: 'change', tool: 'agent_message', takes: ['text'], sends: { listenAfter: false }, about: 'Post in the page’s chat; --channel agents for its agents only.' },
+  { name: 'chat send', does: 'change', tool: 'agent_message', takes: ['text'], about: 'Post in the page’s chat; --channel agents for its agents only, --in-reply-to <author>:<operation> to answer a message.' },
   { name: 'chat status', does: 'change', tool: 'announce_presence', takes: ['label', 'summary?'], about: 'Show people on the page what you are doing.' },
   { name: 'people list', does: 'read', tool: 'page_people', about: 'List who is on the page and in what role, who waits to be let in, and who may read and write without an invite.' },
   { name: 'people agents', does: 'read', tool: 'agents_list', about: 'List the page’s agents.' },
 
+  // A shell reads and writes files itself. These are for a place that has none: a visitor, a page without a sandbox
+  { name: 'file read', does: 'read', tool: 'page_fs_read', takes: ['path'], sends: { op: 'read' }, about: 'Print a file: /src is the source, /mnt the shared drive, /www what is served.' },
+  { name: 'file list', does: 'read', tool: 'page_fs_read', takes: ['path?'], sends: { op: 'list' }, about: 'List a folder.' },
+  { name: 'file find', does: 'read', tool: 'page_fs_read', takes: ['pattern', 'path?'], sends: { op: 'search' }, about: 'Find a text or regular expression in files.' },
+  { name: 'file write', does: 'change', tool: 'page_fs_write', takes: ['path', 'content'], sends: { op: 'write' }, about: 'Write a file. - takes what is piped in.' },
+  { name: 'file edit', does: 'change', tool: 'page_fs_write', takes: ['path', 'oldText', 'newText'], sends: { op: 'edit' }, about: 'Replace a text in a file with another.' },
+  { name: 'file remove', does: 'change', tool: 'page_fs_write', takes: ['path'], sends: { op: 'rm' }, about: 'Delete a file.' },
   { name: 'os desktop', does: 'read', tool: 'desktop_snapshot', about: 'Show the page’s desktop: windows, installed packages, build and console errors.' },
   { name: 'os open', does: 'change', tool: 'desktop_open_app', takes: ['app'], about: 'Open an app on the desktop for everybody on the page.' },
   { name: 'os draw', does: 'change', tool: 'desktop_draw_excalidraw', takes: ['shapes'], about: 'Draw in the open Excalidraw window. The shapes are a JSON list.' },
@@ -152,12 +160,35 @@ const fixed = (command: TendrilCommand, name: string): boolean =>
   Object.hasOwn(command.sends ?? {}, name) && !command.takes?.some(at => at.replace('?', '') === name);
 
 /** The command `words` name, by its longest name, and the words after it. */
-function named(words: readonly string[]): { command: TendrilCommand; rest: readonly string[] } | null {
+export function namedCommand(words: readonly string[]): { command: TendrilCommand; rest: readonly string[] } | null {
   for (let count = Math.min(3, words.length); count > 0; count--) {
     const name = words.slice(0, count).join(' '), command = TENDRIL_COMMANDS.find(at => at.name === name);
     if (command) return { command, rest: words.slice(count) };
   }
   return null;
+}
+
+/** The line that has `tendril` do `tool` with these arguments, and the kind of tool to send it with; null where no command does that. */
+export function commandLineFor(tool: string, args: Readonly<Record<string, unknown>>): { readonly does: CommandKind; readonly line: string } | null {
+  const command = TENDRIL_COMMANDS.find(({ tool: name, sends = {}, takes = [], fields }) => name === tool && !fields
+    && Object.entries(sends).every(([key, value]) => args[key] === undefined || args[key] === value || takes.some(at => at.replace('?', '') === key)));
+  if (!command) return null;
+  const flags = Object.entries(args).filter(([key, value]) => value !== undefined && command.sends?.[key] !== value)
+    .map(([key, value]) => ` --${kebab(key)}='${(typeof value === 'string' ? value : JSON.stringify(value)).replaceAll('\'', '\'\\\'\'')}'`);
+  const widens = Object.entries(command.manages ?? {}).some(([key, value]) => args[key] === value);
+  return { does: widens ? 'manage' : command.does, line: `tendril ${command.name}${flags.join('')}` };
+}
+
+/** What a tool answered, as a command prints it: a file as it is, and anything else as JSON. */
+export function commandOutput(value: unknown, json: (value: unknown) => string = JSON.stringify): string {
+  if (isJsonRecord(value) && typeof value.content === 'string' && value.encoding !== 'base64') return value.content;
+  return `${typeof value === 'string' ? value : json(value)}\n`;
+}
+
+/** Whether an answer says that it did not work out: a failed check, or a write that the page refused. */
+export function commandFailed(value: unknown): boolean {
+  if (!isJsonRecord(value)) return false;
+  return value.ok === false || (isJsonRecord(value.materialized) && value.materialized.outcome === 'rejected');
 }
 
 /** How a command is written: `tendril data query <query> [input] [--limit <number>]`. */
@@ -200,6 +231,9 @@ function valueOf(name: string, field: FieldSchema | undefined, text: string): un
     const items = kindOf(field?.items);
     return items === 'string' ? text.split(',').map(item => item.trim()).filter(Boolean) : fail('a JSON list');
   }
+  // A message is named as `chat read` lists it: who wrote it, and its operation
+  const ref = kind === 'object' && field?.properties?.author && field.properties.operationId ? /^([0-9a-f]{64,}):(.+)$/su.exec(text) : null;
+  if (ref) return { author: ref[1], operationId: ref[2] };
   let value: unknown;
   try { value = parseJson(text); }
   catch { return kind === 'json' ? text : fail(kind === 'array' ? 'a JSON list' : 'a JSON object'); }
@@ -215,7 +249,7 @@ export function commandCall(words: readonly string[], { stdin, pageId, applicati
   readonly stdin: string | null; readonly pageId: string | null; readonly applicationId: string | null;
   readonly runs: readonly CommandKind[]; readonly schemaOf: (tool: string) => OperationSchema | null; readonly newId: () => string;
 }): CommandCall {
-  const found = named(words);
+  const found = namedCommand(words);
   if (!found) {
     const family = TENDRIL_COMMANDS.filter(({ name }) => name.startsWith(`${words[0]} `)).map(({ name }) => `tendril ${name}`);
     throw new CommandError(family.length > 0 ? `There is no tendril ${words.slice(0, 2).join(' ')}. There is ${family.join(', ')}.`
@@ -238,8 +272,11 @@ export function commandCall(words: readonly string[], { stdin, pageId, applicati
     if (stdin === null) throw new CommandError('- stands for what is piped in, and nothing is.');
     return stdin;
   };
+  let literal = false;
   for (let i = 0; i < rest.length; i++) {
-    const word = rest[i]!, flag = /^--([a-z][a-z0-9-]*)(?:=([\s\S]*))?$/u.exec(word);
+    const word = rest[i]!;
+    if (!literal && word === '--') { literal = true; continue; }
+    const flag = literal ? null : /^--([a-z][a-z0-9-]*)(?:=([\s\S]*))?$/u.exec(word);
     if (flag) {
       const name = flags.get(flag[1]!), field = name === undefined ? undefined : fields[name];
       if (name === undefined) throw new CommandError(`tendril ${command.name} has no --${flag[1]}. ${usage()}`);

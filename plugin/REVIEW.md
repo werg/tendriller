@@ -41,7 +41,7 @@ or browser-peer gates, which are separate.
 The command signs in with the static form and completes real OAuth with PKCE,
 then creates its own agent workspace through account-linked setup: the linked
 account's `tendrils:create` grant registers the workspace's one shared signing
-key with MCP `register_agent` (the runner supplies no owner identity), and one page
+key with MCP `tendril account agent` (the runner supplies no owner identity), and one page
 is created for that agent from a privately retained creation intent with a random
 application ID. The page is found again only by that exact application ID, never by
 name, and an uncertain creation stops rather than creating a second page. The
@@ -218,7 +218,7 @@ publication or ChatGPT web testing without evidence of that action.
 ## Agent registration permission
 
 New plugin connections request `tendrils:create` alongside the existing app
-permissions so `register_agent` is available. The host must allow this scope for
+permissions so `tendril account agent` is available. The host must allow this scope for
 the configured client. Existing OAuth grants retain their original scopes;
 reconnect with explicit consent when agent registration is needed. Never treat
 an existing read/write grant as agent-registration authorization.

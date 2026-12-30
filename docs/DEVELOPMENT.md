@@ -177,7 +177,7 @@ attached CLI commands, admission of additional devices,
 browser/agent convergence through the page's log service, local saving while the agent
 program is stopped with convergence after it restarts, a second page in another tab,
 a page initialized while the program runs, a clean SIGTERM exit, uncertain-operation
-retry after reload and the account-linked `register_agent` route. It records
+retry after reload and the account-linked `tendril account agent` route. It records
 source/archive identities and results in `.results/first-app.json`, with desktop and
 narrow-viewport homepage and connected screenshots of each page.
 The photo flow transports actual encrypted session content

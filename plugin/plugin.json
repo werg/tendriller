@@ -48,31 +48,31 @@
             {
               "description": "Find the sample app in the connected reviewer account.",
               "prompt": "List my connected Tendriller apps.",
-              "tools_triggered": "list_tendrils",
+              "tools_triggered": "read",
               "expected_behavior": "Show the review checklist and do not list apps owned by another account."
             },
             {
               "description": "Discover explicitly approved app capabilities.",
               "prompt": "What can I read or change in the review checklist? Do not change it yet.",
-              "tools_triggered": "list_tendrils, describe_application",
+              "tools_triggered": "read",
               "expected_behavior": "Summarize the checklist's approved views, commands, and events, with no state change."
             },
             {
               "description": "Read a known sample value from the enrolled app.",
               "prompt": "Read the review checklist and tell me the status of the Check labels item.",
-              "tools_triggered": "list_tendrils, describe_application, query_application",
+              "tools_triggered": "read",
               "expected_behavior": "Report the status of Check labels from the actual returned checklist. Its initial state is incomplete."
             },
             {
               "description": "Apply one scoped write and verify it through a fresh read.",
               "prompt": "Mark Check labels complete in the review checklist and confirm by reading it again.",
-              "tools_triggered": "list_tendrils, describe_application, query_application, call_application_command",
+              "tools_triggered": "read, change",
               "expected_behavior": "After any requested user confirmation, update only Check labels and verify it is complete in the subsequent read. If it was already complete, report that state."
             },
             {
               "description": "Read an approved event from the retained inbox.",
               "prompt": "Read the retained events for the review checklist and summarize the completion event for Check labels.",
-              "tools_triggered": "list_tendrils, describe_application, read_application_events",
+              "tools_triggered": "read",
               "expected_behavior": "After the completion test has run, report the returned checklist completion event. If the inbox is empty, report that instead of inventing an event."
             },
             {

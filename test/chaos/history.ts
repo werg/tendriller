@@ -62,14 +62,14 @@ export const HISTORY_EXECUTORS: Record<string, ChaosExecutor> = {
   async 'history.fill'(world, runtime, params) {
     const at = Date.now();
     const results: Array<{ operationId?: string; outcome?: string | null; error?: string }> = [];
-    // command-batch takes at most 64 commands.
+    // One load takes at most 64 commands.
     for (let i = 0; i < params.items.length; i += 64) {
       const batch = params.items.slice(i, i + 64).map((item: { operation: string; text: string }) => ({ operationId: item.operation, command: 'putNote', input: { noteId: item.operation, text: item.text } }));
       try {
-        const reply = await world.tendril(['--page', params.slug, 'command-batch', JSON.stringify(batch), '--wait', 'materialized'], { timeoutMs: 180_000 });
-        results.push(...((reply.results ?? []) as Array<{ observation?: { operationId?: string; materialized?: { outcome?: string } }; operationId?: string; error?: { code?: string } }>).map(item => ({
-          operationId: item.observation?.operationId ?? item.operationId,
-          outcome: item.observation?.materialized?.outcome ?? null,
+        const reply = await world.tendril(['--page', params.slug, 'data', 'load', JSON.stringify(batch)], { timeoutMs: 180_000 });
+        results.push(...((reply.results ?? []) as Array<{ result?: { materialized?: { outcome?: string } }; operationId?: string; error?: { code?: string } }>).map(item => ({
+          operationId: item.operationId,
+          outcome: item.result?.materialized?.outcome ?? null,
           ...(item.error ? { error: item.error.code } : {}),
         })));
         if (!reply.complete) return { at, results, uncertain: true, accepted: results.filter(item => item.outcome === 'accepted').length };
@@ -115,8 +115,8 @@ export const HISTORY_EXECUTORS: Record<string, ChaosExecutor> = {
     const authorTimeMs = Math.max(Date.now() - params.backMs, Number.isFinite(admittedAt) ? admittedAt : 0);
     let reply: { materialized?: { outcome?: string; rejectionCode?: string }; operationId?: string };
     try {
-      reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
-        '--operation', params.operation, '--author-time', String(authorTimeMs), '--wait', 'materialized'], { timeoutMs: 60_000 });
+      reply = await world.tendril(['--page', params.slug, 'data', 'run', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
+        '--operation-id', params.operation, '--author-time-ms', String(authorTimeMs)], { timeoutMs: 60_000 });
     } catch (error) {
       return { uncertain: true, authorTimeMs, error: String((error as ExecException).stderr || (error as Error).message).slice(-600) };
     }

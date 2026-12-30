@@ -29,7 +29,7 @@ import { putBlobDag } from '@chronolog/peer-session/kernel';
 import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chronolog/wasm-os/dist/wasi-package.js';
 import { checkPageSource } from './server/src/shell/page-check.ts';
 import { runPageShell } from './server/src/shell/run.ts';
-import { runCommandLine } from './server/src/mcp-commands.ts';
+import { runCommandLine } from './contract/command-line.ts';
 import { shellRunLane } from './server/src/shell/lane.ts';
 
 const bytesOf = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -66,6 +66,7 @@ async function commandLine(app, line, kind) {
       called.push(args.branch === undefined ? tool : tool + ' ' + args.branch);
       return { value: { ok: tool !== 'page_check' }, text: null };
     },
+    refusal: () => null,
     fault: error => String(error?.message ?? error),
     shell: input => runPageShell(app, { topic: 'os/dev', timeoutMs: 20_000, ...input }),
   });
@@ -272,7 +273,7 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   assert.equal(after?.stdout, 'after.txt\n', JSON.stringify(after));
   for (const answer of [old, later]) {
     assert.deepEqual([answer?.code, answer?.stops], ['needs_own_device', 0], JSON.stringify(answer));
-    assert.match(answer?.error ?? '', /opening the page once in a browser/u);
+    assert.match(answer?.error ?? '', /needs another program/u);
   }
 
   // The same Worker builds a page from its source
