@@ -2259,6 +2259,7 @@ async function runOnPage({ words, target }: NonNullable<ReturnType<typeof readPa
     if (failed) process.exitCode = 1;
   } finally {
     stopLimit();
+    if (!attach && target.url === undefined) await (async () => saveAfterCommand(resolveWorkspaceRoot({ workspaceDir })))().catch(() => {});
     process.removeListener('SIGINT', abort); process.removeListener('SIGTERM', abort);
   }
 }

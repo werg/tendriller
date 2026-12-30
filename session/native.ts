@@ -262,6 +262,12 @@ async function scopedOperations(
     for (const [index, arg] of args.entries())
       if (arg && typeof arg === 'object' && !Array.isArray(arg) && 'operationId' in arg && Object.hasOwn(arg, 'operationId') && typeof (arg as { operationId?: unknown }).operationId === 'string')
         args[index] = { ...arg, operationId: operation((arg as { operationId: string }).operationId) };
+    // So are those of a batch of commands, which `tendril.write` takes as its operation's arguments
+    const batch = frame.method === 'ext:tendril.write' ? args[1] as { readonly commands?: unknown } | null | undefined : null;
+    if (Array.isArray(batch?.commands)) {
+      args[1] = { ...batch, commands: batch.commands.map((command: { readonly operationId?: unknown } | null) =>
+        command && typeof command === 'object' ? { ...command, operationId: operation(command.operationId) } : command) };
+    }
   }
   return { ...frame, args };
 }

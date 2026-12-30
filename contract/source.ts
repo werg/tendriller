@@ -1048,7 +1048,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
   async function logBranches() {
     const listed = await ownerCall('branches.list');
     const privateReleases = new Map<string, { readonly group: string; readonly entry: PrivateReleaseEntry }>();
-    const privateRoutes: Record<string, string> = {};
+    const privateRoutes: Record<string, string> = {}, routedIn = new Map<string, string[]>();
     let privateDefaultBranch: string | null = null;
     if (await isPrivateLog()) {
       const byGroup = (await ownerCall('privatePub.list').catch(() => null))?.publicationsByGroup ?? {};
@@ -1056,7 +1056,9 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
         if (group === 'default' && typeof state?.defaultBranch === 'string') privateDefaultBranch = state.defaultBranch;
         if (state?.routes && typeof state.routes === 'object') {
           for (const [k, v] of Object.entries(state.routes)) {
-            if (typeof v === 'string' && (!(k in privateRoutes) || group !== 'default')) privateRoutes[k] = v;
+            if (typeof v !== 'string') continue;
+            routedIn.set(k, [...routedIn.get(k) ?? [], group]);
+            if (!(k in privateRoutes) || group !== 'default') privateRoutes[k] = v;
           }
         }
         for (const [name, entry] of Object.entries(state?.branches ?? {})) {
@@ -1065,7 +1067,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
         }
       }
     }
-    return { listed, privateReleases, privateRoutes, privateDefaultBranch };
+    return { listed, privateReleases, privateRoutes, routedIn, privateDefaultBranch };
   }
 
   const logPublished = (
@@ -1575,13 +1577,16 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     /** Route `target` (`account:<id>`, `pk:<hex>`, `invite:<id>`, `link:<id>`) to `branch` at the page address, or clear it (`branch: null`). */
     async route(target, branch, { group: named } = {}) {
       if (await isPrivateLog()) {
-        // The group whose people the branch is published to, where nobody names one
-        const group = named ?? (branch ? (await logBranches()).privateReleases.get(branch)?.group : undefined) ?? 'default';
+        // Where nobody names a group: the one whose people the branch is published to, and a target is in one group's routes at most
+        const { privateReleases, routedIn } = named === undefined ? await logBranches() : {};
+        const held = routedIn?.get(target) ?? [], group = named ?? (branch ? privateReleases?.get(branch)?.group : held[0]) ?? 'default';
         if (target === 'default') {
           if (!branch) throw failure('private_release_branch_invalid', 'Default branch cannot be cleared.');
           return { ...(await ownerCall('privatePub.defaultBranch', [{ branch, group }])), encrypted: true, accepted: true };
         }
-        return { ...(await ownerCall('privatePub.route', [{ target, branch, group }])), encrypted: true, accepted: true };
+        const routed = await ownerCall('privatePub.route', [{ target, branch, group }]);
+        for (const other of held) if (other !== group) await ownerCall('privatePub.route', [{ target, branch: null, group: other }]);
+        return { ...routed, encrypted: true, accepted: true };
       }
       return { ...(await ownerCall('branches.route', [target, branch])), accepted: true };
     },
