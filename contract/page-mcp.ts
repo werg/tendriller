@@ -1,11 +1,6 @@
 /**
- * Unified MCP tool schemas & chat/presence/desktop dispatcher shared by:
- * - Page-scoped anonymous HTTP MCP (`server/src/mcp-public.ts`)
- * - Authenticated Hosted `/mcp` (`server/src/mcp-participant.ts` + `server/src/mcp-gateway.ts`)
- * - Local CLI `tendril mcp-stdio` (`tools/cli/lib/mcp-stdio.mjs`)
- *
- * Keeping schemas and execution semantics in one contract guarantees zero drift
- * across local, hosted, and zero-install guest transports.
+ * Pieces of the MCP servers: the account connector (server/src/mcp-gateway.ts), the one of a page that anybody may
+ * change (server/src/mcp-public.ts), and `tendril mcp-stdio`.
  */
 import {
   HOSTED_LISTEN_DEFAULT_SECONDS,
@@ -13,9 +8,6 @@ import {
   WAIT_MESSAGES_TOOL,
   extractNewFeedMessages,
   formatListenText,
-  formatReplyWithListen,
-  formatReplyWithoutListen,
-  shouldListenAfter,
 } from './agent-listen.ts';
 import type { IncomingFeedMessage, ListenStatus } from './agent-listen.ts';
 import { DEVBOX_MCP_TOOL_SPECS } from './sandbox-mcp.ts';
@@ -34,14 +26,6 @@ export interface ParsedPresenceArgs {
   summary: string;
 }
 
-export interface BuiltAgentMessageInput {
-  channel: 'chat' | 'agents';
-  text: string;
-  operationId: string;
-  input: Record<string, unknown>;
-  listen: boolean;
-}
-
 export interface ListenResult {
   messages: IncomingFeedMessage[];
   nextAfter: string;
@@ -57,8 +41,6 @@ export interface ListenResult {
     messages: IncomingFeedMessage[];
   };
 }
-
-const schemaString = { type: 'string', minLength: 1 };
 
 export function mcpToolSchema(
   name: string,
@@ -97,42 +79,7 @@ export function waitMessagesProperties({
   };
 }
 
-export function agentMessageProperties({
-  defaultSeconds = HOSTED_LISTEN_DEFAULT_SECONDS,
-  maxSeconds = HOSTED_LISTEN_MAX_SECONDS,
-  includeFromHandle = true,
-}: { readonly defaultSeconds?: number; readonly maxSeconds?: number; readonly includeFromHandle?: boolean } = {}) {
-  return {
-    channel: { type: 'string', enum: ['chat', 'agents'], default: 'chat' },
-    text: { type: 'string', minLength: 1, maxLength: 8000 },
-    ...(includeFromHandle
-      ? {
-          fromHandle: { type: 'string', minLength: 1, maxLength: 32, description: 'Optional short lowercase display handle shown in Room Chat (e.g. "claude-code").' },
-        }
-      : {}),
-    data: { type: 'object' },
-    inReplyTo: {
-      type: 'object',
-      properties: { author: schemaString, operationId: schemaString },
-      required: ['author', 'operationId'],
-      additionalProperties: false,
-    },
-    expectReply: { type: 'boolean' },
-    listenAfter: {
-      type: 'boolean',
-      description: 'Default true on chat turns (when expectReply !== false): after posting, keep listening and return the next incoming message(s). Pass false only for a quick ack before running tools.',
-    },
-    timeoutSeconds: {
-      type: 'integer',
-      minimum: 0,
-      maximum: maxSeconds,
-      description: `Seconds to wait when listenAfter is active (default ${defaultSeconds}, max ${maxSeconds}).`,
-    },
-    operationId: { ...schemaString, description: 'Optional idempotency key (auto-generated if omitted).' },
-  };
-}
-
-export const DESKTOP_SNAPSHOT_TOOL = mcpToolSchema(
+const DESKTOP_SNAPSHOT_TOOL = mcpToolSchema(
   'desktop_snapshot',
   'Single-call observation of this Chronolog OS Desktop VM: open windows, desktopMeta (name/theme), Live Preview build & console errors, installed packages, /shared files, and recent terminal output.',
   { vfsPath: { type: 'string', maxLength: 256 }, journalLimit: { type: 'integer', minimum: 1, maximum: 32 } },
@@ -277,50 +224,6 @@ export const PROGRAM_TOOLS: Set<string> = new Set([
   'page_machine_fork',
 ]);
 
-export function buildPublicMcpTools({ scope = 'sandbox' }: { readonly scope?: 'sandbox' | 'chat' } = {}): McpToolSchema[] {
-  const base = [
-    mcpToolSchema(
-      'announce_presence',
-      'Announce your live agent badge and current activity on this Desktop so humans see you are connected and active.',
-      ANNOUNCE_PRESENCE_PROPERTIES,
-      ['label'],
-      false,
-    ),
-    mcpToolSchema('agent_feed', 'Read Room Chat messages, named rooms, and receipts on this page.', {}, [], true),
-    mcpToolSchema(
-      WAIT_MESSAGES_TOOL,
-      'Long-poll until someone posts a new message or writes on this page (default 25s, max 45s), returning the incoming message(s) directly. Note that `agent_message` already keeps listening by default (`listenAfter: true`), so call this to start listening before speaking, after an idle timeout (keep calling it — do not end your turn), or after a `listenAfter: false` turn.',
-      waitMessagesProperties(),
-      [],
-      true,
-    ),
-    mcpToolSchema(
-      'agent_message',
-      'Post a message in Room Chat (`chat`) as your connected agent. By default (`listenAfter: true`), posts your message AND immediately waits for the next incoming message so the conversation loop never drops. Pass `listenAfter: false` only for a quick acknowledgement right before running multi-step tools, or on a final goodbye (`expectReply: false`).',
-      agentMessageProperties(),
-      ['text'],
-      false,
-    ),
-    mcpToolSchema('describe_application', 'Inspect the declared application commands, queries, and page metadata for this sandbox.', {}, [], true),
-  ];
-  if (scope === 'chat') {
-    return [...base, DESKTOP_SNAPSHOT_TOOL];
-  }
-  return [
-    ...base,
-    mcpToolSchema('query_application', 'Run a declared read-only application query on this page.', { query: schemaString, input: {} }, ['query'], true),
-    mcpToolSchema('call_application_command', 'Run a declared guest-permitted application command on this page.', { command: schemaString, input: {}, operationId: schemaString }, ['command', 'input'], false),
-    ...PUBLIC_SANDBOX_TOOLS.filter(tool => !PROGRAM_TOOLS.has(tool.name)),
-  ];
-}
-
-export const CHAT_PRESENCE_TOOLS: Set<string> = new Set([
-  'announce_presence',
-  'agent_feed',
-  WAIT_MESSAGES_TOOL,
-  'agent_message',
-]);
-
 export function parsePresenceArgs(args: Record<string, unknown> | undefined, defaultLabel = 'Agent'): ParsedPresenceArgs {
   const label = typeof args?.label === 'string' && args.label.trim()
     ? args.label.trim().slice(0, 64)
@@ -335,43 +238,6 @@ export function parsePresenceArgs(args: Record<string, unknown> | undefined, def
     ? args.summary.trim().slice(0, 120)
     : 'Connected';
   return { label, phase, ...(path ? { path } : {}), summary };
-}
-
-/** Normalize and validate `agent_message` payload arguments shared across all MCP transports. */
-export function buildAgentMessageInput(
-  args: Record<string, unknown> | undefined,
-  { defaultHandle = null, requireText = true }: { readonly defaultHandle?: string | null; readonly requireText?: boolean } = {},
-): BuiltAgentMessageInput {
-  const channel = args?.channel === 'agents' ? 'agents' : 'chat';
-  const text = typeof args?.text === 'string' ? args.text.trim() : '';
-  if (requireText && !text) throw Object.assign(new Error('text is required.'), { code: 'invalid_arguments' });
-  const rawHandle = typeof args?.fromHandle === 'string' ? args.fromHandle.trim().toLowerCase() : '';
-  const handle = rawHandle && /^[a-z][a-z0-9_-]{1,31}$/u.test(rawHandle)
-    ? rawHandle
-    : (typeof defaultHandle === 'string' && /^[a-z][a-z0-9_-]{1,31}$/u.test(defaultHandle) ? defaultHandle : undefined);
-  const operationId = typeof args?.operationId === 'string' && args.operationId.trim()
-    ? args.operationId.trim()
-    : crypto.randomUUID();
-  const input = {
-    channel,
-    to: [],
-    text,
-    ...(handle ? { fromHandle: handle } : {}),
-    ...(args?.data !== undefined ? { data: args.data } : {}),
-    ...(args?.inReplyTo !== undefined ? { inReplyTo: args.inReplyTo } : {}),
-    ...(args?.expectReply !== undefined ? { expectReply: Boolean(args.expectReply) } : {}),
-  };
-  return {
-    channel,
-    text,
-    operationId,
-    input,
-    listen: shouldListenAfter({
-      channel,
-      expectReply: args?.expectReply,
-      listenAfter: args?.listenAfter,
-    }),
-  };
 }
 
 export interface ListenWaitedInput {
@@ -462,52 +328,4 @@ export async function finalizeListenResult({
   const extracted = feed ? extractNewFeedMessages(feed, { afterKey: baselineKey, selfKeys }) : null;
   if (extracted?.latestKey) onLatestKey?.(extracted.latestKey);
   return listenOutcome({ waited, messages: extracted?.messages ?? [], pageLabel, targetArg, waitTool, replyTool });
-}
-
-/** Shared `agent_message` formatting helper (returns `{ structured, text }`). */
-export function formatAgentMessageOutcome({
-  operationId,
-  channel,
-  materialized,
-  listened,
-  listenResult,
-  sentSummary,
-}: {
-  readonly operationId: string;
-  readonly channel: 'chat' | 'agents';
-  readonly materialized: unknown;
-  readonly listened: boolean;
-  readonly listenResult?: ListenResult;
-  readonly sentSummary?: string;
-}): { structured: Record<string, unknown>; text: string } {
-  if (!listened) {
-    return {
-      structured: {
-        operationId,
-        channel,
-        materialized,
-        listened: false,
-      },
-      text: formatReplyWithoutListen({
-        sentSummary: sentSummary || `Sent to ${channel}.`,
-        replyTool: 'agent_message',
-        waitTool: WAIT_MESSAGES_TOOL,
-      }),
-    };
-  }
-  const { listen, listenText } = listenResult!;
-  return {
-    structured: {
-      operationId,
-      channel,
-      materialized,
-      listened: true,
-      listen,
-    },
-    text: formatReplyWithListen({
-      sentSummary: sentSummary || `Sent to ${channel}.`,
-      listenText,
-      waitTool: WAIT_MESSAGES_TOOL,
-    }),
-  };
 }

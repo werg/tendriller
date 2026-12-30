@@ -7,8 +7,9 @@
  *   Private pages, invite-only pages, and read-only public pages reject with 401/403.
  * - Scoped strictly to THIS single page (zero account access, zero cross-page listing, zero OAuth,
  *   zero local binary install, zero secrets on the agent's disk).
- * - Supports `?scope=chat` for chat-only mode (presence + Room Chat + read-only desktop_snapshot,
- *   no file/shell/app mutations).
+ * - Runs the same commands as the account connector (mcp-commands.ts), on the same operations of the page
+ *   (contract/page-operations.ts), as the guest it is: its signature is the visitor's, and the page's log
+ *   refuses what a visitor may not do. `?scope=chat` changes nothing but the chat and its own status.
  * - Deterministic per-session PQ guest keypair derived via HMAC-SHA256 from a DO-local secret +
  *   `(pageId, Mcp-Session-Id)` and lightweight session metadata persisted in DO SQLite, so the
  *   agent keeps one stable identity, badge label, and read cursor across DO hibernation.
@@ -18,13 +19,11 @@
  *   calls, withdrawn on DELETE) so browser tabs show the live agent badge and resolve its name
  *   in Room Chat.
  */
-import { bindApplicationSession, type ApplicationDefinition } from '@chronolog/peer-session';
 import { principalIdOf } from '../../contract/principal.ts';
 import {
   MemoryBytesStore,
   createLogIdentity,
   type LogApplicationSession,
-  type LogOperation,
 } from '@chronolog/peer-session/log-service';
 import {
   HOSTED_LISTEN_DEFAULT_SECONDS,
@@ -32,25 +31,14 @@ import {
   WAIT_MESSAGES_TOOL,
   clampListenSeconds,
   extractNewFeedMessages,
-  listenLoopInstructions,
 } from '../../contract/agent-listen.ts';
-import {
-  PROGRAM_TOOLS,
-  buildAgentMessageInput,
-  buildPublicMcpTools,
-  finalizeListenResult,
-  formatAgentMessageOutcome,
-  parsePresenceArgs,
-} from '../../contract/page-mcp.ts';
-import {
-  dispatchSandboxMcpTool,
-  isSandboxMcpTool,
-  sandboxMcpToolAccess,
-} from '../../contract/sandbox-mcp.ts';
+import { finalizeListenResult, mcpToolSchema, parsePresenceArgs, PROGRAM_TOOLS, waitMessagesProperties } from '../../contract/page-mcp.ts';
+import { accessOf, runPageOperation, type PageHost } from '../../contract/page-operations.ts';
+import { pageTool } from '../../contract/page-tools.ts';
+import type { CommandKind } from '../../contract/tendril-commands.ts';
 import { bytesToHex, hexToBytes, hmacSha256 } from '../../contract/codec.ts';
 import { openAnonymousWrites } from './log-authority';
 import { pageLogId, pageLogParanoid, pageLogRegisters } from './log-service';
-import { pageDefinition } from './log-definition';
 import {
   publishAgentPresence,
   withPublicGuestLogSession,
@@ -58,19 +46,20 @@ import {
 } from './mcp-log-session';
 import { pageLabel, startOwnerWait, type WaitCheck } from './mcp-wait';
 import { endWaits, notifyPageLogWrite, waitsFrom } from './mcp-wait-hold';
+import { MAX_LINE, runCommandLine } from './mcp-commands';
+import { hostedPage } from './mcp-participant';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
 import { serviceIdentity } from './service-identity';
 import type { PagePrincipal } from './access';
 import { toldOf } from './mcp-errors';
-import { hostedCallError, programToolError, readsBehind } from './mcp-programs';
+import { hostedCallError, readsBehind } from './mcp-programs';
 import type { Tendril } from './tendril';
 
 const PROTOCOL = '2025-11-25';
 const SUPPORTED_PROTOCOLS = [PROTOCOL, '2025-06-18', '2025-03-26', '2026-07-28'];
 const SESSION_TTL_MS = 30 * 60_000;
 const MAX_GUEST_SESSIONS = 32;
-const MATERIALIZE_WAIT_MS = 10_000;
 const SESSIONS_DB_KEY = 'public_mcp_sessions';
 const SECRET_DB_KEY = 'public_mcp_secret';
 
@@ -79,11 +68,8 @@ const RATE_WINDOW_MS = 60_000;
 const MAX_REQUESTS_PER_IP_MIN = 600;
 const MAX_WRITES_PER_IP_MIN = 120;
 const MAX_CONCURRENT_WAITS_PER_IP = 64;
-
-type Bound = LogApplicationSession & {
-  command(name: string, input?: unknown, options?: { operationId?: string }): Promise<LogOperation>;
-  query(name: string, input?: unknown): Promise<{ revision: unknown; value: unknown }>;
-};
+/** How long a check of a reducer that a visitor commits may run. */
+const GUEST_CODE_MS = 1_000;
 
 interface PersistedGuestMeta {
   label: string;
@@ -91,7 +77,10 @@ interface PersistedGuestMeta {
   path?: string;
   summary: string;
   announced: boolean;
+  /** The newest message it has seen; '' where the chat was empty, and null until it looked. */
   lastFeedKey: string | null;
+  /** Where the page was before the last message it sent. */
+  sentAt?: string | null;
   lastUsedAt: number;
 }
 
@@ -105,19 +94,23 @@ interface PublicGuestSession {
 const storesByPage = new WeakMap<Tendril, Map<string, MemoryBytesStore>>();
 const rateByPage = new WeakMap<Tendril, Map<string, { reqs: number[]; writes: number[] }>>();
 
-const SANDBOX_TOOLS = buildPublicMcpTools({ scope: 'sandbox' });
-const CHAT_TOOLS = buildPublicMcpTools({ scope: 'chat' });
-const SANDBOX_TOOL_SET = new Set(SANDBOX_TOOLS.map(item => item.name));
-const CHAT_TOOL_SET = new Set(CHAT_TOOLS.map(item => item.name));
-const READ_ONLY_TOOLS = new Set([
-  'agent_feed',
-  WAIT_MESSAGES_TOOL,
-  'describe_application',
-  'query_application',
-  'desktop_snapshot',
-  'page_fs_read',
-  'page_notebook_read',
-]);
+type Scope = 'sandbox' | 'chat';
+const lineTool = (name: CommandKind, description: string) => mcpToolSchema(name, description, {
+  command: { type: 'string', minLength: 1, maxLength: MAX_LINE, description: 'tendril commands, one or more, for example `tendril chat read` or `tendril data query notes`.' },
+  stdin: { type: 'string', description: 'Text that a - in the command stands for.' },
+}, ['command'], name === 'read');
+const TOOLS = [
+  lineTool('read', 'Look at this page: `tendril page show` says what it holds, `tendril os desktop` what is open on its desktop, `tendril chat read` its chat, and `tendril help` lists the commands. Changes nothing.'),
+  lineTool('change', 'Change this page as a visitor: `tendril chat status` shows people that you are here, `tendril chat send` posts, `tendril data run` runs a command of the page. `tendril help` lists the commands.'),
+  mcpToolSchema(WAIT_MESSAGES_TOOL, 'Wait until somebody posts on this page or changes it (25 seconds, or up to 45), and get the new messages. Call it again after each message you send, and when it times out, to stay in the conversation.',
+    waitMessagesProperties(), [], true),
+];
+/** What a visitor is not offered: packages of everybody's OS are its administrators', and commands that hold up the page too. */
+const WITHHELD: ReadonlySet<string> = new Set(['page_env_read', 'page_env_write', 'desktop_install_app', 'sandbox_take_back_command']);
+const guestTool = (name: string, scope: Scope) => {
+  const tool = PROGRAM_TOOLS.has(name) || WITHHELD.has(name) ? null : pageTool(name);
+  return tool && (scope !== 'chat' || name === 'agent_message' || accessOf(name, {}) === 'read') ? tool : null;
+};
 
 function pageMcpSecret(t: Tendril): Uint8Array {
   const existing = t.db.get<string | null>(SECRET_DB_KEY, null);
@@ -287,37 +280,24 @@ export interface GuestWait {
   readonly behind?: boolean;
   readonly baselineKey: string | null;
   readonly seconds: number;
-  /** The message `agent_message` posted before it listened. */
-  readonly posted?: { operationId: string; channel: 'chat' | 'agents'; materialized: unknown; opId: string; sentSummary: string };
 }
 /** On an answer: its body is a `GuestWait`. On a request: its body is one to look at again. */
 export const GUEST_WAIT_HEADER = 'x-tendril-guest-wait';
 
-/** The page's definition and its log as this guest sees them. */
+/** The page as this guest has it. */
 function guestPage(t: Tendril, guest: PublicGuestSession) {
-  const definition = pageDefinition(t) as ApplicationDefinition | null;
   /** What the last call's answer lacks of the page, if anything. */
   const seen: { behind: string | null } = { behind: null };
-  const runSession = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null }) => Promise<T>): Promise<T> =>
-    t.serializeMcp(() => withPublicGuestLogSession(t, guest.material, async (app) => {
+  const run = <T>(work: (page: PageHost) => Promise<T>): Promise<T> =>
+    t.serializeMcp(() => withPublicGuestLogSession(t, guest.material, async app => {
       try {
-        const answer = await work({ app, bound: definition ? bindApplicationSession(app, definition) as unknown as Bound : null });
+        const answer = await work(hostedPage(t, app, { key: guest.publicKeyHex, label: guest.meta.label }, 'guest@tendriller.local', GUEST_CODE_MS));
         seen.behind = readsBehind(app);
         return answer;
       } catch (error) { throw hostedCallError(app, error); }
     }));
-  const readFeed = async (): Promise<unknown | null> => {
-    if (!Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) return null;
-    try {
-      return await runSession(async ({ bound }) => {
-        const answer = await bound?.query('agentFeed', null as never) as { value?: unknown } | undefined;
-        return answer?.value ?? null;
-      });
-    } catch {
-      return null;
-    }
-  };
-  return { definition, runSession, readFeed, seen };
+  const readFeed = (): Promise<unknown> => run(async page => (await runPageOperation(page, 'agent_feed', {}) as { value?: unknown }).value ?? null).catch(() => null);
+  return { run, readFeed, seen };
 }
 
 /** The tool result a guest's wait ends with. */
@@ -333,13 +313,7 @@ async function guestWaitAnswer(t: Tendril, guest: PublicGuestSession, wait: Gues
     },
     pageLabel: pageLabel(found.name, t.tid),
   });
-  const { opId, ...posted } = wait.posted ?? {};
-  const out = wait.posted ? formatAgentMessageOutcome({ ...posted as Omit<NonNullable<GuestWait['posted']>, 'opId'>, listened: true, listenResult: listened }) : null;
-  return rpcOk(wait.rpcId, {
-    structuredContent: out ? { ...out.structured, opId, author: guest.publicKeyHex } : listened.listen,
-    content: [{ type: 'text', text: out ? out.text : listened.listenText }],
-    isError: false,
-  }, guest.id);
+  return rpcOk(wait.rpcId, { structuredContent: listened.listen, content: [{ type: 'text', text: listened.listenText }], isError: false }, guest.id);
 }
 
 /** The Worker asks again for a wait it holds: the answer, or the wait to go on with. */
@@ -356,22 +330,11 @@ async function continueGuestWait(t: Tendril, req: Request): Promise<Response> {
   }
 }
 
-async function settleWithin(op: LogOperation, ms: number) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([op.materialized(), new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms); })]);
-  } finally { if (timer) clearTimeout(timer); }
-}
-
-function publicMcpInstructions(pageName: string, scope: 'sandbox' | 'chat'): string {
-  const cleanName = pageName ? `"${pageName}"` : 'this Chronolog OS sandbox';
-  const scopeNote = scope === 'chat'
-    ? 'chat-only mode (presence, Room Chat, and read-only desktop_snapshot — zero file/shell write access)'
-    : 'zero-install, page-scoped anonymous MCP endpoint (strictly scoped to this single open-write sandbox — no account, no local binary, no access outside this page)';
-  return `You are connected directly to ${cleanName} via its ${scopeNote}. ` +
-    `Start by calling \`announce_presence\` with your agent name (so people see your live badge), \`desktop_snapshot\` to inspect open windows and /shared, and \`agent_message\` to say hello in Room Chat. ` +
-    (scope === 'chat' ? '' : 'You can read and change files, open windows and talk here. Shell commands, Python and builds run on a device of your own: connect with `tendril mcp-stdio --url <page address>` for those. ') +
-    listenLoopInstructions('stdio');
+function publicMcpInstructions(pageName: string, scope: Scope): string {
+  return `You are a visitor on ${pageName ? `"${pageName}"` : 'this page'}, which anybody may change, without an account. ` +
+    'Use the read and change tools with tendril commands; `tendril help` lists them. Start with `tendril chat status --label "<your name>"`, so people see you, `tendril page show` for what the page holds, and `tendril chat send` to say hello. ' +
+    (scope === 'chat' ? 'This address changes nothing but the chat. ' : 'A line of shell, Python and builds need a device of your own: connect with `tendril mcp-stdio --url <page address>` for those. ') +
+    `After each message you send, call ${WAIT_MESSAGES_TOOL} to hear the answer, and again when it times out.`;
 }
 
 function rpcOk(id: unknown, result: unknown, sessionId: string): Response {
@@ -416,9 +379,7 @@ export async function handlePublicPageMcp(
   if (req.headers.get(GUEST_WAIT_HEADER) === '1') return continueGuestWait(t, req);
 
   const url = new URL(req.url);
-  const scope: 'sandbox' | 'chat' = url.searchParams.get('scope') === 'chat' ? 'chat' : 'sandbox';
-  const tools = scope === 'chat' ? CHAT_TOOLS : SANDBOX_TOOLS;
-  const allowedTools = scope === 'chat' ? CHAT_TOOL_SET : SANDBOX_TOOL_SET;
+  const scope: Scope = url.searchParams.get('scope') === 'chat' ? 'chat' : 'sandbox';
   const ip = clientIp(req);
 
   const msg = await readJson<{ jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown }>(req, 256 * 1024);
@@ -427,8 +388,7 @@ export async function handlePublicPageMcp(
   }
   const params = isPlainObject(msg.params) ? msg.params : {};
   const toolName = msg.method === 'tools/call' && typeof params.name === 'string' ? params.name : '';
-  const isMutating = msg.method === 'tools/call' && toolName !== '' && !READ_ONLY_TOOLS.has(toolName);
-  checkPublicMcpRate(t, ip, isMutating);
+  checkPublicMcpRate(t, ip, false);
 
   const guest = await loadGuestSession(t, reqSessionId);
   try {
@@ -449,213 +409,66 @@ export async function handlePublicPageMcp(
       }, guest.id);
     }
     if (msg.method === 'ping') return rpcOk(id, {}, guest.id);
-    if (msg.method === 'tools/list') return rpcOk(id, { tools }, guest.id);
+    if (msg.method === 'tools/list') return rpcOk(id, { tools: TOOLS }, guest.id);
     if (msg.method !== 'tools/call') {
       return rpcError(id, -32601, `Unknown MCP method: ${msg.method}`, guest.id);
     }
 
-    const name = toolName;
-    const args = isPlainObject(params.arguments) ? params.arguments : {};
-    if (scope === 'sandbox' && PROGRAM_TOOLS.has(name)) throw programToolError(name);
-    if (!allowedTools.has(name)) {
-      return rpcOk(id, { isError: true, content: [{ type: 'text', text: `Unknown or unavailable guest MCP tool: ${name}` }] }, guest.id);
-    }
-
-    const { definition, runSession, readFeed, seen } = guestPage(t, guest);
-
-    const refreshPresence = async (overrides?: { phase?: string; summary?: string }) => {
-      if (!guest.meta.announced) return;
-      const nextPhase = overrides?.phase ?? guest.meta.phase;
-      const nextSummary = overrides?.summary ?? guest.meta.summary;
-      try {
-        await runSession(async ({ app }) => {
-          await publishAgentPresence(app, {
-            label: guest.meta.label,
-            phase: nextPhase,
-            path: guest.meta.path,
-            summary: nextSummary,
-          });
-        });
-      } catch { /* presence refresh is best-effort */ }
-    };
-
-    const toolOk = (structured: unknown, text?: string) => rpcOk(id, {
-      ...(isPlainObject(structured) ? { structuredContent: seen.behind === null ? structured : { ...structured, behind: seen.behind } } : {}),
-      content: [{ type: 'text', text: `${text ?? JSON.stringify(structured)}${seen.behind === null ? '' : `\n\n${seen.behind}`}` }],
-      isError: false,
-    }, guest.id);
-
-    const pLabel = pageLabel(pageName, t.tid);
-
-    /** Answer from the first look, or hand the wait to the Worker. */
-    const listen = async (start: WaitCheck, baselineKey: string | null, posted?: GuestWait['posted']): Promise<Response> => {
-      const wait: GuestWait = {
-        pageId: t.tid, session: guest.id, from: ip, rpcId: id as GuestWait['rpcId'], after: start.after, ownerWrote: start.ownerWrote, baselineKey,
-        ...(start.behind ? { behind: true } : {}), ...(posted ? { posted } : {}),
-        seconds: clampListenSeconds(args.timeoutSeconds, HOSTED_LISTEN_DEFAULT_SECONDS, HOSTED_LISTEN_MAX_SECONDS),
-      };
-      if (start.ownerWrote || wait.seconds <= 0) return guestWaitAnswer(t, guest, wait, start, 0);
-      if (!posted && waitsFrom(t, ip) >= MAX_CONCURRENT_WAITS_PER_IP) throw new HttpError(429, 'too_many_waits', 'Too many concurrent wait_for_messages connections from this IP.');
-      return json(wait, 200, { [GUEST_WAIT_HEADER]: '1' });
-    };
-
-    if (name === 'describe_application') {
-      return toolOk({
-        pageId: t.tid,
-        name: pageName,
-        mode: scope === 'chat' ? 'anonymous-guest-mcp-chat' : 'anonymous-guest-mcp',
-        scope,
-        guestPublicKey: guest.publicKeyHex,
-        label: guest.meta.label,
-        queries: Object.keys(definition?.queries ?? {}).sort(),
-        commands: Object.keys(definition?.commands ?? {}).sort(),
-        tools: tools.map(item => item.name),
-      });
-    }
-
-    if (name === 'announce_presence') {
-      const parsed = parsePresenceArgs(args, guest.meta.label);
-      guest.meta = {
-        ...guest.meta,
-        label: parsed.label,
-        phase: parsed.phase,
-        ...(parsed.path ? { path: parsed.path } : {}),
-        summary: parsed.summary,
-        announced: true,
-        lastUsedAt: t.now(),
-      };
-      saveSessionMeta(t, guest.id, guest.meta);
-      await runSession(async ({ app }) => {
-        await publishAgentPresence(app, parsed);
-      });
-      return toolOk(
-        { announced: true, label: parsed.label, phase: parsed.phase, summary: parsed.summary, publicKey: guest.publicKeyHex },
-        `Announced presence as "${parsed.label}" (${parsed.phase}: ${parsed.summary}).`,
-      );
-    }
-
-    if (name === 'agent_feed') {
+    const args = isPlainObject(params.arguments) ? params.arguments : {}, { run, readFeed, seen } = guestPage(t, guest);
+    const remember = (changed: Partial<PersistedGuestMeta>): void => { guest.meta = { ...guest.meta, ...changed }; saveSessionMeta(t, guest.id, guest.meta); };
+    /** What is in the chat when it first listens or speaks is not news. */
+    const heardUntilNow = async (): Promise<void> => {
+      if (guest.meta.lastFeedKey !== null) return;
       const feed = await readFeed();
-      if (feed === null) throw new HttpError(404, 'query_not_found', 'This page does not expose agentFeed.');
-      return toolOk({ value: feed });
+      if (feed) remember({ lastFeedKey: extractNewFeedMessages(feed, { selfKeys: [] }).latestKey ?? '' });
+    };
+    const showPresence = (changed: { phase: string; summary: string }) => run(page => runPageOperation(page, 'announce_presence', { label: guest.meta.label, path: guest.meta.path, ...changed }));
+
+    if (toolName === WAIT_MESSAGES_TOOL) {
+      if (args.after === undefined) await heardUntilNow();
+      if (guest.meta.announced) await showPresence({ phase: 'listening', summary: 'Listening in the chat' }).catch(() => {});
+      // On from the last message it sent, where it does not say from where
+      const after = typeof args.after === 'string' ? args.after : guest.meta.sentAt;
+      const start = await startOwnerWait(t, { ...(after ? { after } : {}), excludeAuthorHex: guest.publicKeyHex });
+      if (after === guest.meta.sentAt) remember({ sentAt: null });
+      const wait: GuestWait = {
+        pageId: t.tid, session: guest.id, from: ip, rpcId: id as GuestWait['rpcId'], after: start.after, ownerWrote: start.ownerWrote, baselineKey: guest.meta.lastFeedKey,
+        ...(start.behind ? { behind: true } : {}), seconds: clampListenSeconds(args.timeoutSeconds, HOSTED_LISTEN_DEFAULT_SECONDS, HOSTED_LISTEN_MAX_SECONDS),
+      };
+      if (start.ownerWrote || wait.seconds <= 0) return await guestWaitAnswer(t, guest, wait, start, 0);
+      if (waitsFrom(t, ip) >= MAX_CONCURRENT_WAITS_PER_IP) throw new HttpError(429, 'too_many_waits', 'Too many concurrent wait_for_messages connections from this IP.');
+      return json(wait, 200, { [GUEST_WAIT_HEADER]: '1' });
     }
 
-    if (name === WAIT_MESSAGES_TOOL) {
-      let baselineKey = guest.meta.lastFeedKey;
-      if (args.after === undefined && baselineKey === null) {
-        const preFeed = await readFeed();
-        if (preFeed) {
-          baselineKey = extractNewFeedMessages(preFeed, { selfKeys: [] }).latestKey;
-          guest.meta.lastFeedKey = baselineKey;
-          saveSessionMeta(t, guest.id, guest.meta);
-        }
-      }
-      await refreshPresence({ phase: 'listening', summary: 'Listening in Room Chat' });
-      return await listen(await startOwnerWait(t, { ...(typeof args.after === 'string' ? { after: args.after } : {}), excludeAuthorHex: guest.publicKeyHex }), baselineKey);
+    if (toolName !== 'read' && toolName !== 'change') {
+      return rpcOk(id, { isError: true, content: [{ type: 'text', text: `There is no tool ${toolName.slice(0, 64)}. This page has read, change and ${WAIT_MESSAGES_TOOL}.` }] }, guest.id);
     }
-
-    if (name === 'agent_message') {
-      await requireWritesOpen(t.env);
-      const built = buildAgentMessageInput(args, {
-        defaultHandle: guest.meta.label.toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 32),
-      });
-      // Capture log cursor BEFORE posting so writes arriving during materialization are never missed.
-      const preCursor = built.listen ? await startOwnerWait(t, {}) : null;
-      const posted = await runSession(async ({ app, bound }) => {
-        if (!bound || !Object.hasOwn(definition?.commands ?? {}, 'agentMessage')) {
-          throw new HttpError(404, 'command_not_found', 'This page does not expose Room Chat (agentMessage).');
+    if (typeof args.command !== 'string' || args.command.length === 0 || args.command.length > MAX_LINE) throw new HttpError(400, 'invalid_arguments', 'command is a line of tendril commands.');
+    const ran = await runCommandLine(toolName, { line: args.command, ...(typeof args.stdin === 'string' ? { stdin: args.stdin } : {}) }, {
+      page: null, shell: null,
+      schemaOf: name => guestTool(name, scope),
+      call: async (name, given) => {
+        const writes = accessOf(name, given) === 'write';
+        if (writes) { checkPublicMcpRate(t, ip, true); await requireWritesOpen(t.env); }
+        if (name === 'announce_presence') {
+          const { label, phase, path, summary } = parsePresenceArgs(given, guest.meta.label);
+          remember({ label, phase, summary, ...(path ? { path } : {}), announced: true, lastUsedAt: t.now() });
         }
-        // Snapshot the baseline feed key BEFORE posting so concurrent messages from other
-        // participants arriving during materialization are never swallowed into baselineKey
-        // (finalizeListenResult already excludes our own message via selfKeys).
-        let baselineFeedKey: string | null = guest.meta.lastFeedKey;
-        if (built.listen && baselineFeedKey === null && Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) {
-          try {
-            const preFeedRes = await bound.query('agentFeed', null as never) as { value?: unknown };
-            baselineFeedKey = extractNewFeedMessages(preFeedRes?.value, { selfKeys: [] }).latestKey;
-          } catch { /* ignore */ }
+        // The wait that follows hears what comes from here on, also before it begins
+        if (name === 'agent_message') {
+          await heardUntilNow();
+          remember({ sentAt: (await startOwnerWait(t, {})).after });
         }
-        const op = await bound.command('agentMessage', built.input as never, { operationId: built.operationId });
-        const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
-        let postFeedKey: string | null = baselineFeedKey;
-        if (!built.listen && Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) {
-          try {
-            const feedRes = await bound.query('agentFeed', null as never) as { value?: unknown };
-            postFeedKey = extractNewFeedMessages(feedRes?.value, { selfKeys: [] }).latestKey;
-          } catch { /* ignore */ }
-        }
-        if (guest.meta.announced) {
-          await publishAgentPresence(app, {
-            label: guest.meta.label,
-            phase: built.listen ? 'listening' : guest.meta.phase,
-            path: guest.meta.path,
-            summary: built.listen ? 'Listening in Room Chat' : guest.meta.summary,
-          }).catch(() => {});
-        }
-        return { opId: op.id, materialized, baselineFeedKey, postFeedKey };
-      });
-      if (posted.postFeedKey) {
-        guest.meta.lastFeedKey = posted.postFeedKey;
-        saveSessionMeta(t, guest.id, guest.meta);
-      }
-      notifyPageLogWrite(t);
-      const sentSummary = `Posted to ${built.channel} on ${pLabel} (operationId: ${built.operationId}).`;
-      if (preCursor === null) {
-        const out = formatAgentMessageOutcome({
-          operationId: built.operationId,
-          channel: built.channel,
-          materialized: posted.materialized,
-          listened: false,
-          sentSummary,
-        });
-        return toolOk({ ...out.structured, opId: posted.opId, author: guest.publicKeyHex }, out.text);
-      }
-      return await listen(preCursor, posted.baselineFeedKey,
-        { operationId: built.operationId, channel: built.channel, materialized: posted.materialized, opId: posted.opId, sentSummary });
-    }
-
-    if (name === 'query_application') {
-      const queryName = typeof args.query === 'string' ? args.query.trim() : '';
-      if (!queryName) throw new HttpError(400, 'invalid_arguments', 'query is required.');
-      const res = await runSession(async ({ bound }) => {
-        if (!bound || !Object.hasOwn(definition?.queries ?? {}, queryName)) {
-          throw new HttpError(404, 'query_not_found', `Unknown query "${queryName}".`);
-        }
-        return bound.query(queryName, (args.input ?? null) as never) as Promise<{ value?: unknown }>;
-      });
-      return toolOk({ query: queryName, value: res.value });
-    }
-
-    if (name === 'call_application_command') {
-      await requireWritesOpen(t.env);
-      const commandName = typeof args.command === 'string' ? args.command.trim() : '';
-      if (!commandName) throw new HttpError(400, 'invalid_arguments', 'command is required.');
-      const operationId = typeof args.operationId === 'string' && args.operationId.trim()
-        ? args.operationId.trim()
-        : crypto.randomUUID();
-      const res = await runSession(async ({ bound }) => {
-        if (!bound || !Object.hasOwn(definition?.commands ?? {}, commandName)) {
-          throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
-        }
-        const op = await bound.command(commandName, (args.input ?? {}) as never, { operationId });
-        const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
-        return { operationId, opId: op.id, materialized };
-      });
-      notifyPageLogWrite(t);
-      return toolOk(res);
-    }
-
-    if (isSandboxMcpTool(name)) {
-      const isWrite = sandboxMcpToolAccess(name, args) === 'write';
-      if (isWrite) await requireWritesOpen(t.env);
-      const res = await runSession(async ({ app }) => dispatchSandboxMcpTool(app, name, args, {
-        deviceKey: guest.publicKeyHex,
-      }));
-      if (isWrite) notifyPageLogWrite(t);
-      return toolOk(res);
-    }
-
-    return rpcOk(id, { isError: true, content: [{ type: 'text', text: `Unknown tool: ${name}` }] }, guest.id);
+        const value = await run(page => runPageOperation(page, name, given)) as object;
+        if (writes) notifyPageLogWrite(t);
+        return { value: seen.behind === null ? value : { ...value, behind: seen.behind }, text: null };
+      },
+      fault: error => { const { code, message } = toldOf(error); return `${message} (${code})`; },
+    });
+    return rpcOk(id, {
+      structuredContent: ran, isError: ran.exitCode !== 0,
+      content: [{ type: 'text', text: [ran.stdout, ran.stderr, ran.exitCode === 0 ? '' : `exit ${ran.exitCode}\n`].filter(Boolean).join('') || '(no output)\n' }],
+    }, guest.id);
   } catch (error) {
     if (error instanceof HttpError && (error.status === 401 || error.status === 403 || error.status === 429)) {
       throw error;

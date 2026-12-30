@@ -25,7 +25,7 @@ const VALUES = ['page', 'url', 'context', 'project', 'workspace', 'timeout'] as 
 const OWN = /^(?:page_errors|page_env_write|source_upstream.*)$/u;
 const toolOnPage = (tool: string) => OWN.test(tool) ? null : pageTool(tool);
 /** The families that only have such commands, so that a word no command has is told by what there is. */
-const FAMILIES = new Set(['data', 'chat', 'people']);
+const FAMILIES = new Set(['data', 'chat', 'people', 'file']);
 
 /** The words of a command for one page, and where that is; null for any other command. */
 export function pageCommand(argv: readonly string[]): { words: string[]; target: PageTarget } | null {

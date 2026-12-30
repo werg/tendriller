@@ -172,7 +172,7 @@ export function hostedSourceSession(app: LogApplicationSession) {
 }
 
 /** The page as the server holds it for `self`, whose commits carry `email`. */
-function hostedPage(t: Tendril, app: LogApplicationSession, self: PageHost['self'], email: string, watchdogMs: number): PageHost {
+export function hostedPage(t: Tendril, app: LogApplicationSession, self: PageHost['self'], email: string, watchdogMs: number): PageHost {
   return {
     app, self, definition: pageDefinition(t) as ApplicationDefinition | null, pageId: t.tid,
     agents: () => pageAgents(t).agents.map(({ id, handle, public_key: publicKey }) => ({ id, handle, publicKey })),

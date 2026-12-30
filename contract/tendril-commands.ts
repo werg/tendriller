@@ -94,6 +94,13 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'people list', does: 'read', tool: 'page_people', about: 'List who is on the page and in what role, who waits to be let in, and who may read and write without an invite.' },
   { name: 'people agents', does: 'read', tool: 'agents_list', about: 'List the page’s agents.' },
 
+  // A shell reads and writes files itself. These are for a place that has none: a visitor, a page without a sandbox
+  { name: 'file read', does: 'read', tool: 'page_fs_read', takes: ['path'], sends: { op: 'read' }, about: 'Print a file: /src is the source, /mnt the shared drive, /www what is served.' },
+  { name: 'file list', does: 'read', tool: 'page_fs_read', takes: ['path?'], sends: { op: 'list' }, about: 'List a folder.' },
+  { name: 'file find', does: 'read', tool: 'page_fs_read', takes: ['pattern', 'path?'], sends: { op: 'search' }, about: 'Find a text or regular expression in files.' },
+  { name: 'file write', does: 'change', tool: 'page_fs_write', takes: ['path', 'content'], sends: { op: 'write' }, about: 'Write a file. - takes what is piped in.' },
+  { name: 'file edit', does: 'change', tool: 'page_fs_write', takes: ['path', 'oldText', 'newText'], sends: { op: 'edit' }, about: 'Replace a text in a file with another.' },
+  { name: 'file remove', does: 'change', tool: 'page_fs_write', takes: ['path'], sends: { op: 'rm' }, about: 'Delete a file.' },
   { name: 'os desktop', does: 'read', tool: 'desktop_snapshot', about: 'Show the page’s desktop: windows, installed packages, build and console errors.' },
   { name: 'os open', does: 'change', tool: 'desktop_open_app', takes: ['app'], about: 'Open an app on the desktop for everybody on the page.' },
   { name: 'os draw', does: 'change', tool: 'desktop_draw_excalidraw', takes: ['shapes'], about: 'Draw in the open Excalidraw window. The shapes are a JSON list.' },

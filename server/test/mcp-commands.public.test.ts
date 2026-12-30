@@ -132,7 +132,6 @@ describe('the table of tendril commands', () => {
     const LEFT: Record<string, string> = {
       wait_for_messages: 'a tool of its own: a client may hold it open', open_tendriller_inbox: 'a tool of its own: it shows a view',
       query_multiple_applications: 'one line for each page',
-      page_fs_read: 'the shell reads files', page_fs_write: 'the shell writes files',
       page_vfs_read: 'the shell reads files', page_vfs_tree: 'the shell lists files', page_vfs_write: 'the shell writes files',
     };
     expect(hostedMcpTools.filter(({ name }) => !COMMAND_TOOLS.has(name) && !hostedToolUnported(name) && toolListed(name, 'https://claude.ai/x') && !TENDRIL_COMMANDS.some(at => at.tool === name) && !LEFT[name])
