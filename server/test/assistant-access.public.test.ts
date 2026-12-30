@@ -9,6 +9,7 @@ import { handlePageMcp } from '../src/mcp-participant';
 import { challengeFor } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
 import { pageLogId } from '../src/log-service';
+import { isolateBuiltins } from '../src/mcp-log-session';
 import { storedFileImmutable } from '../src/shared-files';
 import { route } from '../src/router';
 import { publishingRights } from '../../contract/assistant-publishing.ts';
@@ -175,7 +176,7 @@ describe('a page an assistant made', () => {
 
     // The page is its owner's: their device opens it with nobody else there, and reads what was published
     const { page_url } = await inDO(made.id, t => ({ page_url: t.mainPageUrl() }));
-    const page = await open(await enter({ ...h, id: made.id, page_url }, owner));
+    const page = await open(await enter({ ...h, id: made.id, page_url }, owner), { builtins: isolateBuiltins() });
     expect((await page.background).failures).toEqual([]);
     expect(await capturePrivateReleases(page.app).then(({ releases }) => releases.flatMap(r => r.files).map(f => new TextDecoder().decode(f.bytes)).join())).toContain('milk');
     const regs = () => registersOf(page.app)!, assistant = `mcp:${maker.grant}`;
@@ -320,7 +321,7 @@ describe('a public page', () => {
     const h = await create(), owner = ownerOf(h), applicationId = await appId(h);
     await configured(h.id);
     await buildsIn(h.id);
-    const as = { privateLog: false };
+    const as = { privateLog: false, builtins: isolateBuiltins() };
     let page = await open(await enter(h, owner), as);
     await page.background;
     await stateNotes(page, h);
@@ -465,7 +466,7 @@ describe('a private page that follows its owner’s Home', () => {
     const { p, owner, home, page: made } = await homeAndPage(), applicationId = await appId(p);
     // With SQLite, which the page's source is kept in
     await close(made);
-    const page = await open(await enter(p, owner), { store: made.store });
+    const page = await open(await enter(p, owner), { store: made.store, builtins: isolateBuiltins() });
     await page.background;
     await configured(p.id);
     await buildsIn(p.id);
