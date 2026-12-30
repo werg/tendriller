@@ -13,10 +13,11 @@ import { isolateBuiltins } from '../src/mcp-log-session';
 import { storedFileImmutable } from '../src/shared-files';
 import { route } from '../src/router';
 import { publishingRights } from '../../contract/assistant-publishing.ts';
-import { capturePrivateReleases, readPrivateReleases } from '../../contract/private-publication.ts';
+import { capturePrivateReleases, readPrivateReleases, unpublishPrivateRelease } from '../../contract/private-publication.ts';
 import { preparePublication, publicationType } from '../../contract/publication.ts';
 import { readOrigin, type PageTemplate } from '../../contract/page-template.ts';
 import type { ShellRunnerBinding } from '../src/shell/lane.ts';
+import { buildRelease } from '../src/shell/page-publish.ts';
 import { pageOwnerExtensions } from '../../session/log-admission.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
@@ -398,8 +399,33 @@ describe('a public page', () => {
     // A page that is built by a script of its own needs a computer
     await commit('three', 'main', { 'build.mjs': '' });
     expect((await publish()).error).toContain('needs_own_device');
+    // Where visitors get another branch than main, another commit than its source branch's is as little published there
+    await page.app.setRoute('default', 'stable');
+    await page.app.sync();
+    await openAgain();
+    await commit('steady', 'stable');
+    expect((await publish({ branch: 'stable', ref: 'preview' })).error).toContain('publish_ref_invalid');
+    expect((await publish({ branch: 'stable' })).value).toMatchObject({ ok: true });
     await close(page);
   });
+});
+
+it('publishes the files a page names as encrypted only where the release is encrypted', async () => {
+  const text = (value: string) => new TextEncoder().encode(value);
+  // As the compiler does: it writes what the page is built of and what `copy` names
+  const runner: ShellRunnerBinding = { open: async () => { throw new Error('nothing to run'); }, templates: async () => [], build: async () => {
+    const entries = ['index.html', 'page.mjs', 'open.txt'].map(path => ({ path, bytes: text(path), type: publicationType(path) }));
+    const { files, assets, treeRoot } = await preparePublication(entries);
+    return { ok: true, problems: [], built: { ok: true, protocol: 'test', topic: '', pageDir: '/page', preview: true, buildMs: 1, entry: 'index.html', html: 'index.html', treeRoot, files, assets, entries } };
+  } };
+  const source = { commitSha: 'c', files: new Map([['tendril.json', text(JSON.stringify({ copy: ['open.txt'], publication: { encryptedAssets: ['secret.md'] } }))], ['secret.md', text('for members')]]) };
+  const published = async (privateApp: boolean) => {
+    const { release } = await buildRelease(runner, source, { name: 'p', publisher: 'k', linkKey: 'a'.repeat(32), identity: { applicationId: 'a', page_url: 'https://p.example', serviceOrigin: 'https://s.example', pageId: 'p' } },
+      { privateApp, hasShell: false, first: true, params: {}, configuration: null }, {});
+    return release!.built.files!.map(({ path }) => path).sort();
+  };
+  expect(await published(false)).toEqual(['index.html', 'open.txt', 'page.mjs']);
+  expect(await published(true)).toEqual(['index.html', 'open.txt', 'page.mjs', 'secret.md']);
 });
 
 describe('a private page that follows its owner’s Home', () => {
@@ -540,6 +566,56 @@ describe('a private page that follows its owner’s Home', () => {
     expect((await reads.tool('page_publish', { applicationId })).error).not.toBeNull();
     await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
     for (const name of ['page_publish', 'page_rollback']) expect((await a.tool(name, { applicationId })).error).toContain('publish_not_allowed');
+    await close(page); await close(home);
+  });
+
+  it('publishes over nobody’s own branch, takes back the release a number names now, and asks again before it publishes', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page: made } = await homeAndPage(), applicationId = await appId(p);
+    await close(made);
+    const page = await open(await enter(p, owner), { store: made.store, builtins: isolateBuiltins() });
+    await page.background;
+    await configured(p.id);
+    await buildsIn(p.id);
+    await stateNotes(page, p);
+    await (pageOwnerExtensions(page.app).methods as unknown as Record<string, () => Promise<unknown>>)['source.init']!();
+    const a = await connect(owner, 'all');
+    await home.home['homeAssistants.letIn']!();
+    const commit = committer(a, applicationId), publish = (more: object = {}) => a.tool('page_publish', { applicationId, ...more });
+    await commit('one');
+    await home.home['homeAssistants.letIn']!();
+    const one = await publish({ passive: true });
+    expect(one.error).toBeNull();
+    await page.app.sync();
+
+    // Somebody's own branch is theirs
+    await commit('mine', 'alice');
+    await page.app.setBranchPolicy('alice', { kind: 'personal', owner: { accountId: owner.account }, read: { mode: 'restricted', accounts: [owner.account], hidden: true } });
+    await page.app.sync();
+    expect((await publish({ branch: 'alice' })).error).toContain('publish_not_permitted');
+
+    // Withdrawn, the branch counts from 1 again: the number names what has it now
+    expect(await unpublishPrivateRelease(page.app, { branch: 'main' })).toMatchObject({ unpublished: true });
+    await commit('two');
+    const two = await publish({ passive: true });
+    expect(two.error).toBeNull();
+    await commit('three');
+    expect((await publish()).value).toMatchObject({ ok: true });
+    expect((await a.tool('page_rollback', { applicationId, revision: 1 })).value).toMatchObject({ from: 1, treeRoot: two.value.treeRoot });
+
+    // Taken back while the page was building
+    await commit('four');
+    await inDO(p.id, t => {
+      const runner = t.env.SHELL_RUNNER!;
+      t.env.SHELL_RUNNER = { ...runner, build: async (files, release) => {
+        await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
+        return runner.build(files, release);
+      } };
+    });
+    await page.app.sync();
+    const before = readPrivateReleases(page.app).default!.branches.main!.revision;
+    expect((await publish()).error).toContain('publish_not_allowed');
+    await page.app.sync();
+    expect(readPrivateReleases(page.app).default!.branches.main!.revision).toBe(before);
     await close(page); await close(home);
   });
 

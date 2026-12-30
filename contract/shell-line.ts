@@ -1,7 +1,8 @@
 // A shell line with `tendril` in it. The page's shell runs programs of the page, and `tendril` is not one: it is
 // whoever runs the line (the hosted connector, command-line.ts). So the line is cut at its top level into
 // what the shell runs, kept word for word, and the `tendril` commands between. Inside a loop, a function or `$(…)`
-// there is nothing to cut: the shell meets `tendril` there and does not find it.
+// there is nothing to cut: the shell would meet `tendril` there, not find it, and go on as if the command had failed
+// (or, after `!`, as if it had worked). Such a line is refused.
 
 /** One word of a `tendril` command: its text, or null where only the shell can say it (`$x`, `*.json`, `~`). */
 export interface ShellWord {
@@ -10,7 +11,8 @@ export interface ShellWord {
 }
 
 export type ShellPart =
-  | { readonly kind: 'shell'; readonly text: string }
+  /** `redirect`: what the `tendril` command beside it reads from or writes to, and so a part of that command. */
+  | { readonly kind: 'shell'; readonly text: string; readonly redirect?: 'input' | 'output' }
   | { readonly kind: 'tendril'; readonly words: readonly ShellWord[]; readonly errors: 'show' | 'join' | 'drop' };
 
 /** Parts that hand their output to the next one, run if the step before ended as `when` says. */
@@ -113,9 +115,39 @@ function literal(raw: string): string | null {
   return out;
 }
 
-/** The pipelines of `text` that stand outside every loop, function and group. */
-function pipelines(text: string): Pipeline[] {
+/** Whether a `$(…)`, backticks or `<(…)` in `word` runs `tendril`. */
+function substitutes(word: string): boolean {
+  let quoted = false;
+  for (let i = 0; i < word.length;) {
+    const char = word[i]!;
+    if (char === '\\') { i += 2; continue; }
+    if (char === '"') quoted = !quoted;
+    if (!quoted && (char === '\'' || char === '$' && word[i + 1] === '\'')) { i = skipQuoted(word, i); continue; }
+    // In "…" the shell reads $( ) and backticks, and takes <( as it stands
+    const opens = char === '`' ? 1 : (char === '$' || !quoted && /[<>]/u.test(char)) && word[i + 1] === '(' ? 2 : 0;
+    if (opens === 0) { i++; continue; }
+    const end = skipQuoted(word, i), inner = word.slice(i + opens, end - 1);
+    try {
+      const { lines, hidden } = pipelines(inner);
+      if (hidden || lines.some(line => runsTendril(line, inner))) return true;
+    } catch (error) {
+      // What is wrong with it, the shell says
+      if (!(error instanceof ShellLineError)) throw error;
+    }
+    i = end;
+  }
+  return false;
+}
+
+const runsTendril = ({ stages }: Pipeline, text: string): boolean => stages.some(({ start, end }) => isTendril(text.slice(start, end)));
+
+/**
+ * The pipelines of `text` that stand outside every loop, function and group. `hidden`: it has a `tendril` command that
+ * is not one of their stages, so that only the shell would meet it.
+ */
+function pipelines(text: string): { readonly lines: Pipeline[]; readonly hidden: boolean } {
   const all: Pipeline[] = [];
+  let hidden = false;
   const nested: string[] = [];
   let line: Pipeline | null = null, before: Pipeline['before'] = '', leads = true, documents: { doc: Heredoc; stage: Stage }[] = [];
   // After a | the pipeline goes on, over newlines and comments, to its next command
@@ -192,7 +224,9 @@ function pipelines(text: string): Pipeline[] {
     if (top) stage(i);
     if (leads && two === '((') {
       // Arithmetic, where << and < redirect nothing
+      const from = i;
       i += skipQuoted(`$${text.slice(i)}`, 0) - 1;
+      hidden ||= substitutes(`$${text.slice(from, i)}`);
       leads = false;
       continue;
     }
@@ -217,13 +251,23 @@ function pipelines(text: string): Pipeline[] {
         continue;
       }
       // What follows a <(…) without a blank is part of its word
-      if (text[i + 1] === '(') { i = wordEnd(text, skipQuoted(text, i)); leads = false; continue; }
+      if (text[i + 1] === '(') {
+        const to = wordEnd(text, skipQuoted(text, i));
+        hidden ||= substitutes(text.slice(i, to));
+        i = to;
+        leads = false;
+        continue;
+      }
       i += /^(?:&>>|>>|>&|<&|<>|>\||&>)/u.exec(text.slice(i, i + 3))?.[0].length ?? 1;
       while (text[i] === ' ' || text[i] === '\t') i++;
-      i = wordEnd(text, i);
+      const to = wordEnd(text, i);
+      hidden ||= substitutes(text.slice(i, to));
+      i = to;
       continue;
     }
     const end = wordEnd(text, i), word = text.slice(i, end);
+    if (leads && word === 'tendril') hidden ||= nested.length > 0 || !isTendril(text.slice(line!.stages.at(-1)!.start, end));
+    hidden ||= substitutes(word);
     if (leads && CLOSES.has(word)) {
       if (nested.at(-1) !== word) throw new ShellLineError(`The line has a ${word} that nothing opens.`);
       nested.pop();
@@ -235,7 +279,7 @@ function pipelines(text: string): Pipeline[] {
   if (nested.length > 0) throw new ShellLineError(`The line ends before its ${nested.at(-1)}.`);
   if (piping) throw new ShellLineError('The line ends after a |.');
   endLine(text.length, ';');
-  return all;
+  return { lines: all, hidden };
 }
 
 const isTendril = (text: string): boolean => /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*tendril(?=[\s<>]|$)/u.test(text);
@@ -266,9 +310,9 @@ function tendrilParts({ start, end, bodies }: Stage, line: string): ShellPart[] 
   }
   const read = bodies.map(body => body.text).join('');
   return [
-    ...(input ? [{ kind: 'shell' as const, text: `cat${input}${read ? `\n${read}` : ''}` }] : []),
+    ...(input ? [{ kind: 'shell' as const, text: `cat${input}${read ? `\n${read}` : ''}`, redirect: 'input' as const }] : []),
     { kind: 'tendril', words, errors },
-    ...(output ? [{ kind: 'shell' as const, text: `cat${output}` }] : []),
+    ...(output ? [{ kind: 'shell' as const, text: `cat${output}`, redirect: 'output' as const }] : []),
   ];
 }
 
@@ -276,30 +320,49 @@ function tendrilParts({ start, end, bodies }: Stage, line: string): ShellPart[] 
 export function shellSteps(line: string): ShellStep[] {
   const whole: ShellStep[] = [{ when: 'always', parts: [{ kind: 'shell', text: line }] }];
   if (!/\btendril\b/u.test(line)) return whole;
-  let lines: Pipeline[];
-  try { lines = pipelines(line); }
+  let parsed: ReturnType<typeof pipelines>;
+  try { parsed = pipelines(line); }
   catch (error) {
     // The word may stand anywhere: what else is wrong with a line, the shell says better
     if (/(?:^|[;&|\n])\s*tendril\s/u.test(line)) throw error;
     return whole;
   }
-  const has = ({ stages }: Pipeline): boolean => stages.some(({ start, end }) => isTendril(line.slice(start, end)));
+  const { lines, hidden } = parsed;
+  if (hidden) {
+    throw new ShellLineError('tendril runs only at the top level of the line: not after ! or time, and not in if, a loop, a function, { }, ( ) or $( ). Pipe into it, chain it with && or ||, or send one line for each. Nothing of this line was run.');
+  }
+  const has = (at: Pipeline): boolean => runsTendril(at, line);
   if (!lines.some(has)) return whole;
   const steps: ShellStep[] = [];
   // Whether a `tendril` command came earlier in this chain of && and ||: from there each command is its own step
-  let chain = false, run: { from: Pipeline; to: Pipeline } | null = null;
+  let chain = false, run: Pipeline[] = [];
   const when = ({ before }: Pipeline): ShellStep['when'] => before === '&&' ? 'ok' : before === '||' ? 'failed' : 'always';
+  /** A here-document's body may stand after where its command ends. */
+  const bodiesAfter = (stages: readonly Stage[], end: number): string => stages.flatMap(stage => stage.bodies).filter(body => body.from >= end).map(body => body.text).join('');
   const flush = (): void => {
-    if (run) steps.push({ when: when(run.from), parts: [{ kind: 'shell', text: line.slice(run.from.stages[0]!.start, run.to.end) }] });
-    run = null;
+    if (run.length > 0) {
+      const { start } = run[0]!.stages[0]!, { end } = run.at(-1)!, after = bodiesAfter(run.flatMap(at => at.stages), end);
+      steps.push({ when: when(run[0]!), parts: [{ kind: 'shell', text: line.slice(start, end) + (after ? `\n${after}` : '') }] });
+    }
+    run = [];
   };
   for (const at of lines) {
     if (at.before === ';' || at.before === '') chain = false;
     if (!has(at)) {
       if (chain) flush();
-      run = run ? { from: run.from, to: at } : { from: at, to: at };
+      run.push(at);
       if (chain) flush();
       continue;
+    }
+    // What the shell chains to this command with && or || is a step by itself: errexit ends no line at a part of it
+    if (at.before === '&&' || at.before === '||') {
+      const from = run.findLastIndex(({ before }) => before === ';' || before === '');
+      if (from > 0) {
+        const last = run.slice(from);
+        run = run.slice(0, from);
+        flush();
+        run = last;
+      }
     }
     flush();
     chain = true;
@@ -308,7 +371,7 @@ export function shellSteps(line: string): ShellStep[] {
     const flushShell = (): void => {
       if (shell) {
         // A body between two of these commands is in their text already
-        const { start, end } = shell, after = shell.bodies.filter(body => body.from >= end).map(body => body.text).join('');
+        const { start, end } = shell, after = bodiesAfter([shell], end);
         parts.push({ kind: 'shell', text: line.slice(start, end).trim() + (after ? `\n${after}` : '') });
       }
       shell = null;

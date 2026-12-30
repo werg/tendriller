@@ -8,7 +8,7 @@ const say = (steps: readonly ShellStep[]): string[] => steps.map(({ when, parts 
 
 test('a line without a tendril command stays as it is', () => {
   for (const line of ['ls -l; echo $x', 'grep tendril /mnt/a.txt | wc -l', 'echo "tendril page list"', 'cat > /mnt/a.sh <<\'E\'\ntendril page list\nE\nls',
-    'for f in *; do tendril os cp $f; done', 'x=$(tendril data query a)', 'f() { tendril page list; }; f', '# tendril page list\nls', 'echo \'unclosed', 'if']) {
+    'echo \'$(tendril page list)\'', 'ls "it\'s $(date) tendril"', 'echo "a <( tendril" "\\$(tendril x)"', '# tendril page list\nls', 'echo \'unclosed', 'if']) {
     assert.deepEqual(say(shellSteps(line)), [`sh<${line}>`], line);
   }
 });
@@ -55,6 +55,25 @@ test('a # that begins a word begins a comment, after an operator too', () => {
   for (const line of ['(true)# ; tendril page archive', '((1))# ; tendril page archive']) assert.deepEqual(say(shellSteps(line)), [`sh<${line}>`], line);
   // After <(…) it is part of that word
   assert.deepEqual(say(shellSteps('cat <(true)#x; tendril a')), ['sh<cat <(true)#x>', 'tendril[a]']);
+});
+
+test('a tendril command that only the shell would meet is refused', () => {
+  for (const line of ['for f in *; do tendril os cp $f; done', 'x=$(tendril data query a)', 'f() { tendril page list; }; f',
+    '! tendril page check && tendril page archive', 'time tendril page list', 'if tendril page check; then echo; fi; tendril page archive',
+    '(tendril page check) && tendril page archive', '{ tendril page check; }', 'echo "it is $(tendril page check)"', 'echo `tendril page check`',
+    'cat <(tendril page check)', 'echo $(echo $(tendril page check))', 'tendril data query x "$(tendril page check)"', 'echo a > "$(tendril page check)"']) {
+    assert.throws(() => shellSteps(line), /Nothing of this line was run/u, line);
+  }
+});
+
+test('what the shell chains into a tendril command is a step of its own, with its here-documents', () => {
+  const cases: [string, string[]][] = [
+    // errexit ends no line at `false`, which the && takes, and does at `set -e` and `a`
+    ['set -e; a; false && tendril b', ['sh<set -e; a>', 'sh<false >', 'ok: tendril[b]']],
+    ['a; b && c || tendril d', ['sh<a>', 'sh<b && c >', 'failed: tendril[d]']],
+    ['cat <<E && tendril a\nbody\nE', ['sh<cat <<E \nbody\nE>', 'ok: tendril[a]']],
+  ];
+  for (const [line, steps] of cases) assert.deepEqual(say(shellSteps(line)), steps, line);
 });
 
 test('a line that cannot be cut says why', () => {
