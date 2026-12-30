@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
+import { templateFiles, type PageTemplate } from '../../contract/page-template.ts';
 import { build } from '../lib/esbuild.ts';
 import { noContinuationCompiler } from '../lib/no-compiler.ts';
 import { packedEngineModules } from '../packed-engine-modules.ts';
@@ -26,6 +27,7 @@ import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSessi
 import { createOsFromBytes } from '@chronolog/wasm-os/browser';
 import { putBlobDag } from '@chronolog/peer-session/kernel';
 import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chronolog/wasm-os/dist/wasi-package.js';
+import { checkPageSource } from './server/src/shell/page-check.ts';
 import { runPageShell } from './server/src/shell/run.ts';
 import { shellRunLane } from './server/src/shell/lane.ts';
 
@@ -55,7 +57,13 @@ async function page(env, bytes, tools, image, lanes, name) {
 }
 export default {
   async fetch(request, env) {
-    const { shell, tools, image, runs } = await request.json();
+    const { shell, tools, image, runs, source, release, list } = await request.json();
+    if (list) return Response.json(await env.SHELL_RUNNER.templates());
+    if (release) {
+      const { ok, built } = await env.SHELL_RUNNER.build(new Map(Object.entries(source).map(([path, text]) => [path, new TextEncoder().encode(text)])), release);
+      return Response.json({ ok, files: Object.fromEntries((built?.entries ?? []).map(({ path, bytes }) => [path, new TextDecoder().decode(bytes)])) });
+    }
+    if (source) return Response.json(await checkPageSource(env.SHELL_RUNNER, { commitSha: 'c', files: new Map(Object.entries(source).map(([path, text]) => [path, new TextEncoder().encode(text)])) }));
     const bytes = bytesOf(shell), pages = {}, lanes = [];
     const answers = [];
     for (const together of runs) answers.push(...await Promise.all(together.map(async ([name, cmd, options]) => {
@@ -73,6 +81,7 @@ export default {
 };
 `;
 
+interface PageCheck { ok: boolean; problems: { path: string; line?: number; code: string }[]; files?: { path: string }[] }
 interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number }
 
 test('the runner has the programs of the image that a page gets, with their limits', () => {
@@ -184,5 +193,27 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   for (const answer of [old, later]) {
     assert.deepEqual([answer?.code, answer?.stops], ['needs_own_device', 0], JSON.stringify(answer));
     assert.match(answer?.error ?? '', /opening the page once in a browser/u);
+  }
+
+  // The same Worker builds a page from its source
+  const check = async (source: Record<string, string>) => await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ source }) })).json() as PageCheck;
+  const source = {
+    'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'demo', entry: 'page.ts', html: 'index.html' }),
+    'index.html': '<!doctype html><title>Demo</title><script type="module" src="./page.mjs"></script>', 'page.ts': 'const said: string = "hi";\ndocument.title = said;\n',
+  };
+  const good = await check(source);
+  assert.deepEqual([good.ok, good.problems, good.files?.map(({ path }) => path).includes('page.mjs')], [true, [], true], JSON.stringify(good));
+  // A release says what the page is
+  const released = await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ source: { ...source, 'index.html': source['index.html'].replace('Demo', '{{title}}') }, release: { configuration: { pageId: 'p1' }, pageName: 'Shop' } }) })).json() as { ok: boolean; files: Record<string, string> };
+  assert.deepEqual([released.ok, released.files['configuration.json'], /<title>Shop<\/title>/u.test(released.files['index.html'] ?? '')], [true, '{"pageId":"p1"}', true], JSON.stringify(released).slice(0, 2000));
+  const bad = await check({ ...source, 'page.ts': 'const said = ;\n' });
+  assert.deepEqual([bad.ok, bad.problems.map(({ path, line, code }) => [path, line, code])], [false, [['page.ts', 1, 'syntax_error']]]);
+
+  // It has the templates that a page can start from, and each builds as it is
+  const templates = await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ list: true }) })).json() as PageTemplate[];
+  assert.deepEqual(templates.map(({ name }) => name), ['notes', 'session']);
+  for (const template of templates) {
+    const { ok, problems } = await check(templateFiles(template, {}, 'My page', '2026-12-29T00:00:00.000Z'));
+    assert.deepEqual([ok, problems], [true, []], template.name);
   }
 });

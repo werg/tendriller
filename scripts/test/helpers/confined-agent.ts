@@ -24,17 +24,19 @@ export interface PersonFetchOptions {
   page: PersonFetchPage;
 }
 
-/** The fixture's network minus every page host; `LISTEN_FIXTURE_REFUSE=log` also takes the service's page-log addresses away. */
+/** The fixture's network minus every page host; `LISTEN_FIXTURE_REFUSE=log` also takes the service's page-log addresses away. `LISTEN_FIXTURE_STOP` names the agent program's record: it is stopped (`SIGCONT` goes on) as this process hands a new log to the host. */
 export async function confinedPreload(directory: string): Promise<string> {
   const local = await writeLocalNetworkPreload(join(directory, 'local-network.mjs'));
   const path = join(directory, 'confined-network.mjs');
-  await writeFile(path, `import ${JSON.stringify(pathToFileURL(local).href)};
+  await writeFile(path, `import { readFileSync } from 'node:fs';
+import ${JSON.stringify(pathToFileURL(local).href)};
 import { getGlobalDispatcher, setGlobalDispatcher } from ${JSON.stringify(pathToFileURL(require.resolve('undici')).href)};
 const refused = () => Object.assign(Error('connect ECONNREFUSED (page host)'), { code: 'ECONNREFUSED' });
 const pageHost = value => new URL(value).hostname.endsWith('.pages.localhost');
 setGlobalDispatcher(getGlobalDispatcher().compose(dispatch => (options, handler) => {
   if (pageHost(options.origin)) throw refused();
   if (process.env.LISTEN_FIXTURE_REFUSE === 'log' && /^\\/api\\/agent\\/pages\\/[a-z2-7]{12}\\/log\\/(?!page$)/.test(String(options.path))) throw refused();
+  if (process.env.LISTEN_FIXTURE_STOP && /\\/log\\/openLog$/.test(String(options.path))) process.kill(JSON.parse(readFileSync(process.env.LISTEN_FIXTURE_STOP, 'utf8')).pid, 'SIGSTOP');
   return dispatch(options, handler);
 }));
 const Local = globalThis.WebSocket;

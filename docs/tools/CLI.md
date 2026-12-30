@@ -268,9 +268,10 @@ receive account-wide access implicitly: an existing page appears only after the
 owner grants it, and `page grant` registers it under a slug.
 
 The commands that create a page (`page new --template`, `page init`, `page publish --init`,
-`page fork`) start listening before they publish: they check that the page's log answers from
-this machine, start the agent program on demand and report `listening`. They stop with
-`PAGE_LISTENER_UNAVAILABLE` before publishing where nobody here could hear the page.
+`page fork`) first check that the page's log answers from this machine and start the agent program
+on demand. They stop with `PAGE_LISTENER_UNAVAILABLE` before publishing where nobody here could hear
+the page. A private page may then show a moment before the agent program has opened it. The command
+waits for that and reports `listening`. If it fails with the page up, the error has `published: true`.
 `--passive` declares a page that no agent answers, and `--no-auto-agent` (or
 `TENDRIL_NO_AUTO_AGENT=1`) leaves the agent program to your supervisor. Repeating `page init` on a
 page that is already open returns `resumed: true`; with other settings than the page has it is refused as

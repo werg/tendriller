@@ -86,9 +86,29 @@ function serviceForm(path: string, input: Record<string, string>, settings: Env,
  * definition), then connects a hosted MCP grant: a fresh identity whose signing seed is sealed to
  * the grant's ML-KEM-768 key, as `connectHostedMcpGrant` makes it.
  */
+/** The owner's signal socket, dialled into this Worker as a browser dials the page's address. */
+const pageSocket = (settings: Env) => class extends EventTarget {
+  readyState = 0;
+  binaryType = 'arraybuffer';
+  #ws: WebSocket | null = null;
+  constructor(url: string, protocols: string | string[] = []) {
+    super();
+    void request(url.replace(/^ws/u, 'http'), settings, { headers: { Upgrade: 'websocket', 'Sec-WebSocket-Protocol': [protocols].flat().join(', ') } }).then(({ webSocket: ws }) => {
+      this.#ws = ws!;
+      ws!.accept();
+      ws!.addEventListener('message', ({ data }) => this.dispatchEvent(new MessageEvent('message', { data })));
+      ws!.addEventListener('close', () => { this.readyState = 3; this.dispatchEvent(new Event('close')); });
+      this.readyState = 1;
+      this.dispatchEvent(new Event('open'));
+    });
+  }
+  send(data: string) { this.#ws!.send(data); }
+  close() { this.#ws?.close(); }
+} as unknown as new (url: string, protocols?: string | string[]) => WebSocket;
+
 async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: { grantId: string }, options: {
   imports: Record<string, string>; topics: Record<string, { module: string; initialState?: unknown }>; definition: unknown; privateLog?: boolean;
-  handle?: string; capabilities?: Record<string, unknown>;
+  handle?: string; capabilities?: Record<string, unknown>; signals?: boolean;
 }) {
   const pageOwner = ownerHeaders(f.page.page_url);
   const ownerFetch = (input: RequestInfo | URL, init: RequestInit = {}) =>
@@ -104,6 +124,7 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     builtins,
     fetch: ownerFetch,
     syncIntervalMs: 0,
+    ...(options.signals ? { signals: pageSocket(f.settings) } : {}),
   });
   // The open states the definition to the host and keeps central access in step once open
   await owner.background;
@@ -273,17 +294,22 @@ it('serves the public guide over MCP without an account, on its own origin, and 
       clients: [{ id: 'chatgpt', name: 'ChatGPT', redirectUris: [REDIRECT], scopes: ['applications:read'] }],
     }),
   });
-  const call = async (name: string, args: object = {}) => {
+  const call = async (name: string, args: object = {}, on = settings) => {
     const response = await route(new Request(origin + '/mcp', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
-    }), settings);
+    }), on);
     return { status: response.status, result: (await response.json() as McpRpcBody).result! };
   };
   const start = await call('tendril_guide');
   expect(start.status).toBe(200);
   expect(start.result.isError).not.toBe(true);
   expect(start.result.structuredContent.text).not.toContain('https://tendriller.dev');
+  // Where the connection makes and publishes pages itself, the guide says so ahead of the CLI
+  const alone = 'you can make, publish and look after a page without installing anything';
+  expect(start.result.structuredContent.text).not.toContain(alone);
+  const SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, templates: async () => [], build: async () => { throw new Error('nothing to build'); } };
+  expect((await call('tendril_guide', { topic: 'build' }, { ...settings, SHELL_RUNNER })).result.structuredContent.text).toContain(alone);
   expect((await call('tendril_guide', { topic: 'https://untrusted.example/' })).result)
     .toMatchObject({ isError: true, structuredContent: { code: 'invalid_guide_topic' } });
   expect((await call('list_tendrils')).status).toBe(401);
@@ -627,6 +653,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const hosted = await hostedOnLog(f, issued, {
     imports: { 'app/notes': notesModule },
     topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
+    signals: true,
     definition: defineApplication({
       id: applicationId, version: '1',
       commands: {
@@ -699,10 +726,25 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(all.exitCode, all.body).toBe(0);
   expect(all.stdout.trim().split('\n').map((row: string) => JSON.parse(row))).toEqual([
     expect.objectContaining({ value: [{ id: 'n1', text: 'from hosted MCP' }] }), expect.objectContaining({ applications: [expect.objectContaining({ pageId: f.page.id })] })]);
+  // What a browser on the page reported is there for two minutes, from the page's members only
+  // It listens too, as an open page does: that is what opens its socket
+  void (async () => { for await (const _ of hosted.owner.app.signals.subscribe({ topics: ['app/any'] })) { /* nobody sends one */ } })();
+  const report = { kind: 'error', message: 'items is not iterable', source: 'page.mjs', line: 12 };
+  await expect.poll(() => hosted.owner.app.signals.send('tendril/page/error', report, { ttlMs: 120_000 }).then(() => 'sent', String), { timeout: 10_000 }).toBe('sent');
+  const errors = await line('read', "tendril page errors", { page: f.page.id });
+  expect(JSON.parse(errors.stdout), errors.body).toEqual({ errors: [expect.objectContaining({ message: 'items is not iterable', source: 'page.mjs', line: 12 })] });
   // What works before sign-in answers a line too
   const guide = await line('read', 'tendril guide security && tendril guide notices');
   expect(guide.exitCode, guide.body).toBe(0);
   expect(guide.stdout).toContain('"broadcasts"');
+  expect(JSON.parse((await line('read', 'tendril guide changelog --limit 1')).stdout)).toMatchObject({ entries: [{ title: expect.any(String) }] });
+  // Who is on the page and what it published, which a writer may read and not change
+  const people = await line('read', 'tendril people list; tendril page releases', { page: f.page.id });
+  expect(people.exitCode, people.body).toBe(0);
+  const [who, releases] = people.stdout.trim().split('\n').map((row: string) => JSON.parse(row));
+  expect(who).toMatchObject({ access: 'private', people: expect.arrayContaining([expect.objectContaining({ kind: 'person', role: 'owner' }), expect.objectContaining({ kind: 'agent', name: expect.stringMatching(/^@/u), you: true, devices: 1 })]) });
+  expect(who).not.toHaveProperty('invites');
+  expect(releases).toEqual({ branch: 'main', serving: null, releases: [] });
   const piped = await line('change', "tendril data run putNote - <<<'{}' ; tendril data run putNote '{\"id\":\"n3\",\"text\":\"a line\"}' && tendril data query notes", { page: f.page.id });
   expect(piped.stderr, piped.body).toContain('tendril os exec');
   const saved = await line('change', 'tendril data run putNote - && tendril data query notes', { page: f.page.id, stdin: '{"id":"n3","text":"a line"}' });
@@ -724,7 +766,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   // Not offered before this server runs a page's shell
   expect(names).not.toContain('change');
   // On a server that does, they are listed, and a page without a shell of its own says so
-  const SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); } };
+  const SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, templates: async () => [], build: async () => ({ ok: true, problems: [], built: null }) };
   const shelled = { ...f.settings, SHELL_RUNNER };
   await inDO(f.page.id, d => { d.env.SHELL_RUNNER = SHELL_RUNNER; });
   const listing = await request('/mcp', shelled, { method: 'POST', headers: { Authorization: `Bearer ${issued.access_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },

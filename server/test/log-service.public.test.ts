@@ -100,6 +100,11 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect(open([{ relation: 'target_policy', target: 'keys:notes', inherit: false }, { relation: 'grant', subject: 'acct:owner', role: 'reader', target: 'keys:notes' }])).toBeNull();
     expect(open([{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }])).toBe('an agent opening a page log may not state grant outside its key groups');
     expect(open([{ relation: 'target_policy', target: 'topic:/', inherit: false }])).toBe('an agent opening a page log may not state target_policy outside its key groups');
+    // The page's first release, from an agent that may publish it
+    const release = { relation: 'release', branch: 'main', treeRoot: `cas:sha256-${'a'.repeat(64)}`, entry: 'index.html', files: {} };
+    expect(open([release], { publish: true })).toBeNull();
+    expect(open([release])).toBe('an agent opening a page log may not state release');
+    expect(open([release, { relation: 'grant', subject: '@anyone', role: 'writer', target: 'page' }], { publish: true })).toBe('an agent opening a page log may not state grant outside its key groups');
     expect(open([{ relation: 'quorum', quorum: null }])).toBe('an agent opening a page log may not state quorum');
   });
 

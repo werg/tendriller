@@ -8,7 +8,10 @@
 // Each run has new instances of its programs, and a port's content is dropped with the port.
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
 import { providePrebuiltPrograms, serveWasiRunWorker } from '@chronolog/peer-session/kernel';
-import { modules, programs } from 'tendriller:shell-programs';
+import { modules, programs, templates } from 'tendriller:shell-programs';
+import pageCompiler from '@chronolog/wasm-os-tools/tendril-build.wasm';
+import type { PageTemplate } from '../../../contract/page-template.ts';
+import { buildPageFiles, type PageBuild, type PageBuildOptions } from '../../../contract/page-build.ts';
 
 providePrebuiltPrograms({ modules, programs });
 
@@ -54,6 +57,10 @@ class ShellPort extends RpcTarget {
 
 export class ShellRunner extends WorkerEntrypoint {
   open(receive: Receive): ShellPort { return new ShellPort(receive); }
+  /** The templates a page can start as a copy of. They are here, and not in the engine, because the source of a page is built here. */
+  templates(): readonly PageTemplate[] { return templates; }
+  /** Build a page from its source files, here since the page compiler is a program too. */
+  build(files: ReadonlyMap<string, Uint8Array>, release?: Pick<PageBuildOptions, 'configuration' | 'pageName' | 'params'>): Promise<PageBuild> { return buildPageFiles(pageCompiler, files, release); }
 }
 
 export default { fetch: () => new Response('Not found', { status: 404 }) };

@@ -1496,10 +1496,10 @@ async function workspaceCommand(
           throw invalid('Use page publish --init for the configured main publication, or run page init and page publish separately to override the build or branch.');
         const listener = pageListening(workspace, { flags, signal }), created = await workspace.page(slug);
         listening = await listener.begin(created);
-        const heard = async () => { listening = await listener.confirm(created, listening as Listening); };
+        const heard = async (at: { shown: boolean }) => { listening = await listener.confirm(created, listening as Listening, at); };
         ({ published: result } = await initializeAndPublishWorkspacePage(workspace, slug, { genesis: genesisFlags(flags), signal,
           confirm: listening.state === 'open' && !flags['browser-first'] ? heard : null }));
-        if (listening.state === 'open' && !listening.confirmed) await heard();
+        if (listening.state === 'open' && !listening.confirmed) await heard({ shown: true });
       } else if (flags.bootstrap) {
         if (flags['all-branches'] || explicitBranch || pubMode || pubGroup)
           throw invalid('Use page publish --bootstrap alone to publish the initial owner-setup UI before the page log exists.');

@@ -175,6 +175,11 @@ async function noteRestoredLog(tendril: Tendril, logId: string): Promise<void> {
 
 const signalRooms=new WeakMap<Tendril,NotarySignalRoom>();
 function signalRoom(t:Tendril) { let r=signalRooms.get(t); if(!r)signalRooms.set(t,r=new NotarySignalRoom()); return r; }
+/** The signals on `topic` that the page's relay still holds for `signerId`, for a session inside the page's object. */
+export async function heldSignals(t: Tendril, signerId: string, topic: string): Promise<{ ring: string; cursor: number; signals: readonly RelayedSignal[] }> {
+  const held = await signalRoom(t).read(signerId, null, async () => null);
+  return { ...held, signals: held.signals.filter(signal => signal.topic === topic) };
+}
 const hosts = new WeakMap<Tendril, PageLogHost>();
 const opening = new WeakSet<Tendril>();
 
@@ -741,6 +746,7 @@ async function acceptLogSignalSocket(tendril: Tendril, req: Request): Promise<Re
 // its own wrap key, display name and seat secret (all scoped to the signer), and who holds each key group (a declared group's policy: `target_policy` and `grant` on `keys:<g>`,
 // session/log-groups.mjs groupPolicyAssertions), and the programs of the page's topics, which come along
 // where the agent made the page's first data before it opened the log (session/log-page.ts `gather`).
+// An agent that may publish also brings the page's first release (`FirstFactOf.publish`).
 // Grants on the page come only in the genesis, but for what `FirstFactOf` names.
 const AGENT_GENESIS_RELATIONS = new Set(['group_epoch', 'group_pseudonyms', 'admission_mode', 'wrap_key', 'display_name', 'seat_secret', 'bind']);
 /** The same statement gives the same text, whatever the order its keys were written in. */
@@ -770,6 +776,8 @@ interface FirstFactOf {
   readonly follows?: { readonly home?: string | null; readonly roster?: string | null };
   /** Whether this page is a Home (starts with its creator's key on `signers.list`; other pages start with none). */
   readonly home?: boolean;
+  /** Whether the agent may publish the page (`publication:write`): its first release may come along, which it could state in its next request. */
+  readonly publish?: boolean;
 }
 const admissionOf = (keyring: string, role: string, scope: string, hostHeld?: false): readonly AuthorityAssertion[] =>
   admitKeyringAs(principalOfSubject(deviceSubjectOf(keyring)), role, scope, hostHeld);
@@ -791,19 +799,33 @@ const isHome = (tendril: Tendril): boolean => tendril.db.get(HOME_SETUP_KEY, nul
 /** The longest sign-in attestation a page log may accept (a day). */
 const MAX_PAGE_ATTESTATION_SKEW_MS = 24 * 60 * 60 * 1000;
 
+interface OpenLogParam {
+  readonly genesis?: Record<string, unknown>;
+  readonly entries?: readonly { readonly domain?: unknown; readonly entry?: unknown }[];
+  readonly facts?: readonly { readonly parts?: readonly Record<string, unknown>[] }[];
+}
+/** What the authority entries that come with a new log state. Throws where one can't be read. */
+function* statedAtOpening(p: OpenLogParam | null): Generator<Record<string, unknown>> {
+  for (const item of p?.entries ?? []) {
+    if (item?.domain !== 'authority' || !(item.entry instanceof Uint8Array)) continue;
+    for (const s of readEntry(decodeEntry(item.entry)).says) {
+      const stated = assertionOf(s as Parameters<typeof assertionOf>[0]);
+      if (stated) yield stated as Record<string, unknown>;
+    }
+  }
+  for (const fact of p?.facts ?? []) for (const part of fact.parts ?? []) if (part.kind === 'assertion') yield part;
+}
+
 /**
  * Why a page may not open this log, or null. The page's log trusts sign-ins this page's service
  * attests and no one else's (another issuer could attest anyone as the owner's account), and a
  * log an agent opens starts with its own profile, key groups and their policies, the programs
- * of its topics, its own place among the page's agents, and what the page itself lets it state (`besides`). A Home (`home`) starts with its creator's key on its list,
+ * of its topics, its own place among the page's agents, its first release where it may publish,
+ * and what the page itself lets it state (`besides`). A Home (`home`) starts with its creator's key on its list,
  * which a person's device is; any other page has no list.
  */
-export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', { central, homeKeyring, owner, follows = {}, home = false }: FirstFactOf = {}): string | null {
-  const p = param as {
-    readonly genesis?: Record<string, unknown>;
-    readonly entries?: readonly { readonly domain?: unknown; readonly entry?: unknown }[];
-    readonly facts?: readonly { readonly parts?: readonly Record<string, unknown>[] }[];
-  } | null;
+export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: string, finality: 'owners' | 'host', { central, homeKeyring, owner, follows = {}, home = false, publish = false }: FirstFactOf = {}): string | null {
+  const p = param as OpenLogParam | null;
   const genesis = p?.genesis;
   if (genesis === undefined || genesis === null) return null; // openLog refuses it itself
   if (genesis.creatorAccountId !== undefined && genesis.creatorAccountId !== accountId) return 'genesis.creatorAccountId must match the account opening the log';
@@ -827,33 +849,17 @@ export function refuseOpenLog(param: unknown, accountId: string, serviceKeyHex: 
       ...(owner ? handoverTo(owner, accountId) : []),
       ...Object.entries(follows).flatMap(([alias, logId]) => (logId ? followingOf(alias, logId) : [])),
     ].map(stated => canonicalAssertion(stated as Record<string, unknown>)));
-    const check = (part: Record<string, unknown>): string | null => {
-      if (!agentMayState(part, besides, homeKeyring)) {
+    try {
+      for (const part of statedAtOpening(p)) {
+        if (agentMayState(part, besides, homeKeyring) || (publish && part.relation === 'release')) continue;
         return `an agent opening a page log may not state ${String(part.relation)}${part.relation === 'grant' || part.relation === 'target_policy' ? ' outside its key groups' : ''}`;
       }
-      return null;
-    };
-    for (const item of p?.entries ?? []) {
-      if (item?.domain !== 'authority' || !(item.entry instanceof Uint8Array)) continue;
-      let says: readonly unknown[];
-      try { says = readEntry(decodeEntry(item.entry)).says; } catch { return 'an agent opening a page log sent an unreadable authority entry'; }
-      for (const s of says) {
-        const a = assertionOf(s as Parameters<typeof assertionOf>[0]);
-        if (!a) continue;
-        const bad = check(a as Record<string, unknown>);
-        if (bad !== null) return bad;
-      }
-    }
-    for (const fact of p?.facts ?? []) {
-      for (const part of fact.parts ?? []) {
-        if (part.kind === 'assertion') { const bad = check(part); if (bad !== null) return bad; }
-      }
-    }
+    } catch { return 'an agent opening a page log sent an unreadable authority entry'; }
   }
   return null;
 }
 
-async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMethod, accountId: string, principal: PagePrincipal | null = null): Promise<Response> {
+async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMethod, accountId: string, { principal = null, publish = false }: { principal?: PagePrincipal | null; publish?: boolean } = {}): Promise<Response> {
   await requireWritesOpen(tendril.env);
   await checkLogStorageBudget(tendril);
   if (tendril.db.get<string | null>(LOG_KEY, null) !== null || opening.has(tendril)) {
@@ -885,7 +891,7 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
         central: await centralAccessOffer(tendril, { owner: about }) ?? null, owner: tendril.db.get<string | null>('owner_account', null),
         homeKeyring: homeSeal && inbox && homeSeal.inbox === await homeInboxId(inbox) ? homeSeal.keyring : null,
         follows: { home: followed?.logId ?? null, roster: followed?.rosterLogId ?? null },
-        home: isHome(tendril),
+        home: isHome(tendril), publish,
       });
       if (refused !== null) return wire(403, { error: `FORBIDDEN: ${refused}` });
     }
@@ -903,6 +909,11 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
       invalidateNotaryPage(tendril.tid);
       await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), pageLogId(tendril));
       tendril.ctx.waitUntil(pageBuiltins(tendril).catch(() => {}));
+      // The page's first release, where it came along, is served before its publisher hears back
+      if (publish && [...statedAtOpening(args[0] as OpenLogParam)].some(stated => stated.relation === 'release')) {
+        tendril.db.set('log_releases_dirty', true);
+        await serveSettledReleases(tendril).catch(error => { console.error('first release', tendril.tid, error); });
+      }
     }
     return wire(200, { result });
   } catch (err) {
@@ -912,6 +923,20 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     opening.delete(tendril);
   }
 }
+
+/**
+ * Open the page's log for one of its own hosted connections (hosted-page-log.ts), under every check
+ * the owner's device passes: `params` is what `createLog` hands its host, with the page's Home seal.
+ */
+export async function openLogForConnection(tendril: Tendril, params: object, accountId: string): Promise<{ readonly logId: string }> {
+  const res = await ownerLogCall(tendril, new Request('https://tendril.internal/log/openLog', { method: 'POST', body: encodeLogValue([params]) as BodyInit }), 'openLog', accountId);
+  const answer = decodeLogValue(new Uint8Array(await res.arrayBuffer())) as { readonly result?: { readonly logId: string }; readonly error?: string };
+  if (!res.ok || !answer.result) throw new HttpError(res.ok ? 500 : res.status, 'log_refused', answer.error ?? 'The page log was refused.');
+  return answer.result;
+}
+
+/** What a log made for a page of this host names: its service key, who anchors it, and a test host's windows. */
+export const pageLogTerms = (tendril: Tendril) => ({ ...serviceKeys(tendril), ...settlementWindows(tendril), home: isHome(tendril), restoring: pageLogToRestore(tendril) !== null });
 
 /** The public key of the keyring a 32-byte secret derives on a log (contract/keyring.mjs): Home's recovery code. */
 export async function keyringPublicKey(secret: Uint8Array, logId: string): Promise<string> {
@@ -1571,7 +1596,7 @@ export async function handleAgentLog(tendril: Tendril, req: Request, rest: strin
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     if (!agent.manage) throw new HttpError(403, 'forbidden', 'Opening the page log needs the host:manage scope');
     await admitPageTraffic(tendril.env, tendril.tid, null);
-    return ownerLogCall(tendril, req, 'openLog', accountId);
+    return ownerLogCall(tendril, req, 'openLog', accountId, { publish: agent.publish });
   }
   if (rest === 'log/attest') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
@@ -2045,7 +2070,7 @@ export async function handleLogService(tendril: Tendril, req: Request, url: URL)
       throw new HttpError(403, 'forbidden', 'Only the page owner opens or adopts its log');
     }
     await admitPageTraffic(tendril.env, tendril.tid, null);
-    return ownerLogCall(tendril, req, method, principal.accountId ?? '', principal);
+    return ownerLogCall(tendril, req, method, principal.accountId ?? '', { principal });
   }
   // On private bare-URL pages, block unauthenticated CAS existence probing (`holdsContent`) while
   // keeping signature-carrying Chronolog device flows (`boot`, `submitEntries`, `pullAfter`, etc.) working.
