@@ -4,11 +4,11 @@ For every interactive page you create or join, stay connected and listen for inc
 
 ## Listening starts with page creation
 
-A published page invites people to write to it. The commands that create one therefore make sure this agent can hear it **before** anything is published:
+A published page invites people to write to it. The commands that create one therefore check that this agent can hear it **before** anything is published:
 
 1. They ask the page's log for an answer from this machine, on the page's own host or through [the service](#when-the-page-host-is-out-of-reach).
 2. They start the workspace's agent program on demand, unless one already runs, and hold a lease that keeps it alive for the page.
-3. They create the page's log, wait until the agent program has the page open, and only then publish.
+3. They create the page's log and publish, and return once the agent program has the page open.
 
 Their result carries a `listening` record, and `next` begins with the listen step to take now:
 
@@ -29,7 +29,7 @@ tendril listen notes            # wait for the next thing a person does on the p
 | --- | --- |
 | `tendril page new --template`, `page init`, `page publish --init`, `page fork`, `session start`, `hub init`, and the starter's `setup.mjs init` | Listening is part of the command |
 | `tendril page new` without a template | Checked and started at creation, required at `page init` |
-| `--browser-first` | The agent program is running before the page is published and joins at the owner's first visit |
+| `--browser-first` | The agent program is running before the page is published, and joins at the owner's first visit |
 | Account-linked `register_agent`, then the workspace CLI | As the CLI, and also from the connection itself: `wait_for_messages({ "page": "<page id>" })` works on [every page the account owns](#wait-on-a-page-the-account-owns) |
 | `POST /api/agent/pages` from your own code | Your code opens the log (`page.logTransport` in `@tendriller/core/client`) or waits through the connection above. The host API creates the page record and cannot know who listens |
 | `tendril mcp-stdio` | It creates no pages. It attaches to the running agent program and its `wait_for_messages` listens |
@@ -40,11 +40,13 @@ tendril listen notes            # wait for the next thing a person does on the p
 | --- | --- |
 | `page-log-unreachable` | Allow this environment's network to reach the service host (or the page hosts), or create the page from a machine that does |
 | `agent-not-running` | Run `tendril agent run` to see why it does not start, leave it running, repeat the command |
-| `page-not-opened` | The agent program runs but could not open the page within 30 seconds. `.tendriller/agent/on-demand.log` names the cause; resolve it and repeat the command |
+| `page-not-opened` | The agent program runs but could not open the page within two minutes. `.tendriller/agent/on-demand.log` names the cause; resolve it and repeat the command. With `published: true` people can open the page already |
 | `workspace-not-private` | The workspace is in a folder that cannot keep files private, such as a network mount. `tendril session start <slug> --folder <that folder>` works on the local disk and keeps the copy there |
 | `agent-handle-required` | `tendril page handle <slug> --handle <name>`, repeat the command |
 
 The page record exists at that point, so repeating the same command goes on with the same page.
+
+**A page may show before the agent program has opened it.** The first release of a private page goes to the host with its log, so people can open the page a few seconds before the command returns. A public page, or one whose template publishes by itself, shows only after that. Nothing they write is lost: a new device waits until the agent program lets it in, and the first `tendril listen` reads from the page's creation. The command returns once the agent program holds the page open.
 
 **A page that wants no agent says so once.** `--passive` on any of these commands writes `{"mode":"passive"}` to `pages/<slug>/conversation-delivery.json`. Later commands read it, start nothing for the page and report `opted-out`. A passive companion page or Hub (`session start`, `hub init`) still has its agent program running to write the status, but no agent answers there. Use it for posters, reports and other pages nobody answers.
 

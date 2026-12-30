@@ -209,7 +209,7 @@ export interface SetupPublication {
   publish(session: PublishSession): Promise<void>;
   /** Starts the build that `begin` needs. */
   prepareBegin(): void;
-  /** Puts what nobody can open yet, the page's source and the private release of its app, into the new log's first writes. */
+  /** Puts the page's source and its first release into the new log's first writes, so that the page shows as soon as the host has its log. */
   begin(session: PublishSession): Promise<void>;
 }
 
@@ -819,6 +819,10 @@ async function checkpointSessionIfDue(
   return await session.extensions.call('log.checkpoint', []) as unknown[];
 }
 
+/** After a publication. The agent program that holds the page open makes the checkpoint by itself: the page works without it. A session of this command makes it here. */
+const checkpointPublished = (session: PublishSession): Promise<unknown> =>
+  Promise.resolve(session.extensions?.call('log.checkpointSoon', [])).catch(() => checkpointSessionIfDue(session, { waitForFinalMs: 6_000 })).catch(() => {});
+
 /**
  * Publish fresh domain checkpoint(s) for a workspace page so cold opens stay fast.
  */
@@ -1126,7 +1130,7 @@ async function publishEncryptedPlan(
   }: {
     session?: PublishSession; target: PublicationTarget; privacy: PrivacyMeta; skipPublicShell?: boolean; derivation?: string | null; sandbox?: boolean; commitFiles?: CommitFiles;
     built?: EncryptedBuild;
-    /** The private release alone, among a new log's first writes: no shell names it yet, and nothing of the log is at the host. */
+    /** Among a new log's first writes: nothing of the log is at the host yet, so a checkpoint is made later (`checkpointPublished`). */
     first?: boolean;
   },
 ): Promise<Published> {
@@ -1166,7 +1170,7 @@ async function publishEncryptedPlan(
     : null;
   const hasPublicShell = privacy.hasPublicShell ?? Boolean(existingReleases?.main?.files?.['shell.mjs']);
   // Confidential branch names stay in the encrypted log. The public shell is always on main.
-  const publishPublicShell = !first && !skipPublicShell && (branch === 'main' || !hasPublicShell);
+  const publishPublicShell = !skipPublicShell && (branch === 'main' || !hasPublicShell);
   if (publishPublicShell) await writePageOutput(plan.source.output, built.publicFiles);
   const published = await publishEncryptedPage(page, {
     session,
@@ -1192,9 +1196,8 @@ async function publishEncryptedPlan(
       error,
     );
   }) as Published;
-  // The agent program that holds the page open makes the checkpoint by itself: the page works without it. A session of this command makes it here
   if (!first && !paranoid && typeof session.extensions?.call === 'function') {
-    await session.extensions.call('log.checkpointSoon', []).catch(() => checkpointSessionIfDue(session, { waitForFinalMs: 6_000 })).catch(() => {});
+    await checkpointPublished(session);
   }
   return {
     ...published,
@@ -1658,8 +1661,11 @@ export async function alreadyInitialized(
   return { creator: marker.creator, initialized: true, resumed: true };
 }
 
+type ConfirmHeard = (options: { shown: boolean }) => Promise<void>;
+
 /**
- * Initialize a page and publish it.
+ * Initialize a page and publish it. A private page of the standard build shows as soon as the host
+ * has its log: its first release is among the log's first writes. Others are published once `confirm` is through.
  */
 export async function initializeAndPublishWorkspacePage(
   workspace: Workspace,
@@ -1674,8 +1680,11 @@ export async function initializeAndPublishWorkspacePage(
     confirm = null,
     builder,
   }: { context?: PageContext; genesis?: GenesisOptions; signal?: AbortSignal; resume?: boolean; publish?: boolean; timings?: Record<string, number>;
-    /** Runs once the page has a log, before it is published. Of a promise of it nothing is at the host before that is kept. */
-    confirm?: (() => Promise<void>) | null | Promise<(() => Promise<void>) | null>;
+    /**
+     * Runs once the page has a log. `shown`: whether its first release went to the host with that log,
+     * so that people can open the page already. Of a promise of it nothing is at the host before that is kept.
+     */
+    confirm?: ConfirmHeard | null | Promise<ConfirmHeard | null>;
     /** Builds the first release (`warmPageBuilder`). Whoever made it closes it. */
     builder?: Promise<PageBuilder | null> } = {},
 ) {
@@ -1684,6 +1693,7 @@ export async function initializeAndPublishWorkspacePage(
   const page = context ?? await workspace.pageContext(slug, { signal });
   let preparation: Promise<{ plan: BuildPlan; built?: PreparedBuild }> | undefined;
   let published: Published | undefined;
+  let withoutCheckpoint = false;
   let encryptedBuild: Promise<EncryptedBuild | null> | undefined;
   const paranoid = genesis?.paranoid === true;
   const publication: SetupPublication | undefined = publish ? {
@@ -1725,8 +1735,7 @@ export async function initializeAndPublishWorkspacePage(
       });
       encryptedBuild.catch(() => {}); // `begin` hears of it
     },
-    // The publication after this finds these parts in the log and leaves them. So it also does them where
-    // they fail here, and says why
+    // Where a part fails here, the publication after this does it, and says why: it leaves what is in the log
     async begin(session: PublishSession) {
       publication!.prepareBegin();
       const { plan } = await preparation!, building = encryptedBuild;
@@ -1736,13 +1745,15 @@ export async function initializeAndPublishWorkspacePage(
       if (ownDir && existsSync(ownDir)) await traceSpan('source:seed', () => seedInitialSourceRepo(session, ownDir));
       const privacy = await readSessionPrivacyMeta(session);
       if (!needsPrivateRelease(plan, target, privacy) || privacy.paranoid !== paranoid) { encryptedBuild = undefined; return; }
-      // The shell's files go to the host meanwhile: nothing names them before the shell's release does, after `confirm`
+      // The shell's files go to the host meanwhile: nothing names them before the log is there
       const { storePageFiles } = await importSharedKitModule<typeof PublishKit>(workspace.root, 'publish');
       const stored = storePageFiles(page, built.parts.publicFiles).catch(() => null);
-      encryptedBuild = Promise.resolve({ ...built, stored });
-      await traceSpan('publish:private', () => publishEncryptedPlan(workspace, page, plan, {
-        session, target, privacy, sandbox: false, first: true, built,
+      const ready = { ...built, stored };
+      encryptedBuild = Promise.resolve(ready);
+      published = await traceSpan('publish:first', () => publishEncryptedPlan(workspace, page, plan, {
+        session, target, privacy, sandbox: false, first: true, built: ready,
       }));
+      withoutCheckpoint = true;
     },
   } : undefined;
   async function publishPrepared(attach?: Attach, { bootstrap = false } = {}) {
@@ -1757,9 +1768,14 @@ export async function initializeAndPublishWorkspacePage(
   try {
     const initialized = await timed(timings, 'init', () => initializeWorkspacePage(workspace, slug, { context: page, genesis, signal, resume, publication, ready: () => hearing })
       .catch(error => alreadyInitialized(workspace, slug, genesis, error as NodeJS.ErrnoException, { signal })));
-    const heard = await hearing;
-    if (heard) await timed(timings, 'confirm', heard);
-    if (publish && published === undefined) {
+    const heard = await hearing, shown = published !== undefined;
+    if (heard) await timed(timings, 'confirm', () => heard({ shown }));
+    if (withoutCheckpoint) {
+      const { withSession } = await import('./session.ts');
+      await traceSpan('publish:checkpoint', () => withSession((options: { signal?: AbortSignal }) => attachOrOpenPageSession(workspace, slug, page, options),
+        async ({ session }) => { await checkpointPublished(session as PublishSession); }, { signal })).catch(() => { signal?.throwIfAborted(); });
+    }
+    if (publish && !shown) {
       await publishPrepared(undefined, { bootstrap: Boolean(genesis?.browserFirst && !(initialized as { dataInitialized?: unknown }).dataInitialized) });
     }
     return { initialized, published };
@@ -1790,7 +1806,7 @@ export interface CreatePageFromTemplateOptions {
   publish?: boolean;
   signal?: AbortSignal;
   listen?: ((page: ListenPage, options: { publishOnly: boolean }) => Promise<Listening>) | null;
-  confirm?: ((page: ListenPage, listening: Listening) => Promise<Listening>) | null;
+  confirm?: ((page: ListenPage, listening: Listening, options: { shown: boolean }) => Promise<Listening>) | null;
 }
 
 export interface CreatePageFromTemplateResult {
@@ -1952,13 +1968,13 @@ async function createFromTemplate(
   let listening = null as Listening | null;
   // The page is made on this device meanwhile. Nothing of its log goes to the host before this agent is known to listen
   const listens = listen ? timed(timings, 'listen', () => listen({ ...page, slug }, { publishOnly: Boolean(grantRole) })) : null;
-  const heard = async (): Promise<void> => { if (listening && confirm) listening = await confirm({ ...page, slug }, listening); };
+  const heard = async (at: { shown: boolean }): Promise<void> => { if (listening && confirm) listening = await confirm({ ...page, slug }, listening, at); };
   const hearing = (async () => {
     listening = await listens;
     return confirm && listening?.state === 'open' && !genesis.browserFirst ? heard : null;
   })();
   const { initialized, published } = await initializeAndPublishWorkspacePage(workspace, slug, { context, genesis, signal, resume: true, publish, timings, confirm: hearing, ...(builder ? { builder } : {}) });
-  if (!await hearing) await heard();
+  if (!await hearing) await heard({ shown: published !== undefined });
   if (session) await context.savePrivate?.(CREATION_FINISHED, { template: template.name });
   const effectiveAccess = ((initialized as { access?: TemplateAccess }).access ?? genesis?.access);
   const publicAccess = isPublicAccess(effectiveAccess);

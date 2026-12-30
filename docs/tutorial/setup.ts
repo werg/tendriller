@@ -155,7 +155,7 @@ export async function run(action: string | undefined, args: string[]) {
   if (action === 'init') {
     const access = parseAccessOption(values);
     const genesis = parseGenesisOptions(values);
-    // This agent hears the page before anything of it is published (docs/CONVERSATION_DELIVERY.md)
+    // This agent can hear the page before anything of it is published (docs/CONVERSATION_DELIVERY.md)
     const listener = pageListening(selected, { flags: values });
     const page = await selected.page(validSlug);
     let listening = await listener.begin(page);
