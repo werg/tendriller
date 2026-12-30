@@ -110,13 +110,12 @@ export interface BroadcastFeedResult {
 export interface ChangelogEntry {
   slug: string;
   date: string;
-  category: 'feature' | 'deprecation' | 'breaking' | 'security';
+  category: 'feature' | 'breaking' | 'security';
   core_version: string;
   title: string;
   summary: string;
   body: string;
   docs_url: string;
-  sunset_at: string | null;
   supersedes: string | null;
   broadcast_id: string | null;
   broadcast_severity: BroadcastSeverity | null;
@@ -127,6 +126,5 @@ export interface ChangelogResponse {
   core_release: string;
   latest_date: string | null;
   changelog_md_url: string;
-  sunsetting_policy: Record<string, unknown>;
   entries: ChangelogEntry[];
 }
