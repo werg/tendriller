@@ -175,7 +175,7 @@ describe('a page an assistant made', () => {
 
     // The page is its owner's: their device opens it with nobody else there, and reads what was published
     const { page_url } = await inDO(made.id, t => ({ page_url: t.mainPageUrl() }));
-    const page = await open(await enter({ ...h, id: made.id, page_url }, owner), { sandbox: hostedReducerSandbox() });
+    const page = await open(await enter({ ...h, id: made.id, page_url }, owner));
     expect((await page.background).failures).toEqual([]);
     expect(await capturePrivateReleases(page.app).then(({ releases }) => releases.flatMap(r => r.files).map(f => new TextDecoder().decode(f.bytes)).join())).toContain('milk');
     const regs = () => registersOf(page.app)!, assistant = `mcp:${maker.grant}`;
