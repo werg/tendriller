@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { generateEpochKey, groupEpoch, createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { contentInStore } from '@chronolog/peer-session/log-service';
 import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
-import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.ts';
+import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.ts';
 import { osImage, releaseOsImageDigest } from '../lib/os-images.ts';
 import { fake } from './helpers/fake.ts';
 import { present } from './helpers/present.ts';
