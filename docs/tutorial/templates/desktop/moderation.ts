@@ -253,6 +253,14 @@ export function moderationRefusal(code: unknown): string | null {
   return null;
 }
 
+/**
+ * The Ban button's `admission.ban` input. Where signed-in visitors are the ones who write (`write`,
+ * whose note below promises it), the ban covers the guest's account too, not only this browser.
+ */
+export function banInput(admission: Pick<Admission, 'access'>, guest: Pick<Guest, 'key'>) {
+  return { subject: guest.key, withAccount: admission.access === 'write' };
+}
+
 const ACCESS = [
   ['write-anonymous', 'Anyone with the link can use it', 'No account needed. Someone banned can come back by clearing their browser.'],
   ['write', 'Signed-in visitors can use it', 'A ban also covers their account, which is much harder to replace than a browser.'],
@@ -397,7 +405,7 @@ function adminSections(ctx: ModerationContext, { admission, bindings, wm }: { ad
     const actions = g.banned
       ? [!admission.canModerate ? null : button('Unban', { size: 'sm', onClick: act('Unban', async () => { await call('admission.ban', { subject: g.key, banned: false }); return `${g.name} may use the page again.`; }, refresh) })]
       : [button('Kick', { size: 'sm', title: 'Close their windows and stop their programs. They can come back.', onClick: act('Kick', () => kick(ctx, g), refresh) }),
-        admission.canModerate ? button('Ban…', { size: 'sm', variant: 'danger', onClick: () => confirmBan(ctx, g, refresh) }) : null];
+        admission.canModerate ? button('Ban…', { size: 'sm', variant: 'danger', onClick: () => confirmBan(ctx, g, banInput(admission, g), refresh) }) : null];
     list.append(el('li', { class: 'mod-guest' },
       el('span', { class: 'mod-who' }, el('strong', { text: g.name }),
         el('small', { text: `Device ${g.fingerprint}${g.says ? ` · calls itself “${g.says}”` : ''}${facts ? ` · ${facts}` : ''}` })),
@@ -471,7 +479,7 @@ function adminSections(ctx: ModerationContext, { admission, bindings, wm }: { ad
   return sections;
 }
 
-function confirmBan(ctx: ModerationContext, guest: Guest, refresh: Refresh): void {
+function confirmBan(ctx: ModerationContext, guest: Guest, input: ReturnType<typeof banInput>, refresh: Refresh): void {
   const undo = el('select', { 'aria-label': 'Also undo their changes from' },
     el('option', { value: '', text: 'Keep their changes' }), ...UNDO.map(([value = '', text = '']) => el('option', { value, text: `Undo their changes from ${text}` })));
   undo.value = '600000';
@@ -486,13 +494,15 @@ function confirmBan(ctx: ModerationContext, guest: Guest, refresh: Refresh): voi
     if (choice !== 'ban') return;
     const span = undo.value;
     void act('Ban', async () => {
-      await ctx.session.extensions.call('admission.ban', [{ subject: guest.key }]);
+      const { accounts } = (await ctx.session.extensions.call('admission.ban', [input])) as { accounts: string[] };
       await kick(ctx, guest).catch(() => null);
-      if (span === '') return `${guest.name} is banned.`;
+      // A guest who changed nothing yet has told this page no account
+      const browserOnly = input.withAccount && accounts.length === 0 ? ' No signed-in change of theirs is known here, so only this browser is banned.' : '';
+      if (span === '') return `${guest.name} is banned.${browserOnly}`;
       const sinceMs = span === '0' ? 0 : Date.now() - Number(span);
       const undone = (await ctx.session.extensions.call('admission.withdraw', [{ by: guest.key, sinceMs }])) as { refused?: unknown[]; withdrawn?: number } | null | undefined;
       const refused = undone?.refused?.length ? ` ${undone.refused.length} later change${undone.refused.length === 1 ? '' : 's'} by others built on theirs and were refused.` : '';
-      return `${guest.name} is banned and ${undone?.withdrawn ?? 0} of their changes are undone.${refused}`;
+      return `${guest.name} is banned and ${undone?.withdrawn ?? 0} of their changes are undone.${refused}${browserOnly}`;
     }, refresh)();
   });
 }

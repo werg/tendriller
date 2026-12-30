@@ -273,7 +273,7 @@ async function fixture(t: TestContext, bindings: typeof topics = topics) {
   await bindPageTopics(owner as unknown as LogApplicationSession, { cas: owner.cas, topics: bindings, imports });
   await openOsToGuests(owner as unknown as LogApplicationSession);
   await owner.sync();
-  return { owner, open };
+  return { owner, open, host, genesis, identity };
 }
 const windows = async (app: OpenSession): Promise<Record<string, WmWindowState>> => {
   await app.sync();
@@ -369,6 +369,38 @@ test('the panel reads the bans as the page lists them: a banned guest is badged 
   const lifted = await extensions['admission.state']();
   assert.deepEqual(m.guestList({ people: [{ device: other.id }], admission: lifted }).map(g => [g.key, g.banned]), [[other.id, false]]);
 });
+
+for (const access of ['write', 'write-anonymous'] as const) {
+  const covered = access === 'write';
+  test(`Ban on a ${access} page ${covered ? 'covers the signed-in account on every device, and Unban lifts both' : 'stays with the one browser'}`, async t => {
+    const m = await import('../../docs/tutorial/templates/desktop/moderation.ts');
+    const { owner, open, host, genesis, identity } = await fixture(t);
+    await admission.admissionExtensions(owner as unknown as LogApplicationSession).methods['admission.access'](access);
+    await owner.sync();
+    const signedIn = async (accountId: string) => {
+      const who = createLogIdentity();
+      const app = await open(who);
+      (app as unknown as LogApplicationSession).writeAsGuest({ accountId, attestation: host.issueJoinAttestation(genesis.logId, { deviceHex: who.publicKeyHex, accountId, issuedAtMs: Date.now() }) });
+      return app;
+    };
+    const openWin = async (app: OpenSession, id: string) => { await app.sync(); return (await settle(app, update('wm', 'openWindow', { id, kind: 'terminal' }))).outcome; };
+    const first = await signedIn('gh:7'), second = await signedIn('gh:7'), stranger = await signedIn('gh:8');
+    assert.equal(await openWin(first, 'w1'), 'accepted');
+    await owner.sync();
+    const ownerAdmission = admission.admissionExtensions(owner as unknown as LogApplicationSession).methods;
+    const done = await ownerAdmission['admission.ban'](m.banInput(await ownerAdmission['admission.state'](), { key: first.id }));
+    assert.deepEqual([done.accounts, done.banned], covered ? [['gh:7'], ['acct:gh:7', `pid:${first.id}`]] : [[], [`pid:${first.id}`]]);
+    assert.equal(await openWin(first, 'w2'), 'rejected');
+    assert.equal(await openWin(second, 'w3'), covered ? 'rejected' : 'accepted', 'the same account from another device');
+    assert.equal(await openWin(stranger, 'w4'), 'accepted', 'another account');
+    // Unban from another device of the owner that has nothing but the log
+    const later = await open(identity);
+    const lifted = await admission.admissionExtensions(later as unknown as LogApplicationSession).methods['admission.ban']({ subject: first.id, banned: false });
+    assert.deepEqual([lifted.accounts, lifted.banned], [covered ? ['gh:7'] : [], []]);
+    assert.equal(await openWin(first, 'w5'), 'accepted');
+    assert.equal(await openWin(second, 'w6'), 'accepted', 'the account gets back in');
+  });
+}
 
 async function undoScenario(t: TestContext, undoFn: typeof withdrawSince) {
   const { owner, open } = await fixture(t);
