@@ -1,10 +1,10 @@
-// What a hosted connection reads of a page's log about the page itself: its people and its releases.
+// What a page's log says about the page itself: its people, its releases and what its browsers reported.
 import { ANYONE, PAGE, SIGNED_IN } from '@chronolog/peer-session';
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
-import { normalizePageErrorPayload, PAGE_ERROR_SIGNAL_TOPIC, type PageError } from '../../contract/page-errors.ts';
-import { privateReleaseHistory, readPrivateReleases } from '../../contract/private-publication.ts';
-import { logReleaseHistory } from '../../contract/publication.ts';
-import { allPublic } from '../../contract/topic-readers.ts';
+import { normalizePageErrorPayload, PAGE_ERROR_SIGNAL_TOPIC, type PageError } from './page-errors.ts';
+import { privateReleaseHistory, readPrivateReleases } from './private-publication.ts';
+import { logReleaseHistory } from './publication.ts';
+import { allPublic } from './topic-readers.ts';
 
 /** An agent program's account, and a hosted assistant's. */
 const AGENT = /^(?:agent|mcp):/u;

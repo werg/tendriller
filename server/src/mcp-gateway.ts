@@ -36,7 +36,7 @@ import {
 } from './oauth-outbound/routes';
 import { knownCode, logFault } from './mcp-errors';
 import { HttpError, isPlainObject, json, readBody } from './http';
-import { hostedComputerTools } from './mcp-computer';
+import { hostedComputerTools } from '../../contract/page-computer.ts';
 import { FEEDBACK_TOOL_SCHEMA } from '../../contract/feedback.ts';
 import { recordAgentFeedback } from './feedback';
 import { sourceTool, sourceToolDescriptors } from '../../contract/source-tools.ts';
