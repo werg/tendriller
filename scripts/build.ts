@@ -1404,10 +1404,21 @@ async function buildEngine(): Promise<void> {
   writeJson(join(dist, 'engine/inputs.json'), Object.keys(result.metafile.inputs).sort());
 }
 
+/** Whether a source of the shell runner changed since it was built: a watch rebuilds for many that are not in it. */
+let runnerStale = true;
+
 export async function buildAll(): Promise<void> {
   await ensureDesktopAssets({ root });
   await buildPublicArtifacts();
-  if (!process.argv.includes('--artifacts-only')) await buildEngine();
+  if (!process.argv.includes('--artifacts-only')) {
+    await buildEngine();
+    if (runnerStale) {
+      runnerStale = false;
+      // Reads templates with the SDK that this build has just written
+      const { buildShellRunner } = await import('./shell-programs.ts');
+      await buildShellRunner(root, join(dist, 'shell')).catch(error => { runnerStale = true; throw error; });
+    }
+  }
   console.log('Built core SDK, runtime and engine artifacts');
 }
 
@@ -1435,6 +1446,8 @@ if (watching) {
   const watchers = ['runtime/src', 'runtime/resources.ts', 'server/src', 'contract', 'session', 'docs', 'deploy', 'legal', 'agent.md', 'AGENTS.md', 'llms.txt'].map(path =>
     watch(join(root, path), { recursive: true }, (_event, name) => {
       if (name === 'runtime-release.json' || name === 'release-changelog.json') return;
+      // Its own files, and what the page compiler and the templates in it come from
+      if (path === 'contract' || path === 'docs' || path === 'server/src' && (name === null || name.startsWith('shell'))) runnerStale = true;
       clearTimeout(timer);
       timer = setTimeout(rebuild, 120);
     }),

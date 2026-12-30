@@ -40,8 +40,9 @@ export interface SourceTool {
 const ref = { type: 'string', minLength: 1, maxLength: 256, description: 'Branch, tag, full ref or commit SHA (default HEAD).' };
 const cursor = { type: 'string', minLength: 1, maxLength: 4096, description: 'The `cursor` of the previous page.' };
 const limit = (max: number) => ({ type: 'integer', minimum: 1, maximum: max });
-// The page log's command id (`COMMAND_ID_RE`, 128 characters), less room for a push's chunk suffixes
-const operationId = { type: 'string', minLength: 1, maxLength: 96, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:#-]*$', description: 'Stable id (letters, digits, `_.:#-`); a retry with the same id returns the first outcome.' };
+// The page log's command id (`COMMAND_ID_RE`, 128 characters), less room for a push's chunk suffixes.
+// An id that a native supervisor scoped to its caller has 99 (session/native.ts)
+const operationId = { type: 'string', minLength: 1, maxLength: 112, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:#-]*$', description: 'Stable id (letters, digits, `_.:#-`); a retry with the same id returns the first outcome.' };
 const object = (properties: Record<string, object>, required: readonly string[] = []): SourceToolSchema => ({
   type: 'object',
   properties,

@@ -129,8 +129,12 @@ npx wrangler secret put CF_ANALYTICS_API_TOKEN --config server/wrangler.my-tendr
 npx wrangler secret put CF_REALTIME_APP_ID --config server/wrangler.my-tendriller.jsonc
 npx wrangler secret put CF_REALTIME_API_TOKEN --config server/wrangler.my-tendriller.jsonc
 
+# The Worker that runs pages' shells for assistants, before the service that binds it. It has no address of its own
+npx wrangler deploy --config server/wrangler.shell.jsonc --name my-tendriller-shell
 npx wrangler deploy --config server/wrangler.my-tendriller.jsonc
 ```
+
+To run without assistants' shells, take `services` out of your config and leave the first of the two out: assistants then are not offered shell lines (docs/CLOUDFLARE_ASSISTANT.md).
 
 Polar.sh billing secrets (`POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`, `POLAR_PRODUCTS_JSON`) are completely optional — leave them unset on a private or self-hosted deployment.
 

@@ -97,6 +97,26 @@ Sending a message no longer waits for the answer: call `wait_for_messages` after
 
 Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
 
+<a id="2026-12-30-assistants-run-a-shell"></a>
+
+### 2026-12-30 · [Feature] Assistants work in a page’s shell, and publish it
+
+Core `0.3.0-rc.17` · Slug `2026-12-30-assistants-run-a-shell` · Supersedes `2026-12-30-assistants-begin-pages` · Agent broadcast `announcement/info`
+
+Over MCP, the tools `read`, `change` and `manage` take a line of shell in the page’s own system, with `tendril` as one of its commands. `tendril page publish` builds a page from its source and publishes it.
+
+This replaces the correction of the same day: `/mcp` now lists the three tools.
+
+- `read`, `change` and `manage` run a line such as `rg -l TODO /src | wc -l` or `tendril data query items | jq length`. `tendril help` lists the commands. Only `change` keeps what a line writes to files, and only `manage` deletes.
+- `tendril page check` says what is wrong with a page’s source by file and line. `tendril page publish` publishes it, `tendril page publish preview` publishes the source branch `preview` beside it, and `tendril page rollback` gives visitors an earlier release again.
+- `tendril page start notes` begins a page that has no source yet as a copy of a template.
+- `tendril page releases`, `tendril page errors` and `tendril people list` show a page’s releases, what went wrong in open browsers and who is on the page.
+- `tendril data export` prints the data of a page as one JSON, `tendril data simulate` shows what a command would do without running it, and `tendril data signal` sends a live message to who has the page open.
+- An assistant that may change a page may publish it. One connected before that waits until its owner allows it once, at `/oauth/connections`.
+- The earlier tools stay as they are.
+
+Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
+
 <a id="2026-12-30-assistants-begin-pages"></a>
 
 ### 2026-12-30 · [Feature] Correction: assistants cannot run a shell or publish over MCP
