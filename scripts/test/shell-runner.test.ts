@@ -19,9 +19,9 @@ const root = resolve(import.meta.dirname, '../..');
 /** Two pages with an OS each, whose sessions run nothing themselves. */
 const ENGINE = `
 import './server/src/mldsa65.ts';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import './server/src/quickjs.ts';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
-import { MemoryBytesStore, QuickJsSandbox, seedStandardModules } from '@chronolog/peer-session/kernel';
+import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, sqliteProvider } from '@chronolog/peer-session/log-service';
 import { createOsFromBytes } from '@chronolog/wasm-os/browser';
 import { putBlobDag } from '@chronolog/peer-session/kernel';
@@ -39,7 +39,7 @@ async function page(env, bytes, tools, image, lanes, name) {
   const genesis = await createLog(host, { creator: owner, creatorAccountId: 'owner' });
   const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })], prefetch: false });
   const open = () => LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, builtins, prefetch: false,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), derive: { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, runLane: lane } });
+    derive: { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, runLane: lane } });
   const app = await open();
   lanes.push(lane);
   await app.sync();
