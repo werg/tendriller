@@ -168,7 +168,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
   let nextId = 1;
   const pending = new Map();
   let apps = [];
-  let selectedAppId = null;
+  let selectedPage = null;
   let hostCapabilities = {};
   // Only a host that can open a second conversation gets the button for it; Claude posts to the current one
   let opensConversations = true;
@@ -215,7 +215,7 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
       const sc = msg.params.structuredContent;
       if (sc && Array.isArray(sc.applications)) {
         apps = sc.applications;
-        if (sc.selectedApplicationId) selectedAppId = sc.selectedApplicationId;
+        if (sc.selectedPage) selectedPage = sc.selectedPage;
         renderApps();
         if (sc.feed) renderFeed(sc.feed);
         setStatus('Loaded ' + apps.length + ' connected Tendriller page(s).');
@@ -234,6 +234,13 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
     try { return raw ? JSON.parse(raw) : {}; } catch { return { raw }; }
   }
 
+  /** Run a tendril command with the read tool, and read the JSON it prints. */
+  async function command(line, page) {
+    const ran = await callTool('read', page ? { command: line, page } : { command: line });
+    if (ran.exitCode !== 0) throw new Error(ran.stderr || 'The command failed');
+    return JSON.parse(ran.stdout);
+  }
+
   async function sendToAgent(promptText, targetNew) {
     const params = {
       role: 'user',
@@ -248,9 +255,9 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
     }
   }
 
-  const labelOf = (appId) => {
-    const app = apps.find((item) => (item.applicationId || item.id) === appId);
-    return (app && (app.label || app.name)) || appId.slice(0, 12);
+  const labelOf = (page) => {
+    const app = apps.find((item) => item.pageId === page);
+    return (app && (app.label || app.name)) || page.slice(0, 12);
   };
 
   function renderApps() {
@@ -265,18 +272,18 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
       return;
     }
     for (const app of apps) {
-      const appId = app.applicationId || app.id || '';
+      const page = app.pageId || '';
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'app-btn' + (appId === selectedAppId ? ' active' : '');
+      btn.className = 'app-btn' + (page === selectedPage ? ' active' : '');
       const title = document.createElement('span');
       title.className = 'app-title';
-      title.textContent = app.label || app.name || appId.slice(0, 12);
+      title.textContent = app.label || app.name || page.slice(0, 12);
       const pill = document.createElement('span');
       pill.className = 'pill';
-      pill.textContent = app.handle ? '@' + app.handle : appId.slice(0, 8);
+      pill.textContent = app.handle ? '@' + app.handle : page.slice(0, 8);
       btn.append(title, pill);
-      btn.addEventListener('click', () => { void loadFeed(appId); });
+      btn.addEventListener('click', () => { void loadFeed(page); });
       appsEl.appendChild(btn);
     }
     reportSize();
@@ -328,9 +335,9 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
       body.textContent = String(m.text || '');
 
       box.append(head, body);
-      const own = m.authorHandle && apps.some((item) => (item.applicationId || item.id) === selectedAppId && item.handle === m.authorHandle);
-      if (canMessage && selectedAppId && m.author && m.operationId && !own && !answered.has(key)) {
-        const prompt = 'Please answer a message on my Tendriller page "' + labelOf(selectedAppId) + '" (applicationId ' + selectedAppId + '). Read the page chat with agent_feed, find the message with operationId ' + m.operationId + ' by author ' + m.author + ', and reply with agent_message, inReplyTo that message.';
+      const own = m.authorHandle && apps.some((item) => item.pageId === selectedPage && item.handle === m.authorHandle);
+      if (canMessage && selectedPage && m.author && m.operationId && !own && !answered.has(key)) {
+        const prompt = 'Please answer a message on my Tendriller page "' + labelOf(selectedPage) + '" (' + selectedPage + '). Read its chat with tendril chat read, find the message ' + m.author + ':' + m.operationId + ', and answer it with tendril chat send and --in-reply-to that message.';
         const actions = document.createElement('div');
         actions.className = 'row';
         const btnHere = document.createElement('button');
@@ -352,14 +359,14 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
     reportSize();
   }
 
-  async function loadFeed(appId) {
-    selectedAppId = appId;
+  async function loadFeed(page) {
+    selectedPage = page;
     renderApps();
-    setStatus('Loading messages from ' + labelOf(appId) + '…');
+    setStatus('Loading messages from ' + labelOf(page) + '…');
     try {
-      const feed = await callTool('agent_feed', { applicationId: appId });
+      const feed = await command('tendril chat read', page);
       renderFeed(feed);
-      setStatus('Showing the latest messages from ' + labelOf(appId) + '.');
+      setStatus('Showing the latest messages from ' + labelOf(page) + '.');
     } catch (err) {
       setStatus('Could not load the messages: ' + err.message, true);
     }
@@ -369,11 +376,11 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
     refreshBtn.disabled = true;
     setStatus('Refreshing connected Tendriller pages…');
     try {
-      const listed = await callTool('list_tendrils', {});
+      const listed = await command('tendril page connected');
       apps = Array.isArray(listed.applications) ? listed.applications : [];
-      if (!selectedAppId && apps.length) selectedAppId = apps[0].applicationId || apps[0].id || null;
+      if (!selectedPage && apps.length) selectedPage = apps[0].pageId || null;
       renderApps();
-      if (selectedAppId) await loadFeed(selectedAppId);
+      if (selectedPage) await loadFeed(selectedPage);
       else setStatus('No pages are connected yet.');
     } catch (err) {
       setStatus('Refresh failed: ' + err.message, true);

@@ -20,13 +20,13 @@ const listed = (id: string, applicationId: string, extra: Record<string, unknown
   ...extra,
 });
 
-test('the linked-account register_agent request is a plain bearer JSON-RPC call and a refusal exposes nothing private', async () => {
+test('the linked-account registration request is a plain bearer JSON-RPC call and a refusal exposes nothing private', async () => {
   const requests: { url: string | URL | Request; init: RequestInit | undefined }[] = [];
   const fetchFn: typeof fetch = async (url, init) => {
     requests.push({ url, init });
-    return Response.json({ jsonrpc: '2.0', id: 1, result: { structuredContent: { token: 'ta_' + 'a'.repeat(32), agent: { id: agent.id } } } });
+    return Response.json({ jsonrpc: '2.0', id: 1, result: { structuredContent: { exitCode: 0, stdout: JSON.stringify({ token: 'ta_' + 'a'.repeat(32), agent: { id: agent.id } }) } } });
   };
-  const result = await registerAgentThroughMcp(service, 'PRIVATE_OAUTH', { handle: 'review-fixture', publicKey: 'A'.repeat(43) }, { fetch: fetchFn });
+  const result = await registerAgentThroughMcp(service, 'PRIVATE_OAUTH', 'tendril account agent review-fixture', { fetch: fetchFn });
   assert.ok('agent' in result);
   assert.equal((result.agent as { id: string }).id, agent.id);
   assert.equal(requests[0].url, service + '/mcp');
@@ -34,7 +34,7 @@ test('the linked-account register_agent request is a plain bearer JSON-RPC call 
   assert.equal(requests[0].init?.redirect, 'error');
   assert.deepEqual(
     JSON.parse(String(requests[0].init?.body)).params,
-    { name: 'register_agent', arguments: { handle: 'review-fixture', publicKey: 'A'.repeat(43) } },
+    { name: 'manage', arguments: { command: 'tendril account agent review-fixture' } },
   );
   for (const refused of [
     Response.json({ error: { code: -32000 } }),
@@ -42,9 +42,9 @@ test('the linked-account register_agent request is a plain bearer JSON-RPC call 
     new Response('nope', { status: 403 }),
   ]) {
     await assert.rejects(
-      registerAgentThroughMcp(service, 'PRIVATE_OAUTH', {}, { fetch: async () => refused }),
+      registerAgentThroughMcp(service, 'PRIVATE_OAUTH', '', { fetch: async () => refused }),
       (error: Error & { code?: string }) =>
-        error.message === 'The linked account refused register_agent' && !error.message.includes('PRIVATE_OAUTH'),
+        error.message === 'The linked account refused to register the agent' && !error.message.includes('PRIVATE_OAUTH'),
     );
   }
 });

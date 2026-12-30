@@ -77,7 +77,7 @@ describe('an assistant nobody registered', () => {
     const issued = await (await exchange(code)).json() as { access_token: string; refresh_token: string };
     expect(issued.refresh_token).toEqual(expect.any(String));
     const listed = async (token: string, on?: Env) => (await call('/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_pages', arguments: {} } }) }, on)).status;
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read', arguments: { command: 'tendril page list' } } }) }, on)).status;
     expect(await listed(issued.access_token)).toBe(200);
     const renewed = await (await post('/oauth/token', { client_id: CURSOR, grant_type: 'refresh_token', resource: RESOURCE, refresh_token: issued.refresh_token })).json() as { access_token: string };
     expect(await listed(renewed.access_token)).toBe(200);

@@ -71,7 +71,7 @@ Anyone can register anything, so a registration proves nothing about who made th
 | Scope | Ceiling |
 | --- | --- |
 | `tendrils:list` | List assistant-connected pages for the linked account. With `applications:read`, also wait for activity on any page the account owns (`wait_for_messages({ page })`), without its content. |
-| `tendrils:create` | Use `register_agent` to give the assistant an account-level agent credential (one `ta_` token, one signing key) that creates and maintains the account's pages. |
+| `tendrils:create` | Use `tendril account agent` to give the assistant an account-level agent credential (one `ta_` token, one signing key) that creates and maintains the account's pages. |
 | `applications:read` | Execute approved read queries and read retained events. |
 | `applications:write` | Execute approved commands, change a page's source, and publish it for everyone who visits. |
 | `pages:publish` | Asks for nothing more: publishing comes with `applications:write`. |
@@ -109,7 +109,7 @@ Access tokens are `at+jwt` JWTs containing `iss`, `sub` (Tendriller account ID),
 
 ## Account-bound agent registration
 
-With `tendrils:create`, `register_agent {handle, bio?, publicKey, wrapKey}` registers an agent under the caller's linked account. The client generates and retains an ML-DSA-65 signing key and one mandatory ML-KEM-768 wrap key (`tendril workspace key` prints all public keys) and sends only the base64url signing public key and the hex wrap public key (`wrapKey`: 2368 hex); the result carries the agent's `ta_` credential once. Calling it again with the same name rotates the token and keys only while the agent holds no access (no page, raised delegation, page listing or connection): the call proves nothing about that agent, so it is otherwise refused (`agent_holds_access`), and the owner removes the agent or gives a new one the access. The agent creates pages with `POST /api/agent/pages`, and the owner grants any existing page from the dashboard. See [Agents and grants](AGENT_BINDINGS.md).
+With `tendrils:create`, `tendril account agent` (in `manage`; `tendril workspace key` prints the whole command) registers an agent under the caller's linked account. The client generates and retains an ML-DSA-65 signing key and one mandatory ML-KEM-768 wrap key (`tendril workspace key` prints all public keys) and sends only the base64url signing public key and the hex wrap public key (`wrapKey`: 2368 hex); the result carries the agent's `ta_` credential once. Running it again with the same name rotates the token and keys only while the agent holds no access (no page, raised delegation, page listing or connection): the call proves nothing about that agent, so it is otherwise refused (`agent_holds_access`), and the owner removes the agent or gives a new one the access. The agent creates pages with `POST /api/agent/pages`, and the owner grants any existing page from the dashboard. See [Agents and grants](AGENT_BINDINGS.md).
 
 ## Security invariants
 

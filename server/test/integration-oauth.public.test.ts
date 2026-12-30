@@ -1,3 +1,4 @@
+import { asLine, readBack } from './as-line';
 import { setAgentGrant } from '../src/agents';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.ts';
 import { beforeAll, expect, it, vi } from 'vitest';
@@ -210,7 +211,7 @@ interface McpValue {
   id?: string;
   message?: string;
   computerRoutes?: unknown[];
-  builtinTools?: string[];
+  tendrilCommands?: string[];
   pages?: unknown[];
   after?: string;
   ownerWrote?: boolean;
@@ -246,8 +247,10 @@ interface McpRpcBody {
   [key: string]: unknown;
 }
 async function mcpCall(settings: Env, token: string, name: string, args: Record<string, unknown> = {}) {
-  const response = await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, settings, token);
+  const asked = await asLine(name, args);
+  const response = await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/call', params: asked }, settings, token);
   const body = await response.json() as McpRpcBody;
+  if (body.result) body.result = readBack(asked, body.result);
   return { response, body, result: body.result, value: body.result.structuredContent };
 }
 
@@ -678,9 +681,7 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(Object.keys(described.value.topics)).toEqual(['notes']);
   const listed = await jsonPost('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, f.settings, issued.access_token);
   const names = ((await listed.json() as { result: { tools: { name: string }[] } }).result.tools).map(tool => tool.name);
-  expect(names).toContain('call_application_command');
-  expect(names).toContain('read_application_events');
-  expect(names).toContain('source_read');
+  expect(names).toEqual(['read', 'change', 'manage', 'tendril_guide', 'get_profile', 'open_tendriller_inbox', 'wait_for_messages']);
 
   // The owner's device gives the account its role and seals it the page key
   await hosted.keyHosted();
@@ -763,15 +764,10 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   const partly = await mcpCall(limited, issued.access_token, 'read', { command: 'tendril data query notes && tendril page show' });
   expect(partly.value).toMatchObject({ exitCode: 1, stdout: expect.stringContaining('from hosted MCP'),
     stderr: expect.stringMatching(/stopped at tendril page show: Too many requests at once\..*\(rate_limited\)\n1 of its calls ran/u) });
-  // Not offered before this server runs a page's shell
-  expect(names).not.toContain('change');
-  // On a server that does, they are listed, and a page without a shell of its own says so
+  // Where the server runs shells, a page that has none says so
   const SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, templates: async () => [], build: async () => ({ ok: true, problems: [], built: null }) };
   const shelled = { ...f.settings, SHELL_RUNNER };
   await inDO(f.page.id, d => { d.env.SHELL_RUNNER = SHELL_RUNNER; });
-  const listing = await request('/mcp', shelled, { method: 'POST', headers: { Authorization: `Bearer ${issued.access_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) });
-  expect(await listing.text()).toContain('"name":"change"');
   const shellLine = await mcpCall(shelled, issued.access_token, 'read', { command: 'ls /mnt | wc -l' });
   expect(shellLine.value, JSON.stringify(shellLine.body)).toMatchObject({ exitCode: 126, stderr: expect.stringContaining('no shell yet') });
   await inDO(f.page.id, d => { delete d.env.SHELL_RUNNER; });
@@ -836,7 +832,7 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   expect(refs.value.refs).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'refs/heads/main', sha: pushed.commitSha })]));
   const read = await call('source_read', { path: 'index.html', ref: 'main' });
   expect(read.result.isError, failure(read)).not.toBe(true);
-  expect(read.value).toMatchObject({ encoding: 'utf-8', content: '<h1>Hosted source</h1>\n' });
+  expect(read.value).toBe('<h1>Hosted source</h1>\n');
   const log = await call('source_log', { ref: 'main' });
   expect(log.value.commits.map((c: { sha: string }) => c.sha)).toEqual([pushed.commitSha]);
 
@@ -1046,9 +1042,9 @@ it('the tools that replaced a mixed one keep to their half, and a refused argume
   expect((await call('account_actions_read', { request_id: asked.value.request_id ?? asked.value.id })).result.isError, JSON.stringify(asked.value)).not.toBe(true);
   // Legacy combined `account_action` is removed; `account_action_run` requires an action
   expect((await call('account_action')).result.isError).toBe(true);
-  expect((await call('account_action_run')).value).toMatchObject({ code: 'invalid_arguments', message: expect.stringContaining('action') });
-  expect((await call('list_pages', { limit: 'many' })).result.isError).not.toBe(true);
-  expect((await call('list_tendrils', { cursor: 5 })).value).toMatchObject({ code: 'invalid_arguments', message: 'cursor: Expected string' });
+  expect((await call('account_action_run', { params: {} })).value.message).toContain('action is missing');
+  expect((await call('list_pages', { limit: 'many' })).value.message).toContain('--limit needs a number');
+  expect((await call('list_tendrils', { cursor: '' })).value).toMatchObject({ code: 'invalid_arguments' });
   expect((await call('archive_page', { page: 'aaaaaaaaaaaa' })).value).toMatchObject({ code: 'not_found', message: 'No such page' });
   expect((await call('list_pages', { colour: 'red' })).value.message).toContain('colour');
   expect((await call('no_such_tool')).value.message).toContain('tools/list');
@@ -1113,22 +1109,19 @@ it('hosted MCP discovers approved process routes, previews and commits a single 
     { name: 'page_proc_list', route: 'inspect', topic: 'procs' },
     { name: 'page_proc_deliver', route: 'send', topic: 'procs' },
   ]);
-  expect(described.value.builtinTools).not.toContain('page_proc_signal');
+  expect(described.value.tendrilCommands).toEqual(expect.arrayContaining(['os ps', 'os deliver', 'chat read']));
   await hosted.keyHosted();
   const input = { pid: 'watcher', data: 'ping' };
-  const preview = await call('page_proc_deliver', { input });
-  expect(preview.value, JSON.stringify(preview.body)).toMatchObject({ preview: true, route: 'send', accepted: true });
   expect((await call('page_proc_list')).value.value).toEqual([]);
   const denied = await call('page_proc_signal', { input: { pid: 'watcher', signal: 'SIGTERM' } });
   expect(JSON.stringify(denied.body)).toContain('operation_not_approved');
   // A tool that names its own topic, command or SQL reaches past the approved routes: refused,
-  // and describe_application does not offer it
-  for (const name of ['page_tool_run', 'page_build', 'query_sql', 'list_conflicts', 'read_application_events', 'source_refs', 'source_commit'])
-    expect(described.value.builtinTools, name).not.toContain(name);
+  // and `page show` does not offer it
+  for (const name of ['os signal', 'os tool', 'data sql', 'data conflicts', 'data events', 'source refs', 'source commit'])
+    expect(described.value.tendrilCommands, name).not.toContain(name);
   const raw: [string, Record<string, unknown>][] = [
     ['page_tool_run', { topic: 'procs', command: 'deliver', input: { pid: 'raw', data: 'unapproved' }, preview: false }],
     ['page_tool_run', { topic: 'procs', command: 'signal', input: { pid: 'watcher', signal: 'SIGTERM' } }],
-    ['page_build', {}],
     ['query_sql', { sql: 'SELECT 1' }],
     ['list_conflicts', {}],
     ['read_application_events', {}],
@@ -1242,12 +1235,12 @@ it('wait_for_messages live long-polls without MCP tasks, and runs as a task with
   await w.ownerWrites();
   const woke = await longPollPromise;
   expect(woke.result.isError).toBe(false);
-  expect(woke.result.structuredContent).toMatchObject({ applicationId: w.applicationId, pageId: w.f.page.id, ownerWrote: true });
+  expect(woke.result.structuredContent).toMatchObject({ pageId: w.f.page.id, ownerWrote: true });
   const afterFirst = woke.result.structuredContent.after as string;
   expect(afterFirst).not.toBe(start);
 
   // With MCP tasks: a working task, no content
-  const made = await w.wait({ applicationId: w.applicationId, after: afterFirst });
+  const made = await w.wait({ page: w.f.page.id, after: afterFirst });
   expect(made.response.status).toBe(200);
   expect(made.result).toMatchObject({ resultType: 'task', status: 'working', ttlMs: null, pollIntervalMs: 5000 });
   expect(made.result.content).toBeUndefined();
@@ -1272,10 +1265,10 @@ it('wait_for_messages live long-polls without MCP tasks, and runs as a task with
   expect(done.result).toMatchObject({ resultType: 'complete', taskId, status: 'completed', ttlMs: null });
   expect(done.result.pollIntervalMs).toBeUndefined();
   expect(done.result.result.isError).toBe(false);
-  expect(done.result.result.structuredContent).toMatchObject({ applicationId: w.applicationId, pageId: w.f.page.id, ownerWrote: true });
+  expect(done.result.result.structuredContent).toMatchObject({ pageId: w.f.page.id, ownerWrote: true });
   const text = done.result.result.content[0].text as string;
   expect(text).toContain(`(${w.f.page.id})`);
-  expect(text).toContain(`applicationId: "${w.applicationId}"`);
+  expect(text).toContain(`page: "${w.f.page.id}"`);
   expect(text).toContain('tendril chat read');
   expect(text).toContain('wait_for_messages');
   expect(text).not.toContain('secret owner text');
@@ -1292,8 +1285,8 @@ it('wait_for_messages live long-polls without MCP tasks, and runs as a task with
 
   // Calling wait_for_messages with an older cursor after the owner already wrote completes immediately without creating a task
   const caughtUp = await w.wait({ after: afterFirst });
-  expect(caughtUp.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { applicationId: w.applicationId, pageId: w.f.page.id, ownerWrote: true, after: next } });
-  expect(caughtUp.result.content[0].text).toContain(`applicationId: "${w.applicationId}"`);
+  expect(caughtUp.result).toMatchObject({ resultType: 'complete', isError: false, structuredContent: { pageId: w.f.page.id, ownerWrote: true, after: next } });
+  expect(caughtUp.result.content[0].text).toContain(`page: "${w.f.page.id}"`);
 
   // Waiting again after the returned cursor: working until the next owner write
   const again = await w.wait({ after: next });
@@ -1301,7 +1294,7 @@ it('wait_for_messages live long-polls without MCP tasks, and runs as a task with
   expect((await w.get(again.result.taskId)).result.status).toBe('working');
   // From the old cursor without tasks, the owner's write is already there
   const old = await w.wait({ after: afterFirst, timeoutSeconds: 0 }, { tasks: false });
-  expect(old.result.structuredContent).toMatchObject({ applicationId: w.applicationId, ownerWrote: true });
+  expect(old.result.structuredContent).toMatchObject({ pageId: w.f.page.id, ownerWrote: true });
   expect(old.result.content[0].text).toContain('tendril chat read');
   await w.ownerWrites();
   expect((await w.settle(again.result.taskId)).result.status).toBe('completed');
@@ -1374,7 +1367,7 @@ it('wait_for_messages works even before the page owner first opens a new page lo
   const done = await rpc('tasks/get', { taskId });
   expect(done.result).toMatchObject({
     resultType: 'complete', taskId, status: 'completed',
-    result: { isError: false, structuredContent: { applicationId: f.page.application.id, pageId: f.page.id, ownerWrote: true } },
+    result: { isError: false, structuredContent: { pageId: f.page.id, ownerWrote: true } },
   });
   expect(done.result.result.structuredContent.after).not.toBe('AAAAAAAA');
 });
@@ -1534,7 +1527,7 @@ it('MCP Events: a message for the assistant on a private page posts one signed e
   expect(rest).toEqual([]);
   expect(first!.body).toEqual({
     eventId: expect.stringMatching(/^evt_[0-9a-f]{32}$/u), name: 'page.message', timestamp: expect.any(String),
-    data: { applicationId: e.applicationId, kind: 'message' }, cursor: null,
+    data: { applicationId: e.applicationId, page: e.f.page.id, kind: 'message' }, cursor: null,
   });
   expect(first!.headers.get('webhook-id')).toBe(first!.body.eventId);
   expect(first!.headers.get('x-mcp-subscription-id')).toBe(made.result.id);
@@ -1562,7 +1555,7 @@ it('MCP Events: with central access off, any write by a person wakes the assista
   await inDO(e.f.page.id, d => d.db.set('central_access', { state: 'off' }));
   expect((await e.rpc('events/subscribe', e.subscription())).result).toBeDefined();
   await e.write('notes', 'putNote', { id: 'n1', text: 'secret note' });
-  expect((await e.events()).map(hook => hook.body.data)).toEqual([{ applicationId: e.applicationId, kind: 'write' }]);
+  expect((await e.events()).map(hook => hook.body.data)).toEqual([{ applicationId: e.applicationId, page: e.f.page.id, kind: 'write' }]);
   const answer = () => mcpCall(e.f.settings, e.issued.access_token, 'call_application_command', { applicationId: e.applicationId, operationId: 'answer-1',
     command: 'agentMessage', input: { channel: 'chat', to: [], text: 'an answer' } });
   // With central access off its keys come from a device of the owner; without them nothing it writes would leave the call
@@ -1679,18 +1672,17 @@ it('a linked connection waits on any page the account owns, with no per-page con
   await w.ownerWrites();
   expect((await wait({ page, after, timeoutSeconds: 0 }, { tasks: false })).result.structuredContent).toMatchObject({ status: 'activity', ownerWrote: true });
   // The connection that takes part in the page keeps its full wait when it names the page
-  expect((await w.wait({ page, timeoutSeconds: 0 }, { tasks: false })).result.structuredContent).toMatchObject({ applicationId: w.applicationId, pageId: page });
+  expect((await w.wait({ page, timeoutSeconds: 0 }, { tasks: false })).result.structuredContent).toMatchObject({ pageId: page, messages: expect.any(Array) });
 
   // It learned nothing else: it is no participant and holds no keys
-  expect((await call('agent_feed', { applicationId: w.applicationId })).result.isError).toBe(true);
-  expect((await call('agent_message', { applicationId: w.applicationId, text: 'hello' })).result.isError).toBe(true);
+  expect((await call('read', { page, command: 'tendril chat read' })).result.isError).toBe(true);
+  expect((await call('change', { page, command: 'tendril chat send hello' })).result.isError).toBe(true);
   expect(await inDO(page, d => d.db.all('SELECT grant_id FROM mcp_connections').length)).toBe(1);
 
   // The task belongs to its grant and cannot pass for a connected one
   const next = (await wait({ page })).result.taskId as string;
   expect((await w.get(next)).error?.code).toBe(-32602);
   expect((await w.get(next.replace(/^tw2/u, 'tw1'), token)).error?.code).toBe(-32602);
-  expect((await wait({ page, applicationId: w.applicationId })).result.isError).toBe(true);
   // Somebody else's page is not there; a page that changes hands ends the wait
   const foreign = await create();
   expect((await wait({ page: foreign.id })).result.content[0].text).toContain('page_not_owned');

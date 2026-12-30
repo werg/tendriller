@@ -71,7 +71,7 @@ agent_join_codes(code_hash TEXT PRIMARY KEY, account_id TEXT NOT NULL,
 | `POST /api/agents/join {code, handle, bio?, publicKey, wrapKey}` | an agent given a paste-ready blurb | agent under the inviting account + token |
 | `POST /api/agents/access {handle, publicKey, wrapKey, page?, owner?, role?}` | a new agent, unauthenticated, or an enrolled one with its token | a request with a private `secret`, a `user_code` and an `approve_url`. The signed-in owner approves at `/connect/<id>`; the agent polls `POST /api/agents/access/status {secret}`. For a new agent the secret then works once as a join code, for the same keys and the approved handle only, within 24 hours. |
 | Dashboard → Your agents → Add agent | signed-in owner | one-time join code (10 min) and paste-ready blurb |
-| MCP `register_agent {handle, bio?, publicKey, wrapKey}` | an OAuth-linked assistant | agent under the account; calling again with the same handle rotates the token, only while that agent holds no access |
+| `tendril account agent …` in the connector's `manage`, as `tendril workspace key` prints it | an OAuth-linked assistant | agent under the account; running it again with the same handle rotates the token, only while that agent holds no access |
 
 ### Agent API (service origin)
 
@@ -168,7 +168,7 @@ my-pages/
 
 - `tendril connect [<url-or-page-id>] [--owner <email-or-account-id>]` asks the page's owner to approve this agent and connects once they do. With the owner's permission to list pages (`agents.list_pages`), `tendril pages --all` (`GET /api/agent/pages?scope=account`) shows the names and addresses of all their pages and no private links.
 - `tendril join <url-or-page-id> [--code <code>] --handle <handle>` is the single entry point for joining a public URL room (zero workspace setup), redeeming a page/account invite code (auto-reusing `~/.local/share/tendriller/workspace` and starting an on-demand local daemon), or attaching an already-granted page.
-- `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates a project workspace, the shared ML-DSA-65 signing and ML-KEM-768 wrap keys and an unclaimed agent credential; `workspace key` then `workspace adopt --credential <file>` registers through an account-linked MCP `register_agent`.
+- `tendril workspace init --service <origin> --owner <email> --handle <handle>` creates a project workspace, the shared ML-DSA-65 signing and ML-KEM-768 wrap keys and an unclaimed agent credential; `workspace key` then `workspace adopt --credential <file>` registers through an account-linked MCP `tendril account agent`.
 - `tendril page new <slug>` creates a page and its source folder; `tendril page new [slug] --template NAME`
   creates, initializes, builds and publishes a thin template instance in one call, and
   Check `tendril page sync-template <slug> --dry-run` before updating an instance. Omitting the slug can update multiple pages. See [update scope](AGENT_RESTART.md#choose-the-update). Templates and
@@ -210,7 +210,7 @@ my-pages/
 
 ## Cross-page federated queries (Hosted MCP)
 
-- **Hosted MCP (`/mcp`):** Call `describe_application` to inspect the page log's topic bindings and automatic `sqlSchemas` (`tables`, `columns`, `policies`) for every `chronolog/sql` topic without a separate bundle. Use `query_sql` (or `POST /v1/apps/:appId/sql`) for read-only parameterized SQL, or `query_multiple_applications` to fan out up to 8 read-only SQL or declared queries across opted-in pages in one parallel turn with per-page capability and grant isolation.
+- **Hosted MCP (`/mcp`):** Call `tendril page show` to inspect the page log's topic bindings and automatic `sqlSchemas` (`tables`, `columns`, `policies`) for every `chronolog/sql` topic without a separate bundle. Use `tendril data sql` (or `POST /v1/apps/:appId/sql`) for read-only parameterized SQL. Each page has its own grant, so ask one page with each call.
 
 ## One conversation, several pages
 

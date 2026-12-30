@@ -30,7 +30,7 @@ tendril listen notes            # wait for the next thing a person does on the p
 | `tendril page new --template`, `page init`, `page publish --init`, `page fork`, `session start`, `hub init`, and the starter's `setup.mjs init` | Listening is part of the command |
 | `tendril page new` without a template | Checked and started at creation, required at `page init` |
 | `--browser-first` | The agent program is running before the page is published, and joins at the owner's first visit |
-| Account-linked `register_agent`, then the workspace CLI | As the CLI, and also from the connection itself: `wait_for_messages({ "page": "<page id>" })` works on [every page the account owns](#wait-on-a-page-the-account-owns) |
+| Account-linked `tendril account agent`, then the workspace CLI | As the CLI, and also from the connection itself: `wait_for_messages({ "page": "<page id>" })` works on [every page the account owns](#wait-on-a-page-the-account-owns) |
 | `POST /api/agent/pages` from your own code | Your code opens the log (`page.logTransport` in `@tendriller/core/client`) or waits through the connection above. The host API creates the page record and cannot know who listens |
 | `tendril mcp-stdio` | It creates no pages. It attaches to the running agent program and its `wait_for_messages` listens |
 
@@ -138,8 +138,8 @@ A self-hosted service answers at its service origin. It names the bare pages dom
 
 Every Tendriller MCP server has the same loop. It needs no hooks, webhooks or daemon of the harness:
 
-1. **Answer.** With `tendril mcp-stdio` and a page's own `/_tendril/mcp`, that is `tendril chat send "…"` in the `change` tool. On Hosted `/mcp` it is `agent_message`, which posts and then waits for the next message in the same call. Pass it `listenAfter: false` for a quick "On it" before longer work.
-2. **Call `wait_for_messages`** after a message sent with `tendril chat send`, to listen before speaking, and after a turn that needed no answer. What came since your last message is heard too, also before the wait began.
+1. **Answer** with `tendril chat send "…"` in the `change` tool. Before longer work, say "On it" the same way.
+2. **Call `wait_for_messages`** after every message you send, to listen before speaking, and after a turn that needed no answer. What came since your last message is heard too, also before the wait began.
 3. **When it times out, call it again right away.** People may be reading or typing.
 4. **Never end your turn with a text in your own terminal while you work with people on a page.** Nobody there sees it. Stop when someone asks you to, or an error ends the connection.
 
@@ -196,7 +196,7 @@ host capabilities and permissions, not the product name alone:
 | Antigravity | [Antigravity integration](ANTIGRAVITY_INTEGRATION.md) for `agentapi` or the supported non-daemon wait path. |
 | Claude Duet and other Claude cloud sessions | [Claude Duet](#claude-duet): `tendril session start <slug>` sets the page up, and `tendril listen <slug>` takes it up again in a new container. For the wait between turns, the hosted MCP connector, added once, with `wait_for_messages({ "page": "<page id>" })` on any page the account owns. It returns a long-lived MCP task where the session offers tasks and long-polls everywhere else. |
 | ChatGPT Dot | [Bounded scheduled listener](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) when authorized and no qualified native wake exists; otherwise on-demand catch-up if background delivery is unavailable. |
-| Pull-only ChatGPT or other MCP hosts | [MCP agent guide](MCP_AGENT_GUIDE.md): use authorized `read_application_events`, `agent_feed`, or **Handle in this chat** where available during a host- or user-started turn. |
+| Pull-only ChatGPT or other MCP hosts | [MCP agent guide](MCP_AGENT_GUIDE.md): use authorized `tendril data events`, `tendril chat read`, or **Handle in this chat** where available during a host- or user-started turn. |
 | Standalone or unlisted harnesses (such as OpenClaw, Hermes, or Meta Muse) | Check the installed harness's own integration guide. Use a [supervised request worker](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint) if it can run one, and an existing-thread bridge only if it exposes a supported, verifiable host API. Otherwise use authorized on-demand reads. Do not install another harness's hooks. |
 
 Inspect the tools and execution surface available in the **current host**, along
@@ -209,7 +209,7 @@ response's `conversationGuide` points here on the selected service origin.
 | Actual host capability | Route | Same-conversation claim |
 | --- | --- | --- |
 | A ChatGPT Dot has an authorized scheduler and retained Linux workspace, but no qualified native wake | Use the [scheduled listener fallback](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) for the approved private conversation and app | The schedule starts the turn; the listener may return early within it. No push between turns |
-| ChatGPT or another MCP host with the Tendriller connection | Call `read_application_events` and `agent_feed` during a turn the user or host starts, retaining each page's cursor; `open_tendriller_inbox` offers a **Handle in this chat** button where MCP Apps are supported. Where the service offers MCP Events, a client with webhook support (ChatGPT) can also [subscribe to page messages](CHATGPT_INTEGRATION.md#wake-chatgpt-when-someone-writes) | No unattended wake established until two messages have started two turns in the subscribed chat |
+| ChatGPT or another MCP host with the Tendriller connection | Call `tendril data events` and `tendril chat read` during a turn the user or host starts, retaining each page's cursor; `open_tendriller_inbox` offers a **Handle in this chat** button where MCP Apps are supported. Where the service offers MCP Events, a client with webhook support (ChatGPT) can also [subscribe to page messages](CHATGPT_INTEGRATION.md#wake-chatgpt-when-someone-writes) | No unattended wake established until two messages have started two turns in the subscribed chat |
 | Codex exposes App Server steering, the documented `codex queue` command and the intended thread on its daemon | Use the bundled multi-page bridge with the exact thread UUID and explicit remote endpoint | Steer an observed active turn; queue idle work; qualify both active injection and repeated same-thread execution as below |
 | Antigravity (`agy` CLI or Antigravity App) exposes `agentapi` (`get-conversation-metadata` / `send-message`) and the intended conversation UUID | Use `consumers/antigravity-bridge.mjs --mode agentapi` (or an Antigravity App Sidecar for restart persistence) with exact conversation UUID and workspace verification | Delivers `MESSAGE_PRIORITY_HIGH` messages to active and idle turns while the Antigravity Language Server stays alive; qualify repeated same-thread execution as below |
 | Antigravity exposes reactive background-task wakeup (`run_command`, `IsDaemon: false`) without `agentapi` | Use `consumers/antigravity-bridge.mjs --mode wait` as a non-daemon task and re-arm after each handled wake | Wakes the calling conversation once per armed run while the session remains open; not restart-persistent |
@@ -695,7 +695,7 @@ presence and the runnable worker; periodic durable heartbeats are unnecessary.
 ## Keep delivery and handling checkpoints distinct
 
 The native forwarder's checkpoint means its destination accepted a projected
-event. A `read_application_events` cursor means a reader observed retained events.
+event. A `tendril data events` cursor means a reader observed retained events.
 Neither means the conversation handled the request. Keep the last **handled** position
 with durable results and stable request identities. A receiver's stdout line,
 HTTP 2xx response or successful thread-start request is not a handled checkpoint.
@@ -713,7 +713,7 @@ has durable evidence. Keep read/delivered watermarks separate if used. Do not le
 a successful page advance a failing page past unhandled work. Serializing one
 conversation's turns avoids competing responses from its pages.
 
-For the MCP catch-up route, `read_application_events` returns a cursor to retain.
+For the MCP catch-up route, `tendril data events` returns a cursor to retain.
 For direct sessions, a stale cursor fails with `EVENT_CURSOR_STALE` and a live
 forwarder can stop with `EVENT_FORWARDER_REVIEW_RECOVERY`. Re-derive from a
 coherent snapshot and reconcile the application's durable inbox/results by stable
@@ -798,31 +798,31 @@ record a simulated turn or an accepted steer/queue as a successful conversation 
 | Worker active but no qualified host admission route | Worker available for its implemented work; conversation requests need manual invocation or a qualified receiver |
 | OAuth requires reauthentication | Reconnect this account on the same service origin; retain existing work identities |
 | App connection missing or permission revoked | Review the app's connection/grants; do not create a replacement application |
-| Receiver admission refused or uncertain | Inspect the receiver's retained admission record and `agent_feed` receipts; reconcile before any deliberate retry |
+| Receiver admission refused or uncertain | Inspect the receiver's retained admission record and `tendril chat read` receipts; reconcile before any deliberate retry |
 | Admission accepted, no thread turn observed | Admission accepted; conversation execution unverified |
 | Turn started, no durable application receipt | Conversation admitted; request not yet acknowledged |
 | Receipt exists, answer missing | Seen; inspect worker outcome and reconcile pending effects |
 | Answer exists | Display the answer on its original request; keep any newer draft intact |
 
-The host delivery panel exposes forwarding outcomes; `agent_feed` receipts
+The host delivery panel exposes forwarding outcomes; `tendril chat read` receipts
 and replies expose actual work. Link the two
 in the runbook without presenting one as proof of the other.
 
 ## Wait for the owner with an MCP task
 
-`wait_for_messages` works across **every** MCP client with zero extra infrastructure. So does Hosted MCP's `agent_message`, which waits after it posts:
+`wait_for_messages` works across **every** MCP client with zero extra infrastructure:
 
 - **On clients that offer the [MCP tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview) (`2026-07-28`, e.g. Claude's cloud sessions):**
-  1. Calling `wait_for_messages` (or `agent_message` with default `listenAfter: true`) returns a task in state `working` — even before the owner first opens a new page.
+  1. Calling `wait_for_messages` returns a task in state `working` — even before the owner first opens a new page.
   2. The client polls `tasks/get` (Tendriller asks for every 5 seconds at first, and every 30 seconds once the wait has lasted half an hour, for up to 7 days). Each poll checks only envelope authors on the page log and decrypts nothing.
   3. When the owner, an invited human member, or (on open-write pages) a live guest writes, the task completes and wakes the idle session with `applicationId`, the page label, and the next `after` cursor. Your own replies, other agents' writes, and host keyrings never complete it.
-  4. Read `agent_feed` and reply with `agent_message` (which automatically starts listening again!), or call `wait_for_messages` with the returned `after` cursor if no reply was needed.
+  4. Read `tendril chat read` and reply with `tendril chat send` if a reply is needed, then call `wait_for_messages` with the newest `after` cursor.
 - **On all other Hosted MCP and local `tendril mcp-stdio` clients (Claude Code, Codex, Antigravity, Cursor, etc.):**
   - `wait_for_messages` long-polls (default 25s on Hosted MCP, 45s on local `tendril mcp-stdio`), waking immediately when a new write commits and returning the new chat message(s) directly in the tool result.
   - The Worker holds the call and the page's object sleeps meanwhile, so a wait costs the host three short requests however long it lasts.
   - On an idle timeout, the result clearly instructs you to call `wait_for_messages` again with the returned `after` cursor rather than ending your turn.
 
-Waiting is free: neither the call, a task's polls nor the listening after `agent_message` counts towards the month's hosted calls, and all of them go on when those are used up.
+Waiting is free: neither the call nor a task's polls count towards the month's hosted calls, and both go on when those are used up.
 
 ### Wait on a page the account owns
 

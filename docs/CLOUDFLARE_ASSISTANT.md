@@ -20,7 +20,7 @@ service access to the private topics included in that OAuth grant. The public
   tokens, encrypted under the Worker's own `OAUTH_SIGNING_JWK` secret. A host
   operator holding that secret could therefore unwrap the grant's keys.
 - **Which pages an assistant may use** (`server/src/assistant-access.ts`):
-  - A page that an assistant made with `create_page`: every assistant connected to
+  - A page that an assistant made with `tendril page new`: every assistant connected to
     the owner's account, those connected later too.
   - The owner's other pages: their choice at sign-in, per assistant. **All my
     pages** covers every page of theirs, new ones included. **Only pages I pick**
@@ -63,7 +63,7 @@ service access to the private topics included in that OAuth grant. The public
   It gets no such right when it only reads, when its owner chose the commands it may run, where several
   people confirm who owns or administers the page, or where the page has a role of its own named `publisher` with other rights. The sign-in screen says that changing includes publishing. A
   connection made before it said so (`may_publish = 0`) waits until its owner allows it at `/oauth/connections`.
-- **A new page** that an assistant made begins with its first `source_commit`, which has the page's `tendril.json`, or with
+- **A new page** that an assistant made begins with its first commit (`tendril source commit`), which has the page's `tendril.json`, or with
   `tendril page start` (`server/src/hosted-page-log.ts`). The connection's device makes the page's log and hands it to the owner's account in
   the log's first fact, with the keys sealed for the host's central access and the owner's Home. It gives the source and
   the releases their programs, and is a writer from then on. The page's other topics get their programs, and the page
@@ -76,23 +76,22 @@ service access to the private topics included in that OAuth grant. The public
   and zeroes the keys in `finally`.
 - **Commands and queries:** The owner's device (or an agent that manages the page)
   states the app's definition (`_tendril/log/definition`); hosted MCP routes
-  `call_application_command` and `query_application` through it.
+  `tendril data run` and `tendril data query` through it.
 - **Revocation:** Disconnecting the page deletes the sealed seed and the device
   state, so no call can act as the connection; the owner's devices then remove the
   account's devices from the log, which rotates the page key. Revoking the OAuth
   grant on `/connections` invalidates the token; also disconnect the page so the
   roster and key rotation follow.
-- **Not on the page log yet:** `query_as_of`, `propose_sql_branch` and
-  `audit_verifications` are not advertised and answer `mcp_tool_unported`;
-  run them on a local peer (`tendril mcp-stdio`).
+## The tools
 
-## Command tools (listed where the shell runs)
+`/mcp` has six tools: `read`, `change`, `manage`, `wait_for_messages`, `tendril_guide` and `open_tendriller_inbox`
+(`server/src/mcp-tool-list.ts`). ChatGPT also gets `tendril account show`, from which it reads the linked account.
 
 `read`, `change` and `manage` take a line of shell with `tendril` as one of its commands
-(`server/src/mcp-commands.ts`): `rg -l TODO /src | wc -l`, `tendril data query items | jq length`. The `tendril`
-commands are one table, `contract/tendril-commands.ts`; each belongs to one of the three tools, and calls the tool behind
-it with that tool's own scopes, rights and limits. `server/test/mcp-commands.public.test.ts` fails when a listed tool has
-neither a command nor a reason.
+(`contract/command-line.ts`): `rg -l TODO /src | wc -l`, `tendril data query items | jq length`. The `tendril`
+commands are one table, `contract/tendril-commands.ts`; each belongs to one of the three tools, and runs the operation behind
+it with that operation's own scopes, rights and limits. `server/test/mcp-commands.public.test.ts` fails when an operation has
+neither a command nor a reason. No operation is a tool of its own: a call of one is answered with the command to send.
 
 `manage` also has the commands that let people in or cannot be undone, where a flag decides it
 (`page new --public-read`, `os take-back --confirmed`). A line may hold 24 `tendril` commands and stretches of shell between them. A part that the
@@ -101,11 +100,11 @@ that it is not sent again.
 
 The rest of the line runs in the page's own Chronolog OS shell, cut out at the line's top level
 (`contract/shell-line.ts`). `change` keeps what it writes; `read` and `manage` do not. Such a run needs the
-connection's raw read right, or raw write right to keep anything, as `page_vfs_read` and `page_vfs_write` do.
+connection's raw read right, or raw write right to keep anything.
 
 - **Where it runs:** in a Worker of its own, the `SHELL_RUNNER` binding (`server/src/shell/runner.ts`,
   `scripts/shell-programs.ts`, deployed with `server/wrangler.shell.jsonc`), because a Worker compiles no WebAssembly at run time and the shell's memory must not be a
-  page's. `/mcp` lists the three tools only where that binding is set. Without it a line can hold `tendril`
+  page's. Where that binding is not set, a line can hold `tendril`
   commands only, and one with anything else is refused before any of it runs.
 - **What it has:** the shell with its own commands (`ls`, `cat`, `find`, `sort`, `git`, `tar` and others) and grep, sed,
   awk, diff, cmp, patch, jq, rg, fd, tree, gzip, zip, unzip, base64, xxd and which. A page's other programs, Python,
@@ -135,7 +134,7 @@ connection's raw read right, or raw write right to keep anything, as `page_vfs_r
 
 ## Guides and conversation delivery
 
-Call `tendril_guide` with `topic: "start"` for the [MCP workflow](MCP_AGENT_GUIDE.md), `topic: "build"` to create a new app, or `topic: "connect"` to read this guide inside MCP. An empty `list_tendrils` means no assistant-connected apps exist for the linked account, not a missing plugin. All links use the connected `serviceOrigin`. For replies after this turn ends,
+Call `tendril_guide` with `topic: "start"` for the [MCP workflow](MCP_AGENT_GUIDE.md), `topic: "build"` to create a new app, or `topic: "connect"` to read this guide inside MCP. An empty `tendril page connected` means no assistant-connected apps exist for the linked account, not a missing plugin. All links use the connected `serviceOrigin`. For replies after this turn ends,
 read `topic: "conversation"` and follow [same-conversation delivery](CONVERSATION_DELIVERY.md).
 For Codex, additionally verify active-turn steering when a request arrives while
 the conversation is running; plain queued delivery waits until that turn ends.
@@ -149,28 +148,7 @@ and the hosted MCP participant do not establish a running request worker.
   **QuickJS-NG WASM** sandbox with no host or network access.
 - **SQL apps (`chronolog/sql` + `sqlite-cas.wasm`):** SQL topics materialize over a
   4 KiB Merkle-paged **SQLite-CAS** VFS (FTS5, `sqlite-vec`, write RLS); hosted MCP
-  finds them by their schema query for `describe_application` and `query_sql`.
-
-## Available MCP tools
-
-- `register_agent` — Register a new workspace agent (`{ handle, bio?, publicKey, wrapKey }`;
-  `wrapKey` is the agent's mandatory ML-KEM-768 public key, 2368 lowercase hex) for your signed-in account.
-- `list_tendrils` — List the pages this OAuth grant may use and why (`access`), including
-  their `@handle`, `isPrimary`, and roster.
-- `describe_application` — Inspect the stated commands and queries, the page's
-  bound topics and SQL schemas, hosted participant metadata, and the agent roster.
-- `agents_list` — Inspect all workspace and hosted MCP agents on a page.
-- `query_application` / `call_application_command` — Run declared queries and
-  idempotent commands (with a stable `operationId`).
-- `agent_message` / `agent_feed` — Participate directly in the page's
-  multi-agent chat and backchannel (`channel: 'chat' | 'agents'`).
-- `read_application_events` — Catch up on the page's final commands in authored
-  order, then the ones not final yet (`final: false`), with author, time, topic,
-  command, input and outcome, from a retained cursor.
-- `inspect_application_operation` — Inspect an operation's stored, materialized
-  and finalized state.
-- `query_sql` / `list_conflicts` — Read-only SQL and the conflicts inbox of a
-  `chronolog/sql` topic.
+  finds them by their schema query for `tendril page show` and `tendril data sql`.
 
 ## Browser & workspace sync
 

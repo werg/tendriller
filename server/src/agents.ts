@@ -941,7 +941,7 @@ async function disconnectAgent(env: Env, agentId: string, reason: string): Promi
 }
 
 /**
- * MCP `register_agent`: an OAuth-linked assistant registers a workspace agent with a self-chosen
+ * `tendril account agent` over MCP: an OAuth-linked assistant registers a workspace agent with a self-chosen
  * `@handle`, optional `bio`, and signing key. Re-registering the handle of an agent that holds no access rotates its token and keys.
  */
 export async function registerAccountAgent(env: Env, accountId: string, rawHandle: unknown, rawKey: unknown, rawWrapKey: unknown, rawBio?: unknown) {
@@ -970,7 +970,7 @@ export async function registerAccountAgent(env: Env, accountId: string, rawHandl
       SELECT ?,?,NULL,?,?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM agents WHERE account_id=? AND revoked_at IS NULL) < ? RETURNING id`)
       .bind(row.id, accountId, handle, bio, hash, publicKey, wrapKey, now, now, accountId, effectiveCap).first();
   } catch (error) {
-    if (String(error).includes('UNIQUE')) throw new HttpError(409, 'agent_handle_in_use', 'Retry register_agent; another registration used this handle concurrently.');
+    if (String(error).includes('UNIQUE')) throw new HttpError(409, 'agent_handle_in_use', 'Try again; another registration used this handle concurrently.');
     throw error;
   }
   if (!inserted) {

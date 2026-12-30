@@ -2,7 +2,7 @@
  * Shared agent connect-and-listen loop contract (`agent-listen`).
  *
  * Single source of truth for Hosted `/mcp`, page-scoped public MCP, and local
- * `tendril mcp-stdio` so every agent surface shares the exact same `listenAfter`
+ * `tendril mcp-stdio` so every agent surface shares the exact same
  * default, continuation prompts, message extraction, and MCP `initialize`
  * instructions with zero drift.
  *
@@ -45,26 +45,6 @@ export function clampListenSeconds(value: unknown, defaultSeconds: number, maxSe
 }
 
 /**
- * Decide whether an `agent_message` call should keep listening after posting.
- * Defaults to `true` on user-visible `chat` turns where a reply is expected,
- * matching the proven reply-then-listen loop so agents never silently drop out
- * after saying hello or answering once.
- */
-export function shouldListenAfter({
-  listenAfter,
-  channel = 'chat',
-  expectReply = true,
-}: {
-  readonly listenAfter?: unknown;
-  readonly channel?: string;
-  readonly expectReply?: unknown;
-} = {}): boolean {
-  if (listenAfter === false) return false;
-  if (listenAfter === true) return true;
-  return channel !== 'agents' && expectReply !== false;
-}
-
-/**
  * Canonical MCP server `initialize.instructions` describing the ONE live
  * conversation loop for the given surface (`'hosted'` or `'stdio'`).
  */
@@ -74,11 +54,12 @@ export function listenLoopInstructions(surface: 'hosted' | 'stdio' = 'hosted'): 
   // assistant and its user, as connector directories require. `tendril mcp-stdio` is the agent's own tool
   if (surface === 'hosted') return [
     'Tendriller hosts pages: small web apps that people and agents use together.',
-    '`list_pages` lists every page of the linked account. `list_tendrils` lists the pages connected to this assistant, and `describe_application` shows what one of them lets it read and change.',
+    '`read`, `change` and `manage` take a line of shell for a page, with `tendril` as one of its commands. `read` changes nothing, `change` keeps what the line writes, and `manage` deletes something or decides who gets in.',
+    '`tendril help` lists the commands, `tendril page list` the pages of the linked account, `tendril page connected` those this assistant may use, and `tendril page show` what one of them holds.',
     '`tendril_guide` has the documentation, including how to build a page.',
-    `\`agent_message\` posts in a connected page's chat and then waits for the next message. \`${waitTool}\` waits without posting. Both return when a person writes or the time runs out, and another call goes on from there, for as long as the user wants the assistant on the page.`,
-    'On a page with several agents, `agents_list` shows the primary one, which answers general messages. The others answer when a message names their @handle.',
-    'Calling a command again with the same `operationId` does not run it twice.',
+    `\`tendril chat send\` posts in a page's chat, and \`${waitTool}\` returns the next messages. Another call goes on from there, for as long as the user wants the assistant on the page.`,
+    'On a page with several agents, `tendril people agents` shows the primary one, which answers general messages. The others answer when a message names their @handle.',
+    'Running a command again with the same `--operation-id` does not write twice.',
   ].join(' ');
   return [
     'Three tools take a line of shell for a page: `read` changes nothing, `change` keeps what the line writes, and `manage` makes or deletes something or decides who gets in. The page’s own shell has its files, and `tendril` commands do the rest: `tendril help` lists them, `tendril pages` the pages of the workspace, and `tendril page show` what a page holds.',
@@ -208,7 +189,7 @@ export interface FormatListenTextOptions {
   readonly after?: string | null;
   readonly elapsedSeconds?: number;
   readonly waitTool?: string;
-  /** For the connector whose `agent_message` posts and then waits. Any other server posts with `tendril chat send`. */
+  /** For the connector, whose texts describe the tools and leave what to do to the assistant and its user. */
   readonly plain?: boolean;
 }
 
@@ -237,7 +218,7 @@ export function formatListenText({
       '',
       transcript,
       '',
-      `\`agent_message\` answers, and then waits for the next message. \`${waitCall}\` waits without answering.`,
+      `\`tendril chat send "…"\` in the change tool answers. \`${waitCall}\` waits for the next message.`,
     ].join('\n');
     return [
       `New message(s) on ${pageLabel} (${messages.length}):`,
@@ -285,11 +266,3 @@ export function formatOwnedWaitText({
   ].join('\n');
   return `(No one has written on ${label} in ${Math.max(0, Math.round(elapsedSeconds))}s. You are still listening.)\nCall \`${again}\` again to keep listening.`;
 }
-
-/** A message that was sent, and what the wait after it heard. */
-export const formatReplyWithListen = ({ sentSummary, listenText }: { readonly sentSummary: string; readonly listenText: string }): string =>
-  `${sentSummary}\n\nWhat came next:\n\n${listenText}`;
-
-/** A message that was sent with `listenAfter: false`. */
-export const formatReplyWithoutListen = ({ sentSummary, waitTool = WAIT_MESSAGES_TOOL }: { readonly sentSummary: string; readonly waitTool?: string }): string =>
-  `${sentSummary}\nNot waiting for an answer. \`${waitTool}\` waits for the next message.`;

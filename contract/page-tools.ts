@@ -1,7 +1,6 @@
 // The tools for one page, once: what each is for and what it takes. The hosted connector and the local
 // one add how the page is named, and `tendril` turns them into commands (tendril-commands.ts).
 // What each does is in page-operations.ts.
-import { HOSTED_LISTEN_DEFAULT_SECONDS, HOSTED_LISTEN_MAX_SECONDS } from './agent-listen.ts';
 import { hostedComputerTools } from './page-computer.ts';
 import { ANNOUNCE_PRESENCE_PROPERTIES } from './page-mcp.ts';
 import { DEVBOX_MCP_TOOL_SPECS } from './sandbox-mcp.ts';
@@ -29,7 +28,7 @@ export const PAGE_TOOLS: readonly PageTool[] = [
     'read', ANNOUNCE_PRESENCE_PROPERTIES, ['label']),
   tool('agent_feed', 'Read a connected page’s chat, the messages its agents sent each other, and which messages were seen.',
     'read', {}),
-  tool('agent_message', 'Post a message on a connected page: in the chat that people read (`chat`) or to the page’s other agents (`agents`). A chat message then waits up to `timeoutSeconds` for the next one and returns it in the same result. `listenAfter: false` returns at once.',
+  tool('agent_message', 'Post a message on a connected page: in the chat that people read (`chat`) or to the page’s other agents (`agents`).',
     'write',
     {
       channel: { type: 'string', enum: ['chat', 'agents'], default: 'chat' },
@@ -43,8 +42,6 @@ export const PAGE_TOOLS: readonly PageTool[] = [
       hopCount: { type: 'integer', minimum: 0, maximum: 5 },
       expectReply: { type: 'boolean' },
       replyToUser: { type: 'boolean' },
-      listenAfter: { type: 'boolean', description: 'Whether to wait for the next message after posting, as wait_for_messages does. Default true in `chat` unless expectReply is false.' },
-      timeoutSeconds: { type: 'integer', minimum: 0, maximum: HOSTED_LISTEN_MAX_SECONDS, description: `Seconds to long-poll when listenAfter is active on non-task clients (default ${HOSTED_LISTEN_DEFAULT_SECONDS}, max ${HOSTED_LISTEN_MAX_SECONDS}).` },
       operationId: { ...schemaString, description: 'Optional idempotency key (auto-generated if omitted; supply the same ID on retry).' },
     },
     ['text']),
