@@ -10,6 +10,7 @@ import { createLiveView, openPictures, profilePictures } from '@chronolog/peer-s
 import type { LiveView, LiveViewSnapshot, ReactiveRevision, ReactiveSession } from '@chronolog/peer-session/browser';
 import type { LogApplicationStatus, LogReadView } from '@chronolog/peer-session';
 import { publishedPictures } from '@tendriller/core/browser-owner';
+import { mark } from '@tendriller/core/timeline';
 import { localDataClosed, type StorageRuntime } from './page-storage.ts';
 
 /** This profile's own pictures. Once the page's local data is closed, nothing is read or written again. */
@@ -45,7 +46,11 @@ export function createPageView<Value, View extends LogReadView = LogReadView>(
       ...(pauseWhenHidden ? { pauseWhenHidden } : {}),
       ...(watchTopics ? { watchTopics } : {}),
     });
-    live.subscribe(render);
+    live.subscribe(snapshot => {
+      // On the page's boot timeline: whose picture the first screen was drawn from
+      if (snapshot.picture) mark('picture:drawn', { by: snapshot.picture.by });
+      render(snapshot);
+    });
     return live;
   };
   let hand: ((session: Source) => void) | null = null;

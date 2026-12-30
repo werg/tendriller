@@ -183,6 +183,22 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
       await second.locator('#submit').click();
       await tab.locator('#notes li', { hasText: 'From the second device' }).waitFor({ timeout: 90_000 });
 
+      // A device that has nothing yet draws the notes from the picture the owner's device published
+      // beside a checkpoint (after 15 s of quiet), before its own log is open
+      await new Promise<void>(resolve => setTimeout(resolve, 25_000));
+      const fresh = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      try {
+        await fresh.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
+        const third = await fresh.newPage();
+        await third.goto(w.pageUrl);
+        await chooseSeparateAccess(third);
+        await third.locator('#notes li', { hasText: 'Saved on the log' }).waitFor({ timeout: 90_000 });
+        const drawn = await third.evaluate(() => performance.getEntriesByName('tendril:picture:drawn').map(entry => (entry as PerformanceMark).detail as { by: string }));
+        assert.equal(drawn[0]?.by, 'page', JSON.stringify(await state(third)));
+      } finally {
+        await fresh.close();
+      }
+
       // Live signals between the two devices, relayed (sealed) by the page's log service
       await tab.evaluate(() => {
         const win = window as unknown as SmokeWindow;
