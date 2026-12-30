@@ -20,7 +20,7 @@ import type { ShellRunnerBinding } from '../src/shell/lane.ts';
 import { pageOwnerExtensions } from '../../session/log-admission.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
-import { create, inDO, type Handle } from './helpers';
+import { create, failLogIdWrite, inDO, type Handle } from './helpers';
 import { close, enter, homeAndPage, homeOf, open, ownerOf, texts, until, write, type Device, type Person } from './helpers/alone';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
@@ -193,6 +193,22 @@ describe('a page an assistant made', () => {
     await commit('bread');
     expect((await maker.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
     await close(page); await close(home);
+  });
+
+  it('is begun again where the request that began it failed with its log already there, and its maker is left a writer', { timeout: 60_000 }, async () => {
+    const h = await create(), maker = await connect(ownerOf(h), 'picked');
+    const made = (await maker.tool('create_page', { name: 'Shopping' })).value as { id: string; application: { id: string } }, applicationId = made.application.id;
+    await configured(made.id);
+    restore.push(await failLogIdWrite(made.id));
+    const commit = () => maker.tool('source_commit', { applicationId, ref: 'refs/heads/main', message: 'First', operationId: crypto.randomUUID(),
+      patch: { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shopping' }), 'index.html': 'milk' } });
+    const role = () => inDO(made.id, async t => accountRoleOf(await logServiceHost(t).service.authorityRegisters(pageLogId(t)!), `mcp:${maker.grant}`));
+    expect((await commit()).error).toContain('log_refused');
+    // The log is there all the same, and the connection is still its administrator
+    expect(await role()).toBe('admin');
+    expect((await commit()).error).toBeNull();
+    expect(await role()).toBe('writer');
+    expect((await maker.tool('source_log', { applicationId })).value.commits).toHaveLength(1);
   });
 
   it('starts from a template, with its settings, and only while it has no source', { timeout: 60_000 }, async () => {

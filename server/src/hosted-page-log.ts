@@ -121,6 +121,8 @@ export async function startHostedPageLog(
       }, accountId);
     },
   } as unknown as LogServiceApi;
+  // Noted before there is a log: a request can fail with the log already there, and the next call still has to finish it
+  t.db.set(STARTING, accountId);
   try {
     await createLog(opener, {
       creator: identity,
@@ -133,7 +135,6 @@ export async function startHostedPageLog(
       trustedIssuers: [terms.issuerPublicKeyHex],
       grants: [{ subject: SIGNED_IN, role: 'writer', target: PAGE }],
     });
-    t.db.set(STARTING, accountId);
   } finally { for (const { key } of keys) key.fill(0); }
 }
 
