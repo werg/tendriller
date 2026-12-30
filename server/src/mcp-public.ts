@@ -7,7 +7,7 @@
  *   Private pages, invite-only pages, and read-only public pages reject with 401/403.
  * - Scoped strictly to THIS single page (zero account access, zero cross-page listing, zero OAuth,
  *   zero local binary install, zero secrets on the agent's disk).
- * - Runs the same commands as the account connector (mcp-commands.ts), on the same operations of the page
+ * - Runs the same commands as the account connector (contract/command-line.ts), on the same operations of the page
  *   (contract/page-operations.ts), as the guest it is: its signature is the visitor's, and the page's log
  *   refuses what a visitor may not do. `?scope=chat` changes nothing but the chat and its own status.
  * - Deterministic per-session PQ guest keypair derived via HMAC-SHA256 from a DO-local secret +
@@ -46,13 +46,13 @@ import {
 } from './mcp-log-session';
 import { pageLabel, startOwnerWait, type WaitCheck } from './mcp-wait';
 import { endWaits, notifyPageLogWrite, waitsFrom } from './mcp-wait-hold';
-import { MAX_LINE, runCommandLine } from './mcp-commands';
+import { MAX_LINE, runCommandLine } from '../../contract/command-line.ts';
 import { hostedPage } from './mcp-participant';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { requireWritesOpen } from './service-state';
 import { serviceIdentity } from './service-identity';
 import type { PagePrincipal } from './access';
-import { toldOf } from './mcp-errors';
+import { refusal, toldOf } from './mcp-errors';
 import { hostedCallError, readsBehind } from './mcp-programs';
 import type { Tendril } from './tendril';
 
@@ -463,6 +463,7 @@ export async function handlePublicPageMcp(
         if (writes) notifyPageLogWrite(t);
         return { value: seen.behind === null ? value : { ...value, behind: seen.behind }, text: null };
       },
+      refusal,
       fault: error => { const { code, message } = toldOf(error); return `${message} (${code})`; },
     });
     return rpcOk(id, {

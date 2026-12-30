@@ -408,6 +408,8 @@ export async function buildPublicArtifacts() {
       './limits': { types: './limits.d.mts', default: './limits.mjs' },
       './application': { types: './application.d.mts', default: './application.mjs' },
       './tendril-commands': { types: './tendril-commands.d.mts', default: './tendril-commands.mjs' },
+      './command-line': { types: './command-line.d.mts', default: './command-line.mjs' },
+      './page-shell': { types: './page-shell.d.mts', default: './page-shell.mjs' },
       './page-tools': { types: './page-tools.d.mts', default: './page-tools.mjs' },
       './history-events': { types: './history-events.d.mts', default: './history-events.mjs' },
       './signals': { types: './signals.d.mts', default: './signals.mjs' },

@@ -257,7 +257,6 @@ export function listenOutcome({
   pageLabel,
   targetArg = '',
   waitTool = WAIT_MESSAGES_TOOL,
-  replyTool = 'agent_message',
   plain = false,
 }: {
   readonly waited: ListenWaitedInput;
@@ -265,7 +264,6 @@ export function listenOutcome({
   readonly pageLabel: string;
   readonly targetArg?: string;
   readonly waitTool?: string;
-  readonly replyTool?: string;
   /** As in `formatListenText`. */
   readonly plain?: boolean;
 }): ListenResult {
@@ -279,7 +277,6 @@ export function listenOutcome({
     after: nextAfter,
     elapsedSeconds: waited.elapsedSeconds,
     waitTool,
-    replyTool,
     plain,
   });
   return {
@@ -312,7 +309,6 @@ export async function finalizeListenResult({
   pageLabel,
   targetArg,
   waitTool,
-  replyTool,
 }: {
   readonly waited: ListenWaitedInput;
   readFeed(): Promise<unknown>;
@@ -322,10 +318,9 @@ export async function finalizeListenResult({
   readonly pageLabel: string;
   readonly targetArg?: string;
   readonly waitTool?: string;
-  readonly replyTool?: string;
 }): Promise<ListenResult> {
   const feed = waited.ownerWrote ? await readFeed() : null;
   const extracted = feed ? extractNewFeedMessages(feed, { afterKey: baselineKey, selfKeys }) : null;
   if (extracted?.latestKey) onLatestKey?.(extracted.latestKey);
-  return listenOutcome({ waited, messages: extracted?.messages ?? [], pageLabel, targetArg, waitTool, replyTool });
+  return listenOutcome({ waited, messages: extracted?.messages ?? [], pageLabel, targetArg, waitTool });
 }

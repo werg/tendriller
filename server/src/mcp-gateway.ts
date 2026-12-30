@@ -33,7 +33,7 @@ import {
   renderExternalConnectionsSectionHtml,
   type ExternalConnectionsView,
 } from './oauth-outbound/routes';
-import { knownCode, logFault } from './mcp-errors';
+import { knownCode, logFault, refusal } from './mcp-errors';
 import { HttpError, isPlainObject, json, readBody } from './http';
 import { PAGE_TOOLS } from '../../contract/page-tools.ts';
 import { FEEDBACK_TOOL_SCHEMA } from '../../contract/feedback.ts';
@@ -59,7 +59,7 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
 import { listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
-import { COMMAND_ONLY, COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellRun } from './mcp-commands';
+import { COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellRun } from '../../contract/command-line.ts';
 import { SHELL_METHOD } from './shell/run';
 import type { CommandKind } from '../../contract/tendril-commands.ts';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
@@ -87,6 +87,9 @@ const commandTool = (name: CommandKind, description: string) => tool(name, descr
   cwd: { type: 'string', minLength: 1, maxLength: 4096, description: 'The folder to run in: the `cwd` of the last result, to go on there.' },
   stdin: { type: 'string', description: 'Text for the first command to read.' },
 }, ['command'], name === 'read');
+
+/** Operations that only a command reaches: a line of the three tools, not a tool more in everybody's list. */
+const COMMAND_ONLY: ReadonlySet<string> = new Set(['page_check', 'page_people', 'page_releases', 'page_errors', 'page_publish', 'page_templates', 'page_start', 'page_rollback', 'page_export', 'page_simulate', 'page_signal', 'get_changelog']);
 
 const tools = [
   commandTool('read', 'Look at the pages of the account with a line of shell. Changes nothing. A page’s own shell has its files: /src (source), /mnt (shared drive), /db (data), /www (what is served); with ls, cat, rg, sed, jq, git and pipes. `tendril` commands read the rest: pages, queries, SQL, events, chat, history. `tendril help` lists them.'),
@@ -1058,6 +1061,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           await resolveConnection(env, who.account, who.grant, page.applicationId);
           return (await pageMcpRequest(env, page.pageId, req, who, page.applicationId, SHELL_METHOD, input)).value as ShellRun;
         },
+        refusal,
         fault: error => error instanceof HttpError ? `${sayable(inWords(error, null, null), true)} (${error.code})` : sayable(error, true),
       });
       return complete({ ...toolResult(ran, modern, [ran.stdout, ran.stderr, ran.exitCode === 0 ? '' : `exit ${ran.exitCode}\n`].filter(Boolean).join('') || '(no output)\n'), isError: ran.exitCode !== 0 && ran.stdout === '' && ran.stderr !== '' });
@@ -1297,12 +1301,12 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           const waited = await listen(env, req, principal, applicationId, _listen, args.timeoutSeconds, { messages: true });
           const outcome = listenOutcome({ waited, messages: waited.messages ?? [], pageLabel: page, targetArg: `applicationId: "${applicationId}"`, plain: true });
           return complete(toolResult({ ...posted, listened: true, listen: { ...outcome.listen, applicationId } }, modern,
-            formatReplyWithListen({ sentSummary: _listen.sentSummary, listenText: outcome.listenText, waitTool: WAIT_TOOL, plain: true })));
+            formatReplyWithListen({ sentSummary: _listen.sentSummary, listenText: outcome.listenText })));
         } catch (error) {
           // The message is posted whatever becomes of the listening: an error here would have it sent twice
           console.error('Listening after a posted message failed', error);
           return complete(toolResult({ ...posted, listened: false }, modern,
-            formatReplyWithoutListen({ sentSummary: _listen.sentSummary, replyTool: 'agent_message', waitTool: WAIT_TOOL, plain: true })));
+            formatReplyWithoutListen({ sentSummary: _listen.sentSummary, waitTool: WAIT_TOOL })));
         }
       }
       const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);

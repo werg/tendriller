@@ -17,6 +17,10 @@ export function logFault(error: unknown): string {
 export const fault = (error: unknown): HttpError =>
   new HttpError(500, 'internal', `Tendriller failed while doing that (reference ${logFault(error)}).`);
 
+/** What a page or tool refused, in words, for a line of commands (command-line.ts): the limits of the connection and faults are its caller's to answer. */
+export const refusal = (error: unknown): string | null => !(error instanceof HttpError) || error.code === 'rate_limited' || error.code === 'quota_exceeded' ? null
+  : error.message === error.code ? error.code : `${error.message} (${error.code})`;
+
 /** The code and words a tool result carries for `error`, where the endpoint answers it as one. */
 export function toldOf(error: unknown): { code: string; message: string } {
   const code = knownCode(error);

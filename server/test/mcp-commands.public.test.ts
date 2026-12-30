@@ -1,8 +1,9 @@
-// The lines of the command tools `read`, `change` and `manage` (src/mcp-commands.ts), on a page made up here.
+// The lines of the command tools `read`, `change` and `manage` (contract/command-line.ts), on a page made up here.
 import { describe, expect, it } from 'vitest';
+import { refusal } from '../src/mcp-errors';
 import { TENDRIL_COMMANDS, type CommandKind } from '../../contract/tendril-commands.ts';
 import { HttpError } from '../src/http';
-import { COMMAND_TOOLS, runCommandLine, type CommandHost } from '../src/mcp-commands';
+import { COMMAND_TOOLS, runCommandLine, type CommandHost } from '../../contract/command-line.ts';
 import { hostedMcpTools, hostedToolUnported } from '../src/mcp-gateway';
 import { toolListed } from '../src/mcp-tool-list';
 
@@ -25,6 +26,7 @@ async function run(kind: CommandKind, line: string, shell: Shell | null = () => 
       if (args.query === 'broken') throw new TypeError('a private detail');
       return tool === 'source_read' ? { value: { path: args.path, content: 'one\ntwo\n' }, text: null } : { value: { tool }, text: null };
     },
+    refusal,
     fault: error => error instanceof HttpError ? error.code : 'a fault (reference r1)',
     shell: shell && (async ({ cmd, stdin, keep }) => {
       const { out = '', code = 0, writes, exits } = shell(cmd, stdin);

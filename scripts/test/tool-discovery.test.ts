@@ -11,7 +11,6 @@ import { discoverLogTools, invokeLogTool } from '../../session/tool-discovery.ts
 import { execOsCmd } from '../../contract/sandbox-tools.ts';
 import type { SourceQueryAnswers } from '../../contract/source-types.d.mts';
 import type { VfsContent } from '../../session/os-bridge-types.d.mts';
-import { runComputerTool } from '../../tools/cli/lib/computer-tools.ts';
 import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.ts';
 const { createOs } = await importWasmOsModule('os.mjs');
 
@@ -109,14 +108,6 @@ test('chronolog-tool/v1 auto-discovery and branch-preview-by-default invocation 
     assert.deepEqual((await execOsCmd(app, read)).driveCommands, []);
     const branch = await app.branch();
     try { assert.deepEqual((await execOsCmd(branch, read)).driveCommands, []); } finally { await branch.close(); }
-    const computerSession = app as unknown as Parameters<typeof runComputerTool>[0];
-    const { branchId } = await runComputerTool(computerSession, 'page_branch_fork', {}) as { branchId: string };
-    for (const [cmd, writeCount] of [['cat /mnt/committed.txt', 0], ['echo two > /mnt/two.txt', 1], ['cat /mnt/two.txt', 0]] as const) {
-      const change = await runComputerTool(computerSession, 'page_branch_run', { branchId, topic: 'os/commons', cmd }) as { writeCount: number };
-      assert.equal(change.writeCount, writeCount, cmd);
-    }
-    await runComputerTool(computerSession, 'page_branch_discard', { branchId });
-
     // 3c. A run that claims nothing commits as well: others run it themselves
     const unclaimed = await invokeLogTool(app, {
       topic: 'os/commons',

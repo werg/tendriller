@@ -12,11 +12,7 @@ import { jsonInput, runSessionCommand, watchPages, watchSession, watchSignals, w
 import { onboardingGuide, publicServiceOrigin, serverBase } from './guide.ts';
 import { diagnosticFinding } from '@tendriller/core/diagnostics';
 import { describeReadiness, describeService, fetchChangelog } from '@tendriller/core';
-import type { RequestOptions } from '@tendriller/core';
-import type { WireContracts } from '@tendriller/core/contract';
 import { probeCapabilities } from '@tendriller/core/probe';
-import { workspaceRuntime } from './sandbox-build.ts';
-import { createWasmPageExecutor } from './wasm-page-build.ts';
 import { exportSourceHandoff } from './handoff.ts';
 import { readLocalFeedback, stashLocalFeedback } from './feedback.ts';
 import { workspaceBroadcastFeed } from './system-broadcasts.ts';
@@ -43,7 +39,7 @@ import type { SandboxSession } from '../../../contract/sandbox-tools.ts';
 import type { BroadcastAudience } from '../../../contract/broadcasts.ts';
 import type { LogApplicationSession } from '@chronolog/peer-session';
 import type { PresenceSession } from '@tendriller/core/presence';
-import type { ListedPage, McpPages } from './mcp-stdio.ts';
+import type { McpPages } from './mcp-stdio.ts';
 import type { ExtensionSession } from './page-groups.ts';
 import type { TerminalSession } from './terminal-job.ts';
 import type { pageCommand as readPageCommand, PageTarget } from './page-commands.ts';
@@ -57,8 +53,6 @@ export interface CliEntry {
   session: AttachedSession;
   detach(): Promise<unknown>;
   page?: unknown;
-  roster?: (options?: { signal?: AbortSignal }) => Promise<unknown>;
-  notify?: (payload: unknown, options?: RequestOptions) => Promise<unknown>;
   app?: LogApplicationSession;
 }
 
@@ -286,7 +280,7 @@ Workspace (one agent credential and signing key for many pages):
   connection providers [--server URL]   List built-in and custom outbound OAuth 2.1 providers
   connection connect <provider> --tier agent-held|host-brokered [--custody personal|page] [--scopes S] [--actions A] [--page SLUG]
   connection list | pull | revoke <id>  Manage external OAuth connections (pull unseals Tier A tokens locally)
-  mcp-stdio                             Local MCP server for every page; each tool takes page
+  mcp-stdio                             Local MCP server for every page, with the hosted connector's tools: read, change, manage and wait_for_messages
 
 Page host (--page <slug|id>; optional when the workspace has one page):
   info [--show-url] | meta <json> | release | link list | create <json> | rotate <id> | remove <id>
@@ -352,6 +346,17 @@ progress (default 300), within an hour overall; it prints {"progress":…} lines
 agent run; detaching never stops it, and attach failure never opens a second signer.
 Chronolog owns signing, exact retry and durable identity. The page log's sequencer settles
 every write; a timed out waiter keeps its original operation and author time.`;
+
+/** The part of `usage` about these words: a command, or every command of a family. Null where it names none. */
+export function usageOf(words: readonly string[]): string | null {
+  const entries: string[][] = [];
+  for (const line of usage.split('\n')) {
+    if (/^ {2}\S/u.test(line)) entries.push([line]);
+    else if (/^ {3,}\S/u.test(line)) entries.at(-1)?.push(line);
+  }
+  const about = entries.filter(([line = '']) => words.every((word, at) => line.trim().split(/\s+/u)[at]?.split('|').includes(word)));
+  return about.length === 0 ? null : about.flat().join('\n');
+}
 
 const sessionCommands = new Set(['cp','inspect','shell', 'exec', 'ps', 'self', 'endpoints', 'doctor', 'retry', 'refusals',
   'watch', 'logs', 'sql', 'reducers', 'admission', 'groups', 'blueprint', 'forks', 'content',
@@ -1127,77 +1132,22 @@ async function workspaceCommand(
   }
   if (command === 'mcp-stdio') {
     const { serveStdioMcp } = await import('./mcp-stdio.ts');
-    const { listDesktopContexts, resolvePublicUrlTarget } = await import('./desktop-project.ts');
+    const { resolvePublicUrlTarget } = await import('./desktop-project.ts');
+    const { tendrilProgram } = await import('./mcp-program.ts');
+    const { resolveTendrilSpawn } = await import('./session-leases.ts');
     const root = resolveWorkspaceRoot({ workspaceDir });
     const ws = root ? await openWorkspace({ root }) : null;
     const client = ws ? await ws.client() : null;
     const attached = new Map<string, CliEntry>();
-    const fetchRoster = async (pageId: string, requestSignal: AbortSignal | undefined) => {
-      if (!client || !ws) return { self: null, primary_agent_id: null, is_primary: false, agents: [] };
-      try {
-        const info = (await client.page(pageId).request('', { signal: requestSignal })) as { primary_agent_id?: string | null; is_primary?: boolean; agents?: unknown } | null;
-        return {
-          self: ws.config.agent,
-          primary_agent_id: info?.primary_agent_id ?? null,
-          is_primary: Boolean(info?.is_primary),
-          agents: Array.isArray(info?.agents) ? info.agents : [],
-        };
-      } catch {
-        return { self: ws.config.agent, primary_agent_id: null, is_primary: false, agents: [] };
-      }
-    };
     const pages: McpPages = {
-      self: () => ws?.config?.agent ?? null,
-      service: ws?.config?.service ?? null,
       ...(ws ? {
-        search: (filters = {}, requestSignal) => listPages(ws, filters, { signal: requestSignal ?? signal }),
-        lifecycle: (action, ref, requestSignal) => changePageLifecycle(ws, action, ref, { signal: requestSignal ?? signal }),
-        broadcasts: options => workspaceBroadcastFeed(ws, { ...options, signal: options?.signal ?? signal }),
-        changelog: async ({ since, sinceCore, category, limit, signal: requestSignal } = {}) =>
-          fetchChangelog(ws.config.service, { since, sinceCore, category, limit, signal: requestSignal ?? signal }),
-        workspaceDir: ws.paths.root,
-        buildContext: (ref, reqSignal) => ws.pageContext(ref, { signal: reqSignal }),
-        runtime: workspaceRuntime(ws.paths.root),
-        wasm: createWasmPageExecutor(undefined, ws.paths.root),
-      } : {
-        wasm: { close: async () => {} },
-      }),
-      list: async () => {
-        const workspacePages: ListedPage[] = [];
-        if (ws && client) {
-          const local = await ws.pages();
-          const remoteById = new Map();
-          try {
-            for await (const p of client.pages.all({ signal })) remoteById.set(p.id, p);
-          } catch { /* offline: return local page list */ }
-          for (const p of local) {
-            const r = remoteById.get(p.id);
-            const primary = r?.agents?.find((a: WireContracts['pageAgent']) => a.id === r.primary_agent_id || a.is_primary);
-            workspacePages.push({
-              ...p,
-              ...(r ? {
-                primary_agent_id: r.primary_agent_id ?? null,
-                primaryHandle: primary?.handle ?? null,
-                isPrimary: Boolean(r.is_primary),
-                agents: r.agents ?? [],
-              } : {}),
-            });
-          }
-        }
-        const { targets } = await listDesktopContexts();
-        const urlRooms = targets
-          .filter(t => typeof t.url === 'string' && !workspacePages.some(p => p.slug === t.name || p.id === t.name))
-          .map(t => ({ slug: t.name, id: t.name, url: t.url, publicUrlRoom: true, initialized: true }));
-        if (typeof flags.url === 'string' && flags.url.trim()) {
-          const cleanUrl = flags.url.trim();
-          if (!urlRooms.some(r => r.url === cleanUrl)) {
-            let slug = 'public';
-            try { slug = new URL(cleanUrl).hostname.split('.')[0] || 'public'; } catch {}
-            urlRooms.unshift({ slug, id: slug, url: cleanUrl, publicUrlRoom: true, initialized: true });
-          }
-        }
-        return [...workspacePages, ...urlRooms];
-      },
+        program: tendrilProgram(ws.root, resolveTendrilSpawn(ws)),
+        notices: async ({ signal: requestSignal }) => {
+          const feed = await workspaceBroadcastFeed(ws, { cached: true, signal: requestSignal }) as { active?: unknown; releaseChannel?: { active?: unknown } };
+          return [feed.active, feed.releaseChannel?.active].flatMap(rows => Array.isArray(rows) ? rows.slice(0, 3) : [])
+            .map(row => String((row as { title?: unknown }).title).replace(/\s+/gu, ' ').slice(0, 120));
+        },
+      } : {}),
       async open(ref, { signal: requestSignal } = {}) {
         const directFlagUrl = typeof flags.url === 'string' && flags.url.trim() ? flags.url.trim() : null;
         let urlTarget: { key?: string; url: string; name: string } | null = await resolvePublicUrlTarget(ref);
@@ -1213,7 +1163,6 @@ async function workspaceCommand(
           if (!entry || entry.session.signal?.aborted) {
             const { openDesktopUrl } = await import('./terminal.ts');
             entry = await openDesktopUrl(urlTarget.url, { signal, local: Boolean(flags.local) }) as unknown as CliEntry;
-            entry.roster = async () => ({ self: ws?.config?.agent ?? null, primary_agent_id: null, is_primary: false, agents: [] });
             attached.set(urlTarget.url, entry);
           }
           requestSignal?.throwIfAborted();
@@ -1226,8 +1175,6 @@ async function workspaceCommand(
         let entry = attached.get(page.id);
         if (!entry || entry.session.signal?.aborted) {
           entry = await attachPage(ws, page.id, { signal });
-          entry.notify = (payload: unknown, options?: RequestOptions) => client.page(page.id).request('/push', { method: 'POST', body: payload, ...options });
-          entry.roster = (opts?: { signal?: AbortSignal }) => fetchRoster(page.id, opts?.signal ?? requestSignal);
           attached.set(page.id, entry);
         }
         requestSignal?.throwIfAborted();
@@ -1235,7 +1182,7 @@ async function workspaceCommand(
       },
     };
     try { await serveStdioMcp(pages, { signal }); }
-    finally { await Promise.allSettled([pages.wasm?.close(), ...[...attached.values()].map(entry => entry.detach())]); }
+    finally { await Promise.allSettled([...attached.values()].map(entry => entry.detach())); }
     return undefined;
   }
   if (command === 'listen') {
@@ -2300,8 +2247,8 @@ export async function main(argv: string[], { attach }: { attach?: Attach } = {})
   const onPage = pageCommand(argv);
   if (onPage) return runOnPage(onPage, attach);
   if (argv[0] === 'help' && argv.length > 1) {
-    const help = pageCommandHelp(argv.slice(1));
-    if (help !== null) { process.stdout.write(`${help}\n`); return; }
+    const help = [pageCommandHelp(argv.slice(1)), usageOf(argv.slice(1))].filter(at => at !== null).join('\n\n');
+    if (help !== '') { process.stdout.write(`${help}\n`); return; }
   }
   const { cmd, args, flags } = parseArgs(argv);
   const management = ['up','down','context','bench'].includes(cmd ?? '');
@@ -2345,7 +2292,7 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
   tendril os pkg scaffold-nix <dir> | build-nix <dir|flake>      Start or build an own command, locally`);
     return;
   }
-  if (flags.help || cmd === 'help' || cmd === undefined) { console.log(usage); return; }
+  if (flags.help || cmd === 'help' || cmd === undefined) { console.log((flags.help && cmd !== undefined && usageOf([cmd, ...args])) || usage); return; }
   if (!Object.hasOwn(flagsByCommand, cmd)) throw invalid(`Unknown command: ${cmd}`);
   const pageScoped = sessionCommands.has(cmd) || hostCommands.has(cmd) || cmd === 'status' && flags.page !== undefined;
   const session = sessionCommands.has(cmd) || cmd === 'status' && flags.page !== undefined;
@@ -2484,14 +2431,12 @@ or --context NAME (saved via \`tendril context add NAME --url URL --use --force\
       let entry: CliEntry | null = null;
       const pages: McpPages = {
         only: slug,
-        list: async () => [{ slug, id: slug, url: targetUrl, anonymous: true }],
         async open(ref, { signal: requestSignal } = {}) {
           if (ref && ref !== slug && ref !== targetUrl) {
             throw Object.assign(new Error(`Unknown page "${ref}". Connected anonymous page is "${slug}" (${targetUrl}).`), { code: 'page_not_found' });
           }
           if (!entry || entry.session.signal?.aborted) {
             entry = await openDesktopUrl(targetUrl, { signal: lifetime.signal, local: flags.local }) as unknown as CliEntry;
-            entry.roster = async () => ({ self: null, primary_agent_id: null, is_primary: true, agents: [] });
           }
           requestSignal?.throwIfAborted();
           return entry;

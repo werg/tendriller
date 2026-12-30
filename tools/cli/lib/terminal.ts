@@ -11,10 +11,10 @@ import { foregroundArgv, isProcessTreeTopic, processTreeRoot, processTreeTopic }
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.ts';
 import type { DeliveryOperation, Receipt, ReceiptReader } from './terminal-delivery.ts';
 import { commandJob } from './terminal-job.ts';
-import { askInTerminal, networkFlag, runWithNetwork } from './os-network.ts';
+import { askInTerminal, networkFlag, osTopicOf, runWithNetwork } from './os-network.ts';
 import type { DesktopWindow, PendingExit, Process, TerminalSession } from './terminal-job.ts';
 import type { Flags } from './args.ts';
-import { asksForRoot, findOsTopic, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
+import { asksForRoot, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
 import type { OpenLogPageOptions, openLogPage as OpenLogPageFn } from '@tendriller/core/log-page';
 import type { createLocalDispatcher as CreateLocalDispatcherFn } from '../../../scripts/local-desktop-network.ts';
 
@@ -210,7 +210,7 @@ export async function terminalCommand(
       stdin = Buffer.concat(chunks);
     }
     // Any page's OS, not a Desktop's alone
-    const name = (await findOsTopic(session as unknown as Parameters<typeof findOsTopic>[0]))?.slice(3) ?? 'desktop';
+    const name = (await osTopicOf(session))?.slice(3) ?? 'desktop';
     // A command that uses the network is a job of its own, fetched for from here; others run as they always do
     const online = flags.wait || flags.timings || flags.operation !== undefined ? null : await runWithNetwork(session, {
       name, cwd, signal, network: networkFlag(flags.network),

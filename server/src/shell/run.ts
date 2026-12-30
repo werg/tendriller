@@ -2,25 +2,16 @@
 // runner Worker (lane.ts). It is tried before it is written: a write whose run ends without an
 // answer would stand in the page's log, and hold it up, until somebody takes it back.
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
-import { readRunOutput } from '@chronolog/wasm-os/run-output';
-import { osWriteCapability, submitRun } from '../../../contract/os-run.ts';
+import type { ShellRun } from '../../../contract/command-line.ts';
+import { runShellLine, type ShellLine } from '../../../contract/page-shell.ts';
 import { withStops } from '../../../contract/page-stops.ts';
 import { HttpError } from '../http.ts';
-import type { ShellRun } from '../mcp-commands.ts';
-
-type OsApp = Parameters<typeof submitRun>[0];
-/** A run as the page's OS records it: output too long for the record is fetched. */
-interface RunResult { readonly exitCode: number | null; readonly stdout: string; readonly stderr: string; readonly cwd: string; readonly stdoutRef?: never; readonly stderrRef?: never }
 
 /** What the gateway asks a page for, to run a line in its shell. No tool has this name: it is not for a client to call. */
 export const SHELL_METHOD = 'shell/run';
 export const SHELL_TIMEOUT_MS = 20_000;
 
-export interface ShellRunOptions {
-  readonly topic: string;
-  readonly cmd: string;
-  readonly cwd?: string | undefined;
-  readonly stdin?: string | undefined;
+export interface ShellRunOptions extends Omit<ShellLine, 'signal'> {
   /** Whether what it changes stays. */
   readonly keep: boolean;
   /** How long it may take, in ms. */
@@ -57,30 +48,11 @@ async function signResults(app: LogApplicationSession): Promise<void> {
 }
 
 /** Run `cmd` on the page's OS and keep what it changed, if `keep`. */
-export async function runPageShell(app: LogApplicationSession, { topic, cmd, cwd, stdin, keep, timeoutMs }: ShellRunOptions): Promise<ShellRun> {
-  const os = app as unknown as OsApp;
-  const writes = await osWriteCapability(os, topic, null);
-  const run = (preview: boolean, operationId: string) => submitRun(os, {
-    operationId,
-    updates: [{
-      topic, command: 'run', input: {
-        command: { cmd, ...(cwd === undefined ? {} : { cwd }), ...(stdin === undefined ? {} : { stdin }) },
-        ...(writes.length > 0 ? { writes } : {}),
-      },
-    }],
-    signal: AbortSignal.timeout(timeoutMs),
-  }, { preview });
-  const answer = async (done: Awaited<ReturnType<typeof run>>): Promise<ShellRun> => {
-    const record = done.record as { result?: RunResult | null; wrote?: readonly string[] } | null;
-    if (!record?.result) throw new HttpError(409, 'command_refused', `The page refused the command: ${done.reason ?? 'no reason given'}. Nothing was changed.`);
-    const { exitCode, stdout, stderr, cwd: ended } = await readRunOutput(os, record.result);
-    const changes = done.stored || done.outcomes.some(({ applies }) => (applies?.length ?? 0) > 0);
-    return { exitCode: exitCode ?? 1, stdout, stderr, cwd: ended, changes, files: (record.wrote ?? []).filter(path => !path.includes('/.git/')).map(path => `/mnt${path}`), kept: done.stored };
-  };
-
+export async function runPageShell(app: LogApplicationSession, { keep, timeoutMs, ...line }: ShellRunOptions): Promise<ShellRun> {
+  const run = (preview: boolean): Promise<ShellRun> => runShellLine(app, { ...line, signal: AbortSignal.timeout(timeoutMs) }, { preview, operationId });
   const operationId = `shell.${crypto.randomUUID()}`;
   let tried;
-  try { tried = await answer(await run(true, operationId)); }
+  try { tried = await run(true); }
   catch (error) {
     const why = refusal(error);
     throw why === null ? error : new HttpError(409, 'needs_own_device', `${why} Nothing was changed.`);
@@ -88,7 +60,7 @@ export async function runPageShell(app: LogApplicationSession, { topic, cmd, cwd
   if (!keep || !tried.changes) return tried;
   const before = new Set((await withStops(app).stopped.list()).map(({ factId }) => factId));
   try {
-    const kept = await answer(await run(false, operationId));
+    const kept = await run(false);
     await signResults(app);
     return kept;
   }
