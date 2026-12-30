@@ -6,7 +6,7 @@ import { loadReleaseEntries } from '../release-changelog.ts';
 import { ownedTempDir } from './helpers/temp-dir.ts';
 import { present } from './helpers/present.ts';
 
-test('release changelog validator rejects human UI audiences and deprecations without sunset_at', () => {
+test('release changelog validator rejects human UI audiences and validates supersedes chains', () => {
   const dir = ownedTempDir('tendriller-changelog-');
   try {
     mkdirSync(join(dir, 'releases/entries'), { recursive: true });
@@ -25,9 +25,9 @@ test('release changelog validator rejects human UI audiences and deprecations wi
     assert.throws(() => loadReleaseEntries(dir), /deploy-triggered broadcasts may only target agents, mcp/);
     rmSync(join(dir, 'releases/entries/2026-12-01-bad-audience.json'));
 
-    // Deprecation without sunset_at must be rejected
-    writeFileSync(join(dir, 'releases/entries/2026-12-01-missing-sunset.json'), JSON.stringify({
-      slug: '2026-12-01-missing-sunset',
+    // Unknown category (including retired deprecation) must be rejected
+    writeFileSync(join(dir, 'releases/entries/2026-12-01-old-category.json'), JSON.stringify({
+      slug: '2026-12-01-old-category',
       date: '2026-12-01',
       category: 'deprecation',
       core_version: '0.3.0-rc.18',
@@ -35,18 +35,17 @@ test('release changelog validator rejects human UI audiences and deprecations wi
       summary: 'Use the replacement helper instead.',
       broadcast: true,
     }));
-    assert.throws(() => loadReleaseEntries(dir), /sunset_at/);
-    rmSync(join(dir, 'releases/entries/2026-12-01-missing-sunset.json'));
+    assert.throws(() => loadReleaseEntries(dir), /category must be one of feature, breaking, security/);
+    rmSync(join(dir, 'releases/entries/2026-12-01-old-category.json'));
 
-    // Valid deprecation + breaking supersedes chain validates and computes deterministic IDs
-    writeFileSync(join(dir, 'releases/entries/2026-12-01-old-api-sunset.json'), JSON.stringify({
-      slug: '2026-12-01-old-api-sunset',
+    // Valid feature + breaking supersedes chain validates and computes deterministic IDs
+    writeFileSync(join(dir, 'releases/entries/2026-12-01-initial-api.json'), JSON.stringify({
+      slug: '2026-12-01-initial-api',
       date: '2026-12-01',
-      category: 'deprecation',
+      category: 'feature',
       core_version: '0.3.0-rc.18',
-      title: 'Old helper enters 30-day sunset',
-      summary: 'Migrate to newHelper before 2026-12-31.',
-      sunset_at: '2026-12-31',
+      title: 'Initial helper',
+      summary: 'Adds helper.',
       broadcast: true,
     }));
     writeFileSync(join(dir, 'releases/entries/2026-12-31-old-api-removed.json'), JSON.stringify({
@@ -56,14 +55,14 @@ test('release changelog validator rejects human UI audiences and deprecations wi
       core_version: '0.3.0-rc.19',
       title: 'Old helper removed',
       summary: 'Upgrade to 0.3.0-rc.19 and use newHelper.',
-      supersedes: '2026-12-01-old-api-sunset',
+      supersedes: '2026-12-01-initial-api',
       broadcast: true,
     }));
     const valid = loadReleaseEntries(dir);
     assert.equal(valid.length, 2);
     assert.equal(valid[0].slug, '2026-12-31-old-api-removed');
     assert.equal(present(valid[0].broadcast).supersedes_id, present(valid[1].broadcast).id);
-    assert.equal(present(valid[1].broadcast).kind, 'deprecation');
+    assert.equal(present(valid[1].broadcast).kind, 'announcement');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

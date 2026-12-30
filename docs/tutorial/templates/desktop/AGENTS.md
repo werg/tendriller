@@ -79,7 +79,7 @@ The VM ships BOTH **full Clang 23.1 + LLD + wasi-sdk 34 + `libchronolog-posix.a`
 - **Fast single-file C → WASI CLI (`wcc` or `cc`):**
   ```sh
   # Instant C compile (wcc) or full POSIX/C++ compile (cc / clang):
-  cc -O2 /mnt/shared/apps/wordstats-c/main.c -o /mnt/shared/builds/wordstats.wasm
+  cc -O2 /mnt/shared/app/main.c -o /mnt/shared/builds/main.wasm
   wasm-tools validate /mnt/shared/builds/wordstats.wasm
   ```
 - **Multi-file C / nixpkgs upstream source tarball → Wasm inside the VM:**

@@ -214,14 +214,10 @@ export interface SourceRepo {
   approvalObject(what: ApprovalObject, review?: MergeReview): Promise<Uint8Array | null>;
   readonly privateLog: boolean;
   isPrivateLog(): Promise<boolean>;
-  /** The CAS a build is recorded in: always null, a release on the page log names no derivation. */
-  buildCas(): Promise<null>;
   /** Bind the `source` topic (the page owner's `source.init`, needing `bind`); writes call it first. Reads of an unbound page return an empty repository. */
   init(): Promise<{ readonly topic: string; readonly bound: true; readonly created: boolean }>;
   isInitialized(): Promise<boolean>;
-  /** The commit a publication of `ref` builds; a release on the page log names no derivation (`derivation: null`, `verifiable: false`). */
-  derivation(options?: { readonly ref?: string }): Promise<{ readonly commitSha: string; readonly treeHash: string; readonly derivation: null; readonly verifiable: false }>;
-  /** The published release of `branch` beside `ref`'s head (`source` and `drift` null: `reason: 'no_derivation'`). */
+  /** The published release of `branch` beside `ref`'s head (`drift` is `true` with source and no release, else `null`). */
   publication(options?: { readonly ref?: string; readonly branch?: string }): Promise<SourcePublication>;
   /** Published branches and their policies (the log's releases, routes and read rules) beside source branch heads. */
   branches(): Promise<{ readonly defaultBranch: string; readonly routes: Readonly<Record<string, string>>; readonly branches: readonly { readonly name: string; readonly sourceSha: string | null; readonly published: SourcePublished | null; readonly policy: object | null }[] }>;
@@ -327,7 +323,6 @@ export interface SourcePublished {
   readonly branch: string;
   readonly revision?: number;
   readonly treeRoot: string | null;
-  readonly derivation: null;
   readonly visibility: 'public' | 'private';
   readonly group?: string;
 }
@@ -335,9 +330,6 @@ export interface SourcePublication {
   readonly branch: string;
   readonly published: SourcePublished | null;
   readonly head: { readonly commitSha: string; readonly treeHash: string } | null;
-  /** Always null: a release on the page log names no derivation, so its source tree is unknown. */
-  readonly source: null;
   /** True when the branch has a head and no release; otherwise null (unknown). */
   readonly drift: boolean | null;
-  readonly reason?: 'no_derivation';
 }

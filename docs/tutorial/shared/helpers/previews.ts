@@ -22,13 +22,12 @@ export interface SessionPreviews {
 }
 
 /**
- * The previews `session` offers: its own (`session.previews`, Chronolog's API), else the page
- * Worker's read-only methods (`previews.list`, `previews.read`), else none.
+ * The previews `session` offers (`session.previews`, Chronolog's API), else none when no session
+ * is attached yet.
  */
 export function sessionPreviews(
   session: {
     previews?: Partial<LogApplicationSession['previews']>;
-    extensions?: { call(method: string, args: unknown[]): Promise<unknown> };
   } | null | undefined,
 ): SessionPreviews {
   const own = session?.previews;
@@ -39,12 +38,7 @@ export function sessionPreviews(
       read: (preview) => read.call(own, preview as Parameters<typeof read>[0]),
     };
   }
-  const call = session?.extensions?.call?.bind(session.extensions);
-  if (!call) return { list: async () => [], read: async () => null };
-  return {
-    list: (topic, options = {}) => call('previews.list', [topic, options]).then((list) => (Array.isArray(list) ? (list as Preview[]) : []), () => []),
-    read: (preview) => call('previews.read', [preview]).then((bytes) => (bytes instanceof Uint8Array ? bytes : bytes ? new Uint8Array(bytes as ArrayBuffer) : null), () => null),
-  };
+  return { list: async () => [], read: async () => null };
 }
 
 /**

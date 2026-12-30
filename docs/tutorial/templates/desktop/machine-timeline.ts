@@ -285,3 +285,67 @@ export function momentText(
   const name = who(moment);
   return [typeof moment.atMs === 'number' && Number.isFinite(moment.atMs) ? time(moment.atMs) : null, name, moment.label].filter(Boolean).join(' · ');
 }
+
+export const SECTION_ITEMS = 200;
+
+/** A moment to fork at; null is now. */
+export type ForkMoment = { factId: string } | null;
+
+export interface DiffItem {
+  kind: string;
+  id: string;
+  text?: string;
+  sides: string[];
+}
+
+export interface DiffSection {
+  key: string;
+  title: string;
+  total: number;
+  items: DiffItem[];
+  more: number;
+}
+
+/** What `diffMachines` answers, as far as it is listed. */
+export interface MachineDiff {
+  vfs?: { added?: string[]; modified?: string[]; deleted?: string[] };
+  windows?: { opened?: string[]; changed?: string[]; closed?: string[] };
+  procs?: { pid: string; before?: string | null; after?: string | null }[];
+}
+
+/**
+ * `diffMachines(left, right)` as sections a person reads: what only one side has, what both have
+ * but differently. `left` and `right` name the sides ('Main', 'Then', 'Now'). Each item
+ * says which sides it can be opened on. Sections list at most `limit` items and count the rest.
+ */
+export function diffSections(diff: MachineDiff | null | undefined, { left = 'Left', right = 'Right', limit = SECTION_ITEMS }: { left?: string; right?: string; limit?: number } = {}): DiffSection[] {
+  const section = (key: string, title: string, items: DiffItem[]): DiffSection => ({ key, title, total: items.length, items: items.slice(0, limit), more: Math.max(0, items.length - limit) });
+  const files = (paths: string[] | undefined, sides: string[]): DiffItem[] => (paths ?? []).map(path => ({ kind: 'file', id: path, sides }));
+  const windows = (ids: string[] | undefined, sides: string[]): DiffItem[] => (ids ?? []).map(id => ({ kind: 'window', id, sides }));
+  const procs: DiffItem[] = (diff?.procs ?? []).map(p => ({
+    kind: 'process', id: p.pid,
+    text: `${p.before ?? 'not running'} → ${p.after ?? 'gone'}`,
+    sides: p.before === null ? ['right'] : p.after === null ? ['left'] : ['left', 'right'],
+  }));
+  return [
+    section('files-right', `Files only in ${right}`, files(diff?.vfs?.added, ['right'])),
+    section('files-changed', 'Files that differ', files(diff?.vfs?.modified, ['left', 'right'])),
+    section('files-left', `Files only in ${left}`, files(diff?.vfs?.deleted, ['left'])),
+    section('windows-right', `Windows only in ${right}`, windows(diff?.windows?.opened, ['right'])),
+    section('windows-changed', 'Windows that differ', windows(diff?.windows?.changed, ['left', 'right'])),
+    section('windows-left', `Windows only in ${left}`, windows(diff?.windows?.closed, ['left'])),
+    section('processes', 'Processes that differ', procs),
+  ].filter(s => s.total > 0);
+}
+
+/** What two machines differ in, in one line: "3 files, 1 window and 2 processes differ", or that nothing does. */
+export function diffSummary(sections: readonly Pick<DiffSection, 'key' | 'total'>[]): string {
+  const count = (kind: string) => sections.filter(s => s.key.startsWith(kind)).reduce((n, s) => n + s.total, 0);
+  const kinds: [string, string][] = [['files', 'file'], ['windows', 'window'], ['processes', 'process']];
+  const parts = kinds
+    .map(([key, one]): [number, string] => [count(key), one]).filter(([n]) => n > 0)
+    .map(([n, one]) => `${n} ${n === 1 ? one : one === 'process' ? 'processes' : one + 's'}`);
+  if (!parts.length) return 'They are the same.';
+  const text = parts.length === 1 ? (parts[0] ?? '') : parts.slice(0, -1).join(', ') + ' and ' + parts.at(-1);
+  return `${text} ${parts.length === 1 && /^1 /u.test(parts[0] ?? '') ? 'differs' : 'differ'}.`;
+}

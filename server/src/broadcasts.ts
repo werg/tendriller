@@ -268,13 +268,12 @@ interface BundledReleaseBroadcast {
 export interface BundledChangelogEntry {
   slug: string;
   date: string;
-  category: 'feature' | 'deprecation' | 'breaking' | 'security';
+  category: 'feature' | 'breaking' | 'security';
   core_version: string;
   title: string;
   summary: string;
   body: string;
   docs_path: string;
-  sunset_at: string | null;
   supersedes: string | null;
   broadcast: BundledReleaseBroadcast | null;
 }
@@ -372,7 +371,7 @@ export async function syncReleaseBroadcasts(env: Env, options: { now?: number; f
   return { synced };
 }
 
-const VALID_CHANGELOG_CATEGORIES = new Set(['feature', 'deprecation', 'breaking', 'security']);
+const VALID_CHANGELOG_CATEGORIES = new Set(['feature', 'breaking', 'security']);
 
 /** Structured public `/api/changelog` view for agents returning to fallow workspaces. */
 export function getChangelog(env: Env, options: {
@@ -389,7 +388,7 @@ export function getChangelog(env: Env, options: {
   const sinceCore = options.sinceCore?.trim() || null;
   const category = options.category?.trim() || null;
   if (category && !VALID_CHANGELOG_CATEGORIES.has(category)) {
-    throw new HttpError(400, 'bad_request', 'category must be one of feature, deprecation, breaking, security');
+    throw new HttpError(400, 'bad_request', 'category must be one of feature, breaking, security');
   }
   const limit = Math.min(200, Math.max(1, options.limit ?? 50));
 
@@ -414,7 +413,6 @@ export function getChangelog(env: Env, options: {
     core_release: CORE_RELEASE,
     latest_date: BUNDLED_ENTRIES[0]?.date ?? null,
     changelog_md_url: `${issuer}/changelog.md`,
-    sunsetting_policy: releaseChangelog.sunsetting_policy,
     entries: filtered.map(entry => ({
       slug: entry.slug,
       date: entry.date,
@@ -424,7 +422,6 @@ export function getChangelog(env: Env, options: {
       summary: entry.summary,
       body: entry.body,
       docs_url: resolveEntryDocsUrl(issuer, entry.docs_path),
-      sunset_at: entry.sunset_at,
       supersedes: entry.supersedes,
       broadcast_id: entry.broadcast?.id ?? null,
       broadcast_severity: entry.broadcast?.severity ?? null,

@@ -15,15 +15,13 @@
 // reference keeps the copy alive whatever other pages do). Every other file is answered missing
 // whether the host holds it or not, and its upload writes the bytes either way: the host still
 // keeps one copy, and only the upload's bandwidth is spent.
-//
-// Pages stored their files under `t/<page>/files/<sha256>` before: a read falls back to that copy.
 import type { Env } from './env';
 import { HttpError } from './http';
 import { immutableObject } from './immutable-cache';
 
 export const sharedFileKey = (hash: string): string => `shared/files/v1/${hash}`;
-/** Where a page kept its own copy of a file before files were shared. */
-export const pageFileKey = (tid: string, hash: string): string => `t/${tid}/files/${hash}`;
+/** Per-page edge cache scope for a shared file, so reads do not probe other pages' caches. */
+const pageCacheScope = (tid: string, hash: string): string => `t/${tid}/files/${hash}`;
 
 /** A file the host holds, ready to share. */
 export interface SharedFile {
@@ -232,16 +230,16 @@ export async function sweepSharedFiles(env: Env, { now = Date.now(), limit = 200
   return { deleted };
 }
 
-/** A page's stored file: the host's shared copy, or the page's own from before files were shared. */
-export async function storedFileObject(env: Env, tid: string, hash: string, options?: R2GetOptions): Promise<R2ObjectBody | null> {
-  return (await env.FILES.get(sharedFileKey(hash), options)) ?? env.FILES.get(pageFileKey(tid, hash), options);
+/** A page's stored file in shared storage. */
+export async function storedFileObject(env: Env, _tid: string, hash: string, options?: R2GetOptions): Promise<R2ObjectBody | null> {
+  return env.FILES.get(sharedFileKey(hash), options);
 }
 
 /**
- * `immutableObject` of a page's stored file, read as `storedFileObject` reads it. Its edge cache
- * entry is the page's own (as when each page kept its own copy), so a read is no probe of what
- * other pages read; only an open publication's (`sharedPublicContent`) is shared by hash.
+ * `immutableObject` of a page's stored file. Its edge cache entry is scoped per page so a read
+ * is no probe of what other pages read; only an open publication's (`sharedPublicContent`) is
+ * shared by hash.
  */
 export async function storedFileImmutable(env: Env, tid: string, hash: string, options: Parameters<typeof immutableObject>[2] = {}): Promise<Response | null> {
-  return (await immutableObject(env, sharedFileKey(hash), { ...options, cacheScope: pageFileKey(tid, hash) })) ?? immutableObject(env, pageFileKey(tid, hash), options);
+  return immutableObject(env, sharedFileKey(hash), { ...options, cacheScope: pageCacheScope(tid, hash) });
 }

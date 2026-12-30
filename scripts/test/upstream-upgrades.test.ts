@@ -1,13 +1,9 @@
-// Comprehensive unit & integration verification for Phases 1, 2, and 3:
+// Comprehensive unit & integration verification for upstream updates, rollback, and recovery:
 // - Phase 1: upstream inspection, security rejections (logId mismatch, downgrade, sanctioned signer,
 //   SHA-256 tamper), and agent-free fast-forward upgrade (public & encrypted)
 // - Phase 2: createUpstreamWatcher (hint-driven non-Paranoid vs poll-only Paranoid with zero host hint fetches)
-// - Phase 3: real Git 3-way merge into preview branch (`upgrade-upstream`), conflict detection,
-//   and multi-hop template propagation (`Official -> Org Template -> Team Page`)
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import {
@@ -29,7 +25,6 @@ import {
 } from '../../session/upstream.ts';
 import { officialTemplateCreateArgs } from '../publish-official-templates.ts';
 import { publicationFileHash, branchExtensions, logReleaseHistory } from '../../session/publication.ts';
-import { analyzeTemplatePropagation, mergeUpstreamInGit } from '../../tools/cli/lib/upstream-merge.ts';
 import { MessageChannel } from 'node:worker_threads';
 import {
   LogApplicationSession, LogService, MemoryBytesStore, createLog, createLogIdentity, deviceSubjectOf, serveLogApplication,
@@ -42,7 +37,6 @@ import { readReleases } from '../../contract/page-reads.ts';
 import { privateReleaseExtensions, privateReleaseHistory } from '../../session/private-publication.ts';
 import type { PublishedPrivateRelease } from '../../session/private-publication.ts';
 import type { PrivateReleasesState } from '../../contract/private-publication.ts';
-import { tempDir } from './helpers/temp-dir.ts';
 import { fake } from './helpers/fake.ts';
 
 const enc = (s: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(s);
@@ -200,105 +194,6 @@ test('Phase 2: createUpstreamWatcher uses untrusted hints when non-Paranoid and 
   await stdWatcher.checkNow();
   assert.equal(stdWatcher.snapshot()?.phase, 'update-available');
   stdWatcher.stop();
-});
-
-test('Phase 3: mergeUpstreamInGit handles clean 3-way merge to upgrade-upstream preview branch AND conflict detection', async t => {
-  const dir = tempDir(t, 'tendril-phase3-git-');
-
-  const upstreamRepo = join(dir, 'upstream.git');
-  const originRepo = join(dir, 'origin.git');
-  const work = join(dir, 'work');
-  const gitEnv: NodeJS.ProcessEnv = { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 't@example.test', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 't@example.test' };
-  const run = (cwd: string, args: string[]): string => execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' });
-
-  run(dir, ['init', '--bare', '-b', 'main', upstreamRepo]);
-  run(dir, ['init', '--bare', '-b', 'main', originRepo]);
-  mkdirSync(work);
-  run(work, ['init', '-b', 'main']);
-  writeFileSync(join(work, 'page.mjs'), 'export const version = 1;\n');
-  writeFileSync(join(work, 'local.txt'), 'base\n');
-  run(work, ['add', '.']);
-  run(work, ['commit', '-m', 'Initial template v1']);
-  run(work, ['remote', 'add', 'upstream', upstreamRepo]);
-  run(work, ['remote', 'add', 'origin', originRepo]);
-  run(work, ['push', 'upstream', 'main']);
-  run(work, ['push', 'origin', 'main']);
-
-  // Diverge cleanly: upstream updates page.mjs, child adds custom.css
-  const upWork = join(dir, 'up-work');
-  run(dir, ['clone', upstreamRepo, upWork]);
-  writeFileSync(join(upWork, 'page.mjs'), 'export const version = 2;\n');
-  run(upWork, ['commit', '-am', 'Upstream v2']);
-  run(upWork, ['push', 'origin', 'main']);
-
-  writeFileSync(join(work, 'custom.css'), 'body { color: teal; }\n');
-  run(work, ['add', 'custom.css']);
-  run(work, ['commit', '-m', 'Local custom styling']);
-  run(work, ['push', 'origin', 'main']);
-
-  // Clean 3-way merge pushes to preview branch `upgrade-upstream`
-  const merged = await mergeUpstreamInGit({
-    originGitUrl: originRepo,
-    upstreamGitUrl: upstreamRepo,
-    previewBranch: 'upgrade-upstream',
-    env: gitEnv,
-  });
-  assert.equal(merged.status, 'merged-preview');
-  assert.equal(merged.ahead, 1);
-  assert.equal(merged.behind, 1);
-  assert.equal(merged.pushed, true);
-  assert.ok(run(originRepo, ['show-ref', 'refs/heads/upgrade-upstream']).includes('refs/heads/upgrade-upstream'));
-
-  // Now create a real conflict on page.mjs and verify structured conflict reporting
-  writeFileSync(join(work, 'page.mjs'), 'export const version = "local-override";\n');
-  run(work, ['commit', '-am', 'Local edit to page.mjs']);
-  run(work, ['push', 'origin', 'main']);
-
-  const conflicted = await mergeUpstreamInGit({
-    originGitUrl: originRepo,
-    upstreamGitUrl: upstreamRepo,
-    previewBranch: 'upgrade-upstream',
-    keepWorkdirOnConflict: false,
-    env: gitEnv,
-  });
-  assert.equal(conflicted.status, 'conflicts');
-  assert.ok('conflicts' in conflicted);
-  assert.deepEqual(conflicted.conflicts, ['page.mjs']);
-});
-
-test('Phase 3: analyzeTemplatePropagation discovers the multi-hop Official -> Org Template -> Team Page graph', async t => {
-  const wsDir = tempDir(t, 'tendril-phase3-prop-');
-
-  mkdirSync(join(wsDir, 'pages/official-hub'), { recursive: true });
-  mkdirSync(join(wsDir, 'pages/acme-hub-template'), { recursive: true });
-  mkdirSync(join(wsDir, 'pages/acme-app-1'), { recursive: true });
-  mkdirSync(join(wsDir, '.tendriller/pages/official-id'), { recursive: true });
-
-  writeFileSync(join(wsDir, '.tendriller/pages/official-id/page.json'), JSON.stringify({ bare_url: 'https://official-hub.tendriller.site/' }));
-  writeFileSync(join(wsDir, '.tendriller/pages/acme-hub-template.json'), JSON.stringify({ bare_url: 'https://acme-template.tendriller.site/' }));
-  writeFileSync(join(wsDir, '.tendriller/pages/acme-app-1.json'), JSON.stringify({ bare_url: 'https://acme-app.tendriller.site/' }));
-
-  writeFileSync(join(wsDir, 'pages/official-hub/tendril.json'), JSON.stringify({ format: 'tendriller-page/v1', name: 'official-hub', title: 'Official Hub' }));
-  writeFileSync(join(wsDir, 'pages/acme-hub-template/tendril.json'), JSON.stringify({
-    format: 'tendriller-page/v1', name: 'acme-hub-template', title: 'Acme Hub Template',
-    upstream: { name: 'official-hub', url: 'https://official-hub.tendriller.site/', logId: 'a'.repeat(64), baseReleaseRev: 1 },
-  }));
-  writeFileSync(join(wsDir, 'pages/acme-app-1/tendril.json'), JSON.stringify({
-    format: 'tendriller-page/v1', name: 'acme-app-1', title: 'Acme App 1',
-    upstream: { name: 'acme-hub-template', url: 'https://acme-template.tendriller.site/', logId: 'b'.repeat(64), baseReleaseRev: 2 },
-  }));
-
-  // Discovery finds every hop; inspecting a Tendril page upstream is not on the page log yet
-  const prop = await analyzeTemplatePropagation(fake<Parameters<typeof analyzeTemplatePropagation>[0]>({ root: wsDir, config: { pages: { 'official-hub': { id: 'official-id' } } } }), 'official-hub', {
-    fetcher: async () => jsonRes({}),
-  });
-  assert.equal(prop.downstreamCount, 2);
-  assert.deepEqual(prop.downstream.map(child => [child.slug, child.hop]), [['acme-hub-template', 1], ['acme-app-1', 2]]);
-  for (const child of prop.downstream) {
-    assert.equal(child.status, 'error');
-    assert.equal(child.fastForwardEligible, false);
-    assert.equal(child.recommendedAction, 'inspect');
-  }
 });
 
 test('Item 3: preview branch detection, inspection, 1-click promote (with watchdog), and discard', async () => {

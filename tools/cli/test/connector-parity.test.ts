@@ -39,7 +39,6 @@ const NOT_NEEDED: Record<string, readonly string[]> = {
   'signs a device in with a code; the connector signs in by itself': ['join', 'page join'],
   'hands out a secret': ['connection pull', 'info create', 'info rotate', 'info remove'],
   'needs the passkey or the devices of a person': ['page passkey', 'admission recovery-*'],
-  'the earlier form of source upstreams': ['source upstream', 'source merge-upstream', 'source propagate'],
   'the person disconnects the connector instead': ['info release'],
   'the same as another command here': ['admission', 'admission set-member', 'admission remove-member', 'admission invite', 'admission revoke-invite', 'groups', 'groups *', 'feedback list', 'refusals dismiss'],
 };

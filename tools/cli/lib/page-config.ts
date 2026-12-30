@@ -1,5 +1,4 @@
 // Lightweight, zero-esbuild page configuration, boot hints, startup diagnostics, entry resolution, and output writers.
-import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dirname, join, posix } from 'node:path';
 import type { PageContext } from './workspace.ts';
@@ -9,12 +8,9 @@ const failure = (code: string, message: string, extra: Record<string, unknown> =
   Object.assign(new Error(message), { code, ...extra });
 
 export const BOOT_HINTS_FILE = 'tendriller-boot.json';
-export const BUNDLE_RECEIPT_PATH = 'tendriller-build.json';
 
 /** Preferred entry extensions for pages, templates, and shared kit modules (`.ts` first, `.mjs` fallback). */
 export const PAGE_ENTRY_EXTENSIONS = Object.freeze(['.ts', '.mjs'] as const);
-/** Source module extensions accepted when scanning declarative `modules` directories. */
-export const SOURCE_MODULE_EXTENSIONS = Object.freeze(['.ts', '.tsx', '.mts', '.mjs', '.js', '.jsx'] as const);
 export const SOURCE_MODULE_EXT_RE = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/u;
 
 /** Resolve `<dir>/<base>.ts` first, then `<dir>/<base>.mjs`; returns the file name or null. */
@@ -30,40 +26,6 @@ export function resolveEntryFile(dir: string, base: string): string | null {
 export function resolveEntryPath(dir: string, base: string): string | null {
   const file = resolveEntryFile(dir, base);
   return file ? join(dir, file) : null;
-}
-
-export interface BundleFileEntry {
-  path: string;
-  bytes: Uint8Array;
-}
-
-export interface BundleReceipt {
-  format: 'tendriller/bundle-receipt/v1';
-  authority: 'release-publisher';
-  engine: unknown;
-  version: unknown;
-  source: string | null;
-  outputs: { path: string; size: number; sha256: string }[];
-}
-
-export async function bundleReceipt(
-  files: BundleFileEntry[],
-  { engine, version, source = null }: { engine: unknown; version: unknown; source?: unknown },
-): Promise<BundleReceipt> {
-  const seen = new Set([BUNDLE_RECEIPT_PATH]);
-  const outputs = files.map(({ path, bytes }) => {
-    if (seen.has(path)) throw Error('Duplicate or reserved bundle path ' + path);
-    seen.add(path);
-    return { path, size: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') };
-  }).sort((a, b) => (a.path < b.path ? -1 : 1));
-  return {
-    format: 'tendriller/bundle-receipt/v1',
-    authority: 'release-publisher',
-    engine,
-    version,
-    source: typeof source === 'string' ? source : null,
-    outputs,
-  };
 }
 
 export interface PageBootHintsOptions {

@@ -73,7 +73,7 @@ import { handleBootstrapRelease, handleLogAssets, noteLogAuthorityChange, serveP
 import { accountPrincipal } from './shared-files';
 import { CENTRAL_KEYRING_ROLE, CENTRAL_KEYRING_SCOPE, centralAccessOffer, centralAccessStatus, centralKeysForJoin, forgetCentralKey, handleCentralAccess, noteCentralAuthority, prepareCentralKeys, type CentralOffer } from './central-access';
 import { knownPageOwner, pageOwner } from './host-keys';
-import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage, scheduleHomeDelegationPush } from './home-delegation';
+import { catchUpTeamRoster, delegatedAccounts, delegationSummary, handleDelegationSourceLog, homeOfPage, noteHomeDelegation, rosterLogIdOfPage } from './home-delegation';
 import { ROSTER_PAGE_ROLE, TEAM_ROSTER_ALIAS, teamRosterLogId, type RosterRole } from './team-roster';
 import { noteGuardianRequests } from './home-guardians';
 import { AGENTS_GROUP, inviteSignsIn, LEVEL, OWNERS_GROUP, PAGE, SIGNED_IN, accountSubject, accountOfDevice, accountPageRole, administers, cachedGenesis, knownGenesis, memberAccountIds, reconcileMembershipStatements, registersParanoid, openReads, openRolesOf, openWrites, groupsNamedBy, orgGroupGrantsOf, ownerGrantOf, pageGrantsTo, pageMembers, strongestRole, type AuthorityRegisters } from './log-authority';
@@ -1228,7 +1228,7 @@ export async function createKeyringLog(tendril: Tendril, secretHex: string, salt
  */
 export async function publishDelegationAsKeyring(
   tendril: Tendril,
-  log: { logId: string; secretHex: string; saltHex: string; viewName: string },
+  log: { logId: string; secretHex: string; saltHex: string },
   grants: readonly { accountId: string; role: 'admin' | 'writer' | 'reader'; expiresAtMs?: number }[],
 ): Promise<{ cutTimeMs: number; published: boolean; since: number | null }> {
   const host = logServiceHost(tendril);
@@ -1264,14 +1264,6 @@ export async function publishDelegationAsKeyring(
     await host.service.vote(log.logId).catch(() => {});
     return { cutTimeMs: now, published: true, since };
   } finally { wipeIdentity(identity); }
-}
-
-/** Whether `accountId` holds a role on this log's authority registers (Home's list). */
-export async function delegationViewLists(tendril: Tendril, logId: string, accountId: string): Promise<boolean> {
-  try {
-    const regs = await logServiceHost(tendril).service.authorityRegisters(logId);
-    return accountPageRole(regs, accountId) !== null;
-  } catch { return false; }
 }
 
 /** The page's log, once it has one. */
@@ -2377,12 +2369,10 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
   }
   if (path === '/log/guest-upload') return json(countGuestUpload(t, await readJson(req, 8192)));
   if (path === '/log/check-session') {
-    const {view,logId} = await readJson<{view:boolean;logId:string}>(req,1024);
-    const p = await pagePrincipal(t,req);
-    if (view && p.role !== 'owner' && (!p.accountId || !await delegationViewLists(t,logId,p.accountId))) throw new HttpError(403,'forbidden');
-    return json({ok:true});
+    await pagePrincipal(t, req);
+    return json({ ok: true });
   }
-  const body = await req.json<{delegation?:boolean;previousRequests?:string[];keysFor?:string;bindingsChanged?:boolean}>();
+  const body = await req.json<{ previousRequests?: string[]; keysFor?: string; bindingsChanged?: boolean }>();
   // A device that just joined (`selfAdmit`): the keys the central keyring seals it ride back with
   // its join's answer (notary-log.ts), so it reads with nobody else online and asks for no lockbox.
   // Only that is waited for: what the page notes of its members, and the copy of those keys the log
@@ -2400,12 +2390,9 @@ export async function handleNotaryControl(t: Tendril, req: Request, path: string
     return wire(200, { ok: true, lockboxes: sealed.lockboxes });
   }
   await refreshNotaryProjection(t);
-  if (body.delegation) scheduleHomeDelegationPush(t);
-  else {
-    const regs = await pageLogRegisters(t);
-    if (regs) await noteAuthorityChange(t, regs, body);
-  }
-  return json({ok:true});
+  const regs = await pageLogRegisters(t);
+  if (regs) await noteAuthorityChange(t, regs, body);
+  return json({ ok: true });
 }
 
 /** What the page's object keeps of its log's authority, and does about it, after a change the Worker committed. */

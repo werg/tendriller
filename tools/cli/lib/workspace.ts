@@ -1920,13 +1920,11 @@ async function detectInstalledPackageBuild(dir: string): Promise<{ sourceCommit:
 
 export interface UpgradeWorkspaceOptions {
   kit?: string;
-  previousKit?: string;
   checkOnly?: boolean;
   planOnly?: boolean;
   force?: boolean;
   keepLocal?: boolean;
   noInstall?: boolean;
-  fromHost?: boolean;
   noFetch?: boolean;
   fetcher?: typeof globalThis.fetch;
   signal?: AbortSignal;
@@ -1935,8 +1933,8 @@ export interface UpgradeWorkspaceOptions {
 }
 
 export async function upgradeWorkspace(root: string, {
-  kit, previousKit, checkOnly = false, planOnly = false, force = false, keepLocal = false,
-  noInstall = false, fromHost = false, noFetch = false, fetcher = globalThis.fetch, signal,
+  kit, checkOnly = false, planOnly = false, force = false, keepLocal = false,
+  noInstall = false, noFetch = false, fetcher = globalThis.fetch, signal,
   npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm', exec = execFileAsync,
 }: UpgradeWorkspaceOptions = {}) {
   const dir = resolve(root);
@@ -1947,7 +1945,6 @@ export async function upgradeWorkspace(root: string, {
     return check;
   }
   if (force && keepLocal) throw failure('invalid_upgrade_options', 'Choose either --force or --keep-local, not both.', 64);
-  if (previousKit && !kit && !fromHost) throw failure('invalid_upgrade_options', '--previous-kit describes the installed kit; also pass --kit with the new verified kit.', 64);
 
   const staged: { dir: string; cleanup: boolean }[] = [];
   let downloadedKit: Awaited<ReturnType<typeof fetchVerifiedKit>> | null = null;
@@ -1974,16 +1971,7 @@ export async function upgradeWorkspace(root: string, {
       const installed = await readJson<Composition, true>(join(dir, 'composition.json'), true);
       let baseline: Map<string, string> | null = null;
       let baselineSource: string | null = null;
-      if (previousKit) {
-        const previousStage = await stageKit(dir, previousKit, 'Previous kit');
-        staged.push(previousStage);
-        const previous = await verifiedKit(previousStage.dir, 'Previous kit');
-        if (installed && previous.composition.id !== installed.id) {
-          throw failure('upgrade_previous_kit_mismatch', `--previous-kit is composition ${previous.composition.id.slice(0, 12)}, but this workspace has ${String(installed.id).slice(0, 12)} installed. Pass the verified kit this workspace was installed from.`, 64);
-        }
-        baseline = previous.files;
-        baselineSource = 'previous-kit';
-      } else if (installed) {
+      if (installed) {
         const rec = await readJson<KitFilesRecord, true>(join(dir, KIT_FILES), true);
         if (rec?.compositionId === installed.id) {
           baseline = kitFilesRecord(rec, installed.id, `Workspace ${KIT_FILES}`);
@@ -2003,11 +1991,8 @@ export async function upgradeWorkspace(root: string, {
       if (planOnly) return { upgraded: false, workspace: dir, plan: summary };
       if (planned.conflicts.length && !force && !keepLocal) {
         const listed = planned.conflicts.slice(0, 8).map(item => `${item.path} (${item.reason})`).join(', ');
-        const hint = planned.conflicts.some(item => item.reason === 'unverified')
-          ? ' This workspace has no kit-files.json for its installed composition: pass --previous-kit <the verified kit it was installed from> so unmodified kit files can be told apart from local edits.'
-          : '';
         throw Object.assign(failure('workspace_upgrade_conflicts',
-          `Nothing was changed. ${planned.conflicts.length} kit-owned file(s) differ from what the installed kit wrote: ${listed}${planned.conflicts.length > 8 ? ', …' : ''}.${hint} Review the plan, then rerun with --keep-local (keep your versions; the new kit versions are saved for merging) or --force (take the kit versions; yours are saved under .tendriller/upgrade/).`, 1),
+          `Nothing was changed. ${planned.conflicts.length} kit-owned file(s) differ from what the installed kit wrote: ${listed}${planned.conflicts.length > 8 ? ', …' : ''}. Review the plan, then rerun with --keep-local (keep your versions; the new kit versions are saved for merging) or --force (take the kit versions; yours are saved under .tendriller/upgrade/).`, 1),
         { plan: summary });
       }
       if (planned.conflicts.length) {

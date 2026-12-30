@@ -41,8 +41,6 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `provisionBrowserOsFromHost`
 - **`@tendriller/kit/helpers/browser-profile`** One retained browser identity across the page, enrollment Worker and application Worker.
   `browserProfileId`
-- **`@tendriller/kit/helpers/build-plan`** These functions are also pinned into the consuming reducer.
-  `buildPackage`, `planBuild`, `publicationPlan`
 - **`@tendriller/kit/helpers/builds-session`** Builds a page takes instead of compiling, and claims when it compiled them itself, as Chronolog's session states them (`session.programBuilds(topic)`, keyed by `buildKey(spec)`).
   `sessionBuilds`
 - **`@tendriller/kit/helpers/call-domain`**
@@ -189,8 +187,6 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `createVirtualHttpEffects`, `matchesVirtualHttpEffect`, `virtualHttpEffect`, `virtualHttpJournal`, `virtualReceipt`
 - **`@tendriller/kit/helpers/visibility`** "Who can see this".
   `mountVisibilityLabel`, `visibilityLabel`, `visibilityTarget`
-- **`@tendriller/kit/helpers/wasm-builder`**
-  `BUILD_RECEIPT_FORMAT`, `DERIVATION_FORMAT`, `STARTER_BUILD_APPS`, `canonicalJson`, `compileAppInSandbox`, `createDerivationDescriptor`, `executableBytes`, `publishCompiledRoomApp`, `sha256Hex`, `stageOutputs`, `stripWasmCustomSections`, `validateCompiledWasmAbi`
 - **`@tendriller/kit/helpers/window-group`** A shared window's live group and per-process topic-affinity binding, backed by Chronolog's generalized `createTopicGroup` and `createOrderedSignalLane` (`@chronolog/peer-session/browser`).
   `DEFAULT_RELAY_MIN_INTERVAL_MS`, `createOrderedLane`, `joinProcessGroup`, `joinWindowGroup`, `processGroupRoot`, `windowGroupTopic`
 - **`@tendriller/kit/helpers/workspace-mode`** Unified mode classification, boot stage labels, and failure copy shared across Tendriller apps.

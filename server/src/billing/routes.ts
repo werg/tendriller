@@ -548,7 +548,7 @@ export function renderSelfHostBody(origin: string, editable = false): string {
   const preStyle = `margin:.4rem 0;padding:.75rem;border-radius:10px;background:var(--surface-2);color:var(--ink);border:1px solid var(--line);overflow-x:auto;font-size:.82rem`;
   const stepSnippets = [
     `git clone https://github.com/werg/tendriller.git &amp;&amp; cd tendriller\nnpm ci &amp;&amp; npm run build`,
-    `PRODUCTION_PUBLIC_BASE=https://app.yourdomain.com \\\nPRODUCTION_PAGE_BASE_DOMAIN=pages.yourdomain.com \\\nnode scripts/provision.mjs production --name my-tendriller --fresh`,
+    `PRODUCTION_PUBLIC_BASE=https://app.yourdomain.com \\\nPRODUCTION_PAGE_BASE_DOMAIN=pages.yourdomain.com \\\nnode scripts/provision.ts production --name my-tendriller --fresh`,
     `npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.my-tendriller.jsonc\nnpx wrangler d1 execute ACCOUNTS --remote --config server/wrangler.my-tendriller.jsonc \\\n  --command "UPDATE service_state SET mode='open', account_page_cap=NULL, account_resident_cap=NULL, account_storage_cap=NULL WHERE id=1"`,
     `npx wrangler deploy --config server/wrangler.my-tendriller.jsonc`,
     "",

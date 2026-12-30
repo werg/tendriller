@@ -1,8 +1,9 @@
 # Upstream templates, agent-free fast-forward upgrades, and cross-log awareness
 
-Status: implemented (`session/upstream.mjs`, `tools/cli/lib/upstream-merge.mjs`,
-`server/src/upstream-hints.ts`, `docs/tutorial/shared/helpers/upstream-upgrade.mjs`). The maintained
-guide is the contrib cookbook `upstream-templates-and-cross-log-updates`; this records the design.
+Status: implemented (`session/upstream.ts`, `server/src/upstream-hints.ts`,
+`docs/tutorial/shared/helpers/upstream-upgrade.ts`). Multi-page source composition and three-way
+merges use `tendril source upstreams` (`contract/source-upstreams.ts`); this records the
+release-tracking and cross-log wake-up design.
 
 ## Idea
 
@@ -21,8 +22,7 @@ template, page) and record it in their `tendril.json`.
 
 ## On-log upstream tracking
 
-A page records an `upstream` object in its `tendril.json` (read with `repo.upstream()`, set with
-`tendril source upstream <slug> --set URL`): `url`,
+A page records an `upstream` object in its `tendril.json` (read with `repo.upstream()`): `url`,
 `logId` (the upstream log's id, obtained independently), `branch`, `baseCommitSha`,
 `baseReleaseRev`, `baseTreeRoot`, `policy` and optional pins (`manifestHash`, `releaseChannel`).
 
@@ -44,10 +44,8 @@ An upstream is never accepted without an independent pin: the log id, the releas
 base revision is refused (`UPSTREAM_DOWNGRADE_REFUSED`), and every manifest file names its SHA-256
 (`UPSTREAM_MANIFEST_INVALID`, `UPSTREAM_FILE_HASH_MISMATCH`).
 
-A Home takes its release log's id from its service when it is made. A Home that has none, because its
-service had no release log yet, asks the service at each check (`GET /api/release-channel`). The panel then
-says which log the Home will follow, and the update its owner accepts writes the id into the Home in the
-same signed release. A Home that has an id never asks. While the service names none, nothing is offered.
+A Home takes its release log's id from its service when it is made. While a Home has no pin,
+nothing is offered automatically (`artifact_pin_required`).
 
 ## Agent-free fast-forward
 
@@ -63,10 +61,8 @@ same signed release. A Home that has an id never asks. While the service names n
    `baseTreeRoot`) and publish the release. Restore private releases through the same encrypted
    publication path.
 
-A diverged fork gets `tendril source merge-upstream <slug> [--preview-branch upgrade-upstream]
-[--publish-preview] [--dry-run]` (three-way merge through `git-remote-tendril`, a reducer dry run,
-a preview branch). `tendril source propagate <slug>` audits downstream pages that track a template.
-Multi-hop propagation (official, org, team page) is a chain of one-hop upstream links.
+A diverged fork that builds on other pages' source uses `tendril source upstreams <slug> update`
+(`contract/source-upstreams.ts`) for three-way source merges.
 
 ## Cross-log awareness
 

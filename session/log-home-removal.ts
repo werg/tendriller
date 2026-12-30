@@ -26,7 +26,7 @@ import { governed } from './log-governance.ts';
 import { relinkByApproval } from './log-home-relink.ts';
 import type { ProposedKeyring } from './log-home-relink.ts';
 import { isQuorumRequired } from './log-primitives.ts';
-import { HOME_DELEGATION_VIEW, followHomeDelegation, homeDelegationOf, signsHomeList } from './log-home-delegation.ts';
+import { followHomeDelegation, homeDelegationOf } from './log-home-delegation.ts';
 import type { DeviceNote } from './log-home-delegation.ts';
 import { confirmMemberKeys } from './log-member-keys.ts';
 import { homeKeyringIdentity, homeSealRoute, renewHomeKeyring, retireHomeKeyrings } from './log-home-keyring.ts';
@@ -511,10 +511,8 @@ export function homeRemovalExtensions(
   async function leaveHome(record: RemovalRecord): Promise<RemovalRecord | null> {
     const at = progress(record.device);
     if (onHome(record.device)) {
-      // The list's signing first: nothing the device signs after counts. Devices of an administrator sign none
-      const views = app.session.host && signsHomeList(app) ? [HOME_DELEGATION_VIEW] : [];
       const outcome = await inStep(
-        () => governed(app, async () => { if (onHome(record.device)) await removeDevice(app, record.device, undefined, views); }),
+        () => governed(app, async () => { if (onHome(record.device)) await removeDevice(app, record.device); }),
         () => app.sync(),
       );
       if (!outcome.applied) { at.home = { state: 'open', reason: 'quorum' }; return null; }

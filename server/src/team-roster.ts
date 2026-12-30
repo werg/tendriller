@@ -28,10 +28,8 @@ import { createKeyringLog, publishDelegationAsKeyring } from './log-service';
 import type { Env } from './env';
 import type { Tendril } from './tendril';
 
-/** The alias a log imports its team's roster view under (session/log-home-delegation.mjs `ROSTER_DELEGATION_ALIAS`). */
+/** The alias a log follows its team's roster authority source under (session/log-home-delegation.ts `ROSTER_DELEGATION_ALIAS`). */
 export const TEAM_ROSTER_ALIAS = 'roster';
-/** The roster log's delegation view. */
-export const TEAM_ROSTER_VIEW = 'roster';
 /** The account the roster log's creator (the host) acts as. */
 const TEAM_ROSTER_ACCOUNT = 'host:team-roster';
 const RECORD_KEY = 'team_roster_log';
@@ -139,7 +137,7 @@ async function publishLocked(t: Tendril): Promise<{ logId: string; cutTimeMs: nu
   // A team that is gone (or a Home that serves another team now) lists nobody
   const grants = rosterGrants(roster && roster.team.id === current.teamId ? roster.members : []);
   const out = await publishDelegationAsKeyring(t, {
-    logId: current.logId, secretHex: current.secret, saltHex: await rosterSalt(), viewName: TEAM_ROSTER_VIEW,
+    logId: current.logId, secretHex: current.secret, saltHex: await rosterSalt(),
   }, grants);
   if (revision !== null) {
     await t.env.ACCOUNTS.prepare(`UPDATE teams SET roster_published_revision = MAX(roster_published_revision, ?1),

@@ -696,9 +696,7 @@ const implementation = {
     return withDb(dbRoot, db => {
       const out = {};
       for (const name of Object.keys(ROWS)) {
-        try {
-          out[name] = db.query(ROWS[name], []).rows.map(row => row.map(v => v === undefined ? null : v));
-        } catch { out[name] = []; }
+        out[name] = db.query(ROWS[name], []).rows.map(row => row.map(v => v === undefined ? null : v));
       }
       out.counts = {
         archivedSessions: count(db, 'SELECT COUNT(*) FROM sessions WHERE state = \'ended\'', []),

@@ -250,7 +250,7 @@ test('a linked page follows Home\'s list: seated Home members join with Home\'s 
   const stopHearing = laptop.app.hearFrom(homeDevice.app);
   try {
     await homeDevice.app.removeDevice(partnerHome.app.id);
-    await publishHomeDelegation(homeDevice.app, []);
+    await publishHomeDelegation(homeDevice.app);
     await soon('partner removed from page', [homeDevice.app, laptop.app], async () => (await pageHost.role(partnerPage.id)) === null);
     await partnerPage.sync().catch(() => {});
     assert.equal(partnerPage.isMember() && partnerPage.status.standing?.reads !== false, false);

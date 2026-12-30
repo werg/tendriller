@@ -483,12 +483,6 @@ export async function withCloudAgentLogSession<T>(
   }
 }
 
-/** Forget a detached Cloud Agent's device state on this page. */
-export function deleteCloudAgentDevice(t: Tendril, agentId: string): void {
-  const prefix = CLOUD_DEVICE_PREFIX(agentId);
-  t.db.run('DELETE FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix));
-}
-
 export interface PublicGuestIdentityMaterial {
   readonly signingSeed: Uint8Array;
   readonly wrapSeed: Uint8Array;

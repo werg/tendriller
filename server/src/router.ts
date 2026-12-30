@@ -1100,7 +1100,7 @@ async function api(req: Request, env: Env, url: URL, context?: CacheContext): Pr
     if (path === "/api/service" && req.method === "GET")
       return json(serviceDescriptor(env), 200, { Link: onboardingLinks(publicBase(env)) });
     if (path === "/api/release-channel" && req.method === "GET") {
-      // A Home made before this service had a release log asks for it (session/upstream.mjs)
+      // Out-of-band release channel pin discovery (e.g. `tendril verify-platform`)
       return withCors(json({ releaseChannel: releaseChannelSource(env) }, 200, { 'Cache-Control': 'public, max-age=60' }));
     }
     if (path === "/api/readiness") {

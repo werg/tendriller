@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { demandExtensions, type WorkerApp } from '../../docs/tutorial/shared/helpers/demand-worker.ts';
 import { trustBadge } from '../../docs/tutorial/shared/helpers/trust.ts';
 import { createLiveView } from '@chronolog/peer-session/browser';
 import {
@@ -42,9 +41,6 @@ const fakeDocument = (): FakeDocument => {
   };
   return doc as unknown as FakeDocument;
 };
-
-/** A partial Worker `app`, as far as these calls reach. */
-const workerApp = (standIn: unknown): WorkerApp => standIn as WorkerApp;
 
 /** An attestation or evidence row, as these tests read it. */
 const claim = (answer: unknown): AttestationLike => answer as AttestationLike;
@@ -163,24 +159,6 @@ test('a Verify or proof check ending tells onChecked, found or failed, from a vi
   assert.equal(ended, 4, 'a stopped watcher hears nothing');
 });
 
-test("a page answers with its Worker's attestation, Verify, costs and evidence", async () => {
-  const asked: unknown[][] = [];
-  const answers: Record<string, unknown> = {
-    'demand.attestation': { executed: 0, claimed: 2, proven: 0, verified: 0, overturned: 0, claimers: ['ada'] },
-    'demand.verify': { verified: 2, overturned: 1 },
-    'demand.costs': { fetches: 3, bytes: 2048, executedSteps: 2, trustedSteps: 5, verifiedSteps: 2, overturnedSteps: 1 },
-    'demand.evidence': [{ kind: 'overturn', topic: 'procs', claimedOutputRoot: 'cas:sha256-' + 'a'.repeat(64), executedOutputRoot: 'cas:sha256-' + 'b'.repeat(64), claimers: ['ada'] }],
-  };
-  const session = { extensions: { call: async (method: string, args: readonly unknown[] = []) => { asked.push([method, ...args]); return answers[method]; } } };
-  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
-  const view = demand.view('term', { target: { topic: 'procs' } });
-  assert.deepEqual(await view.attestation(), answers['demand.attestation']);
-  assert.deepEqual((await view.verify()).session, { verified: 2, overturned: 1 });
-  assert.equal((await demand.costs()).trustedSteps, 5);
-  assert.equal(claim((await demand.evidence())[0]).kind, 'overturn');
-  assert.deepEqual(asked.slice(0, 2), [['demand.attestation', { topic: 'procs' }], ['demand.verify', { topic: 'procs' }]], 'each call names the view target');
-});
-
 test('a prefetch needs intent, a known size within the bound, and no data saver', async () => {
   assert.equal(canPrefetch({ bytes: 180_000, visible: true, connection: {} }), true);
   assert.equal(canPrefetch({ bytes: 600 * 1024, visible: true, connection: {} }), false, 'more than 512 KiB waits for the open');
@@ -256,80 +234,9 @@ test('a live view with pauseWhenHidden re-derives nothing in a background tab an
   assert.equal(doc.listeners.size, 0);
 });
 
-test('a page reaches the leases, Verify and costs of the session in its Worker', async () => {
-  const log: [string, string | undefined][] = [];
-  // Chronolog's app session, as the Worker holds it
-  const app = {
-    demand: {
-      observe: (target: DemandTarget) => {
-        log.push(['observe', target.topic]);
-        return {
-          act: async () => { log.push(['act', target.topic]); },
-          observe: () => log.push(['calm', target.topic]),
-          release: () => log.push(['release', target.topic]),
-        };
-      },
-      verify: async (target: DemandTarget) => { log.push(['verify', target.topic]); return { verified: 2, overturned: 1 }; },
-    },
-    costs: () => Object.freeze({ fetches: 3, bytes: 900, verifiedSteps: 2, since() {} }),
-    attestation: (topic: string) => ({ topic, claimed: 2, verified: 2, claimers: ['ada'] }),
-  };
-  const worker = demandExtensions(workerApp(app));
-  const methods = worker.methods as Record<string, (...args: unknown[]) => unknown>;
-  assert.deepEqual(Object.entries(worker.access).filter(([, level]) => level !== 'read'), [['builds.built', 'admin']], 'only claiming a build writes, and only from the page\'s own documents');
-  const session = { extensions: { call: async (method: string, args: readonly unknown[] = []) => methods[method](...args) } };
-  const demand = createDemand({ session, document: fakeDocument(), policy: () => 'never' });
-  const view = demand.view('chess', { target: { topic: 'wm' } });
-  view.set({ visible: true });
-  view.set({ interacting: true });
-  view.set({ interacting: true });
-  view.set({ interacting: false });
-  view.close();
-  await new Promise(r => setTimeout(r, 0));
-  assert.deepEqual(log, [['observe', 'wm'], ['act', 'wm'], ['calm', 'wm'], ['release', 'wm']], 'one lease: observed, acted on once, calmed, released');
-  assert.deepEqual(await demand.view('again', { target: { topic: 'wm' } }).verify(), { session: { verified: 2, overturned: 1 }, apps: [] });
-  assert.deepEqual((await demand.costs()).verifiedSteps, 2, 'costs come from the session');
-  assert.equal((await demand.costs()).instantiations, null);
-  assert.deepEqual(claim(await demand.get('again')?.attestation()).claimers, ['ada']);
-  await assert.rejects(() => worker.methods['demand.act']('lease-99'), /DEMAND_LEASE_UNKNOWN/);
-  await assert.rejects(async () => worker.methods['demand.attestation']({ topic: 7 }), /DEMAND_TARGET/, 'a malformed target is refused');
-  await assert.rejects(async () => worker.methods['demand.verify']({ topic: 'x'.repeat(201) }), /DEMAND_TARGET/);
-  assert.throws(() => worker.methods['demand.observe']({}), /DEMAND_TARGET/, 'a lease names its target');
-  assert.deepEqual(log.filter(([kind]) => kind === 'verify'), [['verify', 'wm']], 'Verify runs only when asked');
-});
-
-test("the Worker prefers its session's attestation and evidence, keeps the newest 64, and answers null where the session has none", async () => {
-  const seen: unknown[] = [];
-  const app = {
-    attestation: () => assert.fail('the session, which takes a target, answers first'),
-    costs: () => ({ fetches: 2, bytes: 9, label: 'x', since: () => ({}) }),
-    session: {
-      attestation: (target: DemandTarget) => { seen.push(target); return { claimed: 1, claimers: ['ada'] }; },
-      derivationEvidence: Object.freeze(Array.from({ length: 70 }, (_, i) => ({ kind: 'overturn', i }))),
-      verify: async (target: DemandTarget) => { seen.push(['verify', target]); return { verified: 1, overturned: 0 }; },
-    },
-  };
-  const { methods } = demandExtensions(workerApp(app));
-  assert.deepEqual(await methods['demand.attestation']({ topic: 'os' }), { claimed: 1, claimers: ['ada'] });
-  assert.deepEqual(await methods['demand.verify'](), { verified: 1, overturned: 0 }, 'no target: the whole log');
-  assert.deepEqual(seen, [{ topic: 'os' }, ['verify', {}]]);
-  assert.deepEqual(methods['demand.costs'](), { fetches: 2, bytes: 9 }, 'only numbers cross the port');
-  const evidence = methods['demand.evidence']() as { i: number }[];
-  assert.equal(evidence.length, 64);
-  assert.equal(evidence.at(-1)?.i, 69, 'newest last');
-  const bare = demandExtensions(workerApp({ session: {} })).methods as Record<string, (...args: unknown[]) => unknown>;
-  for (const method of ['demand.observe', 'demand.verify', 'demand.attestation', 'demand.costs', 'demand.evidence', 'previews.read']) {
-    assert.equal(await bare[method]({ topic: 'procs' }), null, `${method} without the session call is null`);
-  }
-  assert.deepEqual(bare['previews.list']('wm'), []);
-});
-
-// Chronolog's page client (lazy-replicas 0285adc0): every call a round trip, leases held by the owner
-function pageClient({ lacks = [] }: { lacks?: string[] } = {}) {
+// Chronolog's page client: every call a round trip, leases held by the owner
+function pageClient() {
   const log: unknown[][] = [];
-  const refuse = (name: string): void => {
-    if (lacks.includes(name)) throw Object.assign(new Error(`${name} is not available here`), { code: 'LOG_OWNER_METHOD_REFUSED' });
-  };
   const facts: Record<string, Record<string, unknown>> = {
     'fact-claimed': { factId: 'fact-claimed', domain: 'wm', basis: 'claimed', claimers: ['ada'], steps: [{ drvHash: 'd1', basis: 'claimed', claimers: ['ada'] }, { drvHash: 'd2', basis: 'executed', claimers: [] }] },
     'fact-overturned': { factId: 'fact-overturned', domain: 'wm', basis: 'overturned', claimers: ['ada'], steps: [{ drvHash: 'd3', basis: 'overturned', claimers: ['ada'] }] },
@@ -340,7 +247,6 @@ function pageClient({ lacks = [] }: { lacks?: string[] } = {}) {
     log,
     demand: {
       observe: async (target: DemandTarget) => {
-        refuse('demand.observe');
         log.push(['observe', target.topic]);
         return {
           act: async () => { log.push(['lease.act', target.topic]); },
@@ -348,24 +254,14 @@ function pageClient({ lacks = [] }: { lacks?: string[] } = {}) {
           release: async () => { log.push(['lease.release', target.topic]); },
         };
       },
-      verify: async (target?: DemandTarget | null) => { refuse('demand.verify'); log.push(['verify', target]); return { verified: 1, overturned: 0, fuel: 4200 }; },
+      verify: async (target?: DemandTarget | null) => { log.push(['verify', target]); return { verified: 1, overturned: 0, fuel: 4200 }; },
       checkProof: async (target?: DemandTarget | null) => { log.push(['checkProof', target]); return { checked: 1, failed: 0 }; },
     },
-    attestation: async (target?: DemandTarget) => {
-      refuse('attestation');
-      return target?.factId ? facts[target.factId] ?? null : { executed: 0, claimed: 2, proven: 0, verified: 0, overturned: 0, pending: 0, claimers: ['ada'] };
-    },
+    attestation: async (target?: DemandTarget) => (target?.factId
+      ? facts[target.factId] ?? null
+      : { executed: 0, claimed: 2, proven: 0, verified: 0, overturned: 0, pending: 0, claimers: ['ada'] }),
     costs: async () => ({ fetches: 1, bytes: 10, fuel: 4200, since() {} }),
     derivationEvidence: async () => [{ kind: 'overturn', topic: 'wm' }],
-    extensions: {
-      call: async (method: string) => {
-        log.push(['ext', method]);
-        if (method === 'demand.observe') return 'lease-1';
-        if (method === 'demand.verify') return { verified: 0, overturned: 0, fuel: 0, from: 'worker' };
-        if (method === 'lazy.counters') return { fetches: 9 };
-        return null;
-      },
-    },
   };
 }
 
@@ -385,7 +281,6 @@ test("a page uses its client's demand, attestation, Verify with fuel, checkProof
   assert.equal((await demand.costs()).fuel, 4200);
   assert.equal(claim((await demand.evidence())[0]).kind, 'overturn');
   assert.deepEqual(claim(await demand.attestation({ topic: 'wm' })).claimers, ['ada']);
-  assert.ok(!session.log.some(([kind]) => kind === 'ext'), 'the Worker facade is not asked');
 });
 
 test('each result gets its own badge from its fact: signed, overturned, proved, pending, or none under the checkpoint', async () => {
@@ -405,19 +300,6 @@ test('each result gets its own badge from its fact: signed, overturned, proved, 
   const behind = factCounts({ factId: 'b', basis: 'pending', claimers: [], steps: [{ drvHash: 'd', basis: 'executed', claimers: [] }] });
   assert.ok(behind);
   assert.deepEqual([behind.pending, behind.executed], [1, 1], 'a fact behind the fold stop is pending beside the step that ran');
-});
-
-test('the Worker fallback answers one fact\'s badge and checks proofs again', async () => {
-  const fact = { factId: 'f1', domain: 'wm', basis: 'claimed', claimers: ['ada'], steps: [{ drvHash: 'd', basis: 'claimed', claimers: ['ada'] }] };
-  const app = {
-    demand: { checkProof: async (target: DemandTarget) => ({ checked: 2, failed: 1, target }) },
-    session: { factAttestation: (id: string) => (id === 'f1' ? fact : null), attestation: () => assert.fail('a fact is not a topic') },
-  };
-  const { methods } = demandExtensions(workerApp(app));
-  assert.deepEqual(await methods['demand.attestation']({ factId: 'f1' }), fact);
-  assert.equal(await methods['demand.attestation']({ factId: 'f2' }), null);
-  assert.deepEqual(await methods['demand.checkProof']({ topic: 'wm' }), { checked: 2, failed: 1, target: { topic: 'wm' } });
-  assert.equal(await demandExtensions(workerApp({ session: {} })).methods['demand.checkProof'](), null);
 });
 
 test('demand view updates leases when its target changes dynamically (e.g. terminal launching a shared job)', () => {

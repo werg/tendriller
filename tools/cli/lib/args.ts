@@ -11,12 +11,12 @@ const SWITCHES = [
   "follow", "timings", "tty", "stdin", "json", "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
   "check-network", "all", "ack-all", "check", "clear", "reassign", "swap", "writer", "admin", "inherit", "start-over",
   "open", "public", "latest", "pack", "verify", "skip-dry-run", "wasi", "no-schema", "include-private-programs", "no-dedup",
-  "plan", "force", "keep-local", "no-install", "no-binary", "no-publish", "publish-only", "republish", "no-export", "from-host", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
+  "plan", "force", "keep-local", "no-install", "no-binary", "no-publish", "publish-only", "republish", "no-export", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
   "paranoid", "no-paranoid", "browser-first", "bootstrap", "init", "hand-in", "hidden", "restricted", "archived", "apply", "lift",
   // session, hub, tunnel & on-demand daemon
   "on-demand", "no-auto-agent", "passive", "replay-pending", "stay", "leave", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
   // source & os
-  "publish-preview", "auto", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
+  "auto", "allow-rewind", "accept-rules", "from-dir", "allow-unignored", "snapshot", "no-git", "skip-public-shell", "sandbox", "forward",
   "cargo", "preview", "prune", "remove", "replace", "install", "no-build", "no-lint", "require-check", "use",
   // shared browser companion (`tendril share`)
   "no-write-approval", "allow-private-net", "readable", "fast",
@@ -35,16 +35,16 @@ const VALUES = [
   "custody", "cwd", "data", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
   "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "for", "from", "github",
   "goal", "group", "handle", "harness", "head", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
-  "kind", "kit", "label", "limit", "lock", "log-id", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
+  "kind", "kit", "label", "limit", "lock", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
   "min-age-days", "min-entries", "name", "network", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
   "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "payload", "peers",
-  "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "policy", "port", "prefix", "preset",
-  "preview-branch", "previous-kit", "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
+  "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "port", "prefix", "preset",
+  "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
   "read-groups", "read-keys", "read-links", "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
   "role", "room", "rooms", "round", "runs", "say", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
-  "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spec", "state", "status", "steps",
+  "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spec", "state", "status", "steps",
   "subdomain", "summary", "table", "tag", "target-date", "template", "text", "theme-color", "tier", "timeout",
-  "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "update", "upstream", "url", "value",
+  "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "update", "url", "value",
   "vfs-path", "visibility", "wait", "window", "window-ms", "workers", "workspace",
 ] as const;
 

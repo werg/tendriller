@@ -92,7 +92,6 @@ function setMeta(db, key, value, tx) {
 
 function setItemMeta(db, kind, itemId, metaValue) {
   if (metaValue === undefined) return;
-  db.exec('CREATE TABLE IF NOT EXISTS item_meta (kind TEXT NOT NULL, id TEXT NOT NULL, meta TEXT NOT NULL, PRIMARY KEY (kind, id))', [], { mode: 'admin' });
   if (metaValue === null || metaValue === '') {
     db.exec('DELETE FROM item_meta WHERE kind = ? AND id = ?', [kind, itemId], { mode: 'admin' });
     return;
@@ -231,7 +230,6 @@ const actions = {
     setItemMeta(db, 'artifact', artifactId, null);
   },
   setData(db, input, tx) {
-    db.exec('CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, ts INTEGER NOT NULL)', [], { mode: 'admin' });
     const key = id(input.key, 'invalid_key');
     if (key.length > 64) reject('invalid_key');
     let parsed;
@@ -248,7 +246,6 @@ const actions = {
     db.exec('INSERT OR REPLACE INTO data (key, value, author, ts) VALUES (?, ?, ?, ?)', [key, encoded, tx.author, Number(tx.authorTimestampMs)], { mode: 'admin' });
   },
   deleteData(db, input) {
-    db.exec('CREATE TABLE IF NOT EXISTS data (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL, author TEXT NOT NULL, ts INTEGER NOT NULL)', [], { mode: 'admin' });
     db.exec('DELETE FROM data WHERE key = ?', [id(input.key, 'invalid_key')], { mode: 'admin' });
   },
 };
@@ -292,11 +289,7 @@ const implementation = {
     return withDb(dbRoot, db => {
       const out = {};
       for (const name of Object.keys(ROWS)) {
-        try {
-          out[name] = db.query(ROWS[name], []).rows.map(row => row.map(value => value === undefined ? null : value));
-        } catch {
-          out[name] = [];
-        }
+        out[name] = db.query(ROWS[name], []).rows.map(row => row.map(value => value === undefined ? null : value));
       }
       return out;
     });

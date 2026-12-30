@@ -92,7 +92,6 @@ export interface PackageSandboxBuildOptions {
   branch?: string;
   paranoid?: boolean;
   baseUrl?: string;
-  sourceDerivation?: string | null;
   buildAttestation?: BuildAttestation | null;
   rawHtml?: string | null;
   entry?: string;
@@ -350,7 +349,6 @@ export async function packageEncryptedSandboxBuild(
     branch = 'main',
     paranoid = false,
     baseUrl = '/_tendril/sdk',
-    sourceDerivation = null,
     buildAttestation = null,
     rawHtml = null,
     entry = 'page.mjs',
@@ -443,7 +441,7 @@ export async function packageEncryptedSandboxBuild(
     authority: 'release-publisher',
     engine: 'tendril-build.wasm',
     protocol: SANDBOX_BUILD_PROTOCOL,
-    source: typeof sourceDerivation === 'string' ? sourceDerivation : (buildAttestation?.sourceCommit ?? null),
+    source: buildAttestation?.sourceCommit ?? null,
     ...(buildAttestation && typeof buildAttestation === 'object' ? { buildAttestation } : {}),
     outputs,
   };

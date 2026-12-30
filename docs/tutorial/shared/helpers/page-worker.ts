@@ -757,7 +757,7 @@ export function servePageWorker({
             const rtc = logPeerExtensions(opened.app, { ice: opened.ice, endpoint: configuration.rtc === false ? null : rtcEndpoint });
             // What this device ran and fetched (`lazy.counters`): every page stays lazy, and shows it
             const lazy = lazyCounters(opened.app, { fetch: logFetch });
-            // Leases, Verify, attestation, costs, evidence and previews from Chronolog's session (`demand.*`, `previews.*`)
+            // Program builds bridge (`builds.*`) for the page Worker
             const demand = demandExtensions(opened.app);
             const methods = { ...page.methods, ...forks.methods, ...releases.methods, ...branches.methods, ...rtc.methods, ...loading.methods, ...lazy.methods, ...demand.methods, ...osExt.methods, ...(local?.methods ?? {}), 'worker.trimIdle': () => { runLane?.trimIdle?.(); return { ok: true }; } };
             const access = { ...page.access, ...forks.access, ...releases.access, ...branches.access, ...rtc.access, ...loading.access, ...lazy.access, ...demand.access, ...osExt.access, ...(local?.access ?? {}), 'worker.trimIdle': 'read' as const };

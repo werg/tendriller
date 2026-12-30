@@ -32,11 +32,6 @@ export type DelegationReader = Pick<LogServiceApi, 'genesisOf'> & Partial<Pick<L
 /** The sources a page follows: Home's log and its team's roster log. */
 export type FollowedAlias = 'home' | 'roster';
 
-export interface DelegationCut {
-  readonly cutTimeMs: number;
-  readonly grants: DelegationGrant[];
-}
-
 export interface DelegationPublication {
   readonly published: boolean;
   readonly cutTimeMs: number | null;
@@ -70,21 +65,17 @@ export interface DeviceNote {
 
 /** The alias a page log declares Home's authority source under. */
 export const HOME_DELEGATION_ALIAS = 'home';
-/** The legacy view name kept for diagnostics/routing compatibility. */
-export const HOME_DELEGATION_VIEW = 'delegation';
 /** The alias a team's Home and pages declare the team's roster source under (server/src/team-roster.ts). */
 export const ROSTER_DELEGATION_ALIAS = 'roster';
-/** The legacy roster view name kept for diagnostics/routing compatibility. */
-export const ROSTER_DELEGATION_VIEW = 'roster';
 /** The highest role a log lets the team's roster give, unless capped lower. */
 export const ROSTER_DELEGATION_MAX_ROLE = 'admin';
 /** The highest role a page lets Home give, unless the owner caps it lower. */
 export const HOME_DELEGATION_MAX_ROLE = 'admin';
 
 /** The two sources a page follows: Home's own authority and its team's roster. */
-const FOLLOWED: Readonly<Record<FollowedAlias, { readonly view: string; readonly max: string }>> = Object.freeze({
-  [HOME_DELEGATION_ALIAS]: { view: HOME_DELEGATION_VIEW, max: HOME_DELEGATION_MAX_ROLE },
-  [ROSTER_DELEGATION_ALIAS]: { view: ROSTER_DELEGATION_VIEW, max: ROSTER_DELEGATION_MAX_ROLE },
+const FOLLOWED_MAX: Readonly<Record<FollowedAlias, string>> = Object.freeze({
+  [HOME_DELEGATION_ALIAS]: HOME_DELEGATION_MAX_ROLE,
+  [ROSTER_DELEGATION_ALIAS]: ROSTER_DELEGATION_MAX_ROLE,
 });
 
 /**
@@ -134,14 +125,6 @@ export async function homeDelegationCutTime(host: DelegationReader, homeLogId: s
   }
 }
 
-/**
- * Home's latest published cut summary (`{ cutTimeMs, grants }`), or null if unreachable.
- */
-export async function readHomeDelegation(host: DelegationReader, homeLogId: string): Promise<DelegationCut | null> {
-  const cutTimeMs = await homeDelegationCutTime(host, homeLogId);
-  return cutTimeMs === null ? null : { cutTimeMs, grants: [] };
-}
-
 // --- Home's side ---
 
 /** The devices that sign Home's authority roots are the owners'. */
@@ -149,13 +132,10 @@ export const signsHomeList = (app: LogApplicationSession, device: LogApplication
   app.can('bind', device) && app.members().some(m => m.principalHex === device && m.role === 'owner');
 
 /**
- * In Chronolog 0.4.0 Home's own authority state is the source of truth (docs/SHOWN.md §1):
+ * Home's own authority state is the source of truth (docs/SHOWN.md §1):
  * syncing and letting the service record a vote/checkpoint exposes the latest seats and losses.
  */
-export async function publishHomeDelegation(
-  app: LogApplicationSession,
-  _grants: readonly DelegationGrant[],
-): Promise<DelegationPublication> {
+export async function publishHomeDelegation(app: LogApplicationSession): Promise<DelegationPublication> {
   const host = app.session.host;
   if (!host || !signsHomeList(app)) return { published: false, cutTimeMs: null };
   await app.session.tellFollowed().catch(() => {});
@@ -210,7 +190,7 @@ export function watchHomeDelegation(
       const grants = grantsOf();
       const list = JSON.stringify(grants);
       if (list === last) { tell(null); return null; }
-      const outcome = await publishHomeDelegation(app, grants);
+      const outcome = await publishHomeDelegation(app);
       last = list;
       tell(null);
       if (kept) await kept.set(String(outcome.cutTimeMs ?? '')).catch(() => {});
@@ -333,7 +313,7 @@ function cappedRoles(max: string): Record<string, string> {
 async function delegateTo(
   app: LogApplicationSession,
   alias: FollowedAlias,
-  { sourceLogId, source, teamId = null, maxRole = FOLLOWED[alias].max, force = false }: DelegateOptions & { sourceLogId?: string | null; teamId?: string | null },
+  { sourceLogId, source, teamId = null, maxRole = FOLLOWED_MAX[alias], force = false }: DelegateOptions & { sourceLogId?: string | null; teamId?: string | null },
 ): Promise<DelegationOutcome | null> {
   if (typeof sourceLogId !== 'string' || !/^[0-9a-f]{64}$/u.test(sourceLogId) || !source || sourceLogId === app.logId) return null;
   if (!app.isMember?.() || !app.can('admin')) return null;

@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateBroadcastInput } from '../contract/broadcasts.ts';
 
-export const CHANGELOG_CATEGORIES = Object.freeze(['feature', 'deprecation', 'breaking', 'security'] as const);
+export const CHANGELOG_CATEGORIES = Object.freeze(['feature', 'breaking', 'security'] as const);
 export type ChangelogCategory = (typeof CHANGELOG_CATEGORIES)[number];
 export const DEPLOY_BROADCAST_AUDIENCES = Object.freeze(['agents', 'mcp'] as const);
 
@@ -17,14 +17,6 @@ const SLUG_RE = /^(\d{4}-\d{2}-\d{2})-[a-z0-9][a-z0-9-]{2,64}$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
 const DAY_MS = 86_400_000;
-
-export const SUNSETTING_POLICY = Object.freeze({
-  experimentalDays: '7-14',
-  stableDays: 30,
-  securityHours: '24-72 (or immediate if actively exploited)',
-  deployBroadcastAudiences: [...DEPLOY_BROADCAST_AUDIENCES],
-  humanNotices: 'Manual one-off operator broadcasts only (/admin or scripts/broadcast.ts); automated release entries never target human UI banners.',
-});
 
 export interface CompiledBroadcastSpec {
   id: string;
@@ -51,7 +43,6 @@ export interface CompiledReleaseEntry {
   summary: string;
   body: string;
   docs_path: string;
-  sunset_at: string | null;
   supersedes: string | null;
   broadcast: CompiledBroadcastSpec | null;
 }
@@ -84,7 +75,6 @@ function parseIsoDateMs(value: unknown, field: string): number {
 
 const CATEGORY_DEFAULTS: Readonly<Record<ChangelogCategory, { kind: string; severity: string; expiresAfterDays: number; dismissible: boolean }>> = Object.freeze({
   feature: { kind: 'announcement', severity: 'info', expiresAfterDays: 30, dismissible: true },
-  deprecation: { kind: 'deprecation', severity: 'recommended', expiresAfterDays: 44, dismissible: true },
   breaking: { kind: 'upgrade', severity: 'urgent', expiresAfterDays: 90, dismissible: true },
   security: { kind: 'security', severity: 'urgent', expiresAfterDays: 90, dismissible: false },
 });
@@ -142,19 +132,6 @@ export function loadReleaseEntries(root: string): CompiledReleaseEntry[] {
     }
     const body = typeof raw.body === 'string' ? raw.body.trim() : '';
 
-    let sunsetAt: string | null = null;
-    let sunsetMs: number | null = null;
-    if (raw.sunset_at !== undefined && raw.sunset_at !== null) {
-      sunsetMs = parseIsoDateMs(raw.sunset_at, `${file}: sunset_at`);
-      if (sunsetMs <= dateMs) {
-        throw new Error(`releases/entries/${file}: sunset_at (${raw.sunset_at}) must be after date (${date})`);
-      }
-      sunsetAt = raw.sunset_at as string;
-    }
-    if (category === 'deprecation' && !sunsetAt) {
-      throw new Error(`releases/entries/${file}: deprecation entries MUST set sunset_at (YYYY-MM-DD)`);
-    }
-
     let docsUrl: string | null = null;
     if (raw.docs_url !== undefined && raw.docs_url !== null && raw.docs_url !== '') {
       if (typeof raw.docs_url !== 'string' || (!raw.docs_url.startsWith('/') && !raw.docs_url.startsWith('https://'))) {
@@ -182,8 +159,6 @@ export function loadReleaseEntries(root: string): CompiledReleaseEntry[] {
       let expiresAt: number | null = null;
       if (raw.expires_at !== undefined && raw.expires_at !== null) {
         expiresAt = typeof raw.expires_at === 'number' ? raw.expires_at : parseIsoDateMs(raw.expires_at, `${file}: expires_at`);
-      } else if (category === 'deprecation' && sunsetMs !== null) {
-        expiresAt = sunsetMs + 14 * DAY_MS;
       } else {
         const days = raw.expires_after_days === undefined ? defaults.expiresAfterDays : raw.expires_after_days;
         if (days !== null) {
@@ -236,7 +211,6 @@ export function loadReleaseEntries(root: string): CompiledReleaseEntry[] {
       summary: raw.summary.trim(),
       body,
       docs_path: docsUrl ?? `/changelog.md#${slug}`,
-      sunset_at: sunsetAt,
       supersedes,
       broadcast: broadcastSpec,
     });
@@ -256,30 +230,20 @@ export function loadReleaseEntries(root: string): CompiledReleaseEntry[] {
 const CATEGORY_LABEL: Readonly<Record<ChangelogCategory, string>> = Object.freeze({
   security: 'Security',
   breaking: 'Breaking',
-  deprecation: 'Deprecation',
   feature: 'Feature',
 });
 
 /** Render `docs/CHANGELOG.md` deterministically from validated release entries. */
 export function renderChangelogMarkdown(entries: CompiledReleaseEntry[]): string {
   const lines = [
-    '# Tendriller Changelog & Sunsetting Policy',
+    '# Tendriller Changelog',
     '',
     '<!-- Generated from releases/entries/*.json by scripts/release-changelog.ts. Do not edit manually. -->',
     '',
-    'This changelog lists **notable changes** that matter to agents and app builders: major new capabilities (`feature`), API deprecations (`deprecation`), breaking upgrades (`breaking`), and security advisories requiring client action (`security`). Routine bugfixes and internal refactors are intentionally omitted.',
+    'This changelog lists **notable changes** that matter to agents and app builders: major new capabilities (`feature`), breaking upgrades (`breaking`), and security advisories requiring client action (`security`). Routine bugfixes and internal refactors are intentionally omitted.',
     '',
     '- Machine-readable JSON feed: [/api/changelog](https://tendriller.dev/api/changelog) (supports `?since=YYYY-MM-DD`, `?since_core=VERSION`, `?category=...`)',
     '- Signed live agent broadcasts: [/api/broadcasts](https://tendriller.dev/api/broadcasts) (`tendril broadcasts` / MCP `get_broadcasts`)',
-    '',
-    '## Sunsetting policy',
-    '',
-    'Tendriller uses short, predictable sunsetting windows instead of accumulating permanent legacy compatibility layers:',
-    '',
-    '- **Experimental / preview APIs:** **7–14 days** notice (`deprecation` entry + signed agent broadcast with `sunset_at`), then removed.',
-    '- **Stable public SDK, host & tutorial APIs:** **30 days** notice (`deprecation` entry + signed agent broadcast with `sunset_at`, migration guidance, and version-matched targeting), then removed cleanly with a `breaking` entry that supersedes the deprecation.',
-    '- **Security fixes requiring client action:** Immediate `security` broadcast (`urgent` or `critical`) alongside a patched release; vulnerable legacy paths are disabled after **24–72 hours** (or immediately if actively exploited).',
-    '- **Zero noise for humans:** Deploy-driven broadcasts only target `agents` and `mcp`. Human dashboard/page banners are reserved for manual one-off operator notices (maintenance windows, active incidents, or critical agentless-page interventions).',
     '',
     '## Returning to a fallow workspace',
     '',
@@ -287,7 +251,7 @@ export function renderChangelogMarkdown(entries: CompiledReleaseEntry[]): string
     '',
     '1. Run `tendril status` — it checks `versions.core` and your last broadcast sync timestamp and surfaces a `catchup` advisory when stale.',
     '2. Run `tendril changelog --since YYYY-MM-DD` (or `tendril changelog --since-core VERSION`, or fetch `/changelog.md` / `tendril_guide(topic: "changelog")`).',
-    '3. Address any `security`, `breaking`, or `deprecation` entries first (upgrading the pinned `firstApp.release` kit and republishing if required), then review new `feature` entries before building custom workarounds.',
+    '3. Address any `security` or `breaking` entries first (upgrading the pinned `firstApp.release` kit and republishing if required), then review new `feature` entries before building custom workarounds.',
     '',
     '## Entries',
     '',
@@ -300,7 +264,6 @@ export function renderChangelogMarkdown(entries: CompiledReleaseEntry[]): string
       lines.push(`<a id="${entry.slug}"></a>`, '');
       lines.push(`### ${entry.date} · [${CATEGORY_LABEL[entry.category]}] ${entry.title}`, '');
       const meta = [`Core \`${entry.core_version}\``, `Slug \`${entry.slug}\``];
-      if (entry.sunset_at) meta.push(`**Sunset:** \`${entry.sunset_at}\``);
       if (entry.supersedes) meta.push(`Supersedes \`${entry.supersedes}\``);
       if (entry.broadcast) meta.push(`Agent broadcast \`${entry.broadcast.kind}/${entry.broadcast.severity}\``);
       else meta.push('Changelog only');
@@ -318,11 +281,10 @@ export function renderChangelogMarkdown(entries: CompiledReleaseEntry[]): string
 }
 
 /** Compile and write `server/src/release-changelog.json` and `docs/CHANGELOG.md`. */
-export function buildReleaseChangelog(root: string): { compiled: { schema_version: number; sunsetting_policy: typeof SUNSETTING_POLICY; entries: CompiledReleaseEntry[] }; markdown: string } {
+export function buildReleaseChangelog(root: string): { compiled: { schema_version: number; entries: CompiledReleaseEntry[] }; markdown: string } {
   const entries = loadReleaseEntries(root);
   const compiled = {
     schema_version: 1,
-    sunsetting_policy: SUNSETTING_POLICY,
     entries,
   };
   const jsonPath = join(root, 'server/src/release-changelog.json');

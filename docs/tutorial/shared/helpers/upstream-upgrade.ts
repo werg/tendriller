@@ -6,7 +6,7 @@
 //   applies the verified build in-browser with zero bundler and zero agent, preserving all local
 //   encrypted state, devices & keys, and arming a 45s boot-failure rollback watchdog.
 // - Diverged (local commits or incompatible reducer migration): hands off cleanly to an agent
-//   ("Ask agent to merge") or copies the exact `tendril source merge-upstream <slug> --publish-preview` command.
+//   ("Ask agent to prepare update") or copies `tendril source upstreams <slug> update`.
 // - Viewing an `upgrade-*` preview branch: mounts a sticky Preview Bar with offline source diff,
 //   1-click "Approve & land on main", and inline-confirmed "Discard preview".
 // - Respects Paranoid Mode: direct client polling only when paranoid, untrusted host hints &
@@ -506,7 +506,7 @@ export function mountUpstreamUpdateBanner(
       ? remote.version
       : remote?.revision != null ? `v${remote.revision}` : 'latest';
     const commitTag = remote?.sourceCommit ? remote.sourceCommit.slice(0, 7) : '';
-    const cliCmd = `tendril source merge-upstream ${slug || '<slug>'} --preview-branch upgrade-upstream --publish-preview`;
+    const cliCmd = `tendril source upstreams ${slug || '<slug>'} update`;
 
     const dismissBtn = el('button.ds-btn.ghost.sm', {
       type: 'button',
@@ -563,10 +563,6 @@ export function mountUpstreamUpdateBanner(
         ),
         el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
           'Update this page while keeping your data and access settings. You can restore the previous version if needed.'),
-        inspection.adoptsReleaseChannel && inspection.upstream?.releaseChannel
-          ? el('p', { style: 'margin:0;font-size:.9rem', dataset: { adoptsReleaseChannel: '1' } },
-            `With this update, your Home starts to follow the release log ${inspection.upstream.releaseChannel.logId.slice(0, 12)}…, which ${new URL(inspection.upstream.url).host} names. Later updates come only from that log.`)
-          : null,
         changelogEl,
         el('div.home-bounce-actions', upgradeBtn, dismissBtn, statusText),
       );

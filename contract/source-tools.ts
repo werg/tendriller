@@ -130,7 +130,7 @@ export const SOURCE_TOOLS: readonly SourceTool[] = Object.freeze([
   {
     name: 'source_publication',
     scope: 'read',
-    description: 'The published release of `branch` (default branch when omitted) and the source commit at `ref` (default that branch’s HEAD). A release does not name the commit it was built from, so `source` and `drift` are null (`reason: "no_derivation"`); `drift` is true when there is source but no release yet.',
+    description: 'The published release of `branch` (default branch when omitted) and the source commit at `ref` (default that branch’s HEAD); `drift` is true when there is source but no release yet, else null.',
     inputSchema: object({ ref, branch: { type: 'string', minLength: 1, maxLength: 48, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', description: 'Published UI branch name (defaults to the page default branch).' } }),
     run: (repo, args) => repo.publication(args as { readonly ref?: string; readonly branch?: string }),
   },

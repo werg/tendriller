@@ -629,7 +629,7 @@ export async function listUpstreams(
     }
     upstreams.push(item);
   }
-  return { commitSha: head, upstreams, ...(problem ? { problem } : {}), ...(manifest?.upstream && !Array.isArray(manifest.upstream) ? { template: 'This page tracks a template upstream (tendril source upstream).' } : {}) };
+  return { commitSha: head, upstreams, ...(problem ? { problem } : {}), ...(manifest?.upstream && !Array.isArray(manifest.upstream) ? { template: 'This page tracks a template upstream.' } : {}) };
 }
 
 /** What a result says of a failed step. */
