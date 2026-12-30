@@ -1,7 +1,7 @@
 /// <reference path="../../../server/src/wasm.d.ts" />
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
 import { IndexedDbBytesStore, createBuiltinRuntime, fetchWasmModule, sqliteProvider } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { provideQuickJsWasm } from '@chronolog/peer-session/worker';
 import quickjsWasmUrl from '@chronolog/peer-session/quickjs.wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
 import { serveBrowserOwner } from '../../../session/worker.ts';
@@ -18,6 +18,7 @@ function wasmLoader(url: string): () => Promise<WebAssembly.Module> {
   }).then(bytes => WebAssembly.compile(bytes)));
 }
 const loadQuickJsWasm = wasmLoader(quickjsWasmUrl as unknown as string);
+provideQuickJsWasm(loadQuickJsWasm);
 // SQLite-CAS loads when a program first needs it, as a page Worker loads it
 const builtins = createBuiltinRuntime({
   providers: [sqliteProvider({ load: context => fetchWasmModule(new URL(fake(sqliteWasmUrl), import.meta.url), context) })],
@@ -76,12 +77,11 @@ serveBrowserOwner({
       async openSession({ signal }) {
         const store = await openStore();
         try {
-          const sandbox = new QuickJsSandbox({ wasmModule: await loadQuickJsWasm(), builtins });
           const kept = await store.get(LOG_ID_KEY);
           const serviceKeys = await (await fetch(new URL('/fixture/notary', self.location.href), { signal })).json() as { issuerPublicKeyHex: string; anchorKeyHex: string };
           const opened = await openLogPage({
             base: new URL('/', self.location.href).href,
-            store, imports: IMPORTS, topics: TOPICS, sandbox, builtins, signal, definition,
+            store, imports: IMPORTS, topics: TOPICS, builtins, signal, definition,
             // The page's owner device; the first open creates its log
             pageInfo: async () => ({ role: 'owner', logId: kept ? new TextDecoder().decode(kept) : null, accountId: null, issuerPublicKeyHex: serviceKeys.issuerPublicKeyHex, anchorKeyHex: serviceKeys.anchorKeyHex }),
             stateDefinition: async () => {},

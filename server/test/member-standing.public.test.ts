@@ -5,9 +5,8 @@ import { env } from 'cloudflare:workers';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, generateEpochKey, groupEpoch, signHostRequest, type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { pageRoleOf } from '@chronolog/peer-session';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { createPage, inDO, req } from './helpers';
 import { BOTH, NEITHER, can, closePages, member, page, webhook } from './helpers/member-page';
 import { sha256Hex } from '../src/ids';
@@ -132,7 +131,7 @@ it('Home\'s list names whom Home itself lets in, and a page that follows it take
   const info = await (await asOwner(`${base}/page`)).json() as { issuerPublicKeyHex: string };
   const owner = createLogIdentity(), group = hex(crypto.getRandomValues(new Uint8Array(32))), key = generateEpochKey();
   const genesis = await createLog(host, { creator: owner, creatorAccountId: account, trustedIssuers: [info.issuerPublicKeyHex], grants: [], settings: { '/': { readers: { group } } }, initialGroups: [groupEpoch(group, key)] });
-  const open = (identity: ReturnType<typeof createLogIdentity>) => LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+  const open = (identity: ReturnType<typeof createLogIdentity>) => LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   const app = await open(owner);
   app.session.setGroupKey(group, key);
   await app.sync();
