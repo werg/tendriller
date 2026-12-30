@@ -22,8 +22,7 @@ import {
   LogApplicationSession,
   MemoryBytesStore,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { CHRONOLOG_PROTOCOL, createAuthorityEntry, signHostRequest, signLogSignalFrame } from '@chronolog/peer-session';
 import { isUngrantedAccount, noteAuthorityMark, refuseOpenLog, signalHostWarm, signalViews } from '../src/log-service';
 import { firstCentralAccess } from '../../session/log-central-access.ts';
@@ -558,8 +557,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     const h = await create();
     const owner = createLogIdentity();
     const genesis = await createLog(client(h), { creator: owner, creatorAccountId: h.account! });
-    const app = await LogApplicationSession.open({ genesis, identity: owner, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0,
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+    const app = await LogApplicationSession.open({ genesis, identity: owner, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0 });
     try {
       const invite = await app.createInvite({ role: 'reader', maxUses: 1, expiresAtMs: Date.now() + 86_400_000 });
       await app.setRoute(`invite:${invite.inviteId}`, 'supervisor');
@@ -601,8 +599,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
       expect(guestPage).toBe(invite.inviteId);
       // The device redeems it with the invite's role; the account that used it may open the page again
       const device = createLogIdentity();
-      const guest = await LogApplicationSession.open({ genesis, identity: device, host: client(h, true), store: new MemoryBytesStore(), syncIntervalMs: 0,
-        sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+      const guest = await LogApplicationSession.open({ genesis, identity: device, host: client(h, true), store: new MemoryBytesStore(), syncIntervalMs: 0 });
       try {
         await guest.join({ inviteToken: invite.token });
         expect(guest.can('write')).toBe(false);
@@ -634,7 +631,7 @@ describe('page log service (Chronolog LogService on the page Durable Object)', (
     expect((await req(`${logBase(h)}/assets`, { ...asJson({ have: [hash] }), anonymous: true })).status).toBe(401);
     const app = await LogApplicationSession.open({ genesis, identity: owner, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0,
       // Inside workerd the sandbox takes the bundled module (it cannot fetch one by URL)
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+      });
     try {
       await app.publishRelease({ treeRoot: `cas:sha256-${'a'.repeat(64)}`, entry: 'index.html', files: { 'index.html': { hash, size: html.byteLength, type: 'text/html' } } });
       const page = await req(h.page_url);

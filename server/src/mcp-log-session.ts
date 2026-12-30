@@ -6,7 +6,7 @@
 // pages, pending writes) is kept between calls sealed under its signing seed in `mcp_store`, so
 // each call catches up instead of replaying the page. Host-trusted, as every hosted MCP call is.
 import { cachedGenesis } from './log-authority';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import './quickjs';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import type { BytesStore } from '@chronolog/peer-session';
 import {
@@ -16,6 +16,7 @@ import {
   createLogIdentity,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
+import { createWorkerReducerHost } from '@chronolog/peer-session';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { centralKeysForJoin } from './central-access';
 import { HttpError } from './http';
@@ -74,16 +75,18 @@ async function enterHostedRun(t: Tendril, inputs: string): Promise<void> {
  * statically injected module (no fetch), set up only when a page's program first imports it.
  */
 let hostedBuiltins: ReturnType<typeof createBuiltinRuntime> | undefined;
-const isolateBuiltins = () => (hostedBuiltins ??= createBuiltinRuntime({
+export const isolateBuiltins = () => (hostedBuiltins ??= createBuiltinRuntime({
   providers: [sqliteProvider({ module: sqliteCasWasm })],
   // Nothing to prefetch in a request's isolate: a hosted call loads what its programs need
   prefetch: false,
 }));
 
-/** A reducer sandbox over the Worker's static QuickJS module and its builtins, as hosted sessions run programs. */
+/** A hosted session's own reducer host where its programs have a time limit, and Chronolog's default otherwise. */
+const hostedReducerHost = (watchdogMs?: number) => watchdogMs === undefined ? {} : { reducerHost: createWorkerReducerHost({ engine: { watchdogMs } }) };
+
+/** Runs a program outside a session, with the builtins that hosted sessions give theirs. */
 export function hostedReducerSandbox(watchdogMs?: number): QuickJsSandbox {
   return new QuickJsSandbox({
-    wasmModule: quickJsWasm,
     builtins: isolateBuiltins(),
     ...(watchdogMs !== undefined ? { watchdogMs } : {}),
   });
@@ -280,7 +283,7 @@ export async function withHostedLogSession<T>(
     host: presenceAwareHost(service, () => closing && !withdrawPresence, held),
     store,
     builtins: isolateBuiltins(),
-    sandbox: hostedReducerSandbox(watchdogMs),
+    ...hostedReducerHost(watchdogMs),
     derive: { policy: SIGNED_RESULTS, ...(lane ? { runLane: lane } : {}) },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
@@ -412,7 +415,7 @@ export async function withCloudAgentLogSession<T>(
     store,
     ...(agent.ephemeralGuest ? { bootAuthenticated: false } : {}),
     builtins: isolateBuiltins(),
-    sandbox: hostedReducerSandbox(watchdogMs),
+    ...hostedReducerHost(watchdogMs),
     derive: { policy: SIGNED_RESULTS },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
@@ -484,7 +487,7 @@ export async function withPublicGuestLogSession<T>(
     store: material.store,
     bootAuthenticated: false,
     builtins: isolateBuiltins(),
-    sandbox: hostedReducerSandbox(watchdogMs),
+    ...hostedReducerHost(watchdogMs),
     derive: { policy: SIGNED_RESULTS },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
@@ -519,6 +522,6 @@ export async function readMcpAdvisories(pin: { logId: string; logUrl: string; do
   const signal = AbortSignal.timeout(20_000);
   return readVerifiedReleaseChannel(
     { logId: pin.logId, logUrl: pin.logUrl, domain: pin.domain, viewName: pin.viewName, authPolicy: 'quorum', expectedCadenceMs: pin.expectedCadenceMs },
-    { keys: ['advisory/*'], fetcher: (input, init) => fetcher(input, { ...init, signal, redirect: 'manual' }), signal, sandbox: hostedReducerSandbox() },
+    { keys: ['advisory/*'], fetcher: (input, init) => fetcher(input, { ...init, signal, redirect: 'manual' }), signal },
   );
 }
