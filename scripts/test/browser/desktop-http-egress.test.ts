@@ -49,9 +49,9 @@ interface EgressWindow extends Window {
 }
 
 const root = new URL('../../../', import.meta.url);
-const wasmOsDist = existsSync(new URL('node_modules/@chronolog/wasm-os/dist/http.js', root));
+const wasmOsDist = existsSync(new URL('node_modules/@chronolog/wasm-os/dist/outside.js', root));
 const wasmOs = new URL(wasmOsDist ? 'node_modules/@chronolog/wasm-os/dist/' : 'node_modules/@chronolog/wasm-os/src/', root);
-const wasmOsHttpEntry = wasmOsDist ? '/wasm-os/http.js' : '/wasm-os/http.mjs';
+const wasmOsOutsideEntry = wasmOsDist ? '/wasm-os/outside.js' : '/wasm-os/outside.mjs';
 const peerSession = new URL('node_modules/@chronolog/peer-session/', root);
 
 const listen = (server: Server): Promise<number> => new Promise(resolve => {
@@ -93,7 +93,7 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
         response.setHeader('Content-Type', 'text/html');
         // As a page's import map does, the main entry is the browser one (contract/sdk-importmap.ts)
         response.end(`<!doctype html><meta charset="utf-8"><title>http egress</title>
-<script type="importmap">{"imports":{"@chronolog/peer-session":"/peer-session/browser.mjs","@chronolog/peer-session/browser":"/peer-session/browser.mjs","@chronolog/peer-session/canonical":"/peer-session/canonical.mjs","@chronolog/peer-session/rules":"/peer-session/rules.mjs","@chronolog/peer-session/signing":"/peer-session/signing.mjs","@chronolog/wasm-os/http":"${wasmOsHttpEntry}"}}</script>
+<script type="importmap">{"imports":{"@chronolog/peer-session":"/peer-session/browser.mjs","@chronolog/peer-session/browser":"/peer-session/browser.mjs","@chronolog/peer-session/canonical":"/peer-session/canonical.mjs","@chronolog/peer-session/rules":"/peer-session/rules.mjs","@chronolog/peer-session/signing":"/peer-session/signing.mjs","@chronolog/wasm-os/outside":"${wasmOsOutsideEntry}"}}</script>
 <body><script type="module" src="/harness.mjs"></script></body>`);
         return;
       }
@@ -170,13 +170,13 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
   const second = await receipt('p2');
   assert.deepEqual(
     { status: second.status, via: second.via, approval: second.approval, error: second.error },
-    { status: undefined, via: 'direct', approval: 'origin', error: 'network' },
+    { status: undefined, via: 'direct', approval: 'origin', error: 'blocked' },
   );
 
   // A remembered origin is not asked again.
   await request('p3', 'alice', `${plain}/again`);
   const third = await receipt('p3');
-  assert.deepEqual({ approval: third.approval, via: third.via, error: third.error }, { approval: 'origin', via: 'direct', error: 'network' });
+  assert.deepEqual({ approval: third.approval, via: third.via, error: third.error }, { approval: 'origin', via: 'direct', error: 'blocked' });
   assert.equal(await prompt.isVisible(), false);
   assert.deepEqual(await tab.evaluate(() => (window as EgressWindow).egress!.memory.list().map(row => row.origin)), [plain]);
 

@@ -66,7 +66,7 @@ test('autonomous continuations sleep, fence replacements and resume exactly once
   });
   lane.update({ p: proc });
   assert.equal((timer as FakeTimer | null)?.ms, 10);
-  assert.equal(processWake({ ...proc, httpRequest: fake({}) }, 50), null, 'HTTP is externally owned');
+  assert.equal(processWake({ ...proc, nextDeadlineMs: null }, 50), null, 'waiting without deadline or inbox stays idle');
   assert.equal(processWake({ ...proc, incarnation: 3 }, 50), null, 'incarnation must match');
   assert.equal(processWake({ ...proc, checkpointRoot: 'other' }, 50), null, 'checkpoint must match');
   assert.equal(processWake({ ...proc, inbox: [fake({})] }, 50)?.args?.deadlineMs, undefined, 'inbox wins');

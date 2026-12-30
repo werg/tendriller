@@ -132,7 +132,6 @@ export function processWake(proc: ScheduledProc | null | undefined, now: number,
   const c = proc?.pendingContinuation;
   if (
     !c ||
-    proc.httpRequest ||
     c.incarnation !== proc.incarnation ||
     c.checkpointRoot !== proc.checkpointRoot ||
     !c.stepId

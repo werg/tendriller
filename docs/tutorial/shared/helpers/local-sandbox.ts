@@ -739,7 +739,8 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
       const branch = await get();
       const proc = (await branch.query(sourceTopic, { query: 'get', arguments: { pid: sourcePid } })) as ProcRecord | null | undefined;
       const virtualRequest = proc?.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request;
-      if (!proc?.checkpointRoot || proc.status === 'exited' || proc.status === 'killed' || proc.httpRequest || virtualRequest) {
+      const openExchanges = Array.isArray(proc?.exchanges) && proc.exchanges.length > 0;
+      if (!proc?.checkpointRoot || proc.status === 'exited' || proc.status === 'killed' || openExchanges || virtualRequest) {
         throw new Error('This app has no shareable checkpoint.');
       }
       const roots = [proc.checkpointRoot, ...(proc.ramRoot ? [proc.ramRoot] : [])].map(ref => ref.slice('cas:sha256-'.length));
