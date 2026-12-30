@@ -1713,10 +1713,9 @@ const updatesSheet = mountSheet({
         ));
       }
     }
-    const batchCmd = 'tendril source propagate template-home';
     body.append(el('div', { style: 'display:grid;gap:.9rem' },
       el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
-        'Each page holds its own end-to-end signing keys on its isolated origin. Open any page below to verify and apply its fast-forward upgrade in one click, or run batch propagation from your workspace.'),
+        'Each page holds its own end-to-end signing keys on its isolated origin. Open any page below to verify and apply its fast-forward upgrade in one click.'),
       list,
       el('div', { style: 'display:flex;gap:.5rem;flex-wrap:wrap;align-items:center' },
         el('button.ds-btn.secondary.sm', {
@@ -1728,7 +1727,6 @@ const updatesSheet = mountSheet({
             sheet.close();
           },
         }, 'Check now'),
-        copyButton({ text: batchCmd, label: 'Copy batch CLI', className: 'ds-btn ghost sm' }),
       ),
     ));
   },

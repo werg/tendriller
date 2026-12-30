@@ -6,7 +6,7 @@
 //   applies the verified build in-browser with zero bundler and zero agent, preserving all local
 //   encrypted state, devices & keys, and arming a 45s boot-failure rollback watchdog.
 // - Diverged (local commits or incompatible reducer migration): hands off cleanly to an agent
-//   ("Ask agent to merge") or copies the exact `tendril source merge-upstream <slug> --publish-preview` command.
+//   ("Ask agent to prepare update") or copies `tendril source upstreams <slug> update`.
 // - Viewing an `upgrade-*` preview branch: mounts a sticky Preview Bar with offline source diff,
 //   1-click "Approve & land on main", and inline-confirmed "Discard preview".
 // - Respects Paranoid Mode: direct client polling only when paranoid, untrusted host hints &
@@ -506,7 +506,7 @@ export function mountUpstreamUpdateBanner(
       ? remote.version
       : remote?.revision != null ? `v${remote.revision}` : 'latest';
     const commitTag = remote?.sourceCommit ? remote.sourceCommit.slice(0, 7) : '';
-    const cliCmd = `tendril source merge-upstream ${slug || '<slug>'} --preview-branch upgrade-upstream --publish-preview`;
+    const cliCmd = `tendril source upstreams ${slug || '<slug>'} update`;
 
     const dismissBtn = el('button.ds-btn.ghost.sm', {
       type: 'button',

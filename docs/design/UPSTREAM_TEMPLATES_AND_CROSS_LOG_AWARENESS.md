@@ -1,8 +1,9 @@
 # Upstream templates, agent-free fast-forward upgrades, and cross-log awareness
 
-Status: implemented (`session/upstream.mjs`, `tools/cli/lib/upstream-merge.mjs`,
-`server/src/upstream-hints.ts`, `docs/tutorial/shared/helpers/upstream-upgrade.mjs`). The maintained
-guide is the contrib cookbook `upstream-templates-and-cross-log-updates`; this records the design.
+Status: implemented (`session/upstream.ts`, `server/src/upstream-hints.ts`,
+`docs/tutorial/shared/helpers/upstream-upgrade.ts`). Multi-page source composition and three-way
+merges use `tendril source upstreams` (`contract/source-upstreams.ts`); this records the
+release-tracking and cross-log wake-up design.
 
 ## Idea
 
@@ -21,8 +22,7 @@ template, page) and record it in their `tendril.json`.
 
 ## On-log upstream tracking
 
-A page records an `upstream` object in its `tendril.json` (read with `repo.upstream()`, set with
-`tendril source upstream <slug> --set URL`): `url`,
+A page records an `upstream` object in its `tendril.json` (read with `repo.upstream()`): `url`,
 `logId` (the upstream log's id, obtained independently), `branch`, `baseCommitSha`,
 `baseReleaseRev`, `baseTreeRoot`, `policy` and optional pins (`manifestHash`, `releaseChannel`).
 
@@ -61,10 +61,8 @@ nothing is offered automatically (`artifact_pin_required`).
    `baseTreeRoot`) and publish the release. Restore private releases through the same encrypted
    publication path.
 
-A diverged fork gets `tendril source merge-upstream <slug> [--preview-branch upgrade-upstream]
-[--publish-preview] [--dry-run]` (three-way merge through `git-remote-tendril`, a reducer dry run,
-a preview branch). `tendril source propagate <slug>` audits downstream pages that track a template.
-Multi-hop propagation (official, org, team page) is a chain of one-hop upstream links.
+A diverged fork that builds on other pages' source uses `tendril source upstreams <slug> update`
+(`contract/source-upstreams.ts`) for three-way source merges.
 
 ## Cross-log awareness
 

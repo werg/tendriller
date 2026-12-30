@@ -280,8 +280,7 @@ call `session.extensions.call('upstreams.list', [{ check: true }])`, `upstreams.
 `upstreams.update` and `upstreams.remove` with the same arguments. A public page's commit objects are
 at `GET <page>/_tendril/log/source-commit?sha=<commit>`; a private page answers 404.
 
-A single object in `upstream` (`{ "url": … }`) is the older template tracking, which follows releases
-(`tendril source merge-upstream`). A page uses one form or the other.
+A single object in `upstream` (`{ "url": … }`) is the template/Home release-tracking form (`session/upstream.ts`). A page uses one form or the other.
 
 ### Two-way GitHub mirroring
 

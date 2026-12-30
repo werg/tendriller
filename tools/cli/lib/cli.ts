@@ -172,9 +172,6 @@ Workspace (one agent credential and signing key for many pages):
   source upstreams <slug> add <address> [--as NAME] [--commit SHA] [--inherit-fields FIELDS] [--omit PATHS] [--update auto|ask]
   source upstreams <slug> update [name] [--check] [--auto] [--commit SHA] [--from ADDRESS] [--accept-rules] [--allow-rewind]
   source upstreams <slug> remove <name>  |  files [path]
-  source upstream <slug> [--set URL] [--branch B] [--log-id HASH] [--policy POLICY] [--check]  Inspect or set the upstream
-  source merge-upstream <slug> [--upstream URL] [--branch B] [--preview-branch B] [--dry-run] [--publish-preview]  Prepare an update preview
-  source propagate <slug>               Inspect downstream template updates
   source mirror <slug> [--remote URL | --github URL | --clear] [--direction push|pull|both] [--branch B] [--all]  Lossless two-way Git mirror (reuses saved mirror URL)
   source remotes <slug> [dir]           Configure origin, upstream (parent fork) and tendril.workspace on a checkout
   git <git-args...>                     Run Git with this workspace's git-remote-tendril on PATH and TENDRIL_WORKSPACE set
@@ -380,7 +377,7 @@ const flagsByCommand: Record<string, string[]> = {
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
   host: ['dir', 'origin', 'pages', 'port', 'email', 'release', 'artifacts', 'server', 'value'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'hand-in', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref', 'passive', 'no-auto-agent', 'cli'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'hand-in', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref', 'passive', 'no-auto-agent', 'cli'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'check', 'ref', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
@@ -1507,9 +1504,8 @@ async function workspaceCommand(
   }
   if (command === 'source') {
     const [action, slug, maybeArg, extraArg] = args;
-    const usageText = 'Use source init|status|check|delete-branch|checkout|push|publish|mirror|remotes <slug> [dir|path|branch]';
+    const usageText = 'Use source init|status|check|delete-branch|checkout|push|publish|mirror|upstreams|remotes <slug> [dir|path|branch]';
     if (!slug) throw invalid(usageText);
-    if(action==='propagate')return (await import('./upstream-merge.ts')).analyzeTemplatePropagation(workspace,slug);
     const [sourceGit, { createSourceRepo }, { runSourceTool }] = await Promise.all([
       import('./source-git.ts'), import('@tendriller/core/source'), import('@tendriller/core/source-tools')]);
     const { existsSync } = await import('node:fs');
@@ -1743,59 +1739,6 @@ async function workspaceCommand(
             : runSourceTool('source_upstream_update', repo, { ...write, ...(extraArg ? { name: extraArg } : {}), ...pick(['auto', 'commit', 'from']),
               ...(flags['allow-rewind'] ? { allowRewind: true } : {}), ...(flags['accept-rules'] ? { acceptRules: true } : {}) }, context),
         }) };
-      }
-      if (action === 'upstream') {
-        const { updateLocalManifestUpstream } = await import('./upstream-merge.ts');
-        const pageDir = join(workspace.root, 'pages', slug);
-        if (typeof flags.set === 'string' && flags.set.trim()) {
-          const updated = await updateLocalManifestUpstream(pageDir, {
-            url: flags.set.trim(),
-            ...(typeof flags.branch === 'string' ? { branch: flags.branch.trim() } : {}),
-            ...(typeof flags['log-id'] === 'string' ? { logId: flags['log-id'].trim() } : {}),
-            ...(typeof flags.policy === 'string' ? { policy: flags.policy.trim() } : {}),
-          });
-          return { slug, upstream: updated, updated: true };
-        }
-        if (flags.check) {
-          const { inspectUpstream } = await import('@tendriller/core/upstream');
-          return { slug, ...(await inspectUpstream(session)) };
-        }
-        return { slug, upstream: await repo.upstream() };
-      }
-      if (action === 'merge-upstream') {
-        const { mergeUpstreamInGit } = await import('./upstream-merge.ts');
-        const currentUp = await repo.upstream();
-        const rawUpUrl = (typeof flags.upstream === 'string' && flags.upstream.trim()) || currentUp?.url;
-        if (!rawUpUrl) throw invalid('source merge-upstream requires an upstream URL in tendril.json or --upstream <url>');
-        const upstreamGitUrl = rawUpUrl.startsWith('tendril::') || rawUpUrl.startsWith('tendril://') || rawUpUrl.endsWith('.git')
-          ? rawUpUrl
-          : `tendril::${rawUpUrl}`;
-        const previewBranch = typeof flags['preview-branch'] === 'string' && flags['preview-branch'].trim()
-          ? flags['preview-branch'].trim()
-          : 'upgrade-upstream';
-        const result = await mergeUpstreamInGit({
-          originGitUrl: `tendril://${slug}`,
-          upstreamGitUrl,
-          baseBranch: typeof flags.branch === 'string' ? flags.branch.trim() : 'main',
-          upstreamBranch: currentUp?.branch || 'main',
-          previewBranch,
-          dryRun: Boolean(flags['dry-run']),
-        });
-        if (result.pushed && flags['publish-preview']) {
-          // The merged files are on the pushed preview branch, not in the local page folder
-          const pub = await publishFromCommit(workspace, slug, {
-            session,
-            repo,
-            branch: previewBranch,
-            signal,
-          });
-          return { slug, ...result, preview: pub };
-        }
-        return { slug, ...result };
-      }
-      if (action === 'propagate') {
-        const { analyzeTemplatePropagation } = await import('./upstream-merge.ts');
-        return analyzeTemplatePropagation(workspace, slug);
       }
       throw invalid(usageText);
     }, { signal });
