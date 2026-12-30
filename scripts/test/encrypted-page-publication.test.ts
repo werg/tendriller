@@ -15,6 +15,7 @@ registerHooks({
   },
 });
 const { publishEncryptedPage, storePageFiles } = await import('../../docs/tutorial/shared/publish.ts');
+const { packageEncryptedPlanBuild } = await import('../../tools/cli/lib/sandbox-build.ts');
 
 const HTML = '<!doctype html><title>shell</title>', bytes = (text: string) => new TextEncoder().encode(text);
 
@@ -84,4 +85,16 @@ test('an update that leaves the shell as it was states only the private release'
   events.length = 0;
   await publish();
   assert.ok(events.includes('release'));
+});
+
+test('only the publication of main puts its public assets and branding in front of everybody', async t => {
+  const root = tempDir(t, 'encrypted-publication-branch-');
+  const plan = { pageDir: root, collect: { rootDir: root }, params: {}, publication: { publicAssets: ['teaser.txt'], publicBranding: { title: 'Launch' } } };
+  const built = { ok: true, treeRoot: 'tree', entries: [{ path: 'page.mjs', bytes: bytes('export {}') }, { path: 'teaser.txt', bytes: bytes('unannounced') }] };
+  const shown = async (branch?: string) => {
+    const { publicFiles, encryptedFiles } = await packageEncryptedPlanBuild(plan as never, built as never, branch ? { branch } : {});
+    return [publicFiles.has('teaser.txt'), encryptedFiles.some(file => file.path === 'teaser.txt'), /<title>Launch</u.test(new TextDecoder().decode(publicFiles.get('index.html')))];
+  };
+  assert.deepEqual(await shown(), [true, false, true]);
+  assert.deepEqual(await shown('preview'), [false, true, false]);
 });

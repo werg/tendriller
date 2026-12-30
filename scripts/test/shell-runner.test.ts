@@ -72,12 +72,20 @@ export default {
       const at = await (pages[name] ??= page(env, bytes, tools, image, lanes, name));
       // As the engine does for each call: a new session, which has only what the log gives it
       if (options?.anew) { await at.app.close(); at.app = await at.open(); await at.app.sync(); }
-      const app = at.app, calls = [];
-      const shell = input => runPageShell(app, { topic: 'os/dev', timeoutMs: 20_000, ...input });
+      const app = at.app, calls = [], seenFiles = [];
+      let shellRuns = 0;
+      const shell = input => { shellRuns++; return runPageShell(app, { topic: 'os/dev', timeoutMs: 20_000, ...input }); };
       // As a line of the connector's command tool \`kind\`, whose calls answer with what they were given
-      if (options?.kind) return { ...await runCommandLine(options.kind, { line: cmd }, { page: { pageId: 'aaaaaaaaaaaa', applicationId: 'f' }, shell, fault: String,
+      if (options?.kind) return { ...await runCommandLine(options.kind, { line: cmd }, { page: { pageId: 'aaaaaaaaaaaa', applicationId: 'f' }, shell, refusal: () => null, fault: String,
         schemaOf: () => ({ properties: { applicationId: {}, title: { type: 'string' }, description: { type: 'string' }, query: { type: 'string' }, input: {}, branch: { type: 'string' } } }),
-        call: async (tool, { applicationId, ...args }) => { calls.push(args.branch === undefined ? tool : tool + ' ' + args.branch); return { value: args.query === 'no' || tool === 'page_check' ? { ok: false } : tool === 'report_feedback' ? args.description : args, text: null }; } }), calls };
+        call: async (tool, { applicationId, ...args }) => {
+          calls.push(args.branch === undefined ? tool : tool + ' ' + args.branch);
+          if (options.readVfs) {
+            const read = await app.query('vfs', { op: 'read', path: options.readVfs }).catch(() => null);
+            seenFiles.push(typeof read?.content === 'string' ? read.content.trim() : null);
+          }
+          return { value: args.query === 'no' || tool === 'page_check' ? { ok: false } : tool === 'report_feedback' ? args.description : args, text: null };
+        } }), calls, shellRuns, seenFiles };
       try { return await shell({ cmd, keep: true, ...options }); }
       catch (error) { return { error: String(error?.message ?? error), code: error?.code ?? null, stops: app.session.interruptedFolds.size }; }
     })));
@@ -89,7 +97,7 @@ export default {
 `;
 
 interface PageCheck { ok: boolean; problems: { path: string; line?: number; code: string }[]; files?: { path: string }[] }
-interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number; calls?: string[] }
+interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number; calls?: string[]; shellRuns?: number; seenFiles?: (string | null)[] }
 
 test('the runner has the programs of the image that a page gets, with their limits', () => {
   const { packages } = JSON.parse(readFileSync(join(root, 'node_modules/@chronolog/wasm-os-nixpkgs/preinstalled.json'), 'utf8')) as {
@@ -197,8 +205,18 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   assert.deepEqual([refused?.stdout, refused?.calls], ['2\n', []]);
   assert.match(refused?.stderr ?? '', /only where the line itself says it/u);
   assert.equal(long?.stdout, '200026\n', JSON.stringify(long));
-  assert.deepEqual([quiet?.exitCode, quiet?.calls], [1, ['query_application']]);
+  assert.deepEqual([quiet?.exitCode, quiet?.calls], [1, []]);
   assert.match(quiet?.stderr ?? '', /this tool only reads/u);
+
+  // Edit-then-tendril commits shell mutations before the next top-level tendril command runs (seeing v2, not stale v1)
+  // and multi-call chains run each shell segment once (O(N), not O(N²)).
+  const [, edited, chained] = await ask(
+    [['a', 'echo v1 > /mnt/ver.txt']],
+    [['a', 'echo v2 > /mnt/ver.txt && tendril page publish', { kind: 'change', readVfs: '/ver.txt' }]],
+    [['a', 'echo a > /mnt/ver.txt && tendril data query 1 && echo b > /mnt/ver.txt && tendril data query 2 && echo c > /mnt/ver.txt && tendril data query 3', { kind: 'change', readVfs: '/ver.txt' }]],
+  );
+  assert.deepEqual([edited?.exitCode, edited?.calls, edited?.seenFiles, edited?.shellRuns], [0, ['page_publish'], ['v2'], 1], JSON.stringify(edited));
+  assert.deepEqual([chained?.exitCode, chained?.calls, chained?.seenFiles, chained?.shellRuns], [0, ['query_application', 'query_application', 'query_application'], ['a', 'b', 'c'], 3], JSON.stringify(chained));
 
   // Another page sees nothing of it, one after the other and at the same time
   const [, other, first, second] = await ask(
@@ -238,9 +256,35 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
     [`set -e; ${show} > /tmp/o && ${archive}`, ['describe_application', 'archive_page'], 0],
     // $? in the words of a command is what the one before it came to
     [`${failing}; tendril page releases b$?`, ['page_check', 'page_releases b1'], 0],
+    // A trap runs in one OS shell beside tendril commands, while one hidden inside eval stops before the next cut step
+    [`trap 'exit 1' ERR; ${failing}; ${archive}`, ['page_check'], 1],
+    [`${show}; trap cleanup EXIT`, ['describe_application'], 0],
+    [`eval 'trap "exit 1" ERR'; ${failing}; ${archive}`, [], 126],
+    [`command trap 'exit 1' ERR; ${failing}; ${archive}`, [], 126],
+    [`(trap 'echo left' EXIT); ${show}`, ['describe_application'], 0],
+    // PIPESTATUS says what each command of the pipeline before came to, also a tendril one
+    [`${failing} | cat; test \${PIPESTATUS[0]} = 0 && ${archive}`, ['page_check'], 1],
+    [`false | ${show}; tendril page releases b\${PIPESTATUS[0]}\${PIPESTATUS[1]}`, ['describe_application', 'page_releases b10'], 0],
+    [`false | true; ${show} > /tmp/o; tendril page releases b\${PIPESTATUS[*]}`, ['describe_application', 'page_releases b0'], 0],
+    [`false | true || ${show}; true; ${show}; false | true; tendril page releases b\${PIPESTATUS[0]}\${PIPESTATUS[1]}`, ['describe_application', 'page_releases b10'], 0],
+    [`(exit 4) | true && tendril page releases b\${PIPESTATUS[0]}$?`, ['page_releases b40'], 0],
+    [`set -e; ! true; tendril page releases b$?\${PIPESTATUS[0]}; ${show}`, ['page_releases b10', 'describe_application'], 0],
+    [`set -eo pipefail; ${failing} | cat || tendril page releases b\${PIPESTATUS[0]}\${PIPESTATUS[1]}$?`, ['page_check', 'page_releases b101'], 0],
   ];
   const guarded = await ask(...guards.map(([line]) => [['a', line, { kind: 'manage' }] as const]));
   assert.deepEqual(guarded.map(({ calls, exitCode }, i) => [guards[i]![0], calls, exitCode]), guards.map(guard => [...guard]), JSON.stringify(guarded));
+
+  // A file that takes a command's output is opened before the command runs, as a shell does
+  const file = '/mnt/out.txt';
+  const [written, directory_, ...unwritable] = await ask(
+    [['a', `${show} > ${file}; x=${file}; ${show} >> "$x"; wc -l < ${file}; ${show} > ${file}; wc -l < ${file}`, { kind: 'change' }]],
+    [['a', `tendril page releases > /mnt; ${show} && ${show} > "$(echo /mnt)" || echo not`, { kind: 'change' }]],
+    ...[`${archive} > /nowhere/x`, `${archive} > /mnt/kept.txt`, `${archive} >> ${file}`, `x='a b'; ${archive} > $x`, `set -e; ${archive} > /nowhere/x; ${show}`]
+      .map(line => [['a', line, { kind: 'manage' }] as const]),
+  );
+  assert.deepEqual([written?.stdout, written?.exitCode, written?.files], ['2\n1\n', 0, [file]], JSON.stringify(written));
+  assert.deepEqual([directory_?.stdout, directory_?.calls], ['{"ok":true}\nnot\n', ['describe_application']], JSON.stringify(directory_));
+  assert.deepEqual(unwritable.map(({ calls, exitCode }) => [calls, exitCode]), unwritable.map(() => [[], 1]), JSON.stringify(unwritable));
 
   // What the runner cannot finish says so, nothing of it stays on the page, and others go on: more memory than one
   // program may have, and a page whose shell is another version than the runner's

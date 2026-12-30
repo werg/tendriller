@@ -118,6 +118,7 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['kit-name-line', '@tendriller/kit/helpers/name-line', 'kit', 'helpers/name-line'],
   ['kit-page-storage', '@tendriller/kit/helpers/page-storage', 'kit', 'helpers/page-storage'],
   ['kit-page-api', '@tendriller/kit/helpers/page-api', 'kit', 'helpers/page-api'],
+  ['kit-page-view', '@tendriller/kit/helpers/page-view', 'kit', 'helpers/page-view'],
   ['kit-persisted-view', '@tendriller/kit/helpers/persisted-view', 'kit', 'helpers/persisted-view'],
   ['kit-step-link', '@tendriller/kit/helpers/step-link', 'kit', 'helpers/step-link'],
   ['kit-submission-state', '@tendriller/kit/helpers/submission-state', 'kit', 'helpers/submission-state'],
@@ -187,13 +188,9 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
 /** The names of `@tendriller/kit` itself (docs/tutorial/shared/index.mjs). All other helpers are imported from their own file. */
 export const KIT_MAIN_NAMES: readonly string[] = Object.freeze([
   'browserProfileId',
-  'liveViewKey',
-  'liveViewStorage',
   'loadPublicConfiguration',
   'openPageStorage',
   'pageElement',
-  'persistedSnapshot',
-  'savePersistedSnapshot',
   'syncState',
   'untilLocalOpen',
   'zeroRecordState',

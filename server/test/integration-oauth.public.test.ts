@@ -1775,3 +1775,32 @@ it('a wait on an owned page needs the scope that lists pages, and a cancel holds
   await w.hosted.owner.app.setAdmissionMode('approval');
   expect(JSON.stringify((await w.rpc('tools/call', { name: 'wait_for_messages', arguments: { page } }, options)).body)).toContain('paranoid_hosted_mcp');
 });
+
+it('narrow OAuth tokens reach account commands without applications:* scopes, while page operations still enforce theirs', async () => {
+  const f = await hostFixture();
+  const listOnly = await tokens(f, 'tendrils:list');
+  const listTools = ((await (await jsonPost('/mcp', { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, f.settings, listOnly.access_token)).json() as { result: { tools: { name: string }[] } }).result.tools).map(t => t.name);
+  expect(listTools).toEqual(['read', 'tendril_guide', 'get_profile', 'open_tendriller_inbox']);
+  const listedPages = await mcpCall(f.settings, listOnly.access_token, 'list_pages', {});
+  expect(listedPages.result.isError).not.toBe(true);
+  expect(Array.isArray(listedPages.value.pages)).toBe(true);
+  const deniedManage = await jsonPost('/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'manage', arguments: { command: 'tendril page archive aaaaaaaaaaaa' } } }, f.settings, listOnly.access_token);
+  expect(JSON.stringify(await deniedManage.json())).toContain('insufficient_scope');
+
+  // A token with only tendrils:create + tendrils:list (as in first-app registration) runs manage/change account commands,
+  // but still cannot run page operations requiring applications:read / applications:write.
+  const createOnly = await tokens(f, 'tendrils:create tendrils:list');
+  const createTools = ((await (await jsonPost('/mcp', { jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }, f.settings, createOnly.access_token)).json() as { result: { tools: { name: string }[] } }).result.tools).map(t => t.name);
+  expect(createTools).toEqual(['read', 'change', 'manage', 'tendril_guide', 'get_profile', 'open_tendriller_inbox']);
+  const created = await mcpCall(f.settings, createOnly.access_token, 'create_page', { name: 'Narrow Scope Page' });
+  expect(created.result.isError, JSON.stringify(created.body)).not.toBe(true);
+  expect(created.value.id).toMatch(/^[a-z2-7]{12}$/u);
+  const archived = await mcpCall(f.settings, createOnly.access_token, 'archive_page', { page: created.value.id });
+  expect(archived.result.isError, JSON.stringify(archived.body)).not.toBe(true);
+  const kp = await createSigningIdentity();
+  const reg = await mcpCall(f.settings, createOnly.access_token, 'register_agent', { handle: 'narrow-agent', publicKey: base64url(hexToBytes(kp.publicKey)), wrapKey: '1a'.repeat(1184) });
+  expect(reg.result.isError, JSON.stringify(reg.body)).not.toBe(true);
+  expect(reg.value.agent.handle).toBe('narrow-agent');
+  const deniedPageRead = await jsonPost('/mcp', { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'read', arguments: { command: 'tendril data query notes', page: created.value.id } } }, f.settings, createOnly.access_token);
+  expect(JSON.stringify(await deniedPageRead.json())).toMatch(/application_not_connected|insufficient_scope/u);
+});

@@ -6,6 +6,7 @@ import { HttpError } from '../src/http';
 import { COMMAND_TOOLS, runCommandLine, type CommandHost } from '../../contract/command-line.ts';
 import { hostedMcpTools } from '../src/mcp-gateway';
 
+const STATE = '\u001etendril-state\u001e';
 const schemaOf = (name: string) => hostedMcpTools.find(tool => tool.name === name)?.inputSchema ?? null;
 
 interface Shell {
@@ -14,10 +15,12 @@ interface Shell {
   readonly out?: string;
   readonly code?: number;
   readonly writes?: string;
+  readonly exits?: boolean;
 }
+type ShellSpec = Shell | ((cmd: string, stdin: string | undefined) => Shell);
 
 /** Run `line`; `shell` says what the page's shell makes of it. Null: no shell. */
-async function run(kind: CommandKind, line: string, shell: Shell | (() => never) | null = {}, page = true) {
+async function run(kind: CommandKind, line: string, shell: ShellSpec | (() => never) | null = {}, page = true) {
   const calls: unknown[] = [], ran: string[] = [], told: string[] = [];
   const host: CommandHost = {
     page: page ? { pageId: 'aaaaaaaaaaaa', applicationId: 'f'.repeat(64) } : null,
@@ -33,13 +36,13 @@ async function run(kind: CommandKind, line: string, shell: Shell | (() => never)
     refusal,
     fault: error => error instanceof HttpError ? error.code : 'a fault (reference r1)',
     shell: shell && (async ({ cmd, stdin, keep, answers = [], answer }) => {
-      if (typeof shell === 'function') return shell();
-      const { asks = [], out = '', code = 0, writes } = shell;
+      const spec = typeof shell === 'function' ? shell(cmd, stdin) : shell;
+      const { asks = [], out = '', code = 0, writes, exits } = spec;
       if (answer) told.push(answer.body);
       const now = [...answers, ...(answer ? [answer.to.digest] : [])], next = asks[now.length];
       if (next) return { asks: { digest: `d${now.length}`, method: 'POST', url: 'https://tendril.internal/', body: `${next[0].split(' ').join('\n')}\n\n${next[1] ?? ''}` }, answers: now };
-      ran.push(`${cmd}${stdin === undefined ? '' : ` < ${JSON.stringify(stdin)}`}${now.length > 0 ? ` with ${now.join(' ')}` : ''}`);
-      return { exitCode: code, stdout: out, stderr: '', cwd: '/src', changes: writes !== undefined, files: writes ? [writes] : [], kept: keep && writes !== undefined };
+      ran.push(`${cmd.replace(/\n__tendril=[\s\S]*$/u, ' …')}${stdin === undefined ? '' : ` < ${JSON.stringify(stdin)}`}${now.length > 0 ? ` with ${now.join(' ')}` : ''}`);
+      return { exitCode: code, stdout: out + (cmd.includes('declare -p') && !exits ? `${STATE}\u001e0 \u001edeclare -x USER="user"\ndeclare -- X="1"\n` : ''), stderr: '', cwd: '/src', changes: writes !== undefined, files: writes ? [writes] : [], kept: keep && writes !== undefined };
     }),
   };
   return { ...await runCommandLine(kind, { line }, host), calls, ran, told };
@@ -47,13 +50,47 @@ async function run(kind: CommandKind, line: string, shell: Shell | (() => never)
 const tools = (calls: readonly unknown[]) => calls.map(call => (call as [string])[0]);
 
 describe('a line of a command tool', () => {
-  it('goes to the shell whole, with its folder and files', async () => {
+  it('goes to the shell whole when there is no tendril command, with its folder and files', async () => {
     expect(await run('change', 'sed -i s/a/b/ x.ts; echo ok', { out: 'ok\n', writes: '/x.ts' })).toMatchObject({ exitCode: 0, stdout: 'ok\n', stderr: '', cwd: '/src', files: ['/x.ts'], ran: ['sed -i s/a/b/ x.ts; echo ok'] });
-    expect(await run('read', 'tendril source read a.ts | wc -l', { out: '2\n' })).toMatchObject({ stdout: '2\n', ran: ['tendril source read a.ts | wc -l'], calls: [] });
   });
 
-  it('answers what programs in it ask for, each once, and passes on what was answered', async () => {
-    const line = 'for q in a b; do tendril data query $q; done; ./add', said = await run('change', line, { asks: [['data query a'], ['data query refused'], ['data run count -', '2']], out: 'done\n', writes: '/o' });
+  it('commits preceding shell edits before top-level tendril commands without replaying the shell', async () => {
+    const order: string[] = [];
+    const calls: unknown[] = [];
+    const host: CommandHost = {
+      page: { pageId: 'aaaaaaaaaaaa', applicationId: 'f'.repeat(64) },
+      schemaOf,
+      call: async (tool, args) => { order.push(`call:${tool}`); calls.push([tool, args]); return { value: { ok: true }, text: null }; },
+      refusal,
+      fault: String,
+      shell: async ({ cmd, keep }) => {
+        order.push(`shell:${cmd.split('\n')[0]}:keep=${keep}`);
+        return { exitCode: 0, stdout: cmd.includes('declare -p') ? `${STATE}\u001e0 \u001e\n` : '', stderr: '', cwd: '/src', changes: true, files: ['/src/app.ts'], kept: keep };
+      },
+    };
+    const res = await runCommandLine('change', { line: 'echo "v2" > /src/app.ts && tendril page check && tendril page publish' }, host);
+    expect(res).toMatchObject({ exitCode: 0, files: ['/src/app.ts'] });
+    expect(order).toEqual(['shell:{:keep=true', 'call:page_check', 'call:page_publish']);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('passes output from tendril to the shell and back, opening outputs before running tendril', async () => {
+    const { stdout, ran, calls } = await run('change', 'tendril source read a.ts | wc -l | tendril data run count - > /mnt/o', (cmd, stdin) => ({ out: cmd.startsWith('wc') ? '2\n' : stdin ?? '' }));
+    // The file is opened before the command runs, and written after it
+    expect(ran).toEqual(['wc -l … < "one\\ntwo\\n"', ": > '/mnt/o'", `cat >> '/mnt/o' < "{\\"tool\\":\\"call_application_command\\"}\\n"`]);
+    expect(calls).toEqual([['source_read', { path: 'a.ts', applicationId: 'f'.repeat(64) }], ['call_application_command', { command: 'count', input: 2, applicationId: 'f'.repeat(64), operationId: expect.stringMatching(/^mcp\./u) }]]);
+    expect(stdout).toBe('{"tool":"call_application_command"}\n');
+  });
+
+  it('keeps variables and the last exit code from one part to the next', async () => {
+    const { ran, calls } = await run('read', 'X=1; tendril data query "$X"; echo $X', cmd => cmd.includes('printf \'%s\u001e\'') ? { out: 'data\u001equery\u001e1\u001e' } : {});
+    expect(calls).toEqual([['query_application', { input: null, query: '1', applicationId: 'f'.repeat(64) }]]);
+    expect(ran[1]).toMatch(/^declare -- X="1"\n\(exit 0\)\nprintf/u);
+    expect(ran[2]).toBe('declare -- X="1"\n(exit 0)\necho $X');
+  });
+
+  it('answers what programs in compound blocks or scripts ask for via OS asks, each once', async () => {
+    const line = 'for q in a b; do tendril data query $q; done', said = await run('change', line, { asks: [['data query a'], ['data query refused'], ['data run count -', '2']], out: 'done\n', writes: '/o' });
     expect(said.calls).toEqual([['query_application', { input: null, query: 'a', applicationId: 'f'.repeat(64) }], ['query_application', { input: null, query: 'refused', applicationId: 'f'.repeat(64) }],
       ['call_application_command', { command: 'count', input: 2, applicationId: 'f'.repeat(64), operationId: expect.stringMatching(/^mcp\./u) }]]);
     expect(said.told).toEqual(['0 \n{"tool":"query_application"}\n', '1 tendril:\\0040The\\0040owner\\0040did\\0040not\\0040approve\\0040that.\\0040(operation_not_approved)\\0012\n', '0 \n{"tool":"call_application_command"}\n']);
@@ -66,6 +103,7 @@ describe('a line of a command tool', () => {
     expect(refused).toMatchObject({ exitCode: 0, stderr: 'tendril: The owner did not approve that. (operation_not_approved)\n' });
     expect(await run('read', 'tendril page check && tendril page show')).toMatchObject({ exitCode: 1, ran: [], calls: [['page_check', expect.anything()]], stdout: expect.stringContaining('page.ts') });
     expect((await run('change', "tendril data run count - <<'END'\n2\nEND", null)).calls).toEqual([['call_application_command', expect.objectContaining({ input: 2 })]]);
+    expect((await run('change', 'tendril data query a && tendril data query b | tendril chat send - 2>/dev/null', null)).calls).toHaveLength(3);
     expect(await run('read', 'tendril help data', null, false)).toMatchObject({ exitCode: 0, stdout: expect.stringContaining('tendril data sql') });
   });
 
@@ -80,20 +118,23 @@ describe('a line of a command tool', () => {
     expect(await run('manage', 'tendril chat send hi')).toMatchObject({ exitCode: 2, calls: [] });
   });
 
-  it('publishes, deletes and lets people in only where the line spells it out, whatever a script asks for', async () => {
+  it('publishes, deletes and lets people in only where the line spells it out, whatever a script or variable asks for', async () => {
     const asked = async (kind: CommandKind, line: string, words: string) => tools((await run(kind, line, { asks: [[words]] })).calls);
-    for (const line of ['./build.sh', 'x="tendril page publish"; $x', "bash -c 'tendril page publish'", './build.sh && tendril page publish preview', 'tendril page publish $branch']) expect(await asked('change', line, 'page publish'), line).toEqual([]);
-    expect(await asked('change', './build.sh && tendril page publish', 'page publish')).toEqual(['page_publish']);
+    for (const line of ['./build.sh', 'x="tendril page publish"; $x', "bash -c 'tendril page publish'"]) expect(await asked('change', line, 'page publish'), line).toEqual([]);
+    // Expanding a variable into a top-level tendril command also enforces spelling
+    expect(tools((await run('change', 'tendril page $cmd', cmd => cmd.includes('printf \'%s\u001e\'') ? { out: 'page\u001epublish\u001e' } : {})).calls)).toEqual([]);
     expect(await asked('change', 'if tendril page check; then url=$(tendril page rollback 1); fi', 'page rollback 1')).toEqual(['page_rollback']);
-    expect(await asked('manage', 'ls; tendril source branch delete old', 'source branch delete main')).toEqual([]);
-    expect(await asked('manage', 'ls; tendril source branch delete old', 'source branch delete old')).toEqual(['source_delete_ref']);
+    expect(await asked('manage', './drop.sh', 'source branch delete main')).toEqual([]);
     const { told } = await run('change', './build.sh', { asks: [['page publish']] });
     expect(told[0]!.replace(/\\0040/gu, ' ')).toContain('runs only where the line itself says it, word for word');
   });
 
   it('leaves nothing about the account in the log of the page', async () => {
-    for (const words of ['page list', 'account show', 'account service call github issues']) expect((await run('change', 'tendril page list > /mnt/x', { asks: [[words]] })).calls, words).toEqual([]);
-    expect(tools((await run('read', 'tendril page list | grep a', { asks: [['page list']] })).calls)).toEqual(['list_pages']);
+    for (const words of ['page list', 'account show', 'account service call github issues']) {
+      expect((await run('change', './run.sh', { asks: [[words]] })).calls, words).toEqual([]);
+    }
+    expect((await run('change', 'tendril page list > /mnt/x')).calls).toEqual([]);
+    expect(tools((await run('read', 'tendril page list | grep a')).calls)).toEqual(['list_pages']);
     expect(tools((await run('change', 'tendril page list')).calls)).toEqual(['list_pages']);
   });
 });
@@ -133,15 +174,15 @@ describe('a line that cannot run whole', () => {
     expect(broken.calls).toHaveLength(2);
     // With nothing run, it is the answer of the call
     await expect(run('read', 'tendril data query broken && tendril page show', null)).rejects.toThrow(TypeError);
-    await expect(run('read', 'ls; tendril data query busy', { asks: [['data query busy']] })).rejects.toMatchObject({ code: 'rate_limited' });
+    await expect(run('read', 'ls; tendril data query busy')).rejects.toMatchObject({ code: 'rate_limited' });
   });
 });
 
 describe('the table of tendril commands', () => {
   it('names tools that this server has, each for the tool that may run it', () => {
-    const tools = new Map(hostedMcpTools.map(tool => [tool.name, tool]));
+    const toolsMap = new Map(hostedMcpTools.map(tool => [tool.name, tool]));
     for (const { name, tool, does, takes = [], sends = {}, fields } of TENDRIL_COMMANDS) {
-      const at = tools.get(tool);
+      const at = toolsMap.get(tool);
       expect(at, name).toBeDefined();
       expect(at!.reads, `${name} reads`).toBe(does === 'read');
       const properties = Object.keys(fields ?? at!.inputSchema.properties);

@@ -6,4 +6,4 @@ export { pageElement, untilLocalOpen } from './helpers/page-element.ts';
 export { openPageStorage } from './helpers/page-storage.ts';
 export { loadPublicConfiguration } from './helpers/boot-fetch.ts';
 export { browserProfileId } from './helpers/browser-profile.ts';
-export { liveViewKey, liveViewStorage, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from './helpers/persisted-view.ts';
+export { syncState, zeroRecordState } from './helpers/persisted-view.ts';

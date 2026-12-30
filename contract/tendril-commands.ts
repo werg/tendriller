@@ -278,8 +278,11 @@ export function commandCall(words: readonly string[], { stdin, pageId, applicati
     if (stdin === null) throw new CommandError('- stands for what is piped in, and nothing is.');
     return stdin;
   };
+  let literal = false;
   for (let i = 0; i < rest.length; i++) {
-    const word = rest[i]!, flag = /^--([a-z][a-z0-9-]*)(?:=([\s\S]*))?$/u.exec(word);
+    const word = rest[i]!;
+    if (!literal && word === '--') { literal = true; continue; }
+    const flag = literal ? null : /^--([a-z][a-z0-9-]*)(?:=([\s\S]*))?$/u.exec(word);
     if (flag) {
       const name = flags.get(flag[1]!), field = name === undefined ? undefined : fields[name];
       if (name === undefined) throw new CommandError(`tendril ${command.name} has no --${flag[1]}. ${usage()}`);

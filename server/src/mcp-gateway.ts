@@ -69,20 +69,29 @@ const schemaString = { type: 'string', minLength: 1 };
 const app = { applicationId: { type: 'string', pattern: '^[a-f0-9]{64}$' } };
 const handlePattern = '^[a-z][a-z0-9_-]{1,31}$';
 
+type ToolScope = string | readonly string[] | null;
+
+const allowedByScope = (principal: McpPrincipal, scope: ToolScope): boolean =>
+  scope === null ? true : typeof scope === 'string' ? principal.scopes.includes(scope) : scope.some(s => principal.scopes.includes(s));
+
 /** An operation of a page or the account, which a command of the three tools runs. */
-const operation = (name: string, description: string, scope: string | null, properties: object, required: string[], reads = true) => ({
+const operation = (name: string, description: string, scope: ToolScope, properties: object, required: string[], reads = true) => ({
   name, description, scope, reads, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 });
 
 /** A tool that `/mcp` lists. Only one that reads is harmless to repeat: a line of commands writes anew each time. */
-const tool = (name: string, description: string, scope: string | null, properties: object, required: string[], readOnlyHint = true) => ({
+const tool = (name: string, description: string, scope: ToolScope, properties: object, required: string[], readOnlyHint = true) => ({
   ...operation(name, description, scope, properties, required, readOnlyHint),
   title: toolTitle(name),
-  securitySchemes: [{ type: 'oauth2', scopes: scope ? [scope] : [] }],
+  securitySchemes: scope === null
+    ? [{ type: 'oauth2', scopes: [] }]
+    : (Array.isArray(scope) ? scope : [scope]).map(s => ({ type: 'oauth2', scopes: [s] })),
   annotations: { title: toolTitle(name), readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint },
 });
 
-const commandTool = (name: CommandKind, description: string) => tool(name, description, name === 'read' ? 'applications:read' : 'applications:write', {
+/** Any of these scopes reaches at least one command of the tool; each operation still checks its own scope. */
+const commandTool = (name: CommandKind, description: string) => tool(
+  name, description, name === 'read' ? null : ['applications:write', 'tendrils:create'], {
   command: { type: 'string', minLength: 1, maxLength: MAX_LINE, description: 'A line of shell, for example `rg -n total /src | head` or `tendril data query items | jq length`.' },
   page: { type: 'string', pattern: '^[a-z2-7]{12}$', description: 'The page, by its id. Optional when one page is connected, or for a tendril command that needs none.' },
   cwd: { type: 'string', minLength: 1, maxLength: 4096, description: 'The folder to run in: the `cwd` of the last result, to go on there.' },
@@ -769,7 +778,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     });
     if (method === 'ping') return result(id, {});
     if (method === 'tools/list') {
-      return complete({ tools: tools.filter(item => toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)))
+      return complete({ tools: tools.filter(item => toolListed(item.name, principal?.client ?? null) && (!principal || allowedByScope(principal, item.scope)))
         .map(({ scope, ...item }) => item) });
     }
     if (method === 'resources/list') {
@@ -912,7 +921,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       if (!selected) throw new HttpError(404, 'unknown_tool', `There is no tool named ${String(params.name).slice(0, 64)}. tools/list has the current ones.`);
       const withheld = toolWithheld(selected.name, principal.client);
       if (withheld) throw new HttpError(404, 'unknown_tool', withheld);
-      if (selected.scope) requireScope(principal, selected.scope);
+      if (!allowedByScope(principal, selected.scope)) throw new HttpError(403, 'insufficient_scope');
       const args = fields(params.arguments ?? {}, Object.keys(selected.inputSchema.properties), selected.inputSchema.required);
       if (COMMAND_TOOLS.has(selected.name)) return commandLine(selected.name as CommandKind, args);
       if (selected.name === 'register_agent') {
@@ -1042,7 +1051,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       }
       if (selected.name === 'open_tendriller_inbox') {
         const { applications } = await listConnected(env, principal.account, principal.grant, null);
-        const selected = args.page === undefined ? applications[0] ?? null : await commandPage(env, principal, args.page), selectedApplicationId = selected?.applicationId ?? null;
+        const selected = args.page === undefined ? applications[0] ?? null : await commandPage(env, principal, args.page);
         let feed: unknown = null;
         if (selected && principal.scopes.includes('applications:read')) {
           try {

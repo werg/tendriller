@@ -170,7 +170,7 @@ export async function buildPortablePage({
 export async function packageEncryptedPlanBuild(
   plan: BundlePlan,
   built: Parameters<typeof PackageEncryptedFn>[0],
-  { commitFiles = null, paranoid = false, sourceDerivation = null }: { commitFiles?: CommitFiles | null; paranoid?: boolean; sourceDerivation?: string | null } = {},
+  { commitFiles = null, paranoid = false, sourceDerivation = null, branch = 'main' }: { commitFiles?: CommitFiles | null; paranoid?: boolean; sourceDerivation?: string | null; branch?: string } = {},
 ) {
   const { readFile } = await import('node:fs/promises');
   const { packageEncryptedSandboxBuild } = await import('@tendriller/core/sandbox-build');
@@ -202,6 +202,7 @@ export async function packageEncryptedPlanBuild(
     params: plan.params.html?.params ?? {},
     pageName: plan.params.html?.pageName ?? '',
     publication: plan.publication ?? {},
+    branch,
     paranoid,
     sourceDerivation,
     rawHtml,
@@ -218,6 +219,7 @@ export interface BuildPortableEncryptedPageOptions {
   commitFiles?: Map<string, Uint8Array>;
   paranoid?: boolean;
   sourceDerivation?: string | null;
+  branch?: string;
   signal?: AbortSignal;
   wasm?: ReturnType<typeof createWasmPageExecutor>;
 }
@@ -234,6 +236,7 @@ export async function buildPortableEncryptedPage({
   commitFiles,
   paranoid = false,
   sourceDerivation = null,
+  branch,
   signal,
   wasm,
 }: BuildPortableEncryptedPageOptions) {
@@ -241,7 +244,7 @@ export async function buildPortableEncryptedPage({
   const packaged = await packageEncryptedPlanBuild(
     plan,
     { ok: true, entries: portable.entries, treeRoot: portable.treeRoot },
-    { commitFiles: portable.commitFiles, paranoid, sourceDerivation },
+    { commitFiles: portable.commitFiles, paranoid, sourceDerivation, branch },
   );
   return { ...packaged, protocol: portable.protocol, compilerRef: portable.compilerRef, runtimeRoot: portable.runtimeRoot };
 }

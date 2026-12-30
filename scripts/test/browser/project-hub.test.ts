@@ -124,7 +124,7 @@ p{margin:0;color:#4f5954;font-size:17px}
         builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({
           resolveDir: root,
           contents: `export * from ${JSON.stringify(sessionPkg)}; export const createApplicationBackend = () => ({});
-            export { persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
+            export { persistentStorageState, openPictures, profilePictures } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
         }));
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
           resolveDir: root,
@@ -132,6 +132,7 @@ p{margin:0;color:#4f5954;font-size:17px}
             import { serveLocalTunnel } from ${JSON.stringify(root + 'session/tunnel.ts')};
             import { shapeHubView } from ${JSON.stringify(root + 'docs/tutorial/shared/helpers/programs/project-hub-views.ts')};
             import { definition } from ${JSON.stringify(root + 'docs/tutorial/templates/project-hub/domain.ts')};
+            export const publishedPictures = () => new Promise(() => {});
             export async function openBrowserOwner() {
               const meLaptop = '1'.repeat(3904);
               const mePhone = '2'.repeat(3904);
@@ -348,16 +349,19 @@ p{margin:0;color:#4f5954;font-size:17px}
                   // Named queries return the pinned program's projection at one captured view.
                   const capturedRevision = revision();
                   const capturedHub = structuredClone(raw), capturedFeed = buildFeed(), capturedTool = structuredClone(queryCopyTool());
+                  const query = (topic, request) => {
+                    if (topic === 'hub' && request?.query === 'hubView' && request.arguments === null) return shapeHubView(capturedHub);
+                    if (topic === 'hub' && request?.query === 'agentFeed' && request.arguments === null) return structuredClone(capturedFeed);
+                    if (topic === 'tool/copy-editor' && (request == null || request.query === 'state')) return structuredClone(capturedTool);
+                    throw Error('unknown topic query ' + topic + ':' + request?.query);
+                  };
                   return {
                     applicationId,
                     revision: capturedRevision,
                     release() {},
-                    query(topic, request) {
-                      if (topic === 'hub' && request?.query === 'hubView' && request.arguments === null) return shapeHubView(capturedHub);
-                      if (topic === 'hub' && request?.query === 'agentFeed' && request.arguments === null) return structuredClone(capturedFeed);
-                      if (topic === 'tool/copy-editor' && (request == null || request.query === 'state')) return structuredClone(capturedTool);
-                      throw Error('unknown topic query ' + topic + ':' + request?.query);
-                    },
+                    topicSource: () => ({ domain: '/', root: capturedRevision.digest, throughMs: Date.now(), program: 'fixture', stateRoot: null, lastOpId: null }),
+                    query,
+                    queryMany: requests => Promise.resolve(requests.map(({ topic, input }) => ({ ok: true, value: query(topic, input) }))),
                   };
                 },
                 async submit({ updates = [], operationId } = {}) {

@@ -115,7 +115,7 @@ describe('boot hints', () => {
     await opens(true);
     const first = await asks(bare, { anonymous: true });
     // Worded as the visitor's own client words it, so that the Worker finds its answer
-    await host.boot({ logId, cursors: {} }).catch(() => {});
+    await host.boot({ logId, pictures: true, cursors: {} }).catch(() => {});
     expect(asked.at(-1)).toBe(`GET ${h.page_url}${first}`);
     // The owner's device joins the log and asks as itself
     expect(await asks(h.page_url)).toBeUndefined();

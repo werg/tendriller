@@ -88,6 +88,8 @@ export interface PackageSandboxBuildOptions {
   params?: Record<string, unknown> | null;
   pageName?: string;
   publication?: { publicAssets?: readonly string[]; publicBranding?: boolean | PublicBranding } | null;
+  /** The branch the release goes to. */
+  branch?: string;
   paranoid?: boolean;
   baseUrl?: string;
   sourceDerivation?: string | null;
@@ -344,7 +346,8 @@ export async function packageEncryptedSandboxBuild(
     configuration = {},
     params = {},
     pageName = '',
-    publication = {},
+    publication: said = {},
+    branch = 'main',
     paranoid = false,
     baseUrl = '/_tendril/sdk',
     sourceDerivation = null,
@@ -359,6 +362,8 @@ export async function packageEncryptedSandboxBuild(
     throw Object.assign(new Error('packageEncryptedSandboxBuild requires a successful buildPageOnSandbox result.'), { code: 'invalid_sandbox_build' });
   }
   const dec = new TextDecoder();
+  // Only main's publication puts something in front of everybody: another branch's files are its release's
+  const publication = branch === 'main' ? said : null;
   const publicAssetSet = new Set(Array.isArray(publication?.publicAssets) ? publication.publicAssets : []);
   const publicAssetEntries: PackagedFile[] = [];
   const encryptedFiles: PackagedFile[] = [];

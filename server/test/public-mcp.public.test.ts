@@ -159,8 +159,10 @@ it('serves visitors of a page that anybody may change, with the commands of the 
 
   // At the chat's own address nothing else can be changed
   const cleo = await visitor('?scope=chat');
+  expect((await cleo.line('read', 'tendril help')).stdout).not.toContain('tendril os tool');
   expect(await cleo.line('change', "tendril chat send 'Hello'")).toMatchObject({ exitCode: 0 });
   expect(await cleo.line('change', 'tendril data run agentMessage {}')).toMatchObject({ exitCode: 2, stderr: expect.stringContaining('not available') });
+  expect(await cleo.line('change', 'tendril os tool tools/a run')).toMatchObject({ exitCode: 2, stderr: expect.stringContaining('not available') });
   expect((await cleo.call('page_fs_write')).isError).toBe(true);
 
   const gone = await req(`${origin}/_tendril/mcp`, { method: 'DELETE', anonymous: true, headers: { 'Mcp-Session-Id': ada.session() } });

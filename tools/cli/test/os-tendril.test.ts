@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
 import { createOs, runOnOs } from '@chronolog/wasm-os';
+import { tendrilAnswer } from '../../../contract/os-tendril.ts';
 import { tendrilOnDevice } from '../../../contract/tendril-device.ts';
 import { ensureTendrilProgram } from '../../../session/os-tendril-package.ts';
 
@@ -22,7 +23,11 @@ test('tendril in the shell of a page asks the device of whoever runs the line', 
 
   const calls: unknown[][] = [], asked: string[] = [];
   const device = tendrilOnDevice({
-    call: async (method, [tool, args]) => { calls.push([method, tool, args]); return { tool }; },
+    call: async (method, [tool, args]) => {
+      if (args.query === 'unicode-err') throw Object.assign(new Error('bad\u00A0space\uFEFFbom\u2028sep\u2029end\\slash\t"é"'), { code: 'err_code' });
+      calls.push([method, tool, args]);
+      return { tool, ...args };
+    },
     ask: ({ line }) => { asked.push(line); return line.includes('yes'); },
   });
   const run = async (cmd: string) => {
@@ -31,8 +36,19 @@ test('tendril in the shell of a page asks the device of whoever runs the line', 
     return { out: result.stdout, err: result.stderr, exit: result.exitCode };
   };
 
-  assert.deepEqual(await run('tendril source log main'), { out: '{"tool":"source_log"}\n', err: '', exit: 0 });
+  assert.deepEqual(await run('tendril source log main'), { out: '{"tool":"source_log","ref":"main"}\n', err: '', exit: 0 });
   assert.deepEqual(calls.splice(0), [['tendril.read', 'source_log', { ref: 'main' }]]);
+
+  // Non-ASCII whitespace (NBSP, BOM, U+2028/U+2029) in stderr must pass through intact without octal corruption
+  assert.equal(tendrilAnswer({ code: 1, out: '', err: 'a\u00A0b\uFEFFc\u2028d\u2029e\\f g\x1bh\n' }), '1 a\u00A0b\uFEFFc\u2028d\u2029e\\0134f\\0040g\\0033h\\0012\n');
+  const unicodeErr = await run('IFS=:; tendril data query unicode-err');
+  assert.equal(unicodeErr.exit, 1);
+  assert.equal(unicodeErr.err, 'tendril: bad\u00A0space\uFEFFbom\u2028sep\u2029end\\slash\t"é" (err_code)\n');
+
+  // NUL-byte stdin is preserved intact rather than silently truncated by `read -d ''`
+  const nulIn = await run("printf 'a\\0b' | tendril chat send -");
+  assert.equal(nulIn.exit, 0);
+  assert.equal((calls.splice(0)[0]![2] as { text?: string }).text, 'a\0b');
   // A script of the page says it, in a loop, and what it prints goes on through a pipe
   await run('printf "for b in one two; do tendril source log \\$b; done | wc -l\\n" > /mnt/each.sh');
   assert.equal((await run('sh /mnt/each.sh')).out.trim(), '2');

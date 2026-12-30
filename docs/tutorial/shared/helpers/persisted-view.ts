@@ -1,132 +1,6 @@
-// Stale-while-revalidate first paint, from the snapshot a page kept of what it last derived.
-//
-// The page saves each snapshot its live view delivers (`savePersistedSnapshot`) in this profile's
-// IndexedDB database `chronolog-views:<profileId>`. It reads that copy at startup (`persistedSnapshot`) and paints it,
-// marked stale, before its Worker, WASM and local database are open; the live view then
-// replaces it with a current snapshot. Staleness window: from page start until the first
-// current read. Reloads may also paint this device's own previously derived view while its
-// owner opens. `syncState(status)` marks history synchronization. The copy is device-local
-// derived data, keyed by publication (a new release never renders an older release's value
-// shape). `wipeBrowserProfile` deletes it with the rest of the profile when this device is
-// removed or signs out and removes its data; from then on (`tendril.local.closed`)
-// `liveViewStorage` neither reads nor writes, so nothing recreates the database. See
-// docs/LOCAL_FIRST.md.
-import type { ReactiveChange } from '@chronolog/peer-session';
-import { localDataClosed, type StorageRuntime } from './page-storage.ts';
-
-export type { StorageRuntime };
-
-const PREFIX = 'tendril-live:';
-
-/**
- * The persist key for view `name`, scoped to the executing publication.
- */
-export function liveViewKey(name: string): string {
-  const publication = (globalThis as unknown as { window?: { tendril?: { identity?: { publication?: string } } } })
-    .window?.tendril?.identity?.publication ?? 'unpublished';
-  return `${PREFIX}${name}:${publication}`;
-}
-
-export type SnapshotStorage = Readonly<{
-  getItem(key: string): Promise<string | null>;
-  setItem(key: string, value: string): Promise<void>;
-}>;
-
-/** A snapshot kept from an earlier visit. */
-export interface PersistedSnapshot {
-  revision: { digest: string };
-  value: unknown;
-  stale: true;
-}
-
-const snapshotStores = new Map<string, SnapshotStorage>();
-
-/** Open this profile's IndexedDB snapshot database (`chronolog-views:<profileId>`). */
-function openViewsDb(profileId: string, onClose: () => void): Promise<IDBDatabase> {
-  return new Promise<IDBDatabase>((resolve, reject) => {
-    const req = indexedDB.open(`chronolog-views:${profileId}`, 1);
-    req.onupgradeneeded = () => { if (!req.result.objectStoreNames.contains('snapshots')) req.result.createObjectStore('snapshots'); };
-    req.onsuccess = () => {
-      const db = req.result;
-      db.onversionchange = () => { db.close(); onClose(); };
-      resolve(db);
-    };
-    req.onerror = () => reject(req.error ?? new Error('SNAPSHOT_DB_OPEN_FAILED'));
-  });
-}
-
-/**
- * This profile's live-view snapshot storage (one IndexedDB connection per profile), for
- * `createLiveView`'s `storage` option and `persistedSnapshot`. Once this page's local data is
- * closed (`tendril.local.closed`), reads return null and writes do nothing without opening the
- * database.
- */
-export function liveViewStorage(
-  profileId: string,
-  { runtime = (globalThis as unknown as { tendril?: StorageRuntime }).tendril }: { runtime?: StorageRuntime | null } = {},
-): SnapshotStorage {
-  let store = snapshotStores.get(profileId);
-  if (!store) {
-    let inner: Promise<IDBDatabase> | undefined;
-    const drop = () => { inner = undefined; };
-    const database = async (): Promise<IDBDatabase | null> => {
-      if (localDataClosed(runtime) || typeof indexedDB === 'undefined') return null;
-      const kept = await (inner ??= openViewsDb(profileId, drop));
-      if (localDataClosed(runtime)) { kept.close(); drop(); return null; }
-      return kept;
-    };
-    store = Object.freeze({
-      async getItem(key: string): Promise<string | null> {
-        const db = await database();
-        if (!db) return null;
-        return new Promise<string | null>((resolve, reject) => {
-          const req = db.transaction('snapshots', 'readonly').objectStore('snapshots').get(key);
-          req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
-          req.onerror = () => reject(req.error);
-        });
-      },
-      async setItem(key: string, value: string): Promise<void> {
-        const db = await database();
-        if (!db) return;
-        await new Promise<void>((resolve, reject) => {
-          const tx = db.transaction('snapshots', 'readwrite');
-          tx.objectStore('snapshots').put(value, key);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
-        });
-      },
-    });
-    snapshotStores.set(profileId, store);
-  }
-  return store;
-}
-
-/**
- * The persisted snapshot `{ revision, value, stale: true }` from `liveViewStorage(profileId)`, or null. Never throws.
- */
-export async function persistedSnapshot(key: string, profileId: string): Promise<PersistedSnapshot | null> {
-  try {
-    const raw = await liveViewStorage(profileId).getItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || typeof parsed.revision?.digest !== 'string') return null;
-    return { revision: parsed.revision, value: parsed.value, stale: true };
-  } catch { return null; }
-}
-
-/**
- * Save a current derived snapshot to `liveViewStorage(profileId)` for stale-while-revalidate first paint. Never throws.
- */
-export async function savePersistedSnapshot(
-  key: string,
-  profileId: string,
-  snapshot: { readonly revision?: { readonly digest?: string }; readonly value?: unknown; readonly stale?: boolean } | null | undefined,
-): Promise<void> {
-  if (!snapshot || snapshot.stale === true || typeof snapshot.revision?.digest !== 'string') return;
-  try {
-    await liveViewStorage(profileId).setItem(key, JSON.stringify({ revision: snapshot.revision, value: snapshot.value }));
-  } catch { /* storage closed or full */ }
-}
+// What a live view may claim: whether a read is current, and what a view with no records shows.
+// The first screen itself is `page-view.ts`.
+import type { ReactiveChange, ReactiveSession } from '@chronolog/peer-session/browser';
 
 /** What of a session's status says whether a read is current. */
 export interface ReadStatus {
@@ -140,6 +14,7 @@ export interface SnapshotSource<View extends { revision: object }, Status extend
   readView(options?: { readonly topics?: readonly string[] }): Promise<View>;
   onChange(listener: (change: ReactiveChange) => void): () => void;
   onStatus(listener: (status: Status) => void): () => void;
+  setFirstQueries?: ReactiveSession['setFirstQueries'];
 }
 
 export interface Snapshot {
@@ -179,6 +54,8 @@ export function currentSnapshotReads<View extends { revision: object }, Status e
     && !(snapshot?.revision !== undefined && whileUnsent.has(snapshot.revision))
     && (snapshot?.revision === undefined ? undefined : generations.get(snapshot.revision)) === generation;
   return Object.freeze({
+    // What the page asked first goes to the session, which publishes it with its checkpoints
+    setFirstQueries: (questions: Parameters<NonNullable<ReactiveSession['setFirstQueries']>>[0]) => session.setFirstQueries?.(questions),
     async readView(options: { readonly topics?: readonly string[] } = {}): Promise<View> {
       const started = generation, before = unsent();
       const view = await session.readView(options);

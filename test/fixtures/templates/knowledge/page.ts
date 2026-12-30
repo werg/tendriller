@@ -1,13 +1,14 @@
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { openBrowserOwner, type BrowserPageSession } from '@tendriller/core/browser-owner';
-import { createLiveView, createViewStore } from '@chronolog/peer-session/browser';
+import { createViewStore } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { mountGovernanceBanner } from '@tendriller/kit/helpers/governance';
 import { enableHostedMcp } from '@tendriller/kit/helpers/hosted-mcp';
 import { deriveKnowledge, knowledgeCommandName, type Knowledge, type Memory } from './domain.ts';
 import type { LogReadView } from '@chronolog/peer-session';
-import { currentSnapshotReads, liveViewKey, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { currentSnapshotReads, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { visibilityLabel } from '@tendriller/kit/helpers/visibility';
 import {
@@ -53,7 +54,6 @@ const profileId = browserProfileId(configuration.applicationId);
 const { storage, viewId } = openPageStorage({ profileId });
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
 // Persist only the Shared view. Personal queries never enter this snapshot cache.
-const viewKey = liveViewKey('knowledge-shared');
 const readDraft = <T,>(k: string, fb: T): T => { try { return (local.readDraft(k) as T | null | undefined) ?? fb; } catch { return fb; } };
 const writeDraft = (k: string, v: unknown): void => { try { local.writeDraft(v, k); } catch { /* storage closed */ } };
 
@@ -466,8 +466,12 @@ async function run(name: string, input: Record<string, unknown> | null, { quiet 
   }
 }
 
-// Stale-while-revalidate first paint: this device's last snapshot, before the Worker opens.
-void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot && params.topic === 'memory') try { render(saved as KnowledgeSnapshot); } catch { /* repainted by the live view */ } });
+// The first paint, before the Worker opens: from the picture this device kept or the page's signers published
+const pageView = createPageView(profileId, (view: LogReadView) => deriveKnowledge(view, { topic: 'memory', query: '', tag: '', mode: 'hybrid', limit: 60 }), {
+  render: snapshot => { if (params.topic === 'memory' && !params.query && !params.tag && params.mode === 'hybrid') render(snapshot as unknown as KnowledgeSnapshot); else void refreshSearch(); },
+  onError: showViewError,
+});
+live = pageView.live;
 
 try {
   attachment = await openBrowserOwner({
@@ -505,13 +509,8 @@ try {
     if ((changed || historyChanged) && lastSnapshot) render(lastSnapshot);
   });
   // The first result renders as soon as the session can read it; nothing here waits for admission.
-  const createdLive = createLiveView(
-    reads as unknown as Parameters<typeof createLiveView>[0],
-    view => deriveKnowledge(view as unknown as LogReadView, { topic: 'memory', query: '', tag: '', mode: 'hybrid', limit: 60 }),
-    { onError: showViewError },
-  );
+  const createdLive = pageView.attach(reads as unknown as Parameters<typeof pageView.attach>[0]);
   live = createdLive;
-  createdLive.subscribe(snapshot => { if (params.topic === 'memory' && !params.query && !params.tag && params.mode === 'hybrid') render(snapshot as KnowledgeSnapshot); else void refreshSearch(); });
   await refreshAccess();
   renderConnection();
   offChange = session.onChange?.(() => { void refreshAccess(); });

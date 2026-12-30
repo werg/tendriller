@@ -347,12 +347,15 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   const authorizedAt = t.now();
   await refuseParanoidPage(t);
   const oauth = await mcpOAuth(t.env);
+  /** The scopes this call was let in with. */
+  const asked = new Set<string>();
   const checkGrant = async (scope: string) => {
     requireScope(principal, scope);
     const grant = oauth && await activeGrant(t.env, oauth, principal.grant, principal.account);
     if (!grant?.scope.split(' ').includes(scope) || grant.client_id !== principal.client) {
       throw new HttpError(403, 'authorization_revoked');
     }
+    asked.add(scope);
   };
 
   if (!conn) {
@@ -439,6 +442,16 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       throw new HttpError(403, 'authorization_revoked');
     }
   };
+  /** Ask again what let the call in: the connection, its grant scopes, and for one that writes, that writes are open. */
+  const admit = async () => {
+    for (const scope of asked) await checkGrant(scope);
+    if (asked.has('applications:write')) {
+      // A live message is kept nowhere, so a service that takes no writes still sends it
+      if (method !== 'page_signal') await requireWritesOpen(t.env);
+    }
+    // Last: nothing waits between this and what it lets through
+    ensureCurrent();
+  };
   /** Run `work` with this connection's session on the page log. */
   const hosted = <T>(work: (page: PageHost) => Promise<T>, programs = false, held: HeldSignals | null = null): Promise<T> => {
     const starts = pageLogId(t) === null && (method === 'source_commit' || method === 'page_start');
@@ -456,7 +469,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         // Who may not read learns nothing of what the page holds, and who may not write is offered no command
         limits: { queries: caps.read ? caps.queries : [], commands: caps.write ? caps.commands : [] }, requests: store };
       try { return await work(page); } catch (error) { throw hostedCallError(app, error); }
-    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
+    }, { ensureCurrent, admit, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
       ...(starts ? { start: async (identity, accountId) => startHostedPageLog(t, identity, accountId, { manifest: committedManifest(committed), assistants: await assistantLogAccounts(t) }) } : {}) }).catch(error => { throw namedError(error); });
   };
 
@@ -609,7 +622,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     if (method === 'page_publish' && !runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
     meterCall();
     const branch = publicationBranch(params.branch === undefined ? 'main' : string(params.branch, 48));
-    const host = publishingHost(t, principal.account);
+    const host = publishingHost(t, principal.account, admit);
     if (method === 'page_rollback') {
       const revision = params.revision;
       if (revision !== undefined && (!Number.isSafeInteger(revision) || (revision as number) < 1)) throw new HttpError(400, 'bad_request', 'A release is named by its number: see tendril page releases.');
@@ -631,15 +644,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       throw new HttpError(409, 'page_listener_unavailable', 'Nothing was published: this connection may not read pages, so it would not hear what people write on this one. Connect it with the right to read, or publish with passive if nobody should answer.');
     }
     const hearing = first ? pageHearing(t.tid, passive ? null : (await startOwnerWait(t, {})).after) : null;
-    const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), publisher: conn.public_key, linkKey: new URL(t.mainPageUrl()).pathname.split('/')[2] ?? '', identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base)).catch(error => { throw namedError(error); });
+    const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), publisher: conn.public_key, linkKey: new URL(t.mainPageUrl()).pathname.split('/')[2] ?? '', identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base), branch).catch(error => { throw namedError(error); });
     if (!built.release) return json({ value: { ok: false, branch, commitSha: source.commitSha, problems: built.problems } });
-    const published = await t.serializeMcp(() => hosted(async ({ app }) => {
-      // The build took a while: what its owner took back meanwhile is not done
-      ensureCurrent();
-      await checkGrant('applications:write');
-      await requireWritesOpen(t.env);
-      return publishRelease(app, built.release!, branch, host);
-    }));
+    const published = await t.serializeMcp(() => hosted(({ app }) => publishRelease(app, built.release!, branch, host)));
     await serveSettledReleases(t);
     return json({ value: { ok: true, branch, commitSha: source.commitSha, ...published, url: releaseUrl(t, branch, base.privateApp), ...(hearing ? { listening: hearing } : {}) } });
   }

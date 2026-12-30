@@ -57,6 +57,8 @@ export interface PrivateRelease {
  */
 export interface PrivateReleasesState {
   readonly branches: Readonly<Record<string, { readonly current: PrivateRelease; readonly revision: number }>>;
+  /** The revision that a branch without a release had last. */
+  readonly withdrawn?: Readonly<Record<string, number>>;
   readonly routes?: Readonly<Record<string, string>>;
   readonly defaultBranch?: string;
 }
@@ -194,7 +196,8 @@ const fail = (code: string, message: string): Error & { code: string } => Object
 /**
  * The releases program: an administrator publishes (or unpublishes) a branch's private release,
  * sets encrypted participant/invite routes, or updates the group's default branch.
- * Its state is `{ branches: { [branch]: { current, revision } }, routes?: { [target]: branch }, defaultBranch?: string }`.
+ * Its state is `{ branches: { [branch]: { current, revision } }, withdrawn?: { [branch]: revision }, routes?: { [target]: branch }, defaultBranch?: string }`.
+ * A branch's revisions go on over an unpublish: each release keeps a number of its own.
  */
 export const RELEASES_SOURCE = `const BRANCH = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const HEX = /^[0-9a-f]{64}$/;
@@ -228,14 +231,16 @@ export default {
     const previous = current.branches[input.branch];
     if (input.command === 'publish') {
       if (!validRelease(input.release)) return { ok: false, code: 'private_release_invalid' };
-      const revision = (previous?.revision ?? 0) + 1;
-      return { ok: true, state: { ...current, branches: { ...current.branches, [input.branch]: { current: input.release, revision } } } };
+      const revision = (previous?.revision ?? current.withdrawn?.[input.branch] ?? 0) + 1;
+      const { withdrawn: had, ...rest } = current;
+      const withdrawn = had ? Object.fromEntries(Object.entries(had).filter(([name]) => name !== input.branch)) : {};
+      return { ok: true, state: { ...rest, ...(Object.keys(withdrawn).length > 0 ? { withdrawn } : {}), branches: { ...current.branches, [input.branch]: { current: input.release, revision } } } };
     }
     if (input.command === 'unpublish') {
       if (!previous) return { ok: false, code: 'private_release_branch_unknown' };
       const branches = { ...current.branches };
       delete branches[input.branch];
-      return { ok: true, state: { ...current, branches } };
+      return { ok: true, state: { ...current, branches, withdrawn: { ...current.withdrawn, [input.branch]: previous.revision } } };
     }
     return { ok: false, code: 'private_release_command_unknown' };
   },
@@ -640,7 +645,8 @@ async function sealPrivateRelease(
     ...(buildAttestation && typeof buildAttestation === 'object' ? { buildAttestation } : {}),
   };
   const topic = releasesTopic(target.domain);
-  const previous = releasesState(app, topic)?.branches?.[branch];
+  const state = releasesState(app, topic);
+  const previous = state?.branches?.[branch];
   // The log took a release only with its files, so those of the current one are there
   if (previous?.current?.treeRoot === release.treeRoot && previous.current.entry === release.entry
       && JSON.stringify([previous.current.css, previous.current.params, previous.current.buildAttestation ?? null])
@@ -660,7 +666,7 @@ async function sealPrivateRelease(
   if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Private release rejected (${result.rejectionCode ?? result.outcome})`);
   // What is written goes out before the shell's release does. Nothing here needs what others wrote meanwhile
   if (!gathersWrites(app)) await app.session.publishPending().catch(() => {});
-  return { branch, group: target.key, treeRoot: release.treeRoot, revision: releasesState(app, topic)?.branches?.[branch]?.revision ?? (previous?.revision ?? 0) + 1, opId: op.id ?? null, final: false };
+  return { branch, group: target.key, treeRoot: release.treeRoot, revision: releasesState(app, topic)?.branches?.[branch]?.revision ?? (previous?.revision ?? state?.withdrawn?.[branch] ?? 0) + 1, opId: op.id ?? null, final: false };
 }
 
 /** Every private release this device can read: `{ [group]: state }` (`default` for the page's own). */
@@ -933,37 +939,98 @@ async function privateReleaseReader(
   return buildReader;
 }
 
+/** Default number of recent releases returned by `privateReleaseHistory`. */
+export const DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT = 64;
+/** Maximum number of recent releases returned by `privateReleaseHistory`. */
+export const MAX_PRIVATE_RELEASE_HISTORY_LIMIT = 256;
+/** Maximum commands of the release domain scanned when walking back from the tip (`privateReleaseHistory`). */
+const MAX_RELEASE_HISTORY_SCAN = 4096;
+
 /**
- * `group`'s private releases of `branch` this device can read, oldest first, from the final
- * history of its encrypted releases topic: each accepted publish, with the revision the releases
- * program gave it (an unpublish starts the count again) and its author time as `publishedAtMs`.
+ * `group`'s recent private releases of `branch` this device can read, oldest first, walking back
+ * from the tip of its encrypted releases domain (bounded by `limit` and a fixed scan cap): each
+ * accepted publish, with the revision the releases program gave it and its author time as
+ * `publishedAtMs`.
  */
 export async function privateReleaseHistory(
   app: LogApplicationSession,
-  { group = 'default', branch = 'main' }: { readonly group?: string; readonly branch?: string } = {},
+  { group = 'default', branch = 'main', limit = DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT }: { readonly group?: string; readonly branch?: string; readonly limit?: number } = {},
 ): Promise<(PrivateRelease & { readonly revision: number; readonly publishedAtMs: number | null })[]> {
   const target = domainFor(app, group);
   if (!readsDomain(app, target)) return [];
   const topic = releasesTopic(target.domain);
-  const out: (PrivateRelease & { readonly revision: number; readonly publishedAtMs: number | null })[] = [];
-  let revision = 0;
-  let cursor: string | undefined;
-  for (;;) {
-    const page = await app.history({ topics: [topic], limit: 256, ...(cursor === undefined ? {} : { cursor }) });
-    for (const command of page.commands) {
-      for (const part of command.parts) {
-        const input = part.input as ReleaseCommand | undefined; // The releases program accepted it
-        if (part.topic !== topic || part.outcome !== 'accepted' || input?.branch !== branch) continue;
-        if (input.command === 'unpublish') revision = 0;
-        else if (input.command === 'publish') {
-          revision += 1;
-          out.push({ ...input.release, revision, publishedAtMs: command.authorTimeMs });
-        }
+  const state = releasesState(app, topic);
+  if (!state || typeof state !== 'object') return [];
+  const max = Math.max(1, Math.min(MAX_PRIVATE_RELEASE_HISTORY_LIMIT, Math.floor(Number.isFinite(limit) ? limit : DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT)));
+  const currentEntry = state.branches?.[branch];
+  const latestRevision = currentEntry?.revision ?? state.withdrawn?.[branch] ?? 0;
+  const matched: { readonly release: PrivateRelease; readonly publishedAtMs: number | null }[] = [];
+  const seenFacts = new Set<string>();
+  let scanned = 0;
+
+  type HistoryCommandLike = {
+    readonly factId?: string;
+    readonly authorTimeMs: number | null;
+    readonly parts: readonly { readonly topic: string; readonly outcome?: string; readonly input?: unknown }[];
+  };
+
+  const take = (command: HistoryCommandLike): boolean => {
+    if (typeof command.factId === 'string') {
+      if (seenFacts.has(command.factId)) return false;
+      seenFacts.add(command.factId);
+    }
+    scanned += 1;
+    // Parts within one command execute in order; walk them in reverse so newest comes first
+    for (let p = command.parts.length - 1; p >= 0; p--) {
+      const part = command.parts[p]!;
+      const input = part.input as ReleaseCommand | undefined; // The releases program accepted it
+      if (part.topic !== topic || part.outcome !== 'accepted' || input?.branch !== branch) continue;
+      if (input.command === 'publish') {
+        matched.push({ release: input.release, publishedAtMs: command.authorTimeMs });
+        if (matched.length >= max || (latestRevision > 0 && matched.length >= latestRevision)) return true;
       }
     }
-    if (!page.more) return out;
-    cursor = page.next;
+    return scanned >= MAX_RELEASE_HISTORY_SCAN;
+  };
+
+  if (typeof app.session?.finalCommands === 'function') {
+    const provisional = typeof app.session.provisionalCommands === 'function' ? app.session.provisionalCommands(target.domain) : [];
+    let done = false;
+    for (let i = provisional.length - 1; i >= 0 && !done; i--) done = take(provisional[i]!);
+    let before: { readonly authorTimeMs: number; readonly factId: string } | undefined;
+    let loadedEarlier = false;
+    while (!done) {
+      const page = app.session.finalCommands(target.domain, { ...(before !== undefined ? { before } : {}), limit: 256, last: true });
+      if (page.length === 0) {
+        if (!loadedEarlier && typeof app.session.lacksEarlier === 'function' && app.session.lacksEarlier(target.domain) && scanned < MAX_RELEASE_HISTORY_SCAN) {
+          loadedEarlier = true;
+          await app.session.holdEarlier(target.domain);
+          continue;
+        }
+        break;
+      }
+      for (let i = page.length - 1; i >= 0 && !done; i--) done = take(page[i]!);
+      const first = page[0]!;
+      before = { authorTimeMs: first.authorTimeMs ?? 0, factId: first.factId };
+    }
+  } else {
+    const page = await app.history({ topics: [topic], limit: Math.min(256, max), tail: true });
+    for (let i = page.commands.length - 1; i >= 0; i--) if (take(page.commands[i]!)) break;
   }
+
+  if (matched.length === 0) {
+    return currentEntry?.current
+      ? [{ ...currentEntry.current, revision: currentEntry.revision, publishedAtMs: currentEntry.current.timestampMs ?? null }]
+      : [];
+  }
+
+  const out: (PrivateRelease & { readonly revision: number; readonly publishedAtMs: number | null })[] = [];
+  for (let i = matched.length - 1; i >= 0; i--) {
+    const item = matched[i]!;
+    const revision = latestRevision > 0 ? latestRevision - i : matched.length - i;
+    out.push({ ...item.release, revision, publishedAtMs: item.publishedAtMs });
+  }
+  return out;
 }
 
 /** Make an earlier release of `branch` (`privateReleaseHistory`) its current one again, as a new revision. Needs the right to publish. */
@@ -990,8 +1057,10 @@ export async function unpublishPrivateRelease(
 ): Promise<{ readonly unpublished: boolean; readonly branch: string }> {
   if (!mayPublishPrivately(app)) throw fail('private_release_bind_required', 'Withdraw from the page owner’s device or its agent: it needs the bind right.');
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
-  const topic = releasesTopic(domainFor(app, group).domain);
+  const target = domainFor(app, group);
+  const topic = releasesTopic(target.domain);
   if (!releasesState(app, topic)?.branches?.[branch]) return { unpublished: false, branch };
+  await ensureReleasesBound(app, target);
   const result = await (await app.write(topic, 'unpublish', { command: 'unpublish', branch })).materialized();
   await app.sync().catch(() => {});
   if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Withdrawing the private release was refused (${result.rejectionCode ?? result.outcome})`);

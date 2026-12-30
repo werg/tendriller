@@ -292,8 +292,9 @@ export function renderTendrillerMcpAppHtml(serviceOrigin: string): string {
   function renderFeed(feed) {
     feedCard.style.display = 'block';
     feedEl.innerHTML = '';
-    const messages = Array.isArray(feed?.messages) ? feed.messages : [];
-    const receipts = Array.isArray(feed?.receipts) ? feed.receipts : [];
+    const data = feed && typeof feed.value === 'object' && feed.value !== null ? feed.value : feed;
+    const messages = Array.isArray(data?.messages) ? data.messages : [];
+    const receipts = Array.isArray(data?.receipts) ? data.receipts : [];
     const answered = new Set();
     for (const m of messages) {
       if (m?.inReplyTo?.author && m?.inReplyTo?.operationId) {

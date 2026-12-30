@@ -5,20 +5,34 @@
 export const TENDRIL_ORIGIN = 'https://tendril.internal';
 
 /** The program (session/os-tendril-package.ts). */
-export const TENDRIL_SCRIPT = `#!/bin/sh
-at= ask= reads= in=
+export const TENDRIL_SCRIPT = `#!/bin/bash
+at= ask= reads= tmp=
 for word; do
   case $word in -|--*=-) reads=1;; esac
-  case $word in *[!a-z-]*|-*) ;; *) [ $((\${#at} + \${#word})) -gt 40 ] || at+=/$word;; esac
+  case $word in ''|*[!a-z-]*|-*) ;; *) [ $((\${#at} + \${#word})) -gt 40 ] || at+=/$word;; esac
   word=\${word//%/%25}; word=\${word//$'\\n'/%0A}; ask+=\${word:-%}$'\\n'
 done
-[ -z "$reads" ] || IFS= read -r -d '' in
-ask+=$'\\n'$in
-exec 3<>/dev/http || exit
-printf '{"method":"POST","url":"${TENDRIL_ORIGIN}%s","length":%d}\\n%s' "$at" "$(printf %s "$ask" | wc -c)" "$ask" >&3
-read -r head <&3
+ask+=$'\\n'
+len=$(printf %s "$ask" | wc -c)
+if [ -n "$reads" ]; then
+  i=0
+  tmp="/tmp/.tendril-\${BASHPID:-$$}-$i"
+  while ! (set -C; : > "$tmp") 2>/dev/null; do i=$((i + 1)); tmp="/tmp/.tendril-\${BASHPID:-$$}-$i"; done
+  cat > "$tmp"
+  in_len=$(wc -c < "$tmp")
+  len=$((len + in_len))
+else
+  len=$((len + 0))
+fi
+exec 3<>/dev/http || { [ -z "$tmp" ] || rm -f "$tmp"; exit; }
+printf '{"method":"POST","url":"${TENDRIL_ORIGIN}%s","length":%d}\\n%s' "$at" "$len" "$ask" >&3
+if [ -n "$tmp" ]; then
+  cat "$tmp" >&3
+  rm -f "$tmp"
+fi
+IFS= read -r head <&3
 case $head in
-  *'"status":200'*) read -r code said <&3; printf %b "$said" >&2; cat <&3; exit "$code";;
+  *'"status":200'*) IFS=' ' read -r code said <&3; printf -- %b "$said" >&2; cat <&3; exit "$code";;
   *) echo "tendril: Nobody here answers it. Run the line with the connector, with tendril os exec, or in a terminal of a page that is open." >&2; exit 75;;
 esac
 `;
@@ -34,8 +48,8 @@ export function readAsk(body: string): TendrilAsk {
   return { words, stdin: words.some(word => word === '-' || /^--.*=-$/su.test(word)) ? body.slice(end + 1) : null };
 }
 
-/** What a command came to, as the program reads it. */
+/** What a command came to, as the program reads it. Only ASCII control/whitespace/backslash are octal-escaped so UTF-8 stays intact. */
 export function tendrilAnswer({ code, out, err }: { readonly code: number; readonly out: string; readonly err: string }): string {
-  const said = err.replace(/[\\\s]/gu, c => `\\0${c.charCodeAt(0).toString(8).padStart(3, '0')}`);
+  const said = err.replace(/[\\\x00-\x20\x7f]/gu, c => `\\0${c.charCodeAt(0).toString(8).padStart(3, '0')}`);
   return `${code} ${said}\n${out}`;
 }
