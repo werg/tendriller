@@ -24,7 +24,7 @@ export async function ensureOAuthSchema(env: Env): Promise<void> {
   return cached.task;
 }
 
-export interface OAuthGrant { id: string; account_id: string; client_id: string; client_name: string | null; client_callback: string | null; resource: string; scope: string; wrap_public_key: string; delegation: 'scoped' | 'review' | 'trusted'; page_access: 'all' | 'picked'; may_publish: 0 | 1; created_at: number; expires_at: number; revoked_at: number | null }
+export interface OAuthGrant { id: string; account_id: string; client_id: string; client_name: string | null; client_callback: string | null; resource: string; scope: string; wrap_public_key: string; delegation: 'scoped' | 'review' | 'trusted'; page_access: 'all' | 'picked'; created_at: number; expires_at: number; revoked_at: number | null }
 export const scopesOf = (grant: Pick<OAuthGrant, 'scope'>): string[] => grant.scope ? grant.scope.split(' ') : [];
 export async function activeAccount(env: Env, subject: string): Promise<boolean> {
   if (!testAccountEnabled(env, subject)) return false;

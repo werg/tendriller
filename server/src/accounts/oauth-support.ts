@@ -5,9 +5,7 @@ import { safeEqual, sha256Hex } from '../ids';
 import { publicBase } from '../urls';
 import { pinnedCallbacks, withClaudeClients } from './oauth-known-clients';
 
-export const OAUTH_SCOPES = ['tendrils:list', 'tendrils:create', 'applications:read', 'applications:write', 'pages:publish'] as const;
-/** Scopes removed from the service that an operator's OAUTH_CONFIG_JSON may still list; ignored when parsing it. */
-export const RETIRED_OAUTH_SCOPES = ['events:subscribe'] as const;
+export const OAUTH_SCOPES = ['tendrils:list', 'tendrils:create', 'applications:read', 'applications:write'] as const;
 export class OAuthFailure extends Error {
   constructor(public code: string, message: string, public status = 400) { super(message); }
 }
@@ -126,12 +124,9 @@ export async function oauthConfig(env: Env): Promise<OAuthConfig | null> {
         const known = pinnedCallbacks(id);
         const redirectUris = unique(list(client.redirectUris, 8).map(value => known.includes(value as string) ? value as string : exactHttps(value)));
         if (!redirectUris.length) throw Error('A registered redirect is required');
-        // A scope the service no longer offers (e.g. the removed `events:subscribe`) is dropped from
-        // the operator's configuration rather than failing every OAuth route: the secret lives outside
-        // the repo and may lag a release. Unknown scopes are still an error.
-        const scopes = unique(list(client.scopes, 7).map(value => text(value, 'scope', 64)))
-          .filter(scope => !(RETIRED_OAUTH_SCOPES as readonly string[]).includes(scope));
-        if (scopes.some(scope => !(OAUTH_SCOPES as readonly string[]).includes(scope))) throw Error('Unsupported scope');
+        // The secret lives outside the repo: a scope that this service does not offer gives nothing
+        const scopes = unique(list(client.scopes, 7).map(value => text(value, 'scope', 64))).filter(scope => (OAUTH_SCOPES as readonly string[]).includes(scope));
+        if (scopes.length === 0) throw Error('Unsupported scope');
         const tokenEndpointAuthMethod = client.tokenEndpointAuthMethod ?? 'none';
         if (!['none', 'client_secret_basic'].includes(tokenEndpointAuthMethod as string)) throw Error('Unsupported client authentication');
         const clientSecretSha256 = client.clientSecretSha256;

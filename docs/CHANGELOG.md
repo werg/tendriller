@@ -70,7 +70,7 @@ Core `0.3.0-rc.17` · Slug `2026-12-30-hosted-connector-tools` · Changelog only
 
 The connector at `/mcp` has `read`, `change`, `manage`, `wait_for_messages`, `tendril_guide` and `open_tendriller_inbox` in place of 66 tools. Everything else is a `tendril` command in the first three.
 
-An assistant in Claude, ChatGPT or another client now does with commands what it did with a tool for each operation. A command has the scopes, rights and limits that the tool had. `tendril help` lists the commands and `tendril help <command>` the arguments of one. A call of an old name answers with the command to send. ChatGPT also keeps `get_profile`, from which it reads the linked account.
+An assistant in Claude, ChatGPT or another client now does with commands what it did with a tool for each operation. A command has the scopes, rights and limits that the tool had. `tendril help` lists the commands and `tendril help <command>` the arguments of one. ChatGPT also keeps `get_profile`, from which it reads the linked account.
 
 If your assistant has saved the old list, refresh the connector’s tools or connect it again.
 
@@ -144,7 +144,7 @@ This replaces the correction of the same day: `/mcp` now lists the three tools.
 - `tendril page start notes` begins a page that has no source yet as a copy of a template.
 - `tendril page releases`, `tendril page errors` and `tendril people list` show a page’s releases, what went wrong in open browsers and who is on the page.
 - `tendril data export` prints the data of a page as one JSON, `tendril data simulate` shows what a command would do without running it, and `tendril data signal` sends a live message to who has the page open.
-- An assistant that may change a page may publish it. One connected before that waits until its owner allows it once, at `/oauth/connections`.
+- An assistant that may change a page may publish it. Assistants connected before 30 December are signed out once: connect them again.
 - The earlier tools stay as they are.
 
 Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
@@ -162,7 +162,7 @@ This replaces the notice “Assistants work in a page’s shell, and publish it�
 What changed:
 
 - A page that an assistant made with `create_page` begins with its first `source_commit`, whose `patch` has the page’s `tendril.json`. Where the account makes new pages paranoid, the owner begins them.
-- The sign-in screen says that an assistant which may change a page may publish it, and one connected before can be allowed that at `/oauth/connections`. No tool that `/mcp` lists publishes a release.
+- The sign-in screen says that an assistant which may change a page may publish it. No tool that `/mcp` lists publishes a release.
 
 Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
 

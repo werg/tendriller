@@ -40,7 +40,7 @@ import { FEEDBACK_TOOL_SCHEMA } from '../../contract/feedback.ts';
 import { recordAgentFeedback } from './feedback';
 import { sha256Hex } from './ids';
 import { OWNED_WAIT_SCOPE, ownedPage, ownedWaitResult, requireOwnedPage } from './mcp-owned-wait';
-import { notATool, repeatable, toolListed, toolTitle, toolWithheld } from './mcp-tool-list';
+import { toolListed, toolTitle, toolWithheld } from './mcp-tool-list';
 import { validateSchema } from '../../contract/index.ts';
 import { connectedPage, listConnected, MAY_USE, resolveConnection } from './assistant-access';
 import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, requireScope, string, type McpPrincipal, type Rpc } from './mcp-shared';
@@ -56,7 +56,7 @@ import {
   listenLoopInstructions,
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
-import { listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
+import { listenOutcome } from '../../contract/page-mcp.ts';
 import { COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellAsks, type ShellRun } from '../../contract/command-line.ts';
 import { SHELL_METHOD } from './shell/run';
 import type { CommandKind } from '../../contract/tendril-commands.ts';
@@ -69,14 +69,17 @@ const schemaString = { type: 'string', minLength: 1 };
 const app = { applicationId: { type: 'string', pattern: '^[a-f0-9]{64}$' } };
 const handlePattern = '^[a-z][a-z0-9_-]{1,31}$';
 
+/** An operation of a page or the account, which a command of the three tools runs. */
+const operation = (name: string, description: string, scope: string | null, properties: object, required: string[], reads = true) => ({
+  name, description, scope, reads, inputSchema: { type: 'object', properties, required, additionalProperties: false },
+});
+
+/** A tool that `/mcp` lists. Only one that reads is harmless to repeat: a line of commands writes anew each time. */
 const tool = (name: string, description: string, scope: string | null, properties: object, required: string[], readOnlyHint = true) => ({
-  name,
+  ...operation(name, description, scope, properties, required, readOnlyHint),
   title: toolTitle(name),
-  description,
-  inputSchema: { type: 'object', properties, required, additionalProperties: false },
   securitySchemes: [{ type: 'oauth2', scopes: scope ? [scope] : [] }],
-  annotations: { title: toolTitle(name), readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: repeatable(name, properties, required), openWorldHint: !readOnlyHint },
-  scope,
+  annotations: { title: toolTitle(name), readOnlyHint, destructiveHint: !readOnlyHint, idempotentHint: readOnlyHint, openWorldHint: !readOnlyHint },
 });
 
 const commandTool = (name: CommandKind, description: string) => tool(name, description, name === 'read' ? 'applications:read' : 'applications:write', {
@@ -96,14 +99,14 @@ const tools = [
     securitySchemes: [{ type: 'noauth' }],
   },
   {
-    ...tool('get_broadcasts', 'Read the notices Tendriller has published about this service: maintenance, security advisories and updates, with the public keys that verify them. Works before sign-in.', null,
+    ...operation('get_broadcasts', 'Read the notices Tendriller has published about this service: maintenance, security advisories and updates, with the public keys that verify them. Works before sign-in.', null,
       {
         audience: { type: 'string', enum: ['agents', 'mcp', 'page_owners', 'page_all', 'dashboard'] },
         since: { type: 'integer', minimum: 0 },
       }, []),
     securitySchemes: [{ type: 'noauth' }],
   },
-  tool('get_changelog', 'Read what changed in Tendriller: new features, breaking changes, security fixes and what goes away.', null, {
+  operation('get_changelog', 'Read what changed in Tendriller: new features, breaking changes, security fixes and what goes away.', null, {
       since: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'From this day on, YYYY-MM-DD.' },
       category: { type: 'string', enum: ['feature', 'deprecation', 'breaking', 'security'] },
       limit: { type: 'integer', minimum: 1, maximum: 200, default: 10 },
@@ -120,9 +123,9 @@ const tools = [
       required: ['id'],
     },
   },
-  tool('report_feedback', 'Send a bug report or feature request to the Tendriller team when the user asks to. It sends only the fields given here, and the team can read them.', null,
+  operation('report_feedback', 'Send a bug report or feature request to the Tendriller team when the user asks to. It sends only the fields given here, and the team can read them.', null,
     FEEDBACK_TOOL_SCHEMA.properties, [...FEEDBACK_TOOL_SCHEMA.required], false),
-  tool('register_agent', 'Register a workspace maintenance agent under this linked account. Choose a short, speakable lowercase handle (e.g. atlas, reviewer) and optional bio, generate an ML-DSA-65 signing key and one post-quantum ML-KEM-768 key-wrap key pair first (`tendril workspace key` prints the public keys), and send only the public keys. One agent uses this one key set across all its pages. Returns a private agent token once. Calling again with the same handle rotates the token and keys only while that agent has no page access, raised delegation or connections; otherwise use another handle.',
+  operation('register_agent', 'Register a workspace maintenance agent under this linked account. Choose a short, speakable lowercase handle (e.g. atlas, reviewer) and optional bio, generate an ML-DSA-65 signing key and one post-quantum ML-KEM-768 key-wrap key pair first (`tendril workspace key` prints the public keys), and send only the public keys. One agent uses this one key set across all its pages. Returns a private agent token once. Calling again with the same handle rotates the token and keys only while that agent has no page access, raised delegation or connections; otherwise use another handle.',
     'tendrils:create',
     {
       handle: { type: 'string', pattern: handlePattern, description: 'Self-chosen lowercase handle (2-32 chars: a-z, 0-9, _, -).' },
@@ -131,9 +134,9 @@ const tools = [
       wrapKey: { type: 'string', pattern: '^[0-9a-f]{2368}$', description: 'ML-KEM-768 key-wrap public key (2368 lowercase hex) that page members seal data keys to.' },
     },
     ['handle', 'publicKey', 'wrapKey'], false),
-  tool('list_tendrils', 'List the pages this assistant may use, 100 per call: those made through this server, by any assistant of the account, and those the owner let it use. Only these can be read or changed here. `list_pages` lists all pages of the account.',
+  operation('list_tendrils', 'List the pages this assistant may use, 100 per call: those made through this server, by any assistant of the account, and those the owner let it use. Only these can be read or changed here. `list_pages` lists all pages of the account.',
     'tendrils:list', { cursor: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, []),
-  tool('list_pages', 'List and search every page of the linked account (active, archived, or archived with the host copy deleted), with active-page and storage usage. Total pages are unlimited; only active pages count toward the plan limit.',
+  operation('list_pages', 'List and search every page of the linked account (active, archived, or archived with the host copy deleted), with active-page and storage usage. Total pages are unlimited; only active pages count toward the plan limit.',
     'tendrils:list', {
       search: { type: 'string', maxLength: 100, description: 'Match title, workspace slug, page id or subdomain.' },
       state: { type: 'string', enum: ['all', 'active', 'archived', 'host_data_deleted', 'pinned'] },
@@ -141,22 +144,22 @@ const tools = [
       limit: { type: 'integer', minimum: 1, maximum: 100 },
       cursor: { type: 'string', maxLength: 64 },
     }, []),
-  tool('archive_page', 'Archive a page to free an active-page slot. Nothing is deleted on any device; the page stays listed and can be restored.',
+  operation('archive_page', 'Archive a page to free an active-page slot. Nothing is deleted on any device; the page stays listed and can be restored.',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
-  tool('create_page', 'Create a new Tendriller page owned by the linked account. Returns the new page id and URL. Its first source commit, with its tendril.json, begins the page. Every assistant connected to the account may use the page, those connected later too.',
+  operation('create_page', 'Create a new Tendriller page owned by the linked account. Returns the new page id and URL. Its first source commit, with its tendril.json, begins the page. Every assistant connected to the account may use the page, those connected later too.',
     'tendrils:create', {
       name: { type: 'string', minLength: 1, maxLength: 100, description: 'Display name for the new page.' },
       publicRead: { type: 'boolean', description: 'When true, allow signed-out visitors to read the page.' },
       icon: { type: 'string', maxLength: 16, description: 'Optional emoji or short icon label.' },
       theme_color: { type: 'string', maxLength: 32, description: 'Optional CSS hex theme color.' },
     }, ['name'], false),
-  tool('restore_page', 'Restore an archived page to active (archiving the least recently used idle page first if the account is at its active limit). When the host copy was deleted, the result says reseed: "required": a device or the agent that has the page re-seeds it (tendril page restore <slug>).',
+  operation('restore_page', 'Restore an archived page to active (archiving the least recently used idle page first if the account is at its active limit). When the host copy was deleted, the result says reseed: "required": a device or the agent that has the page re-seeds it (tendril page restore <slug>).',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
-  tool('pin_page', 'Pin or unpin a page. Pinned pages are never archived or deleted automatically.',
+  operation('pin_page', 'Pin or unpin a page. Pinned pages are never archived or deleted automatically.',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' }, pinned: { type: 'boolean' } }, ['page', 'pinned'], false),
-  tool('account_actions_read', 'List the account actions this assistant can run or request, and whether they run at once or wait for the owner’s approval. With `request_id`, show what became of one request.',
+  operation('account_actions_read', 'List the account actions this assistant can run or request, and whether they run at once or wait for the owner’s approval. With `request_id`, show what became of one request.',
     'tendrils:create', { request_id: { type: 'string', pattern: '^[a-f0-9-]{36}$', description: 'A request that account_action_run returned.' } }, []),
-  tool('account_action_run', 'Run one account action from account_actions_read: delete or fork a page, change its address or who can use it, change account settings, or manage a team. It runs at once only if the owner set this connection to trusted. Otherwise it changes nothing and returns a `reviewUrl` where the owner approves it.',
+  operation('account_action_run', 'Run one account action from account_actions_read: delete or fork a page, change its address or who can use it, change account settings, or manage a team. It runs at once only if the owner set this connection to trusted. Otherwise it changes nothing and returns a `reviewUrl` where the owner approves it.',
     'tendrils:create',
     {
       action: { type: 'string', minLength: 1, maxLength: 64, description: 'An action name from account_actions_read, for example page.delete.' },
@@ -181,9 +184,9 @@ const tools = [
       },
     },
   },
-  tool('list_external_connections', 'List this account’s external OAuth connections (Google, GitHub, Linear, Notion, Slack, etc.) and live provider availability/actions on this host.',
+  operation('list_external_connections', 'List this account’s external OAuth connections (Google, GitHub, Linear, Notion, Slack, etc.) and live provider availability/actions on this host.',
     'applications:read', {}, []),
-  tool('connect_external_provider', 'Start a wrapped Tier B (host-brokered) external OAuth connection so this MCP assistant can access an external service even when no browser UI or local agent is open. Share the returned authorize_url with the user in chat; K_conn auto-seals to this MCP grant’s wrap key (zero plaintext tokens or keys at rest). Request only the exact minimal scopes needed.',
+  operation('connect_external_provider', 'Start a wrapped Tier B (host-brokered) external OAuth connection so this MCP assistant can access an external service even when no browser UI or local agent is open. Share the returned authorize_url with the user in chat; K_conn auto-seals to this MCP grant’s wrap key (zero plaintext tokens or keys at rest). Request only the exact minimal scopes needed.',
     'applications:write',
     {
       provider: { type: 'string', pattern: '^(?:[a-z0-9][a-z0-9_-]{1,31}|custom:[a-z0-9][a-z0-9_-]{1,31})$', description: 'Built-in provider id (e.g. google, github, linear) or custom:<slug>.' },
@@ -194,7 +197,7 @@ const tools = [
       label: { type: 'string', maxLength: 80 },
     },
     ['provider'], false),
-  tool('invoke_external_connection', 'Invoke an allowlisted action on a connected external OAuth provider (e.g. google.calendar.events:list, github.issues:list) through Tendriller’s SSRF-hardened wrapped proxy, with no browser UI or local agent required.',
+  operation('invoke_external_connection', 'Invoke an allowlisted action on a connected external OAuth provider (e.g. google.calendar.events:list, github.issues:list) through Tendriller’s SSRF-hardened wrapped proxy, with no browser UI or local agent required.',
     'applications:write',
     {
       connection_id: { type: 'string', pattern: '^oc_[a-z2-7]{26}$' },
@@ -208,20 +211,19 @@ const tools = [
       connection_key: { type: 'string', maxLength: 64, description: 'Optional explicit K_conn if the connection was not created by this MCP grant.' },
     },
     ['connection_id', 'action'], false),
-  // Without those that run a program of the page: its shell does that
-  ...PAGE_TOOLS.filter(({ name }) => !PROGRAM_TOOLS.has(name)).map(({ name, description, access, properties, required }) => tool(name, description, `applications:${access}`, { ...app, ...properties }, ['applicationId', ...required], access === 'read' && name !== 'announce_presence')),
+  ...PAGE_TOOLS.map(({ name, description, access, properties, required }) => operation(name, description, `applications:${access}`, { ...app, ...properties }, ['applicationId', ...required], access === 'read' && name !== 'announce_presence')),
   tool(WAIT_TOOL, WAIT_TOOL_DESCRIPTION, 'applications:read',
     {
       page: { type: 'string', pattern: '^[a-z2-7]{12}$', description: 'The page to wait on, by its id: any page that the account owns or this assistant may use. Optional when one page is connected.' },
       after: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,78}$', description: `The \`after\` cursor the last ${WAIT_TOOL} result returned: wait for messages/writes after it. Omit to wait from now.` },
       timeoutSeconds: { type: 'integer', minimum: 0, maximum: HOSTED_LISTEN_MAX_SECONDS, description: `Seconds to long-poll on MCP clients without MCP tasks (default ${HOSTED_LISTEN_DEFAULT_SECONDS}, max ${HOSTED_LISTEN_MAX_SECONDS}; 0 checks immediately).` },
     }, []),
-  tool('page_check', 'Build a page from a commit of its source and list what is wrong, by file and line. Publishes nothing.',
+  operation('page_check', 'Build a page from a commit of its source and list what is wrong, by file and line. Publishes nothing.',
     'applications:read',
     { ...app, ref: { type: 'string', minLength: 1, maxLength: 256, description: 'A branch, tag or commit. The default branch when left out.' } },
     ['applicationId']),
-  tool('page_templates', 'List the templates a new page can start from: what each is for, and the settings it takes.', null, {}, []),
-  tool('page_start', 'Start a page that has no source yet as a copy of a template: its files are committed as the page’s source, to change and then publish.',
+  operation('page_templates', 'List the templates a new page can start from: what each is for, and the settings it takes.', null, {}, []),
+  operation('page_start', 'Start a page that has no source yet as a copy of a template: its files are committed as the page’s source, to change and then publish.',
     'applications:write',
     {
       ...app,
@@ -229,7 +231,7 @@ const tools = [
       params: { type: 'object', maxProperties: 64, description: 'Settings of the template. Its title is the page’s name when left out.' },
     },
     ['applicationId', 'template'], false),
-  tool('page_publish', 'Build a page from its source and publish it: everyone who may visit the page gets it. What is wrong with the source is listed by file and line, and then nothing is published. A changed program of a topic takes effect when the owner or an administrator next opens the page.',
+  operation('page_publish', 'Build a page from its source and publish it: everyone who may visit the page gets it. What is wrong with the source is listed by file and line, and then nothing is published. A changed program of a topic takes effect when the owner or an administrator next opens the page.',
     'applications:write',
     {
       ...app,
@@ -238,7 +240,7 @@ const tools = [
       passive: { type: 'boolean', description: 'For the first release of a page that nobody answers. Without it, the answer says how to hear what people write there.' },
     },
     ['applicationId'], false),
-  tool('page_rollback', 'Give visitors an earlier release of a page again. It is published as a new release, and the source stays as it is.',
+  operation('page_rollback', 'Give visitors an earlier release of a page again. It is published as a new release, and the source stays as it is.',
     'applications:write',
     {
       ...app,
@@ -1072,14 +1074,10 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       const applicationId = string(args.applicationId, 64, APP_ID);
       const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
       const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
-      if (isPlainObject(value) && typeof value._text === 'string') {
-        const { _text, ...clean } = value;
-        return complete(toolResult(clean, modern, _text));
-      }
       return complete(toolResult(value, modern));
     };
     if (method === 'tools/call') {
-      if (typeof params.name !== 'string' || !toolListed(params.name, principal?.client ?? null)) throw new HttpError(404, 'unknown_tool', notATool(String(params.name)));
+      if (typeof params.name !== 'string' || !toolListed(params.name, principal?.client ?? null)) throw new HttpError(404, 'unknown_tool', `There is no tool named ${String(params.name).slice(0, 64)}: see tools/list.`);
       return await callTool(params);
     }
 

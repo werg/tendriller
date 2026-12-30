@@ -386,7 +386,6 @@ export async function buildPublicArtifacts() {
       './codec': { types: './codec.d.mts', default: './codec.mjs' },
       './principal': { types: './principal.d.mts', default: './principal.mjs' },
       './agent-routing': { types: './agent-routing.d.mts', default: './agent-routing.mjs' },
-      './mcp-registry': { types: './mcp-registry.d.mts', default: './mcp-registry.mjs' },
       './browser-forks': { types: './session/browser-forks.d.mts', default: './session/browser-forks.mjs' },
       './source': { types: './source.d.mts', default: './source.mjs' },
       './upstream': { types: './session/upstream.d.mts', default: './session/upstream.mjs' },
@@ -448,10 +447,8 @@ export async function buildPublicArtifacts() {
       './sandbox-build': './session/sandbox-build.mjs',
       './sandbox-package': { types: './sandbox-package.d.mts', default: './sandbox-package.mjs' },
       './pkg-store': './pkg-store.mjs',
-      './sandbox-test-runner': './sandbox-test-runner.mjs',
       './build-provenance': './build-provenance.mjs',
       './proc-debugger': './proc-debugger.mjs',
-      './machine-fork-compare': './machine-fork-compare.mjs',
       './os-bridge': './session/os-bridge.mjs',
       './os-run': './os-run.mjs',
       './view-protocol': './view-protocol.mjs',
@@ -1236,12 +1233,12 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
     ) {
       return true;
     }
-    if (/^chunks\/src-/u.test(path)) {
-      const inputs = Object.keys(chunkMeta.get(path)?.inputs ?? {});
-      return inputs.some(input => input.includes('@chronolog/sqlite-cas'));
-    }
-    return false;
+    // The SQLite driver's chunk has a name of no meaning (`src-`) and a source path inside the published package, so
+    // it is known by what it exports
+    return chunkMeta.get(path)?.exports.includes('createSqliteCasDriver') ?? false;
   });
+  if (!workerColdBootChunks.some(path => chunkMeta.get(path)?.exports.includes('createSqliteCasDriver')))
+    throw Error('The SDK build has no chunk with the SQLite driver to preload');
   // Keep Home-delegation (`seats-between-logs`, `shown`, `authority-decides`), Home (`log-home`,
   // `log-home-guardians`, `log-home-removal`), and regular page recovery/device actions
   // (`log-recovery`, `log-session-member-code`, `device-acts`) in separate lazy buckets so regular

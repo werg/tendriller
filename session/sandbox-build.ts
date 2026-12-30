@@ -15,7 +15,6 @@ import { publicNames } from '@chronolog/peer-session';
 import type { BytesStore } from '@chronolog/peer-session';
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
 import { createSlsaBuildProvenance, SLSA_PROVENANCE_FORMAT, verifySlsaBuildProvenance } from '../contract/build-provenance.ts';
-import { MACHINE_FORK_COMPARE_FORMAT, runSpeculativeMachineForks } from '../contract/machine-fork-compare.ts';
 import { buildProcExecutionTimeline, createProcDebugger, replayProcFromFrame } from '../contract/proc-debugger.ts';
 import {
   BUILD_ATTESTATION_FORMAT,
@@ -29,11 +28,9 @@ import {
 } from '../contract/sandbox-package.ts';
 import type { BuildAttestation, PackageSandboxBuildOptions, PublicBranding, RuntimeImportmap } from '../contract/sandbox-package.ts';
 export type { BuildAttestation };
-import { runSandboxTestSuite, TEST_RECEIPT_FORMAT } from '../contract/sandbox-test-runner.ts';
 import type {
   SandboxBranch,
   SandboxBuildResult,
-  SandboxEdit,
   SandboxPageBuildOptions,
   SandboxSession,
   SandboxSourceFiles,
@@ -89,17 +86,13 @@ export {
   generateEncryptedPublicShell,
   interpolateHtml,
   kitImportProblem,
-  MACHINE_FORK_COMPARE_FORMAT,
   packageEncryptedSandboxBuild,
   readDriveFileList,
   replayProcFromFrame,
-  runSandboxTestSuite,
-  runSpeculativeMachineForks,
   SANDBOX_BUILD_PROTOCOL,
   SLSA_PROVENANCE_FORMAT,
   STANDARD_SANDBOX_SPEC,
   STANDARD_SANDBOX_TOOLS,
-  TEST_RECEIPT_FORMAT,
   verifyPageBuild,
   verifySlsaBuildProvenance,
 };
@@ -113,7 +106,6 @@ export type {
   PublishedPageRelease,
   PublishedPrivateRelease,
   SandboxBuildResult,
-  SandboxEdit,
   SandboxPageBuildOptions,
   SandboxSession,
   SandboxSourceFiles,

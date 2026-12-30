@@ -29,7 +29,7 @@ function refusal(error: unknown): string | null {
   for (let at: unknown = error; at instanceof Error && causes.length < 8; at = at.cause) causes.push(at.message);
   const said = causes.join('\n');
   if (/code generation disallowed/iu.test(said)) {
-    return `This address runs the page's shell and its programs for text and files (grep, sed, awk, jq, rg, git, tar), in the version that a browser last gave the page. The command needs another program, such as Python, sqlite3 or an installed one, or the page's own programs are older: opening the page once in a browser updates them. ${NOT_HERE}`;
+    return `This address runs the page's shell and its programs for text and files (grep, sed, awk, jq, rg, git, tar). The command needs another program, such as Python, sqlite3 or an installed one. ${NOT_HERE}`;
   }
   if (/memory/iu.test(said)) return `The command needs more memory than a command may have here. ${NOT_HERE}`;
   if (/abort|timed? ?out/iu.test(said)) return `The command took longer than one may take here. ${NOT_HERE}`;

@@ -76,7 +76,6 @@ export async function callOnPage(session: AttachedSession, tool: string, args: R
       const operation = await session.operations.get(operationId).catch(() => null);
       Object.assign(error, { operation: await operation?.inspect() ?? { operationId, stored: false } });
     }
-    if ((error as { code?: string }).code === 'EXTENSION_UNKNOWN') Object.assign(error as Error, { hint: 'The program that holds this page is from before this command: `tendril workspace upgrade`, then start `tendril agent run` again.' });
     throw error;
   }
   return reads ? value : withRefused(session, value as object, commandFailed(value) ? [String(args.operationId)] : []);

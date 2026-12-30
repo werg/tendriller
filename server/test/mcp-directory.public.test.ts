@@ -4,7 +4,7 @@ import { env } from 'cloudflare:workers';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import { hostedMcpTools } from '../src/mcp-gateway';
-import { notATool, toolListed, toolWithheld } from '../src/mcp-tool-list';
+import { toolListed, toolWithheld } from '../src/mcp-tool-list';
 import { route } from '../src/router';
 
 const ISSUER = 'https://tendriller.dev', CLAUDE = 'https://claude.ai/oauth/mcp-oauth-client-metadata', CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
@@ -41,13 +41,6 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
     expect(byName.get('change')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
   });
 
-  it('a tool is called repeatable only when a retry cannot be a second write', () => {
-    const tools = hostedMcpTools as unknown as Tool[], hint = (name: string) => tools.find(tool => tool.name === name)!.annotations.idempotentHint;
-    for (const tool of tools) if ('operationId' in tool.inputSchema.properties && !tool.inputSchema.required?.includes('operationId')) expect(tool.annotations.idempotentHint, tool.name).toBe(false);
-    for (const name of ['page_fs_write', 'page_vfs_write', 'page_proc_deliver', 'agent_message', 'change', 'manage']) expect(hint(name), name).toBe(false);
-    for (const name of ['source_commit', 'call_application_command', 'archive_page', 'page_fs_read']) expect(hint(name), name).toBe(true);
-  });
-
   it('no tool both reads and writes, takes an HTTP method, or reaches another company’s service', async () => {
     const tools = await listed(), names = tools.map(tool => tool.name), allNames = hostedMcpTools.map(tool => tool.name);
     for (const old of ['page_fs', 'page_notebook', 'page_env', 'account_action']) {
@@ -77,7 +70,6 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
     }
     expect(toolWithheld('invoke_external_connection', CLAUDE)).toContain('not offered to Claude');
     expect(toolWithheld('invoke_external_connection', CHATGPT)).toBeNull();
-    expect(notATool('query_sql')).toContain('`tendril data sql` with the read tool');
   });
 
   it('an answer carries what was asked for, not keys, other documents or instructions', async () => {

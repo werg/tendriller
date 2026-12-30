@@ -6,7 +6,6 @@ import {
   editVfsFile,
   execOsSandbox,
   extractCodeSymbols,
-  forkAndTestSandbox,
   notebookSandboxOp,
   desktopDrawExcalidraw,
   pageFsOp,
@@ -176,7 +175,7 @@ function makeMockSession() {
   return { session: partialSession(makeTarget(files, false)), files, procs };
 }
 
-test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and notebookSandboxOp work cleanly', async () => {
+test('execOsSandbox, editVfsFile, searchSandboxCode and notebookSandboxOp work cleanly', async () => {
   const { session, files, procs } = makeMockSession();
 
   // 1. CLI-like OS execution: what only reads is not stored
@@ -209,18 +208,7 @@ test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and not
   );
   assert.equal((await searchSandboxCode(session, { pattern: 'add', path: '/mnt/work' })).path, '/mnt/work');
 
-  // 4. O(1) fork_and_test with proposal save (does not mutate live file)
-  const proposed = await forkAndTestSandbox(session, {
-    edits: [{ path: '/work/app.js', oldText: 'add(41, 1)', newText: 'add(99, 1)' }],
-    cmd: 'echo test-pass',
-    proposeTitle: 'Try 100',
-  });
-  assert.equal(proposed.ok, true);
-  assert.equal(proposed.published, false);
-  assert.ok(proposed.proposalPath?.startsWith('/shared/proposals/proposal-'));
-  assert.match(files.get('/work/app.js')!.text, /add\(41, 1\)/, 'live file untouched when proposing');
-
-  // 5. Collaborative notebook ops: status, run, continue yielded, fork, outputs
+  // 4. Collaborative notebook ops: status, run, continue yielded, fork, outputs
   const listed = await notebookSandboxOp(session, { op: 'status' });
   assert.ok('kernels' in listed && listed.kernels);
   assert.equal(listed.kernels.length, 1);
@@ -242,7 +230,7 @@ test('execOsSandbox, editVfsFile, searchSandboxCode, forkAndTestSandbox, and not
   assert.ok('runs' in outs && outs.runs);
   assert.equal(outs.runs.length, 1);
 
-  // 6. Unified page_fs covers read/write/edit/list/symbols/search/rm
+  // 5. Unified page_fs covers read/write/edit/list/symbols/search/rm
   await pageFsOp(session, { op: 'write', path: '/work/new.js', content: 'export const v = 1\n' });
   assert.equal((await pageFsOp(session, { op: 'read', path: '/work/new.js' })).content, 'export const v = 1\n');
   await pageFsOp(session, { op: 'edit', path: '/work/new.js', oldText: '= 1', newText: '= 2' });
@@ -259,11 +247,11 @@ test('agent and CLI feedback stashes locally as NDJSON and supports optional rem
     const saved = await stashLocalFeedback({
       kind: 'dx',
       severity: 'high',
-      title: 'MCP page_os_exec timeout on cold start',
+      title: 'A timeout on cold start',
       description: 'First call timed out before image finished warming.',
-      tool: 'page_os_exec',
+      tool: 'page_tool_run',
       errorCode: 'timeout',
-      repro: 'Run page_os_exec on fresh page',
+      repro: 'Run a command on a fresh page',
       tags: ['mcp', 'cold-start'],
     }, {
       surface: 'stdio-mcp',
@@ -288,7 +276,7 @@ test('agent and CLI feedback stashes locally as NDJSON and supports optional rem
     const listed = readLocalFeedback({ dir, kind: 'dx', severity: 'high' });
     assert.equal(listed.reports.length, 1);
     assert.equal(listed.reports[0].id, saved.report.id);
-    assert.equal(listed.reports[0].title, 'MCP page_os_exec timeout on cold start');
+    assert.equal(listed.reports[0].title, 'A timeout on cold start');
 
     await assert.rejects(
       stashLocalFeedback({ title: 'x', description: 'too short' }, { dir }),
@@ -413,42 +401,6 @@ test('a source check runs its tests on the checked commit, and refuses a commit 
     runSourceCheck(partialSession(session), { ref: 'feature', topic: 'os/dev', cmd: 'true', build: false, lint: false }),
     (err: Error & { code?: string }) => err.code === 'source_ref_unreadable',
   );
-});
-
-test('fork-and-test publishes the agent change, merges a concurrent text edit, and refuses an overlapping one', async () => {
-  const forkWith = async (liveChange: ((files: Map<string, MockFile>) => void) | null, newText: string) => {
-    const { session, files } = makeMockSession();
-    files.set('/work/m.txt', { text: 'line1\nline2\nline3\nline4\nline5\n', version: 1 });
-    const branch = session.branch.bind(session);
-    let forks = 0;
-    // The page changes after the fork's base and working branches are taken
-    session.branch = async () => {
-      const b = await branch();
-      if (++forks === 2 && liveChange) liveChange(files);
-      return b;
-    };
-    const out = await forkAndTestSandbox(session, { edits: [{ path: '/work/m.txt', oldText: 'line1\n', newText }], publishOnPass: true });
-    return { out, files };
-  };
-  // Nothing changed on the page: the agent's version is written, and only the file it changed
-  const clean = await forkWith(null, 'LINE1\n');
-  assert.equal(clean.out.published, true);
-  assert.equal(clean.files.get('/work/m.txt')!.text, 'LINE1\nline2\nline3\nline4\nline5\n');
-  assert.equal(clean.files.get('/work/app.js')!.version, 1, 'a file the agent did not change is never written');
-  assert.deepEqual(clean.out.diff, [{ path: '/work/m.txt', change: 'modified', size: 30 }]);
-
-  // Someone changed another line meanwhile: a three-way merge keeps both
-  const mergedRun = await forkWith(files => { files.set('/work/m.txt', { text: 'line1\nline2\nline3\nline4\nLINE5\n', version: 2 }); }, 'LINE1\n');
-  assert.equal(mergedRun.out.published, true);
-  assert.deepEqual(mergedRun.out.merged, ['/work/m.txt']);
-  assert.equal(mergedRun.files.get('/work/m.txt')!.text, 'LINE1\nline2\nline3\nline4\nLINE5\n');
-
-  // Someone changed the same line: nothing is written and the agent is told which file to rebase
-  const conflicted = await forkWith(files => { files.set('/work/m.txt', { text: 'other1\nline2\nline3\nline4\nline5\n', version: 2 }); }, 'LINE1\n');
-  assert.equal(conflicted.out.published, false);
-  assert.deepEqual(conflicted.out.conflicts!.map(c => c.path), ['/work/m.txt']);
-  assert.match(conflicted.out.conflictMessage ?? '', /\/work\/m\.txt/);
-  assert.equal(conflicted.files.get('/work/m.txt')!.text, 'other1\nline2\nline3\nline4\nline5\n');
 });
 
 test('page_fs writes to /src compare and swap on the hash the read returned', async () => {

@@ -6,7 +6,7 @@ import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
 import { Refusal, knownCode } from './error-codes.ts';
 import { readHistoryEvents } from './history-events.ts';
-import { computerRoute, hostedComputerTools, missingFileApproval, validComputerInput, writtenFiles } from './page-computer.ts';
+import { computerRoute, hostedComputerTools, missingFileApproval, validProcessInput, writtenFiles } from './page-computer.ts';
 import { exportQueries } from './page-export.ts';
 import { parsePresenceArgs } from './page-mcp.ts';
 import { readBrowserErrors, readPeople, readReleases } from './page-reads.ts';
@@ -383,12 +383,9 @@ const OPERATIONS: Readonly<Record<string, PageOperation>> = {
     async run(page, args) {
       const { definition, limits = NO_LIMITS } = page, name = computerRoute(tool, definition, limits, args);
       if (!name) throw new Refusal(403, 'operation_not_approved');
-      const input = tool.topicKind === 'vfs' && tool.kind === 'query' ? { ...(tool.operation === 'readRange' ? { encoding: 'utf8' } : {}), ...(isRecord(args.input) ? args.input : {}) } : args.input;
-      if (tool.kind === 'query') {
-        if (tool.topicKind === 'vfs' && !validComputerInput(tool, input)) throw new Refusal(400, 'invalid_arguments');
-        return query(page, name, tool.topicKind === 'vfs' ? input : {});
-      }
-      if (!validComputerInput(tool, input) || (args.preview !== undefined && typeof args.preview !== 'boolean')) throw new Refusal(400, 'invalid_arguments');
+      if (tool.kind === 'query') return query(page, name, {});
+      const { input } = args;
+      if (!validProcessInput(tool.operation, input) || (args.preview !== undefined && typeof args.preview !== 'boolean')) throw new Refusal(400, 'invalid_arguments');
       if (args.preview === false) return write(page, tool.name, name, input, args.operationId);
       const to = route(page, name), told = await simulate(page, name, to, input, false);
       const files = writtenFiles(told.outcomes as Parameters<typeof writtenFiles>[0]), missing = files && missingFileApproval(definition, limits, to);

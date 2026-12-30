@@ -295,8 +295,7 @@ version. Check the URL saved for the installed entry. For the canonical
 production server, use `https://tendriller.dev/mcp` and compare against its
 [public resource metadata](https://tendriller.dev/.well-known/oauth-protected-resource/mcp)
 and the [current hosted tool list](#find-and-use-the-app). For staging or
-self-hosted installs, do the equivalent checks on that same origin. For example,
-production does not advertise the retired `events:subscribe` scope. Only an
+self-hosted installs, do the equivalent checks on that same origin. Only an
 explicit scope error, or evidence that the installed entry is requesting scopes
 its own endpoint does not advertise, supports diagnosing a scope mismatch.
 Have an authorized maintainer refresh or replace an outdated custom definition
@@ -407,9 +406,7 @@ workspace plugin do not create a directory listing.
    check that client's registration.
 3. Verify with a harmless authenticated action, such as `tendril page connected`, then
    check the app's separate access grant if it is missing. Refreshing or
-   reconnecting cannot restore a retired capability. For example, the scope
-   `events:subscribe` is retired: a grant that still shows it proves nothing
-   about delivery. Retained reads and live conversation delivery are different;
+   reconnecting cannot restore a retired capability. Retained reads and live conversation delivery are different;
    test an independent delivery route before relying on automatic wake.
 
 ## Qualify the intended conversation

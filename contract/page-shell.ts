@@ -5,7 +5,7 @@
 import type { ShellAsks, ShellInput, ShellRun } from './command-line.ts';
 import { Refusal } from './error-codes.ts';
 import type { GivenAnswer, OutsideRequest } from './os-run.ts';
-import { TENDRIL_FUNCTION, TENDRIL_ORIGIN } from './os-tendril.ts';
+import { TENDRIL_ORIGIN } from './os-tendril.ts';
 
 type OsRun = typeof import('./os-run.ts');
 type OsApp = Parameters<OsRun['submitRun']>[0];
@@ -35,7 +35,7 @@ export async function runShellLine(app: object, { topic, cmd, cwd, stdin, keep, 
       operationId: `shell.${crypto.randomUUID()}`,
       updates: [{
         topic, command: 'run', input: {
-          command: { cmd: TENDRIL_FUNCTION + cmd, ...(cwd === undefined ? {} : { cwd }), ...(stdin === undefined ? {} : { stdin }) },
+          command: { cmd, ...(cwd === undefined ? {} : { cwd }), ...(stdin === undefined ? {} : { stdin }) },
           ...(writes.length > 0 ? { writes } : {}),
         },
       }],

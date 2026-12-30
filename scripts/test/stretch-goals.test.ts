@@ -16,15 +16,14 @@ import {
 import { resolveEncryptedBranch } from '../../contract/private-publication.ts';
 import { createSourceRepo } from '../../contract/source.ts';
 import type { PrivateReleasesState } from '../../contract/private-publication.ts';
-import { dispatchSandboxMcpTool, isSandboxMcpTool, sandboxMcpToolAccess } from '../../contract/sandbox-mcp.ts';
-import type { runSourceCheck } from '../../contract/sandbox-tools.ts';
+import { runSourceCheck } from '../../contract/sandbox-tools.ts';
 import { fake } from './helpers/fake.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-test('unit helpers: diffSqlSchemas, personalBranchName, proposalBranchId, and shared sandbox-mcp source_check', () => {
+test('unit helpers: diffSqlSchemas, personalBranchName and proposalBranchId', () => {
   const diff = diffSqlSchemas(
     {
       tables: [
@@ -48,9 +47,6 @@ test('unit helpers: diffSqlSchemas, personalBranchName, proposalBranchId, and sh
   assert.equal(personalBranchName('acc_Alice-42'), 'u-alice-42');
   assert.equal(personalBranchName('a'.repeat(64)), 'u-aaaaaaaaaa');
   assert.match(proposalBranchId('Add a Kanban Board Tab!'), /^proposal-add-a-kanban-board-tab-[a-z0-9]+$/u);
-
-  assert.equal(isSandboxMcpTool('source_check'), true);
-  assert.equal(sandboxMcpToolAccess('source_check', {}), 'read');
 
   // resolveEncryptedBranch precedence: #~fragment > account > pk > invite > link > subgroup > defaultBranch
   const mkRec = (name: string, ts = 100) => ({ current: { entry: `${name}.mjs`, files: [{ path: `${name}.mjs` }], timestampMs: ts }, revision: 1 });
@@ -246,24 +242,24 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.ok(verified.filesChecked >= 2);
     assert.deepEqual(verified.mismatches, []);
 
-    // 2. In-log CI / pre-merge gate (`source_check` via shared contract/sandbox-mcp.ts)
+    // 2. In-log CI / pre-merge gate (`tendril source check`)
     const { next: beforeCheck } = await app.history({ tail: true, limit: 1 });
-    const checkOk = await dispatchSandboxMcpTool(app, 'source_check', {
+    const checkOk = await runSourceCheck(app, {
       ref: 'refs/heads/main',
       cmd: 'echo check-passed',
-    }) as Awaited<ReturnType<typeof runSourceCheck>>;
+    });
     assert.equal(checkOk.format, 'tendriller-source-check/v1');
     assert.equal(checkOk.ok, true, JSON.stringify(checkOk));
     assert.equal(checkOk.commitSha, seedCommit.commitSha);
     assert.equal(checkOk.tests?.stdout?.trim(), 'check-passed');
     assert.deepEqual((await app.history({ cursor: beforeCheck })).commands, [], 'source_check must commit zero facts');
 
-    const checkFail = await dispatchSandboxMcpTool(app, 'source_check', {
+    const checkFail = await runSourceCheck(app, {
       ref: 'refs/heads/main',
       cmd: 'exit 7',
       build: false,
       lint: false,
-    }) as Awaited<ReturnType<typeof runSourceCheck>>;
+    });
     assert.equal(checkFail.ok, false);
     assert.equal(checkFail.tests?.exitCode, 7);
 

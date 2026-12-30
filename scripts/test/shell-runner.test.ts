@@ -30,6 +30,7 @@ import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chrono
 import { checkPageSource } from './server/src/shell/page-check.ts';
 import { runPageShell } from './server/src/shell/run.ts';
 import { runCommandLine } from './contract/command-line.ts';
+import { putTendrilPackage } from './session/os-tendril-package.ts';
 import { shellRunLane } from './server/src/shell/lane.ts';
 
 const bytesOf = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -47,7 +48,7 @@ async function page(env, bytes, tools, image, lanes, name) {
   await app.sync();
   const std = await seedStandardModules(app.cas);
   await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: { takesFrom: ['os/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
-  const packages = {};
+  const packages = { tendril: await putTendrilPackage(app.cas) };
   for (const text of image.builds) await putBlobDag(app.cas, bytesOf(text), 'public');
   for (const [tool, text] of Object.entries(tools)) {
     const wasmBytes = bytesOf(text), limits = { maxMemoryBytes: ${MAX_MEMORY_BYTES} };
@@ -76,7 +77,7 @@ export default {
       // As a line of the connector's command tool \`kind\`, whose calls answer with what they were given
       if (options?.kind) return { ...await runCommandLine(options.kind, { line: cmd }, { page: { pageId: 'aaaaaaaaaaaa', applicationId: 'f' }, shell, fault: String,
         schemaOf: () => ({ properties: { applicationId: {}, title: { type: 'string' }, description: { type: 'string' }, query: { type: 'string' }, input: {}, branch: { type: 'string' } } }),
-        call: async (tool, { applicationId, ...args }) => { calls.push(tool); return { value: args.query === 'no' ? { ok: false } : tool === 'report_feedback' ? args.description : args, text: null }; } }), calls };
+        call: async (tool, { applicationId, ...args }) => { calls.push(args.branch === undefined ? tool : tool + ' ' + args.branch); return { value: args.query === 'no' || tool === 'page_check' ? { ok: false } : tool === 'report_feedback' ? args.description : args, text: null }; } }), calls };
       try { return await shell({ cmd, keep: true, ...options }); }
       catch (error) { return { error: String(error?.message ?? error), code: error?.code ?? null, stops: app.session.interruptedFolds.size }; }
     })));
@@ -208,6 +209,39 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   assert.equal(JSON.stringify(other).includes('secret-of-a'), false, JSON.stringify(other));
   assert.deepEqual([first?.stdout, second?.stdout], ['secret-of-a\n', '0\n']);
 
+  // A line that guards `page archive` behind a check which fails, as a shell would run it. Each: the line, the
+  // operations it reached, and its exit code.
+  const failing = 'tendril page check', archive = 'tendril page archive', show = 'tendril page show';
+  const guards: (readonly [line: string, calls: string[], exitCode: number])[] = [
+    [`set -e; ${failing}; ${archive}`, ['page_check'], 1],
+    [`set -e\n${failing}\n${archive}`, ['page_check'], 1],
+    [`set -euo pipefail; ${failing} | cat; ${archive}`, ['page_check'], 1],
+    [`set -o pipefail; ${failing} | cat && ${archive}`, ['page_check'], 1],
+    [`set -e; ${show}; false; ${archive}`, ['describe_application'], 1],
+    [`set -e; ${show} | false; ${archive}`, ['describe_application'], 1],
+    [`set -e; ${failing} || false; ${archive}`, ['page_check'], 1],
+    [`set -e; ${failing} > /tmp/o; ${archive}`, ['page_check'], 1],
+    [`${failing} > /tmp/o && ${archive}`, ['page_check'], 1],
+    [`${archive} < /tmp/none`, [], 1],
+    // What a shell goes on after
+    [`! ${failing} && ${archive}`, ['page_check', 'archive_page'], 0],
+    [`if ${failing}; then echo; fi; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`x=$(${failing}); ${archive}`, ['page_check', 'archive_page'], 0],
+    [`echo "$(${failing})"; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`command ${failing} || true; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`set -e; ${show}; ${archive}`, ['describe_application', 'archive_page'], 0],
+    [`set -e; ${failing} || echo caught; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`set -e; ${failing} && echo yes; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`set -e; false && ${failing}; ${archive}`, ['archive_page'], 0],
+    [`set -e; ${failing} | cat; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`set -e; set +e; ${failing}; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`set -e; ${show} > /tmp/o && ${archive}`, ['describe_application', 'archive_page'], 0],
+    // $? in the words of a command is what the one before it came to
+    [`${failing}; tendril page releases b$?`, ['page_check', 'page_releases b1'], 0],
+  ];
+  const guarded = await ask(...guards.map(([line]) => [['a', line, { kind: 'manage' }] as const]));
+  assert.deepEqual(guarded.map(({ calls, exitCode }, i) => [guards[i]![0], calls, exitCode]), guards.map(guard => [...guard]), JSON.stringify(guarded));
+
   // What the runner cannot finish says so, nothing of it stays on the page, and others go on: more memory than one
   // program may have, and a page whose shell is another version than the runner's
   const [hog, beside, after, old, later] = await ask(
@@ -222,7 +256,7 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   assert.equal(after?.stdout, 'after.txt\n', JSON.stringify(after));
   for (const answer of [old, later]) {
     assert.deepEqual([answer?.code, answer?.stops], ['needs_own_device', 0], JSON.stringify(answer));
-    assert.match(answer?.error ?? '', /opening the page once in a browser/u);
+    assert.match(answer?.error ?? '', /needs another program/u);
   }
 
   // The same Worker builds a page from its source

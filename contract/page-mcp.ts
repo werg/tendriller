@@ -119,20 +119,6 @@ export const PUBLIC_SANDBOX_TOOLS: readonly McpToolSchema[] = Object.freeze([
     false,
   ),
   mcpToolSchema(
-    'desktop_notebook_run',
-    'Run Python code in an open Desktop Notebook window’s kernel and return structured cell outputs.',
-    {
-      windowId: { type: 'string', maxLength: 64 },
-      pid: { type: 'string', maxLength: 64 },
-      topic: { type: 'string', maxLength: 64 },
-      cell: { type: 'string', maxLength: 64 },
-      source: { type: 'string' },
-      maxQuanta: { type: 'integer', minimum: 1, maximum: 16 },
-    },
-    ['source'],
-    false,
-  ),
-  mcpToolSchema(
     'page_fs_read',
     'Read a file, list a folder, list a source file’s symbols, or search text across /mnt (shared workspace), /src (live Git source), /db, /www, /proc, and /sys/topics/*. A read returns the file’s version.',
     {
@@ -168,21 +154,6 @@ export const PUBLIC_SANDBOX_TOOLS: readonly McpToolSchema[] = Object.freeze([
     false,
   ),
   mcpToolSchema(
-    'page_os_exec',
-    'Run a POSIX shell / Python / Node / Git / SQLite command inside this page’s Wasm OS sandbox (a command that changes nothing leaves no trace on the page; what any other changes is written to the shared drive; `preview` only says what it would do).',
-    {
-      cmd: { type: 'string', minLength: 1 },
-      argv: { type: 'array', items: { type: 'string' } },
-      topic: { type: 'string', minLength: 1, maxLength: 128 },
-      cwd: { type: 'string' },
-      stdin: { type: 'string' },
-      preview: { type: 'boolean' },
-      operationId: { type: 'string', minLength: 1, maxLength: 128 },
-    },
-    [],
-    false,
-  ),
-  mcpToolSchema(
     'page_notebook_read',
     'Inspect a shared Python notebook kernel on this page: whether it is running or the output of its cells.',
     {
@@ -211,17 +182,6 @@ export const PUBLIC_SANDBOX_TOOLS: readonly McpToolSchema[] = Object.freeze([
   ),
   // A guest without an account has no use for what only an administrator may do
   ...DEVBOX_MCP_TOOL_SPECS.filter(spec => !spec.administers).map((spec) => mcpToolSchema(spec.name, spec.description, spec.properties, [...spec.required], spec.readOnly)),
-]);
-
-/** Tools that run a program of the page, which only a device of its own does (server/src/mcp-programs.ts). */
-export const PROGRAM_TOOLS: Set<string> = new Set([
-  'page_os_exec',
-  'page_fork_and_test',
-  'page_build',
-  'desktop_notebook_run',
-  'source_check',
-  'page_test',
-  'page_machine_fork',
 ]);
 
 export function parsePresenceArgs(args: Record<string, unknown> | undefined, defaultLabel = 'Agent'): ParsedPresenceArgs {

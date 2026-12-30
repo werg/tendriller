@@ -4,7 +4,7 @@
 import type { NetworkAccess, NetworkQuestion } from '@chronolog/wasm-os/network';
 import type { OnlineRun } from '@chronolog/wasm-os/run-online';
 import type { HttpApproval } from '@chronolog/wasm-os/http';
-import { TENDRIL_FUNCTION, TENDRIL_ORIGIN } from '@tendriller/core/os-tendril';
+import { TENDRIL_ORIGIN } from '@tendriller/core/os-tendril';
 import { createInterface } from 'node:readline/promises';
 import { importWasmOsModule } from './wasm-os-runtime.ts';
 import { stripVTControlCharacters } from 'node:util';
@@ -63,7 +63,7 @@ export interface OnlineCommand {
   signal?: AbortSignal;
   ask?: ((question: NetworkQuestion) => Promise<HttpApproval>) | null;
   onOutput?: (text: string) => void;
-  /** Answers `tendril` in the command (contract/os-tendril.ts), which has it then on an OS without that program too. */
+  /** Answers `tendril` in the command (contract/os-tendril.ts). */
   tendril?: Service;
 }
 export type OnlineResult = OnlineRun & { network: NetworkAccess; refused: string[] };
@@ -78,7 +78,7 @@ export async function runWithNetwork(session: object, { name, cmd, argv, network
   if (access === null) return null;
   const refused = new Set<string>();
   const run = await runOnline(app, {
-    ...rest, ...(tendril && command.cmd !== undefined ? { cmd: TENDRIL_FUNCTION + command.cmd } : command), ...(tendril ? { services: { [TENDRIL_ORIGIN]: tendril } } : {}), name, access, ask, onRefused: ({ origin }) => { refused.add(origin); },
+    ...rest, ...command, ...(tendril ? { services: { [TENDRIL_ORIGIN]: tendril } } : {}), name, access, ask, onRefused: ({ origin }) => { refused.add(origin); },
   });
   return { ...run, network: access, refused: [...refused] };
 }

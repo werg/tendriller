@@ -372,14 +372,6 @@ export interface SandboxBuildResult {
   report?: SandboxBuildReport;
 }
 
-/** One change of `forkAndTestSandbox`: the whole `content`, or `oldText` replaced by `newText`. */
-export interface SandboxEdit {
-  readonly path: string;
-  readonly content?: string;
-  readonly oldText?: string;
-  readonly newText?: string;
-  readonly replaceAll?: boolean;
-}
 export interface CodeSymbol { name: string; kind: string; line: number; signature: string }
 export type PageFsOptions = {
   op?: string;
