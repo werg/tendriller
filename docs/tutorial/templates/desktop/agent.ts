@@ -1,13 +1,10 @@
 // `tendril agent run` opens the page as an administrator device so it can admit
-// new devices. It runs no process, network, compute or build service: every
-// browser runs its own operations.
+// new devices and publish checkpoints once setup entries settle. It runs no
+// process, network, compute or build service: every browser runs its own operations.
 import { openNativePage } from '@tendriller/kit/native-page';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
-import { upgradeWasmOsServices, upgradeWasmOsTopic } from '@tendriller/kit/helpers/wasm-os-setup';
 import type { PageContext } from '@tendriller/kit/local';
-import type { OsSubmission } from '@chronolog/wasm-os/shapes';
 import { definition, imports, topics } from './domain.ts';
-import { DESKTOP_SANDBOX, DESKTOP_SUDO } from './setup.ts';
 export { definition, imports, topics };
 
 function reportFailure(context: PageContext, code: string, error: unknown): void {
@@ -15,66 +12,27 @@ function reportFailure(context: PageContext, code: string, error: unknown): void
   context.report({ error: { code, message: String((error as Error | undefined)?.message ?? error).slice(0, 300) } });
 }
 
-// The owner's device also brings the Desktop's OS to the image this release ships (the host's
-// shared root, or this checkout's image), so a page made with an older image gets new commands and
-// jobs; running processes keep their programs. It starts after the page is open and never delays
-// it: when the OS is current it costs one digest of the image's indexes and binds nothing.
 export const openPage = async (context: PageContext) => {
   const owner = await openNativePage(context, { definition, imports, topics, derive: 'submitters', settlement: osSettlement });
-  setTimeout(() => {
-    upgradeWasmOsTopic(owner.app, DESKTOP_SANDBOX, { host: context.host ?? null }).then(
-      result => {
-        if (result.upgraded) context.report?.({ state: 'os_upgraded' });
-        else if (result.skipped) context.report?.({ state: 'os_upgrade_skipped', message: `The Desktop's OS keeps its image: ${result.skipped}` });
-      },
-      (error: unknown) => context.report?.({ error: { code: 'os_upgrade_failed',
-        message: `The Desktop's OS could not be upgraded to this checkout's image: ${String((error as Error | undefined)?.message ?? error).slice(0, 300)}` } }))
-      .then(() => upgradeWasmOsServices(owner.app, { name: DESKTOP_SANDBOX.name, ...DESKTOP_SUDO }))
-      .then(result => { if (result.upgraded.length) context.report?.({ state: 'os_services_upgraded', topics: result.upgraded }); },
-        (error: unknown) => context.report?.({ error: { code: 'os_services_upgrade_failed',
-          message: `The Desktop's mail and root vote could not be upgraded: ${String((error as Error | undefined)?.message ?? error).slice(0, 300)}` } }))
-      .then(async () => {
-        await owner.app.sync?.();
-        // Keep `wm`'s `python-kernel` registration aligned with `os/desktop`'s current `python3`
-        // job descriptor, so Notebook runs the upgraded image's Python.
-        try {
-          const pyJob = (owner.app.session.authority?.latest().registers.bindings?.get('os/desktop')?.config as { jobs?: { python3?: string | { descriptor?: string } } } | undefined)?.jobs?.python3;
-          const pyDesc = typeof pyJob === 'string' ? pyJob : pyJob?.descriptor;
-          if (typeof pyDesc === 'string' && pyDesc.startsWith('cas:sha256-')) {
-            const wm = await owner.app.query('wm', { query: 'wm', arguments: {} }).then(state => state as { apps?: Record<string, { descriptorRef?: string }> }).catch(() => null);
-            if (wm?.apps?.['python-kernel']?.descriptorRef !== pyDesc) {
-              const op = await owner.app.submit({
-                operationId: `agent.register.python-kernel.${pyDesc.slice('cas:sha256-'.length, 'cas:sha256-'.length + 12)}`,
-                content: [pyDesc.slice('cas:sha256-'.length)],
-                updates: [{ topic: 'wm', command: 'registerApp', input: { command: 'registerApp', arguments: { name: 'python-kernel', kind: 'kernel', descriptorRef: pyDesc } } }],
-              } as OsSubmission);
-              await op.materialized();
-              await owner.app.sync?.();
-            }
-          }
-        } catch (error) { reportFailure(context, 'python_kernel_register_failed', error); }
-        // Publish a checkpoint once the setup entries reach a final cut so
-        // cold visitors boot straight from a verified checkpoint bundle (zero historical replay).
-        const ensureOsCheckpoint = async (attempt = 0): Promise<void> => {
-          try {
-            if (owner.app.status?.phase === 'closed') return;
-            await owner.app.sync?.();
-            const published = await owner.app.publishCheckpoint?.();
-            if (Array.isArray(published) && published.length > 0) {
-              context.report?.({ state: 'os_checkpoint_published', throughMs: published[0]?.claim?.throughMs ?? null });
-              return;
-            }
-            if (attempt < 4) {
-              const slack = owner.app.session?.finality?.()?.policy?.quietMs ?? 60_000;
-              const waitMs = Math.min(Math.max(15_000, slack + 3_000), 130_000);
-              const timer = setTimeout(() => { void ensureOsCheckpoint(attempt + 1); }, waitMs);
-              timer.unref?.();
-            }
-          } catch (error) { reportFailure(context, 'os_checkpoint_failed', error); }
-        };
-        void ensureOsCheckpoint(0);
-      })
-      .catch((error: unknown) => reportFailure(context, 'os_setup_failed', error));
-  }, 0);
+  // Publish a checkpoint once the setup entries reach a final cut so
+  // cold visitors boot straight from a verified checkpoint bundle (zero historical replay).
+  const ensureOsCheckpoint = async (attempt = 0): Promise<void> => {
+    try {
+      if (owner.app.status?.phase === 'closed') return;
+      await owner.app.sync?.();
+      const published = await owner.app.publishCheckpoint?.();
+      if (Array.isArray(published) && published.length > 0) {
+        context.report?.({ state: 'os_checkpoint_published', throughMs: published[0]?.claim?.throughMs ?? null });
+        return;
+      }
+      if (attempt < 4) {
+        const slack = owner.app.session?.finality?.()?.policy?.quietMs ?? 60_000;
+        const waitMs = Math.min(Math.max(15_000, slack + 3_000), 130_000);
+        const timer = setTimeout(() => { void ensureOsCheckpoint(attempt + 1); }, waitMs);
+        timer.unref?.();
+      }
+    } catch (error) { reportFailure(context, 'os_checkpoint_failed', error); }
+  };
+  setTimeout(() => { void ensureOsCheckpoint(0); }, 0);
   return owner;
 };

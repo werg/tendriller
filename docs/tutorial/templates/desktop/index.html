@@ -1949,11 +1949,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
   border: 1px solid var(--deck-line); border-radius: var(--os-r-sm, 9px); background: transparent; color: inherit; font: inherit; cursor: pointer; }
 #settings-pop .pop-link-row:hover { background: var(--hover); }
 #settings-pop .pop-link-row small { display: block; color: var(--deck-muted); font-size: 11.5px; font-weight: 500; }
-/* OS update: a clear action, its popover says what updating does (os-update.mjs) */
-#topbar #sb-os-update { color: var(--os-accent); border-color: color-mix(in srgb, var(--os-accent) 45%, transparent); }
-#topbar #sb-os-update svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
-#os-update-pop p { margin: 0 0 8px; }
-#os-update-pop code { font: 12px var(--os-font-mono); padding: 1px 5px; border-radius: 5px; background: var(--hover); }
 /* The page stopped at a command: its popover says which one and what helps (stopped-notice.mjs) */
 #topbar #sb-stopped { flex: none; color: var(--os-danger); border-color: color-mix(in srgb, var(--os-danger) 45%, transparent); }
 #topbar #sb-stopped svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; }
@@ -1963,7 +1958,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 #stopped-pop .stopped-status:not(:empty) { display: block; margin-top: 8px; color: var(--os-muted); }
 /* Refused changes: the count says what it counts */
 #topbar .sb-refused .sb-refused-word { font: 600 11.5px var(--sans); color: var(--os-danger); margin-left: 3px; }
-@media (max-width: 600px) { #topbar .sb-refused .sb-refused-word, #topbar #sb-os-update .sb-chip-text { display: none; } }
+@media (max-width: 600px) { #topbar .sb-refused .sb-refused-word { display: none; } }
 /* The first-join name hint under the session chip (name-prompt.mjs): its arrow points at the chip */
 .sb-coach.name-hint { pointer-events: auto; }
 .sb-coach.name-hint::before { right: auto; left: var(--coach-arrow-left, 18px); }
@@ -2174,10 +2169,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <span class="app-icon" data-icon="agent"></span>
             <span class="sb-chip-text" id="agent-activity-text">Agent</span>
           </button>
-          <button type="button" class="sb-chip sb-update" id="sb-os-update" popovertarget="os-update-pop" hidden title="A newer Chronolog OS is available for this desktop: see what updating does">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
-            <span class="sb-chip-text">OS update</span>
-          </button>
           <button type="button" class="sb-chip sb-stopped" id="sb-stopped" popovertarget="stopped-pop" hidden title="This page stopped at a command: see which one and what helps">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>
             <span class="sb-chip-text">Page stopped</span>
@@ -2196,7 +2187,6 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
         <div class="pop-actions"><button type="button" id="refused-clear">Clear list</button></div>
       </div>
       <div id="stopped-pop" class="sb-pop" popover aria-labelledby="stopped-title"></div>
-      <div id="os-update-pop" class="sb-pop" popover aria-labelledby="os-update-title"></div>
       <div id="people-pop" class="sb-pop" popover aria-labelledby="session-pop-title">
         <h3 id="session-pop-title"><span id="session-pop-name">Personal (this browser)</span><small id="session-pop-sub">Saved in this browser only. Nobody else sees it.</small></h3>
         <div class="pop-actions" data-private-only>

@@ -5,7 +5,6 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.ts && node scripts/package-engine.ts",
-    "desktop:os-image": "node scripts/desktop-os-image.ts",
     "build:deploy": "node scripts/build.ts --clean-public && node scripts/package-engine.ts",
     "deploy:staging": "node scripts/deploy.ts staging",
     "deploy:prod": "node scripts/deploy.ts production",

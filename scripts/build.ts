@@ -530,7 +530,6 @@ export async function buildPublicArtifacts() {
     'wallpaper-light.webp',
     'wallpaper-dark.webp',
     'notebook.json',
-    'os-image.json',
     'AGENTS.md',
     'desktop-agent.json',
   ]);

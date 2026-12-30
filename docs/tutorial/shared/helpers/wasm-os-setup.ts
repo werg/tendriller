@@ -403,112 +403,6 @@ export async function installWasiToolPackage(
 }
 
 /**
- * Bring a bound `os/<name>` to the image this checkout ships (`upgradeOs` of `@chronolog/wasm-os`):
- * the OS reducer, descriptors, job builds and program limits, in one binding that keeps the OS's
- * state, its settings and the job builds running processes use. Needs the log's bind right (an
- * owner or administrator device). Returns `{ upgraded: false }` when the OS is not bound or is
- * already current, and submits nothing then.
- *
- * With `host` (a page context's), the OS names the host's shared image root (`sharedOsImage`, as
- * setup does), so a device without the image package upgrades too. When neither the host nor this
- * device has the image, nothing changes: `{ upgraded: false, skipped }` says why, and the OS keeps
- * its image.
- *
- * With `sudo`, an OS bound before root votes ran anything names that topic too.
- */
-export async function upgradeWasmOsTopic(
-  app: LogApplicationSession,
-  { name, sudo }: { name?: string; sudo?: string } = {},
-  { callerDir = null, host = null }: { callerDir?: string | null; host?: SharedImageHost | null } = {},
-): Promise<{ upgraded: boolean; skipped?: string; procTreeDescriptorsAdded?: number }> {
-  const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const os = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'os')!).href)) as Os;
-  const osTopicName = os.osTopic(name);
-  if (!app.session.authority?.latest().registers.bindings?.has(osTopicName)) return { upgraded: false };
-  let image: string | null = null;
-  try {
-    // An upgrade never waits for a host still receiving its image: the next start picks it up
-    image = await sharedOsImage(app, os, host, { waitMs: 0, log: () => {} });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(message)) return { upgraded: false, skipped: message };
-    throw error;
-  }
-  let result: { upgraded: boolean; skipped?: string; procTreeDescriptorsAdded?: number };
-  if (image !== null) {
-    result = await os.upgradeOs(app, { name: name!, image }); // osTopic refused any other
-  } else {
-    try {
-      result = await os.upgradeOs(app, { name: name! }); // osTopic refused any other
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (!message.startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
-      return { upgraded: false, skipped: 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host shares none; the OS keeps its image' };
-    }
-  }
-  const before = app.session.authority?.latest().registers.bindings;
-  const boundOs = before?.get(osTopicName);
-  const boundOsConfig = boundOs?.config as OsConfig | undefined;
-  if (sudo && boundOs && before?.has(sudo) && boundOsConfig?.sudo !== sudo) {
-    const done = await app.session.bindTopic({
-      topic: osTopicName, module: boundOs.module,
-      exportName: boundOs.exportName ?? 'default', imports: boundOs.imports, builtins: boundOs.builtins ?? {},
-      initialState: boundOs.initialState ?? null, config: { ...boundOsConfig, sudo },
-    });
-    if (done.ok === false) throw new Error(`OS_UPGRADE_REFUSED:${osTopicName}:${done.code ?? 'refused'}`);
-    await app.sync?.();
-    result = { ...result, upgraded: true };
-  }
-  // Ensure prefix-bound `proc-tree/*` grants every job descriptor currently configured on
-  // `os/<name>` so interactive programs (`python3`, `nano`, `sqlite3`, etc.) never fail with
-  // `proc:no_descriptor` after an OS image upgrade.
-  const bindings = app.session.authority?.latest().registers.bindings;
-  const osBinding = bindings?.get(osTopicName);
-  const osConfig = osBinding?.config as BindingConfig | undefined;
-  const procs = osConfig?.procs ?? 'procs';
-  const procTarget = typeof procs === 'string' && procs.endsWith('/') ? procs + '*' : procs;
-  const tree = typeof procTarget === 'string' ? bindings?.get(procTarget) : null;
-  if (tree && osConfig?.jobs && typeof osConfig.jobs === 'object') {
-    const treeConfig = tree.config as BindingConfig | undefined;
-    const granted = Array.isArray(treeConfig?.derive?.descriptors) ? treeConfig.derive.descriptors : [];
-    const jobDescs = [...new Set(Object.values(osConfig.jobs)
-      .map(entry => (typeof entry === 'string' ? entry : entry?.descriptor))
-      .filter((ref): ref is string => typeof ref === 'string' && ref.startsWith('cas:sha256-')))];
-    const missing = jobDescs.filter(ref => !granted.includes(ref));
-    if (missing.length > 0) {
-      const done = await app.session.bindTopic({
-        topic: procTarget,
-        module: tree.module,
-        exportName: tree.exportName ?? 'default',
-        imports: tree.imports,
-        builtins: tree.builtins ?? {},
-        initialState: tree.initialState ?? null,
-        config: { ...treeConfig, derive: { ...(treeConfig?.derive ?? {}), descriptors: [...granted, ...missing] } },
-      });
-      if (done.ok === false) throw new Error(`OS_UPGRADE_REFUSED:${procTarget}:${done.code ?? 'refused'}`);
-      await app.sync?.();
-      result = { ...result, upgraded: true, procTreeDescriptorsAdded: missing.length };
-    }
-  }
-  return result;
-}
-
-/**
- * Bring the bound mail ledger and sudo vote of `os/<name>` to the installed wasm-os sources,
- * keeping their state and rules: a page bound before a fix gets it. Use `setSudoRules` to change
- * `voters` or `minQuorum`. Binds nothing when they already match. Returns `{ upgraded: [topics] }`.
- */
-export async function upgradeWasmOsServices(
-  app: LogApplicationSession,
-  { name, mail = 'mail', sudo = 'sudo' }: Parameters<Os['upgradeOsServices']>[1] = {},
-  { callerDir = null }: { callerDir?: string | null } = {},
-) {
-  const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const { upgradeOsServices } = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'os')!).href)) as Os;
-  return upgradeOsServices(app, { name, mail, sudo });
-}
-
-/**
  * Bind an `os/<name>` topic on `app` (idempotent) and pre-install `/pkg/tendril-build`,
  * `/pkg/tendriller-sdk`, and any requested starter WASI tool packages. With `host` (a setup
  * context's), the OS names the host's shared copy of its image (`sharedOsImage`): the page stores
@@ -616,11 +510,6 @@ async function prepareWasmOsTopic(
         await createOs(app, { name: name!, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
       }
     }
-  } else if (image) {
-    // A log bound with an older image gets this one; its state and settings stay.
-    await os.upgradeOs(app, { name: name!, image });
-  } else if (!allowMinimalShell) {
-    await upgradeWasmOsTopic(app, { name, ...(sudo ? { sudo } : {}) }, { callerDir });
   }
   // The tools' and the builder's modules are the kit's content (kit-content.ts): a host that
   // shares them holds them for the page, and this device sends only their package nodes

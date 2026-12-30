@@ -4,7 +4,7 @@
 // descriptor, a shell command runs, and a job runs to its exit.
 import assert from 'node:assert/strict';
 import { stepFence } from '@chronolog/wasm-os/step-refusals';
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,9 +12,8 @@ import { pathToFileURL } from 'node:url';
 import { generateEpochKey, groupEpoch, createLog, createLogIdentity, LogApplicationSession, LogService } from '@chronolog/peer-session';
 import { contentInStore } from '@chronolog/peer-session/log-service';
 import { ContentAddressedStore, MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
-import { importWasmOsModule, resolveWasmOsDir } from '../../tools/cli/lib/wasm-os-runtime.ts';
+import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.ts';
 import { osImage, releaseOsImageDigest } from '../lib/os-images.ts';
-import { ownedTempDir } from './helpers/temp-dir.ts';
 import { fake } from './helpers/fake.ts';
 import { present } from './helpers/present.ts';
 import { exportFile } from '../lib/package-exports.ts';
@@ -36,7 +35,7 @@ registerHooks({
     return file ? { url: pathToFileURL(join(SDK, file)).href, shortCircuit: true } : next(specifier, context);
   },
 });
-const { provisionDeclarativeSandbox, upgradeWasmOsTopic } = await import('../../docs/tutorial/shared/helpers/wasm-os-setup.ts');
+const { provisionDeclarativeSandbox } = await import('../../docs/tutorial/shared/helpers/wasm-os-setup.ts');
 const { DESKTOP_SANDBOX } = await import('../../docs/tutorial/templates/desktop/setup.ts');
 const { kitContentRoot } = await import('../../docs/tutorial/shared/helpers/kit-content.ts');
 
@@ -160,86 +159,6 @@ test("a Desktop's OS from the image root binds programs that fit their descripto
     };
     assert.match(await job('job-sqlite', ['sqlite3', '--version']), /^3\./u);
   } finally {
-    await app.close?.();
-  }
-});
-
-/**
- * A workspace as a user's: @chronolog/wasm-os and every other package, but not the image
- * (@chronolog/wasm-os-nixpkgs). Returns the wasm-os directory, for TENDRIL_SANDBOX_ROOT.
- */
-function workspaceWithoutImage(directory: string): string {
-  const modules = join(import.meta.dirname, '../../node_modules');
-  const target = join(directory, 'node_modules');
-  mkdirSync(join(target, '@chronolog'), { recursive: true });
-  for (const name of readdirSync(modules)) if (name !== '@chronolog' && name !== '.bin') symlinkSync(join(modules, name), join(target, name));
-  for (const name of readdirSync(join(modules, '@chronolog'))) {
-    if (name === 'wasm-os-nixpkgs' || name === 'wasm-os') continue;
-    symlinkSync(join(modules, '@chronolog', name), join(target, '@chronolog', name));
-  }
-  // wasm-os's own files are copied, so it resolves packages from this workspace, not the checkout's
-  const source = resolveWasmOsDir(), wasmOs = join(target, '@chronolog/wasm-os');
-  mkdirSync(wasmOs);
-  const codeDir = existsSync(join(source, 'dist')) ? 'dist' : 'src';
-  cpSync(join(source, codeDir), join(wasmOs, codeDir), { recursive: true });
-  cpSync(join(source, 'package.json'), join(wasmOs, 'package.json'));
-  symlinkSync(join(source, 'artifacts'), join(wasmOs, 'artifacts'));
-  return wasmOs;
-}
-
-test("the Desktop agent's OS upgrade in a workspace without the image names the host's root, and with no image anywhere keeps the OS and says why", { timeout: 600_000 }, async () => {
-  const image = await osImage();
-  assert.ok(image, 'this checkout has the OS image');
-  const root = image.ref.slice('cas:sha256-'.length);
-  const hostWith = (images: Array<{ root: string; admitted: boolean; state: string }>) => ({
-    async request(path: string, { method = 'GET' } = {}) {
-      assert.equal(`${method} ${path}`, 'GET /shared-images', 'the upgrade sends the host nothing');
-      return { images };
-    },
-  });
-  const service = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const owner = createLogIdentity();
-  const genesis = await createLog(service, { creator: owner, creatorAccountId: 'owner',  });
-  const app = await LogApplicationSession.open({
-    genesis, identity: owner, host: service, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    derive: { policy: { mode: 'execute' } },
-  });
-  const directory = ownedTempDir('desktop-no-image-');
-  const saved = process.env.TENDRIL_SANDBOX_ROOT;
-  try {
-    await app.sync();
-    // Set up without a host: the OS pins this checkout's image in the page
-    await step('setup', () => provisionDeclarativeSandbox(app, DESKTOP_SANDBOX, { callerDir: DESKTOP_DIR }));
-    const config = () => (present(app.session.authority?.latest().registers.bindings.get('os/desktop')) as OsBinding).config;
-    const before = config();
-    assert.equal(before.osImage, image.ref);
-
-    // The agent's device: the user's workspace, without the image package
-    process.env.TENDRIL_SANDBOX_ROOT = workspaceWithoutImage(directory);
-    assert.equal(resolveWasmOsDir(), process.env.TENDRIL_SANDBOX_ROOT);
-    const bare = await importWasmOsModule('os', { root: process.env.TENDRIL_SANDBOX_ROOT }) as { osImageRoot(cas: unknown): Promise<unknown> };
-    await assert.rejects(bare.osImageRoot(app.cas), /PREINSTALLED_IMAGE_MISSING/u);
-
-    // No image on the host, or no host: the OS keeps its binding, and the result says why
-    for (const host of [hostWith([]), hostWith([{ root, admitted: true, state: 'filling' }]), null]) {
-      const result = await step('upgrade without an image', () => upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host }));
-      assert.equal(result.upgraded, false);
-      assert.match(result.skipped ?? '', /^OS_IMAGE_UNAVAILABLE/u);
-      assert.deepEqual(config(), before);
-    }
-    // The host holds the release's root of the Desktop's profile: the OS names it, once
-    const held = hostWith([{ root, admitted: true, state: 'complete' }]);
-    const result = await step('upgrade', () => upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held }));
-    assert.equal(result.skipped, undefined);
-    assert.equal(config().osImage, image.ref);
-    assert.equal((await upgradeWasmOsTopic(app, DESKTOP_SANDBOX, { host: held })).upgraded, false, 'a current OS binds nothing');
-
-    const { runOnOs } = await importWasmOsModule('os.mjs');
-    const run = (await step('shell command', () => runOnOs(app, { name: 'desktop', cmd: 'echo upgraded | rg -c up' }))) as { result?: { stdout?: string } };
-    assert.equal(run.result?.stdout?.trim(), '1', JSON.stringify(run.result));
-  } finally {
-    if (saved === undefined) delete process.env.TENDRIL_SANDBOX_ROOT; else process.env.TENDRIL_SANDBOX_ROOT = saved;
-    rmSync(directory, { recursive: true, force: true });
     await app.close?.();
   }
 });
