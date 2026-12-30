@@ -72,7 +72,7 @@ export async function enterByInvite(h: Handle, who: Person, invite: { inviteId: 
 }
 
 /** Open the page on a device: a new one, or with `store` one that was here before. */
-export async function open(at: Entry, { store = new MemoryBytesStore(), identity, program = NOTES as Record<string, unknown>, privateLog = true }: { store?: MemoryBytesStore; identity?: LogApplicationSession['identity']; program?: Record<string, unknown>; privateLog?: boolean } = {}): Promise<Device> {
+export async function open(at: Entry, { store = new MemoryBytesStore(), identity, program = NOTES as Record<string, unknown>, privateLog = true, builtins }: { store?: MemoryBytesStore; identity?: LogApplicationSession['identity']; program?: Record<string, unknown>; privateLog?: boolean; builtins?: LogApplicationSession['builtins'] } = {}): Promise<Device> {
   const origin = new URL(at.base).origin;
   const fetcher = ((input: RequestInfo | URL, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
@@ -80,7 +80,7 @@ export async function open(at: Entry, { store = new MemoryBytesStore(), identity
     headers.set('Origin', origin);
     return req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, { ...init, headers });
   }) as typeof fetch;
-  const opened = await openLogPage({ base: at.base, store, ...(identity ? { identity } : {}), privateLog, syncIntervalMs: 0, peers: false, fetch: fetcher, ...program } as Parameters<typeof openLogPage>[0]);
+  const opened = await openLogPage({ base: at.base, store, ...(identity ? { identity } : {}), privateLog, ...(builtins ? { builtins } : {}), syncIntervalMs: 0, peers: false, fetch: fetcher, ...program } as Parameters<typeof openLogPage>[0]);
   const device: Device = { app: opened.app as unknown as LogApplicationSession, store, at, fetch: fetcher, background: opened.background as Device['background'],
     invite: (opened.page as { invite?: string }).invite ?? null,
     admission: admissionExtensions(opened.app, { inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, refresh: opened.refreshRoles }).methods as unknown as Device['admission'] };
