@@ -38,7 +38,6 @@ export interface PublicLogOptions {
   readonly fetch?: typeof fetch;
   /** Where the reader keeps its verified state (default in memory). */
   readonly store?: OpenOptions['store'];
-  readonly sandbox?: OpenOptions['sandbox'];
   readonly builtins?: OpenOptions['builtins'];
   /**
    * As for `LogApplicationSession.open`: `{ trust: 'none' }` replays from the
@@ -78,7 +77,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
 export async function openPublicLog(
   pageUrl: string | URL,
   logId: string,
-  { fetch: doFetch = globalThis.fetch, store, sandbox, builtins, checkpoints }: PublicLogOptions = {},
+  { fetch: doFetch = globalThis.fetch, store, builtins, checkpoints }: PublicLogOptions = {},
 ): Promise<PublicLogReader> {
   if (!HEX64.test(logId ?? '')) {
     throw refused('PUBLIC_LOG_ID_INVALID', 'A public log is named by its 64-hex log id.');
@@ -102,7 +101,6 @@ export async function openPublicLog(
     // A reader's own key: it never joins, writes or signs a request
     identity: createLogIdentity({}),
     syncIntervalMs: 0,
-    ...(sandbox ? { sandbox } : {}),
     ...(builtins ? { builtins } : {}),
     ...(checkpoints ? { checkpoints } : {}),
   });

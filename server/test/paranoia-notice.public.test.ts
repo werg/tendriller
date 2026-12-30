@@ -3,11 +3,10 @@
 // (docs/design/PARANOID_MODE.md).
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { createVersion, storeContent } from '../src/files';
 import { create, inDO, req, type Handle } from './helpers';
 
@@ -21,8 +20,7 @@ async function page(paranoid: boolean, preference: boolean): Promise<Handle> {
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account! });
   if (paranoid) {
-    const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+    const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
     try { await app.setAdmissionMode('approval'); } finally { await app.close(); }
   }
   await inDO(h.id, async t => {

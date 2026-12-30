@@ -633,7 +633,8 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           if (/^ll(?:\s|$)/u.test(execCmd)) execCmd = `ls -la${execCmd.slice(2)}`;
           else if (/^la(?:\s|$)/u.test(execCmd)) execCmd = `ls -a${execCmd.slice(2)}`;
           else if (/^node(?:\s|$)/u.test(execCmd)) execCmd = `js${execCmd.slice(4)}`;
-          const extraEnv: Record<string, string> = { BROWSER: OS_BROWSER_ENV, ...buildEnv(cmd) };
+          // TERM: what this window draws with; `clear`, `tput` and curses programs ask
+          const extraEnv: Record<string, string> = { TERM: 'xterm-256color', BROWSER: OS_BROWSER_ENV, ...buildEnv(cmd) };
           if (/\b(?:js|node)\b/u.test(cmd)) {
             const mapText = await os.file('/shared/.chronolog/js-modules.json').readText();
             if (mapText && mapText.trim().startsWith('{')) extraEnv.CHRONOLOG_JS_MODULES = mapText.trim();

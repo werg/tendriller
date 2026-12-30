@@ -28,7 +28,7 @@ import {
   resetPerfCounters,
   seedStandardModules,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createInProcessSandbox } from '@chronolog/peer-session/kernel';
 import { imports as desktopImports } from '../../docs/tutorial/templates/desktop/domain.ts';
 import { createSharedBuiltins, openDesktopPeer } from './desktop-peer-client.ts';
 
@@ -244,7 +244,7 @@ async function runSelfContainedScale(): Promise<void> {
     identity: ownerId,
     host,
     genesis,
-    modules: { cas: setupCas, sandbox: new QuickJsSandbox() },
+    modules: { cas: setupCas, sandbox: createInProcessSandbox() },
     now,
   });
   await setup.bootFromHost();
