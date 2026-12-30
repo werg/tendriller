@@ -189,6 +189,12 @@ test('the notes starter runs on the page log: save, reload, phone width', { time
       const fresh = await browser.newContext({ viewport: { width: 1280, height: 900 } });
       try {
         await fresh.addCookies([{ name: '__Host-tendriller', value: FIXTURE_OWNER.token, domain: 'service.localhost', path: '/', secure: true, httpOnly: true, sameSite: 'Lax' }]);
+        // On 0 ms localhost the live log can open before the cold IndexedDB picture check settles;
+        // delay post-boot log reads briefly so the published picture from `boot` draws first as on a real line.
+        await fresh.route(/\/_tendril\/log\/(?:getContent|pullAfter)(?:\?|$)/u, async route => {
+          await new Promise<void>(resolve => setTimeout(resolve, 250));
+          await route.continue();
+        });
         const third = await fresh.newPage();
         await third.goto(w.pageUrl);
         await chooseSeparateAccess(third);
