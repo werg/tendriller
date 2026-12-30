@@ -73,12 +73,20 @@ export function publicationBranch(value: string): string {
 
 /** Refuse, in words that say what to do, before anything is built or stored. */
 export function requirePublishing(app: LogApplicationSession, branch: string): void {
-  const registers = app.session.authority?.latest().registers;
-  if (isPrivateSession(app as unknown as PageBuildSession) ? mayPublishPrivately(app) && mayPublishBranch(app, DEFAULT_BRANCH) : mayPublishBranch(app, branch)) return;
+  const registers = app.session.authority?.latest().registers, privateApp = isPrivateSession(app as unknown as PageBuildSession);
+  // A private page's releases take whoever may publish on every branch, so whose a branch is, is asked here
+  if (privateApp && !app.can('bind') && app.branchPolicies()[branch]?.kind === 'personal') {
+    throw new HttpError(403, 'publish_not_permitted', `"${branch}" is somebody’s own branch, which only they and the page’s administrators publish.`);
+  }
+  if (privateApp ? mayPublishPrivately(app) && mayPublishBranch(app, DEFAULT_BRANCH) : mayPublishBranch(app, branch)) return;
   if (registers && !givesPublishing(registers)) throw new HttpError(403, 'publish_not_permitted', 'Several people confirm who administers this page, so one of them publishes it.');
   if (mayPublishBranch(app, DEFAULT_BRANCH)) throw new HttpError(403, 'publish_not_permitted', `This assistant publishes the page's own branches, main and preview among them, and "${branch}" is a new one.`);
   throw new HttpError(409, 'publish_not_ready', 'The page has yet to give this assistant the right to publish. Its owner opens the page once, or their Home, and it does. Then publish again.');
 }
+
+/** The branches that the page's own address gives people: main, and one that was chosen instead. */
+export const servedBranches = (app: LogApplicationSession): ReadonlySet<string> =>
+  new Set([DEFAULT_BRANCH, app.routes().default ?? DEFAULT_BRANCH, readPrivateReleases(app).default?.defaultBranch ?? DEFAULT_BRANCH]);
 
 export function releaseBase(app: LogApplicationSession): ReleaseBase {
   const files = app.releases()[DEFAULT_BRANCH]?.files ?? {}, configuration = files['configuration.json'];
@@ -90,7 +98,14 @@ export function releaseBase(app: LogApplicationSession): ReleaseBase {
   };
 }
 
-interface Manifest { readonly publication: NonNullable<PublishSandboxBuildOptions['publication']>; readonly encrypted: boolean | undefined; readonly copy: readonly string[]; readonly configuration: Record<string, unknown> }
+interface Manifest {
+  readonly publication: NonNullable<PublishSandboxBuildOptions['publication']>;
+  readonly encrypted: boolean | undefined;
+  readonly copy: readonly string[];
+  /** Files for members, which only an encrypted release holds. */
+  readonly encryptedAssets: readonly string[];
+  readonly configuration: Record<string, unknown>;
+}
 
 /** What the page's tendril.json says of its release. Where it asks for more than is done here, a device publishes it. */
 function readManifest(files: ReadonlyMap<string, Uint8Array>): Manifest {
@@ -105,7 +120,8 @@ function readManifest(files: ReadonlyMap<string, Uint8Array>): Manifest {
   const list = (value: unknown): string[] => Array.isArray(value) ? value.filter((path): path is string => typeof path === 'string') : [];
   return {
     encrypted: mode === 'auto' ? undefined : mode === 'encrypted',
-    copy: [...list(manifest.copy), ...list(encryptedAssets)],
+    copy: list(manifest.copy),
+    encryptedAssets: list(encryptedAssets),
     publication: { ...(publicAssets ? { publicAssets: list(publicAssets) } : {}), ...(publicBranding ? { publicBranding: publicBranding as Record<string, string> } : {}) },
     configuration: {
       ...(isPlainObject(manifest.configuration) ? manifest.configuration : {}),
@@ -134,7 +150,8 @@ export async function buildRelease(runner: ShellRunnerBinding, source: PageSourc
   const { ok, problems, built } = await runner.build(source.files, base.privateApp ? undefined : { configuration, pageName: as.name, params });
   if (!ok || !built) return { ok: false, problems, release: null };
   let page = built;
-  const there = new Set((built.entries ?? []).map(({ path }) => path)), added = manifest.copy.filter(path => !there.has(path) && source.files.has(path));
+  const there = new Set((built.entries ?? []).map(({ path }) => path));
+  const added = [...manifest.copy, ...(base.privateApp ? manifest.encryptedAssets : [])].filter(path => !there.has(path) && source.files.has(path));
   if (added.length > 0) {
     const entries = [...built.entries ?? [], ...added.map(path => ({ path, bytes: source.files.get(path)!, type: publicationType(path) }))];
     const { files, assets, treeRoot } = await preparePublication(entries);
@@ -160,7 +177,8 @@ export async function rollBack(app: LogApplicationSession, branch: string, revis
   const encrypted = isPrivateSession(app as unknown as PageBuildSession);
   const history = encrypted ? await privateReleaseHistory(asLogSession(app as unknown as PageBuildSession), { branch }) : logReleaseHistory(app, branch), last = history.at(-1);
   if (!last) throw new HttpError(404, 'release_unknown', `Branch "${branch}" has no release.`);
-  const target = revision === undefined ? history.findLast(release => release.treeRoot !== last.treeRoot) : history.find(release => release.revision === revision);
+  // A private page's withdrawn branch counts from 1 again: a number names the newest release that has it, as `serving` does
+  const target = history.findLast(release => revision === undefined ? release.treeRoot !== last.treeRoot : release.revision === revision);
   if (!target) throw new HttpError(404, 'release_unknown', revision === undefined ? `Branch "${branch}" had no other release before this one.` : `Branch "${branch}" has no release ${revision}. See tendril page releases.`);
   if ('css' in target) {
     await restorePrivateRelease(app, target, { branch });

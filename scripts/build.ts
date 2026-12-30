@@ -1233,12 +1233,12 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
     ) {
       return true;
     }
-    if (/^chunks\/src-/u.test(path)) {
-      const inputs = Object.keys(chunkMeta.get(path)?.inputs ?? {});
-      return inputs.some(input => input.includes('@chronolog/sqlite-cas'));
-    }
-    return false;
+    // The SQLite driver's chunk has a name of no meaning (`src-`) and a source path inside the published package, so
+    // it is known by what it exports
+    return chunkMeta.get(path)?.exports.includes('createSqliteCasDriver') ?? false;
   });
+  if (!workerColdBootChunks.some(path => chunkMeta.get(path)?.exports.includes('createSqliteCasDriver')))
+    throw Error('The SDK build has no chunk with the SQLite driver to preload');
   // Keep Home-delegation (`seats-between-logs`, `shown`, `authority-decides`), Home (`log-home`,
   // `log-home-guardians`, `log-home-removal`), and regular page recovery/device actions
   // (`log-recovery`, `log-session-member-code`, `device-acts`) in separate lazy buckets so regular
