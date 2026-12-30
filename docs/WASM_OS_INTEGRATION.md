@@ -56,7 +56,7 @@ returned page URL and try the intended access level in a fresh profile.
 ## Install packages
 
 ```sh
-tendril os env add nixpkgs:figlet pypi:rich --page <slug>     # MCP: page_env_write {"add":["nixpkgs:figlet"]} (local stdio also supports pypi:)
+tendril os env add nixpkgs:figlet pypi:rich --page <slug>     # in the hosted connector: nixpkgs: and page: only
 ```
 
 Every member's terminal has them at once. `tendril os env search <words>` finds packages. A whole environment is a
@@ -207,15 +207,10 @@ Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/
 
 ## MCP tools
 
-- **Local MCP (`tendril mcp-stdio`)** runs a line of shell on the page's OS with `read`, which keeps nothing, and
-  `change`. `tendril os desktop` in it shows the windows, packages and errors. See [Local MCP](MCP_AGENT_GUIDE.md#local-mcp).
-- **Hosted MCP** uses `applicationId` and splits reading and writing into separate
-  tools: `page_fs_read` / `page_fs_write`, `page_env_read` / `page_env_write` (`nixpkgs:` and
-  `page:` specs only), and `page_notebook_read`. Inspect `describe_application` and select an approved route
-  in `computerRoutes`. It also has `page_vfs_read`, `page_vfs_tree`, `page_vfs_write`,
-  `page_proc_list`, `page_proc_spawn`, `page_proc_deliver`, `page_proc_signal`
-  and `page_proc_fork`. Review the simulation before committing a write
-  with `preview: false` and a stable `operationId`. See [Run a page computer](MCP_AGENT_GUIDE.md#run-a-page-computer).
+- Every MCP server runs a line of shell on the page's OS with `read`, which keeps nothing, and `change`: the local one
+  (`tendril mcp-stdio`) on this computer, with everything the page has installed, and hosted `/mcp` in the service, with the
+  shell's own commands. `tendril os desktop` in it shows the windows, packages and errors. See
+  [Run a page computer](MCP_AGENT_GUIDE.md#run-a-page-computer).
 - **Named Forks Gallery:** Open **Remix workspace** in the Desktop's Apps drawer (or run `tendril page fork <src> <new> --name ... --description ... --announce`) to create a named fork with a description and optional public link (`publicRead: true`); public Desktop forks carry public CAS OS state directly from their parent. See [Page forks](PAGE_FORKS.md).
 
 ## Network access
@@ -291,19 +286,14 @@ The preview reader is `@chronolog/wasm-os/preview` from the pinned Chronolog OS 
 
 The kit includes the Commons template, its Wasm shell and Oxc compiler. New Commons pages bind the `procs` topic to `chronolog/proc-tree` without approving arbitrary programs. Set the descriptor list on that topic with the page owner before spawning processes. Reopening a page preserves any binding already configured.
 
-The live Processes panel and the approved hosted MCP routes `page_proc_list`, `page_proc_fork`, `page_proc_deliver` and `page_proc_signal` use the same application interface. The reducer checks the caller’s per-process permissions. Older bindings show dashes for missing fuel and file descriptor metadata until upgraded to the [companion runtime](https://github.com/werg/chronolog/pull/37).
+The live Processes panel and the approved commands `tendril os ps`, `fork`, `deliver` and `signal` use the same application interface. The reducer checks the caller’s per-process permissions. Older bindings show dashes for missing fuel and file descriptor metadata until upgraded to the [companion runtime](https://github.com/werg/chronolog/pull/37).
 
-For hosted MCP, call `describe_application` and select a tool, topic and route from `computerRoutes`. The list reflects the page's declared commands and queries and the caller's grant. An application can also declare `spawn` to enable `page_proc_spawn`. The Commons template leaves spawning to the owner.
+For hosted MCP, run `tendril page show` and select a topic and route from `computerRoutes`. The list reflects the page's declared commands and queries and the caller's grant. An application can also declare `spawn` to enable `tendril os spawn`. The Commons template leaves spawning to the owner.
 
-For example, try `page_proc_deliver` with the following input on Commons. Inspect the simulated outcome. To commit, repeat with `preview: false` and an `operationId` that stays the same on retries.
+For example, on Commons (`--operation-id` with the same ID makes a retry safe):
 
-```json
-{
-  "applicationId": "commons",
-  "topic": "procs",
-  "route": "proc_deliver",
-  "input": { "pid": "watcher", "kind": "message", "data": "ping", "step": false }
-}
+```sh
+tendril os deliver '{"pid":"watcher","kind":"message","data":"ping","step":false}' --topic procs --route proc_deliver
 ```
 
 ## Wake a resident process
@@ -324,7 +314,7 @@ Pass `builders: { builders: [publicKeyA, publicKeyB], threshold: 2 }` to `openNa
 
 Use `compute: 'audit'` for independent execution with checkpoint trust and native optimizations disabled. It permits no simultaneous custom `derive` policy. Any other participant needs no setting: a device runs what it folds, and Chronolog decides who claims the results and when.
 
-Inspect the policy with local MCP `page_builders`. Use `page_builder_decide` with `action` set to `claim`, `challenge`, `vote`, `reopen` or `pardon` and the rest of the standard Chronolog builder command in `input`. Inspect the simulated outcomes before setting `preview: false` with a stable `operationId`. Each command counts as the word of the member whose device writes it, so a builder or verifier needs to be a writer of the page and speaks from a device of their own. The derivation and outputs that it names have to be on that device or in the page's log. A challenge names a claim that stands in `$builders`, by its ID. The reducer enforces verifier eligibility and admin authority for pardons.
+Read the policy with `session.query('$builders', {})` in the page or an agent program. Write `claim`, `challenge`, `vote`, `reopen` and `pardon` there, each as `{ topic: '$builders', command: 'claim', input: { action: 'claim', … } }` with the rest of the standard Chronolog builder command in `input`: `session.simulate({ updates })` shows the outcome, and `session.submit({ updates, operationId })` writes it. Each command counts as the word of the member whose device writes it, so a builder or verifier needs to be a writer of the page and speaks from a device of their own. The derivation and outputs that it names have to be on that device or in the page's log. A challenge names a claim that stands in `$builders`, by its ID. The reducer enforces verifier eligibility and admin authority for pardons.
 
 Before challenging a build claim, recompute its output independently (`verifyDerivationOutput` from `@chronolog/peer-session/kernel`, with the derivation's nodes in local CAS). The page log API does not supply the classic kernel’s verified verdict to a reducer. The page rejects direct `prove` commands and requires votes of independent members to impose sanctions.
 
@@ -359,7 +349,7 @@ import { auditPageBuild, publishSandboxBuild } from '@tendriller/core/sandbox-bu
 
 const review = await auditPageBuild(app, claimId); // An ID from `readPageBuilderPolicy(app)`'s `claims`
 if (review.challenge) {
-  // Inspect the challenge and write it to `$builders` yourself, for example through page_builder_decide.
+  // Inspect the challenge and write it to `$builders` yourself, with session.submit.
   throw Error('The local derivation disagrees with the builder');
 }
 await publishSandboxBuild({

@@ -40,10 +40,10 @@ import { FEEDBACK_TOOL_SCHEMA } from '../../contract/feedback.ts';
 import { recordAgentFeedback } from './feedback';
 import { sha256Hex } from './ids';
 import { OWNED_WAIT_SCOPE, ownedPage, ownedWaitResult, requireOwnedPage } from './mcp-owned-wait';
-import { repeatable, toolListed, toolTitle, toolWithheld } from './mcp-tool-list';
+import { notATool, repeatable, toolListed, toolTitle, toolWithheld } from './mcp-tool-list';
 import { validateSchema } from '../../contract/index.ts';
 import { connectedPage, listConnected, MAY_USE, resolveConnection } from './assistant-access';
-import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, requireScope, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
+import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, requireScope, string, type McpPrincipal, type Rpc } from './mcp-shared';
 import {
   clientOffersTasks, completedText, openWaitTask, pageLabel, signWaitTask, TASKS_EXTENSION, unknownTask,
   WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, waitPollMs, WAIT_TOOL, WAIT_TOOL_DESCRIPTION, waitMemoKey, waitTasksAvailable, type WaitCheck, type WaitTask,
@@ -53,8 +53,6 @@ import {
   HOSTED_LISTEN_DEFAULT_SECONDS,
   HOSTED_LISTEN_MAX_SECONDS,
   clampListenSeconds,
-  formatReplyWithListen,
-  formatReplyWithoutListen,
   listenLoopInstructions,
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
@@ -87,9 +85,6 @@ const commandTool = (name: CommandKind, description: string) => tool(name, descr
   cwd: { type: 'string', minLength: 1, maxLength: 4096, description: 'The folder to run in: the `cwd` of the last result, to go on there.' },
   stdin: { type: 'string', description: 'Text for the first command to read.' },
 }, ['command'], name === 'read');
-
-/** Operations that only a command reaches: a line of the three tools, not a tool more in everybody's list. */
-const COMMAND_ONLY: ReadonlySet<string> = new Set(['page_check', 'page_people', 'page_releases', 'page_errors', 'page_publish', 'page_templates', 'page_start', 'page_rollback', 'page_export', 'page_simulate', 'page_signal', 'get_changelog']);
 
 const tools = [
   commandTool('read', 'Look at the pages of the account with a line of shell. Changes nothing. A page’s own shell has its files: /src (source), /mnt (shared drive), /db (data), /www (what is served); with ls, cat, rg, sed, jq, git and pipes. `tendril` commands read the rest: pages, queries, SQL, events, chat, history. `tendril help` lists them.'),
@@ -173,7 +168,7 @@ const tools = [
       'open_tendriller_inbox',
       'Show the connected pages and the latest chat messages of one of them, as an interactive view where the client can display one and as text elsewhere.',
       'tendrils:list',
-      { applicationId: app.applicationId },
+      { page: { type: 'string', pattern: '^[a-z2-7]{12}$', description: 'The page whose messages to show first, by its id.' } },
       [],
     ),
     _meta: {
@@ -213,116 +208,14 @@ const tools = [
       connection_key: { type: 'string', maxLength: 64, description: 'Optional explicit K_conn if the connection was not created by this MCP grant.' },
     },
     ['connection_id', 'action'], false),
-  ...PAGE_TOOLS.map(({ name, description, access, properties, required }) => tool(name, description, `applications:${access}`, { ...app, ...properties }, ['applicationId', ...required], access === 'read' && name !== 'announce_presence')),
+  // Without those that run a program of the page: its shell does that
+  ...PAGE_TOOLS.filter(({ name }) => !PROGRAM_TOOLS.has(name)).map(({ name, description, access, properties, required }) => tool(name, description, `applications:${access}`, { ...app, ...properties }, ['applicationId', ...required], access === 'read' && name !== 'announce_presence')),
   tool(WAIT_TOOL, WAIT_TOOL_DESCRIPTION, 'applications:read',
     {
-      applicationId: { ...app.applicationId, description: 'The page to wait on. Optional when this connection has exactly one page.' },
-      page: { type: 'string', pattern: '^[a-z2-7]{12}$', description: 'Any page the linked account owns (an id from list_pages, or the page you just made), with no /connections step. Content-free unless the page is also connected. Use instead of applicationId.' },
+      page: { type: 'string', pattern: '^[a-z2-7]{12}$', description: 'The page to wait on, by its id: any page that the account owns or this assistant may use. Optional when one page is connected.' },
       after: { type: 'string', pattern: '^[A-Za-z0-9_-]{8,78}$', description: `The \`after\` cursor the last ${WAIT_TOOL} result returned: wait for messages/writes after it. Omit to wait from now.` },
       timeoutSeconds: { type: 'integer', minimum: 0, maximum: HOSTED_LISTEN_MAX_SECONDS, description: `Seconds to long-poll on MCP clients without MCP tasks (default ${HOSTED_LISTEN_DEFAULT_SECONDS}, max ${HOSTED_LISTEN_MAX_SECONDS}; 0 checks immediately).` },
     }, []),
-  tool('query_as_of', 'Time-travel read-only query against a historical opId or timestamp without mutating live state.',
-    'applications:read',
-    {
-      ...app,
-      topic: schemaString,
-      sql: { type: 'string', minLength: 1, maxLength: 8192 },
-      params: { type: 'array', maxItems: 64, items: {} },
-      input: {},
-      format: { type: 'string', enum: ['objects', 'rows'] },
-      opId: schemaString,
-      atTimestampMs: { type: 'integer', minimum: 0 },
-    },
-    ['applicationId', 'topic']),
-  tool('propose_sql_branch', 'Run speculative SQL edits in an isolated zero-copy branch, compute exact row diffs and row-version guards, and submit a human-reviewable Data PR into a chronolog/workflow topic without mutating live tables.',
-    'applications:write',
-    {
-      ...app,
-      title: { type: 'string', minLength: 1, maxLength: 200 },
-      statements: {
-        type: 'array',
-        minItems: 1,
-        maxItems: 32,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            sql: { type: 'string', minLength: 1, maxLength: 8192 },
-            params: { type: 'array', maxItems: 64, items: {} },
-          },
-          required: ['sql'],
-        },
-      },
-      topic: schemaString,
-      workflowTopic: schemaString,
-      withRowGuards: { type: 'boolean' },
-      operationId: schemaString,
-    },
-    ['applicationId', 'title', 'statements', 'operationId'], false),
-  tool('query_multiple_applications', 'Run up to 8 read-only queries at once on connected pages, each one a query the page declares or read-only SQL.',
-    'applications:read',
-    {
-      targets: {
-        type: 'array',
-        minItems: 1,
-        maxItems: 8,
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            ...app,
-            query: schemaString,
-            input: {},
-            sql: { type: 'string', minLength: 1, maxLength: 8192 },
-            params: { type: 'array', maxItems: 64, items: {} },
-            topic: schemaString,
-            format: { type: 'string', enum: ['objects', 'rows'] },
-          },
-          required: ['applicationId'],
-        },
-      },
-    },
-    ['targets']),
-  tool('page_os_exec', 'Run a shell command directly on the page Wasm OS (auto-discovers os/<name>, defaulting to os/dev), matching the CLI. Unified Chronolog POSIX/Plan 9 mounts are live at /mnt (shared drive), /src (writable Git source repo), /db (zero-copy /db/main.sqlite + /db/<topic>/tables/*.{jsonl,csv} + writable /db/exec), /www (served $publications bundle), /proc (live processes), and /sys (topics JSON + writable /sys/topics/<t>/ctl). What a command changes is one atomic write; one that changed nothing is answered without a write.',
-    'applications:write',
-    {
-      ...app,
-      cmd: { type: 'string', minLength: 1 },
-      argv: { type: 'array', items: { type: 'string' } },
-      topic: { type: 'string', minLength: 1, maxLength: 128 },
-      cwd: { type: 'string' },
-      stdin: { type: 'string' },
-      preview: { type: 'boolean' },
-      operationId: { type: 'string', minLength: 1, maxLength: 128 },
-    },
-    ['applicationId'], false),
-  tool('page_fork_and_test', 'Speculatively apply edits and/or run a shell test command inside an O(1) isolated branch, return the structured VFS diff and test output, and optionally publish atomically on pass (publishOnPass) or save a reviewable proposal under /shared/proposals/ (proposeTitle).',
-    'applications:write',
-    {
-      ...app,
-      cmd: { type: 'string' },
-      edits: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            path: { type: 'string', minLength: 1, maxLength: 512 },
-            oldText: { type: 'string' },
-            newText: { type: 'string' },
-            replaceAll: { type: 'boolean' },
-            content: { type: 'string' },
-          },
-          required: ['path'],
-          additionalProperties: false,
-        },
-      },
-      topic: { type: 'string', minLength: 1, maxLength: 128 },
-      drive: { type: 'string', minLength: 1, maxLength: 64 },
-      publishOnPass: { type: 'boolean' },
-      proposeTitle: { type: 'string', maxLength: 160 },
-      proposalPath: { type: 'string', maxLength: 256 },
-    },
-    ['applicationId'], false),
   tool('page_check', 'Build a page from a commit of its source and list what is wrong, by file and line. Publishes nothing.',
     'applications:read',
     { ...app, ref: { type: 'string', minLength: 1, maxLength: 256, description: 'A branch, tag or commit. The default branch when left out.' } },
@@ -353,65 +246,15 @@ const tools = [
       branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', description: 'The branch, main when left out.' },
     },
     ['applicationId'], false),
-  tool('page_build', 'Build, lint, AST-inspect, and optionally publish a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local CLI or downloads. Supports building directly from /src (the mounted Git source repo), /mnt/shared/app, or pageDir: "auto". Defaults to preview: true on an isolated branch; pass publishBranch to store built assets and publish a signed release to $publications.',
-    'applications:write',
-    {
-      ...app,
-      topic: { type: 'string', minLength: 1, maxLength: 128 },
-      pageDir: { type: 'string', minLength: 1, maxLength: 256 },
-      outDir: { type: 'string', minLength: 1, maxLength: 256 },
-      importmapPath: { type: 'string', maxLength: 256 },
-      minify: { type: 'boolean' },
-      lint: { type: 'boolean' },
-      lintOnly: { type: 'boolean' },
-      astPath: { type: 'string', minLength: 1, maxLength: 256 },
-      preview: { type: 'boolean' },
-      publishBranch: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$' },
-      sourceFiles: { type: 'object', additionalProperties: { type: 'string' } },
-    },
-    ['applicationId'], false),
-  tool('desktop_notebook_run', 'Run Python code in an open Desktop Notebook window\'s kernel (auto-discovers the Notebook window\'s procTopic and pid from wm) and return structured cell outputs.',
-    'applications:write',
-    {
-      ...app,
-      windowId: { type: 'string', maxLength: 64 },
-      pid: { type: 'string', maxLength: 64 },
-      topic: { type: 'string', maxLength: 64 },
-      cell: { type: 'string', maxLength: 64 },
-      source: { type: 'string' },
-      maxQuanta: { type: 'integer', minimum: 1, maximum: 16 },
-    },
-    ['applicationId', 'source'], false),
-  tool('source_check', 'Run deterministic in-log CI / pre-merge checks (domain.mjs reducer lint, Oxc Wasm build via tendril-build.wasm, and optional shell test command) on an isolated ephemeral branch with zero log writes.',
-    'applications:read',
-    {
-      ...app,
-      ref: { type: 'string', minLength: 1, maxLength: 256 },
-      topic: { type: 'string', minLength: 1, maxLength: 128 },
-      drive: { type: 'string', minLength: 1, maxLength: 64 },
-      cmd: { type: 'string' },
-      lint: { type: 'boolean' },
-      build: { type: 'boolean' },
-      minify: { type: 'boolean' },
-      sourceFiles: { type: 'object', additionalProperties: { type: 'string' } },
-    },
-    ['applicationId']),
-  tool('audit_verifications', 'Recompute and audit active topic verification derivations on this page, reporting any output mismatches or skipped derivations.',
-    'applications:read', app, ['applicationId']),
 ];
-
-/** A tool hosted MCP refuses: it runs a program, or the page log does not offer what it needs yet. */
-export function hostedToolUnported(name: string): boolean {
-  return Object.hasOwn(UNPORTED_TOOLS, name) || PROGRAM_TOOLS.has(name);
-}
 
 /** What a refusal means and what to do, where the code that refused gave only a code. */
 const REFUSALS: Readonly<Record<string, string>> = {
-  not_found: 'The linked account has nothing with that id. list_pages shows its pages.',
+  not_found: 'The linked account has nothing with that id. `tendril page list` shows its pages.',
   insufficient_scope: 'This connection was not given the permission for that. The user can connect again and allow it.',
   read_not_permitted: 'The owner did not let this connection read that page.',
   write_not_permitted: 'The owner lets this connection read that page, not change it.',
-  operation_not_approved: 'The owner did not approve that query or command for this connection. describe_application shows the approved ones.',
+  operation_not_approved: 'The owner did not approve that query or command for this connection. `tendril page show` lists the approved ones.',
   rate_limited: 'Too many requests at once. Wait a minute, then try again.',
   invalid_arguments: 'The arguments do not fit this tool. Compare them with its input schema.',
 };
@@ -430,7 +273,7 @@ function inWords(error: unknown, name: unknown, args: unknown): unknown {
   return error;
 }
 
-/** The hosted tool table (tests compare its source tools with the stdio server's). */
+/** The operations of the connector, listed as tools or not. */
 export { tools as hostedMcpTools };
 
 const instructions = listenLoopInstructions('hosted');
@@ -584,7 +427,6 @@ interface ListenExtra {
 
 interface WaitArgs {
   page?: unknown;
-  applicationId?: unknown;
   after?: unknown;
   timeoutSeconds?: unknown;
 }
@@ -605,12 +447,6 @@ interface WaitToolResponse {
   isError?: boolean;
 }
 
-interface AgentMessageValue {
-  _listen?: Look & { sentSummary: string };
-  _text?: string;
-  [key: string]: unknown;
-}
-
 /** Listen on a page for up to `seconds` after `start`, which already looked once. The Worker holds the time (mcp-wait-hold.ts). */
 async function listen(env: Env, req: Request, principal: McpPrincipal, applicationId: string, start: Look, seconds: unknown, extra: ListenExtra): Promise<Listened> {
   const { found, elapsedSeconds } = await holdWait<Look>(env, start.pageId, start,
@@ -629,35 +465,34 @@ async function listen(env: Env, req: Request, principal: McpPrincipal, applicati
  *   chat messages directly, or a clear still-connected timeout nudge so the agent stays in the loop.
  */
 async function startWait(env: Env, req: Request, principal: McpPrincipal, args: WaitArgs, tasks: boolean): Promise<WaitToolResponse> {
-  if (args.page !== undefined) {
-    if (args.applicationId !== undefined) throw new HttpError(400, 'invalid_arguments', 'Pass page or applicationId, not both.');
+  let target = args.page === undefined ? null : await connectedPage(env, principal.account, principal.grant, string(args.page, 12));
+  if (args.page === undefined) {
+    const { applications } = await listConnected(env, principal.account, principal.grant, null);
+    if (applications.length === 0) throw new HttpError(404, 'application_not_connected', 'No page is connected to this connection. Pass `page`, an id that `tendril page list` shows, to wait on any page the account owns, or ask the owner to let this connection use one.');
+    if (applications.length > 1) {
+      const choices = applications.slice(0, 10).map(a => `${a.label ? `"${a.label}" ` : ''}(${a.pageId})`).join(', ');
+      throw new HttpError(400, 'page_required', `Several pages are connected. Pass one as page: ${choices}.`);
+    }
+    target = applications[0]!;
+  }
+  if (target === null) {
+    // The account may own a page that this connection was not let into: then it hears that somebody wrote, not what
     requireScope(principal, OWNED_WAIT_SCOPE);
     const owned = await ownedPage(env, principal.account, principal.grant, string(args.page, 12));
     requireOwnedPage(owned);
-    if (owned.applicationId === null) return startOwnedWait(env, req, principal, owned.id, args, tasks);
-    args = { ...args, applicationId: owned.applicationId };
+    return startOwnedWait(env, req, principal, owned.id, args, tasks);
   }
-  let applicationId: string;
-  if (args.applicationId !== undefined) applicationId = string(args.applicationId, 64, APP_ID);
-  else {
-    const { applications } = await listConnected(env, principal.account, principal.grant, null);
-    if (applications.length === 0) throw new HttpError(404, 'application_not_connected', 'No page is connected to this connection. Pass `page` (an id from list_pages) to wait on any page the account owns, or ask the owner to let this assistant use one, at /oauth/connections or on the page under Page options, Agents & MCP, so it can read and answer it.');
-    if (applications.length > 1) {
-      const choices = applications.slice(0, 10).map(a => `${a.label ? `"${a.label}" ` : ''}(${a.applicationId})`).join(', ');
-      throw new HttpError(400, 'application_required', `Several pages are connected — pass applicationId: ${choices}.`);
-    }
-    applicationId = applications[0]!.applicationId;
-  }
-  const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
+  const { pageId, applicationId } = target;
+  await resolveConnection(env, principal.account, principal.grant, applicationId);
   const canTask = tasks && waitTasksAvailable(env) && args.timeoutSeconds === undefined;
   const extra = canTask ? {} : { messages: true };
-  const { value } = await pageMcpRequest(env, connected.pageId, req, canTask ? { ...principal, wrapPrivateKey: null } : principal, applicationId, WAIT_TOOL,
+  const { value } = await pageMcpRequest(env, pageId, req, canTask ? { ...principal, wrapPrivateKey: null } : principal, applicationId, WAIT_TOOL,
     { ...extra, ...(args.after === undefined ? {} : { after: args.after }) });
   const start = value as Look, page = pageLabel(start.name, start.pageId);
   if (canTask && !start.ownerWrote) return waitTask(env, principal, start, `Waiting for activity on page ${page}.`);
   const waited = canTask ? { ...start, elapsedSeconds: 0 } : await listen(env, req, principal, applicationId, start, args.timeoutSeconds, extra);
-  const { listen: outcome, listenText } = listenOutcome({ waited, messages: waited.messages ?? [], pageLabel: page, targetArg: `applicationId: "${applicationId}"`, plain: true });
-  return { content: [{ type: 'text', text: listenText }], structuredContent: { ...outcome, applicationId }, isError: false };
+  const { listen: outcome, listenText } = listenOutcome({ waited, messages: waited.messages ?? [], pageLabel: page, targetArg: `page: "${pageId}"`, plain: true });
+  return { content: [{ type: 'text', text: listenText }], structuredContent: outcome, isError: false };
 }
 
 /** `wait_for_messages({ page })` on a page this grant is not a participant of (mcp-owned-wait.ts). */
@@ -687,12 +522,12 @@ async function waitTaskPage(env: Env, principal: McpPrincipal, task: WaitTask): 
     : { code: 'application_not_connected', message: 'The page is no longer connected to this connection, so the wait ended.' };
 }
 
-function completedTaskResponse(task: WaitTask, applicationId: string, check: { pageId: string; name?: string; at?: number; next?: string }, now: number) {
+function completedTaskResponse(task: WaitTask, check: { pageId: string; name?: string; at?: number; next?: string }, now: number) {
   return {
     ...taskFields(task, check.at ?? now, true), status: 'completed', statusMessage: 'New human activity on the page.',
     result: task.owned ? ownedWaitResult('activity', check, check.next!) : {
-      content: [{ type: 'text', text: completedText(check.name ?? '', check.pageId, applicationId, check.next!) }],
-      structuredContent: { applicationId, pageId: check.pageId, ownerWrote: true, after: check.next },
+      content: [{ type: 'text', text: completedText(check.name ?? '', check.pageId, check.next!) }],
+      structuredContent: { pageId: check.pageId, ownerWrote: true, after: check.next },
       isError: false,
     },
   };
@@ -711,7 +546,7 @@ async function pollWaitTask(env: Env, req: Request, principal: McpPrincipal, tas
     const { value } = await pageMcpRequest(env, task.pageId, req, { ...principal, wrapPrivateKey: null }, row.applicationId, WAIT_CHECK_METHOD,
       { cursor: task.cursor, task: await waitMemoKey(task.taskId), ...(task.owned ? { owned: true } : {}) });
     const check = value as { status: 'working' | 'completed' | 'cancelled'; pageId: string; name?: string; at?: number; mark?: string; next?: string };
-    if (check.status === 'completed') return completedTaskResponse(task, row.applicationId, check, now);
+    if (check.status === 'completed') return completedTaskResponse(task, check, now);
     if (check.status === 'cancelled') {
       return { ...taskFields(task, check.at ?? now, true), status: 'cancelled', statusMessage: 'Stopped waiting for the page owner.' };
     }
@@ -732,7 +567,7 @@ async function cancelWaitTask(env: Env, req: Request, principal: McpPrincipal, t
       const { value } = await pageMcpRequest(env, task.pageId, req, { ...principal, wrapPrivateKey: null }, row.applicationId, WAIT_CANCEL_METHOD,
         { task: await waitMemoKey(task.taskId), ...(task.owned ? { owned: true } : {}) });
       const res = value as { status: 'completed' | 'cancelled'; pageId: string; name?: string; at?: number; next?: string };
-      if (res.status === 'completed') return completedTaskResponse(task, row.applicationId, res, now);
+      if (res.status === 'completed') return completedTaskResponse(task, res, now);
       return { ...taskFields(task, res.at ?? now, true), status: 'cancelled', statusMessage: 'Stopped waiting for the page owner.' };
     } catch { /* fall through to cancelled when page is unreachable */ }
   }
@@ -880,7 +715,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
   }
 
   if (message.id === undefined && message.method === 'notifications/initialized') return new Response(null, { status: 202 });
-  const publicGuideCall = message.method === 'tools/call' && isPlainObject(message.params) && (message.params.name === 'tendril_guide' || message.params.name === 'get_broadcasts');
+  const publicGuideCall = message.method === 'tools/call' && isPlainObject(message.params) && message.params.name === 'tendril_guide';
   if (!principal && !discoveryMethods.has(message.method) && !publicGuideCall) return challenge();
   if (message.id === undefined) return new Response(null, { status: 202 });
 
@@ -908,12 +743,12 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       const notices = mcpFeed?.broadcasts.filter(b => b.payload.severity !== 'urgent' && b.payload.severity !== 'critical') ?? [];
       const parts: string[] = [];
       if (urgent.length) {
-        parts.push(`Active service advisories (${urgent.length}): ${urgent.map(b => `[${b.payload.severity}] ${b.payload.title}`).join('; ')}. get_broadcasts has the details.`);
+        parts.push(`Active service advisories (${urgent.length}): ${urgent.map(b => `[${b.payload.severity}] ${b.payload.title}`).join('; ')}. "tendril guide notices" has the details.`);
       }
       if (notices.length) {
-        parts.push(`Active platform notices (${notices.length}): ${notices.slice(0, 3).map(b => `[${b.payload.kind}] ${b.payload.title}`).join('; ')}. get_broadcasts has the details.`);
+        parts.push(`Active platform notices (${notices.length}): ${notices.slice(0, 3).map(b => `[${b.payload.kind}] ${b.payload.title}`).join('; ')}. "tendril guide notices" has the details.`);
       }
-      if (channel?.active.length) parts.push(`Verified release notices (${channel.active.length}${channel.stale ? ', cached and stale' : ''}). get_broadcasts has the details.`);
+      if (channel?.active.length) parts.push(`Verified release notices (${channel.active.length}${channel.stale ? ', cached and stale' : ''}). "tendril guide notices" has the details.`);
       const advisoryNote = parts.length ? ' ' + parts.join(' ') : '';
       return result(id, {
         protocolVersion: supported.includes(String(params.protocolVersion)) ? params.protocolVersion : PROTOCOL,
@@ -932,8 +767,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     });
     if (method === 'ping') return result(id, {});
     if (method === 'tools/list') {
-      // Tools that need a primitive the page log does not offer yet are not advertised, and the command tools not before this server runs a page's shell
-      return complete({ tools: tools.filter(item => (!COMMAND_TOOLS.has(item.name) || env.SHELL_RUNNER !== undefined) && !COMMAND_ONLY.has(item.name) && toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
+      return complete({ tools: tools.filter(item => toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)))
         .map(({ scope, ...item }) => item) });
     }
     if (method === 'resources/list') {
@@ -1043,7 +877,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         page,
         schemaOf: name => {
           const item = tools.find(at => at.name === name);
-          return item && !hostedToolUnported(name) && !toolWithheld(name, who.client) ? item.inputSchema : null;
+          return item && !toolWithheld(name, who.client) ? item.inputSchema : null;
         },
         call: async (name, given) => {
           await admitMcpGrant(env, who.grant);
@@ -1206,13 +1040,11 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       }
       if (selected.name === 'open_tendriller_inbox') {
         const { applications } = await listConnected(env, principal.account, principal.grant, null);
-        const requestedAppId = args.applicationId === undefined ? null : string(args.applicationId, 64, APP_ID);
-        const selectedApplicationId = requestedAppId ?? (applications[0] as { applicationId?: string } | undefined)?.applicationId ?? null;
+        const selected = args.page === undefined ? applications[0] ?? null : await commandPage(env, principal, args.page), selectedApplicationId = selected?.applicationId ?? null;
         let feed: unknown = null;
-        if (selectedApplicationId && principal.scopes.includes('applications:read')) {
+        if (selected && principal.scopes.includes('applications:read')) {
           try {
-            const connected = await resolveConnection(env, principal.account, principal.grant, selectedApplicationId);
-            const res = await pageMcpRequest(env, connected.pageId, req, principal, selectedApplicationId, 'agent_feed', {});
+            const res = await pageMcpRequest(env, selected.pageId, req, principal, selected.applicationId, 'agent_feed', {});
             feed = res.value;
           } catch { /* Plain-text inbox summary still lists connected apps cleanly */ }
         }
@@ -1220,7 +1052,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           serviceOrigin: config.issuer,
           uiResourceUri: MCP_APP_INBOX_URI,
           applications,
-          selectedApplicationId,
+          selectedPage: selected?.pageId ?? null,
           ...(feed !== null ? { feed } : {}),
         }, modern));
       }
@@ -1233,82 +1065,12 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       if (selected.name === 'invoke_external_connection') {
         return complete(toolResult(await mcpInvokeExternalConnection(env, principal.account, principal.grant, principal.wrapPublicKey, principal.wrapPrivateKey, args)));
       }
-      if (selected.name === 'query_multiple_applications') {
-        const rawTargets = Array.isArray(args.targets) ? args.targets : [];
-        if (!rawTargets.length || rawTargets.length > 8) {
-          throw new HttpError(400, 'invalid_arguments', 'Supply 1..8 query targets.');
-        }
-        const ac = new AbortController();
-        const timer = setTimeout(() => ac.abort(new Error('FEDERATED_QUERY_TIMEOUT')), 25_000);
-        const signal = AbortSignal.any([req.signal, ac.signal]);
-        const bounded = new Request(req.url, { signal });
-        try {
-          const results = await Promise.all(rawTargets.map(async (rawTarget: unknown) => {
-            try {
-              const target = fields(rawTarget, ['applicationId', 'query', 'input', 'sql', 'params', 'topic', 'format'], ['applicationId']);
-              const appId = string(target.applicationId, 64, APP_ID);
-              const connectedTarget = await resolveConnection(env, principal.account, principal.grant, appId);
-              if (typeof target.sql === 'string') {
-                const { value } = await pageMcpRequest(env, connectedTarget.pageId, bounded, principal, appId, 'query_sql', target);
-                return { applicationId: appId, ok: true, value };
-              }
-              if (typeof target.query === 'string') {
-                const { value } = await pageMcpRequest(env, connectedTarget.pageId, bounded, principal, appId, 'query_application', {
-                  query: target.query,
-                  input: target.input ?? null,
-                });
-                return { applicationId: appId, ok: true, value };
-              }
-              throw new HttpError(400, 'invalid_arguments', 'Each target requires either "query" or "sql".');
-            } catch (error) {
-              const expected = error instanceof HttpError;
-              const targetId = isPlainObject(rawTarget) && typeof rawTarget.applicationId === 'string' ? rawTarget.applicationId : '';
-              return {
-                applicationId: targetId,
-                ok: false,
-                error: {
-                  code: expected ? error.code : 'mcp_unavailable',
-                  message: expected ? error.message : 'Query failed',
-                  ...extractQuotaFields(error),
-                },
-              };
-            }
-          }));
-          return complete(toolResult({
-            results,
-            succeeded: results.filter(r => r.ok).length,
-            failed: results.filter(r => !r.ok).length,
-          }, modern));
-        } finally {
-          clearTimeout(timer);
-        }
-      }
       if (selected.name === WAIT_TOOL) {
         const answer = await startWait(env, req, principal, args, clientOffersTasks(modern, _meta));
         return answer.resultType === 'task' ? result(id, answer) : complete(answer);
       }
       const applicationId = string(args.applicationId, 64, APP_ID);
       const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
-      if (selected.name === 'agent_message') {
-        const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
-        const { _listen, _text, ...posted } = value as AgentMessageValue;
-        if (!_listen) return complete(toolResult(posted, modern, _text));
-        const page = pageLabel(_listen.name, _listen.pageId);
-        if (args.timeoutSeconds === undefined && clientOffersTasks(modern, _meta) && waitTasksAvailable(env)) {
-          return result(id, await waitTask(env, principal, _listen, `Message posted; waiting for the next message on page ${page}.`));
-        }
-        try {
-          const waited = await listen(env, req, principal, applicationId, _listen, args.timeoutSeconds, { messages: true });
-          const outcome = listenOutcome({ waited, messages: waited.messages ?? [], pageLabel: page, targetArg: `applicationId: "${applicationId}"`, plain: true });
-          return complete(toolResult({ ...posted, listened: true, listen: { ...outcome.listen, applicationId } }, modern,
-            formatReplyWithListen({ sentSummary: _listen.sentSummary, listenText: outcome.listenText })));
-        } catch (error) {
-          // The message is posted whatever becomes of the listening: an error here would have it sent twice
-          console.error('Listening after a posted message failed', error);
-          return complete(toolResult({ ...posted, listened: false }, modern,
-            formatReplyWithoutListen({ sentSummary: _listen.sentSummary, waitTool: WAIT_TOOL })));
-        }
-      }
       const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
       if (isPlainObject(value) && typeof value._text === 'string') {
         const { _text, ...clean } = value;
@@ -1316,7 +1078,10 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       }
       return complete(toolResult(value, modern));
     };
-    if (method === 'tools/call') return await callTool(params);
+    if (method === 'tools/call') {
+      if (typeof params.name !== 'string' || !toolListed(params.name, principal?.client ?? null)) throw new HttpError(404, 'unknown_tool', notATool(String(params.name)));
+      return await callTool(params);
+    }
 
     throw new HttpError(404, 'method_not_found', 'Unknown MCP method', { rpcCode: -32601 });
   } catch (error) {

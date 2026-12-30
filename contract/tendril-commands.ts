@@ -93,7 +93,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'data signal', does: 'change', tool: 'page_signal', takes: ['topic', 'message'], about: 'Send a live message to who has the page open now. The message is JSON, and nothing keeps it.' },
 
   { name: 'chat read', does: 'read', tool: 'agent_feed', about: 'Read the page’s chat and what its agents wrote each other.' },
-  { name: 'chat send', does: 'change', tool: 'agent_message', takes: ['text'], sends: { listenAfter: false }, about: 'Post in the page’s chat; --channel agents for its agents only, --in-reply-to <author>:<operation> to answer a message.' },
+  { name: 'chat send', does: 'change', tool: 'agent_message', takes: ['text'], about: 'Post in the page’s chat; --channel agents for its agents only, --in-reply-to <author>:<operation> to answer a message.' },
   { name: 'chat status', does: 'change', tool: 'announce_presence', takes: ['label', 'summary?'], about: 'Show people on the page what you are doing.' },
   { name: 'people list', does: 'read', tool: 'page_people', about: 'List who is on the page and in what role, who waits to be let in, and who may read and write without an invite.' },
   { name: 'people agents', does: 'read', tool: 'agents_list', about: 'List the page’s agents.' },
@@ -172,6 +172,17 @@ export function namedCommand(words: readonly string[]): { command: TendrilComman
     if (command) return { command, rest: words.slice(count) };
   }
   return null;
+}
+
+/** The line that has `tendril` do `tool` with these arguments, and the kind of tool to send it with; null where no command does that. */
+export function commandLineFor(tool: string, args: Readonly<Record<string, unknown>>): { readonly does: CommandKind; readonly line: string } | null {
+  const command = TENDRIL_COMMANDS.find(({ tool: name, sends = {}, takes = [], fields }) => name === tool && !fields
+    && Object.entries(sends).every(([key, value]) => args[key] === undefined || args[key] === value || takes.some(at => at.replace('?', '') === key)));
+  if (!command) return null;
+  const flags = Object.entries(args).filter(([key, value]) => value !== undefined && command.sends?.[key] !== value)
+    .map(([key, value]) => ` --${kebab(key)}='${(typeof value === 'string' ? value : JSON.stringify(value)).replaceAll('\'', '\'\\\'\'')}'`);
+  const widens = Object.entries(command.manages ?? {}).some(([key, value]) => args[key] === value);
+  return { does: widens ? 'manage' : command.does, line: `tendril ${command.name}${flags.join('')}` };
 }
 
 /** What a tool answered, as a command prints it: a file as it is, and anything else as JSON. */

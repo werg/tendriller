@@ -100,10 +100,10 @@ test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC -> /oauth/connections rev
     const tools = await mcpCall(2, 'tools/list');
     expect(tools.status).toBe(200);
     const toolNames = (tools.body?.result?.tools ?? []).map((t: { name: string }) => t.name);
-    expect(toolNames).toContain('list_pages');
+    expect(toolNames).toContain('read');
     expect(toolNames).toContain('tendril_guide');
 
-    const listed = await mcpCall(3, 'tools/call', { name: 'list_pages', arguments: {} });
+    const listed = await mcpCall(3, 'tools/call', { name: 'read', arguments: { command: 'tendril page list' } });
     expect(listed.status).toBe(200);
     expect(listed.body?.result?.isError).not.toBe(true);
 
@@ -121,7 +121,7 @@ test('OAuth 2.1 consent -> PKCE token -> /mcp JSON-RPC -> /oauth/connections rev
     await page.getByRole('button', { name: 'Revoke authorization' }).first().click();
     await expect(page.locator('body')).toContainText('Revoked or expired');
 
-    const afterRevoke = await mcpCall(4, 'tools/call', { name: 'list_pages', arguments: {} });
+    const afterRevoke = await mcpCall(4, 'tools/call', { name: 'read', arguments: { command: 'tendril page list' } });
     expect(afterRevoke.status).toBe(401);
   } finally {
     await ctx.close();

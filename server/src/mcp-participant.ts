@@ -33,7 +33,7 @@ import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '..
 import { findOsTopic } from '../../contract/sandbox-tools.ts';
 import { isSandboxMcpTool } from '../../contract/sandbox-mcp.ts';
 import { changeEventSubscription } from './mcp-events';
-import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
+import { mcpOAuth, REQUEST_LIMIT, requireScope, string, type McpPrincipal } from './mcp-shared';
 import { heldSignals, pageLogId, pageLogParanoid, serveSettledReleases } from './log-service';
 import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
@@ -43,11 +43,11 @@ import type { Tendril } from './tendril';
 import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
 import { cancelOwnerWait, checkOwnerWait, pageLabel, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
 import { isOwnedWait, OWNED_WAIT_SCOPE, ownedWaitRequest } from './mcp-owned-wait';
-import { extractNewFeedMessages, formatReplyWithoutListen, shouldListenAfter, type IncomingFeedMessage } from '../../contract/agent-listen.ts';
+import { extractNewFeedMessages, type IncomingFeedMessage } from '../../contract/agent-listen.ts';
 import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
-import { PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { MAX_LINE, NO_SHELL, type ShellInput } from '../../contract/command-line.ts';
+import { TENDRIL_COMMANDS } from '../../contract/tendril-commands.ts';
 import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
 import { accessOf, declared, isRaw, runPageOperation, type PageHost } from '../../contract/page-operations.ts';
 import { checkPageSource, readPageSource } from './shell/page-check';
@@ -55,7 +55,7 @@ import { buildRelease, pageHearing, publicationBranch, publishRelease, releaseBa
 import { publishingHost, readConfiguration, releaseUrl, requirePublishingAllowed } from './publishing-host';
 import { templateFiles } from '../../contract/page-template.ts';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
-import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
+import { hostedCallError, namedError, onlyHere, readsBehind } from './mcp-programs';
 
 interface McpConnectionRow {
   grant_id: string;
@@ -211,6 +211,8 @@ function committedManifest(patch: unknown): Record<string, unknown> | null {
   try { const read: unknown = JSON.parse(String(text)); return isPlainObject(read) ? read : null; } catch { return null; }
 }
 
+
+const commandsFor = (tools: readonly string[]): string[] => TENDRIL_COMMANDS.filter(({ tool }) => tools.includes(tool)).map(({ name }) => name);
 
 export async function handlePageMcp(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {
   const m = req.method;
@@ -504,13 +506,14 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         ...(behind === null ? {} : { behind }),
         ...(definition ? {} : { definitionMissing: 'The page has not stated its commands and queries yet: open it once in the owner\'s browser, or run its agent.' }),
         computerRoutes: computer,
-        builtinTools: ['agents_list', 'agent_message', 'agent_feed', WAIT_TOOL,
+        // Commands of `tendril` that work here, by the operation behind each
+        tendrilCommands: commandsFor(['agents_list', 'agent_message', 'agent_feed',
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
           'inspect_application_operation',
           ...(rawAccessAllowed(caps, 'read') ? ['page_fs_read', 'page_notebook_read', 'desktop_snapshot', 'page_env_read', 'page_proc_debug'] : []),
           ...(rawAccessAllowed(caps, 'write') ? ['page_fs_write', 'page_notebook_run', 'page_tool_run', 'desktop_open_app', 'desktop_draw_excalidraw', 'page_env_write', 'desktop_install_app'] : []),
           ...(mayTakeBack && rawAccessAllowed(caps, 'write') ? ['sandbox_take_back_command'] : []),
-          ...new Set(computer.map(({ name }) => name))],
+          ...computer.map(({ name }) => name)]),
       },
     });
   }
@@ -555,34 +558,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     meterCall();
     const channel = params.channel === 'agents' ? 'agents' : 'chat';
     const expectReply = params.expectReply !== false;
-    const listen = caps.read && principal.scopes.includes('applications:read') && shouldListenAfter({
-      listenAfter: typeof params.listenAfter === 'boolean' ? params.listenAfter : undefined,
-      channel,
-      expectReply,
-    });
     const operationId = typeof params.operationId === 'string' && params.operationId.trim() ? string(params.operationId, 512) : crypto.randomUUID();
-    const preCursor = listen ? await startOwnerWait(t, {}) : null;
-    const posted = await t.serializeMcp(() => hosted(async page => {
-      const value = await runPageOperation(page, method, { ...params, operationId, expectReply });
-      if (!listen) return { value, postFeedKey: null };
-      const feed = await runPageOperation(page, 'agent_feed', {}).catch(() => null) as { value?: unknown } | null;
-      await runPageOperation(page, 'announce_presence', { label: conn.label || conn.handle || 'Agent', phase: 'listening', summary: 'Listening in Room Chat' }).catch(() => {});
-      return { value, postFeedKey: feed ? extractNewFeedMessages(feed.value, { selfKeys: [] }).latestKey : null };
-    }));
+    // A wait from here on hears whatever is written while the message is on its way
+    const after = caps.read && principal.scopes.includes('applications:read') ? (await startOwnerWait(t, {})).after : null;
+    const posted = await t.serializeMcp(() => hosted(page => runPageOperation(page, method, { ...params, operationId, expectReply })));
     notifyPageLogWrite(t);
-    const label = pageLabel(String(t.db.get<string>('name', '') ?? ''), t.tid);
-    const sentSummary = `Posted to ${channel} on ${label} (operationId: ${operationId}).`;
-    if (preCursor === null) {
-      return json({
-        value: {
-          ...posted.value,
-          listened: false,
-          _text: formatReplyWithoutListen({ sentSummary, waitTool: WAIT_TOOL }),
-        },
-      });
-    }
-    // The Worker listens (mcp-wait-hold.ts) and words the answer: this object is done
-    return json({ value: { ...posted.value, _listen: { ...preCursor, baselineKey: posted.postFeedKey, sentSummary } } });
+    return json({ value: after === null ? posted : { ...posted, after } });
   }
 
   if (method === 'page_check') {
@@ -675,13 +656,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }) });
     }, true));
   }
-  if (PROGRAM_TOOLS.has(method)) {
-    await checkGrant('applications:read');
-    requireRawAccess('read');
-    throw programToolError(method);
-  }
-  const unported = UNPORTED_TOOLS[method];
-  if (unported) throw new HttpError(409, 'mcp_tool_unported', `${unported} is not available on the page log yet; run it on a local peer (tendril mcp-stdio).`);
   const { applicationId: _applicationId, ...args } = params, access = accessOf(method, args);
   if (access === null) throw new HttpError(404, 'method_not_found');
   const writes = access === 'write';
@@ -790,7 +764,6 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
     });
   }
 
-  if (PROGRAM_TOOLS.has(method)) throw programToolError(method);
   const access = accessOf(method, rawParams);
   if (access === null) throw new HttpError(404, 'method_not_found', `Unknown cloud agent tool "${method}".`);
   const writes = access === 'write';

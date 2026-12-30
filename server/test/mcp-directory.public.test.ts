@@ -4,7 +4,7 @@ import { env } from 'cloudflare:workers';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { Env } from '../src/env';
 import { hostedMcpTools } from '../src/mcp-gateway';
-import { toolListed, toolWithheld } from '../src/mcp-tool-list';
+import { notATool, toolListed, toolWithheld } from '../src/mcp-tool-list';
 import { route } from '../src/router';
 
 const ISSUER = 'https://tendriller.dev', CLAUDE = 'https://claude.ai/oauth/mcp-oauth-client-metadata', CODE = 'https://claude.ai/oauth/claude-code-client-metadata';
@@ -28,7 +28,7 @@ const listed = async () => (await rpc('tools/list')).tools as Tool[];
 describe('the hosted MCP server keeps to the connector directory’s rules', () => {
   it('every tool has a title, a short name and one of the two hints', async () => {
     const tools = await listed();
-    expect(tools.length).toBeGreaterThan(50);
+    expect(tools.map(tool => tool.name).sort()).toEqual(['change', 'manage', 'open_tendriller_inbox', 'read', 'tendril_guide', 'wait_for_messages']);
     for (const tool of tools) {
       expect(tool.name.length, tool.name).toBeLessThanOrEqual(64);
       expect(tool.title, tool.name).toMatch(/^\p{Lu}.{4,}$/u);
@@ -37,14 +37,14 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
     }
     expect(new Set(tools.map(tool => tool.title)).size).toBe(tools.length);
     const byName = new Map(tools.map(tool => [tool.name, tool]));
-    expect(byName.get('page_fs_read')?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
-    expect(byName.get('page_fs_write')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
+    expect(byName.get('read')?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false, idempotentHint: true });
+    expect(byName.get('change')?.annotations).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
   });
 
   it('a tool is called repeatable only when a retry cannot be a second write', () => {
     const tools = hostedMcpTools as unknown as Tool[], hint = (name: string) => tools.find(tool => tool.name === name)!.annotations.idempotentHint;
     for (const tool of tools) if ('operationId' in tool.inputSchema.properties && !tool.inputSchema.required?.includes('operationId')) expect(tool.annotations.idempotentHint, tool.name).toBe(false);
-    for (const name of ['page_fs_write', 'page_vfs_write', 'page_proc_deliver', 'agent_message', 'page_fork_and_test']) expect(hint(name), name).toBe(false);
+    for (const name of ['page_fs_write', 'page_vfs_write', 'page_proc_deliver', 'agent_message', 'change', 'manage']) expect(hint(name), name).toBe(false);
     for (const name of ['source_commit', 'call_application_command', 'archive_page', 'page_fs_read']) expect(hint(name), name).toBe(true);
   });
 
@@ -70,14 +70,14 @@ describe('the hosted MCP server keeps to the connector directory’s rules', () 
     for (const [what, text] of [['instructions', instructions], ...(await listed()).map(tool => [tool.name, tool.description])]) expect(text, String(what)).not.toMatch(steering);
   });
 
-  it('Claude can call what it is shown and nothing else; non-Claude clients can use external connections', () => {
-    for (const client of [CLAUDE, CODE]) for (const { name } of hostedMcpTools) expect(toolWithheld(name, client) === null, name).toBe(toolListed(name, client));
+  it('an operation is a command and no tool of its own, and Claude has no command for another company’s service', async () => {
+    for (const client of [CLAUDE, CODE, CHATGPT]) {
+      expect(hostedMcpTools.map(tool => tool.name).filter(name => toolListed(name, client)).sort())
+        .toEqual(['change', ...(client === CHATGPT ? ['get_profile'] : []), 'manage', 'open_tendriller_inbox', 'read', 'tendril_guide', 'wait_for_messages']);
+    }
     expect(toolWithheld('invoke_external_connection', CLAUDE)).toContain('not offered to Claude');
     expect(toolWithheld('invoke_external_connection', CHATGPT)).toBeNull();
-    expect(toolListed('invoke_external_connection', CHATGPT)).toBe(true);
-    for (const canonical of ['page_fs_read', 'page_fs_write', 'page_notebook_read', 'page_notebook_run', 'page_env_read', 'page_env_write', 'account_actions_read', 'account_action_run']) {
-      expect(hostedMcpTools.map(tool => tool.name)).toContain(canonical);
-    }
+    expect(notATool('query_sql')).toContain('`tendril data sql` with the read tool');
   });
 
   it('an answer carries what was asked for, not keys, other documents or instructions', async () => {

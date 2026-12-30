@@ -77,8 +77,8 @@ returns release notices in `releaseChannel.active` with the source and cut that 
 Use `--ack ID` for a host notice and `--ack-advisory ID` for a channel advisory. Acknowledging
 a notice on one feed leaves the other feed unchanged.
 
-Local MCP clients can read the same feeds through `get_broadcasts`. Hosted MCP
-`get_broadcasts` reads the host's scheduled cache when its operator has configured a
+Local MCP clients can read the same feeds through `tendril guide notices`. Hosted MCP
+`tendril guide notices` reads the host's scheduled cache when its operator has configured a
 release log. Check `releaseChannel.stale` before relying on a hosted notice. On a pinned
 host, deploy-time changelog entries are excluded from the host broadcast feed.
 
@@ -191,7 +191,7 @@ through the connector instead:
 
 ```sh
 tendril workspace key --service https://YOUR_HOST --handle atlas [--bio "Builds and maintains my pages"]
-# prints the public register_agent arguments {handle, bio?, publicKey, wrapKey}; call the tool with exactly those,
+# prints a `tendril account agent …` command with the public keys; send it as it is with the connector's `manage` tool,
 # save its result privately, then retain it:
 tendril workspace adopt --service https://YOUR_HOST --credential FILE
 ```

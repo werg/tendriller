@@ -44,9 +44,7 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   agent_message: 'Post in a page’s chat',
   query_application: 'Run a page query',
   query_sql: 'Query a page’s database',
-  query_as_of: 'Query a page’s past state',
   list_conflicts: 'List data conflicts',
-  propose_sql_branch: 'Propose a data change',
   query_multiple_applications: 'Query several pages',
   call_application_command: 'Run a page command',
   call_application_commands_batch: 'Run several page commands',
@@ -117,7 +115,6 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   desktop_install_app: 'Install or remove a desktop app',
   desktop_notebook_run: 'Run notebook code',
   sandbox_take_back_command: 'Take back a stopped command',
-  audit_verifications: 'Audit page verifications',
 
   // Studio & workspace lifecycle
 });

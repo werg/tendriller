@@ -4,8 +4,7 @@ import { refusal } from '../src/mcp-errors';
 import { TENDRIL_COMMANDS, type CommandKind } from '../../contract/tendril-commands.ts';
 import { HttpError } from '../src/http';
 import { COMMAND_TOOLS, runCommandLine, type CommandHost } from '../../contract/command-line.ts';
-import { hostedMcpTools, hostedToolUnported } from '../src/mcp-gateway';
-import { toolListed } from '../src/mcp-tool-list';
+import { hostedMcpTools } from '../src/mcp-gateway';
 
 const schemaOf = (name: string) => hostedMcpTools.find(tool => tool.name === name)?.inputSchema ?? null;
 
@@ -148,13 +147,12 @@ describe('the table of tendril commands', () => {
       const properties = Object.keys(fields ?? at!.inputSchema.properties);
       for (const field of [...takes.map(field => field.replace('?', '')), ...Object.keys(sends)]) expect(properties, `${name} ${field}`).toContain(field);
     }
-    // Every listed tool can be reached by a command, or says why not
+    // Every operation can be reached by a command, or says why not
     const LEFT: Record<string, string> = {
       wait_for_messages: 'a tool of its own: a client may hold it open', open_tendriller_inbox: 'a tool of its own: it shows a view',
-      query_multiple_applications: 'one line for each page',
       page_vfs_read: 'the shell reads files', page_vfs_tree: 'the shell lists files', page_vfs_write: 'the shell writes files',
     };
-    expect(hostedMcpTools.filter(({ name }) => !COMMAND_TOOLS.has(name) && !hostedToolUnported(name) && toolListed(name, 'https://claude.ai/x') && !TENDRIL_COMMANDS.some(at => at.tool === name) && !LEFT[name])
+    expect(hostedMcpTools.filter(({ name }) => !COMMAND_TOOLS.has(name) && !TENDRIL_COMMANDS.some(at => at.tool === name) && !LEFT[name])
       .map(({ name }) => name)).toEqual([]);
     for (const name of COMMAND_TOOLS) expect(tools.get(name)?.annotations.readOnlyHint, name).toBe(name === 'read');
     // A line that writes does so anew each time it is sent

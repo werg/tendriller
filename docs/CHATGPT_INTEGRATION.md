@@ -27,8 +27,8 @@ app's hosted MCP connection, request `topic: "connect"`. The tool returns the ac
 maintained documents and same-origin links without needing a separate browsing
 tool. [MCP agent workflow](MCP_AGENT_GUIDE.md)
 
-An empty `list_tendrils` means no **assistant-connected** apps for this account,
-not a missing plugin. A page made with `create_page` is open to this and every other
+An empty `tendril page connected` means no **assistant-connected** apps for this account,
+not a missing plugin. A page made with `tendril page new` is open to this and every other
 assistant of the account. For other pages the owner chooses at sign-in, or later at
 `/oauth/connections`, between all their pages and the ones they pick. Check the
 agent's Node/process capabilities and name a concrete handoff when unavailable.
@@ -51,7 +51,7 @@ in and opens the page:** finish receiver admission, initialize the inbox
 checkpoint once, activate the authorized route and verify a fresh event. If
 first sign-in is still pending, tell the user that the page is published but
 agent receipt is not yet active. With no scheduler, use an authorized
-`read_application_events` / `agent_feed` or the retained native inbox from a
+`tendril data events` / `tendril chat read` or the retained native inbox from a
 user-started turn; where supported, `open_tendriller_inbox` offers **Handle in
 this chat**. It is not a background listener.
 
@@ -243,7 +243,7 @@ connection and approves what to share for each application.
    for review. [OpenAI's OAuth options](https://developers.openai.com/plugins/build/auth#client-registration)
 4. Review the connection notice, select **I understand and want to continue**
    if you agree, and select **Create as a plugin**. Check that ChatGPT discovers
-   tools such as `list_tendrils` and `describe_application`. Install the plugin
+   tools such as `tendril page connected` and `tendril page show`. Install the plugin
    if ChatGPT shows an **Install** button. [ChatGPT Plugins](https://chatgpt.com/plugins)
 
 ## Link and verify
@@ -262,7 +262,7 @@ connection and approves what to share for each application.
    updates, approve one harmless test change and verify the resulting value
    appears on the Tendriller page.
 4. Trigger one distinct event in the app, then ask “Read new events from my
-   Tendriller app.” ChatGPT calls `read_application_events` during that turn.
+   Tendriller app.” ChatGPT calls `tendril data events` during that turn.
    Tendriller sends nothing to a chat on its own; see
    [Interaction options](#interaction-options).
 
@@ -288,7 +288,7 @@ If the web attempt fails, stop retrying and identify the first failing step:
 | --- | --- |
 | ChatGPT never opened Tendriller sign-in | Confirm the selected account, workspace and installed plugin. If the reconnect action is absent or still gives a browser error, record that ChatGPT-side error; do not treat it as a Tendriller OAuth error. |
 | Tendriller sign-in, consent or the return to ChatGPT | Record the exact error shown there. For an explicit OAuth error, check the installed custom entry's actual MCP URL and compare its client settings and requested scopes with that endpoint's public resource metadata. |
-| ChatGPT reports that the account is linked | Call `list_tendrils` in the intended Dot. An empty list means no apps are shared with that connection; use [app connections](https://tendriller.dev/connections) on the selected host to approve only the needed reads. If an app is listed, verify one permitted query without writing data. |
+| ChatGPT reports that the account is linked | Call `tendril page connected` in the intended Dot. An empty list means no apps are shared with that connection; use [app connections](https://tendriller.dev/connections) on the selected host to approve only the needed reads. If an app is listed, verify one permitted query without writing data. |
 
 For a custom connector, its display name does not identify its server or tool
 version. Check the URL saved for the installed entry. For the canonical
@@ -385,7 +385,7 @@ workspace plugin do not create a directory listing.
 | A call returns `wrap_key_required` | The bearer token lacks the key-unwrapping secret. Re-authorize the ChatGPT connection, then reconnect the page if its roster no longer lists the hosted identity. [Hosted participant](CLOUDFLARE_ASSISTANT.md) |
 | The Android reconnect card fails (“Couldn't reconnect. Try again.”) | [Recover a failed reconnect](#recover-a-failed-reconnect): retry once on desktop ChatGPT, then identify the first failing step. |
 | ChatGPT's tool list differs from the server's, or OAuth returns `invalid_scope` | [Verify the current MCP connection](#verify-the-current-mcp-connection) before refreshing the plugin or reconnecting the account. |
-| No chat turn starts after an app event | Hosted MCP does not start chat turns. Call `read_application_events` during a turn, or qualify another [conversation delivery route](CONVERSATION_DELIVERY.md). |
+| No chat turn starts after an app event | Hosted MCP does not start chat turns. Call `tendril data events` during a turn, or qualify another [conversation delivery route](CONVERSATION_DELIVERY.md). |
 | Page requests to an agent remain unanswered | Check the actual request worker, its consumer/topic presence filter, retained pending requests and host admission. Stop advertising the assistant when that worker stops; transport connectivity is insufficient. [Worker presence](AGENT_REQUESTS.md) |
 
 ### Verify the current MCP connection
@@ -405,7 +405,7 @@ workspace plugin do not create a directory listing.
    client before retrying instead of requesting the old scope. If it does
    advertise the scope but rejects it for your client, ask the operator to
    check that client's registration.
-3. Verify with a harmless authenticated action, such as `list_tendrils`, then
+3. Verify with a harmless authenticated action, such as `tendril page connected`, then
    check the app's separate access grant if it is missing. Refreshing or
    reconnecting cannot restore a retired capability. For example, the scope
    `events:subscribe` is retired: a grant that still shows it proves nothing
@@ -436,9 +436,9 @@ separate evidence.
 
 | What you want to do | Route |
 | --- | --- |
-| Read or change an app from a tool-capable chat | Call `list_tendrils`, `describe_application` and the authorized query or command tool |
-| Catch up on app activity in a chat | Ask it to use `read_application_events`, retaining its cursor for the next turn; `agent_feed` shows page messages with receipts and replies |
-| Keep connected pages and their `agent_feed` in view | Call `open_tendriller_inbox`. An MCP Apps host renders a card whose **Handle in this chat** button sends a follow-up message on an explicit click; other hosts get a text summary |
+| Read or change an app from a tool-capable chat | Call `tendril page connected`, `tendril page show` and the authorized query or command tool |
+| Catch up on app activity in a chat | Ask it to use `tendril data events`, retaining its cursor for the next turn; `tendril chat read` shows page messages with receipts and replies |
+| Keep connected pages and their `tendril chat read` in view | Call `open_tendriller_inbox`. An MCP Apps host renders a card whose **Handle in this chat** button sends a follow-up message on an explicit click; other hosts get a text summary |
 | Have a page's requests reach an existing conversation | A request worker plus a qualified receiver; see [same-conversation delivery](CONVERSATION_DELIVERY.md) |
 | Connect an agent with its own execution loop | Use the same [public native session tools](AGENT_DELIVERY.md) |
 
@@ -455,7 +455,7 @@ ask it to watch the page. It subscribes to `page.message`
 with the page's `applicationId`. When a person writes a message that names it, or
 names nobody on a page where it is the primary agent, ChatGPT is woken in the
 subscribed chat. The event says only that there is something to read. ChatGPT reads
-it with `agent_feed` and answers with `agent_message`.
+it with `tendril chat read` and answers with `tendril chat send`.
 
 - With central access off, the host cannot read messages, so any write by a person
   wakes it.
@@ -475,17 +475,17 @@ The ChatGPT client links the account using the host's
 connection controls its allowed operations. The hosted participant executes them
 under the page's Chronolog membership.
 
-- `list_tendrils` lists enabled connections for the linked account.
-- `describe_application` returns the approved schemas, the page's agent roster and primary-agent status.
-- `query_application` returns the declared query's result and its revision.
-- `call_application_command` requires an operation ID. Keep that ID and every
+- `tendril page connected` lists enabled connections for the linked account.
+- `tendril page show` returns the approved schemas, the page's agent roster and primary-agent status.
+- `tendril data query` returns the declared query's result and its revision.
+- `tendril data run` requires an operation ID. Keep that ID and every
   argument unchanged after a timeout or uncertain result. A saved attempt can
   still be awaiting a materialized outcome. Query current state to check it.
   An uncertain write stays bound to its original Chronolog signer.
-- `read_application_events` reads what happened on the page during the current
+- `tendril data events` reads what happened on the page during the current
   turn: its final commands, then the ones not final yet (`final: false`), with
   author, time, topic, command, input, outcome and `final`.
-  `agent_feed` shows messages with their receipts and replies.
+  `tendril chat read` shows messages with their receipts and replies.
   `open_tendriller_inbox` shows connected pages and their feed in a card where
   the host supports MCP Apps, or as text elsewhere.
 
@@ -495,7 +495,7 @@ materialized result (revisable until finalized) are separate states.
 
 ## Event catch-up and revision
 
-`read_application_events` takes the `applicationId` and optional `topics`,
+`tendril data events` takes the `applicationId` and optional `topics`,
 `cursor` and `limit` (1 to 256). It returns `events` (one per command part:
 final commands in authored order, then, once caught up, the commands not final
 yet with `final: false`), `cursor` and `more`. A not-yet-final event appears

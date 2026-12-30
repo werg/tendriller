@@ -177,7 +177,7 @@ Use `--sandbox=false` for a compatibility `esbuild` build, or MCP `engine: "sdk"
 ### Release provenance and drift
 
 > **On the page log** (every new page), a release does not name a derivation yet: `source publish`
-> builds and publishes the commit, and `source_publication` reports the served tree with
+> builds and publishes the commit, and `tendril page releases` reports the served tree with
 > `reason: 'no_derivation'` and `drift: null`. What follows describes the provenance that
 > returns once derivations and builder claims are on the log.
 
@@ -196,10 +196,10 @@ On a private page the `source` input is salted under the source key group's curr
 the public derivation node names no private tree; members re-derive it by passing the tree's
 files to `createPageBuildRunner({ readSource })`. The other inputs (`deps`, `lock`) are public:
 the built page code contains them anyway. Anyone who rebuilds the tree differently can challenge
-the claim in `$builders` (its `claim`, `challenge`, `vote`, `reopen` and `pardon` commands; read its policy and
-challenges with the `page_builders` tool). The CLI has no `builders` command.
+the claim in `$builders` (its `claim`, `challenge`, `vote`, `reopen` and `pardon` commands; see
+[verified compute](WASM_OS_INTEGRATION.md#opt-into-verified-compute-on-a-public-page)). The CLI has no `builders` command.
 
-`tendril source status <slug>` (and the `source_publication` tool) compares the served release's
+`tendril source status <slug>` compares the served release's
 source tree with `ref` (default HEAD): `drift: true` means the branch moved since the last publish.
 In code: `createSourceRepo(session).derivation({ ref, fn, params, inputs })` and
 `.publication({ ref })`.
@@ -276,7 +276,7 @@ it on its own: call it from a schedule or an agent. An update changes source; pu
 
 Limits: 16 upstreams in one page and 32 with theirs, 4 deep; 8,192 files and 64 MiB for each version.
 
-Hosted MCP has the same operations as the `source_upstream*` tools. In a page,
+Hosted MCP has the same as `tendril source upstream list`, `files`, `add`, `update` and `remove`. In a page,
 call `session.extensions.call('upstreams.list', [{ check: true }])`, `upstreams.files`, `upstreams.add`,
 `upstreams.update` and `upstreams.remove` with the same arguments. A public page's commit objects are
 at `GET <page>/_tendril/log/source-commit?sha=<commit>`; a private page answers 404.
@@ -347,7 +347,7 @@ Source publishes of standard bundled builds default to encrypted on private logs
 
 - **Public layer (the log's public `release`):** Generic preloaded boot shell (`index.html`, `shell.mjs`), generic Worker (`worker.mjs` + QuickJS/SQLite WASM with **zero** `domain.mjs` / schemas), and preloaded shared runtime chunks (`@tendriller/kit`, `@chronolog/peer-session/browser`, `@tendriller/core/browser-owner`, plus optional `sharedDependencies`). Optionally add opt-in `publicBranding` (`{ title, icon, themeColor }`) and `publicAssets` (such as PWA icons/manifests); in **Paranoid Mode**, `publicBranding` and `publicDependencies` are forced off automatically.
 - **Private release (encrypted `[<group>/]tendriller.releases` topic):** `app.html`, compact `app.mjs` (externalizing shared chunks via `<script type="importmap">` and auto-registering `domain.definition`), private CSS and private template `params`, each stored as the key group's private content on the page log (sealed under the group's epoch key, `content.put(..., { visibility: 'private', group })`, published as ciphertext CAS nodes). The release record (entry, CSS, params, tree root and each file's content reference) and encrypted branch routes/default branch live in the group's encrypted releases topic (program `tendriller/releases`, administrators only); the log keeps the ciphertext as long as the log keeps it. Members list and open releases through the `privatePub.list|open|readFile` owner extensions and decrypt inside the browser Worker (epoch keys never touch the main thread). Files over 512 KiB load lazily.
-- **Zero-leak encrypted invite & participant routing (`privatePub.route` / `privatePub.defaultBranch`):** On private pages, `tendril page invite <slug> --branch <name>`, `tendril source branch route`, `tendril source branch default`, MCP `source_route`, and `ensurePersonalBranch()` write `account:<id>`, `pk:<hex>`, `invite:<id>`, and `link:<id>` routes inside `tendriller.releases` instead of public authority registers. Branch names never reach the host; invitees automatically land on their prepared encrypted UI branch on sign-in with no `#~<branch>` fragment required.
+- **Zero-leak encrypted invite & participant routing (`privatePub.route` / `privatePub.defaultBranch`):** On private pages, `tendril page invite <slug> --branch <name>`, `tendril source branch route`, `tendril source branch default`, MCP `tendril source branch route`, and `ensurePersonalBranch()` write `account:<id>`, `pk:<hex>`, `invite:<id>`, and `link:<id>` routes inside `tendriller.releases` instead of public authority registers. Branch names never reach the host; invitees automatically land on their prepared encrypted UI branch on sign-in with no `#~<branch>` fragment required.
 - **Cryptographic branch confidentiality:** Publish a branch to a restricted Chronolog Key Group (`--group <groupId>`) without leaking the branch name or assets into the log's public releases:
 
 ```json
@@ -389,27 +389,27 @@ tendril source delete-branch <slug> old-preview
 
 ## 5. Git-less / remote agent DX (MCP `source_*` tools)
 
-Hosted MCP and `tendril source` dispatch through one tool table
-(`SOURCE_TOOLS` in `@tendriller/core/source-tools`), so names, schemas and behaviour match on every
+The hosted connector, `tendril mcp-stdio` and the CLI run the same operations
+(`SOURCE_TOOLS` in `@tendriller/core/source-tools`), so arguments and behaviour match on every
 surface:
 
-| Tool | Purpose |
+| Command | Purpose |
 | --- | --- |
-| `source_refs` | Branches, tags and `refs/conflicts/*`, paginated |
-| `source_branches` | Combined view of Git branches and the log's published branches, read policies, and routes |
-| `source_tree` | Files (path, mode, Git blob SHA, size) at `ref`, paginated |
-| `source_read` | One verified file at `ref` (UTF-8, or base64 for binary) |
-| `source_log` | Commit history from `ref`, newest first, paginated |
-| `source_diff` | Paths added, modified or deleted between `base` (default the first parent) and `head` |
-| `source_publication` | A branch's published release and the commit at `ref`; a release on the page log names no derivation yet, so it reports `reason: 'no_derivation'` and `drift: null` (`true` with source and no release) |
-| `source_commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
-| `source_delete_ref` | Delete a branch, tag, or resolved conflict ref |
-| `source_default_branch` | Read or change the repository's default branch |
-| `source_branch_policy` | Set a published branch's read policy, including `read.groups` |
-| `source_upstreams` | The public pages this one builds on; `check` asks each for a newer version ([Building on other pages](#building-on-other-pages)) |
-| `source_upstream_files` | The files those pages bring, or one of them |
-| `source_upstream_add`, `source_upstream_update`, `source_upstream_remove` | Build on a page, move to its newer version, or stop |
-| `source_route` | Route `account:` / `pk:` / `invite:` / `link:` targets to a branch at the page address, or clear the route |
+| `tendril source refs` | Branches, tags and `refs/conflicts/*`, paginated |
+| `tendril source branch list` | Combined view of Git branches and the log's published branches, read policies, and routes |
+| `tendril source tree` | Files (path, mode, Git blob SHA, size) at `ref`, paginated |
+| `tendril source read` | One verified file at `ref` (UTF-8, or base64 for binary) |
+| `tendril source log` | Commit history from `ref`, newest first, paginated |
+| `tendril source diff` | Paths added, modified or deleted between `base` (default the first parent) and `head` |
+| `tendril page releases` | A branch's published release and the commit at `ref`; a release on the page log names no derivation yet, so it reports `reason: 'no_derivation'` and `drift: null` (`true` with source and no release) |
+| `tendril source commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
+| `tendril source branch delete` | Delete a branch, tag, or resolved conflict ref |
+| `tendril source branch default` | Read or change the repository's default branch |
+| `tendril source branch access` | Set a published branch's read policy, including `read.groups` |
+| `tendril source upstream list` | The public pages this one builds on; `check` asks each for a newer version ([Building on other pages](#building-on-other-pages)) |
+| `tendril source upstream files` | The files those pages bring, or one of them |
+| `tendril source upstream add`, `update`, `remove` | Build on a page, move to its newer version, or stop |
+| `tendril source branch route` | Route `account:` / `pk:` / `invite:` / `link:` targets to a branch at the page address, or clear the route |
 
 On private pages the trees and files are private content under the page key. Hosted MCP serves
 the `source_*` tools over its log session: it reads private source once the page's keys have been

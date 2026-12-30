@@ -14,9 +14,6 @@ import { HttpError } from './http';
 const NO_PROGRAMS = /code generation disallowed/iu;
 const DEVICE = 'connect with the tendril CLI instead (`tendril mcp-stdio --url <page address>`, or `tendril join <page address>`), which runs programs on your own machine';
 
-export const programToolError = (name: string): HttpError =>
-  new HttpError(409, 'needs_own_device', `${name} runs a program of the page, and this address runs none: ${DEVICE}.`);
-
 /** A stop only this server has: every device of the page goes on past it, so nobody should take the command back. */
 export const onlyHere = (stop: Pick<StoppedCommand, 'details'>): boolean => NO_PROGRAMS.test(stop.details ?? '');
 

@@ -57,8 +57,8 @@ export function assistantSetup(origin: string, empty?: boolean) {
     conversationGuide: onboarding.documentation.conversation_delivery,
     starter: onboarding.starter,
     nextAction: empty === true
-      ? 'This assistant may use no page yet. Pages made with create_page are open to it at once. For the owner\'s other pages, ask them to choose "All my pages" for it at /oauth/connections, or to connect it on the page under Page options, Agents & MCP. tendril_guide says how to build an app.'
-      : 'describe_application shows what a page lets this assistant do. tendril_guide says how to build or connect one.',
+      ? 'This assistant may use no page yet. Pages it makes with `tendril page new` are open to it at once. For the owner\'s other pages, ask them to choose "All my pages" for it at /oauth/connections, or to connect it on the page under Page options, Agents & MCP. tendril_guide says how to build an app.'
+      : '`tendril page show` says what a page lets this assistant do. tendril_guide says how to build or connect one.',
   };
 }
 

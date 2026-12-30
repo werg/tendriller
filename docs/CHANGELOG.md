@@ -62,6 +62,38 @@ What to write instead:
 
 Reference: [/docs/tools/CLI.md](https://tendriller.dev/docs/tools/CLI.md)
 
+<a id="2026-12-30-hosted-connector-tools"></a>
+
+### 2026-12-30 · [Breaking] The hosted connector has six tools that take commands
+
+Core `0.3.0-rc.17` · Slug `2026-12-30-hosted-connector-tools` · Changelog only
+
+The connector at `/mcp` has `read`, `change`, `manage`, `wait_for_messages`, `tendril_guide` and `open_tendriller_inbox` in place of 66 tools. Everything else is a `tendril` command in the first three.
+
+An assistant in Claude, ChatGPT or another client now does with commands what it did with a tool for each operation. A command has the scopes, rights and limits that the tool had. `tendril help` lists the commands and `tendril help <command>` the arguments of one. A call of an old name answers with the command to send. ChatGPT also keeps `get_profile`, from which it reads the linked account.
+
+If your assistant has saved the old list, refresh the connector’s tools or connect it again.
+
+What to write instead of the old tools:
+
+| Before | Now |
+| --- | --- |
+| `list_tendrils`, `list_pages`, `describe_application` | `tendril page connected`, `page list`, `page show` |
+| `create_page`, `archive_page`, `restore_page`, `pin_page` | `tendril page new`, `archive`, `restore`, `pin` |
+| `query_application`, `query_sql`, `read_application_events`, `list_conflicts` | `tendril data query`, `sql`, `events`, `conflicts` |
+| `call_application_command`, `…_commands_batch`, `inspect_application_operation` | `tendril data run`, `load`, `operation` |
+| `agent_message`, `agent_feed`, `announce_presence` | `tendril chat send`, `read`, `status` |
+| `page_fs_*`, `page_vfs_*` | a line of shell, or `tendril file …` |
+| `page_env_*`, `page_notebook_*`, `page_proc_*`, `page_tool_run`, `desktop_*` | `tendril os …` |
+| `source_*` | `tendril source …` |
+| `register_agent` | the `tendril account agent …` command that `tendril workspace key` prints |
+| `account_actions_read`, `account_action_run`, `get_profile` | `tendril account actions`, `action`, `show` |
+| `get_broadcasts`, `report_feedback` | `tendril guide notices`, `feedback` |
+
+Two things changed with it. Sending a message no longer waits for the answer: call `wait_for_messages` with the `after` that `tendril chat send` prints. The tools take the page as `page`, by its id, and no `applicationId`. `query_multiple_applications` has no match: ask one page with each call.
+
+Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
+
 <a id="2026-12-30-few-mcp-tools"></a>
 
 ### 2026-12-30 · [Breaking] The local MCP server and public pages have a few tools that take commands
@@ -93,7 +125,7 @@ What to write instead of the old tools:
 | `page_devices`, `page_access`, `page_guests`, `page_moderate`, `device_*`, `account_*` | `tendril page devices`, `access`, `guests`, `ban`, `withdraw`, `approve`, `remove-device`, `remove-account`, `let-back-in` |
 | `get_broadcasts`, `get_changelog`, `report_feedback`, `notify_user` | `tendril broadcasts`, `changelog`, `feedback`, `notify` |
 
-Sending a message no longer waits for the answer: call `wait_for_messages` after it. It also hears what came before the wait began. Two tools have no match: `agent_ask` and `page_os_preview`. With them go the settings `TENDRIL_BUILD_STORE` and `TENDRIL_BUILD_MIRROR`. The hosted connector keeps its tools for now.
+Sending a message no longer waits for the answer: call `wait_for_messages` after it. It also hears what came before the wait began. Four tools have no match: `agent_ask`, `page_os_preview`, `page_builders` and `page_builder_decide`. A page or an agent program reads and writes `$builders` itself. With them go the settings `TENDRIL_BUILD_STORE` and `TENDRIL_BUILD_MIRROR`.
 
 Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
 

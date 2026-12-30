@@ -18,7 +18,7 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 | `vfs` | `app` (unified) | Shared demand-paged POSIX filesystem mounted at `/mnt` inside the shell (`/shared`, `/shared/app`, `/shared/apps`, `/shared/proposals`, `/system`) |
 | `wm` | `app` (unified) | Shared window roster, GUI app checkpoints (`saveGui`), Live Preview telemetry (`previewStatus`), VM theme/name (`desktopMeta`), installed GUI packages (`packages`), and forks |
 | `source` | `app` (unified) | Self-hosted `chronolog-source/v2` Git repository (~3 MiB lean UI source; 36 MiB static game packs externalized via `desktop-assets.mjs` → `/_tendril/assets/<sha256>/`) |
-| `db` | `app` (unified) | Shared SQLite topic (FTS5 + vector queries via `query_sql`, writable `sqlite3 /db/main.sqlite "INSERT ..."`, or Files `/db` SQL runner) |
+| `db` | `app` (unified) | Shared SQLite topic (FTS5 + vector queries via `tendril data sql`, writable `sqlite3 /db/main.sqlite "INSERT ..."`, or Files `/db` SQL runner) |
 | `proc-tree/<id>` | `app` (unified) | Interactive resumable processes (Python REPL, Notebook kernels, shell jobs, TUIs) supporting live `fork` & time-travel |
 | `os/journals` | `app` (unified) | Recent terminal command history & stdout/stderr receipts |
 | `browser` | `app` (unified) | Shared Browser window: who hosts, seats, the open page, every signed action on one live website and where its recorded contents are; empty when the host chose **Do not record** (reducer from `@chronolog/browser/domain`) |
@@ -53,7 +53,7 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
    - `installedPackages`, `registeredApps`, `/shared` files, and recent terminal output
    - `stopped`: commands the page waits at because a device could not finish them. While one is listed, no write applies (`FOLD_STOPPED`), and sending it again does not help. `next` says who can take it back. If you may, ask the people first, then run `tendril os take-back <factId> --confirmed`.
 4. **Say hello and stay listening in Room Chat:**
-   - **MCP:** `tendril chat send "Hello!"` in `change`, then `wait_for_messages`, which returns what people say next. Answer, and wait again. Before longer work, say that you are on it. When a wait times out, call it again right away. (On Hosted `/mcp`, `agent_message` posts and then waits by itself.)
+   - **MCP:** `tendril chat send "Hello!"` in `change`, then `wait_for_messages`, which returns what people say next. Answer, and wait again. Before longer work, say that you are on it. When a wait times out, call it again right away.
    - **CLI (`tendril listen`):** Say hello with `tendril chat send --from-handle <handle> "Hello!"`, then launch a non-daemon background waiter (`IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code):
      ```sh
      tendril listen <slug>

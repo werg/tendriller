@@ -1,5 +1,6 @@
 // Which pages a connected assistant may use without its owner opening each one (server/src/assistant-access.ts),
 // driven as the people and programs involved do it: the consent form, `/mcp`, the page's owner device and Home.
+import { asLine, readBack } from './as-line';
 import { env } from 'cloudflare:workers';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
@@ -71,8 +72,10 @@ async function connect(who: Person, access: 'all' | 'picked' | null, { client = 
     client_id: clientId, grant_type: 'authorization_code', resource: RESOURCE, redirect_uri: redirect, code: new URL(answer.headers.get('Location')!).searchParams.get('code')!, code_verifier: verifier }) })).json() as { access_token: string };
   const { sid } = JSON.parse(atob(issued.access_token.split('.')[1]!.replace(/-/g, '+').replace(/_/g, '/'))) as { sid: string };
   const tool: Assistant['tool'] = async (name, args = {}) => {
+    const asked = await asLine(name, args as Record<string, unknown>);
     const body = await (await call('/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + issued.access_token, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) })).json() as { result?: { isError?: boolean; structuredContent: any }; error?: object };
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: asked }) })).json() as { result?: { isError?: boolean; structuredContent: any }; error?: object };
+    if (body.result) body.result = readBack(asked, body.result);
     const failed = body.error !== undefined || body.result?.isError === true;
     return { error: failed ? JSON.stringify(body) : null, value: body.result?.structuredContent };
   };
@@ -223,7 +226,7 @@ describe('a page an assistant made', () => {
     const started = await start({ params: { rows: 5 } });
     expect(started.error).toBeNull();
     expect(started.value).toMatchObject({ template: 'list', files: expect.arrayContaining(['index.html', 'origin.json']), commitSha: expect.any(String) });
-    const origin = readOrigin((await a.tool('source_read', { applicationId, path: 'origin.json' })).value.content);
+    const origin = readOrigin(JSON.stringify((await a.tool('source_read', { applicationId, path: 'origin.json' })).value));
     expect(origin).toEqual({ template: { name: 'list', version: '1.2.0' }, params: { title: 'Shopping', rows: 5 } });
     expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
     expect((await start({})).error).toContain('page_has_source');
@@ -700,7 +703,7 @@ it('tells an assistant a reference, not the words of a fault of the service', as
     return typeof value === 'function' ? value.bind(db) : value;
   } }) } as Env;
   const request = new Request(ISSUER + '/mcp', { method: 'POST', headers: { Authorization: 'Bearer ' + a.token, 'Content-Type': 'application/json', 'CF-Connecting-IP': '198.19.0.1' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_tendrils', arguments: {} } }) });
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read', arguments: { command: 'tendril page connected' } } }) });
   const answer = await (await route(request, broken)).text();
   expect(answer).not.toContain('secret_column');
   expect(answer).toMatch(/Application connection unavailable \(reference [0-9a-f]{8}\)/u);

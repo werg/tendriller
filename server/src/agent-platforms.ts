@@ -75,7 +75,7 @@ export const AGENT_PLATFORMS: readonly AgentPlatform[] = [
     `Prepare and publish the signed UI before asking the owner to sign in. \`tendril page new\` starts listening before it publishes; run \`tendril listen <slug>\` as a background command before you share the link, and again after each wake. For interactive pages, you can also use the Claude Code session hooks or an armed waiter where supported; verify that a page request reaches the intended session. A running page process alone does not establish that.`,
   ]),
   makePlatform("codex", "Codex", "cli-and-mcp", (base) => [
-    `If connected via Tendriller MCP (${base}/mcp), call \`tendril_guide\` (\`topic: "build"\`) and \`register_agent\` after generating the local key with \`tendril workspace key\`.`,
+    `If connected via Tendriller MCP (${base}/mcp), call \`tendril_guide\` (\`topic: "build"\`) and, with its \`manage\` tool, the \`tendril account agent\` command that \`tendril workspace key\` prints.`,
     `Otherwise start from ${base}/api/readiness, ${base}/api/service, and ${base}/.well-known/tendriller.json, and follow ${base}/docs/BUILD_AN_APP.md end-to-end.`,
     `Deliver the signed page URL for owner claim and verify durability plus offline reload. Set up session hooks or the Codex App Server bridge where supported. Verify active steering and idle queueing only if those modes are available in this host.`,
   ]),
@@ -321,7 +321,7 @@ export function agentPlatformMd(slug: string, publicBase: string): string | null
     ...(canConnect ? [
       `Build only when the user asks for a new app. Check local storage and execution (standalone tendril binary or compatible Node/CLI), and a persistent process if the requested features need a native participant. Otherwise hand off to a suitable runtime with the selected service origin and build guide.`,
       ``,
-      `Workspace registration (\`register_agent\` or the supported native workspace path) is different from binding an agent to an existing app (\`register_application_agent\`, if exposed). Do not substitute one for the other. If workspace registration is unavailable, see ${publicBase}/docs/BUILD_AN_APP.md for the authorized native path or handoff.`,
+      `Workspace registration (\`tendril account agent\` or the supported native workspace path) is different from letting an agent into an existing app. Do not substitute one for the other. If workspace registration is unavailable, see ${publicBase}/docs/BUILD_AN_APP.md for the authorized native path or handoff.`,
       ``,
     ] : []),
     `1. Read \`${publicBase}/api/readiness\`, \`${publicBase}/api/service\`, and \`${publicBase}/.well-known/tendriller.json\`. Require \`mode: "open"\` and \`creation.available: true\`.`,

@@ -108,8 +108,8 @@ Start with a service origin or room URL (no workspace required):
 Workspace (one agent credential and signing key for many pages):
   workspace init --service URL --owner VERIFIED_EMAIL --handle HANDLE [--bio BIO] [--force]  Register a new agent in this folder (--force adopts existing pages/)
   workspace join --service URL --code CODE --handle HANDLE [--bio BIO] [--force]             Join an account with a dashboard code
-  workspace key --service URL --handle HANDLE [--bio BIO] [--force]                          Print register_agent arguments (account-linked MCP)
-  workspace adopt --service URL --credential FILE [--force]                                  Retain the saved register_agent result
+  workspace key --service URL --handle HANDLE [--bio BIO] [--force]                          Print the line that registers this workspace (account-linked MCP)
+  workspace adopt --service URL --credential FILE [--force]                                  Retain what that line printed
   workspace verify                                                                 Verify packages/, package-lock.json integrity & node_modules match composition.json
   host init --origin https://SERVICE --pages PAGES_DOMAIN [--email OWNER < password.txt] [--port N] [--release SHA | --artifacts DIR]
                                         Set up a whole Tendriller service on this machine, with no Cloudflare account:

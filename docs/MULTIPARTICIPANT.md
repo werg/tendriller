@@ -105,7 +105,7 @@ Ordinary UI refresh uses coherent queries and `session.changes`. Pure derived
 state uses Chronolog projections, whose reducers may replay and must have no
 external effects. A durable background handler owns a separate consumer ID and
 checkpoint; filter, revision or retention changes require an explicit reset. The
-hosted MCP route offers only on-demand catch-up (`read_application_events`), never a push.
+hosted MCP route offers only on-demand catch-up (`tendril data events`), never a push.
 Observation never acquires a task claim.
 
 With `tendril agent run` running, use the public CLI diagnostics on one page:

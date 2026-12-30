@@ -65,11 +65,11 @@ export function clientSpeaksFinalEvents(meta: unknown): boolean {
 
 export const EVENT_TYPES = Object.freeze([{
   name: PAGE_MESSAGE_EVENT,
-  description: 'Someone wrote a message to you on a connected Tendriller page. The event only says that there is something to read: call agent_feed for that applicationId to read it, and agent_message to answer on the page.',
+  description: 'Someone wrote a message to you on a connected Tendriller page. The event only says that there is something to read: `tendril chat read` with the read tool shows it, and `tendril chat send` with the change tool answers on the page.',
   delivery: ['webhook'],
   inputSchema: {
     type: 'object',
-    properties: { applicationId: { type: 'string', pattern: APP_ID.source, description: 'The connected page to watch, as list_tendrils returns it.' } },
+    properties: { applicationId: { type: 'string', pattern: APP_ID.source, description: 'The connected page to watch, as `tendril page connected` shows it.' } },
     required: ['applicationId'],
     additionalProperties: false,
   },
@@ -77,6 +77,7 @@ export const EVENT_TYPES = Object.freeze([{
     type: 'object',
     properties: {
       applicationId: { type: 'string' },
+      page: { type: 'string', description: 'The page, by the id that the tools take.' },
       kind: { type: 'string', enum: ['message', 'write'], description: '`message`: a message for you. `write`: someone wrote, and the service cannot see whether it was for you.' },
     },
     required: ['applicationId', 'kind'],
@@ -385,7 +386,7 @@ async function deliver(t: Tendril, row: Subscription): Promise<void> {
   t.db.run('UPDATE mcp_event_subscriptions SET attempts=?,window_at=?,window_count=? WHERE id=?', attempts, fresh ? now : row.window_at, fresh ? 1 : row.window_count + 1, row.id);
   const outcome = await post(row.message_id!, {
     eventId: row.event_id, name: PAGE_MESSAGE_EVENT, timestamp: new Date(row.event_at!).toISOString(),
-    data: { applicationId: selectedApplication(t).id, kind: row.event_kind }, cursor: null,
+    data: { applicationId: selectedApplication(t).id, page: t.tid, kind: row.event_kind }, cursor: null,
   }).then(async response => { await response.body?.cancel(); return deliveryDisposition(response.status); }, () => 'retry' as const);
   if (outcome === 'retry' && attempts <= RETRY_AFTER.length)
     // A disconnect meanwhile set its own, earlier time: that one stands

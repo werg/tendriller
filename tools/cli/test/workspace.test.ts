@@ -371,7 +371,7 @@ export async function openPage(context) {
   assert.equal(run.reports.at(-1)?.running, false, 'the agent reports its own stop last');
 });
 
-test('account-linked MCP route: workspace key prints register_agent arguments and adopt retains only a verified credential', { timeout: 30_000 }, async t => {
+test('account-linked MCP route: workspace key prints the line that registers it and adopt retains only a verified credential', { timeout: 30_000 }, async t => {
   const { writeFile: write, readFile: read } = await import('node:fs/promises');
   const { join: joinPath } = await import('node:path');
   const { createServer: serve } = await import('node:http');
@@ -390,12 +390,13 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   t.after(() => new Promise<void>(resolveClose => server.close(() => resolveClose())));
   const service = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const key = await workspaceKey(dir, { service, handle: 'assistant' });
-  const publicKeyBytes = Buffer.from(key.register_agent.publicKey, 'base64url');
+  const publicKeyBytes = Buffer.from(key.agent.publicKey, 'base64url');
   assert.equal(publicKeyBytes.byteLength, 1952, 'registration retains the complete ML-DSA-65 identity');
-  assert.equal(publicKeyBytes.toString('base64url'), key.register_agent.publicKey, 'registration uses canonical base64url');
-  assert.match(key.register_agent.wrapKey, /^[0-9a-f]{2368}$/u);
-  assert.equal(key.register_agent.handle, 'assistant');
-  assert.deepEqual((await workspaceKey(dir, { service, handle: 'assistant' })).register_agent, key.register_agent, 'the key is created once');
+  assert.equal(publicKeyBytes.toString('base64url'), key.agent.publicKey, 'registration uses canonical base64url');
+  assert.match(key.agent.wrapKey, /^[0-9a-f]{2368}$/u);
+  assert.equal(key.agent.handle, 'assistant');
+  assert.equal(key.command, `tendril account agent --handle='assistant' --public-key='${key.agent.publicKey}' --wrap-key='${key.agent.wrapKey}'`);
+  assert.deepEqual((await workspaceKey(dir, { service, handle: 'assistant' })).agent, key.agent, 'the key is created once');
   await write(joinPath(dir, 'bad.json'), JSON.stringify({ structuredContent: { id: 'ag_' + 'e'.repeat(26), handle: 'assistant', token: 'ta_' + 'f'.repeat(32) } }));
   await assert.rejects(adoptWorkspace(dir, { service, credential: 'bad.json' }), { status: 401 });
   await assert.rejects(read(joinPath(dir, 'tendriller.json')), { code: 'ENOENT' });
@@ -405,7 +406,7 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   const retained = JSON.parse(await read(joinPath(dir, '.tendriller/agent/credential.json'), 'utf8'));
   assert.equal(retained.token, token);
   assert.equal(retained.publicKey, publicKeyBytes.toString('hex'));
-  assert.equal(retained.wrapKey, key.register_agent.wrapKey);
+  assert.equal(retained.wrapKey, key.agent.wrapKey);
   assert.equal(JSON.parse(await read(joinPath(dir, 'tendriller.json'), 'utf8')).agent.handle, 'assistant');
   assert(seen.some(([url, auth]) => url === '/api/agent' && auth === 'Bearer ' + token), 'the token was verified before retention');
 });

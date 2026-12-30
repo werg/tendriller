@@ -19,7 +19,7 @@ export const createReviewPage = (
 export async function registerAgentThroughMcp(
   origin: string,
   accessToken: string,
-  args: Readonly<Record<string, unknown>>,
+  command: string,
   { fetch: fetcher = globalThis.fetch }: { fetch?: typeof fetch } = {},
 ): Promise<{ token: string } & Record<string, unknown>> {
   const response = await fetcher(origin + '/mcp', {
@@ -27,16 +27,15 @@ export async function registerAgentThroughMcp(
     redirect: 'error',
     signal: AbortSignal.timeout(30_000),
     headers: { Authorization: 'Bearer ' + accessToken, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'register_agent', arguments: args } }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'manage', arguments: { command } } }),
   });
   const body = await response.json().catch(() => null) as {
     error?: unknown;
-    result?: { isError?: boolean; structuredContent?: { token?: string } & Record<string, unknown> };
+    result?: { isError?: boolean; structuredContent?: { exitCode?: number; stdout?: string } };
   } | null;
-  if (!response.ok || body?.error || body?.result?.isError || !body?.result?.structuredContent?.token) {
-    throw Error('The linked account refused register_agent');
-  }
-  return body.result.structuredContent as { token: string } & Record<string, unknown>;
+  const ran = body?.result?.structuredContent;
+  if (!response.ok || body?.error || body?.result?.isError || ran?.exitCode !== 0 || !ran.stdout) throw Error('The linked account refused to register the agent');
+  return JSON.parse(ran.stdout) as { token: string } & Record<string, unknown>;
 }
 
 // The Worker needs a base URL for pageApiBase. The workspace URL stays private.

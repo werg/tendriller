@@ -133,7 +133,7 @@ export async function requestAccess({
       body = {};
     } else {
       // The keys stay in this store; only their public halves are sent
-      ({ register_agent: body } = await workspaceKey(root, { service, handle: handle ?? defaultAgentHandle(), bio }));
+      ({ agent: body } = await workspaceKey(root, { service, handle: handle ?? defaultAgentHandle(), bio }));
     }
     const created = await requestAgentAccess(
       service,

@@ -296,10 +296,7 @@ export function listenOutcome({
   };
 }
 
-/**
- * Shared post-wait feed extraction + formatting helper for `wait_for_messages` and
- * `agent_message({ listenAfter: true })`.
- */
+/** What `wait_for_messages` answers after a wait: the messages, and the cursor to go on from. */
 export async function finalizeListenResult({
   waited,
   readFeed,
