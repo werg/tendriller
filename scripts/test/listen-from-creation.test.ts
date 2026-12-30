@@ -116,12 +116,12 @@ test('an agent hears its page from creation, through the service when its networ
     assert.equal(run.code, 0, `${args.join(' ')}: ${run.stderr}`);
     return run.result as T;
   };
-  let person: OpenedLogPage | null = null;
+  const people: OpenedLogPage[] = [];
   t.after(async () => {
-    await person?.app.close().catch(() => {});
+    for (const person of people) await person.app.close().catch(() => {});
     const daemon = await jsonFile<{ pid?: number }>(join(app, '.tendriller/agent/daemon.json')).catch(() => null);
     if (daemon?.pid) {
-      try { process.kill(daemon.pid, 'SIGTERM'); } catch { /* it ended */ }
+      try { process.kill(daemon.pid, 'SIGTERM'); process.kill(daemon.pid, 'SIGCONT'); } catch { /* it ended */ }
     }
     await host.dispose().catch(() => {});
     await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
@@ -149,7 +149,7 @@ test('an agent hears its page from creation, through the service when its networ
   assert.match(deaf.error?.message ?? '', /--passive/u);
   assert.ok(!(await servedVersion('deaf')), 'nothing of the page is served');
 
-  // One command creates the page, and its agent program holds the page open before it is published
+  // One command creates the page, and returns once its agent program holds the page open
   const created = await ok<CreatedPageResult>(['page', 'new', 'notes', '--template', 'notes', '--name', 'Heard', '--agent-handle', 'page-keeper']);
   assert.deepEqual(
     {
@@ -159,12 +159,60 @@ test('an agent hears its page from creation, through the service when its networ
       log: created.listening.log,
       idleWake: created.listening.idleWake,
     },
-    { state: 'open', confirmed: true, since: 'before-publication', log: 'service-route', idleWake: 'not-established' },
+    { state: 'open', confirmed: true, since: 'creation', log: 'service-route', idleWake: 'not-established' },
   );
   assert.equal(created.listening.agent?.mode, 'on-demand');
   assert.match(created.next, /^Run `tendril listen notes --stay` now/u);
   assert.ok(((await servedVersion('notes')) ?? 0) > 0, 'and then it is served');
   assert.equal((await ok<ListenResult>(['listen', 'notes', '--timeout', '0'])).heard.length, 0, 'the agent’s own creation is not a person writing');
+
+  // A person opens the page in a browser and writes, once the agent program has let them in
+  const visit = async (id: string): Promise<(text: string) => Promise<void>> => {
+    const page = await jsonFile<{ id: string; page_url: string }>(join(app, '.tendriller/pages', id, 'page.json'));
+    const person = await openLogPage({
+      base: page.page_url,
+      store: new MemoryBytesStore(),
+      imports: notes.imports,
+      topics: notes.topics,
+      definition: notes.definition,
+      fetch: await personFetch({ service: host.service, accounts: present(host.accounts) as unknown as Parameters<typeof personFetch>[0]['accounts'], page }),
+      builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
+      syncIntervalMs: 300,
+      signals: false,
+      peers: false,
+    });
+    people.push(person);
+    return async text => {
+      const deadline = Date.now() + 60_000;
+      while (!(person.app.isMember() && person.app.status.canAuthor && !person.app.status.awaitingKeys)) {
+        assert.ok(Date.now() < deadline, `the agent program admits the person: ${JSON.stringify(person.app.status)}`);
+        await person.app.sync();
+        await new Promise<void>(resolve => setTimeout(resolve, 250));
+      }
+      const operation = await person.app.write('notes', 'putNote', { command: 'putNote', arguments: { noteId: text.replaceAll(/\W+/gu, '-'), text } });
+      assert.equal((await operation.materialized()).outcome, 'accepted');
+      await person.app.sync();
+    };
+  };
+  const heard = (run: ListenResult): string[] => run.heard.flatMap(event => event.changes.map(change => change.input.text));
+
+  // A page shows before the agent program has opened it. Who is there first is heard all the same
+  const record = join(app, '.tendriller/agent/daemon.json'), agentProgram = (await jsonFile<{ pid: number }>(record)).pid;
+  let finished = false;
+  const creating = ok<CreatedPageResult>(['page', 'new', 'early', '--template', 'notes', '--name', 'Early', '--agent-handle', 'early-keeper'], { LISTEN_FIXTURE_STOP: record }).finally(() => { finished = true; });
+  creating.catch(() => {}); // awaited below
+  const shownBy = Date.now() + 120_000;
+  while (!await servedVersion('early').catch(() => 0)) {
+    assert.ok(!finished && Date.now() < shownBy, 'the page is served before the agent program holds it');
+    await new Promise<void>(resolve => setTimeout(resolve, 500));
+  }
+  const early = JSON.parse(await readFile(join(app, 'tendriller.json'), 'utf8')) as { pages: Record<string, { id: string }> };
+  const firstWords = (await visit(early.pages.early.id))('am I the first?');
+  assert.equal(finished, false, 'the command waits for the agent program');
+  process.kill(agentProgram, 'SIGCONT');
+  assert.equal((await creating).listening.confirmed, true);
+  await firstWords;
+  assert.deepEqual(heard(await ok<ListenResult>(['listen', 'early', '--timeout', '30'])), ['am I the first?']);
 
   // Repeating a step of the recipe meets a page that is open already, and changes nothing
   assert.equal((await ok<CreatedPageResult>(['page', 'init', 'notes'])).resumed, true);
@@ -173,33 +221,9 @@ test('an agent hears its page from creation, through the service when its networ
   assert.equal(other.error?.code, 'page_already_initialized', other.stderr);
   assert.match(other.error?.message ?? '', /paranoid is false/u);
 
-  // A person opens the page in a browser and writes while the agent waits
+  // A person writes while the agent waits
   const waiting = tendril(['listen', 'notes', '--timeout', '90']);
-  const page = await jsonFile<{ id: string; page_url: string }>(join(app, '.tendriller/pages', created.id, 'page.json'));
-  person = await openLogPage({
-    base: page.page_url,
-    store: new MemoryBytesStore(),
-    imports: notes.imports,
-    topics: notes.topics,
-    definition: notes.definition,
-    fetch: await personFetch({ service: host.service, accounts: present(host.accounts) as unknown as Parameters<typeof personFetch>[0]['accounts'], page }),
-    builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }),
-    syncIntervalMs: 300,
-    signals: false,
-    peers: false,
-  });
-  const openedPerson = person;
-  const write = async (text: string): Promise<void> => {
-    const deadline = Date.now() + 60_000;
-    while (!(openedPerson.app.isMember() && openedPerson.app.status.canAuthor && !openedPerson.app.status.awaitingKeys)) {
-      assert.ok(Date.now() < deadline, `the agent program admits the person: ${JSON.stringify(openedPerson.app.status)}`);
-      await openedPerson.app.sync();
-      await new Promise<void>(resolve => setTimeout(resolve, 250));
-    }
-    const operation = await openedPerson.app.write('notes', 'putNote', { command: 'putNote', arguments: { noteId: text.replaceAll(/\W+/gu, '-'), text } });
-    assert.equal((await operation.materialized()).outcome, 'accepted');
-    await openedPerson.app.sync();
-  };
+  const write = await visit(created.id);
   await write('is anyone there?');
   const woke = await waiting;
   assert.equal(woke.code, 0, woke.stderr);
@@ -212,7 +236,6 @@ test('an agent hears its page from creation, through the service when its networ
 
   // Written while no one waits: the next listen returns it at once, and once
   await write('still there?');
-  const heard = (run: ListenResult): string[] => run.heard.flatMap(event => event.changes.map(change => change.input.text));
   assert.deepEqual(heard(await ok<ListenResult>(['listen', 'notes', '--timeout', '30'])), ['still there?']);
   assert.deepEqual(heard(await ok<ListenResult>(['listen', 'notes', '--timeout', '30', '--replay-pending'])), ['still there?'], 'a lost output is returned again');
   assert.deepEqual(heard(await ok<ListenResult>(['listen', 'notes', '--timeout', '0'])), []);

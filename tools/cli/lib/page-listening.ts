@@ -3,9 +3,13 @@
 // A page asks people to write to it from the moment it is published, so the commands that create
 // one (`page new`, `page init`, `page publish --init`, `page fork`, `session start`) first make sure
 // this agent can hear them: the page log is reachable from here, and the workspace's agent program
-// holds the page open. Only then do they publish. Where that cannot be done, nothing is published
+// runs. Only then does anything go to the host. Where that cannot be done, nothing is published
 // and the error names what blocks it and the ways on; a page that wants no agent says so once
 // (`--passive`).
+//
+// A page may show a moment before the agent program has opened it. What people write by then is not
+// lost: the first `tendril listen` reads from the page's creation. A command returns only once the
+// agent program holds the page open, and says so where that fails although the page is up.
 //
 // Three things stay apart here, and the results say which of them holds:
 // - open: the agent program follows the page log, so what people write is kept and in reach;
@@ -40,7 +44,7 @@ export interface Listening {
   state: 'open' | 'opted-out' | 'not-started' | 'unavailable' | 'awaiting-owner';
   reason?: string;
   note?: string;
-  since?: 'before-publication';
+  since?: 'creation';
   log?: 'unreachable' | 'service-route' | 'page-host';
   host?: string;
   holds?: string;
@@ -198,13 +202,15 @@ export async function declarePassive(root: string, slug: string): Promise<void> 
 const PASSIVE_WAY = 'If nobody should answer this page, create it with --passive.';
 const noAutoAgent = (flags: Flags, env: Record<string, string | undefined>): boolean => Boolean(flags['no-auto-agent']) || env.TENDRIL_NO_AUTO_AGENT === '1';
 
-function unavailable(slug: string, reason: string, message: string, ways: string[]) {
-  const text = `Nothing was published: this agent could not listen to pages/${slug}. ${message} ${ways.map((way, i) => `(${i + 1}) ${way}`).join(' ')}`;
-  return fail('PAGE_LISTENER_UNAVAILABLE', text, { reason, page: slug, nextActions: ways });
+function unavailable(slug: string, reason: string, message: string, ways: string[], shown = false) {
+  const text = `${shown
+    ? `pages/${slug} is published, but this agent does not hear it yet. What people write there is kept.`
+    : `Nothing was published: this agent could not listen to pages/${slug}.`} ${message} ${ways.map((way, i) => `(${i + 1}) ${way}`).join(' ')}`;
+  return fail('PAGE_LISTENER_UNAVAILABLE', text, { reason, page: slug, ...(shown ? { published: true } : {}), nextActions: ways });
 }
 
 /**
- * Make sure this agent hears a page it is creating, before anything of it is published. Returns the
+ * Make sure this agent can hear a page it is creating, before anything of it is published. Returns the
  * `listening` record a creation command reports. With `required`, a page nobody here could hear
  * throws `PAGE_LISTENER_UNAVAILABLE`; without it (a page with no source yet) the record says so.
  */
@@ -278,23 +284,24 @@ export async function beginListening(
       `Run \`tendril agent run\` yourself to see why, leave it running, then run the same command again.`,
     ]);
   }
-  return { state: 'open', since: 'before-publication', ...heard, agent: { mode: agent.mode, started: Boolean(agent.spawned) },
-    note: 'The agent program follows this page from before it is published. Nothing is waiting on it yet.', now: steps.now, next: `${steps.now} ${steps.wake}` };
+  return { state: 'open', since: 'creation', ...heard, agent: { mode: agent.mode, started: Boolean(agent.spawned) },
+    note: 'The agent program follows this page from its creation. Nothing is waiting on it yet.', now: steps.now, next: `${steps.now} ${steps.wake}` };
 }
 
 /**
- * Once the page has a log and before it is published: whether the agent program really holds it
- * open. One that does not throws `PAGE_LISTENER_UNAVAILABLE`. A `browser-first` page has no log
+ * Once the page has a log: whether the agent program really holds it open. One that does not throws
+ * `PAGE_LISTENER_UNAVAILABLE`, which says whether people can open the page already (`shown`). A `browser-first` page has no log
  * until its owner's first visit, so nobody can hear it before that, and the record says so.
  */
 export async function confirmListening(
   page: ListenPage,
   listening: Listening,
-  { attach, signal, waitMs = PAGE_OPEN_MS, browserFirst = false }: {
+  { attach, signal, waitMs = PAGE_OPEN_MS, browserFirst = false, shown = false }: {
     attach: ProbePage;
     signal?: AbortSignal;
     waitMs?: number;
     browserFirst?: boolean;
+    shown?: boolean;
   },
 ): Promise<Listening> {
   if (listening?.state !== 'open') return listening;
@@ -310,7 +317,7 @@ export async function confirmListening(
     catch (error) {
       signal?.throwIfAborted();
       if (Date.now() >= deadline) throw unavailable(page.slug, 'page-not-opened', `The agent program is running but did not open the page (${(error as NodeJS.ErrnoException)?.code ?? 'unknown'}); see .tendriller/agent/on-demand.log.`, [
-        'Resolve what the log names, then run the same command again: it goes on with the same page.', PASSIVE_WAY]);
+        'Resolve what the log names, then run the same command again: it goes on with the same page.', PASSIVE_WAY], shown);
       await new Promise(resolve => setTimeout(resolve, 300));
     }
   }
@@ -318,7 +325,7 @@ export async function confirmListening(
 
 /**
  * What a command that creates a page does with this module: `begin(page)` before anything of the
- * page is published, `confirm(page, listening)` once it has a log, still before it is published.
+ * page is published, `confirm(page, listening)` once it has a log.
  */
 export function pageListening(workspace: Workspace, { flags = {}, signal }: { flags?: Flags; signal?: AbortSignal } = {}) {
   return Object.freeze({
@@ -326,7 +333,7 @@ export function pageListening(workspace: Workspace, { flags = {}, signal }: { fl
       const { sessionIdFrom } = await import('./companion.ts');
       return beginListening(workspace, page, { flags, signal, sessionId: sessionIdFrom(flags), ...options });
     },
-    confirm: (page: ListenPage, listening: Listening) => confirmListening(page, listening, { signal, browserFirst: Boolean(flags['browser-first']),
+    confirm: (page: ListenPage, listening: Listening, { shown = false }: { shown?: boolean } = {}) => confirmListening(page, listening, { signal, shown, browserFirst: Boolean(flags['browser-first']),
       attach: async (ref, options) => (await import('./agent.ts')).attachPage(workspace, ref, options) }),
   });
 }

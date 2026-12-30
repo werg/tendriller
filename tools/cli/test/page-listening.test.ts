@@ -32,12 +32,12 @@ function workspace(t: TestContext, { reach = { reachable: true, route: null }, h
 const running = (calls: unknown[]) => async (_workspace: Workspace, options?: unknown) => { calls.push(options); return { running: true, spawned: true, mode: 'on-demand', pid: 7 }; };
 const env: Record<string, string | undefined> = {};
 
-test('a page is heard before it is published: the log is reached, then the agent program is started', async t => {
+test('a page is heard from its creation: the log is reached, then the agent program is started', async t => {
   const calls: unknown[] = [], ws = workspace(t);
   const listening = await beginListening(ws, page, { env, ensure: running(calls) });
   assert.deepEqual(ws.checks, [[page.id, page.page_url]]);
   assert.equal(calls.length, 1);
-  assert.deepEqual({ ...listening, now: undefined, next: undefined, note: undefined }, { state: 'open', since: 'before-publication', log: 'page-host', host: 'unknown', holds: 'turn', idleWake: 'not-established',
+  assert.deepEqual({ ...listening, now: undefined, next: undefined, note: undefined }, { state: 'open', since: 'creation', log: 'page-host', host: 'unknown', holds: 'turn', idleWake: 'not-established',
     agent: { mode: 'on-demand', started: true }, now: undefined, next: undefined, note: undefined });
   assert.match(listening.now ?? '', /tendril listen kitchen --stay` now.*Do not end your turn/u);
   // The lease keeps the program alive after the creating command has ended
@@ -169,7 +169,10 @@ test('listening is confirmed by the open page, never assumed', async () => {
   } })).confirmed, true);
   assert.deepEqual([tries, detached], [3, 1]);
   await assert.rejects(confirmListening(page, open, { waitMs: 0, attach: async () => { throw Object.assign(Error('no'), { code: 'OWNER_UNREACHABLE' }); } }),
-    { code: 'PAGE_LISTENER_UNAVAILABLE', reason: 'page-not-opened', message: /OWNER_UNREACHABLE.*run the same command again/u });
+    { code: 'PAGE_LISTENER_UNAVAILABLE', reason: 'page-not-opened', message: /^Nothing was published:.*OWNER_UNREACHABLE.*run the same command again/u });
+  // People can open the page already: the error says so
+  await assert.rejects(confirmListening(page, open, { shown: true, waitMs: 0, attach: async () => { throw Object.assign(Error('no'), { code: 'OWNER_UNREACHABLE' }); } }),
+    { code: 'PAGE_LISTENER_UNAVAILABLE', reason: 'page-not-opened', published: true, message: /^pages\/kitchen is published, but this agent does not hear it yet\. What people write there is kept\..*run the same command again/u });
   const owner = await confirmListening(page, { ...open, now: 'x' }, { browserFirst: true, attach: async () => assert.fail('there is no log yet') });
   assert.equal(owner.state, 'awaiting-owner');
   assert.deepEqual([owner.now, owner.next], [undefined, undefined], 'nothing says to listen before there is a log');

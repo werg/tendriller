@@ -307,7 +307,7 @@ async function startSession(workspace: Workspace, flags: Flags, signal?: AbortSi
     ...(cleanBio !== undefined ? { agentBio: cleanBio } : {}),
     session: { id, host, cwd, ...(repo ? { repo } : {}), title: flags.title },
     listen: (page, options) => beginListening(workspace, page, { flags, signal, sessionId: id, command: 'tendril session wait', ...options }),
-    confirm: (page, listening) => confirmListening(page, listening, { signal, attach: (ref, options) => attachPage(workspace, ref, options) }),
+    confirm: (page, listening, { shown }) => confirmListening(page, listening, { signal, shown, attach: (ref, options) => attachPage(workspace, ref, options) }),
   });
   const prev = await readRecord(workspace, id);
   const { endedAt: _clearedEnd, named: _named, ...prevActive } = prev ?? {};
