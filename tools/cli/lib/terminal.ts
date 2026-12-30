@@ -15,6 +15,7 @@ import { askInTerminal, networkFlag, osTopicOf, runWithNetwork } from './os-netw
 import type { DesktopWindow, PendingExit, Process, TerminalSession } from './terminal-job.ts';
 import type { Flags } from './args.ts';
 import { asksForRoot, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
+import { tendrilOnDevice } from '@tendriller/core/tendril-device';
 import type { OpenLogPageOptions, openLogPage as OpenLogPageFn } from '@tendriller/core/log-page';
 import type { createLocalDispatcher as CreateLocalDispatcherFn } from '../../../scripts/local-desktop-network.ts';
 
@@ -135,6 +136,9 @@ async function change(session: TerminalSession, command: string, args: unknown):
   if (done.outcome !== 'accepted') throw Error(done.rejectionCode ?? 'Window change refused.');
 }
 
+/** `tendril` in a line runs with this device's rights. Nobody is asked here, so a script can't do what needs a yes. */
+const tendrilHere = (session: TerminalSession) => tendrilOnDevice({ call: (method, args) => session.extensions.call(method, args), ask: () => false });
+
 // Keep the ordinary OS runner and its blob readback. The native attachment
 // scopes receipt IDs. Only interactive lines also belong to a window journal.
 export async function runLine(
@@ -146,11 +150,13 @@ export async function runLine(
 ) {
   const tracker = tracking && deliveryTracker(tracking);
   const operationId = options.operationId ?? (stream || 'exec.') + crypto.randomUUID();
+  const tendril = tendrilHere(session);
   try {
     const run = await runOnOs(session as unknown as Parameters<typeof runOnOs>[0], {
       name: 'desktop', ...options, operationId, writes: ['mail', 'sudo'],
       ...(asksForRoot(options.cmd, options.argv) ? { env: { ...ROOT_VOTE_ENV } } : {}),
       ...(stream ? { also: [update('os/journals', 'record', { stream })] } : {}),
+      outside: request => tendril.outside(request, options.cmd),
     });
     const result = run.result as RunResult | null | undefined;
     if (!result || !Number.isInteger(result.exitCode)) throw Error(run.code ?? 'Missing OS result.');
@@ -217,6 +223,7 @@ export async function terminalCommand(
       ...(args.length ? { argv: args } : { cmd: flags.command }),
       ...(stdin ? { stdin: stdin.toString('utf8') } : {}),
       ask: input.isTTY && err.isTTY && !flags.json ? askInTerminal(input, err) : null,
+      tendril: request => tendrilHere(session).service(request, flags.command),
       ...(flags.json ? {} : { onOutput: (text: string) => { output(out, text); } }),
     });
     if (online) {

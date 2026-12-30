@@ -119,7 +119,7 @@ test("a Desktop's OS from the image root binds programs that fit their descripto
     const provisioned = await step('setup', () => provisionDeclarativeSandbox(app, spec, options));
     assert.ok(provisioned);
     const { registeredApps } = provisioned;
-    assert.deepEqual(installs, [['tendril-build', 'tendriller-sdk', ...spec.tools.map(t => t.name)]]);
+    assert.deepEqual(installs, [['tendril-build', 'tendriller-sdk', ...spec.tools.map(t => t.name), 'tendril']]);
     assert.ok(batches.some(commands => commands.includes('mkdir') && commands.includes('writeFile')), 'seed directories and files together');
     assert.ok(batches.some(commands => commands.includes('installPackage') && commands.includes('applyEnv') && commands.includes('mkdir') && commands.includes('writeFile')), 'install packages, policy and app updates together');
     await provisionDeclarativeSandbox(app, spec, { callerDir: DESKTOP_DIR, host });
@@ -249,7 +249,7 @@ for (const encrypted of [true, false]) test((encrypted ? 'Private' : 'Public') +
       }
     }
     const packages = present((await desktop(app)).packages);
-    for (const name of ['tendril-build', 'rg', 'jq', 'wcc']) assert.ok(packages[name], `/pkg/${name} is installed`);
+    for (const name of ['tendril-build', 'rg', 'fd', 'wcc', 'tendril']) assert.ok(packages[name], `/pkg/${name} is installed`);
   } finally {
     await app.close?.();
   }

@@ -93,7 +93,7 @@ test('the owner allows, remembers and denies origins; a non-CORS origin answers 
         response.setHeader('Content-Type', 'text/html');
         // As a page's import map does, the main entry is the browser one (contract/sdk-importmap.ts)
         response.end(`<!doctype html><meta charset="utf-8"><title>http egress</title>
-<script type="importmap">{"imports":{"@chronolog/peer-session":"/peer-session/browser.mjs","@chronolog/peer-session/browser":"/peer-session/browser.mjs","@chronolog/peer-session/rules":"/peer-session/rules.mjs","@chronolog/wasm-os/http":"${wasmOsHttpEntry}"}}</script>
+<script type="importmap">{"imports":{"@chronolog/peer-session":"/peer-session/browser.mjs","@chronolog/peer-session/browser":"/peer-session/browser.mjs","@chronolog/peer-session/canonical":"/peer-session/canonical.mjs","@chronolog/peer-session/rules":"/peer-session/rules.mjs","@chronolog/peer-session/signing":"/peer-session/signing.mjs","@chronolog/wasm-os/http":"${wasmOsHttpEntry}"}}</script>
 <body><script type="module" src="/harness.mjs"></script></body>`);
         return;
       }

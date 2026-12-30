@@ -30,6 +30,7 @@ import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chrono
 import { checkPageSource } from './server/src/shell/page-check.ts';
 import { runPageShell } from './server/src/shell/run.ts';
 import { runCommandLine } from './contract/command-line.ts';
+import { putTendrilPackage } from './session/os-tendril-package.ts';
 import { shellRunLane } from './server/src/shell/lane.ts';
 
 const bytesOf = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -47,7 +48,7 @@ async function page(env, bytes, tools, image, lanes, name) {
   await app.sync();
   const std = await seedStandardModules(app.cas);
   await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: { takesFrom: ['os/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
-  const packages = {};
+  const packages = { tendril: await putTendrilPackage(app.cas) };
   for (const text of image.builds) await putBlobDag(app.cas, bytesOf(text), 'public');
   for (const [tool, text] of Object.entries(tools)) {
     const wasmBytes = bytesOf(text), limits = { maxMemoryBytes: ${MAX_MEMORY_BYTES} };
@@ -55,22 +56,6 @@ async function page(env, bytes, tools, image, lanes, name) {
   }
   await createOsFromBytes(app, { name: 'dev', drive: 'vfs', shellWasmBytes, packages });
   return { app, open };
-}
-/** A line of the manage tool, or of kind, in the page's shell. The tools behind tendril are made up: page_check finds a fault. */
-async function commandLine(app, line, kind) {
-  const called = [];
-  const answer = await runCommandLine(kind, { line }, {
-    page: { pageId: 'aaaaaaaaaaaa', applicationId: 'f'.repeat(64) },
-    schemaOf: () => ({ properties: { branch: { type: 'string' } } }),
-    call: async (tool, args) => {
-      called.push(args.branch === undefined ? tool : tool + ' ' + args.branch);
-      return { value: { ok: tool !== 'page_check' }, text: null };
-    },
-    refusal: () => null,
-    fault: error => String(error?.message ?? error),
-    shell: input => runPageShell(app, { topic: 'os/dev', timeoutMs: 20_000, ...input }),
-  });
-  return { ...answer, called };
 }
 export default {
   async fetch(request, env) {
@@ -87,11 +72,21 @@ export default {
       const at = await (pages[name] ??= page(env, bytes, tools, image, lanes, name));
       // As the engine does for each call: a new session, which has only what the log gives it
       if (options?.anew) { await at.app.close(); at.app = await at.open(); await at.app.sync(); }
-      const app = at.app;
-      try {
-        if (options?.line) return await commandLine(app, cmd, options.line === true ? 'manage' : options.line);
-        return await runPageShell(app, { topic: 'os/dev', cmd, keep: true, timeoutMs: 20_000, ...options });
-      }
+      const app = at.app, calls = [], seenFiles = [];
+      let shellRuns = 0;
+      const shell = input => { shellRuns++; return runPageShell(app, { topic: 'os/dev', timeoutMs: 20_000, ...input }); };
+      // As a line of the connector's command tool \`kind\`, whose calls answer with what they were given
+      if (options?.kind) return { ...await runCommandLine(options.kind, { line: cmd }, { page: { pageId: 'aaaaaaaaaaaa', applicationId: 'f' }, shell, refusal: () => null, fault: String,
+        schemaOf: () => ({ properties: { applicationId: {}, title: { type: 'string' }, description: { type: 'string' }, query: { type: 'string' }, input: {}, branch: { type: 'string' } } }),
+        call: async (tool, { applicationId, ...args }) => {
+          calls.push(args.branch === undefined ? tool : tool + ' ' + args.branch);
+          if (options.readVfs) {
+            const read = await app.query('vfs', { query: 'readRange', arguments: { path: options.readVfs, encoding: 'utf8' } }).catch(() => null);
+            seenFiles.push(typeof read?.text === 'string' ? read.text.trim() : null);
+          }
+          return { value: args.query === 'no' || tool === 'page_check' ? { ok: false } : tool === 'report_feedback' ? args.description : args, text: null };
+        } }), calls, shellRuns, seenFiles };
+      try { return await shell({ cmd, keep: true, ...options }); }
       catch (error) { return { error: String(error?.message ?? error), code: error?.code ?? null, stops: app.session.interruptedFolds.size }; }
     })));
     for (const at of Object.values(pages)) await (await at).app.close();
@@ -102,7 +97,7 @@ export default {
 `;
 
 interface PageCheck { ok: boolean; problems: { path: string; line?: number; code: string }[]; files?: { path: string }[] }
-interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number; called?: string[] }
+interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number; calls?: string[]; shellRuns?: number; seenFiles?: (string | null)[] }
 
 test('the runner has the programs of the image that a page gets, with their limits', () => {
   const { packages } = JSON.parse(readFileSync(join(root, 'node_modules/@chronolog/wasm-os-nixpkgs/preinstalled.json'), 'utf8')) as {
@@ -189,6 +184,40 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   assert.deepEqual([small?.stdout, small?.files], ['kept\n3000000\n', ['/mnt/k.txt']], JSON.stringify(small));
   assert.equal(large?.stdout, 'kept\nmore\nbig.txt\nk.txt\nr\n', JSON.stringify(large));
 
+  // \`tendril\` anywhere in a line: in a loop, a condition, a pipe, beside others and in a script, with what it is given word for word. Each command runs once, and what
+  // comes of it stays with the rest of the line
+  const words = "two  words\\\\n%0A%% $x \\t \\\\\\t \"é\"";
+  const [, asked, script, refused, long, kept, quiet] = await ask(
+    [['a', `cat > /mnt/say.sh <<'END'\n#!/bin/bash\ntendril data query "$1"; echo "$? in the script"\nEND\nchmod +x /mnt/say.sh`]],
+    [['a', `x='$x'; for i in 1 2; do tendril data query $i; done; if ! tendril data query no; then echo failed; fi; printf '%s' '${words}' | tendril feedback t - > /mnt/said; tendril feedback '' "a\nb" | tail -1; (tendril data query 3 &); wait`, { kind: 'change' }]],
+    [['a', './say.sh "a b" | sed s/query/q/; tendril chat nothing 2>&1; tendril page publish', { kind: 'change', anew: true }]],
+    [['a', "bash -c 'tendril page publish'; echo $?", { kind: 'change' }]],
+    [['a', 'tendril data query "$(head -c 200000 /dev/zero | tr "\\0" y)" | wc -c', { kind: 'read' }]],
+    [['a', 'cat /mnt/said', { anew: true }]],
+    [['a', 'tendril data query 1 > /mnt/never', { kind: 'read' }]],
+  );
+  assert.deepEqual([asked?.exitCode, asked?.stderr, asked?.files, asked?.calls], [0, '', ['/mnt/said'], ['query_application', 'query_application', 'query_application', 'report_feedback', 'report_feedback', 'query_application']], JSON.stringify(asked));
+  assert.equal(asked?.stdout, '{"input":null,"query":"1"}\n{"input":null,"query":"2"}\n{"ok":false}\nfailed\nb\n{"input":null,"query":"3"}\n');
+  assert.deepEqual([kept?.stdout, kept?.stderr], [`${words}\n`, '']);
+  assert.match(script?.stdout ?? '', /^\{"input":null,"q":"a b"\}\n0 in the script\ntendril: There is no tendril chat nothing\. [^\n]*\n\{\}\n$/u);
+  assert.deepEqual([script?.stderr, script?.calls, script?.files], ['', ['query_application', 'page_publish'], undefined]);
+  // Publishing from a script is not what the line says
+  assert.deepEqual([refused?.stdout, refused?.calls], ['2\n', []]);
+  assert.match(refused?.stderr ?? '', /only where the line itself says it/u);
+  assert.equal(long?.stdout, '200026\n', JSON.stringify(long));
+  assert.deepEqual([quiet?.exitCode, quiet?.calls], [1, []]);
+  assert.match(quiet?.stderr ?? '', /this tool only reads/u);
+
+  // Edit-then-tendril commits shell mutations before the next top-level tendril command runs (seeing v2, not stale v1)
+  // and multi-call chains run each shell segment once (O(N), not O(N²)).
+  const [, edited, chained] = await ask(
+    [['a', 'echo v1 > /mnt/ver.txt']],
+    [['a', 'echo v2 > /mnt/ver.txt && tendril page publish', { kind: 'change', readVfs: '/ver.txt' }]],
+    [['a', 'echo a > /mnt/ver.txt && tendril data query 1 && echo b > /mnt/ver.txt && tendril data query 2 && echo c > /mnt/ver.txt && tendril data query 3', { kind: 'change', readVfs: '/ver.txt' }]],
+  );
+  assert.deepEqual([edited?.exitCode, edited?.calls, edited?.seenFiles, edited?.shellRuns], [0, ['page_publish'], ['v2'], 1], JSON.stringify(edited));
+  assert.deepEqual([chained?.exitCode, chained?.calls, chained?.seenFiles, chained?.shellRuns], [0, ['query_application', 'query_application', 'query_application'], ['a', 'b', 'c'], 3], JSON.stringify(chained));
+
   // Another page sees nothing of it, one after the other and at the same time
   const [, other, first, second] = await ask(
     [['a', 'echo secret-of-a > /mnt/s.txt; cat /mnt/s.txt; export S=secret-of-a']],
@@ -201,7 +230,7 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   // A line that guards `page archive` behind a check which fails, as a shell would run it. Each: the line, the
   // operations it reached, and its exit code.
   const failing = 'tendril page check', archive = 'tendril page archive', show = 'tendril page show';
-  const guards: (readonly [line: string, called: string[], exitCode: number])[] = [
+  const guards: (readonly [line: string, calls: string[], exitCode: number])[] = [
     [`set -e; ${failing}; ${archive}`, ['page_check'], 1],
     [`set -e\n${failing}\n${archive}`, ['page_check'], 1],
     [`set -euo pipefail; ${failing} | cat; ${archive}`, ['page_check'], 1],
@@ -212,14 +241,12 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
     [`set -e; ${failing} > /tmp/o; ${archive}`, ['page_check'], 1],
     [`${failing} > /tmp/o && ${archive}`, ['page_check'], 1],
     [`${archive} < /tmp/none`, [], 1],
-    // Where the shell would meet tendril, which it does not have, nothing of the line runs
-    [`! ${failing} && ${archive}`, [], 2],
-    [`if ${failing}; then echo; fi; ${archive}`, [], 2],
-    [`x=$(${failing}); ${archive}`, [], 2],
-    [`echo "$(${failing})"; ${archive}`, [], 2],
-    // Where only running it says so, the line ends there
-    [`command ${failing} || true; ${archive}`, [], 126],
     // What a shell goes on after
+    [`! ${failing} && ${archive}`, ['page_check', 'archive_page'], 0],
+    [`if ${failing}; then echo; fi; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`x=$(${failing}); ${archive}`, ['page_check', 'archive_page'], 0],
+    [`echo "$(${failing})"; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`command ${failing} || true; ${archive}`, ['page_check', 'archive_page'], 0],
     [`set -e; ${show}; ${archive}`, ['describe_application', 'archive_page'], 0],
     [`set -e; ${failing} || echo caught; ${archive}`, ['page_check', 'archive_page'], 0],
     [`set -e; ${failing} && echo yes; ${archive}`, ['page_check', 'archive_page'], 0],
@@ -229,9 +256,9 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
     [`set -e; ${show} > /tmp/o && ${archive}`, ['describe_application', 'archive_page'], 0],
     // $? in the words of a command is what the one before it came to
     [`${failing}; tendril page releases b$?`, ['page_check', 'page_releases b1'], 0],
-    // A trap would not be there for the next command: refused as it is written, and ends the line where only running it shows one
-    [`trap 'exit 1' ERR; ${failing}; ${archive}`, [], 2],
-    [`${show}; trap cleanup EXIT`, [], 2],
+    // A trap runs in one OS shell beside tendril commands, while one hidden inside eval stops before the next cut step
+    [`trap 'exit 1' ERR; ${failing}; ${archive}`, ['page_check'], 1],
+    [`${show}; trap cleanup EXIT`, ['describe_application'], 0],
     [`eval 'trap "exit 1" ERR'; ${failing}; ${archive}`, [], 126],
     [`command trap 'exit 1' ERR; ${failing}; ${archive}`, [], 126],
     [`(trap 'echo left' EXIT); ${show}`, ['describe_application'], 0],
@@ -244,20 +271,20 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
     [`set -e; ! true; tendril page releases b$?\${PIPESTATUS[0]}; ${show}`, ['page_releases b10', 'describe_application'], 0],
     [`set -eo pipefail; ${failing} | cat || tendril page releases b\${PIPESTATUS[0]}\${PIPESTATUS[1]}$?`, ['page_check', 'page_releases b101'], 0],
   ];
-  const guarded = await ask(...guards.map(([line]) => [['a', line, { line: true }] as const]));
-  assert.deepEqual(guarded.map(({ called, exitCode }, i) => [guards[i]![0], called, exitCode]), guards.map(guard => [...guard]), JSON.stringify(guarded));
+  const guarded = await ask(...guards.map(([line]) => [['a', line, { kind: 'manage' }] as const]));
+  assert.deepEqual(guarded.map(({ calls, exitCode }, i) => [guards[i]![0], calls, exitCode]), guards.map(guard => [...guard]), JSON.stringify(guarded));
 
   // A file that takes a command's output is opened before the command runs, as a shell does
   const file = '/mnt/out.txt';
   const [written, directory_, ...unwritable] = await ask(
-    [['a', `${show} > ${file}; x=${file}; ${show} >> "$x"; wc -l < ${file}; ${show} > ${file}; wc -l < ${file}`, { line: 'change' }]],
-    [['a', `tendril page releases > /mnt; ${show} && ${show} > "$(echo /mnt)" || echo not`, { line: 'change' }]],
+    [['a', `${show} > ${file}; x=${file}; ${show} >> "$x"; wc -l < ${file}; ${show} > ${file}; wc -l < ${file}`, { kind: 'change' }]],
+    [['a', `tendril page releases > /mnt; ${show} && ${show} > "$(echo /mnt)" || echo not`, { kind: 'change' }]],
     ...[`${archive} > /nowhere/x`, `${archive} > /mnt/kept.txt`, `${archive} >> ${file}`, `x='a b'; ${archive} > $x`, `set -e; ${archive} > /nowhere/x; ${show}`]
-      .map(line => [['a', line, { line: true }] as const]),
+      .map(line => [['a', line, { kind: 'manage' }] as const]),
   );
   assert.deepEqual([written?.stdout, written?.exitCode, written?.files], ['2\n1\n', 0, [file]], JSON.stringify(written));
-  assert.deepEqual([directory_?.stdout, directory_?.called], ['{"ok":true}\nnot\n', ['describe_application']], JSON.stringify(directory_));
-  assert.deepEqual(unwritable.map(({ called, exitCode }) => [called, exitCode]), unwritable.map(() => [[], 1]), JSON.stringify(unwritable));
+  assert.deepEqual([directory_?.stdout, directory_?.calls], ['{}\nnot\n', ['describe_application']], JSON.stringify(directory_));
+  assert.deepEqual(unwritable.map(({ calls, exitCode }) => [calls, exitCode]), unwritable.map(() => [[], 1]), JSON.stringify(unwritable));
 
   // What the runner cannot finish says so, nothing of it stays on the page, and others go on: more memory than one
   // program may have, and a page whose shell is another version than the runner's

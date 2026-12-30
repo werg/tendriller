@@ -125,14 +125,12 @@ const encoder = new TextEncoder();
 /** Full starter WASI toolset shared by Desktop and every standard Tendril sandbox (0 bytes uploaded when host holds kit-content). */
 export const STANDARD_SANDBOX_TOOLS: readonly SandboxTool[] = Object.freeze([
   { name: 'js', description: 'JavaScript (QuickJS)' },
-  { name: 'jq', description: 'jaq JSON processor (wasm32-wasip1)' },
   { name: 'rg', description: 'ripgrep fast recursive search (wasm32-wasip1)' },
   { name: 'fd', description: 'fd fast file finder (wasm32-wasip1)' },
   { name: 'tree-sitter', description: 'tree-sitter AST parser CLI (wasm32-wasip1)' },
   { name: 'wasm-tools', description: 'WebAssembly binary inspector, WAT parser & validator (wasm32-wasip1)' },
   { name: 'wcc', description: 'Self-hosted C-to-Wasm compiler (XCC, 340 KiB, Nix-built) with libc/headers' },
-  { name: 'chronolog-tools', description: 'Native WASI curl, wget, npm, npx, make, zip, unzip, and HTTPS git' },
-  { name: 'sqlite3', replace: true, description: 'SQLite 3.55 with native writable /db/main.sqlite support (wasm32-wasip1)' },
+  { name: 'chronolog-tools', description: 'Native WASI curl, wget, make, zip, unzip, and HTTPS git' },
 ]);
 
 /** Default lazy full-featured Chronolog OS sandbox provisioned on every standard Tendril (unified `app` domain, full Desktop parity). */

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { shellSteps, ShellLineError, type ShellStep } from '../shell-line.ts';
+import { shellSteps, type ShellStep } from '../shell-line.ts';
 
 /** A step in one string: `ok: sh<…> | tendril[a, b]`. */
 const say = (steps: readonly ShellStep[]): string[] => steps.map(({ when, parts }) => `${when === 'always' ? '' : `${when}: `}${parts.map(part =>
@@ -18,11 +18,12 @@ test('tendril commands are cut out at the top level, and the rest keeps its word
     ['tendril page list', ['tendril[page, list]']],
     ['  tendril  data query "a b" \'{"x": 1}\' c\\ d ""', ['tendril[data, query, a b, {"x": 1}, c d, ]']],
     ['cd /src && sed -i s/a/b/ x.ts && tendril publish --check', ['sh<cd /src && sed -i s/a/b/ x.ts >', 'ok: tendril[publish, --check]']],
+    ['echo "v2" > /src/app.ts && tendril page publish', ['sh<echo "v2" > /src/app.ts >', 'ok: tendril[page, publish]']],
     ['tendril a && b || c; d | e; f', ['tendril[a]', 'ok: sh<b >', 'failed: sh<c>', 'sh<d | e; f>']],
     ['a; tendril b || c && d', ['sh<a>', 'tendril[b]', 'failed: sh<c >', 'ok: sh<d>']],
-    ['tendril data query x >> "$o" >| \'a b\' | wc', ['tendril[data, query, x] >> ?"$o" >| a b | sh<wc>']],
-    ['tendril data query x | jq .a | sort > /mnt/o', ['tendril[data, query, x] | sh<jq .a | sort > /mnt/o>']],
-    ['cat f | tendril data run y - | tendril chat send - | wc', ['sh<cat f> | tendril[data, run, y, -] | tendril[chat, send, -] | sh<wc>']],
+    ['tendril data query x >> "$o" >| \'a b\' | wc', ['sh<tendril data query x >> "$o" >| \'a b\' | wc>']],
+    ['tendril data query x | jq .a | sort > /mnt/o', ['sh<tendril data query x | jq .a | sort > /mnt/o>']],
+    ['cat f | tendril data run y - | tendril chat send - | wc', ['sh<cat f | tendril data run y - | tendril chat send - | wc>']],
     ['tendril data query x > /mnt/o 2>&1', ['tendril[data, query, x]join > /mnt/o']],
     ['tendril data run x - < /mnt/i 2>/dev/null', ['sh<cat < /mnt/i> | tendril[data, run, x, -]drop']],
     ['tendril chat send - <<\'E\'\nhello; tendril x\nE\ntendril y', ['sh<cat <<\'E\'\nhello; tendril x\nE\n> | tendril[chat, send, -]', 'tendril[y]']],
@@ -30,7 +31,7 @@ test('tendril commands are cut out at the top level, and the rest keeps its word
     ['tendril data query x "$v" $(cat i) *.json ~/a {a,b} \'$v\'', ['tendril[data, query, x, ?"$v", ?$(cat i), ?*.json, ?~/a, ?{a,b}, $v]']],
     ['for i in 1 2; do echo $i; done; tendril a\nif x; then y; fi', ['sh<for i in 1 2; do echo $i; done>', 'tendril[a]', 'sh<if x; then y; fi>']],
     ['case $x in a) echo 1;; b) echo 2;; esac && tendril a', ['sh<case $x in a) echo 1;; b) echo 2;; esac >', 'ok: tendril[a]']],
-    ['(cd /a; ls) | tendril chat send -', ['sh<(cd /a; ls)> | tendril[chat, send, -]']],
+    ['(cd /a; ls) | tendril chat send -', ['sh<(cd /a; ls) | tendril chat send ->']],
     ['X=1 tendril a # rest\n\n# more\ntendril b;', ['tendril[a]', 'tendril[b]']],
     ['FOO=tendril tendril a', ['tendril[a]']],
     ['tendril a &&\n  tendril b ||\n\n tendril c', ['tendril[a]', 'ok: tendril[b]', 'failed: tendril[c]']],
@@ -45,10 +46,10 @@ test('a pipeline goes on over the newline after its |', () => {
     // As two steps, c would run whatever a came to
     ['tendril a && tendril b |\n  tendril c', ['tendril[a]', 'ok: tendril[b] | tendril[c]']],
     ['tendril a | # why\n\n  tendril b -', ['tendril[a] | tendril[b, -]']],
-    ['tendril a |& \n wc', ['tendril[a] | sh<wc>']],
+    ['tendril a |& \n wc', ['sh<tendril a |& \n wc>']],
     // A here-document read at that newline is its command's, once
-    ['tendril a | cat <<E |\nx\nE\n wc', ['tendril[a] | sh<cat <<E |\nx\nE\n wc>']],
-    ['tendril chat send - <<E |\nhi\nE\n wc', ['sh<cat <<E\nhi\nE\n> | tendril[chat, send, -] | sh<wc>']],
+    ['tendril a | cat <<E |\nx\nE\n wc', ['sh<tendril a | cat <<E |\nx\nE\n wc>']],
+    ['tendril chat send - <<E |\nhi\nE\n wc', ['sh<tendril chat send - <<E |\nhi\nE\n wc>']],
   ];
   for (const [line, steps] of cases) assert.deepEqual(say(shellSteps(line)), steps, line);
 });
@@ -59,21 +60,30 @@ test('a # that begins a word begins a comment, after an operator too', () => {
   assert.deepEqual(say(shellSteps('cat <(true)#x; tendril a')), ['sh<cat <(true)#x>', 'tendril[a]']);
 });
 
-test('a tendril command that only the shell would meet is refused', () => {
-  for (const line of ['for f in *; do tendril os cp $f; done', 'x=$(tendril data query a)', 'f() { tendril page list; }; f',
-    '! tendril page check && tendril page archive', 'time tendril page list', 'if tendril page check; then echo; fi; tendril page archive',
-    '(tendril page check) && tendril page archive', '{ tendril page check; }', 'echo "it is $(tendril page check)"', 'echo `tendril page check`',
-    'cat <(tendril page check)', 'echo $(echo $(tendril page check))', 'tendril data query x "$(tendril page check)"', 'echo a > "$(tendril page check)"']) {
-    assert.throws(() => shellSteps(line), /Nothing of this line was run/u, line);
-  }
+test('nested tendril commands stay in the OS shell, after flushing preceding edits, and background jobs stay with wait', () => {
+  assert.deepEqual(say(shellSteps('echo v2 > /src/app.ts && if tendril page check; then tendril page publish; fi')), [
+    'sh<echo v2 > /src/app.ts >',
+    'ok: sh<if tendril page check; then tendril page publish; fi>',
+  ]);
+  assert.deepEqual(say(shellSteps('! tendril page check && tendril page archive')), [
+    'sh<! tendril page check >',
+    'ok: tendril[page, archive]',
+  ]);
+  assert.deepEqual(say(shellSteps('for f in *; do tendril data query "$f"; done; tendril page show')), [
+    'sh<for f in *; do tendril data query "$f"; done>',
+    'tendril[page, show]',
+  ]);
+  assert.deepEqual(say(shellSteps('echo a; (tendril data query 3 &); wait')), [
+    'sh<echo a>',
+    'sh<(tendril data query 3 &); wait>',
+  ]);
 });
 
-test('a line has not both a trap and a tendril command', () => {
+test('a line with a trap outside ( ) runs whole in one shell so the trap stays live', () => {
   for (const line of ['trap \'exit 1\' ERR; tendril page check', 'tendril a; trap - EXIT', 'c() { trap x INT; }; tendril a', 'if true; then trap x ERR; fi; tendril a']) {
-    assert.throws(() => shellSteps(line), /trap.*Nothing of this line was run/u, line);
+    assert.deepEqual(say(shellSteps(line)), [`sh<${line}>`], line);
   }
-  // Without one, or in a ( ) of its own, the line stands
-  assert.deepEqual(say(shellSteps('trap \'rm x\' EXIT; ls')), ['sh<trap \'rm x\' EXIT; ls>']);
+  // A trap inside ( ) ends with its subshell, so top-level tendril after it is still cut
   assert.deepEqual(say(shellSteps('(trap x EXIT; ls); echo trap; tendril a')), ['sh<(trap x EXIT; ls); echo trap>', 'tendril[a]']);
 });
 
@@ -87,6 +97,8 @@ test('what the shell chains into a tendril command is a step of its own, with it
   for (const [line, steps] of cases) assert.deepEqual(say(shellSteps(line)), steps, line);
 });
 
-test('a line that cannot be cut says why', () => {
-  for (const line of ['tendril a >', 'tendril a > >(wc)', 'tendril a "b', 'tendril a; if x', 'tendril a <<E\nx', 'tendril a 3> f', 'tendril a; done', 'tendril a |', 'tendril a |\n']) assert.throws(() => shellSteps(line), ShellLineError, line);
+test('exotic redirects and syntax errors fall back to the OS shell instead of refusing', () => {
+  for (const line of ['tendril a > >(wc)', 'tendril a 3> f', 'tendril a "b', 'tendril a; if x']) {
+    assert.deepEqual(say(shellSteps(line)), [`sh<${line}>`], line);
+  }
 });

@@ -7,7 +7,7 @@ import type { Readable } from 'node:stream';
 import {
   clampListenSeconds, extractNewFeedMessages, listenLoopInstructions, STDIO_LISTEN_DEFAULT_SECONDS, STDIO_LISTEN_MAX_SECONDS, WAIT_MESSAGES_TOOL,
 } from '@tendriller/core/agent-listen';
-import { MAX_LINE, runCommandLine, type ShellRun } from '@tendriller/core/command-line';
+import { MAX_LINE, runCommandLine, type ShellAsks, type ShellInput, type ShellRun } from '@tendriller/core/command-line';
 import { listenOutcome, mcpToolSchema, waitMessagesProperties } from '@tendriller/core/page-mcp';
 import { runShellLine } from '@tendriller/core/page-shell';
 import { principalIdOf } from '@tendriller/core/principal';
@@ -132,19 +132,20 @@ async function waitForMessages(session: AttachedSession, page: string, args: Rec
 }
 
 /** Run a line on the page's own shell, here on this computer. One that uses the network as the page's OS allows is a job of its own. */
-async function runInShell(session: AttachedSession, { keep, ...line }: { cmd: string; cwd?: string | undefined; stdin?: string | undefined; keep: boolean }, signal: AbortSignal): Promise<ShellRun> {
+async function runInShell(session: AttachedSession, line: ShellInput, answer: (body: string) => Promise<string>, signal: AbortSignal): Promise<ShellRun | ShellAsks> {
   const topic = await osTopicOf(session);
   if (!topic) throw Object.assign(new Error('This page has no shell. tendril commands work without it, such as tendril source read and tendril source commit.'), { code: 'no_shell' });
-  const online = !keep ? null : await runWithNetwork(session, {
+  const online = !line.keep || line.answer ? null : await runWithNetwork(session, {
     name: topic.slice(3), cmd: line.cmd, signal, ...(line.cwd === undefined ? {} : { cwd: line.cwd }), ...(line.stdin === undefined ? {} : { stdin: line.stdin }),
+    tendril: async ({ body }) => new Response(await answer(new TextDecoder().decode(body ?? new Uint8Array()))),
   });
   if (online) {
     const refused = online.refused.length > 0 ? `Not allowed on this page: ${online.refused.join(', ')}. \`tendril os network\` changes what is.\n` : '';
     return { exitCode: online.exitCode, stdout: online.output, stderr: refused, cwd: line.cwd ?? '/mnt/shared', changes: true, files: [], kept: true };
   }
-  const ran = await runShellLine(session, { topic, ...line, signal }, { preview: !keep });
+  const ran = await runShellLine(session, { topic, ...line, signal });
   // The workspace's agent sends what was written; a visitor by address does so itself
-  if (ran.kept && (session as { scopeOperationId?: unknown }).scopeOperationId === undefined) await session.sync();
+  if (!('asks' in ran) && ran.kept && (session as { scopeOperationId?: unknown }).scopeOperationId === undefined) await session.sync();
   return ran;
 }
 
@@ -189,12 +190,12 @@ export async function handleStdioMcpMessage(pages: McpPages, message: RpcFrame, 
     const ran = await runCommandLine(kind, { line: args.command as string, cwd: args.cwd as string | undefined, stdin: args.stdin as string | undefined }, {
       page: null,
       schemaOf: toolOnPage,
-      program: async (given, stdin) => {
+      program: async (given, stdin, spelled) => {
         // What the page's own table has a command or help for is answered from it
         const asks = given.filter(word => word !== 'help' && word !== '--help' && word !== '-h'), command = namedCommand(asks)?.command;
         if (command ? toolOnPage(command.tool) !== null : !pages.program && given.length !== asks.length) return null;
         if (asks.length === 0) return { code: 0, out: `${pageCommandHelp([])}\n${pages.program ? PROGRAM_HELP : ''}`, err: '' };
-        const found = programCommand(given, kind, page);
+        const found = programCommand(given, kind, page, spelled);
         if ('refused' in found) return { code: 2, out: '', err: `${found.refused}\n` };
         if (!pages.program) return { code: 2, out: '', err: `tendril: ${given.slice(0, 2).join(' ')} needs a workspace, and this server has only the page.\n` };
         return pages.program(found.argv, { stdin, signal: lifetime });
@@ -205,7 +206,7 @@ export async function handleStdioMcpMessage(pages: McpPages, message: RpcFrame, 
         if (tool === 'agent_message') await heardUntilNow(session).catch(() => {});
         return { value: await callOnPage(session, tool, given, does === 'read'), text: null };
       },
-      shell: async line => runInShell(await open(), line, lifetime),
+      shell: async (line, answer) => runInShell(await open(), line, answer, lifetime),
       refusal: error => lifetime.aborted ? null : words(error),
       fault: words,
     });

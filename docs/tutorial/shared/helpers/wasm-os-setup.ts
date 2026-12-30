@@ -19,6 +19,7 @@ import {
   type SdkPackageOptions,
 } from '@tendriller/core/sandbox-build';
 export { STANDARD_SANDBOX_SPEC, STANDARD_SANDBOX_TOOLS };
+import { tendrilUpdate } from '@tendriller/core/os-tendril-package';
 import { setGuestDeciders } from '@tendriller/core/log-admission';
 import type { BindTopicParams, LogApplicationSession, LogTopicUpdate } from '@chronolog/peer-session';
 import {
@@ -529,6 +530,8 @@ async function prepareWasmOsTopic(
       }
     }
   }
+  const tendril = await tendrilUpdate(app, topic);
+  if (tendril) updates.push(tendril);
   const installing = updates.length > 0;
   if (Object.keys(policy).length > 0) {
     const cur = (await app.query(topic, { query: 'environment' })) as { policy?: OsPolicy } | null;

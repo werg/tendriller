@@ -198,6 +198,7 @@ export function createOsBridge(
     procTopic = 'procs',
     procTopicFor = () => procTopic,
     vfsTopic = 'vfs',
+    outside = null,
   }: OsBridgeOptions = {},
 ) {
   // A write ends where the page stopped instead of waiting behind it; a method the page lacks fails the use that needs it
@@ -740,6 +741,8 @@ export function createOsBridge(
       ...(writes ? { writes } : {}),
       ...(also ? { also } : {}),
       ...(signal ? { signal } : {}),
+      // What a private branch or a preview does stays there, and a command of the page would not
+      ...(outside && !branch && !preview ? { outside: request => outside(request, String(cmd)) } : {}),
     });
     const result = (done.result ?? null) as OsCommandResult | null;
     const stdout = result?.stdout ?? '';

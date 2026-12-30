@@ -1,8 +1,9 @@
 // One command line in a page's own shell, for a hosted session whose programs run in the shell
 // runner Worker (lane.ts). It is tried before it is written: a write whose run ends without an
-// answer would stand in the page's log, and hold it up, until somebody takes it back.
+// answer would stand in the page's log, and hold it up, until somebody takes it back. One that asks for a command
+// of `tendril` ends there and says so, and is run again with the answer.
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
-import type { ShellRun } from '../../../contract/command-line.ts';
+import type { ShellAsks, ShellRun } from '../../../contract/command-line.ts';
 import { runShellLine, type ShellLine } from '../../../contract/page-shell.ts';
 import { withStops } from '../../../contract/page-stops.ts';
 import { HttpError } from '../http.ts';
@@ -12,8 +13,6 @@ export const SHELL_METHOD = 'shell/run';
 export const SHELL_TIMEOUT_MS = 20_000;
 
 export interface ShellRunOptions extends Omit<ShellLine, 'signal'> {
-  /** Whether what it changes stays. */
-  readonly keep: boolean;
   /** How long it may take, in ms. */
   readonly timeoutMs: number;
 }
@@ -48,27 +47,19 @@ async function signResults(app: LogApplicationSession): Promise<void> {
 }
 
 /** Run `cmd` on the page's OS and keep what it changed, if `keep`. */
-export async function runPageShell(app: LogApplicationSession, { keep, timeoutMs, ...line }: ShellRunOptions): Promise<ShellRun> {
-  const run = (preview: boolean): Promise<ShellRun> => runShellLine(app, { ...line, signal: AbortSignal.timeout(timeoutMs) }, { preview, operationId });
-  const operationId = `shell.${crypto.randomUUID()}`;
-  let tried;
-  try { tried = await run(true); }
-  catch (error) {
-    const why = refusal(error);
-    throw why === null ? error : new HttpError(409, 'needs_own_device', `${why} Nothing was changed.`);
-  }
-  if (!keep || !tried.changes) return tried;
-  const before = new Set((await withStops(app).stopped.list()).map(({ factId }) => factId));
+export async function runPageShell(app: LogApplicationSession, { timeoutMs, ...line }: ShellRunOptions): Promise<ShellRun | ShellAsks> {
+  const before = line.keep ? new Set((await withStops(app).stopped.list()).map(({ factId }) => factId)) : null;
   try {
-    const kept = await run(false);
-    await signResults(app);
-    return kept;
-  }
-  catch (error) {
-    // The page changed in between and the command, stored by now, came to something else: it goes, or the page would wait for it
-    const stopped = withStops(app).stopped;
-    for (const { factId, author, takeBack } of await stopped.list()) {
-      if (factId !== null && author?.you && takeBack.allowed && !before.has(factId)) await stopped.takeBack(factId, { confirmed: true });
+    const ran = await runShellLine(app, { ...line, signal: AbortSignal.timeout(timeoutMs) });
+    if (!('asks' in ran) && ran.kept) await signResults(app);
+    return ran;
+  } catch (error) {
+    if (before) {
+      // The page changed in between and the command, stored by now, came to something else: it goes, or the page would wait for it
+      const stopped = withStops(app).stopped;
+      for (const { factId, author, takeBack } of await stopped.list()) {
+        if (factId !== null && author?.you && takeBack.allowed && !before.has(factId)) await stopped.takeBack(factId, { confirmed: true });
+      }
     }
     const why = refusal(error);
     throw why === null ? error : new HttpError(409, 'needs_own_device', `${why} Nothing was changed.`);

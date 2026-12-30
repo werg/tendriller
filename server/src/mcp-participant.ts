@@ -46,7 +46,7 @@ import { isOwnedWait, OWNED_WAIT_SCOPE, ownedWaitRequest } from './mcp-owned-wai
 import { extractNewFeedMessages, type IncomingFeedMessage } from '../../contract/agent-listen.ts';
 import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
-import { MAX_LINE, NO_SHELL } from '../../contract/command-line.ts';
+import { MAX_LINE, NO_SHELL, type ShellInput } from '../../contract/command-line.ts';
 import { TENDRIL_COMMANDS } from '../../contract/tendril-commands.ts';
 import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
 import { accessOf, declared, isRaw, runPageOperation, type PageHost } from '../../contract/page-operations.ts';
@@ -657,14 +657,17 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     if (!(keep ? caps.write : caps.read)) throw new HttpError(403, keep ? 'write_not_permitted' : 'read_not_permitted');
     requireRawAccess(keep ? 'write' : 'read');
     if (!t.env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
-    meterCall();
+    // A line is one call, however often it is run again with an answer
+    if (params.answer === undefined) meterCall();
     return t.serializeMcp(() => hosted(async ({ app }) => {
       const topic = await findOsTopic(app as unknown as Parameters<typeof findOsTopic>[0]);
       if (topic === null) throw new HttpError(409, 'no_shell', NO_SHELL_ON_PAGE);
       return json({ value: await runPageShell(app, {
-        topic, keep, timeoutMs: SHELL_TIMEOUT_MS, cmd: string(params.cmd, MAX_LINE * 2),
+        topic, keep, timeoutMs: SHELL_TIMEOUT_MS, cmd: string(params.cmd, MAX_LINE),
         ...(params.cwd === undefined ? {} : { cwd: string(params.cwd, 4096) }),
         ...(typeof params.stdin === 'string' ? { stdin: params.stdin } : {}),
+        // The gateway's own, as this session gave them to it (runPageShell)
+        ...(Array.isArray(params.answers) ? { answers: params.answers } : {}), ...(isPlainObject(params.answer) ? { answer: params.answer as unknown as ShellInput['answer'] } : {}),
       }) });
     }, true));
   }

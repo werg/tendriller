@@ -11,6 +11,7 @@ import { handleStdioMcpMessage, type McpPages } from '../lib/mcp-stdio.ts';
 import { tendrilExtensions } from '../../../session/log-tendril.ts';
 import { localPageEnvKit } from '../lib/page-env-kit.ts';
 import { bindingExtensions } from '../../../session/log-bindings.ts';
+import { ensureTendrilProgram } from '../../../session/os-tendril-package.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 import { fake } from '../../../scripts/test/helpers/fake.ts';
 import { carrying } from '../../../scripts/test/helpers/present.ts';
@@ -45,6 +46,7 @@ test('an environment and lines of shell on a page whose owner is another process
   }
   await app.sync();
   await createOs(app, { name: 'dev' });
+  await ensureTendrilProgram(app, 'os/dev');
   // (module (memory (export "memory") 1 4) (func (export "_start")))
   const wasmBytes = new Uint8Array([
     0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, 1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 5, 4, 1, 1, 1, 4,
@@ -61,7 +63,7 @@ test('an environment and lines of shell on a page whose owner is another process
   const kit = await localPageEnvKit(remote);
   const manifest = {
     format: 'chronolog-env/v1',
-    packages: { jq: 'starter:jq' },
+    packages: { rg: 'starter:rg' },
     seeds: { '/mnt/work/seed': 'hello' },
     sql: ['CREATE TABLE setup(v TEXT)'],
     daemons: { watcher: { descriptorRef } },
@@ -69,8 +71,8 @@ test('an environment and lines of shell on a page whose owner is another process
   const request = { manifest, topic: 'os/dev' };
   const plan = await pageEnv(remote, kit, { ...request, preview: true });
   assert.ok('changed' in plan && plan.changed && plan.installed);
-  assert.deepEqual(plan.installed.map((p) => p.name), ['jq']);
-  await assert.rejects(pageEnv(remote, kit, { ...request, manifest: { ...manifest, packages: { jq: 'starter:no-such-tool' } } }));
+  assert.deepEqual(plan.installed.map((p) => p.name), ['rg']);
+  await assert.rejects(pageEnv(remote, kit, { ...request, manifest: { ...manifest, packages: { rg: 'starter:no-such-tool' } } }));
   const environment = async () => await remote.query('os/dev', { query: 'environment' }) as { envRevision: number };
   assert.equal((await environment()).envRevision, 0);
   const before = await remote.extensions.call('log.bindings', []);

@@ -4,6 +4,7 @@
 import type { NetworkAccess, NetworkQuestion } from '@chronolog/wasm-os/network';
 import type { OnlineRun } from '@chronolog/wasm-os/run-online';
 import type { HttpApproval } from '@chronolog/wasm-os/http';
+import { TENDRIL_ORIGIN } from '@tendriller/core/os-tendril';
 import { createInterface } from 'node:readline/promises';
 import { importWasmOsModule } from './wasm-os-runtime.ts';
 import { stripVTControlCharacters } from 'node:util';
@@ -13,6 +14,7 @@ const clean = (text: string): string => stripVTControlCharacters(text).replace(/
 type NetworkModule = typeof import('@chronolog/wasm-os/network');
 type RunModule = typeof import('@chronolog/wasm-os/run-online');
 type App = Parameters<RunModule['runOnline']>[0];
+type Service = NonNullable<Parameters<RunModule['runOnline']>[1]['services']>[string];
 
 const networkModule = () => importWasmOsModule('network') as Promise<NetworkModule>;
 const runModule = () => importWasmOsModule('run-online') as Promise<RunModule>;
@@ -61,19 +63,23 @@ export interface OnlineCommand {
   signal?: AbortSignal;
   ask?: ((question: NetworkQuestion) => Promise<HttpApproval>) | null;
   onOutput?: (text: string) => void;
+  /** Answers `tendril` in the command (contract/os-tendril.ts). */
+  tendril?: Service;
 }
 export type OnlineResult = OnlineRun & { network: NetworkAccess; refused: string[] };
 
 /** Run a command with the network when the caller or the OS gives it one; null when it is an ordinary command. */
-export async function runWithNetwork(session: object, { name, cmd, argv, network, ask = null, ...rest }: OnlineCommand): Promise<OnlineResult | null> {
+export async function runWithNetwork(session: object, { name, cmd, argv, network, ask = null, tendril, ...rest }: OnlineCommand): Promise<OnlineResult | null> {
   if (network === null) return null;
   const app = networkApp(session);
-  const command = argv?.length ? { argv } : { cmd: cmd ?? '' };
+  const command: { argv?: readonly string[]; cmd?: string } = argv?.length ? { argv } : { cmd: cmd ?? '' };
   const { runOnline, networkForCommand } = await runModule();
   const access = network ?? await networkForCommand(app, { name, ...command });
   if (access === null) return null;
   const refused = new Set<string>();
-  const run = await runOnline(app, { ...rest, ...command, name, access, ask, onRefused: ({ origin }) => { refused.add(origin); } });
+  const run = await runOnline(app, {
+    ...rest, ...command, ...(tendril ? { services: { [TENDRIL_ORIGIN]: tendril } } : {}), name, access, ask, onRefused: ({ origin }) => { refused.add(origin); },
+  });
   return { ...run, network: access, refused: [...refused] };
 }
 

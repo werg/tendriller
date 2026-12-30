@@ -55,7 +55,7 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
 
   const shellWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')));
   const builderWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-tools/artifacts/tendril-build.wasm')));
-  const sqliteWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-tools/artifacts/sqlite3.wasm')));
+  const sqliteWasmBytes = new Uint8Array(await readFile(resolve(ROOT, 'node_modules/@chronolog/wasm-os-nixpkgs/artifacts/sqlite/bin/sqlite3')));
   await createOs(app, { name: 'desktop', drive: 'vfs', shellWasmBytes });
   await installSandboxBuilder(app, { topic: 'os/desktop', wasmBytes: builderWasmBytes });
   await installTendrillerSdkPackage(app, { topic: 'os/desktop' });
@@ -86,23 +86,29 @@ test('Unified Chronolog POSIX/Plan 9 namespace works end-to-end with real SQLite
   const sqlQuery = await invokeLogTool(app, {
     topic: 'os/desktop',
     preview: false,
-    cmd: 'sqlite3 /db/main.sqlite "SELECT id, title FROM tasks ORDER BY id"',
+    cmd: 'sqlite3 "file:/db/main.sqlite?immutable=1" "SELECT id, title FROM tasks ORDER BY id"',
   });
   assert.equal(sqlQuery.accepted, true);
   assert.equal(sqlQuery.result?.exitCode, 0, sqlQuery.result?.stderr);
   assert.equal(sqlQuery.result?.stdout?.trim(), '1|Unified FS\n2|Plan 9 DB');
 
-  // Direct writable `sqlite3 /db/main.sqlite "INSERT ..."` (auto-forwards mutations to `/db/exec` + auto-infers `db` write topic!)
+  // Write via `/db/exec` from inside the shell (auto-infers `db` write topic) and read back via `sqlite3 /db/main.sqlite`
   const directWrite = await invokeLogTool(app, {
     topic: 'os/desktop',
     preview: false,
-    cmd: `sqlite3 /db/main.sqlite "INSERT INTO tasks VALUES (3, 'Direct SQLite Write'); SELECT COUNT(*) FROM tasks;"`,
+    cmd: `printf "INSERT INTO tasks VALUES (3, 'Direct SQLite Write');\\n" > /db/exec`,
   });
   assert.equal(directWrite.accepted, true, JSON.stringify(directWrite));
   assert.equal(directWrite.result?.exitCode, 0, directWrite.result?.stderr);
-  assert.equal(directWrite.result?.stdout?.trim(), '3');
+  const countQuery = await invokeLogTool(app, {
+    topic: 'os/desktop',
+    preview: false,
+    cmd: 'sqlite3 "file:/db/main.sqlite?immutable=1" "SELECT COUNT(*) FROM tasks"',
+  });
+  assert.equal(countQuery.result?.exitCode, 0, countQuery.result?.stderr);
+  assert.equal(countQuery.result?.stdout?.trim(), '3');
   const verifyDirect = await app.query('db', { query: 'sql', arguments: { sql: 'SELECT title FROM tasks WHERE id = 3', params: [] } }) as { rows: unknown[][] };
-  assert.deepEqual(verifyDirect.rows, [['Direct SQLite Write']], 'direct sqlite3 /db/main.sqlite INSERT persisted to db topic');
+  assert.deepEqual(verifyDirect.rows, [['Direct SQLite Write']], 'shell /db/exec INSERT persisted to db topic');
 
   // Read live table views & DDL via `page_fs`
   const jsonl = await pageFsOp(app, { op: 'read', path: '/db/db/tables/tasks.jsonl', topic: 'os/desktop' });

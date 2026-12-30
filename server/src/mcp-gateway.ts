@@ -57,7 +57,7 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
 import { listenOutcome } from '../../contract/page-mcp.ts';
-import { COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellRun } from '../../contract/command-line.ts';
+import { COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellAsks, type ShellRun } from '../../contract/command-line.ts';
 import { SHELL_METHOD } from './shell/run';
 import type { CommandKind } from '../../contract/tendril-commands.ts';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
@@ -904,7 +904,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           if (page === null) throw new HttpError(400, 'page_required', 'A shell line runs on a page. Give one as `page`; `tendril page connected` lists them.');
           await admitMcpGrant(env, who.grant);
           await resolveConnection(env, who.account, who.grant, page.applicationId);
-          return (await pageMcpRequest(env, page.pageId, req, who, page.applicationId, SHELL_METHOD, input)).value as ShellRun;
+          return (await pageMcpRequest(env, page.pageId, req, who, page.applicationId, SHELL_METHOD, { ...input })).value as ShellRun | ShellAsks;
         },
         refusal,
         fault: error => error instanceof HttpError ? `${sayable(inWords(error, null, null), true)} (${error.code})` : sayable(error, true),
@@ -984,7 +984,10 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           broadcasts: {
             latestSeq: feed.latest_seq,
             issuer: feed.issuer,
-            active: feed.broadcasts,
+            activeCount: feed.broadcasts.length,
+            active: feed.broadcasts.slice(-10).map(({ payload: { id, seq, kind, severity, title, summary, created_at } }) => ({
+              id, seq, kind, severity, title, summary, created_at,
+            })),
           },
         }));
       }

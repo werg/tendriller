@@ -2,6 +2,7 @@
 // templates, notices. Each runs as `tendril` itself, so it does and says what it does in a terminal. What reads or
 // writes any file of this computer, holds a key, or keeps running is for a terminal alone.
 import { spawn } from 'node:child_process';
+import { notSpelled } from '@tendriller/core/command-line';
 import type { CommandKind } from '@tendriller/core/tendril-commands';
 import { parseArgs } from './args.ts';
 
@@ -46,8 +47,8 @@ What works on files of this computer, keys, or what keeps running is for a termi
 
 export type ProgramCommand = { readonly argv: readonly string[] } | { readonly refused: string };
 
-/** The words to start `tendril` with for this command, or why a tool of this `kind` does not run it. */
-export function programCommand(words: readonly string[], kind: CommandKind, page: string | undefined): ProgramCommand {
+/** The words to start `tendril` with for this command, or why a tool of this `kind` does not run it. `spelled`: the line itself says it, not a script in it. */
+export function programCommand(words: readonly string[], kind: CommandKind, page: string | undefined, spelled = true): ProgramCommand {
   if (words.length === 0) return { argv: ['help'] };
   let parsed: ReturnType<typeof parseArgs>;
   try { parsed = parseArgs([...words]); }
@@ -68,6 +69,7 @@ export function programCommand(words: readonly string[], kind: CommandKind, page
   const widens = flagNames.some(flag => WIDENS.has(flag) && parsed.flags[flag as keyof typeof parsed.flags] !== false);
   const needs: CommandKind = widens ? 'manage' : READS.has(name) ? 'read' : CHANGES.has(name) ? 'change' : 'manage';
   if (needs !== 'read' && needs !== kind) return { refused: `tendril: ${name}${widens ? ' with these flags' : ''} is for the ${needs} tool.` };
+  if (needs !== 'read' && !spelled) return { refused: `tendril: ${notSpelled(name)}` };
   if (page === undefined || NAMES_PAGE.test(family) || parsed.flags.page !== undefined || parsed.flags.url !== undefined) return { argv: words };
   const sep = words.indexOf('--');
   if (sep >= 0) return { argv: [...words.slice(0, sep), '--page', page, ...words.slice(sep)] };

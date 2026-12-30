@@ -32,10 +32,11 @@
 
 import type { GatewayApp, HttpApproval, HttpJournal, HttpJournalRow, CreateEgressGatewayOptions } from '@chronolog/wasm-os/http';
 import type { NetworkAccess } from '@chronolog/wasm-os/network';
-import type { Exchange } from '@chronolog/wasm-os/outside';
+import type { Exchange, OutsideOptions } from '@chronolog/wasm-os/outside';
 import type { Vault } from '@chronolog/wasm-os/vault';
 import type { Watching } from '@chronolog/wasm-os/drive-watch';
 import type { LogSubmission, ProcRecord } from '@chronolog/wasm-os/shapes';
+import type { TendrilDevice } from '@tendriller/core/tendril-device';
 import type { DesktopSession } from './page.ts';
 import type { openDialog as desktopOpenDialog } from './desktop-design.ts';
 
@@ -62,7 +63,7 @@ export interface ApprovalRequest {
 /** Resolves to 'once', 'always', 'any' (every site from now on) or 'deny'. */
 export type Ask = (request: ApprovalRequest) => Promise<string>;
 /** A process as far as the gateway's owner is matched. */
-export type OwnedProc = Partial<ProcRecord> & { ownerKey?: string; exchanges?: readonly Exchange[]; watching?: Watching };
+export type OwnedProc = Partial<ProcRecord> & { ownerKey?: string; exchanges?: readonly Exchange[]; watching?: Watching | null };
 export type Trees = Record<string, Record<string, OwnedProc> | null | undefined>;
 export type OpenDialog = typeof desktopOpenDialog;
 
@@ -254,6 +255,8 @@ export interface MountEgressOptions {
   onError?: CreateEgressGatewayOptions['onError'];
   onReceipt?: CreateEgressGatewayOptions['onReceipt'];
   gatewayOptions?: Partial<CreateEgressGatewayOptions>;
+  /** Addresses that this device answers itself: `tendril` asks at one. */
+  services?: OutsideOptions['services'];
 }
 
 /** What serves one kind of request of one owner's programs in one process tree. */
@@ -268,7 +271,7 @@ const ENDED = new Set(['exited', 'killed']);
  * module loads without it.
  */
 export function mountEgress({
-  session, simulate, storage, createEgressGateway, createOutside, createDriveWatch, device, ask, allows = null, procTopic = 'procs', deviceKey = null, onError, onReceipt, gatewayOptions = {},
+  session, simulate, storage, createEgressGateway, createOutside, createDriveWatch, device, ask, allows = null, procTopic = 'procs', deviceKey = null, onError, onReceipt, gatewayOptions = {}, services = {},
 }: MountEgressOptions) {
   const memory = approvalMemory(storage);
   const approve = createApprover({ memory, ask, allows });
@@ -285,13 +288,16 @@ export function mountEgress({
     proc && ((owner && proc.owner === owner) || (deviceKey && (proc.owner === deviceKey || proc.ownerKey === deviceKey))),
   );
   /** Another device of the same account steps the programs that it started. */
+  /** Whether this person typed what asks, which in a shared terminal need not be who opened it. */
+  const asksMe = (proc: OwnedProc | null | undefined): boolean => Boolean(proc?.exchanges?.some(({ account, device: by }) =>
+    account === undefined && by === undefined ? isMine(proc) : (deviceKey && (by === deviceKey || account === deviceKey)) || (owner && account === owner)));
   const startedHere = (proc: OwnedProc) => isMine(proc) && (!proc.ownerKey || !deviceKey || proc.ownerKey === deviceKey);
   const make = (kind: typeof KINDS[number], topic: string, effectiveOwner: string): Server => {
     // A long answer is kept apart from its receipt, under the same key as the processes: open on a public page only
     const contentOptions = { topic };
     if (kind === 'outside') {
       return createOutside(app, {
-        owner: effectiveOwner, approve, vault: device.vault, journal: device.journal, procTopic: topic, contentOptions,
+        owner: effectiveOwner, approve, vault: device.vault, journal: device.journal, procTopic: topic, contentOptions, services,
         programOf: programLabel, ...(onError ? { onError } : {}), ...(gatewayOptions.fetchFn ? { fetchFn: gatewayOptions.fetchFn } : {}),
       });
     }
@@ -310,14 +316,14 @@ export function mountEgress({
     if (procTopic === 'proc-tree') {
       for (const [topic, procs] of Object.entries(trees ?? {})) {
         for (const proc of Object.values(procs ?? {})) {
+          // An answer streams over many steps, and a program that asked once asks again: served until it ends
+          const me = (owner || deviceKey) as string;
+          if (asksMe(proc) || (proc && servers.has(`outside\0${topic}\0${me}`) && !ENDED.has(proc.status ?? ''))) want('outside', topic, me);
           if (!isMine(proc)) continue;
           // One of them matched
           const effectiveOwner = (proc.owner || owner || deviceKey) as string;
           if (proc.httpRequest && proc.status === 'waiting') want('gateway', topic, effectiveOwner);
-          // An answer streams over many steps, and a program that asked once asks again: served until it ends
-          const goesOn = (kind: 'outside' | 'watch') => servers.has(`${kind}\0${topic}\0${effectiveOwner}`) && !ENDED.has(proc.status ?? '');
-          if (proc.exchanges?.length || goesOn('outside')) want('outside', topic, effectiveOwner);
-          if (proc.watching || goesOn('watch')) want('watch', topic, effectiveOwner);
+          if (proc.watching || (servers.has(`watch\0${topic}\0${effectiveOwner}`) && !ENDED.has(proc.status ?? ''))) want('watch', topic, effectiveOwner);
         }
       }
     } else for (const kind of KINDS) want(kind, procTopic, (owner || deviceKey) as string);
@@ -419,6 +425,27 @@ export function askWithDialog({ openDialog, doc = globalThis.document, onManage 
     const { closed } = openDialog({ title: text.title, body, actions, label: text.title });
     const value = await closed;
     return value === 'once' || value === 'always' || value === 'any' ? value : 'deny';
+  };
+}
+
+/** The question before `tendril` does what gives visitors other code, lets people in or cannot be undone: a script may say it too. One at a time. */
+export function askTendril({ openDialog, doc = globalThis.document }: { openDialog: OpenDialog; doc?: Document }): TendrilDevice['ask'] {
+  let queue: Promise<unknown> = Promise.resolve();
+  return ({ line, about, program, signal }) => {
+    const turn = queue.then(async (): Promise<boolean> => {
+      if (signal?.aborted) return false;
+      const lead = doc.createElement('p'), said = doc.createElement('code'), note = doc.createElement('p');
+      lead.textContent = `${program} wants to do this on the page:`;
+      said.className = 'egress-url';
+      said.textContent = line;
+      note.className = 'egress-note';
+      note.textContent = `${about} It is done as you, with what you may do here.`;
+      const title = 'Allow this tendril command?';
+      const { closed } = openDialog({ title, label: title, body: [lead, said, note], actions: [{ text: 'Don’t allow', value: 'deny' }, { text: 'Allow', variant: 'primary', value: 'allow' }] });
+      return await closed === 'allow';
+    });
+    queue = turn.catch(() => {});
+    return turn;
   };
 }
 
@@ -583,10 +610,19 @@ export function keyOrigin(typed: string): string | null {
   } catch { return null; }
 }
 
+/** What `tendril` in a terminal asks, answered as this person: loaded once one asks. */
+export function desktopTendril(session: Session) {
+  let answers: Promise<ReturnType<typeof import('@tendriller/core/tendril-device').tendrilOnDevice>> | null = null;
+  return () => answers ??= Promise.all([import('@tendriller/core/tendril-device'), import('./desktop-design.ts')]).then(([{ tendrilOnDevice }, { openDialog }]) => tendrilOnDevice({
+    call: (method, args) => session.extensions!.call!(method, args), ask: askTendril({ openDialog }),
+  })).catch(error => { answers = null; throw error; });
+}
+
 export interface DesktopEgressOptions {
   session: Session;
   simulate: PageSimulate;
   storage: Store | null | undefined;
+  tendril: ReturnType<typeof desktopTendril>;
   procTopic?: string;
   onError?: ((error: unknown) => unknown) | null;
 }
@@ -601,7 +637,7 @@ interface MountedEgress {
  * and the dialogs on first use and (re)starts it for that owner; `showApprovals()` opens the
  * list of allowed sites; `stop()` ends it (page hide).
  */
-export function desktopEgress({ session, simulate, storage, procTopic = 'procs', onError = null }: DesktopEgressOptions) {
+export function desktopEgress({ session, simulate, storage, tendril, procTopic = 'procs', onError = null }: DesktopEgressOptions) {
   let mounted: MountedEgress | null = null;
   let loading: Promise<MountedEgress> | null = null;
   let owner: string | null = null;
@@ -610,8 +646,8 @@ export function desktopEgress({ session, simulate, storage, procTopic = 'procs',
   const load = () => (loading ??= Promise.all([
     import('@chronolog/wasm-os/http'), import('@chronolog/wasm-os/outside'), import('@chronolog/wasm-os/drive-watch'),
     import('@chronolog/wasm-os/device-store'), import('@chronolog/wasm-os/vault'), import('./desktop-design.ts'),
-    import('@chronolog/wasm-os/network'),
-  ]).then(([http, outside, watch, store, keys, design, network]) => {
+    import('@chronolog/wasm-os/network'), import('@tendriller/core/os-tendril'),
+  ]).then(([http, outside, watch, store, keys, design, network, { TENDRIL_ORIGIN }]) => {
     let egress: ReturnType<typeof mountEgress>;
     const manageKeys = () => showKeys({ vault: egress.vault, keepSecret: keys.keepSecret, openDialog: design.openDialog, copy: design.copyWithFeedback, onError });
     const app = egressApp(session, { simulate }), os = { name: 'desktop' };
@@ -624,7 +660,7 @@ export function desktopEgress({ session, simulate, storage, procTopic = 'procs',
       createEgressGateway: http.createEgressGateway, createOutside: outside.createOutside, createDriveWatch: watch.createDriveWatch, device: store.deviceStore(),
       ask: askWithDialog({ openDialog: design.openDialog, onManage: manage, onKeys: manageKeys }),
       allows: async (origin, any) => (any && network.allowsSite('any', origin)) || network.allowsSite(await page.read(), origin),
-      onError: error => onError?.(error),
+      onError: error => onError?.(error), services: { [TENDRIL_ORIGIN]: async request => (await tendril()).service(request) },
     });
     egress.setTrees(trees);
     if (owner) egress.setOwner(owner);
