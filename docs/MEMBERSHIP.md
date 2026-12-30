@@ -102,7 +102,7 @@ organization group, the owner's devices) still join with their role.
   (MCP `page_guests`) narrows the topics guests may write and sets the service's intake limits per
   window: per guest key, per signed-in account, and for all guests together (defaults 30, 60 and 600
   facts a minute, 64 KiB a fact). The service refuses writes past them (`INGRESS_RATE_LIMITED`).
-- `tendril page ban <slug> <key-hex>|account:<id> [--lift]` (MCP `page_moderate`) stops a guest key or
+- `tendril page ban <slug> <key-hex>|account:<id> [--lift]` stops a guest key or
   a whole account from writing as a guest and from joining. It needs an owner's device, or one whose
   role holds `moderate`, that can do everything here the banned one can. A ban takes effect from its place in the
   authority domain's order. On a `write` page the Desktop's **Ban** takes a guest's key and the account it signed

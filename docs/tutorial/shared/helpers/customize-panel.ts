@@ -413,7 +413,7 @@ export function mountCustomizePanel(
         const op = await session.command('agentMessage', {
           channel: 'chat',
           to: targetHandle ? [targetHandle] : [],
-          text: `Customize page on branch \`${branch}\`: ${prompt}\n\nEdit \`/src\`, run \`page_build\` + lint, and publish a preview to \`${branch}\` using \`page_propose_ui\`.`,
+          text: `Customize page on branch \`${branch}\`: ${prompt}\n\nCommit the change to the source branch \`${branch}\`, check that it builds (\`tendril source check\`), and publish it as a preview: \`tendril source publish <page> --branch ${branch}\`.`,
           data: request,
           expectReply: true,
         }, { operationId: `customize-${branch}` });

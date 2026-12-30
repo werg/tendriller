@@ -7,14 +7,12 @@ import { test } from 'node:test';
 import * as p from '@chronolog/peer-session';
 import type { BoundApplicationSession } from '@chronolog/peer-session';
 import { openExclusiveSqliteFence } from '@chronolog/peer-session/native';
-import { pageClient, pageLogHost } from './page-log-fixture.ts';
-import { carrying, present, type Thrown } from './helpers/present.ts';
+import { present, type Thrown } from './helpers/present.ts';
 import { tempDir } from './helpers/temp-dir.ts';
 import { packTarGz, listTarGz, readTarGzFile } from '../../contract/archive.ts';
 import { createReleaseDownloader, extractVerifiedTarGz } from '../../contract/release-verify.ts';
 import { connectOrStartNativeSession } from '../../session/native.ts';
 import { exportSourceHandoff } from '../../tools/cli/lib/handoff.ts';
-import { handleStdioMcpMessage } from '../../tools/cli/lib/mcp-stdio.ts';
 
 const VALUE_REDUCER = `
 export default {
@@ -26,7 +24,6 @@ export default {
   query(state) { return { count: Array.isArray(state) ? state.length : 0 }; },
 };
 `;
-const reducerOpts = { imports: { 'app/values': VALUE_REDUCER }, topics: { values: { module: 'app/values' } } };
 const definition = p.defineApplication({
   id: 'ergonomics',
   version: '1',
@@ -234,37 +231,4 @@ test('source handoff blocks secrets and excludes device state', async t => {
   // Secret detection blocks accidental token leakage
   writeFileSync(join(proj, 'leak.mjs'), `export const k = 'td_a_${'f'.repeat(64)}';`);
   assert.throws(() => exportSourceHandoff(proj, join(dir, 'leak.tgz')), { code: 'handoff_secret_detected' });
-});
-
-test('local Stdio MCP batch acknowledges locally stored operations without conflating them with materialization', { timeout: 30_000 }, async t => {
-  const host = pageLogHost();
-  t.after(() => host.close());
-  const session = pageClient(await host.open({ definition, ...reducerOpts }), definition);
-  const pages = {
-    list: async () => [{ slug: 'notes', id: 'notes' }],
-    open: async (page: string) => { assert.equal(page, 'notes'); return { session, detach: async () => {} }; },
-  };
-  const init = carrying(present(await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })), 'result');
-  assert.equal((init.result as { serverInfo: { name: string } }).serverInfo.name, 'tendriller-local-stdio');
-  const batch = carrying(present(await handleStdioMcpMessage(pages, {
-    jsonrpc: '2.0', id: 2, method: 'tools/call',
-    params: {
-      name: 'call_application_commands_batch',
-      arguments: {
-        page: 'notes',
-        commands: [
-          { command: 'add', input: { a: 1 }, operationId: 'stdio-1' },
-          { command: 'add', input: { a: 2 }, operationId: 'stdio-2' },
-        ],
-      },
-    },
-  })), 'result');
-  const batchResults = (batch.result as { structuredContent: { results: Array<{ stored: boolean; finalized: boolean }> } }).structuredContent.results;
-  assert.equal(batchResults.length, 2);
-  for (const result of batchResults) {
-    assert.equal(result.stored, true);
-    assert.equal(result.finalized, false);
-  }
-  for (const id of ['stdio-1', 'stdio-2']) assert.equal((await (await session.operations.get(id)).materialized()).outcome, 'accepted');
-  assert.equal((await session.query('list', null)).value.count, 2);
 });

@@ -267,7 +267,7 @@ created with `--access write-anonymous` and no admission schedule (history admis
 `history.join`, `history.lateOp`) run on the page log.
 
 - `--preset history` (pass `--browsers 6`): `history.fill` (the agent saves 16-64 notes in one
-  `command-batch`, sometimes 256 in four), `history.join` (a brand-new owner browser joins a page with a
+  `data load`, sometimes 256 in four), `history.join` (a brand-new owner browser joins a page with a
   long history and reloads), `history.lateOp` (an agent note stamped 20 s-10 min in the past, never
   before the fixture admitted the agent) and `release.recover` (`publication-recover` of an older UI
   release, beside the more frequent `publish`; not ported, see above). Invariants:

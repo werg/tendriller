@@ -17,7 +17,7 @@ Manage BYOK keys, Cloud Agents, and per-tendril Page AI Compute together at **`/
 Enable Page AI Compute on any owned non-Paranoid tendril via:
 - **Dashboard:** `/dashboard/cloud-agents` → **Page AI Compute API**
 - **Account REST API:** `PUT /api/account/page-ai/:pageId`
-- **Coding agents (one-click owner approval):** call MCP `account_action` with `action: "page.ai.configure"` to generate a single-click `reviewUrl` for the owner.
+- **Coding agents (one-click owner approval):** run `tendril account action page.ai.configure '{…}'` to generate a single-click `reviewUrl` for the owner.
 
 ### Browser usage with `@tendriller/kit/helpers/ai`
 
@@ -95,7 +95,7 @@ Each Cloud Agent is owned by your account, has its own **ML-DSA-65 + ML-KEM-768*
 - **Page endpoints:**
   - `GET /_tendril/agents` — lists workspace agents, hosted MCP connections, attached `cloud_agents`, and `page_ai` status.
   - `GET/POST /_tendril/agents/cloud` and `POST /_tendril/agents/cloud/:handle` — invoke an attached Cloud Agent directly from a page.
-- **One-click approval action for coding agents:** `account_action` `cloud_agent.attach`.
+- **One-click approval action for coding agents:** `tendril account action cloud_agent.attach`.
 
 ---
 

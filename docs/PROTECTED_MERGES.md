@@ -44,7 +44,7 @@ If you lose your passkey, replace it through Chronolog's signer recovery
 
 ```sh
 git push review HEAD:refs/heads/review
-tendril source refs my-home --repo repo.admin
+tendril git ls-remote review
 ```
 
 1. In **Home → Repositories**, pick the proposal branch and click **Review

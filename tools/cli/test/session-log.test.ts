@@ -11,11 +11,12 @@ import {
   createLog, createLogIdentity, serveLogApplication, type LogOwnerPort,
 } from '@chronolog/peer-session/log-service';
 import { createInProcessSandbox } from '@chronolog/peer-session/kernel';
-import { bytesToHex, defineApplication, defineCommand } from '@chronolog/peer-session';
+import { bytesToHex, defineApplication, defineCommand, defineQuery } from '@chronolog/peer-session';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner, type PageOwnerSession } from '@tendriller/core/native-owner';
 import { handleStdioMcpMessage } from '../lib/mcp-stdio.ts';
 import type { AttachedSession } from '../lib/agent.ts';
+import { pageCommand, runPageCommand } from '../lib/page-commands.ts';
 import { runSessionCommand, watchSession } from '../lib/session.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 import { carrying } from '../../../scripts/test/helpers/present.ts';
@@ -37,7 +38,11 @@ const COUNTER = `export default {
 }`;
 
 const definition = defineApplication({
-  id: 'notes', version: '1', queries: {},
+  id: 'notes', version: '1',
+  queries: {
+    notes: defineQuery({ description: 'List notes', input: { type: 'object', properties: {} }, topic: 'notes', query: 'list' }),
+    count: defineQuery({ description: 'Count notes', input: { type: 'null' }, topic: 'notes', query: 'count' }),
+  },
   commands: { add: defineCommand({ description: 'Add a note', input: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, topic: 'notes', command: 'add' }) },
 });
 
@@ -45,13 +50,12 @@ const definition = defineApplication({
 interface Answer {
   id: string;
   operationId: string;
-  finalized: boolean;
+  operation: { stored: boolean };
+  materialized: { outcome: string };
+  accepted: boolean;
+  value: unknown;
   commands: { name?: string }[];
-  more: boolean;
-  next: string;
-  complete: boolean;
   identity: { publicKey: string };
-  outcomes: { outcome: string; reason?: string }[];
   states: { notes: string[] };
   definition: { id: string };
   topics: Record<string, { programHash: string }>;
@@ -65,7 +69,7 @@ interface Answer {
   requests: unknown[];
 }
 
-async function page(t: TestContext) {
+async function page(t: TestContext, access: 'read' | 'admin' = 'admin') {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 },  });
@@ -78,59 +82,79 @@ async function page(t: TestContext) {
   const app = await LogApplicationSession.open({ genesis, identity: owner, host, store, syncIntervalMs: 50 });
   await app.sync();
   const { port1, port2 } = new MessageChannel() as unknown as { port1: OwnerPort; port2: OwnerPort };
-  const stop = serveLogApplication(app, port1, { access: 'admin', extensions: pageOwnerExtensions(app, { definition }) });
+  const stop = serveLogApplication(app, port1, { access, extensions: pageOwnerExtensions(app, { definition }) });
   let session: PageOwnerSession | null = null;
   t.after(async () => { session?.close?.(); stop(); port1.close(); port2.close(); await app.close(); });
   session = await connectPageOwner(port2, { applicationId: 'notes-app' });
   return { owned: { mode: 'attach' as const, session: session as unknown as AttachedSession }, app, owner };
 }
 
-test('describe, commands, queries, events and topics go through the page log', async t => {
+/** `tendril <words>` as the CLI runs it on an attached page: what it prints, read as JSON where it is, and whether it failed. */
+async function tendril(owned: { session: AttachedSession }, ...words: string[]) {
+  const command = pageCommand(words);
+  assert.ok(command, `tendril ${words.join(' ')} is a command for a page`);
+  const { text, failed } = await runPageCommand(command.words, owned.session, { stdin: async () => assert.fail('nothing is read'), json: value => JSON.stringify(value) });
+  return { failed, value: JSON.parse(text) as Answer };
+}
+
+test('commands for a page run beside its log, with the rights of this device', async t => {
   const { owned, owner } = await page(t);
-  const run = (command: string, args: string[] = [], options: Record<string, string | boolean> = {}) => runSessionCommand(owned, command, args, options) as Promise<Answer>;
-  const described = await run('describe');
-  assert.equal(described.id, 'notes');
+  const run = async (...words: string[]) => (await tendril(owned, ...words)).value;
+  const described = await run('page', 'show');
   assert.deepEqual(described.commands.map(c => c.name), ['add']);
-  assert.equal((await run('self')).identity.publicKey, owner.publicKeyHex);
+  assert.equal((await runSessionCommand(owned, 'self', []) as Answer).identity.publicKey, owner.publicKeyHex);
 
-  const added = await run('command', ['add', '{"text":"first"}'], { operation: 'note-1', wait: 'finalized' });
+  const added = await run('data', 'run', 'add', '{"text":"first"}', '--operation-id', 'note-1');
   assert.equal(added.operationId, 'note-1');
-  assert.equal(added.finalized, true);
+  assert.equal(added.materialized.outcome, 'accepted');
   // The same operation id is the same write
-  await run('command', ['add', '{"text":"first"}'], { operation: 'note-1', wait: 'finalized' });
-  await run('command', ['add', '{"text":"second"}'], { operation: 'note-2', 'author-time': String(Date.now()), wait: 'finalized' });
-  assert.deepEqual(await run('topic', ['notes']), ['first', 'second']);
-  assert.equal(await run('query', ['notes', '{"query":"count"}']), 2);
-  assert.equal((await run('operation', ['note-2'])).finalized, true);
+  await run('data', 'run', 'add', '{"text":"first"}', '--operation-id', 'note-1');
+  await run('data', 'run', 'add', '{"text":"second"}');
+  assert.deepEqual((await run('data', 'query', 'notes')).value, ['first', 'second']);
+  assert.equal((await run('data', 'query', 'count')).value, 2);
+  assert.equal((await run('data', 'operation', 'note-1')).operation.stored, true);
 
-  const events = await run('events', [], { topics: '["notes"]', limit: '1' });
-  assert.equal(events.commands.length, 1);
-  assert.equal(events.more, true);
-  const rest = await run('events', [], { cursor: events.next });
-  assert.equal(rest.commands.length, 1);
-  assert.equal(rest.more, false);
+  const events = (await run('data', 'events', '--topics', 'notes', '--limit', '1')).value as { events: unknown[]; cursor: string; more: boolean };
+  assert.deepEqual([events.events.length, events.more], [1, true]);
+  const rest = (await run('data', 'events', '--topics', 'notes', '--cursor', events.cursor)).value as { events: unknown[] };
+  assert.equal(rest.events.length, 1);
 
-  const batch = await run('command-batch', [JSON.stringify([{ operationId: 'b-1', command: 'add', input: { text: 'third' } }])], { wait: 'finalized' });
-  assert.equal(batch.complete, true);
   // A simulation runs the program on a fork: outcome and state, and nothing written
-  const simulated = await run('simulate', ['add', '{"text":"maybe"}']);
-  assert.deepEqual(simulated.outcomes.map(o => o.outcome), ['accepted']);
-  assert.equal(simulated.states.notes.at(-1), 'maybe');
-  const refused = await run('simulate', ['[{"topic":"notes","command":"add","input":{"command":"nope"}}]']);
-  assert.deepEqual(refused.outcomes.map(o => [o.outcome, o.reason]), [['rejected', 'BAD_NOTE']]);
-  assert.deepEqual(await run('topic', ['notes']), ['first', 'second', 'third']);
-  const doctor = await run('doctor');
+  const simulated = await run('data', 'simulate', 'add', '{"text":"maybe"}', '--states');
+  assert.deepEqual([simulated.accepted, simulated.states.notes.at(-1)], [true, 'maybe']);
+  assert.deepEqual((await run('data', 'query', 'notes')).value, ['first', 'second']);
+  // What the page refuses fails the command, as in a shell
+  assert.equal((await tendril(owned, 'data', 'run', 'add', '{"text":""}')).failed, true);
+  await assert.rejects(tendril(owned, 'data', 'run', 'nope'), { code: 'command_not_found' });
+  await assert.rejects(tendril(owned, 'data', 'query'), (error: Error & { exit?: number }) => error.exit === 64 && /query is missing/u.test(error.message));
+
+  const doctor = await runSessionCommand(owned, 'doctor', []) as Answer;
   assert.equal(doctor.definition.id, 'notes');
+});
+
+test('an attachment that may only read runs what only reads', async t => {
+  const { owned } = await page(t, 'read');
+  assert.deepEqual((await tendril(owned, 'data', 'query', 'notes')).value.value, []);
+  await assert.rejects(tendril(owned, 'data', 'run', 'add', '{"text":"no"}'));
+  // Nor by asking for a write where reads are answered
+  await assert.rejects(owned.session.extensions.call('tendril.read', ['call_application_command', { command: 'add', input: { text: 'no' } }]), { code: 'write_not_permitted' });
+});
+
+test('the words before and after a command say where its page is', () => {
+  assert.deepEqual(pageCommand(['--page', 'notes', 'data', 'query', 'notes', '--pretty', '--limit', '2']), { words: ['data', 'query', 'notes', '--limit', '2'], target: { page: 'notes', pretty: true } });
+  assert.deepEqual(pageCommand(['chat', 'send', '--', '-p']), { words: ['chat', 'send', '--', '-p'], target: {} });
+  // What this computer does its own way, and what is no command for a page
+  for (const words of [['page', 'publish', 'notes'], ['page', 'publish', '--timeout'], ['page', 'errors'], ['source', 'push', 'notes'], ['source', 'upstreams', 'notes'], ['os', 'env', 'add', 'figlet'], ['session', 'start']]) assert.equal(pageCommand(words), null, words.join(' '));
 });
 
 test('event watches follow the history from a cursor and deliver a write before it is final', async t => {
   const { owned } = await page(t);
-  await runSessionCommand(owned, 'command', ['add', '{"text":"before"}'], { operation: 'w-1', wait: 'finalized' });
+  await tendril(owned, 'data', 'run', 'add', '{"text":"before"}');
   const stop = new AbortController(), seen: string[] = [];
   const watching = watchSession(owned, async delivery => {
     const value = delivery as { events: { parts: { input: { arguments: { text: string } } }[] }[] };
     seen.push(...value.events.map(e => e.parts[0].input.arguments.text));
-    if (seen.length === 1) await runSessionCommand(owned, 'command', ['add', '{"text":"after"}'], { operation: 'w-2' });
+    if (seen.length === 1) await tendril(owned, 'data', 'run', 'add', '{"text":"after"}');
     if (seen.length === 2) stop.abort();
   }, { signal: stop.signal, events: true });
   const result = await watching;
@@ -222,12 +246,11 @@ test('a refused write is reported to the agent that made it: once with an answer
   assert.equal(refused.operationId, 'empty-note');
   assert.equal(refused.code, 'BAD_NOTE');
 
-  const pages = { list: async () => [], open: async () => ({ ...owned, detach: async () => {} }) };
-  const call = (name: string, args: Record<string, unknown>) => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
-  const told = async () => (carrying(await call('inspect_application_operation', { operationId: 'another' }), 'result').result as { structuredContent?: { refusedWrites?: { operationId: string }[] } } | undefined)?.structuredContent?.refusedWrites?.map((write: { operationId: string }) => write.operationId);
-  assert.deepEqual(await told(), ['empty-note'], 'the next answer says it');
-  assert.equal(await told(), undefined, 'and later answers do not repeat it');
-  assert.deepEqual((carrying(await call('refused_writes', { dismiss: 'empty-note' }), 'result').result as { structuredContent?: { refusedWrites?: unknown[] } } | undefined)?.structuredContent?.refusedWrites, []);
+  const pages = { open: async () => ({ ...owned, detach: async () => {} }) };
+  const change = async (command: string) => (carrying(await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'change', arguments: { page: 'notes', command } } }), 'result').result as { structuredContent: { stdout: string } }).structuredContent.stdout;
+  assert.match(await change("tendril data run add '{\"text\":\"fine\"}'"), /empty-note/u, 'the next write says it');
+  await run('refusals', ['dismiss', 'empty-note']);
+  assert.doesNotMatch(await change("tendril data run add '{\"text\":\"fine too\"}'"), /empty-note/u);
   assert.deepEqual((await run('refusals')).refusedWrites, []);
 });
 

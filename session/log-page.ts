@@ -911,8 +911,7 @@ export async function openLogPage({
     if (page.role !== 'owner' && page.mayCreate !== true) throw Object.assign(Error('This page has no log yet; its owner opens it first'), { code: 'PAGE_LOG_MISSING' });
     // A copy of another page (session/log-forks.ts): its data arrives before the log exists
     seed = forkSeed ? await forkSeed({ identity }) : null;
-    // An older Chronolog hands such a log in one write at a time
-    gathers = gather && seed === null && !builders && !compute && 'publishTogether' in LogSession.prototype;
+    gathers = gather && seed === null && !builders && !compute;
     const forksMod = (seed || page.room?.transitory === true) ? await import('./log-forks.ts') : null;
     const group = bytesHex(crypto.getRandomValues(new Uint8Array(32)));
     // A copy of a private page opened by its shell, which knows no topics: the parent's layout

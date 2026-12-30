@@ -64,7 +64,7 @@ To prepare a companion UI and invite a participant by email before they even hav
 Tendriller account, publish the branch (`git push -o publish origin supervisor`),
 issue `tendril page invite <slug> --email boss@acme.com --role writer --branch supervisor`
 (which returns `readLinkToken: "invite:<inviteId>"`), and optionally lock the branch
-with `tendril source branch-policy <slug> supervisor --read restricted --read-links invite:<inviteId> --hidden`.
+with `tendril --page <slug> source branch access supervisor '{"read":{"mode":"restricted","links":["invite:<inviteId>"],"hidden":true}}'`.
 On sign-in they are email-verified, auto-admitted by the running agent, and routed
 directly to `supervisor` at root `P`.
 Remember that branch read ACLs gate UI code only; pair with Chronolog key groups
@@ -105,7 +105,7 @@ Ordinary UI refresh uses coherent queries and `session.changes`. Pure derived
 state uses Chronolog projections, whose reducers may replay and must have no
 external effects. A durable background handler owns a separate consumer ID and
 checkpoint; filter, revision or retention changes require an explicit reset. The
-hosted MCP route offers only on-demand catch-up (`read_application_events`), never a push.
+hosted MCP route offers only on-demand catch-up (`tendril data events`), never a push.
 Observation never acquires a task claim.
 
 With `tendril agent run` running, use the public CLI diagnostics on one page:
@@ -114,7 +114,7 @@ With `tendril agent run` running, use the public CLI diagnostics on one page:
 tendril --page notes self
 tendril --page notes endpoints
 tendril --page notes doctor
-tendril --page notes operation ORIGINAL_OPERATION_ID
+tendril --page notes data operation ORIGINAL_OPERATION_ID
 ```
 
 The agent program's page owner assigns endpoint/incarnation and binds a trusted

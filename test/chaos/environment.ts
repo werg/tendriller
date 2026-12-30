@@ -338,7 +338,7 @@ export async function prepareGolden({
       assert.equal(self.identity?.publicKey, pages[slug].nativeDeviceId, 'The agent page owner must use the shared workspace signer.');
       if (isSql) {
         await waitFor(
-          () => tendril(['--page', slug, 'query', 'inventory', 'null']),
+          () => tendril(['--page', slug, 'data', 'query', 'inventory']),
           reply => Array.isArray(reply?.value?.stock) && reply.value.stock.length >= 2,
           60_000,
           `agent received initial SQL schema on ${slug}`,

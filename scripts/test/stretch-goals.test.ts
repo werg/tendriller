@@ -14,16 +14,16 @@ import {
   proposalBranchId,
 } from '../../docs/tutorial/shared/helpers/customize-panel.ts';
 import { resolveEncryptedBranch } from '../../contract/private-publication.ts';
+import { createSourceRepo } from '../../contract/source.ts';
 import type { PrivateReleasesState } from '../../contract/private-publication.ts';
-import { dispatchSandboxMcpTool, isSandboxMcpTool, sandboxMcpToolAccess } from '../../contract/sandbox-mcp.ts';
-import type { runSourceCheck } from '../../contract/sandbox-tools.ts';
+import { runSourceCheck } from '../../contract/sandbox-tools.ts';
 import { fake } from './helpers/fake.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-test('unit helpers: diffSqlSchemas, personalBranchName, proposalBranchId, and shared sandbox-mcp source_check', () => {
+test('unit helpers: diffSqlSchemas, personalBranchName and proposalBranchId', () => {
   const diff = diffSqlSchemas(
     {
       tables: [
@@ -47,9 +47,6 @@ test('unit helpers: diffSqlSchemas, personalBranchName, proposalBranchId, and sh
   assert.equal(personalBranchName('acc_Alice-42'), 'u-alice-42');
   assert.equal(personalBranchName('a'.repeat(64)), 'u-aaaaaaaaaa');
   assert.match(proposalBranchId('Add a Kanban Board Tab!'), /^proposal-add-a-kanban-board-tab-[a-z0-9]+$/u);
-
-  assert.equal(isSandboxMcpTool('source_check'), true);
-  assert.equal(sandboxMcpToolAccess('source_check', {}), 'read');
 
   // resolveEncryptedBranch precedence: #~fragment > account > pk > invite > link > subgroup > defaultBranch
   const mkRec = (name: string, ts = 100) => ({ current: { entry: `${name}.mjs`, files: [{ path: `${name}.mjs` }], timestampMs: ts }, revision: 1 });
@@ -80,6 +77,31 @@ test('unit helpers: diffSqlSchemas, personalBranchName, proposalBranchId, and sh
   assert.equal(resolveEncryptedBranch({ publicationsByGroup, selfInviteId: 'b'.repeat(64), selfPublicKey: 'a'.repeat(64) })?.branch, 'byPk');
   assert.equal(resolveEncryptedBranch({ publicationsByGroup, selfPublicKey: 'a'.repeat(64), selfAccountId: 'acc_1' })?.branch, 'byAccount');
   assert.equal(resolveEncryptedBranch({ publicationsByGroup, selfAccountId: 'acc_1', fragmentBranch: 'main' })?.branch, 'main');
+  // A group's people get its newest release, or the branch it was given as its default
+  const board = { branches: { main: mkRec('main', 200), preview: mkRec('preview', 201) } };
+  const withGroup = (state: object) => ({ ...pubs, board: state }) as unknown as typeof publicationsByGroup;
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: withGroup(board) })?.branch, 'preview');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: withGroup({ ...board, defaultBranch: 'main' }) })?.branch, 'main');
+});
+
+test('a target is routed in one private group at most, and clearing it finds that group', async () => {
+  const record = { current: { files: [] }, revision: 1 };
+  const groups: Record<string, { branches: object; routes: Record<string, string> }> = {
+    default: { branches: { main: record }, routes: { 'account:ada': 'main' } }, board: { branches: { draft: record }, routes: {} },
+  };
+  const repo = createSourceRepo({ content: {}, query: async () => null, extensions: { call: async (name: string, [asked]: [{ target: string; branch: string | null; group: string }]) => {
+    if (name === 'source.meta') return { log: true, privateLog: true };
+    if (name === 'branches.list') return { branches: [] };
+    if (name === 'privatePub.list') return { publicationsByGroup: groups };
+    assert.equal(name, 'privatePub.route');
+    if (asked.branch === null) delete groups[asked.group]!.routes[asked.target];
+    else groups[asked.group]!.routes[asked.target] = asked.branch;
+    return asked;
+  } } } as unknown as Parameters<typeof createSourceRepo>[0]);
+  await repo.route('account:ada', 'draft');
+  assert.deepEqual([groups.default!.routes, groups.board!.routes], [{}, { 'account:ada': 'draft' }]);
+  await repo.route('account:ada', null);
+  assert.deepEqual([groups.default!.routes, groups.board!.routes], [{}, {}]);
 });
 
 test('wasm-page-build byte-budget + CAS-ref staging compiles >160 KiB files with zero ATOMIC_FACT_ROLLED_BACK', { timeout: 60_000 }, async () => {
@@ -120,14 +142,14 @@ test('wasm-page-build byte-budget + CAS-ref staging compiles >160 KiB files with
   assert.ok((built.built.get('big.mjs')?.byteLength ?? 0) > 130_000);
 });
 
-test('end-to-end stretch goals on encrypted page: buildAttestation verification, source_check CI gate, proposeUiBranch/promote/discard, branch diff, and personal branch', { timeout: 180_000 }, async () => {
+test('end-to-end stretch goals on encrypted page: buildAttestation verification, source_check CI gate, proposals to promote and discard, branch diff, and personal branch', { timeout: 180_000 }, async () => {
   const shellWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('chronolog-shell.wasm')));
   const builderWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('tendril-build.wasm')));
   const [
     { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService },
     { MemoryBytesStore, seedStandardModules },
     { createOs },
-    { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, proposeUiBranch, publishSandboxBuild, verifyReleaseBuild },
+    { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, publishSandboxBuild, verifyReleaseBuild },
     { openPrivateRelease, privateReleaseExtensions, readPrivateReleases },
     { createSourceRepo, readSourceTreeText },
     { putSourceObjects },
@@ -186,16 +208,17 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     const source = app as unknown as Parameters<typeof createSourceRepo>[0];
 
     const repo = createSourceRepo(source);
+    const seed = {
+      'tendril.json': encoder.encode(JSON.stringify({ format: 'tendriller-page/v1', name: 'stretch-demo', entry: 'page.tsx', html: 'index.html' })),
+      'index.html': encoder.encode('<!doctype html><html><head><title>Stretch</title></head><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>'),
+      'page.tsx': encoder.encode("export const version: string = 'hello-v1';\nexport function mount() { return version; }\n"),
+      'domain.mjs': encoder.encode('export const definition = { id: "stretch-demo" };\nexport function reduce(s) { return { ok: true, state: s ?? {} }; }\n'),
+    };
     const seedCommit = await repo.commit({
       ref: 'refs/heads/main',
       message: 'Seed v1',
       operationId: 'seed-stretch-1',
-      files: {
-        'tendril.json': encoder.encode(JSON.stringify({ format: 'tendriller-page/v1', name: 'stretch-demo', entry: 'page.tsx', html: 'index.html' })),
-        'index.html': encoder.encode('<!doctype html><html><head><title>Stretch</title></head><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>'),
-        'page.tsx': encoder.encode("export const version: string = 'hello-v1';\nexport function mount() { return version; }\n"),
-        'domain.mjs': encoder.encode('export const definition = { id: "stretch-demo" };\nexport function reduce(s) { return { ok: true, state: s ?? {} }; }\n'),
-      },
+      files: seed,
     });
 
     // 1. Verifiable in-log build + encrypted release with buildAttestation
@@ -219,40 +242,37 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.ok(verified.filesChecked >= 2);
     assert.deepEqual(verified.mismatches, []);
 
-    // 2. In-log CI / pre-merge gate (`source_check` via shared contract/sandbox-mcp.ts)
+    // 2. In-log CI / pre-merge gate (`tendril source check`)
     const { next: beforeCheck } = await app.history({ tail: true, limit: 1 });
-    const checkOk = await dispatchSandboxMcpTool(app, 'source_check', {
+    const checkOk = await runSourceCheck(app, {
       ref: 'refs/heads/main',
       cmd: 'echo check-passed',
-    }) as Awaited<ReturnType<typeof runSourceCheck>>;
+    });
     assert.equal(checkOk.format, 'tendriller-source-check/v1');
     assert.equal(checkOk.ok, true, JSON.stringify(checkOk));
     assert.equal(checkOk.commitSha, seedCommit.commitSha);
     assert.equal(checkOk.tests?.stdout?.trim(), 'check-passed');
     assert.deepEqual((await app.history({ cursor: beforeCheck })).commands, [], 'source_check must commit zero facts');
 
-    const checkFail = await dispatchSandboxMcpTool(app, 'source_check', {
+    const checkFail = await runSourceCheck(app, {
       ref: 'refs/heads/main',
       cmd: 'exit 7',
       build: false,
       lint: false,
-    }) as Awaited<ReturnType<typeof runSourceCheck>>;
+    });
     assert.equal(checkFail.ok, false);
     assert.equal(checkFail.tests?.exitCode, 7);
 
-    // 3. Autonomous self-evolving proposal branch (`proposeUiBranch` -> list -> diff -> promote -> discard)
-    const proposed = await proposeUiBranch(app, {
-      branch: 'proposal-kanban',
-      edits: [{ path: 'page.tsx', oldText: 'hello-v1', newText: 'kanban-v2' }],
-      commitSource: true,
-      request: async () => ({ ok: true }),
-      configuration: { applicationId: 'app-stretch-1' },
-      pageUrl: 'https://stretch.example/',
-    });
-    assert.equal(proposed.ok, true, JSON.stringify(proposed));
-    assert.ok('encrypted' in proposed && 'previewUrl' in proposed && 'buildAttestation' in proposed);
+    // 3. A proposal: a branch of the source, published beside main (-> list -> diff -> promote -> discard)
+    const propose = async (branch: string, text: string) => {
+      const files = { ...seed, 'page.tsx': encoder.encode(`export const version: string = '${text}';\nexport function mount() { return version; }\n`) };
+      const { commitSha } = await repo.commit({ ref: `refs/heads/${branch}`, message: 'Propose', files });
+      const proposal = await buildPageOnSandbox(app, { topic: 'os/dev', sourceFiles: files, pageDir: '/mnt/src', outDir: '/mnt/dist', preview: true, minify: true, lint: true });
+      assert.equal(proposal.ok, true, JSON.stringify(proposal));
+      return publishSandboxBuild({ request: async () => ({ ok: true }), session: app, built: proposal, branch, configuration: { applicationId: 'app-stretch-1' }, sourceCommit: commitSha });
+    };
+    const proposed = await propose('proposal-kanban', 'kanban-v2');
     assert.equal(proposed.encrypted, true);
-    assert.equal(proposed.previewUrl, 'https://stretch.example/#~proposal-kanban');
     assert.equal(proposed.buildAttestation?.format, 'tendriller-build-attestation/v1');
 
     const proposals = await listProposalBranches({ session: app });
@@ -275,12 +295,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.equal((await listProposalBranches({ session: app })).length, 0);
 
     // Discard path check
-    const proposed2 = await proposeUiBranch(app, {
-      branch: 'proposal-discard',
-      edits: [{ path: 'page.tsx', oldText: 'hello-v1', newText: 'temp-v3' }],
-      request: async () => ({ ok: true }),
-    });
-    assert.equal(proposed2.ok, true);
+    await propose('proposal-discard', 'temp-v3');
     await discardProposalBranch(app, { branch: 'proposal-discard' });
     assert.equal((await listProposalBranches({ session: app })).length, 0);
 

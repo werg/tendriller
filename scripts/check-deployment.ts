@@ -239,8 +239,8 @@ if (assistant) {
   const catalogRes = await call('tools/list', {});
   const tools = ((await catalogRes.json()) as { result?: { tools?: Array<{ name: string }> } }).result?.tools;
   if (!catalogRes.ok || !Array.isArray(tools) ||
-      ['agent_feed', 'tendril_guide'].some(name => !tools.some(tool => tool.name === name))) {
-    throw new Error('Assistant tool discovery failed: agent_feed and tendril_guide must both appear in tools/list');
+      ['read', 'change', 'manage', 'tendril_guide'].some(name => !tools.some(tool => tool.name === name))) {
+    throw new Error('Assistant tool discovery failed: read, change, manage and tendril_guide must appear in tools/list');
   }
   await deploymentConvergence(async () => {
     const guideResponse = await call('tools/call', { name: 'tendril_guide', arguments: {} });
@@ -289,7 +289,7 @@ if (assistant) {
   if (probe.status !== 401 || !probe.headers.get('WWW-Authenticate')?.includes(`${base}/.well-known/oauth-protected-resource/mcp`)) {
     throw new Error('Assistant setup probe did not advertise account linking');
   }
-  const protectedCall = await call('tools/call', { name: 'get_profile', arguments: {} });
+  const protectedCall = await call('tools/call', { name: 'read', arguments: { command: 'tendril account show' } });
   if (protectedCall.status !== 401 || !protectedCall.headers.get('WWW-Authenticate')?.includes(`${base}/.well-known/oauth-protected-resource/mcp`)) {
     throw new Error('Assistant tool access did not require an account grant');
   }

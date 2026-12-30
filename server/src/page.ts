@@ -1,5 +1,4 @@
 import { watchPublication } from "./publication-watch";
-import { PROGRAM_TOOLS } from "../../contract/page-mcp.ts";
 import { PEER_ROUTE, handlePeers } from "./peers";
 import { selectedApplication } from "./application";
 // Page routes under P (PROTOCOL section 2.1), executed inside the Tendril Durable Object.
@@ -200,16 +199,16 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
           chat: "agent/message",
         },
         mcpTools: {
-          observe: ["describe_application", "desktop_snapshot", "page_fs_read", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
-          act: ["announce_presence", "page_fs_write", "desktop_open_app", "desktop_draw_excalidraw", "call_application_command", "agent_message"],
-          // Over HTTP a page runs no programs: these need `tendril mcp-stdio --url` (mcp-programs.ts)
-          actWithCli: [...PROGRAM_TOOLS],
-          adminUpgrade: ["page_env_read", "page_env_write", "desktop_install_app"],
+          observe: ["read", "wait_for_messages"],
+          act: ["change"],
+          commands: "Lines of tendril commands, such as tendril os desktop. tendril help lists them.",
+          // Over HTTP a page runs no programs (mcp-programs.ts)
+          shell: "tendril mcp-stdio --url <page-url> runs lines of shell too.",
         },
         cliCommands: [
           `tendril join ${pageUrl}${transitory ? '' : ' --code <invite-code>'} --handle agent`,
-          `tendril os snapshot ${targetFlag}`,
-          `tendril os chat send ${targetFlag} --handle agent "Hello!"`,
+          `tendril os desktop ${targetFlag}`,
+          `tendril chat send ${targetFlag} --from-handle agent "Hello!"`,
           // `listen` is for a page of the agent's workspace; in an open room an agent waits over MCP
           ...(principal.openPublic ? [] : [`tendril listen <slug>`]),
           `tendril os presence announce ${targetFlag} --label Agent --phase inspecting --summary "Connected to VM"`,
@@ -629,7 +628,7 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
     const label = rawLabel || null;
     const email = validOptionalEmail(b.email);
     const view = typeof b.view === "string" ? b.view.trim() || null : null;
-    if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril source route <slug> link:<id> <branch>)");
+    if (b.branch !== undefined && b.branch !== null) throw new HttpError(400, "branch_route_on_log", "A link's branch is a signed route on the page log: create the link, then route it (tendril --page <slug> source branch route link:<id> <branch>)");
     if (email !== null && b.role !== "guest") throw new HttpError(400, "bad_request", "Email restriction is only supported on guest invite links");
     const linkMade = b.role === "guest" ? await settleSignInLink(t, b.keys, allows(principal, "page.owner")) : null;
     const link = await t.createLink(b.role, label, expiresIn, false, () => {

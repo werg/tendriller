@@ -243,9 +243,9 @@ test('agent run serves an initialized page through one attach socket; CLI comman
   assert(reports.some(value => value.state === 'fixture_opened' && value.hostPage === `${fake.origin}/api/agent/pages/${PAGE}`));
   const self = JSON.parse((await tendril(directory, ['--page', 'notes', 'self'])).stdout);
   assert.equal(self.identity.publicKey, opened.publicKey); assert.equal(self.mode, 'attach'); assert.equal(self.applicationId, opened.applicationId);
-  const applied = JSON.parse((await tendril(directory, ['--page', PAGE, 'command', 'add', '"from the terminal"', '--operation', 'first', '--wait', 'materialized'])).stdout);
+  const applied = JSON.parse((await tendril(directory, ['--page', PAGE, 'data', 'run', 'add', '"from the terminal"', '--operation-id', 'first'])).stdout);
   assert.equal(applied.stored, true); assert.equal(applied.materialized.outcome, 'accepted');
-  const notes = JSON.parse((await tendril(directory, ['--page', 'notes', 'query', 'notes', 'null'])).stdout);
+  const notes = JSON.parse((await tendril(directory, ['--page', 'notes', 'data', 'query', 'notes'])).stdout);
   assert.deepEqual(notes.value, [{ text: 'from the terminal' }]);
   const watched = await tendril(directory, ['watch', '--events', '--timeout', '2']).catch((error: CliError) => ({ stdout: error.stdout ?? '', stderr: error.stderr ?? '' }));
   const batch = JSON.parse(watched.stdout.trim().split('\n')[0]);
@@ -278,9 +278,9 @@ test('reducers publish rebinds a live page\'s topic through tendril agent run', 
   assert.match(published.casUri, /^cas:sha256-[0-9a-f]{64}$/u);
   const live = JSON.parse((await tendril(directory, ['--page', 'notes', 'reducers', 'inspect'])).stdout);
   assert.equal(live.topics.notes.module, published.casUri, 'the log binds the module by content address');
-  const counted = JSON.parse((await tendril(directory, ['--page', 'notes', 'command', 'add', '"one"', '--operation', 'count-1', '--wait', 'finalized'])).stdout);
+  const counted = JSON.parse((await tendril(directory, ['--page', 'notes', 'data', 'run', 'add', '"one"', '--operation-id', 'count-1'])).stdout);
   assert.equal(counted.materialized.outcome, 'accepted');
-  assert.deepEqual(JSON.parse((await tendril(directory, ['--page', 'notes', 'topic', 'notes'])).stdout), { n: 1 });
+  assert.deepEqual(JSON.parse((await tendril(directory, ['--page', 'notes', 'data', 'query', 'notes'])).stdout).value, { n: 1 });
 
   // A packed reducer goes into the log's content with its package nodes, then binds the same way
   await writeFile(join(directory, 'package.json'), JSON.stringify({ name: 'packed-fixture', version: '0.0.0', type: 'module' }));
@@ -371,7 +371,7 @@ export async function openPage(context) {
   assert.equal(run.reports.at(-1)?.running, false, 'the agent reports its own stop last');
 });
 
-test('account-linked MCP route: workspace key prints register_agent arguments and adopt retains only a verified credential', { timeout: 30_000 }, async t => {
+test('account-linked MCP route: workspace key prints the line that registers it and adopt retains only a verified credential', { timeout: 30_000 }, async t => {
   const { writeFile: write, readFile: read } = await import('node:fs/promises');
   const { join: joinPath } = await import('node:path');
   const { createServer: serve } = await import('node:http');
@@ -390,12 +390,13 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   t.after(() => new Promise<void>(resolveClose => server.close(() => resolveClose())));
   const service = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const key = await workspaceKey(dir, { service, handle: 'assistant' });
-  const publicKeyBytes = Buffer.from(key.register_agent.publicKey, 'base64url');
+  const publicKeyBytes = Buffer.from(key.agent.publicKey, 'base64url');
   assert.equal(publicKeyBytes.byteLength, 1952, 'registration retains the complete ML-DSA-65 identity');
-  assert.equal(publicKeyBytes.toString('base64url'), key.register_agent.publicKey, 'registration uses canonical base64url');
-  assert.match(key.register_agent.wrapKey, /^[0-9a-f]{2368}$/u);
-  assert.equal(key.register_agent.handle, 'assistant');
-  assert.deepEqual((await workspaceKey(dir, { service, handle: 'assistant' })).register_agent, key.register_agent, 'the key is created once');
+  assert.equal(publicKeyBytes.toString('base64url'), key.agent.publicKey, 'registration uses canonical base64url');
+  assert.match(key.agent.wrapKey, /^[0-9a-f]{2368}$/u);
+  assert.equal(key.agent.handle, 'assistant');
+  assert.equal(key.command, `tendril account agent --handle='assistant' --public-key='${key.agent.publicKey}' --wrap-key='${key.agent.wrapKey}'`);
+  assert.deepEqual((await workspaceKey(dir, { service, handle: 'assistant' })).agent, key.agent, 'the key is created once');
   await write(joinPath(dir, 'bad.json'), JSON.stringify({ structuredContent: { id: 'ag_' + 'e'.repeat(26), handle: 'assistant', token: 'ta_' + 'f'.repeat(32) } }));
   await assert.rejects(adoptWorkspace(dir, { service, credential: 'bad.json' }), { status: 401 });
   await assert.rejects(read(joinPath(dir, 'tendriller.json')), { code: 'ENOENT' });
@@ -405,7 +406,7 @@ test('account-linked MCP route: workspace key prints register_agent arguments an
   const retained = JSON.parse(await read(joinPath(dir, '.tendriller/agent/credential.json'), 'utf8'));
   assert.equal(retained.token, token);
   assert.equal(retained.publicKey, publicKeyBytes.toString('hex'));
-  assert.equal(retained.wrapKey, key.register_agent.wrapKey);
+  assert.equal(retained.wrapKey, key.agent.wrapKey);
   assert.equal(JSON.parse(await read(joinPath(dir, 'tendriller.json'), 'utf8')).agent.handle, 'assistant');
   assert(seen.some(([url, auth]) => url === '/api/agent' && auth === 'Bearer ' + token), 'the token was verified before retention');
 });
@@ -435,7 +436,7 @@ test('a second live agent program is refused, and a kill -9 leaves nothing that 
   const third = startAgent(t, directory);
   const reopened = await third.waitFor(value => value.state === 'running' && value.page === PAGE);
   assert.equal(reopened.publicKey, opened.publicKey, 'the same signing identity resumes');
-  const applied = JSON.parse((await tendril(directory, ['--page', 'notes', 'command', 'add', '"after the crash"', '--operation', 'post-crash', '--wait', 'materialized'])).stdout);
+  const applied = JSON.parse((await tendril(directory, ['--page', 'notes', 'data', 'run', 'add', '"after the crash"', '--operation-id', 'post-crash'])).stdout);
   assert.equal(applied.materialized.outcome, 'accepted');
   // And again immediately after a second kill -9, with the previous owner's files still on disk.
   third.agent.kill('SIGKILL');

@@ -40,8 +40,9 @@ export interface SourceTool {
 const ref = { type: 'string', minLength: 1, maxLength: 256, description: 'Branch, tag, full ref or commit SHA (default HEAD).' };
 const cursor = { type: 'string', minLength: 1, maxLength: 4096, description: 'The `cursor` of the previous page.' };
 const limit = (max: number) => ({ type: 'integer', minimum: 1, maximum: max });
-// The page log's command id (`COMMAND_ID_RE`, 128 characters), less room for a push's chunk suffixes
-const operationId = { type: 'string', minLength: 1, maxLength: 96, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:#-]*$', description: 'Stable id (letters, digits, `_.:#-`); a retry with the same id returns the first outcome.' };
+// The page log's command id (`COMMAND_ID_RE`, 128 characters), less room for a push's chunk suffixes.
+// An id that a native supervisor scoped to its caller has 99 (session/native.ts)
+const operationId = { type: 'string', minLength: 1, maxLength: 112, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:#-]*$', description: 'Stable id (letters, digits, `_.:#-`); a retry with the same id returns the first outcome.' };
 const object = (properties: Record<string, object>, required: readonly string[] = []): SourceToolSchema => ({
   type: 'object',
   properties,
@@ -161,7 +162,7 @@ export const SOURCE_TOOLS: readonly SourceTool[] = Object.freeze([
   {
     name: 'source_default_branch',
     scope: 'write',
-    description: 'Change the default branch of this page’s self-hosted Git source (administrators only).',
+    description: 'Change the default branch of this page’s source, and serve its release at the page address if it has one (administrators only). `visitorsGetIt` says whether it had.',
     inputSchema: object({
       branch: { type: 'string', minLength: 1, maxLength: 48, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
       operationId,
@@ -169,7 +170,7 @@ export const SOURCE_TOOLS: readonly SourceTool[] = Object.freeze([
     async run(repo, args) {
       const a = args as { readonly branch: string; readonly operationId: string };
       await repo.setDefaultBranch(a.branch, { operationId: a.operationId });
-      return { defaultBranch: a.branch, updated: true };
+      return { defaultBranch: a.branch, updated: true, visitorsGetIt: await repo.serveDefault(a.branch) };
     },
   },
   {

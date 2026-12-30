@@ -55,10 +55,3 @@ export function string(value: unknown, maximum: number, pattern?: RegExp): strin
 export function requireScope(principal: McpPrincipal, scope: string) {
   if (!principal.scopes.includes(scope)) throw new HttpError(403, 'insufficient_scope');
 }
-
-/** Built-in tools that need a primitive the page log does not offer yet (see docs/CLOUDFLARE_ASSISTANT.md). */
-export const UNPORTED_TOOLS: Readonly<Record<string, string>> = {
-  query_as_of: 'Time-travel queries',
-  propose_sql_branch: 'SQL branch proposals',
-  audit_verifications: 'Verification audits',
-};

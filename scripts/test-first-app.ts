@@ -667,16 +667,16 @@ try {
   const response = await fetch(SERVICE + '/mcp', {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
     headers: { Authorization: 'Bearer ' + oauthToken, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'register_agent', arguments: key.register_agent } }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'manage', arguments: { command: key.command } } }),
   });
   assert.equal(response.status, 200);
   const reply = await response.json() as { result?: { isError?: boolean; structuredContent?: unknown } };
   assert.ok(reply.result && !reply.result.isError);
-  const registered = reply.result.structuredContent;
+  const registered = JSON.parse((reply.result.structuredContent as { stdout: string }).stdout) as unknown;
   const record = join(linked, 'registration.json');
   await writeFile(record, JSON.stringify(registered), { mode: 0o600, flag: 'wx', flush: true });
   await tendril(['workspace', 'adopt', '--service', SERVICE, '--credential', record], { cwd: linked });
-  passed('account-linked register_agent and private workspace adoption preserve the selected service and shared signer');
+  passed('account-linked agent registration and private workspace adoption preserve the selected service and shared signer');
   report.release_tree_root = String(publication.treeRoot);
   passed('independent signed code publication and exact retry before first data root');
 
