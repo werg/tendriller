@@ -161,7 +161,7 @@ export const SOURCE_TOOLS: readonly SourceTool[] = Object.freeze([
   {
     name: 'source_default_branch',
     scope: 'write',
-    description: 'Change the default branch of this page’s self-hosted Git source (administrators only).',
+    description: 'Change the default branch of this page’s source, and serve its release at the page address if it has one (administrators only). `visitorsGetIt` says whether it had.',
     inputSchema: object({
       branch: { type: 'string', minLength: 1, maxLength: 48, pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
       operationId,
@@ -169,7 +169,7 @@ export const SOURCE_TOOLS: readonly SourceTool[] = Object.freeze([
     async run(repo, args) {
       const a = args as { readonly branch: string; readonly operationId: string };
       await repo.setDefaultBranch(a.branch, { operationId: a.operationId });
-      return { defaultBranch: a.branch, updated: true };
+      return { defaultBranch: a.branch, updated: true, visitorsGetIt: await repo.serveDefault(a.branch) };
     },
   },
   {

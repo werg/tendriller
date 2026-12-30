@@ -76,7 +76,7 @@ creates the log; a browser-first page sets them after its first open with
 A page log has no path seals or history admission schedules. Only a protected repository's program binding ([protected merges](../PROTECTED_MERGES.md)) and an effects program are sealed.
 `tendril --page <slug> reducers inspect` lists each topic's bound module and program hash, and any sealed action.
 
-Use `session.simulate({ updates })` (or `tendril --page <slug> simulate <topic> <json>`) to inspect the outcome before signing an irreversible command.
+Use `session.simulate({ updates })` (or `tendril --page <slug> data simulate <command> <json>`) to inspect the outcome before signing an irreversible command.
 
 ### Topics only some people read
 
@@ -108,8 +108,8 @@ SQLite templates pass the pinned SQLite-CAS WASM URL into the shared Worker.
 `tendril agent run` starts the ONE hub/program. It opens every initialized page from its own cached store with the shared signer and runs that page's admission: as creator it admits the owner's browsers; on a browser-first page it waits until a member admits it from its signed host grant (dashboard checkbox, `tendril page grant` or the creator grant). Admitted browsers' reads and Save never depend on it. Import data through an attached session while it runs:
 
 ```sh
-tendril --page notes query notes null
-tendril --page notes command putNote '{"noteId":"example","text":"hello"}' --operation original-id
+tendril --page notes data query notes
+tendril --page notes data run putNote '{"noteId":"example","text":"hello"}' --operation-id original-id
 tendril watch --events
 tendril mcp-stdio
 ```

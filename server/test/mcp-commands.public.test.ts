@@ -149,7 +149,7 @@ describe('the table of tendril commands', () => {
     // Every listed tool can be reached by a command, or says why not
     const LEFT: Record<string, string> = {
       wait_for_messages: 'a tool of its own: a client may hold it open', open_tendriller_inbox: 'a tool of its own: it shows a view',
-      query_multiple_applications: 'one line for each page', call_application_commands_batch: 'several commands in one line',
+      query_multiple_applications: 'one line for each page',
       page_fs_read: 'the shell reads files', page_fs_write: 'the shell writes files',
       page_vfs_read: 'the shell reads files', page_vfs_tree: 'the shell lists files', page_vfs_write: 'the shell writes files',
     };

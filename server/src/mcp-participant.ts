@@ -11,11 +11,9 @@
  * Commands and queries follow the application definition the owner's device or agent stated
  * (`_tendril/log/definition`). Hosted MCP is host-trusted: the host runs it with your keys.
  */
-import { PAGE, SIGNED_IN, applicationCommand, bindApplicationSession, bytesToHex, capable, normalizeJsonValue, type ApplicationDefinition } from '@chronolog/peer-session';
+import { capable, type ApplicationDefinition } from '@chronolog/peer-session';
 import { principalIdOf } from '../../contract/principal.ts';
 import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session/log-service';
-import type { BytesStore } from '@chronolog/peer-session';
-import { readHistoryEvents } from '../../contract/history-events.ts';
 import { activeGrant } from './accounts/oauth-data';
 import { assistantLogAccounts, forgetConnection, noteAssistantChoice, pageAssistants, requireAssistantPageRoom } from './assistant-access';
 import { allows, type PagePrincipal } from './access';
@@ -24,25 +22,16 @@ import { notifyRosterChanged, pageAgents, validAgentBio, validAgentHandle } from
 import { selectedApplication } from './application';
 import { HttpError, isPlainObject, json, readJson } from './http';
 import { unbase64url } from './mcp-crypto';
-import type { UpstreamContext } from '../../contract/source-upstreams.ts';
 import { withHostedUpstreams } from './source-upstreams';
 import { startHostedPageLog } from './hosted-page-log';
-import { hostedReducerSandbox, NO_LOG, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
-import { computerRoute, computerRoutes, hostedComputerTools, missingFileApproval, rawAccessAllowed, validComputerInput, writtenFiles } from './mcp-computer';
-import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.ts';
+import { hostedReducerSandbox, NO_LOG, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
+import { computerRoutes, rawAccessAllowed } from '../../contract/page-computer.ts';
+import { checkReducerModule } from '../../contract/source-tools.ts';
 import { allPublic, readersOf } from '../../contract/topic-readers.ts';
-import { isStopError, summarizeStops, withStops } from '../../contract/page-stops.ts';
 import { createSourceRepo, readSourceTreeText } from '../../contract/source.ts';
 import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.ts';
-import {
-  discoverLogTools,
-  findOsTopic,
-} from '../../contract/sandbox-tools.ts';
-import {
-  dispatchSandboxMcpTool,
-  isSandboxMcpTool,
-  sandboxMcpToolAccess,
-} from '../../contract/sandbox-mcp.ts';
+import { findOsTopic } from '../../contract/sandbox-tools.ts';
+import { isSandboxMcpTool } from '../../contract/sandbox-mcp.ts';
 import { changeEventSubscription } from './mcp-events';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
 import { heldSignals, pageLogId, pageLogParanoid, serveSettledReleases } from './log-service';
@@ -52,35 +41,20 @@ import { publicBase } from './urls';
 import { notifySetupChanged } from './setup-watch';
 import type { Tendril } from './tendril';
 import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
-import {
-  cancelOwnerWait,
-  checkOwnerWait,
-  pageLabel,
-  startOwnerWait,
-  WAIT_CANCEL_METHOD,
-  WAIT_CHECK_METHOD,
-  WAIT_TOOL,
-} from './mcp-wait';
+import { cancelOwnerWait, checkOwnerWait, pageLabel, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
 import { isOwnedWait, OWNED_WAIT_SCOPE, ownedWaitRequest } from './mcp-owned-wait';
-import {
-  extractNewFeedMessages,
-  formatReplyWithoutListen,
-  shouldListenAfter,
-  type IncomingFeedMessage,
-} from '../../contract/agent-listen.ts';
+import { extractNewFeedMessages, formatReplyWithoutListen, shouldListenAfter, type IncomingFeedMessage } from '../../contract/agent-listen.ts';
 import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
-import { exportQueries } from '../../contract/page-export.ts';
-import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
+import { PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { MAX_LINE, NO_SHELL, type ShellInput } from './mcp-commands';
 import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
-import { readBrowserErrors, readPeople, readReleases } from './mcp-page-reads';
+import { accessOf, declared, isRaw, runPageOperation, type PageHost } from '../../contract/page-operations.ts';
 import { checkPageSource, readPageSource } from './shell/page-check';
 import { buildRelease, pageHearing, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack } from './shell/page-publish';
 import { publishingHost, readConfiguration, releaseUrl, requirePublishingAllowed } from './publishing-host';
 import { templateFiles } from '../../contract/page-template.ts';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
-import { fault, knownCode } from './mcp-errors';
 import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
 interface McpConnectionRow {
@@ -103,39 +77,8 @@ interface McpCapabilities {
 }
 
 const DEFAULT_CAPABILITIES: McpCapabilities = { read: true, write: true, queries: null, commands: null };
-/** The device store key of a connection's operationId → request map (sealed with the device state). */
-const REQUESTS_KEY = 'mcp/requests';
-const MATERIALIZE_WAIT_MS = 10_000;
 
 
-type Bound = LogApplicationSession & { command(name: string, input?: unknown, options?: { operationId?: string }): Promise<LogOperation>; query(name: string, input?: unknown): Promise<{ revision: unknown; value: unknown }> };
-
-export function mapApplicationError(error: unknown, kind: 'command' | 'query', name: string): Error {
-  if (error instanceof HttpError) return error;
-  if (isStopError(error)) return error; // `hosted` words it
-  const code = knownCode(error);
-  if (code === null) return fault(error);
-  const message = (error as Error).message;
-  if (kind === 'command' && (code === 'UNKNOWN_COMMAND' || message.startsWith('UNKNOWN_COMMAND'))) {
-    return new HttpError(404, 'command_not_found', `Unknown command "${name}".`);
-  }
-  if (kind === 'query' && (message.startsWith('UNKNOWN_TOPIC') || message.startsWith('UNKNOWN_QUERY'))) {
-    return new HttpError(404, 'query_not_found', `Unknown query "${name}".`);
-  }
-  if (/unauthorized|forbidden|not authorized|authorization denied|not_admitted|capability|NOT_MEMBER|DENIED/i.test(`${code} ${message}`)) {
-    return new HttpError(403, 'forbidden', message);
-  }
-  if (/fuel|stack_exhausted|reducer:crash|runtime/i.test(`${code} ${message}`)) {
-    return new HttpError(422, 'execution_failed', message);
-  }
-  return new HttpError(400, 'invalid_input', message);
-}
-
-async function computeRequestFingerprint(kind: string, name: string, input: unknown): Promise<string> {
-  const bytes = new TextEncoder().encode(JSON.stringify([kind, name, normalizeJsonValue(input ?? null)]));
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return bytesToHex(hash);
-}
 
 function parseCapabilities(raw: unknown): McpCapabilities {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ...DEFAULT_CAPABILITIES };
@@ -171,14 +114,6 @@ function mcpStoreBytes(t: Tendril): number {
 /** Hosted MCP is host-trusted: a paranoid page (docs/design/PARANOID_MODE.md) neither connects nor serves it. */
 async function refuseParanoidPage(t: Tendril): Promise<void> {
   if (await pageLogParanoid(t)) throw new HttpError(403, 'paranoid_hosted_mcp', 'This page is in paranoid mode, which turns hosted MCP off.');
-}
-
-/** The page's bound topics, with their program identity. */
-function boundTopics(app: LogApplicationSession): Record<string, { programHash: string; domain: string }> {
-  const bindings = app.session.authority?.latest().registers.bindings ?? new Map();
-  const out: Record<string, { programHash: string; domain: string }> = {};
-  for (const [topic, b] of [...bindings].sort(([a], [c]) => (a < c ? -1 : a > c ? 1 : 0))) out[topic] = { programHash: b.programHash, domain: b.domain };
-  return out;
 }
 
 /**
@@ -236,160 +171,26 @@ export function hostedSourceSession(app: LogApplicationSession) {
   };
 }
 
-/** A topic's SQL schema, when its program is SQL (`chronolog/sql`); null otherwise. */
-async function sqlSchema(app: LogApplicationSession, topic: string): Promise<Record<string, unknown> | null> {
-  try {
-    const value = await app.query<Record<string, unknown> | null>(topic, { query: 'schema', arguments: {} });
-    return value && typeof value === 'object' && Array.isArray((value as { tables?: unknown }).tables) ? value : null;
-  } catch { return null; }
-}
-
-/** The SQL topic a call targets: the one named, or the page's only SQL topic. */
-async function sqlTopic(app: LogApplicationSession, requested: string | null): Promise<string> {
-  if (requested) return requested;
-  const sql: string[] = [];
-  for (const topic of Object.keys(boundTopics(app))) if (await sqlSchema(app, topic)) sql.push(topic);
-  if (sql.length === 1) return sql[0]!;
-  if (sql.includes('sql')) return 'sql';
-  throw new HttpError(400, 'sql_topic_required', 'Specify "topic" because this page has zero or multiple SQL topics.');
-}
-
-async function readRequests(store: BytesStore): Promise<Record<string, { fingerprint: string; operationId: string }>> {
-  const raw = await store.get(REQUESTS_KEY).catch(() => null);
-  if (!raw) return Object.create(null);
-  try { return Object.assign(Object.create(null), JSON.parse(new TextDecoder().decode(raw))); } catch { return Object.create(null); }
-}
-
-/** Commands of the page after `params.cursor`, for an agent to read. */
-async function readEvents(app: LogApplicationSession, params: Record<string, unknown>) {
-  const topics = Array.isArray(params.topics) ? params.topics.slice(0, 24).map(v => string(v, 128)) : undefined;
-  const limit = params.limit === undefined ? 50 : Math.min(256, Math.max(1, Math.floor(Number(params.limit)) || 1));
-  // The cursor remembers the not-yet-final commands it delivered (contract/history-events.mjs)
-  const cursor = typeof params.cursor === 'string' && params.cursor ? string(params.cursor, 262_144) : undefined;
-  // Commands as they happen, in authored order: the final ones, then, once the reader has caught
-  // up, the ones not final yet as this device folds them (`final: false`). An agent sees a write
-  // as soon as the page does, never waiting for finality, and once: it comes again only if its
-  // outcome changes (`revised`), if it settles with another outcome (`final`, `revised`), or if
-  // it leaves the log without settling (`refused`). The opId is the same each time.
-  let page;
-  try { page = await readHistoryEvents(app, { ...(topics?.length ? { topics } : {}), limit, ...(cursor ? { cursor } : {}) }); }
-  catch (error) {
-    if ((error as { code?: unknown }).code === 'HISTORY_CURSOR_INVALID') throw new HttpError(400, 'cursor_invalid', 'Pass the cursor a previous read_application_events returned.');
-    throw error;
-  }
-  type Part = { topic: string; command?: string; input?: unknown; outcome?: string; reason?: string };
-  const listed = page.commands.map(c => ({ ...c, parts: c.parts as readonly Part[] }));
-  type Event = { opId: string; partIndex: number | null; author: string | null; authorTimeMs: number | null; topic: string | null; command: string | null; input: unknown; outcome: string; final: boolean; revised?: true; refused?: true; reason?: string };
-  const events = listed.flatMap((c): Event[] => c.refused ? [{ opId: c.factId, partIndex: null, author: null, authorTimeMs: null, topic: null, command: null, input: null, outcome: 'refused', final: false, refused: true }] : c.parts.map((part, partIndex): Event => {
-    // An application command is invoked as `{ command, arguments }`: show what its caller sent
-    const invoked = part.input && typeof part.input === 'object' && !Array.isArray(part.input)
-      && typeof (part.input as { command?: unknown }).command === 'string' && Object.hasOwn(part.input, 'arguments')
-      ? part.input as { command: string; arguments: unknown } : null;
-    return {
-      opId: c.factId,
-      partIndex,
-      author: c.authorHex ?? null,
-      authorTimeMs: c.authorTimeMs ?? null,
-      topic: part.topic,
-      command: invoked?.command ?? part.command ?? null,
-      input: invoked ? invoked.arguments ?? null : part.input ?? null,
-      outcome: part.outcome ?? 'pending',
-      final: c.final,
-      ...(c.revised ? { revised: true as const } : {}),
-      ...(part.reason ? { reason: part.reason } : {}),
-    };
-  }));
-  return { revision: app.revision, value: { events, cursor: page.next, more: page.more } };
-}
-
-/** `query_sql` or `list_conflicts` on the topic the call names, or the page's only SQL topic. */
-async function runSql(app: LogApplicationSession, method: string, params: Record<string, unknown>) {
-  const input = method === 'query_sql'
-    ? { query: 'sql', arguments: { sql: string(params.sql, 8192), params: Array.isArray(params.params) ? params.params : [], format: params.format === 'rows' ? 'rows' : 'objects' } }
-    : { query: 'conflicts', arguments: { unresolvedOnly: params.unresolvedOnly !== false } };
-  const topic = await sqlTopic(app, typeof params.topic === 'string' && params.topic.trim() ? params.topic.trim() : null);
-  try {
-    const value = await app.query(topic, input);
-    return { topic, revision: app.revision, value };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (method === 'query_sql' && /not authorized|authorization denied|readonly/i.test(msg)) {
-      throw new HttpError(403, 'sql_read_only', 'query_sql only permits read-only SQL queries.');
-    }
-    // The SQL engine's words arrive as the program's (`reducer:crash: …`)
-    if (knownCode(err) === null) throw fault(err);
-    throw new HttpError(400, method === 'query_sql' ? 'sql_query_failed' : 'conflicts_query_failed', msg);
-  }
-}
-
-/** A query the page declares, by name or through one of the computer's shortcuts. */
-async function runQuery(bound: Bound | null, definition: ApplicationDefinition | null, name: string, computer: (typeof hostedComputerTools)[number] | undefined, params: Record<string, unknown>) {
-  if (!bound || !Object.hasOwn(definition?.queries ?? {}, name)) throw new HttpError(404, 'query_not_found', `Unknown query "${name}".`);
-  try {
-    const rawIn = isPlainObject(params.input) ? params.input : {};
-    const input = computer
-      ? (computer.topicKind === 'vfs'
-          ? { ...rawIn, ...(computer.operation === 'readRange' && !rawIn.encoding ? { encoding: 'utf8' } : {}) }
-          : {})
-      : (params.input ?? null);
-    if (computer?.topicKind === 'vfs' && !validComputerInput(computer, input)) throw new HttpError(400, 'invalid_arguments');
-    const result = await bound.query(name, input as never) as { revision: unknown; value: unknown };
-    return { revision: result.revision, value: result.value };
-  } catch (err) { throw mapApplicationError(err, 'query', name); }
-}
-
-/** A tool for the page's files, desktop and packages. What it refuses (no such file, text to replace not found) reaches the agent in its words. */
-function runSandbox(t: Tendril, app: LogApplicationSession, method: string, args: Record<string, unknown>, deviceKey: string | null) {
-  return dispatchSandboxMcpTool(app, method, args, { deviceKey, envKit: async () => hostedPageEnvKit(t.env) });
-}
-
-const hostedSource = (app: LogApplicationSession) => createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]);
-
-/** A tool of the page's own source repository; commits carry `author`. */
-async function runSource(t: Tendril, app: LogApplicationSession, method: string, args: Record<string, unknown>, author: { name: string; email: string }, watchdogMs: number) {
-  try {
-    const runTool = (upstreams?: UpstreamContext) => runSourceTool(method, hostedSource(app), args, {
-      ...(upstreams ? { upstreams } : {}),
-      author: { ...author, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
+/** The page as the server holds it for `self`, whose commits carry `email`. */
+function hostedPage(t: Tendril, app: LogApplicationSession, self: PageHost['self'], email: string, watchdogMs: number): PageHost {
+  return {
+    app, self, definition: pageDefinition(t) as ApplicationDefinition | null, pageId: t.tid,
+    agents: () => pageAgents(t).agents.map(({ id, handle, public_key: publicKey }) => ({ id, handle, publicKey })),
+    source: hostedSourceSession(app) as unknown as PageHost['source'],
+    envKit: async () => hostedPageEnvKit(t.env),
+    withUpstreams: work => withHostedUpstreams(t.env, t.ctx, work),
+    commits: {
+      author: { name: self.label, email, timestampSec: Math.floor(t.now() / 1000), tzOffset: '+0000' },
       // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
-      dryRunReducer: async (path: string, code: string) => {
+      dryRunReducer: async (path, code) => {
         const sandbox = hostedReducerSandbox(watchdogMs);
         try {
           const dry = await checkReducerModule({ specifier: `@app/${path}`, source: code, sandbox });
           if (!dry.ok) throw Object.assign(new Error(`Reducer dry-run failed for ${path}: ${dry.error}`), { code: 'reducer_dry_run_failed' });
         } finally { sandbox.dispose(); }
       },
-    });
-    return method.startsWith('source_upstream') ? await withHostedUpstreams(t.env, t.ctx, runTool) : await runTool();
-  } catch (error) {
-    if (error instanceof HttpError) throw error;
-    const code = knownCode(error);
-    if (code === null) throw fault(error);
-    throw new HttpError(409, /^[a-z][a-z0-9_:]{0,63}$/u.test(code) ? code : 'source_failed', (error as Error).message);
-  }
-}
-
-/** The recipients of a chat message as the page's log names them: `*`, or a key, which a handle stands for. */
-function recipientKeys(t: Tendril, to: unknown): string[] {
-  const toHex = (raw: string): string => {
-    if (/^[a-f0-9]{3904}$/iu.test(raw)) return raw.toLowerCase();
-    const b64 = raw.replace(/-/g, '+').replace(/_/g, '/');
-    const bin = atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4));
-    if (bin.length !== 1952) throw new HttpError(400, 'invalid_agent_key', 'Agent public key is not a valid 1952-byte ML-DSA-65 key.');
-    let out = '';
-    for (let i = 0; i < bin.length; i++) out += bin.charCodeAt(i).toString(16).padStart(2, '0');
-    return out;
+    },
   };
-  return (Array.isArray(to) ? to : []).map((target: unknown) => {
-    if (target === '*') return '*';
-    const raw = string(target, 3904);
-    if (/^(?:[a-f0-9]{64}|[a-f0-9]{3904})$/iu.test(raw)) return raw.toLowerCase();
-    if (/^[A-Za-z0-9+/_-]{2603}=?$/u.test(raw)) return toHex(raw);
-    const handle = raw.replace(/^@+/, '').toLowerCase();
-    const hit = pageAgents(t).agents.find(a => a.handle === handle);
-    if (!hit) throw new HttpError(404, 'unknown_agent_handle', `No agent @${handle} on this page.`);
-    return toHex(hit.public_key);
-  });
 }
 
 /** How long a call waits for the page's keys before it says that they are missing. */
@@ -410,12 +211,6 @@ function committedManifest(patch: unknown): Record<string, unknown> | null {
   try { const read: unknown = JSON.parse(String(text)); return isPlainObject(read) ? read : null; } catch { return null; }
 }
 
-async function settleWithin(op: LogOperation, ms: number) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([op.materialized(), new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), ms); })]);
-  } finally { if (timer) clearTimeout(timer); }
-}
 
 export async function handlePageMcp(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {
   const m = req.method;
@@ -615,11 +410,27 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     t.ctx.waitUntil(recordAccountUsage(t.env, principal.account, { mcpCalls: 1 }, t.now(), { mcpComplimentary }));
   };
 
+  /** Refuse a write that the connection's own storage has no room to remember. */
+  const requireStoreRoom = () => {
+    if (ent.quotas.mcpStoreBytes === null || mcpStoreBytes(t) < ent.quotas.mcpStoreBytes) return;
+    throw quotaError({
+      env: t.env,
+      status: 413,
+      quota: 'mcp_store',
+      plan: ent.plan,
+      used: mcpStoreBytes(t),
+      limit: ent.quotas.mcpStoreBytes,
+      resetsAt: null,
+      message: `Hosted MCP encrypted storage limit reached for this page (${Math.round(ent.quotas.mcpStoreBytes / (1024 * 1024))} MB on ${ent.plan}).`,
+      localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
+    });
+  };
+
   /** The files that this call commits as the page's source. */
   let committed: unknown = params.patch;
   const definition = pageDefinition(t) as ApplicationDefinition | null;
-  /** Run `work` with this connection's session on the page log, bound to the page's definition. */
-  const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>, programs = false, held: HeldSignals | null = null): Promise<T> => {
+  /** Run `work` with this connection's session on the page log. */
+  const hosted = <T>(work: (page: PageHost) => Promise<T>, programs = false, held: HeldSignals | null = null): Promise<T> => {
     const starts = pageLogId(t) === null && (method === 'source_commit' || method === 'page_start');
     if (pageLogId(t) === null && !starts) throw new HttpError(409, 'application_uninitialized', NO_LOG);
     const ensureCurrent = () => {
@@ -630,14 +441,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
     };
     return withHostedLogSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, applicationId, async (app, store) => {
-      let bound: Bound | null = null;
-      if (definition) {
-        try { bound = bindApplicationSession(app as never, definition) as unknown as Bound; }
-        catch (error) {
-          if (knownCode(error) === null) throw fault(error);
-          throw new HttpError(409, 'definition_invalid', (error as Error).message);
-        }
-      }
       let outside = method === 'describe_application' ? null : notLetIn(t, app);
       // A device of the owner that has the page open hands over the keys in a moment
       for (const until = Date.now() + KEYS_WAIT_MS; outside && app.can('read') && Date.now() < until; outside = notLetIn(t, app)) {
@@ -645,7 +448,11 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         await app.sync();
       }
       if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
-      try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
+      const label = conn.handle || conn.label || 'Tendriller MCP';
+      const page = { ...hostedPage(t, app, { key: conn.public_key, label }, `${conn.handle || 'mcp'}@tendriller.local`, ent.quotas.mcpSandboxTimeoutMs),
+        // Who may not read learns nothing of what the page holds, and who may not write is offered no command
+        limits: { queries: caps.read ? caps.queries : [], commands: caps.write ? caps.commands : [] }, requests: store };
+      try { return await work(page); } catch (error) { throw hostedCallError(app, error); }
     }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
       ...(starts ? { start: async (identity, accountId) => startHostedPageLog(t, identity, accountId, { manifest: committedManifest(committed), assistants: await assistantLogAccounts(t) }) } : {}) }).catch(error => { throw namedError(error); });
   };
@@ -660,49 +467,20 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   if (method === 'describe_application') {
     await checkGrant('applications:read');
     meterCall();
-    let topics: Record<string, unknown> = {};
-    let discoveredTools: Array<Record<string, unknown>> = [];
-    const sqlSchemas: Record<string, unknown> = {};
-    let stopped: Awaited<ReturnType<typeof summarizeStops>> = [], mayTakeBack = false, behind: string | null = null;
-    let membership: { memberCount: number; role: string | null; selfAdmitRole: string | null; canRead: boolean } | null = null;
-    if (principal.wrapPrivateKey && pageLogId(t) !== null) {
-      const inspected = await t.serializeMcp(() => hosted(async ({ app }) => {
-        const bound = boundTopics(app);
-        const rawRead = caps.read && rawAccessAllowed(caps, 'read');
-        if (rawRead) for (const topic of Object.keys(bound)) {
-          const schema = await sqlSchema(app, topic);
-          if (schema) sqlSchemas[topic] = { schemaVersion: schema.schemaVersion ?? 0, allowUserDdl: schema.allowUserDdl !== false, tables: schema.tables ?? [], policies: schema.policies ?? {} };
-        }
-        const tools = rawRead ? await discoverLogTools(app).catch(() => []) : [];
-        const members = app.members(), registers = app.session.authority?.latest().registers;
-        return {
-          topics: bound,
-          tools,
-          stopped: await summarizeStops((await withStops(app).stopped.list()).filter(stop => !onlyHere(stop))),
-          behind: readsBehind(app) ?? notLetIn(t, app),
-          // Only some pages have a moderate right, and `can` refuses a name its page doesn't know
-          mayTakeBack: registers !== undefined && capable(app.genesis, registers, app.publicKeyHex, 'moderate'),
-          membership: {
-            memberCount: members.length,
-            role: members.find(m => m.principalHex === app.id)?.role ?? null,
-            // The role a signed-in account the log names no other way gets: the `@signed-in` grant
-            // on the page (none on a page that follows Home)
-            selfAdmitRole: app.grants().find(g => g.subject === SIGNED_IN && g.target === PAGE)?.role ?? null,
-            canRead: app.can('read'),
-          },
-        };
-      })).catch((error: { code?: unknown }) => {
-        console.error(JSON.stringify({ event: 'mcp_describe_failed', code: String(error?.code ?? 'unknown') }));
-        return null;
-      });
-      if (inspected) { topics = inspected.topics; discoveredTools = inspected.tools; membership = inspected.membership; ({ stopped, mayTakeBack, behind } = inspected); }
-    }
-    const describe = (entries: Record<string, { description?: string; input?: unknown }> | undefined) =>
-      Object.keys(entries ?? {}).sort().map(name => ({ name, description: entries![name]!.description ?? '', input: entries![name]!.input ?? {} }));
-    const rawQueries = describe(definition?.queries as never);
-    const rawCommands = describe(definition?.commands as never);
-    const queries = caps.read ? rawQueries.filter(q => !caps.queries || caps.queries.includes(q.name)) : [];
-    const commands = caps.write ? rawCommands.filter(c => !caps.commands || caps.commands.includes(c.name)) : [];
+    type Described = { readonly stopped: readonly { readonly details: string | null }[] };
+    const seen = principal.wrapPrivateKey && pageLogId(t) !== null ? await t.serializeMcp(() => hosted(async page => {
+      const registers = page.app.session.authority?.latest().registers;
+      return {
+        // Only some pages have a moderate right, and `can` refuses a name its page doesn't know
+        mayTakeBack: registers !== undefined && capable(page.app.genesis, registers, page.app.publicKeyHex, 'moderate'),
+        behind: readsBehind(page.app) ?? notLetIn(t, page.app),
+        described: await runPageOperation(page, method, {}) as Described,
+      };
+    })).catch((error: { code?: unknown }) => {
+      console.error(JSON.stringify({ event: 'mcp_describe_failed', code: String(error?.code ?? 'unknown') }));
+      return null;
+    }) : null;
+    const mayTakeBack = seen?.mayTakeBack === true, behind = seen?.behind ?? null, described = seen?.described, stated = declared(definition, caps);
     const computer = computerRoutes(definition, caps);
     const roster = pageAgents(t);
     return json({
@@ -720,15 +498,11 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
           keyCustody: 'oauth-token-wrapped',
         },
         roster,
-        topics,
-        tools: discoveredTools,
-        sqlSchemas,
-        ...(membership ? { membership } : {}),
-        stopped,
+        topics: {}, tools: [], sqlSchemas: {}, ...described,
+        stopped: (described?.stopped ?? []).filter(stop => !onlyHere(stop)),
+        queries: caps.read ? stated.queries : [], commands: caps.write ? stated.commands : [],
         ...(behind === null ? {} : { behind }),
         ...(definition ? {} : { definitionMissing: 'The page has not stated its commands and queries yet: open it once in the owner\'s browser, or run its agent.' }),
-        queries,
-        commands,
         computerRoutes: computer,
         builtinTools: ['agents_list', 'agent_message', 'agent_feed', WAIT_TOOL,
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
@@ -744,39 +518,11 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   const readHostedChatFeed = async (): Promise<unknown | null> => {
     if (!principal.wrapPrivateKey || !caps.read || !Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) return null;
     try {
-      return await t.serializeMcp(() => hosted(async ({ bound }) => {
-        if (!bound) return null;
-        const res = await bound.query('agentFeed', null as never) as { value?: unknown };
-        return res?.value ?? null;
-      }));
+      return (await t.serializeMcp(() => hosted(page => runPageOperation(page, 'agent_feed', {}))) as { value?: unknown }).value ?? null;
     } catch {
       return null;
     }
   };
-
-  if (method === 'announce_presence') {
-    await checkGrant('applications:read');
-    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-    if (!principal.wrapPrivateKey) {
-      throw new HttpError(401, 'wrap_key_required', 'Re-authorize this OAuth client so its Bearer token carries the key-unwrapping secret.');
-    }
-    meterCall();
-    const parsed = parsePresenceArgs(params, conn.label || conn.handle || 'Agent');
-    await t.serializeMcp(() => hosted(async ({ app }) => {
-      await publishAgentPresence(app, parsed);
-    }));
-    return json({
-      value: {
-        announced: true,
-        label: parsed.label,
-        phase: parsed.phase,
-        ...(parsed.path ? { path: parsed.path } : {}),
-        summary: parsed.summary,
-        publicKey: conn.public_key,
-        _text: `Announced presence as "${parsed.label}" (${parsed.phase}: ${parsed.summary}).`,
-      },
-    });
-  }
 
   if (method === WAIT_TOOL) {
     await checkGrant('applications:read');
@@ -805,19 +551,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     await checkGrant('applications:write');
     await requireWritesOpen(t.env);
     if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-    if (ent.quotas.mcpStoreBytes !== null && mcpStoreBytes(t) >= ent.quotas.mcpStoreBytes) {
-      throw quotaError({
-        env: t.env,
-        status: 413,
-        quota: 'mcp_store',
-        plan: ent.plan,
-        used: mcpStoreBytes(t),
-        limit: ent.quotas.mcpStoreBytes,
-        resetsAt: null,
-        message: `Hosted MCP encrypted storage limit reached for this page (${Math.round(ent.quotas.mcpStoreBytes / (1024 * 1024))} MB on ${ent.plan}).`,
-        localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
-      });
-    }
+    requireStoreRoom();
     meterCall();
     const channel = params.channel === 'agents' ? 'agents' : 'chat';
     const expectReply = params.expectReply !== false;
@@ -826,68 +560,14 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       channel,
       expectReply,
     });
-    const operationId = typeof params.operationId === 'string' && params.operationId.trim()
-      ? string(params.operationId, 512)
-      : crypto.randomUUID();
+    const operationId = typeof params.operationId === 'string' && params.operationId.trim() ? string(params.operationId, 512) : crypto.randomUUID();
     const preCursor = listen ? await startOwnerWait(t, {}) : null;
-    const posted = await t.serializeMcp(() => hosted(async ({ app, bound, store }) => {
-      if (!bound || !Object.hasOwn(definition?.commands ?? {}, 'agentMessage')) {
-        throw new HttpError(404, 'command_not_found', 'Unknown command "agentMessage".');
-      }
-      const input = {
-        channel,
-        to: recipientKeys(t, params.to),
-        text: string(params.text, 8000),
-        ...(params.data !== undefined ? { data: params.data } : {}),
-        ...(Array.isArray(params.attachments) ? { attachments: params.attachments } : {}),
-        ...(isPlainObject(params.inReplyTo) ? { inReplyTo: params.inReplyTo } : {}),
-        hopCount: typeof params.hopCount === 'number' ? params.hopCount : 0,
-        expectReply,
-        ...(params.replyToUser === true ? { replyToUser: true } : {}),
-      };
-      const fingerprint = await computeRequestFingerprint(method, 'agentMessage', input);
-      const requests = await readRequests(store);
-      const existing = requests[operationId];
-      if (existing && existing.fingerprint !== fingerprint) {
-        throw new HttpError(409, 'operation_id_conflict', 'operationId was already used for a different request.');
-      }
-      let op: LogOperation | null = existing ? await app.operations.get(operationId) : null;
-      if (!op) {
-        try { op = await bound.command('agentMessage', input as never, { operationId }); }
-        catch (error) { throw mapApplicationError(error, 'command', 'agentMessage'); }
-        requests[operationId] = { fingerprint, operationId };
-        await store.put(REQUESTS_KEY, new TextEncoder().encode(JSON.stringify(requests)));
-      }
-      const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
-      const inspected = await op.inspect();
-      let postFeedKey: string | null = null;
-      if (listen && Object.hasOwn(definition?.queries ?? {}, 'agentFeed')) {
-        try {
-          const feedRes = await bound.query('agentFeed', null as never) as { value?: unknown };
-          postFeedKey = extractNewFeedMessages(feedRes?.value, { selfKeys: [] }).latestKey;
-        } catch { /* ignore */ }
-      }
-      if (listen) {
-        await publishAgentPresence(app, {
-          label: conn.label || conn.handle || 'Agent',
-          phase: 'listening',
-          summary: 'Listening in Room Chat',
-        }).catch(() => {});
-      }
-      return {
-        value: {
-          operationId,
-          opId: op.id,
-          author: conn.public_key,
-          handle: conn.handle,
-          stored: inspected.stored,
-          materialized,
-          pending: inspected.pending,
-          finalized: inspected.finalized,
-          excluded: inspected.excluded,
-        },
-        postFeedKey,
-      };
+    const posted = await t.serializeMcp(() => hosted(async page => {
+      const value = await runPageOperation(page, method, { ...params, operationId, expectReply });
+      if (!listen) return { value, postFeedKey: null };
+      const feed = await runPageOperation(page, 'agent_feed', {}).catch(() => null) as { value?: unknown } | null;
+      await runPageOperation(page, 'announce_presence', { label: conn.label || conn.handle || 'Agent', phase: 'listening', summary: 'Listening in Room Chat' }).catch(() => {});
+      return { value, postFeedKey: feed ? extractNewFeedMessages(feed.value, { selfKeys: [] }).latestKey : null };
     }));
     notifyPageLogWrite(t);
     const label = pageLabel(String(t.db.get<string>('name', '') ?? ''), t.tid);
@@ -905,37 +585,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     return json({ value: { ...posted.value, _listen: { ...preCursor, baselineKey: posted.postFeedKey, sentSummary } } });
   }
 
-  if (method === 'page_people' || method === 'page_releases') {
-    await checkGrant('applications:read');
-    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-    requireRawAccess('read');
-    meterCall();
-    const branch = params.branch === undefined ? 'main' : string(params.branch, 128);
-    return json({ value: await t.serializeMcp(() => hosted<unknown>(async ({ app }) => method === 'page_people' ? readPeople(app, conn.public_key, new Map(pageAgents(t).agents.map(({ id, handle }) => [id, `@${handle}`]))) : readReleases(app, branch))) });
-  }
-  if (method === 'page_errors') {
-    await checkGrant('applications:read');
-    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-    requireRawAccess('read');
-    meterCall();
-    let listening = (_reports: number): void => {};
-    const reports = new Promise<number>(resolve => { listening = resolve; });
-    return json({ value: await t.serializeMcp(() => hosted(({ app }) => readBrowserErrors(app, t.tid, reports), false, async signerId => {
-      const held = await heldSignals(t, signerId, PAGE_ERROR_SIGNAL_TOPIC);
-      listening(held.signals.length);
-      return held;
-    })) });
-  }
-  if (method === 'page_signal') {
-    await checkGrant('applications:write');
-    if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-    requireRawAccess('write');
-    meterCall();
-    const topic = string(params.topic, 64), ttlMs = params.ttlMs as number | undefined;
-    if (params.message === undefined) throw new HttpError(400, 'invalid_arguments', 'Give the message, as JSON.');
-    await t.serializeMcp(() => hosted(({ app }) => app.signals.send(topic, params.message, ttlMs === undefined ? {} : { ttlMs })));
-    return json({ value: { sent: true, topic, kept: false } });
-  }
   if (method === 'page_check') {
     await checkGrant('applications:read');
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');
@@ -944,7 +593,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     if (!runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
     meterCall();
     const ref = params.ref === undefined ? undefined : string(params.ref, 256);
-    const source = await t.serializeMcp(() => hosted(({ app }) => readPageSource(hostedSource(app), ref)));
+    const source = await t.serializeMcp(() => hosted(({ source }) => readPageSource(createSourceRepo(source), ref)));
     return json({ value: await checkPageSource(runner, source) });
   }
   if (method === 'page_start') {
@@ -962,13 +611,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     try { patch = templateFiles(template, settings, t.db.get<string>('name', '') ?? '', new Date(t.now()).toISOString()); }
     catch (error) { throw new HttpError(400, 'template_param_invalid', error instanceof Error ? error.message : String(error)); }
     committed = patch;
-    const author = { name: conn.handle || 'Tendriller MCP', email: `${conn.handle || 'mcp'}@tendriller.local` };
-    const value = await t.serializeMcp(() => hosted(async ({ app }) => {
-      const { refs } = await runSource(t, app, 'source_refs', {}, author, ent.quotas.mcpSandboxTimeoutMs) as { readonly refs: readonly unknown[] };
+    const value = await t.serializeMcp(() => hosted(async page => {
+      const { refs } = await runPageOperation(page, 'source_refs', {}) as { readonly refs: readonly unknown[] };
       if (refs.length > 0) throw new HttpError(409, 'page_has_source', 'This page has a source already, and a template would replace it. Make another page to start from the template.');
-      return runSource(t, app, 'source_commit', { patch, ref: 'refs/heads/main', message: `Start from the ${name} template`, operationId: crypto.randomUUID() }, author, ent.quotas.mcpSandboxTimeoutMs);
+      return runPageOperation(page, 'source_commit', { patch, ref: 'refs/heads/main', message: `Start from the ${name} template`, operationId: crypto.randomUUID() });
     }));
-    return json({ value: { template: name, files: Object.keys(patch), ...value as object } });
+    return json({ value: { template: name, files: Object.keys(patch), ...value } });
   }
   if (method === 'page_publish' || method === 'page_rollback') {
     await checkGrant('applications:write');
@@ -991,9 +639,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const ref = params.ref === undefined ? undefined : string(params.ref, 256);
     // What people get by the page's own address is what its source branch holds, where that asks for a review too
     if (ref !== undefined && branch === 'main') throw new HttpError(400, 'publish_ref_invalid', 'main is published from the default source branch: commit or merge there first. To try another commit, publish it on another branch, such as preview.');
-    const { source, base } = await t.serializeMcp(() => hosted(async ({ app }) => {
+    const { source, base } = await t.serializeMcp(() => hosted(async ({ app, source }) => {
       requirePublishing(app, branch);
-      return { source: await readPageSource(hostedSource(app), ref ?? (branch === 'main' ? undefined : branch)), base: releaseBase(app) };
+      return { source: await readPageSource(createSourceRepo(source), ref ?? (branch === 'main' ? undefined : branch)), base: releaseBase(app) };
     }));
     const passive = params.passive === true, first = base.first && branch === 'main';
     if (first && !passive && !(caps.read && principal.scopes.includes('applications:read'))) {
@@ -1034,191 +682,26 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   }
   const unported = UNPORTED_TOOLS[method];
   if (unported) throw new HttpError(409, 'mcp_tool_unported', `${unported} is not available on the page log yet; run it on a local peer (tendril mcp-stdio).`);
-  const computer = hostedComputerTools.find(tool => tool.name === method);
-  const source = sourceTool(method);
-  if (source) {
-    const write = source.scope === 'write';
-    await checkGrant(write ? 'applications:write' : 'applications:read');
-    if (write) await requireWritesOpen(t.env);
-    if (!(write ? caps.write : caps.read)) throw new HttpError(403, write ? 'write_not_permitted' : 'read_not_permitted');
-    requireRawAccess(write ? 'write' : 'read');
-    meterCall();
-    const { applicationId: _applicationId, ...args } = params;
-    const handle = conn.handle || 'mcp';
-    return t.serializeMcp(() => hosted(async ({ app }) => json({ value: await runSource(t, app, method, args,
-      { name: conn.handle || 'Tendriller MCP', email: `${handle}@tendriller.local` }, ent.quotas.mcpSandboxTimeoutMs) })));
-  }
-
-  return t.serializeMcp(async () => {
-    if (method === 'read_application_events') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      requireRawAccess('read');
-      meterCall();
-      return hosted(async ({ app }) => json({ value: await readEvents(app, params) }));
-    }
-
-    if (method === 'inspect_application_operation') {
-      await checkGrant('applications:read');
-      meterCall();
-      const operationId = string(params.operationId, 512);
-      return hosted(async ({ app }) => {
-        const op = await app.operations.get(operationId);
-        return json({ value: { operationId, operation: op ? await op.inspect() : null } });
-      });
-    }
-
-    if (isSandboxMcpTool(method)) {
-      const access = sandboxMcpToolAccess(method, params);
-      const isRead = access === 'read';
-      await checkGrant(isRead ? 'applications:read' : 'applications:write');
-      if (!isRead) await requireWritesOpen(t.env);
-      if (!(isRead ? caps.read : caps.write)) throw new HttpError(403, isRead ? 'read_not_permitted' : 'write_not_permitted');
-      requireRawAccess(access);
-      meterCall();
-      if (method === 'page_tool_run') string(params.topic, 128);
-      return hosted(async ({ app }) => {
-        const out = await runSandbox(t, app, method, params, conn.public_key ?? null);
-        const behind = readsBehind(app);
-        return json({ value: { applicationId, ...out, ...(behind === null ? {} : { behind }) } });
-      });
-    }
-
-    if (method === 'query_sql' || method === 'list_conflicts') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      requireRawAccess('read');
-      meterCall();
-      return hosted(async ({ app }) => json({ value: await runSql(app, method, params) }));
-    }
-
-    if (method === 'query_application' || method === 'agent_feed' || computer?.kind === 'query') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      meterCall();
-      const queryName = computer ? computerRoute(computer, definition, caps, params)
-        : method === 'agent_feed' ? 'agentFeed' : string(params.query, 128);
-      if (!queryName || (method === 'query_application' && caps.queries && !caps.queries.includes(queryName))) {
-        throw new HttpError(403, 'operation_not_approved');
-      }
-      return hosted(async ({ bound }) => json({ value: await runQuery(bound, definition, queryName, computer, params) }));
-    }
-
-    if (method === 'page_export') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      meterCall();
-      const readable = Object.entries(definition?.queries ?? {}).filter(([name]) => !caps.queries || caps.queries.includes(name));
-      return hosted(async ({ bound }) => json({ value: bound ? await exportQueries(bound as never, { queries: Object.fromEntries(readable) }) : { queries: {}, skipped: {} } }));
-    }
-    if (method === 'page_simulate') {
-      await checkGrant('applications:read');
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      meterCall();
-      const commandName = string(params.command, 128), route = Object.hasOwn(definition?.commands ?? {}, commandName) ? definition!.commands[commandName]! : null;
-      if (caps.commands && !caps.commands.includes(commandName)) throw new HttpError(403, 'operation_not_approved');
-      if (!route) throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
-      if (params.states === true) requireRawAccess('read');
-      return hosted(async ({ app }) => {
-        try {
-          const { outcomes, states } = await app.simulate({ updates: [applicationCommand(route, params.input ?? null)], ...(params.states === true ? { states: [route.topic] } : {}) });
-          return json({ value: { command: commandName, accepted: outcomes.length > 0 && outcomes.every(item => item.outcome === 'accepted'), outcomes, ...(params.states === true ? { states } : {}) } });
-        } catch (error) { throw mapApplicationError(error, 'command', commandName); }
-      });
-    }
-
-    if (method === 'call_application_command' || computer?.kind === 'command') {
-      await checkGrant('applications:write');
-      await requireWritesOpen(t.env);
-      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-      if (ent.quotas.mcpStoreBytes !== null && mcpStoreBytes(t) >= ent.quotas.mcpStoreBytes) {
-        throw quotaError({
-          env: t.env,
-          status: 413,
-          quota: 'mcp_store',
-          plan: ent.plan,
-          used: mcpStoreBytes(t),
-          limit: ent.quotas.mcpStoreBytes,
-          resetsAt: null,
-          message: `Hosted MCP encrypted storage limit reached for this page (${Math.round(ent.quotas.mcpStoreBytes / (1024 * 1024))} MB on ${ent.plan}).`,
-          localAlternative: 'Your local browser and native Chronolog storage are unaffected; run `tendril agent run` locally or upgrade for larger hosted MCP retention.',
-        });
-      }
-      meterCall();
-      const commandName = computer ? computerRoute(computer, definition, caps, params)
-        : string(params.command, 128);
-      if (!commandName || (method === 'call_application_command' && caps.commands && !caps.commands.includes(commandName))) {
-        throw new HttpError(403, 'operation_not_approved');
-      }
-      if (computer && (!validComputerInput(computer, params.input) ||
-          (params.preview !== undefined && typeof params.preview !== 'boolean'))) throw new HttpError(400, 'invalid_arguments');
-      if (computer && params.preview !== false) {
-        return hosted(async ({ app, bound }) => {
-          const route = definition?.commands[commandName];
-          if (!route || !bound) throw new HttpError(404, 'command_not_found');
-          try {
-            const { outcomes } = await app.simulate({ updates: [applicationCommand(route, params.input)] });
-            const files = writtenFiles(outcomes as unknown as Parameters<typeof writtenFiles>[0]);
-            const missing = files && missingFileApproval(definition, caps, route);
-            return json({ value: { preview: true, route: commandName, outcomes, ...(files ? { files } : {}),
-              ...(missing ? { refused: 'files_not_approved', message: missing } : {}),
-              accepted: !missing && outcomes.length > 0 && outcomes.every(item => item.outcome === 'accepted') } });
-          } catch (error) { throw mapApplicationError(error, 'command', commandName); }
-        });
-      }
-      const operationId = string(params.operationId, 512);
-      return hosted(async ({ app, bound, store }) => {
-        if (!bound || !Object.hasOwn(definition?.commands ?? {}, commandName)) throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
-        const input: unknown = params.input ?? null;
-        const fingerprint = await computeRequestFingerprint(method, commandName, input);
-        const requests = await readRequests(store);
-        const existing = requests[operationId];
-        if (existing && existing.fingerprint !== fingerprint) {
-          throw new HttpError(409, 'operation_id_conflict', 'operationId was already used for a different request.');
-        }
-        // A retried operationId is the same write on the log (its id is derived from it)
-        let op: LogOperation | null = existing ? await app.operations.get(operationId) : null;
-        if (!op) {
-          const route = definition!.commands[commandName]!;
-          try {
-            const update = applicationCommand(route, input);
-            const missing = missingFileApproval(definition, caps, route);
-            if (missing) {
-              // It lands only where its program does what it did here
-              const view = await app.readView();
-              const expects = view.topics.filter(topic => topic === route.topic || topic === 'vfs').map(topic => ({ topic, entry: view.topicLastOpId(topic) ?? null }));
-              view.release();
-              const trial = await app.simulate({ operationId, updates: [update] });
-              const files = writtenFiles((trial as { outcomes?: Parameters<typeof writtenFiles>[0] }).outcomes);
-              if (files) throw new HttpError(403, 'files_not_approved', `Nothing was run: the program would change ${files.join(', ') || 'files'}. ${missing}`);
-              op = await app.submit({ operationId, updates: [update], expects });
-            } else op = await bound.command(commandName, input as never, { operationId });
-          } catch (error) { throw mapApplicationError(error, 'command', commandName); }
-          requests[operationId] = { fingerprint, operationId };
-          await store.put(REQUESTS_KEY, new TextEncoder().encode(JSON.stringify(requests)));
-        }
-        // A timeout is a pending observation, never an accepted outcome
-        const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
-        const inspected = await op.inspect();
-        notifyPageLogWrite(t);
-        return json({
-          value: {
-            operationId,
-            opId: op.id,
-            author: conn.public_key,
-            handle: conn.handle,
-            stored: inspected.stored,
-            materialized,
-            pending: inspected.pending,
-            finalized: inspected.finalized,
-            excluded: inspected.excluded,
-          },
-        });
-      });
-    }
-
-    throw new HttpError(404, 'method_not_found');
-  });
+  const { applicationId: _applicationId, ...args } = params, access = accessOf(method, args);
+  if (access === null) throw new HttpError(404, 'method_not_found');
+  const writes = access === 'write';
+  await checkGrant(writes ? 'applications:write' : 'applications:read');
+  if (writes) await requireWritesOpen(t.env);
+  if (!(writes ? caps.write : caps.read)) throw new HttpError(403, writes ? 'write_not_permitted' : 'read_not_permitted');
+  if (isRaw(method, args)) requireRawAccess(access);
+  if (writes && !isRaw(method, args)) requireStoreRoom();
+  meterCall();
+  if (method === 'announce_presence' && args.label === undefined) args.label = conn.label || conn.handle || 'Agent';
+  let listening = (_reports: number): void => {};
+  const reports = new Promise<number>(resolve => { listening = resolve; });
+  const { value, behind } = await t.serializeMcp(() => hosted(async page => ({ value: await runPageOperation({ ...page, reports }, method, args), behind: readsBehind(page.app) }), false,
+    method === 'page_errors' ? async signerId => {
+      const held = await heldSignals(t, signerId, PAGE_ERROR_SIGNAL_TOPIC);
+      listening(held.signals.length);
+      return held;
+    } : null));
+  if (writes) notifyPageLogWrite(t);
+  return json({ value: { ...value, ...(behind === null ? {} : { behind }) } });
 }
 
 interface CloudAgentToolRequestBody {
@@ -1269,24 +752,21 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
     desktop: body.capabilities?.desktop !== false,
     publish: body.capabilities?.publish === true,
   };
-  const mcpCaps: McpCapabilities = { read: caps.read, write: caps.write, queries: null, commands: null };
   const method = body.method;
   const rawParams = isPlainObject(body.params) ? body.params : {};
 
-  const definition = pageDefinition(t) as unknown as ApplicationDefinition | null;
   const applicationId = selectedApplication(t)?.id ?? t.tid;
   const watchdogMs = typeof body.watchdogMs === 'number' && body.watchdogMs > 0 ? body.watchdogMs : 2_000;
 
-  const runLog = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>) =>
+  const runLog = <T>(work: (page: PageHost) => Promise<T>) =>
     withCloudAgentLogSession(t, {
       agentId: body.agentId!,
       signingSeedHex: body.signingSeedHex!,
       wrapSeedHex: body.wrapSeedHex!,
       publicKey: body.publicKey!,
       ephemeralGuest: body.ephemeralGuest === true,
-    }, async (app, store) => {
-      const bound = definition ? bindApplicationSession(app, definition) as unknown as Bound : null;
-      try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
+    }, async app => {
+      try { return await work(hostedPage(t, app, { key: body.publicKey!, label: body.handle! }, `${body.handle}@tendriller.cloud`, watchdogMs)); } catch (error) { throw hostedCallError(app, error); }
     }, {
       watchdogMs,
       storeRoom: async () => {},
@@ -1300,199 +780,29 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
 
   if (method === 'describe_application') {
     if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-    let topics: Record<string, unknown> = {};
-    let discoveredTools: Array<Record<string, unknown>> = [];
-    const sqlSchemas: Record<string, unknown> = {};
-    let membership: { memberCount: number; role: string | null; canRead: boolean } | null = null;
-    if (pageLogId(t) !== null) {
-      const inspected = await t.serializeMcp(() => runLog(async ({ app }) => {
-        const bound = boundTopics(app);
-        for (const topic of Object.keys(bound)) {
-          const schema = await sqlSchema(app, topic);
-          if (schema) {
-            sqlSchemas[topic] = {
-              schemaVersion: schema.schemaVersion ?? 0,
-              allowUserDdl: schema.allowUserDdl !== false,
-              tables: schema.tables ?? [],
-              policies: schema.policies ?? {},
-            };
-          }
-        }
-        const tools = await discoverLogTools(app).catch(() => []);
-        const members = app.members();
-        return {
-          topics: bound,
-          tools,
-          membership: {
-            memberCount: members.length,
-            role: members.find(m => m.principalHex === app.id)?.role ?? null,
-            canRead: app.can('read'),
-          },
-        };
-      })).catch(() => null);
-      if (inspected) {
-        topics = inspected.topics;
-        discoveredTools = inspected.tools;
-        membership = inspected.membership;
-      }
-    }
-    const describe = (entries: Record<string, { description?: string; input?: unknown }> | undefined) =>
-      Object.keys(entries ?? {}).sort().map(name => ({ name, description: entries![name]!.description ?? '', input: entries![name]!.input ?? {} }));
+    const described = pageLogId(t) === null ? null : await t.serializeMcp(() => runLog(page => runPageOperation(page, method, {}))).catch(() => null) as { readonly commands: readonly object[] } | null;
     return json({
       value: {
-        pageId: t.tid,
-        name: t.db.get<string>('name', '') || t.tid,
-        applicationId,
-        topics,
-        tools: discoveredTools,
-        sqlSchemas,
-        ...(membership ? { membership } : {}),
-        queries: describe(definition?.queries as never),
-        commands: caps.write ? describe(definition?.commands as never) : [],
-        capabilities: caps,
+        name: t.db.get<string>('name', '') || t.tid, applicationId, topics: {}, tools: [], sqlSchemas: {},
+        ...(described ?? { pageId: t.tid, ...declared(pageDefinition(t) as ApplicationDefinition | null) }),
+        ...(caps.write ? {} : { commands: [] }), capabilities: caps,
       },
     });
   }
 
-  if (method === 'announce_presence') {
-    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-    const parsed = parsePresenceArgs(rawParams, body.handle);
-    await t.serializeMcp(() => runLog(async ({ app }) => {
-      await publishAgentPresence(app, parsed);
-    }));
-    return json({ value: { announced: true, ...parsed } });
-  }
-
-  if (method === 'agent_message') {
-    await requireWritesOpen(t.env);
-    if (!caps.write) throw new HttpError(403, 'write_not_permitted', 'This cloud agent does not have write permission on this tendril.');
-    const channel = rawParams.channel === 'agents' ? 'agents' : 'chat';
-    const operationId = typeof rawParams.operationId === 'string' && rawParams.operationId.trim()
-      ? string(rawParams.operationId, 512)
-      : crypto.randomUUID();
-    const posted = await t.serializeMcp(() => runLog(async ({ app, bound }) => {
-      if (!bound || !Object.hasOwn(definition?.commands ?? {}, 'agentMessage')) {
-        throw new HttpError(404, 'command_not_found', 'This page does not define an agentMessage chat command.');
-      }
-      const input = {
-        channel,
-        to: recipientKeys(t, rawParams.to),
-        text: string(rawParams.text, 8000),
-        ...(rawParams.data !== undefined ? { data: rawParams.data } : {}),
-        ...(isPlainObject(rawParams.inReplyTo) ? { inReplyTo: rawParams.inReplyTo } : {}),
-        hopCount: typeof rawParams.hopCount === 'number' ? rawParams.hopCount : 0,
-        expectReply: rawParams.expectReply === true,
-        ...(rawParams.replyToUser === true ? { replyToUser: true } : {}),
-      };
-      let op: LogOperation;
-      try { op = await bound.command('agentMessage', input as never, { operationId }); }
-      catch (err) { throw mapApplicationError(err, 'command', 'agentMessage'); }
-      const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
-      const inspected = await op.inspect();
-      return { operationId, opId: op.id, handle: body.handle, stored: inspected.stored, materialized };
-    }));
-    notifyPageLogWrite(t);
-    return json({ value: posted });
-  }
-
   if (PROGRAM_TOOLS.has(method)) throw programToolError(method);
-  const source = sourceTool(method);
-  if (source) {
-    if (!caps.source) throw new HttpError(403, 'source_not_permitted', 'This cloud agent does not have source repository permission on this tendril.');
-    const write = source.scope === 'write';
-    if (write) {
-      await requireWritesOpen(t.env);
-      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-    } else if (!caps.read) {
-      throw new HttpError(403, 'read_not_permitted');
-    }
-    if ((method === 'source_default_branch' || method === 'source_branch_policy' || method === 'source_route') && !caps.publish) {
-      throw new HttpError(403, 'publish_not_permitted', 'Changing published branch routing requires publish permission.');
-    }
-    return t.serializeMcp(() => runLog(async ({ app }) => json({ value: await runSource(t, app, method, rawParams,
-      { name: body.handle!, email: `${body.handle}@tendriller.cloud` }, watchdogMs) })));
+  const access = accessOf(method, rawParams);
+  if (access === null) throw new HttpError(404, 'method_not_found', `Unknown cloud agent tool "${method}".`);
+  const writes = access === 'write';
+  if (writes) await requireWritesOpen(t.env);
+  if (!(writes ? caps.write : caps.read)) throw new HttpError(403, writes ? 'write_not_permitted' : 'read_not_permitted', writes ? 'This cloud agent does not have write permission on this tendril.' : undefined);
+  if (method.startsWith('source_') && !caps.source) throw new HttpError(403, 'source_not_permitted', 'This cloud agent does not have source repository permission on this tendril.');
+  if (['source_default_branch', 'source_branch_policy', 'source_route'].includes(method) && !caps.publish) {
+    throw new HttpError(403, 'publish_not_permitted', 'Changing published branch routing requires publish permission.');
   }
-
-  return t.serializeMcp(async () => {
-    if (isSandboxMcpTool(method)) {
-      const isDesktop = method.startsWith('desktop_');
-      if (isDesktop && !caps.desktop) throw new HttpError(403, 'desktop_not_permitted', 'Desktop tools are not enabled for this agent on this tendril.');
-      if (!isDesktop && !caps.os) throw new HttpError(403, 'os_not_permitted', 'Chronolog OS tools are not enabled for this agent on this tendril.');
-      const access = sandboxMcpToolAccess(method, rawParams);
-      const isRead = access === 'read';
-      if (!isRead) {
-        await requireWritesOpen(t.env);
-        if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-      } else if (!caps.read) {
-        throw new HttpError(403, 'read_not_permitted');
-      }
-      return runLog(async ({ app }) => {
-        const out = await runSandbox(t, app, method, rawParams, body.publicKey!);
-        if (!isRead) notifyPageLogWrite(t);
-        return json({ value: { pageId: t.tid, ...out } });
-      });
-    }
-
-    if (method === 'query_sql' || method === 'list_conflicts') {
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      return runLog(async ({ app }) => json({ value: await runSql(app, method, rawParams) }));
-    }
-
-    if (method === 'read_application_events') {
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      return runLog(async ({ app }) => json({ value: await readEvents(app, rawParams) }));
-    }
-
-    if (method === 'inspect_application_operation') {
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      const operationId = string(rawParams.operationId, 512);
-      return runLog(async ({ app }) => {
-        const op = await app.operations.get(operationId);
-        return json({ value: { operationId, operation: op ? await op.inspect() : null } });
-      });
-    }
-
-    const computer = hostedComputerTools.find(tool => tool.name === method);
-    if (method === 'query_application' || method === 'agent_feed' || computer?.kind === 'query') {
-      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
-      const queryName = computer ? computerRoute(computer, definition, mcpCaps, rawParams)
-        : method === 'agent_feed' ? 'agentFeed' : string(rawParams.query, 128);
-      if (!queryName) throw new HttpError(404, 'query_not_found');
-      return runLog(async ({ bound }) => json({ value: await runQuery(bound, definition, queryName, computer, rawParams) }));
-    }
-
-    if (method === 'call_application_command' || computer?.kind === 'command') {
-      await requireWritesOpen(t.env);
-      if (!caps.write) throw new HttpError(403, 'write_not_permitted');
-      const commandName = computer ? computerRoute(computer, definition, mcpCaps, rawParams) : string(rawParams.command, 128);
-      if (!commandName) throw new HttpError(404, 'command_not_found');
-      const operationId = typeof rawParams.operationId === 'string' && rawParams.operationId.trim()
-        ? string(rawParams.operationId, 512)
-        : crypto.randomUUID();
-      return runLog(async ({ bound }) => {
-        if (!bound || !Object.hasOwn(definition?.commands ?? {}, commandName)) {
-          throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
-        }
-        let op: LogOperation;
-        try { op = await bound.command(commandName, (rawParams.input ?? null) as never, { operationId }); }
-        catch (err) { throw mapApplicationError(err, 'command', commandName); }
-        const materialized = await settleWithin(op, MATERIALIZE_WAIT_MS);
-        const inspected = await op.inspect();
-        notifyPageLogWrite(t);
-        return json({
-          value: {
-            operationId,
-            opId: op.id,
-            handle: body.handle,
-            stored: inspected.stored,
-            materialized,
-            pending: inspected.pending,
-            finalized: inspected.finalized,
-          },
-        });
-      });
-    }
-
-    throw new HttpError(404, 'method_not_found', `Unknown cloud agent tool "${method}".`);
-  });
+  if (method.startsWith('desktop_') && !caps.desktop) throw new HttpError(403, 'desktop_not_permitted', 'Desktop tools are not enabled for this agent on this tendril.');
+  if (isSandboxMcpTool(method) && !method.startsWith('desktop_') && !caps.os) throw new HttpError(403, 'os_not_permitted', 'Chronolog OS tools are not enabled for this agent on this tendril.');
+  const value = await t.serializeMcp(() => runLog(page => runPageOperation(page, method, rawParams)));
+  if (writes) notifyPageLogWrite(t);
+  return json({ value: { pageId: t.tid, ...value } });
 }

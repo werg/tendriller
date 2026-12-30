@@ -465,7 +465,7 @@ if (flags.apply) {
     try {
       await runCmd(
         process.execPath,
-        [tendrilBin, "--page", PAGE_SLUG, "command", "markApplied", JSON.stringify({ batchId: batch.id, keys }), "--operation", `apply-${batch.id}`],
+        [tendrilBin, "--page", PAGE_SLUG, "data", "run", "markApplied", JSON.stringify({ batchId: batch.id, keys }), "--operation-id", `apply-${batch.id}`],
         { cwd: workspaceDir, env: workspaceEnv(), capture: true },
       );
     } catch {}

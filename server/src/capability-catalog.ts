@@ -6,7 +6,7 @@ const capabilities = [
   { id: 'portable-agent-tools', title: 'Local MCP, durable authored commands and constrained-network fallback',
     keywords: ['stdio', 'MCP', 'batch', 'HTTP only', 'sandbox', 'proxy', 'capability probe'],
     owner: 'Tools over the application-owned Chronolog session or approved host gateway', availability: 'provided',
-    imports: ['@tendriller/core/probe'], api: ['probeCapabilities', 'tendril mcp-stdio', 'tendril --page <slug> command-batch'],
+    imports: ['@tendriller/core/probe'], api: ['probeCapabilities', 'tendril mcp-stdio', 'tendril --page <slug> data run'],
     guide: '/docs/tools/CLI.md', example: 'tendril mcp-stdio',
     boundary: 'The agent program (tendril agent run) must remain running. Prefer direct WebRTC with hibernating hosted fallback; HTTP catch-up does not wake conversations. Batches are individual operations, not an atomic transaction, and uncertainty retains original IDs.' },
   { id: 'session-diagnostics', title: 'Explain a page session\'s status (keys, divergence, host, sync) without submitting work',

@@ -11,6 +11,8 @@ import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { promisify } from 'node:util';
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
+import type { TendrilOptions } from '@tendriller/core/log-tendril';
 import type { DatabaseSync } from 'node:sqlite';
 import { assertValid, type WireContracts } from '@tendriller/core/contract';
 import { dirname, join, resolve } from 'node:path';
@@ -825,7 +827,7 @@ export async function joinExistingPage(
     admissionPhase,
     next: admissionPhase === 'waiting-admission'
       ? `Ask the owner to keep ${page.bare_url ?? page.page_url} open so encryption keys transfer (or approve this device in Devices & access if Paranoid mode is on). The local owner daemon starts automatically on demand.`
-      : `Connected to ${page.slug}. Use \`tendril os snapshot\`, \`tendril os chat send\`, \`tendril listen ${page.slug}\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
+      : `Connected to ${page.slug}. Use \`tendril os desktop\`, \`tendril chat send\`, \`tendril listen ${page.slug}\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
   };
 }
 
@@ -1359,6 +1361,8 @@ export async function openWorkspace({
         readPrivate: ((name: string, optional = false) => readJson(privatePath(name), optional)) as (name: string, optional?: boolean) => Promise<unknown>,
         savePrivate: (<T>(name: string, value: T) => savePrivateJson(privatePath(name), value)) as <T>(name: string, value: T) => Promise<T>,
         privatePath,
+        /** The packages a page's shell can install, from the catalogue this computer keeps. */
+        envKit: async (app: LogApplicationSession): ReturnType<NonNullable<TendrilOptions['envKit']>> => (await import('./page-env-kit.ts')).localPageEnvKit(app, { app, convert: true }),
       });
     },
     pageModule: async (page: { slug: string }): Promise<PageModule> => {

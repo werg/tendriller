@@ -1573,8 +1573,10 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
       return { ...(await ownerCall('branches.setPolicy', [branch, policy])), accepted: true };
     },
     /** Route `target` (`account:<id>`, `pk:<hex>`, `invite:<id>`, `link:<id>`) to `branch` at the page address, or clear it (`branch: null`). */
-    async route(target, branch, { group = 'default' } = {}) {
+    async route(target, branch, { group: named } = {}) {
       if (await isPrivateLog()) {
+        // The group whose people the branch is published to, where nobody names one
+        const group = named ?? (branch ? (await logBranches()).privateReleases.get(branch)?.group : undefined) ?? 'default';
         if (target === 'default') {
           if (!branch) throw failure('private_release_branch_invalid', 'Default branch cannot be cleared.');
           return { ...(await ownerCall('privatePub.defaultBranch', [{ branch, group }])), encrypted: true, accepted: true };
@@ -1582,6 +1584,12 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
         return { ...(await ownerCall('privatePub.route', [{ target, branch, group }])), encrypted: true, accepted: true };
       }
       return { ...(await ownerCall('branches.route', [target, branch])), accepted: true };
+    },
+    async serveDefault(branch) {
+      const { listed, privateReleases } = await logBranches();
+      if (!privateReleases.has(branch) && !listed.branches.some(at => at.name === branch && at.treeRoot)) return false;
+      await repo.route('default', branch);
+      return true;
     },
     /** Record the mirror remote (credentials, query and fragment are stripped first). */
     async setMirror({ url, lastSha, operationId } = {} as { readonly url: string | null; readonly lastSha?: string; readonly operationId?: string }) {

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { PAGE_EXPORT_FORMAT, exportPageData, exportWorkspaceData } from '../lib/page-export.ts';
-import { runSessionCommand } from '../lib/session.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 import { fake } from '../../../scripts/test/helpers/fake.ts';
 
@@ -78,38 +77,4 @@ test('exportPageData writes 0600 JSON snapshot, skips parameterized & unreadable
   assert.equal(wsRes.exportedCount, 1);
   assert.equal(wsRes.failedCount, 0);
   assert.equal(wsRes.exported[0].slug, 'recovery');
-});
-
-/** A query answered by the fake below: its name and input echoed. */
-interface Answer { value: { input: unknown } }
-
-test('runSessionCommand query infers null for zero-arg null-schema queries and retries on expected null', async () => {
-  const calls: { name: string; input: unknown }[] = [];
-  const owned = {
-    session: {
-      describe: async () => ({
-        queries: [
-          { name: 'dashboard', inputSchema: { type: 'null' } },
-          { name: 'search', inputSchema: { type: 'object', properties: { q: { type: 'string' } } } },
-        ],
-      }),
-      query: async (name: string, input: unknown) => {
-        calls.push({ name, input });
-        if (name === 'legacyNull' && input !== null) {
-          throw Object.assign(Error('APPLICATION_INPUT_INVALID:$ expected null, got object'), { code: 'APPLICATION_INPUT_INVALID' });
-        }
-        return { value: { ok: true, name, input } };
-      },
-    },
-  };
-
-  const r1 = (await runSessionCommand(fake(owned), 'query', ['dashboard'])) as Answer;
-  assert.equal(r1.value.input, null);
-
-  const r2 = (await runSessionCommand(fake(owned), 'query', ['search'])) as Answer;
-  assert.deepEqual(r2.value.input, {});
-
-  const r3 = (await runSessionCommand(fake(owned), 'query', ['legacyNull'])) as Answer;
-  assert.equal(r3.value.input, null);
-  assert.equal(calls.filter(c => c.name === 'legacyNull').length, 2);
 });

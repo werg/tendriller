@@ -110,7 +110,7 @@ not comparable with a quiet run.
    - `large` (opt-in, see "Large page"): a long-lived page, cold on desktop and phone, warm
      reopens, and one visit on a cold page object.
    - `agent`: starts `tendril agent run` (admitted by the owner browser), then
-     `tendril --page small command putNote … --wait materialized`; reports CLI time
+     `tendril --page small data run putNote …`; reports CLI time
      and time until the warm browser renders the note.
 
 ## Large page

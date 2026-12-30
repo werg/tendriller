@@ -2,10 +2,10 @@
 import { expect, it } from 'vitest';
 import { toldOf } from '../src/mcp-errors';
 import { HttpError } from '../src/http';
-import { mapApplicationError } from '../src/mcp-participant';
+import { applicationError } from '../../contract/page-operations.ts';
 import { namedError } from '../src/mcp-programs';
 
-const worded = [(error: unknown) => namedError(error), (error: unknown) => mapApplicationError(error, 'query', 'notes')];
+const worded = [(error: unknown) => namedError(error), (error: unknown) => namedError(applicationError(error, 'query', 'notes'))];
 
 it('keeps a fault’s own words in the log and gives a reference', () => {
   const faults = [new TypeError('Cannot read properties of undefined (reading secret_row)'), new Error('D1_ERROR: no such table: secret_row: SQLITE_ERROR'),
@@ -20,9 +20,9 @@ it('keeps a fault’s own words in the log and gives a reference', () => {
 it('passes on what was raised with a code', () => {
   expect(namedError(Object.assign(new Error('File not found: /nope'), { code: 'file_not_found' }))).toMatchObject({ status: 404, code: 'file_not_found', message: 'File not found: /nope' });
   expect(namedError(new Error('PAGE_LOG_MISSING'))).toMatchObject({ status: 409, code: 'PAGE_LOG_MISSING' });
-  expect(mapApplicationError(new Error('UNKNOWN_QUERY:notes'), 'query', 'notes')).toMatchObject({ code: 'query_not_found' });
+  expect(applicationError(new Error('UNKNOWN_QUERY:notes'), 'query', 'notes')).toMatchObject({ code: 'query_not_found' });
   const crash = 'reducer:crash: SQLITE_PREPARE_ERROR(1): no such column: nope';
-  expect(mapApplicationError(new Error(crash), 'query', 'notes')).toMatchObject({ message: crash });
+  expect(applicationError(new Error(crash), 'query', 'notes')).toMatchObject({ message: crash });
 });
 
 it('tells a page’s guest no more of a fault than a signed-in assistant', () => {

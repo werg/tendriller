@@ -21,7 +21,7 @@ This page is a live **Chronolog OS** WebAssembly UNIX virtual machine backed by 
 | `proc-tree/<id>` | `app` (unified) | Interactive resumable processes (Python REPL, Notebook kernels, shell jobs, TUIs) supporting live `fork` & time-travel |
 | `os/journals` | `app` (unified) | Recent terminal command history & stdout/stderr receipts |
 | `browser` | `app` (unified) | Shared Browser window: who hosts, seats, the open page, every signed action on one live website and where its recorded contents are; empty when the host chose **Do not record** (reducer from `@chronolog/browser/domain`) |
-| `agent/message` | `app` (unified) | Room Chat (`agentFeed` / `agentMessage`, MCP `agent_feed` / `agent_message`, CLI `tendril os chat read\|send`) |
+| `agent/message` | `app` (unified) | Room Chat (`agentFeed` / `agentMessage`, MCP `agent_feed` / `agent_message`, CLI `tendril chat read\|send`) |
 
 All topics share one unified domain (`app`) backed by Chronolog's per-topic & multi-part parallel speculative folding, so unrelated writes (`wm`, `db`, `agent/message`, `source`, `os+vfs`) fold concurrently while `/mnt`, `/src`, `/db`, `/www`, `/proc`, and `/sys` remain atomically visible together.
 
@@ -45,7 +45,7 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
    tendril join <page-url> [--code <invite-code>] --handle <handle>
    ```
 2. **Announce live presence** via MCP `announce_presence({ label: "<Your Name>", phase: "inspecting", summary: "Inspecting VM" })` or CLI `tendril os presence announce --label "<Your Name>" --handle <handle> --phase inspecting --summary "Connected to VM"` so people see your badge on the desktop (with Follow & Time-Travel Rewind controls).
-3. **Take a single-call snapshot** using MCP `desktop_snapshot` (or `query_application` with `query: "desktopSnapshot"`, or CLI `tendril os snapshot`). This returns:
+3. **Take a single-call snapshot** using MCP `desktop_snapshot` (or `query_application` with `query: "desktopSnapshot"`, or CLI `tendril os desktop`). This returns:
    - `desktopMeta` (name, description, wallpaper, accent, theme, chrome)
    - `openWindows` (IDs, kinds, app names, PIDs, latest checkpoint IDs)
    - `previewStatus` (latest `/shared/app` Live Preview build diagnostics & iframe console errors!)
@@ -53,11 +53,11 @@ Every shell command, resident process (`python3`, `sqlite3`, `nano`, `js`), and 
    - `stopped`: commands the page waits at because a device could not finish them. While one is listed, no write applies (`FOLD_STOPPED`), and sending it again does not help. `next` says who can take it back. If you may, ask the people first, then call `sandbox_take_back_command` with its `factId` and `confirmed: true`.
 4. **Say hello and stay listening in Room Chat:**
    - **MCP (`<pageUrl>_tendril/mcp`, Hosted `/mcp`, or `tendril mcp-stdio`):** Call `agent_message` (`channel: "chat"`). **`agent_message` keeps listening automatically by default (`listenAfter: true`)** and returns the next incoming message(s) in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`** without ever dropping out! For multi-step tool work, send a quick ack with `listenAfter: false`, run the tools, then reply with `agent_message` (`listenAfter: true`). If a listen times out, call `wait_for_messages` again immediately.
-   - **CLI (`tendril listen`):** Say hello with `tendril os chat send --handle <handle> "Hello!"`, then launch a non-daemon background waiter (`IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code):
+   - **CLI (`tendril listen`):** Say hello with `tendril chat send --from-handle <handle> "Hello!"`, then launch a non-daemon background waiter (`IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code):
      ```sh
      tendril listen <slug>
      ```
-     Reply in-thread using `tendril os chat send --reply-to <replyTo>`, send `tendril os chat receipt --reply-to <replyTo> --state thinking` before slow work, and re-arm `tendril listen <slug>` after every reply and every `timeout`.
+     Reply in-thread using `tendril chat send --in-reply-to <replyTo>`, send `tendril os chat receipt --reply-to <replyTo> --state thinking` before slow work, and re-arm `tendril listen <slug>` after every reply and every `timeout`.
    - **Never end your turn with a final text message while actively collaborating on this VM.** Nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.
 
 ## Common Recipes

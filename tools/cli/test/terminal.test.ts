@@ -232,8 +232,8 @@ test('retry and operation reject a fresh URL guest before attaching or resubmitt
   const { main } = await import('../lib/cli.ts');
   await tempHome(t);
   await contextCommand(['add', 'visitor'], { url: 'https://example.test/desktop/' });
-  for (const command of ['retry', 'operation']) {
-    await assert.rejects(main([command, 'existing', '--context', 'visitor']), /original workspace/);
+  for (const command of [['retry'], ['data', 'operation']]) {
+    await assert.rejects(main([...command, 'existing', '--context', 'visitor']), /original workspace/);
   }
 });
 

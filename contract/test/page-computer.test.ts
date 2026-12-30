@@ -3,10 +3,10 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { transformSync } from 'esbuild';
 
-type McpComputerModule = typeof import('../../server/src/mcp-computer.ts');
+type McpComputerModule = typeof import('../page-computer.ts');
 
 // Distro Node builds without amaro don't strip .ts natively.
-const source = await readFile(new URL('../../server/src/mcp-computer.ts', import.meta.url), 'utf8');
+const source = await readFile(new URL('../page-computer.ts', import.meta.url), 'utf8');
 const { code } = transformSync(source, { loader: 'ts', format: 'esm', target: 'es2022' });
 const {
   computerRoute, hostedComputerTools, missingFileApproval, writtenFiles, validComputerInput, validProcessInput,

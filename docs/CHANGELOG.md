@@ -26,6 +26,42 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-30-one-set-of-page-commands"></a>
+
+### 2026-12-30 · [Breaking] The CLI and the connector share one set of page commands
+
+Core `0.3.0-rc.17` · Slug `2026-12-30-one-set-of-page-commands` · Changelog only
+
+`tendril data`, `chat`, `people`, `source`, `os` and `page show` are now the same commands on your computer and in the hosted connector. The CLI’s own copies are gone.
+
+A command for one page runs where the page’s log is, in the running `tendril agent run`, with this computer’s rights. `tendril help data` lists a family, and `tendril help data run` the arguments of one. Name the page with `--page`, `--url` or `--context`.
+
+What to write instead:
+
+| Before | Now |
+| --- | --- |
+| `query NAME JSON` | `data query NAME JSON` |
+| `command NAME JSON --operation ID` | `data run NAME JSON --operation-id ID` |
+| `command-batch JSON` | `data load JSON`, which stops at the first that fails |
+| `operation ID` | `data operation ID` |
+| `events`, `simulate`, `signal` | `data events`, `data simulate COMMAND JSON`, `data signal` |
+| `sql query`, `sql conflicts` | `data sql`, `data conflicts` |
+| `describe`, `definition` | `page show` |
+| `publication` | `page releases`, and `source branch list` for who gets which branch |
+| `topic NAME` | `data query`, with a query that the page declares |
+| `source refs`, `tree`, `log`, `diff`, `read SLUG` | the same words with `--page SLUG` in place of the slug |
+| `source branches SLUG` | `source branch list` |
+| `source branch-policy SLUG BRANCH --read …` | `source branch access BRANCH '{"read":{…}}'` |
+| `source route`, `source default-branch` | `source branch route`, `source branch default` |
+| `source delete-ref SLUG REF` | `source branch delete REF` |
+| `os snapshot` | `os desktop` |
+| `os app open`, `draw`, `notebook` | `os open`, `os draw`, `os notebook run --source CODE` |
+| `os chat read`, `send --handle H --reply-to REF` | `chat read`, `chat send --from-handle H --in-reply-to REF` |
+
+`data run` always waits up to ten seconds for the result, so `--wait` is gone there: `data operation ID` says when a write is final. A page’s agent program must be of this version, so run `tendril workspace upgrade` and start it again. Commands for your keys, folders, Git, tunnels and own host stay as they were.
+
+Reference: [/docs/tools/CLI.md](https://tendriller.dev/docs/tools/CLI.md)
+
 <a id="2026-12-30-assistants-run-a-shell"></a>
 
 ### 2026-12-30 · [Feature] Assistants work in a page’s shell, and publish it

@@ -4,6 +4,7 @@
 // from the results they signed. A command that landed after one its author had not seen yet has no
 // signed result for the state it met, so there the server's copy of the page ends.
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
+import { Refusal } from '../../contract/error-codes.ts';
 import { ContractError } from '../../contract/index.ts';
 import { isStopError, type StoppedCommand } from '../../contract/page-stops.ts';
 import { fault, knownCode } from './mcp-errors';
@@ -33,6 +34,7 @@ export function readsBehind(app: LogApplicationSession): string | null {
  */
 export function namedError(error: unknown): unknown {
   if (!(error instanceof Error) || error instanceof HttpError || error instanceof ContractError) return error;
+  if (error instanceof Refusal) return new HttpError(error.status, error.code, error.message);
   const code = knownCode(error);
   if (code === null) return fault(error);
   return new HttpError(code.endsWith('not_found') ? 404 : 409, code, error.message || code);

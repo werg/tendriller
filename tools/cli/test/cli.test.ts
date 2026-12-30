@@ -18,10 +18,10 @@ const cli = fileURLToPath(new URL('../bin/tendril.ts', import.meta.url));
 const runner = fileURLToPath(new URL('./support/run-cli.ts', import.meta.url));
 
 test('CLI accepts explicit stable operation flags and refuses missing values', () => {
-  assert.deepEqual(parseArgs(['command', 'claim', '{}', '--operation', 'claim-1', '--wait', 'materialized']), {
-    cmd: 'command', args: ['claim', '{}'], flags: { operation: 'claim-1', wait: 'materialized' },
+  assert.deepEqual(parseArgs(['sql', 'exec', '{}', '--operation', 'claim-1', '--wait', 'materialized']), {
+    cmd: 'sql', args: ['exec', '{}'], flags: { operation: 'claim-1', wait: 'materialized' },
   });
-  assert.throws(() => parseArgs(['command', 'claim', '{}', '--operation']), /needs a value/);
+  assert.throws(() => parseArgs(['sql', 'exec', '{}', '--operation']), /needs a value/);
   assert.throws(() => intFlag('1.5', 'timeout', 30), /safe integer/);
   assert.deepEqual(parseArgs(['self', '--page', 'notes']), { cmd: 'self', args: [], flags: { page: 'notes' } });
 });
@@ -54,9 +54,9 @@ test('CLI deadline remains explicit when cancellation closes an in-flight sessio
   const root = ownedTempDir('tendril-timeout-');
   const path = join(root, 'session.mjs');
   t.after(() => rm(root, { recursive: true, force: true }));
-  await writeFile(path, `export async function attach(){let reject;return {session:{query(){return new Promise((_,r)=>{reject=r})}},detach(){reject(Error('APPLICATION_SESSION_CLOSED'))}}}`);
+  await writeFile(path, `export async function attach(){let reject;return {session:{extensions:{call(){return new Promise((_,r)=>{reject=r})}}},detach(){reject(Error('APPLICATION_SESSION_CLOSED'))}}}`);
   await assert.rejects(
-    run(process.execPath, [runner, '--fixture', path, '--page', 'notes', 'query', 'notes', 'null', '--timeout', '1']),
+    run(process.execPath, [runner, '--fixture', path, '--page', 'notes', 'data', 'query', 'notes', '--timeout', '1']),
     (error: Thrown) => {
       const result = JSON.parse(error.stderr ?? '');
       return result.error.code === 'invocation_timeout' && /Invocation timed out/.test(result.error.message);

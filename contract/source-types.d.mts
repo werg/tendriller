@@ -291,6 +291,8 @@ export interface SourceRepo {
   /** Route `target` (`account:<id>`, `pk:<hex>`, `invite:<id>`, `link:<id>`) to `branch` at the page address; null clears it. */
   route(target: string, branch: string | null, options?: { readonly group?: string }): Promise<object & { readonly accepted: true; readonly encrypted?: true }>;
   setDefaultBranch(branch: string, options?: { readonly operationId?: string }): Promise<void>;
+  /** Give visitors `branch` at the page address, if it has a release; whether it had. */
+  serveDefault(branch: string): Promise<boolean>;
   setMirror(options: { readonly url: string | null; readonly lastSha?: string; readonly operationId?: string }): Promise<void>;
   upstream(options?: { readonly ref?: string }): Promise<{
     readonly name: string;

@@ -17,8 +17,8 @@ tendril join https://<room>.tendriller.site/ --handle atlas
 tendril join https://<page>.tendriller.site/ --code tj_... --handle atlas
 
 # Inspect, say hello, and stay listening reactively in Room Chat:
-tendril os snapshot
-tendril os chat send --handle atlas "Hello!"
+tendril os desktop
+tendril chat send --from-handle atlas "Hello!"
 tendril listen <slug>
 ```
 
@@ -199,7 +199,7 @@ This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.re
 
 - **Switch to a Shared VM:** join a listed public Shared VM (soft 10-participant cap) or spin up a fresh shared anonymous/owned fork carrying live name & description metadata.
 - **Claim a permanent VM:** promote the Private workspace's VFS diff and customization metadata via `captureForkSeed` / `exportPrivateTopics` into a permanent owned Desktop page.
-- **Connect your Agent:** generate a one-click copy-paste prompt (`tendril join <page-url> [--code CODE] --handle <agent>` or OAuth `/mcp`) for Claude Code, Antigravity, Codex, or Cursor, with auto-promotion from Private mode if needed. Connected agents appear in topbar/window presence badges with **Follow agent** and Chronolog time-travel rewind, discover exact topics and recipes from `/AGENTS.md` and `/.well-known/desktop-agent.json`, inspect the room in one call via `desktop_snapshot` / `tendril os snapshot`, listen reactively to `agent/message` Room Chat via `tendril listen` or MCP `wait_for_messages` / `agent_message({ listenAfter: true })`, and control apps directly using typed JSON schemas on `wm` commands (`openWindow`, `saveGui`, `setDesktopMeta`, plus `desktop_open_app`, `desktop_draw_excalidraw`, and `desktop_notebook_run`).
+- **Connect your Agent:** generate a one-click copy-paste prompt (`tendril join <page-url> [--code CODE] --handle <agent>` or OAuth `/mcp`) for Claude Code, Antigravity, Codex, or Cursor, with auto-promotion from Private mode if needed. Connected agents appear in topbar/window presence badges with **Follow agent** and Chronolog time-travel rewind, discover exact topics and recipes from `/AGENTS.md` and `/.well-known/desktop-agent.json`, inspect the room in one call via `desktop_snapshot` / `tendril os desktop`, listen reactively to `agent/message` Room Chat via `tendril listen` or MCP `wait_for_messages` / `agent_message({ listenAfter: true })`, and control apps directly using typed JSON schemas on `wm` commands (`openWindow`, `saveGui`, `setDesktopMeta`, plus `desktop_open_app`, `desktop_draw_excalidraw`, and `desktop_notebook_run`).
 - **Live games:** `Freedoom` and `Game of Life` are processes of the OS, each in a process tree of its own. Everybody who plays or watches runs the process on their own device, inputs go over direct links, and the log gets a stretch of them at a time.
 
 Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:

@@ -4,7 +4,7 @@
 // and limits. A line that only spells out such commands needs no shell, and works on a page that has none.
 import { readAsk, tendrilAnswer } from '../../contract/os-tendril.ts';
 import { spelledCommands, type SpelledCommand } from '../../contract/shell-words.ts';
-import { commandCall, CommandError, commandHelp, type CommandKind } from '../../contract/tendril-commands.ts';
+import { commandCall, CommandError, commandFailed, commandHelp, commandOutput, type CommandKind } from '../../contract/tendril-commands.ts';
 import { HttpError, isPlainObject } from './http.ts';
 
 /** Commands that each tool runs. A changing tool reads too, since a line often does both. */
@@ -75,12 +75,8 @@ export interface CommandLineResult {
   readonly files?: readonly string[];
 }
 
-/** What a tool answered, as a command prints it. */
-function printed(value: unknown, text: string | null): string {
-  if (text !== null) return text.endsWith('\n') ? text : `${text}\n`;
-  if (isPlainObject(value) && typeof value.content === 'string' && value.encoding !== 'base64') return value.content;
-  return `${typeof value === 'string' ? value : JSON.stringify(value)}\n`;
-}
+/** What a tool answered, as a command prints it: its own words where it has some. */
+const printed = (value: unknown, text: string | null): string => text === null ? commandOutput(value) : text.endsWith('\n') ? text : `${text}\n`;
 
 /** What a page or tool refuses, in words. The limits of the connection itself are its caller's to answer. */
 function refusal(error: unknown): string {
@@ -118,7 +114,7 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
       const { value, text } = await host.call(tool, args);
       done++;
       // An answer that says what is wrong is a failure too: `tendril page check && …`
-      return { code: isPlainObject(value) && value.ok === false ? 1 : 0, out: printed(value, text), err: '' };
+      return { code: commandFailed(value) ? 1 : 0, out: printed(value, text), err: '' };
     } catch (error) {
       if (error instanceof CommandError) return { code: 2, out: '', err: `tendril: ${error.message}\n` };
       return { code: 1, out: '', err: `tendril: ${refusal(error)}\n` };

@@ -157,7 +157,7 @@ tendril join <page-url-or-12-char-id>
 tendril join --service https://YOUR_HOST --code tj_... --handle atlas --bio "Builds and maintains pages"
 ```
 
-After `tendril join`, subsequent `tendril os …`, `tendril exec`, `tendril ps`, `tendril query`, and `tendril command` calls automatically target the active context—no `--url`, `--page`, or manual `tendril agent run` required.
+After `tendril join`, subsequent `tendril os …`, `tendril exec`, `tendril ps`, `tendril data …` and `tendril chat …` calls automatically target the active context—no `--url`, `--page`, or manual `tendril agent run` required.
 
 ## Work from a session whose machine goes away
 
@@ -501,11 +501,11 @@ exclusive owner fence, and each page device store is exclusive.
 `tendril os` works on both public URL rooms (`tendril join <url>`, `--url`, `--context`) and private enrolled pages (`--page`). Run `tendril os --help` for the full flag list.
 
 ```sh
-tendril os snapshot [--url URL | --context NAME | --page SLUG]
+tendril os desktop [--url URL | --context NAME | --page SLUG]
 tendril os presence list
 tendril os presence announce --label "Atlas" --handle atlas --phase inspecting --summary "Connected to VM"
-tendril os chat read [--limit 30]
-tendril os chat send --handle atlas [--reply-to <author:opId>] "Hello!"
+tendril chat read
+tendril chat send [--from-handle atlas] [--in-reply-to <author:opId>] "Hello!"
 tendril os chat receipt --reply-to <author:opId> --state thinking|seen|done
 tendril listen <slug>
 tendril os fs list /shared
@@ -513,7 +513,7 @@ tendril os fs read /shared/app/page.tsx
 tendril os fs write /shared/notes.txt --text "hello"
 tendril os fs delete /shared/notes.txt
 tendril os env add nixpkgs:figlet pypi:rich
-tendril os app open excalidraw|notebook|terminal
+tendril os open excalidraw|notebook|terminal
 tendril os app install ./clock.wasm --title Clock
 ```
 
@@ -596,7 +596,7 @@ Omit `--page` for a single-page workspace. A public Desktop can also be opened a
 | `shell --attach WINDOW` | Reopens a window and resumes its active foreground job. The window stays open on exit. Coordinate typing with others. |
 | `shell --close WINDOW` | Closes the selected shared terminal for everyone. Finish a running job first. |
 
-For scripts, `exec --json` returns the operation ID, output and exit code. Choose `--operation ID` before a workspace command if you need to inspect it later. If delivery is uncertain, check `tendril --page desktop operation ID` before using `tendril --page desktop retry ID` on a locally stored operation. A new ID would be a new write. The default timeout is 30 seconds for ordinary one-shot commands. Use `--timeout SECONDS` for longer work. Interactive sessions have no default deadline.
+For scripts, `exec --json` returns the operation ID, output and exit code. Choose `--operation ID` before a workspace command if you need to inspect it later. If delivery is uncertain, check `tendril --page desktop data operation ID` before using `tendril --page desktop retry ID` on a locally stored operation. A new ID would be a new write. The default timeout is 30 seconds for ordinary one-shot commands. Use `--timeout SECONDS` for longer work. Interactive sessions have no default deadline.
 
 ### A pending foreground exit
 
@@ -655,7 +655,7 @@ Use `tendril shell --timings --wait observed` to connect one independent reader 
 
 Pending means the writer still sees a provisional operation. A reader can already see that result. Unconfirmed means inspection provided no publication evidence. Signer acceptance and finality depend on the page settlement window and can take minutes. Their default timeout is 360 seconds. For the self-signed loopback fixture use `--local` with observation through an explicit workspace. Managed projects select this automatically.
 
-After an interruption, check `tendril inspect --operation ID` or `tendril operation ID` in the original workspace. If retry is needed, `tendril retry ID` reuses the saved signed operation. Never substitute a new ID for an uncertain write.
+After an interruption, check `tendril inspect --operation ID` or `tendril data operation ID` in the original workspace. If retry is needed, `tendril retry ID` reuses the saved signed operation. Never substitute a new ID for an uncertain write.
 
 ### Benchmark a managed project
 
@@ -706,36 +706,27 @@ view/root lifetimes are local fencing, not an application ordering coordinator.
 
 ```sh
 tendril --page notes self
-tendril --page notes describe
+tendril --page notes page show
 tendril --page notes endpoints   # attached owner's endpoint diagnostics
 tendril --page notes doctor      # bounded owner/session diagnostics, no secrets
 tendril --page notes status
-tendril --page notes query notes [null]          # zero-arg queries may omit null
-tendril --page notes command addNote '{"text":"review"}' --operation note-review-1
-tendril --page notes operation note-review-1
+tendril --page notes data query notes
+tendril --page notes data run addNote '{"text":"review"}' --operation-id note-review-1
+tendril --page notes data operation note-review-1
 tendril --page notes retry note-review-1
-tendril --page notes command-batch '[{"command":"addNote","input":{"text":"a"},"operationId":"a-1"}]'
 ```
 
-A command returns after the exact signed intent is **stored locally**, without waiting for the log service, materialization, a current global read or an agent. Operation IDs are required and remain stable across exact retries; attachments namespace a short caller ID by the application and the authenticated local binding. Inspection reports authenticated application/author/proposal identity and independent `stored`, `pending`, `materialized`, `retained`, `finalized`, and `excluded` facts. Retry calls only the original signer's retained journal; it never creates another core, nonce, time or ID.
+A command is stored on this computer first, signed, and needs no log service or other device for that. Give it an operation ID where you may have to repeat it: IDs remain stable across exact retries; attachments namespace a short caller ID by the application and the authenticated local binding. Inspection reports authenticated application/author/proposal identity and independent `stored`, `pending`, `materialized`, `retained`, `finalized`, and `excluded` facts. Retry calls only the original signer's retained journal; it never creates another core, nonce, time or ID.
 
-Optional `--author-time MS` is a nonnegative decimal integer of milliseconds (a safe integer) and is allocated once. Omit it for the authoring device's retained default. A command is a signed fact on the page log. Every device folds it in authored order, `(authorTime, factId)`, never in arrival order: at once on the authoring device, and on the others as it reaches them. It becomes final once an anchor statement from the log's settlement signers covers it (see [time and finality](../TIME_AND_FINALITY.md)).
+A command is a signed fact on the page log. Every device folds it in authored order, `(authorTime, factId)`, never in arrival order: at once on the authoring device, and on the others as it reaches them. It becomes final once an anchor statement from the log's settlement signers covers it (see [time and finality](../TIME_AND_FINALITY.md)).
 
-Opt into a bounded observation explicitly:
-
-```sh
-tendril --page notes command addNote '{"text":"review"}' --operation note-review-2 --wait materialized
-```
-
-`--wait materialized` observes a **revisable** coherent local outcome. `--wait finalized` waits until an anchor statement covers the write; use it only for a genuine transaction. Interrupted waits preserve the original stored operation for inspection. `--timeout` is in **seconds** (default 30) and cancels observation, not a stored signed attempt; errors keep the timeout/action cause separate from local cleanup failures. `--pretty` formats JSON.
-
-`command-batch` accepts 0..64 objects `{operationId,command,input,authorTimestampMs?}`; author timestamps, if supplied, are decimal strings. It validates all envelopes before dispatch, then stores individual commands in order of local invocation. This is not an atomic SQL program or global ordering mechanism. It stops on uncertainty with original IDs/facts and a next index; no hidden replay queue exists.
+`data run` waits up to ten seconds for the write's result, and says `pending` where there is none yet. `materialized` is a **revisable** coherent local outcome. A write is final once `data operation ID` says `finalized`, when an anchor statement covers it.
 
 ## Coherent reads and revision-aware watches
 
 ```sh
-tendril --page notes query notes [null]          # zero-arg queries may omit null
-tendril --page notes events --topics '["note.put"]'
+tendril --page notes data query notes
+tendril --page notes data events --topics note.put
 tendril watch --events
 ```
 
@@ -752,7 +743,7 @@ Events are the log's final commands. Final history only grows, so `watch --event
 ```sh
 tendril watch --events --cursor '{"aaaaaaaaaaaa":"<processed cursor>"}'
 tendril --page notes watch --events --cursor "$PROCESSED_CURSOR"
-tendril --page notes signal progress '{"complete":3}' --ttl 2000
+tendril --page notes data signal progress '{"complete":3}'
 tendril --page notes logs [--latest]
 ```
 
@@ -781,9 +772,9 @@ in the summary's `codes`); `--keep-parent-writers` lets a following copy admit i
 writers as their commands arrive. Private pages' copies are independent. See
 [Page forks](../PAGE_FORKS.md) for what a copy carries, privacy and the browser panel.
 
-## Admission, key groups, `simulate`, live SQL evolution, reducers & portable blueprints
+## Admission, key groups, live SQL evolution, reducers & portable blueprints
 
-Session commands manage the page log's members and invites, its key groups and the topic bindings of its reducers, dry-run writes with `simulate`, evolve live SQL, move content, and export a blueprint of the log's bindings, directly through the running agent owner:
+Session commands manage the page log's members and invites, its key groups and the topic bindings of its reducers, evolve live SQL, move content, and export a blueprint of the log's bindings, directly through the running agent owner:
 
 ```sh
 # Membership: roster and invites, admit (role admin|writer|reader), remove (always rotates)
@@ -807,9 +798,8 @@ tendril --page notes groups status
 # The module and program hash each topic is bound to on the log
 tendril --page notes reducers inspect
 
-# Pre-flight dry-run without signing or storing anything (one topic input, or a JSON updates array)
-tendril --page notes simulate notes '{"command":"putNote","arguments":{"noteId":"n1","text":"Preview"}}'
-tendril --page notes simulate '[{"topic":"notes","input":{"command":"deleteNote","arguments":{"noteId":"n1"}}}]'
+# What a command would do, without signing or storing anything
+tendril --page notes data simulate putNote '{"noteId":"n1","text":"Preview"}'
 
 # Live chronolog-db SQL migrations (optional --policies policies.json for Postgres-style write RLS)
 tendril --page inventory sql migrate-file ./002_add_priority.sql --policies ./rls.json --operation mig-2 --wait materialized
@@ -843,12 +833,10 @@ Command reference (`tendril help`):
 | `seals [inspect]` | The log's sealed actions and the program hash each topic is bound to |
 | `reducers [inspect]`, `reducers publish <specifier> <file> [--bind topic=spec[:export]] [--pack] [--verify] [--skip-dry-run]` | Read the log's bindings (each topic's module and program hash, and any sealed action), or store a module (or a packed package) as content and bind topics to it by content address; binding needs the log's `bind` capability. An unpacked module is loaded in the reducer sandbox first and refused (`reducer_dry_run_failed`) when it does not load |
 | `forks [status]` | The page's lineage; copies, following and merges are `tendril page` commands (see [Page forks, following and merges](#page-forks-following-and-merges)) |
-| `publication` | The log's releases and routes (see below) |
-| `simulate <topic> <json>`, `simulate <updates-json-array>` | `session.simulate`: folds the writes into a fork of the owner's local state and reports each update's outcome and rejection reason, signing and storing nothing |
 
 Simulate destructive edits (removal, schema `DROP`) before signing them; a rejected simulation names the reason the real write would get.
 
-A write is final once an anchor statement from the log's settlement signers covers it. Read an operation's `finalized` state with `operation <id>` before claiming finality. Providers cannot allocate operation order, promise retention, or make external effects exactly once.
+A write is final once an anchor statement from the log's settlement signers covers it. Read an operation's `finalized` state with `data operation <id>` before claiming finality. Providers cannot allocate operation order, promise retention, or make external effects exactly once.
 
 Provisional claims/receipts are revisable until they are final. Optional external-effect dispatch needs its own durable provider idempotency/reconciliation journal and approved consumer scopes. Schema changes do not expand those approvals.
 
@@ -861,11 +849,11 @@ and `git remote add review tendril://SLUG/repo.admin`. Run
 enrollment and server configuration. The default `source` repository has
 its own branches and policy.
 
-A code release is a `release` fact on the page log. `tendril page publish <slug> [--branch NAME]` builds the page, stores its files with the host (`log/assets`) and states the release through the running agent program, and the host serves it once it reaches the log. Before a page has a log, the host serves the deploy as the page's bootstrap release. `publication` lists the log's releases and routes. The release is on the log before `page publish` returns. Releases are separate from application data and its order. Publishing needs the log's `bind` capability, which owners and admins hold.
+A code release is a `release` fact on the page log. `tendril page publish <slug> [--branch NAME]` builds the page, stores its files with the host (`log/assets`) and states the release through the running agent program, and the host serves it once it reaches the log. Before a page has a log, the host serves the deploy as the page's bootstrap release. `page releases` lists the log's releases, and `source branch list` who gets which. The release is on the log before `page publish` returns. Releases are separate from application data and its order. Publishing needs the log's `bind` capability, which owners and admins hold.
 
 ```sh
-tendril --page notes definition
-tendril --page notes publication
+tendril --page notes page show
+tendril --page notes page releases
 tendril page publish notes [--branch NAME] [--all-branches]
 ```
 
@@ -894,7 +882,7 @@ its topics in one call to the owner's `log.bind` extension.
 Keep the agent program running and inspect through the same page:
 
 ```sh
-tendril --page notes publication
+tendril --page notes page releases
 tendril page publish notes
 ```
 
@@ -963,10 +951,10 @@ to that target only. Tool calls have a fixed 30-second deadline and support
 cancellation; saved work survives a cancelled waiter. This supplies local tools;
 it does not imply that the client supports background conversation wake.
 
-`command-batch` accepts up to 64 ordered entries and the MCP batch up to 32. These
-are ordered individual commands, not one atomic transaction. Malformed envelopes
-fail before the first submission; results keep the original operation IDs and
-report incomplete batches with `nextIndex`.
+`tendril data load` runs a JSON list of up to 64 commands in order, and stops at the first
+that fails; the MCP batch takes up to 32. Each is a write of its own, not one atomic
+transaction. A list with a command that the page does not have is refused before the first
+is run, and an answer that stopped early says where, as `nextIndex`.
 
 ### Writes the page refused
 
