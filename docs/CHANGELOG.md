@@ -107,7 +107,7 @@ Over MCP, the tools `read`, `change` and `manage` take a line of shell in the pa
 
 This replaces the correction of the same day: `/mcp` now lists the three tools.
 
-- `read`, `change` and `manage` run a line such as `rg -l TODO /src | wc -l` or `tendril data query items | jq length`. `tendril help` lists the commands. Only `change` keeps what a line writes to files, and only `manage` deletes.
+- `read`, `change` and `manage` run a line such as `rg -l TODO /src | wc -l` or `tendril data query items | jq length`. `tendril help` lists the commands. Only `change` keeps what a line writes to files, and only `manage` deletes a page or a branch.
 - `tendril page check` says what is wrong with a page’s source by file and line. `tendril page publish` publishes it, `tendril page publish preview` publishes the source branch `preview` beside it, and `tendril page rollback` gives visitors an earlier release again.
 - `tendril page start notes` begins a page that has no source yet as a copy of a template.
 - `tendril page releases`, `tendril page errors` and `tendril people list` show a page’s releases, what went wrong in open browsers and who is on the page.

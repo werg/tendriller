@@ -95,7 +95,7 @@ it with that tool's own scopes, rights and limits. `server/test/mcp-commands.pub
 neither a command nor a reason.
 
 `manage` also has the commands that let people in or cannot be undone, where a flag decides it
-(`page new --public-read`, `os take-back --confirmed`). A line may hold 24 commands, piped ones included. A part that the
+(`page new --public-read`, `os take-back --confirmed`). A line may hold 24 `tendril` commands and stretches of shell between them. A part that the
 shell fails to run ends its line. A limit or a fault that stops a line after something ran comes back with what ran, so
 that it is not sent again.
 
