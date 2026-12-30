@@ -76,7 +76,7 @@ import { MAX_LINE, NO_SHELL } from './mcp-commands';
 import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
 import { readBrowserErrors, readPeople, readReleases } from './mcp-page-reads';
 import { checkPageSource, readPageSource } from './shell/page-check';
-import { buildRelease, pageHearing, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack } from './shell/page-publish';
+import { buildRelease, pageHearing, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack, servedBranches } from './shell/page-publish';
 import { publishingHost, readConfiguration, releaseUrl, requirePublishingAllowed } from './publishing-host';
 import { templateFiles } from '../../contract/page-template.ts';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
@@ -618,17 +618,18 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
   /** The files that this call commits as the page's source. */
   let committed: unknown = params.patch;
   const definition = pageDefinition(t) as ApplicationDefinition | null;
+  /** Refuse where this connection was taken off the page, or given other rights, since the call was admitted. */
+  const ensureCurrent = () => {
+    const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
+      'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', conn.grant_id);
+    if (!current || current.public_key !== conn.public_key || current.capabilities !== conn.capabilities || current.updated_at !== conn.updated_at) {
+      throw new HttpError(403, 'authorization_revoked');
+    }
+  };
   /** Run `work` with this connection's session on the page log, bound to the page's definition. */
   const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>, programs = false, held: HeldSignals | null = null): Promise<T> => {
     const starts = pageLogId(t) === null && (method === 'source_commit' || method === 'page_start');
     if (pageLogId(t) === null && !starts) throw new HttpError(409, 'application_uninitialized', NO_LOG);
-    const ensureCurrent = () => {
-      const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
-        'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', conn.grant_id);
-      if (!current || current.public_key !== conn.public_key || current.capabilities !== conn.capabilities || current.updated_at !== conn.updated_at) {
-        throw new HttpError(403, 'authorization_revoked');
-      }
-    };
     return withHostedLogSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, applicationId, async (app, store) => {
       let bound: Bound | null = null;
       if (definition) {
@@ -989,10 +990,12 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       return json({ value: { ...back, url: releaseUrl(t, branch, privateApp) } });
     }
     const ref = params.ref === undefined ? undefined : string(params.ref, 256);
-    // What people get by the page's own address is what its source branch holds, where that asks for a review too
-    if (ref !== undefined && branch === 'main') throw new HttpError(400, 'publish_ref_invalid', 'main is published from the default source branch: commit or merge there first. To try another commit, publish it on another branch, such as preview.');
     const { source, base } = await t.serializeMcp(() => hosted(async ({ app }) => {
       requirePublishing(app, branch);
+      // What people get by the page's own address is what its source branch holds, where that asks for a review too
+      if (ref !== undefined && servedBranches(app).has(branch)) {
+        throw new HttpError(400, 'publish_ref_invalid', `${branch} is what visitors get, so it is published from its source branch${branch === 'main' ? ', the default one' : ''}: commit or merge there first. To try another commit, publish it on another branch, such as preview.`);
+      }
       return { source: await readPageSource(hostedSource(app), ref ?? (branch === 'main' ? undefined : branch)), base: releaseBase(app) };
     }));
     const passive = params.passive === true, first = base.first && branch === 'main';
@@ -1002,7 +1005,14 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const hearing = first ? pageHearing(t.tid, passive ? null : (await startOwnerWait(t, {})).after) : null;
     const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), publisher: conn.public_key, linkKey: new URL(t.mainPageUrl()).pathname.split('/')[2] ?? '', identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base)).catch(error => { throw namedError(error); });
     if (!built.release) return json({ value: { ok: false, branch, commitSha: source.commitSha, problems: built.problems } });
-    const published = await t.serializeMcp(() => hosted(({ app }) => publishRelease(app, built.release!, branch, host)));
+    const published = await t.serializeMcp(() => hosted(async ({ app }) => {
+      // The build took a while: what its owner took back meanwhile is not done
+      ensureCurrent();
+      await checkGrant('applications:write');
+      await requireWritesOpen(t.env);
+      await requirePublishingAllowed(t.env, principal.grant);
+      return publishRelease(app, built.release!, branch, host);
+    }));
     await serveSettledReleases(t);
     return json({ value: { ok: true, branch, commitSha: source.commitSha, ...published, url: releaseUrl(t, branch, base.privateApp), ...(hearing ? { listening: hearing } : {}) } });
   }
