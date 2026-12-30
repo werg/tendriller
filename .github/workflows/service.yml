@@ -204,7 +204,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .cache/ci-gates/self-host.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gate-key.outputs.key }}-
       - name: Check cached gate verdict
         id: gate
         run: node scripts/ci-gate-cache.ts check self-host .cache/ci-gates/self-host.json --extra caddy=2.11.9 --extra playwright=f6fe3cf9a493
@@ -253,7 +255,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .cache/ci-gates/self-host.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   browser:
     name: browser (shard ${{ matrix.shard }}/2)
@@ -281,7 +283,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .cache/ci-gates/browser-${{ matrix.shard }}.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gate-key.outputs.key }}-
       - name: Check cached gate verdict
         id: gate
         run: node scripts/ci-gate-cache.ts check "browser-${{ matrix.shard }}" ".cache/ci-gates/browser-${{ matrix.shard }}.json" --extra playwright=f6fe3cf9a493
@@ -321,7 +325,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .cache/ci-gates/browser-${{ matrix.shard }}.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v7
         if: failure() && steps.gate.outputs.hit != 'true'
         with:
@@ -356,7 +360,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .cache/ci-gates/first-app-${{ matrix.shard }}.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gate-key.outputs.key }}-
       - name: Check cached gate verdict
         id: gate
         run: node scripts/ci-gate-cache.ts check "first-app-${{ matrix.shard }}" ".cache/ci-gates/first-app-${{ matrix.shard }}.json" --extra playwright=f6fe3cf9a493
@@ -418,7 +424,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .cache/ci-gates/first-app-${{ matrix.shard }}.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v7
         if: always() && steps.gate.outputs.hit != 'true'
         with:
@@ -449,7 +455,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .cache/ci-gates/native-owner.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gate-key.outputs.key }}-
       - name: Check cached gate verdict
         id: gate
         run: node scripts/ci-gate-cache.ts check native-owner .cache/ci-gates/native-owner.json --extra node=24
@@ -476,7 +484,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .cache/ci-gates/native-owner.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   # Builds the real standalone executables from the pinned Node and tests them in parallel with
   # artifacts/browser/first-app rather than blocking downstream jobs from starting.
@@ -500,7 +508,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .cache/ci-gates/sea.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gate-key.outputs.key }}-
       - name: Check cached gate verdict
         id: gate
         run: node scripts/ci-gate-cache.ts check sea .cache/ci-gates/sea.json --extra "node=${{ needs.build.outputs.node_version }}"
@@ -525,7 +535,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .cache/ci-gates/sea.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
 
   artifacts:
     name: Public package artifacts
@@ -632,7 +642,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .cache/ci-gates/performance.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gate-key.outputs.key }}-
       - name: Check cached gate verdict
         id: gate
         run: node scripts/ci-gate-cache.ts check performance .cache/ci-gates/performance.json --extra playwright=f6fe3cf9a493
@@ -685,7 +697,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .cache/ci-gates/performance.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v7
         if: always() && steps.gate.outputs.hit != 'true'
         with:
@@ -762,29 +774,8 @@ jobs:
         run: npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.staging.jsonc
       - if: steps.current.outputs.current == 'true'
         run: node scripts/publish-runtime.ts --config server/wrangler.staging.jsonc
-      - name: Compute staging shell deploy key
-        if: steps.current.outputs.current == 'true'
-        id: shell-key
-        run: node scripts/ci-gate-cache.ts key shell-deploy --extra env=staging
-      - name: Restore staging shell deploy verdict
-        if: steps.current.outputs.current == 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: .cache/ci-gates/shell-deploy-staging.json
-          key: ${{ steps.shell-key.outputs.key }}
-      - name: Check staging shell deploy verdict
-        if: steps.current.outputs.current == 'true'
-        id: shell-gate
-        run: node scripts/ci-gate-cache.ts check shell-deploy .cache/ci-gates/shell-deploy-staging.json --extra env=staging
-      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
+      - if: steps.current.outputs.current == 'true'
         run: npx wrangler deploy --config server/wrangler.shell.jsonc --name tendriller-staging-s11-shell
-      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
-        run: node scripts/ci-gate-cache.ts write shell-deploy .cache/ci-gates/shell-deploy-staging.json --extra env=staging
-      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: .cache/ci-gates/shell-deploy-staging.json
-          key: ${{ steps.shell-key.outputs.key }}
       - if: steps.current.outputs.current == 'true'
         run: >-
           node scripts/deploy-config.ts server/wrangler.staging.jsonc
@@ -808,7 +799,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .cache/ci-gates/shared-images-staging.json
-          key: ${{ steps.images-key.outputs.key }}
+          key: ${{ steps.images-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.images-key.outputs.key }}-
       - name: Check staging shared-images verdict
         if: steps.current.outputs.current == 'true'
         id: images-gate
@@ -822,7 +815,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .cache/ci-gates/shared-images-staging.json
-          key: ${{ steps.images-key.outputs.key }}
+          key: ${{ steps.images-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
       # A fresh accounts database starts with creation paused; once the checks pass, open it for
       # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.ts)
       - if: steps.current.outputs.current == 'true'
@@ -919,29 +912,8 @@ jobs:
         run: npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.production.jsonc
       - if: steps.current.outputs.current == 'true'
         run: node scripts/publish-runtime.ts --config server/wrangler.production.jsonc
-      - name: Compute production shell deploy key
-        if: steps.current.outputs.current == 'true'
-        id: shell-key
-        run: node scripts/ci-gate-cache.ts key shell-deploy --extra env=production
-      - name: Restore production shell deploy verdict
-        if: steps.current.outputs.current == 'true'
-        uses: actions/cache/restore@v6
-        with:
-          path: .cache/ci-gates/shell-deploy-production.json
-          key: ${{ steps.shell-key.outputs.key }}
-      - name: Check production shell deploy verdict
-        if: steps.current.outputs.current == 'true'
-        id: shell-gate
-        run: node scripts/ci-gate-cache.ts check shell-deploy .cache/ci-gates/shell-deploy-production.json --extra env=production
-      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
+      - if: steps.current.outputs.current == 'true'
         run: npx wrangler deploy --config server/wrangler.shell.jsonc --name tendriller-production-s11-shell
-      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
-        run: node scripts/ci-gate-cache.ts write shell-deploy .cache/ci-gates/shell-deploy-production.json --extra env=production
-      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: .cache/ci-gates/shell-deploy-production.json
-          key: ${{ steps.shell-key.outputs.key }}
       - if: steps.current.outputs.current == 'true'
         run: >-
           node scripts/deploy-config.ts server/wrangler.production.jsonc
@@ -963,7 +935,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: .cache/ci-gates/shared-images-production.json
-          key: ${{ steps.images-key.outputs.key }}
+          key: ${{ steps.images-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.images-key.outputs.key }}-
       - name: Check production shared-images verdict
         if: steps.current.outputs.current == 'true'
         id: images-gate
@@ -977,7 +951,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: .cache/ci-gates/shared-images-production.json
-          key: ${{ steps.images-key.outputs.key }}
+          key: ${{ steps.images-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
       # After staging's acceptance and MCP qualification of this build: open a fresh accounts
       # database once its checks pass; a pause made since stays (scripts/open-creation.ts)
       - if: steps.current.outputs.current == 'true'

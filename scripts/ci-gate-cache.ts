@@ -210,10 +210,6 @@ export const GATES: Readonly<Record<string, GateSpec>> = {
       '.github/workflows/service.yml',
     ],
   },
-  'shell-deploy': {
-    inputs: ['server/wrangler.shell.jsonc', 'scripts/ci-gate-cache.ts'],
-    allowDistPaths: ['dist/shell'],
-  },
   'shared-images': {
     inputs: ['package.json', 'package-lock.json', 'scripts/fill-shared-images.ts', 'scripts/ci-gate-cache.ts'],
   },

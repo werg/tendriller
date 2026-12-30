@@ -43,7 +43,9 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: core/.cache/ci-gates/sql-starter.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gate-key.outputs.key }}-
       - name: Check cached gate verdict
         id: gate
         working-directory: core
@@ -91,7 +93,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: core/.cache/ci-gates/sql-starter.json
-          key: ${{ steps.gate-key.outputs.key }}
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v7
         if: always() && steps.gate.outputs.hit != 'true'
         with:
