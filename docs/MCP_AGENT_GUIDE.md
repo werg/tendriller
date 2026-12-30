@@ -62,7 +62,10 @@ shell; `tendril help` lists the commands, and `tendril help page start` explains
    commits a copy as the page's source. To write your own, commit it with a `tendril.json`:
    `tendril source commit "First version" --patch '{"tendril.json": "…", "index.html": "…", "page.mjs": "…"}'`.
 3. `read`: `tendril page check` builds the source and lists what is wrong by file and line.
-4. `change`: `tendril page publish` publishes it for everyone who may visit, and answers its address. Give the person that link.
+4. `change`: `tendril page publish` publishes it for everyone who may visit, and answers its address. People may write to you
+   there from now on, and its `listening` says how to hear them: call `wait_for_messages` with that `page` and `after`, give the
+   person the link, and wait again after each answer. A finished turn hears nothing, so say when you will look. If nobody
+   should answer the page, publish it with `--passive` and tell them so.
    Its programs start, and the page's own shell with `/src`, `/mnt` and `/db`, once they have opened it.
 5. While they have it open, `tendril page errors` lists what went wrong in their browser, `tendril data query` and
    `tendril data run` use the app, and `tendril chat read` and `tendril chat send` talk with them.
