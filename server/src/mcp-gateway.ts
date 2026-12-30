@@ -1279,14 +1279,14 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           broadcasts: {
             latestSeq: feed.latest_seq,
             issuer: feed.issuer,
-            keys: feed.keys,
             active: feed.broadcasts,
           },
         }));
       }
       if (selected.name === 'list_tendrils') {
         const { applications, nextCursor } = await listConnected(env, principal.account, principal.grant, args.cursor === undefined ? null : string(args.cursor, 12));
-        return complete(toolResult({ applications, nextCursor, ...await assistantDiscovery(env, config.issuer, applications.length === 0 && args.cursor === undefined) }));
+        const none = applications.length === 0 && args.cursor === undefined;
+        return complete(toolResult({ applications, nextCursor, ...(none ? await assistantDiscovery(env, config.issuer, true) : serviceIdentity(env)) }));
       }
       if (selected.name === 'list_pages') {
         const query = new URL('https://mcp.internal/');
