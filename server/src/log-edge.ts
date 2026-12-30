@@ -5,11 +5,15 @@ import { TtlCache } from './isolate-cache';
 import { sha256Hex } from './ids';
 const PULL_CACHE = 'tendriller-notary-pulls-v1';
 
-// Only the two default anonymous boot requests share a response. The page
-// router validates each incoming link before this cache is consulted.
-function bootKey(base: string, pageId: string, logId: string, gz = false): Request {
-  return new Request(new URL(`/_tendril/_log-boots/${gz ? 'v1-gz' : 'v1'}/${encodeURIComponent(pageId)}/${encodeURIComponent(logId)}`, base));
+// Only the default anonymous boot requests share a response: with the pictures beside the checkpoints,
+// or without. The page router validates each incoming link before this cache is consulted.
+function bootKey(base: string, pageId: string, logId: string, gz: boolean, pictures: boolean): Request {
+  const kind = `v1${pictures ? '-pictures' : ''}${gz ? '-gz' : ''}`;
+  return new Request(new URL(`/_tendril/_log-boots/${kind}/${encodeURIComponent(pageId)}/${encodeURIComponent(logId)}`, base));
 }
+
+/** A page's Worker asks for the pictures with its first read, worded as Chronolog's client words it. */
+const bootArgs = (logId: string): string => encodeLogWire([{ logId, pictures: true, cursors: {} }]);
 
 /**
  * What a new device without an account asks a public page's log for first, relative to the page's
@@ -17,7 +21,7 @@ function bootKey(base: string, pageId: string, logId: string, gz = false): Reque
  * still loading (inject.ts), and the Worker takes that answer (docs/tutorial/shared/helpers/page-worker.ts).
  */
 export const firstLogRead = (logId: string): string =>
-  `_tendril/log/boot?protocol=${CHRONOLOG_PROTOCOL}&a=${encodeURIComponent(encodeLogWire([{ logId, cursors: {} }]))}`;
+  `_tendril/log/boot?protocol=${CHRONOLOG_PROTOCOL}&a=${encodeURIComponent(bootArgs(logId))}`;
 
 /**
  * What the log service answered, read here. It compresses a large answer itself: one made in this
@@ -41,8 +45,9 @@ async function pullKey(base: string, pageId: string, pageKey: string, url: URL, 
     if (!publicLogId) return null;
     const args = url.searchParams.get('a');
     const logId = publicLogId;
-    if (args !== encodeLogWire([{ logId }]) && args !== encodeLogWire([{ logId, cursors: {} }])) return null;
-    return bootKey(base, pageId, logId, gz);
+    const pictures = args === bootArgs(logId);
+    if (!pictures && args !== encodeLogWire([{ logId }]) && args !== encodeLogWire([{ logId, cursors: {} }])) return null;
+    return bootKey(base, pageId, logId, gz, pictures);
   }
   if (isBlob) {
     if (publicLogId !== null) {
@@ -80,12 +85,10 @@ function fromCache(hit: Response): Response {
 export async function invalidateLogBoot(base: string, pageId: string, logId: string | null): Promise<void> {
   if (!logId) return;
   try {
-    const plain = bootKey(base, pageId, logId, false);
-    const compressed = bootKey(base, pageId, logId, true);
-    fills.delete(plain.url);
-    fills.delete(compressed.url);
+    const keys = [false, true].flatMap(gz => [false, true].map(pictures => bootKey(base, pageId, logId, gz, pictures)));
+    for (const key of keys) fills.delete(key.url);
     const cache = await caches.open(PULL_CACHE);
-    await Promise.all([cache.delete(plain), cache.delete(compressed)]);
+    await Promise.all(keys.map(key => cache.delete(key)));
   } catch { /* best-effort edge invalidation */ }
 }
 

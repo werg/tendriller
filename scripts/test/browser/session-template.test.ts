@@ -60,13 +60,14 @@ async function bundles() {
         builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({
           resolveDir: root,
           contents: `export * from ${JSON.stringify(session)}; export const createApplicationBackend = () => ({});
-         export { persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
+         export { persistentStorageState, openPictures, profilePictures } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
         }));
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
           resolveDir: root,
           contents: `
         import { definition } from ${JSON.stringify(root + 'docs/tutorial/templates/session/domain.ts')};
         import { shapeSessionView } from ${JSON.stringify(root + 'docs/tutorial/shared/helpers/programs/session-views.ts')};
+        export const publishedPictures = () => new Promise(() => {});
         export async function openBrowserOwner() {
           const me = 'b'.repeat(64), agent = 'a'.repeat(64), applicationId = 'c'.repeat(64), now = Date.now();
           const raw = window.fixtureRaw ?? {

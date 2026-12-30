@@ -91,12 +91,13 @@ async function bundles() {
         builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({
           resolveDir: root,
           contents: `export * from ${JSON.stringify(session)}; export const createApplicationBackend = () => ({});
-         export { persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
+         export { persistentStorageState, openPictures, profilePictures } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
         }));
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
           resolveDir: root,
           contents: `
         import { wipeBrowserProfile } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};
+        export const publishedPictures = () => new Promise(() => {});
         export async function openBrowserOwner({ context, profileId }) {
           window.ownerAttachments = (window.ownerAttachments ?? 0) + 1;
           if (sessionStorage.getItem('fixture-fail-open')) throw Object.assign(Error('Owner unreachable'), { code: 'OWNER_UNREACHABLE' });
