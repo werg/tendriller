@@ -644,6 +644,8 @@ export function servePageWorker({
               ...(resolvedSettlement ? { settlement: resolvedSettlement } : {}),
               builtins,
               ...(effDerive !== undefined ? { derive: effDerive } : {}),
+              // What the log's signers published of its first screen: the tab draws it while the log opens
+              onPictures: set => { try { self.postMessage?.({ protocol: TAB_OWNER_PROTOCOL, type: 'pictures', set }); } catch {} },
               runLane: workerRunLane(),
               ...(effProcessProofs ? { processProofs: effProcessProofs === true ? {} : effProcessProofs } : {}),
               ...(definition ? { definition } : {}),

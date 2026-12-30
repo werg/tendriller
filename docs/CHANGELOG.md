@@ -94,6 +94,20 @@ Two things changed with it. Sending a message no longer waits for the answer: ca
 
 Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
 
+<a id="2026-12-30-first-screen-before-the-log-opens"></a>
+
+### 2026-12-30 · [Breaking] A page shows its first screen before its log is open
+
+Core `0.3.0-rc.17` · Slug `2026-12-30-first-screen-before-the-log-opens` · Agent broadcast `upgrade/info`
+
+A device that has never seen a page draws it from the picture the page’s signers published, while the log opens. A returning device draws from its own.
+
+Pages built from the notes, session and project hub templates do this once published again.
+
+Your own page: replace `createLiveView`, `persistedSnapshot` and `savePersistedSnapshot` with `createPageView(profileId, derive, { render })` from `@tendriller/kit/helpers/page-view`, and hand the open session to its `attach`. `liveViewKey`, `liveViewStorage`, `persistedSnapshot` and `savePersistedSnapshot` are gone from the kit.
+
+Reference: [/docs/LOCAL_FIRST.md](https://tendriller.dev/docs/LOCAL_FIRST.md)
+
 <a id="2026-12-30-few-mcp-tools"></a>
 
 ### 2026-12-30 · [Breaking] The local MCP server and public pages have a few tools that take commands

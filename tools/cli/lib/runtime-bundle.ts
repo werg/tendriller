@@ -71,7 +71,7 @@ const defaultModules = [
     'access-feedback', 'agent-pipe', 'agent-requests', 'boot-fetch', 'branch-view', 'browser-profile',
     'demand', 'dev-telemetry', 'devices-view', 'diagnostics-panel', 'forks-view', 'hosted-mcp', 'hub-tools',
     'lazy-media', 'markdown', 'member-names', 'name-line', 'operation-view', 'page-api', 'page-element',
-    'page-storage', 'page-worker', 'persisted-view', 'pinned-interface', 'presence', 'project-hub',
+    'page-storage', 'page-view', 'page-worker', 'persisted-view', 'pinned-interface', 'presence', 'project-hub',
     'retained-feed', 'router', 'session-companion', 'signal-request', 'submission-state',
     'tunnel', 'upstream-upgrade', 'view-renderer', 'xterm-terminal',
   ].map(name => '@tendriller/kit/helpers/' + name),

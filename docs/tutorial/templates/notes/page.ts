@@ -4,12 +4,14 @@ import { createOperationView } from '@tendriller/kit/helpers/operation-view';
 import type { createMediaUrlCache } from '@tendriller/kit/helpers/lazy-media';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import type { BrowserPageConfiguration } from '@tendriller/core/browser-owner';
-import { createLiveView, createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
-import type { LogOperationInspection, LogReadView, ReactiveSession, ReactiveStatus } from '@chronolog/peer-session';
+import { createViewStore, createApplicationBackend } from '@chronolog/peer-session/browser';
+import type { createLiveView } from '@chronolog/peer-session/browser';
+import type { LogOperationInspection } from '@chronolog/peer-session';
 import type { RemoteLogOperation } from '@chronolog/peer-session/log-service';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState } from '@tendriller/kit/helpers/submission-state';
-import { currentSnapshotReads, liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { currentSnapshotReads, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import type { Snapshot } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import type { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -92,7 +94,6 @@ await untilLocalOpen();
 const { storage, viewId, persistent } = openPageStorage({ profileId });
 let persistence = persistent;
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
-const viewKey = liveViewKey('notes');
 const read = <T>(key: string, fallback: T): T => { try { return (local.readDraft(key) as T | null | undefined) ?? fallback; } catch { persistence = false; return fallback; } };
 const save = (key: string, value: unknown) => { try { local.writeDraft(value, key); } catch { persistence = false; renderDraftHelp(); } };
 // The open editor, unsent drafts by note, and every save's exact original intent (by operation ID).
@@ -760,13 +761,9 @@ async function connect() {
     agent = createAgentSuggestions(session);
     agent.subscribe(() => { for (const fn of agentListeners) fn(); });
     for (const fn of agentListeners) fn();
-    // Every current snapshot is persisted for the next launch's first paint.
-    const readNotes = createNotesReader();
     // The cast: these reads hand out the session's read views and announce a change with no arguments
-    const source = reads as unknown as ReactiveSession<LogReadView, ReactiveStatus>;
-    const liveView = createLiveView(source, captured => readNotes(captured, shown + 1), { onError: showViewError });
+    const liveView = pageView.attach(reads as unknown as Parameters<typeof pageView.attach>[0]);
     live = liveView;
-    liveView.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); renderNotes(snapshot); });
     for (const id of Object.keys(intents)) watchIntent(id);
     renderOutbox(); detail.refresh();
     try { await liveView.ready({ timeoutMs: 30_000 }); } catch (error) { showViewError(error); }
@@ -799,8 +796,10 @@ async function connect() {
     ]);
   } catch (error) { openError = errorMessage(error) ?? null; renderConnection(); }
 }
-// Stale-while-revalidate first paint: this device's last snapshot (IndexedDB), before the Worker opens.
-void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) renderNotes(saved); });
+// The first paint, before the Worker opens: from the picture this device kept or the page's signers published
+const readNotes = createNotesReader();
+const pageView = createPageView(profileId, captured => readNotes(captured, shown + 1), { render: renderNotes, onError: showViewError });
+live = pageView.live;
 let shutDown = false;
 function shutdown() {
   if (shutDown) return; shutDown = true;

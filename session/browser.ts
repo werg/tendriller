@@ -165,6 +165,20 @@ interface PrivateBootGlobal {
   };
 }
 
+/** What a page draws until its log is open: the pictures its Worker was handed with the log's first answer. */
+export type PublishedPictures = Parameters<NonNullable<Parameters<typeof connectTabWorkerOwner>[0]['onPictures']>>[0];
+interface PictureSlot { readonly promise: Promise<PublishedPictures>; readonly give: (set: PublishedPictures) => void }
+/** One per document, whichever module asks first: an encrypted page's loader and its opened app are bundled apart. */
+function pictureSlot(): PictureSlot {
+  const scope = globalThis as { __tendrilPictures?: PictureSlot };
+  if (scope.__tendrilPictures) return scope.__tendrilPictures;
+  let give: PictureSlot['give'] = () => {};
+  const promise = new Promise<PublishedPictures>(resolve => { give = resolve; });
+  return (scope.__tendrilPictures = { promise, give });
+}
+/** The published pictures of this page. Stays unsettled where none come: a page without them draws from its log. */
+export const publishedPictures = (): Promise<PublishedPictures> => pictureSlot().promise;
+
 export const TAB_OWNER_PROTOCOL = `tendriller/tab-owner/${CHRONOLOG_TAB_OWNER_PROTOCOL.slice(CHRONOLOG_TAB_OWNER_PROTOCOL.lastIndexOf('/') + 1)}`;
 export type { ServiceWait };
 export { persistentStorageState, requestPersistentStorage, wipeBrowserProfile };
@@ -427,6 +441,7 @@ async function openOwnerOnce(options: BrowserOwnerOptions): Promise<BrowserOwner
       timeoutMs: OPEN_CEILING_MS,
       signal,
       pagehide: 'retire',
+      onPictures: set => pictureSlot().give(set),
       onWorker(worker, { signal }) {
         let stage: string | null = null;
         // The Worker forwards its boot/admission timeline; replay it onto this page's timeline.
