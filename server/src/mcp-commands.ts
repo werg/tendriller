@@ -63,8 +63,12 @@ const RS = '\u001e', MARK = `${RS}tendril-state${RS}`;
 /** Variables that each run has anew. */
 const FRESH = /^declare -\S+ (?:CHRONOLOG_\w+|BASH_\w+|CONFIG_SITE|PWD|UID|USER)=.*$/gmu;
 
+/** The shell's options that change how a line runs, as the commands that set them. */
+const OPTIONS = '{ shopt -po errexit nounset noglob noclobber allexport pipefail; shopt -p nullglob dotglob globstar extglob failglob nocaseglob nocasematch; } || :';
 /** `text`, after which the shell says how it ended and what it knows. */
-const tellState = (text: string): string => `${text}\n__tendril=$?; printf '%s' '${MARK}'; declare -p; declare -f; exit $__tendril`;
+const tellState = (text: string): string => `${text}\n__tendril=$?; printf '%s' '${MARK}'; declare -p; declare -f; ${OPTIONS}; exit $__tendril`;
+/** What the shell says where it meets `tendril` itself. */
+const MISSED = /tendril: (?:command )?not found/u;
 
 /** What a tool answered, as a command prints it. */
 function printed(value: unknown, text: string | null): string {
@@ -106,9 +110,14 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
   let code = 0, stdout = '', stderr = '', folder = cwd, state = '', ended = false, unkept = false;
   // Calls of the line that went through
   let done = 0;
+  const on = (option: string): boolean => state.split('\n').includes(`set -o ${option}`);
+  /** `text`, in a shell that goes on from the parts before it: what it knows, its options and `$?`. */
+  const goingOn = (text: string): string => `${state}${state || code !== 0 ? `(exit ${code}) && :\n` : ''}${text}`;
 
-  const inShell = async (text: string, input: string | null, last: boolean, alone: boolean): Promise<Ran> => {
-    const cmd = `${state}${state || code !== 0 ? `(exit ${code})\n` : ''}${several && !last ? tellState(text) : text}`;
+  /** `chained`: && or || takes what it comes to, so errexit leaves it be, as it does in one shell. */
+  const inShell = async (text: string, input: string | null, last: boolean, alone: boolean, chained: boolean): Promise<Ran> => {
+    const body = chained ? `{\n${text}\n} && :` : text;
+    const cmd = goingOn(several && !last ? tellState(body) : body);
     let ran: ShellRun;
     try { ran = await shell!({ cmd, cwd: folder, ...(input === null ? {} : { stdin: input }), keep: kind === 'change' }); }
     catch (error) {
@@ -125,12 +134,17 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
     let out = ran.stdout;
     if (several && !last) {
       const at = out.lastIndexOf(MARK);
-      // `exit` ends the line, but in a pipe only its own part
+      // `exit` ends the line, but in a pipe only its own part, which also keeps its variables and options to itself
       if (at < 0) ended = alone;
       else {
-        state = `${out.slice(at + MARK.length).replace(FRESH, '').replace(/^declare \S+ __tendril=.*$/mu, '').replace(/\n{2,}/gu, '\n').trim()}\n`;
+        if (alone) state = `${out.slice(at + MARK.length).replace(FRESH, '').replace(/^declare \S+ __tendril=.*$/mu, '').replace(/\n{2,}/gu, '\n').trim()}\n`;
         out = out.slice(0, at);
       }
+    }
+    // `command tendril`, `eval` and such: nothing after it may run as if that command had failed, or worked
+    if (several && MISSED.test(ran.stderr)) {
+      ended = true;
+      return { code: 126, out, stopped: true };
     }
     return { code: ran.exitCode, out };
   };
@@ -144,7 +158,7 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
     let words = part.words.map(({ text }) => text ?? '');
     if (part.words.some(({ text }) => text === null)) {
       let ran: ShellRun;
-      try { ran = await shell!({ cmd: `${state}printf '%s${RS}' ${part.words.map(({ raw }) => raw).join(' ')}`, cwd: folder, keep: false }); }
+      try { ran = await shell!({ cmd: goingOn(`printf '%s${RS}' ${part.words.map(({ raw }) => raw).join(' ')}`), cwd: folder, keep: false }); }
       catch (error) {
         ended = true;
         return { ...said(126, refusal(error)), stopped: true };
@@ -177,11 +191,16 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
   for (const [index, { when, parts }] of steps.entries()) {
     if (ended) break;
     if (when === 'ok' && code !== 0 || when === 'failed' && code === 0) continue;
-    let piped: string | null = index === 0 ? stdin ?? null : null, exit = 0;
+    const chained = steps[index + 1] !== undefined && steps[index + 1]!.when !== 'always';
+    // `exit`: what the last command of the pipe came to; `failed`: the last that failed, which pipefail takes
+    let piped: string | null = index === 0 ? stdin ?? null : null, exit = 0, failed = 0, unread = 0;
     for (const [at, part] of parts.entries()) {
+      const redirect = part.kind === 'shell' ? part.redirect : undefined;
       let step: Ran;
       try {
-        step = part.kind === 'tendril' ? await runTendril(part, piped) : await inShell(part.text, piped, index === steps.length - 1 && at === parts.length - 1, parts.length === 1);
+        // A command whose input cannot be read does not run
+        step = part.kind === 'shell' ? await inShell(part.text, piped, index === steps.length - 1 && at === parts.length - 1, parts.length === 1, chained)
+          : unread !== 0 ? { code: unread, out: '' } : await runTendril(part, piped);
       } catch (error) {
         // A limit of the connection or a fault is the whole answer only while nothing has run: after that the
         // answer says what did, or a retry would do it all again
@@ -189,18 +208,23 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
         const name = part.kind === 'tendril' ? `tendril ${part.words.slice(0, 3).map(({ raw }) => raw).join(' ')}`.slice(0, 120) : 'a part for the shell';
         stderr += `tendril: the line stopped at ${name}: ${host.fault(error)}\n${done} of its calls ran before that: do not send those again. The one it stopped at may have run too.\n`;
         ended = true;
-        exit = 1;
+        exit = failed = 1;
         break;
       }
       piped = step.out;
-      exit = step.code;
+      unread = redirect === 'input' ? step.code : 0;
+      // Writing a command's output to a file is part of that command: how that went does not stand for how it did
+      exit = redirect === 'output' ? step.code || exit : step.code;
+      failed = step.code || failed;
       if (step.stopped) break;
     }
-    code = exit;
+    code = on('pipefail') ? failed : exit;
     stdout += piped ?? '';
+    // The shell ends a line under errexit by itself, but it does not see what a tendril command came to
+    if (code !== 0 && !chained && on('errexit') && parts.some(part => part.kind === 'tendril')) ended = true;
   }
-  if (/tendril: (?:command )?not found/u.test(stderr)) {
-    stderr += 'tendril runs only at the top level of the line: not in a loop, a function, ( ), $( ) or a script. Pipe into it, or send one line for each.\n';
+  if (MISSED.test(stderr)) {
+    stderr += 'tendril runs only at the top level of the line: not in eval, command, xargs or a script. Pipe into it, or send one line for each.\n';
   }
   if (unkept) {
     stderr += `Nothing on the page was changed: ${kind === 'read' ? 'this tool only reads' : 'this tool keeps no changes to files'}. Send the line with the change tool to keep what it writes.\n`;

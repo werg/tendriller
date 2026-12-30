@@ -29,6 +29,7 @@ import { putBlobDag } from '@chronolog/peer-session/kernel';
 import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chronolog/wasm-os/dist/wasi-package.js';
 import { checkPageSource } from './server/src/shell/page-check.ts';
 import { runPageShell } from './server/src/shell/run.ts';
+import { runCommandLine } from './server/src/mcp-commands.ts';
 import { shellRunLane } from './server/src/shell/lane.ts';
 
 const bytesOf = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -55,6 +56,21 @@ async function page(env, bytes, tools, image, lanes, name) {
   await createOsFromBytes(app, { name: 'dev', drive: 'vfs', shellWasmBytes, packages });
   return { app, open };
 }
+/** A line of the manage tool in the page's shell. The tools behind tendril are made up: page_check finds a fault. */
+async function commandLine(app, line) {
+  const called = [];
+  const answer = await runCommandLine('manage', { line }, {
+    page: { pageId: 'aaaaaaaaaaaa', applicationId: 'f'.repeat(64) },
+    schemaOf: () => ({ properties: { branch: { type: 'string' } } }),
+    call: async (tool, args) => {
+      called.push(args.branch === undefined ? tool : tool + ' ' + args.branch);
+      return { value: { ok: tool !== 'page_check' }, text: null };
+    },
+    fault: error => String(error?.message ?? error),
+    shell: input => runPageShell(app, { topic: 'os/dev', timeoutMs: 20_000, ...input }),
+  });
+  return { ...answer, called };
+}
 export default {
   async fetch(request, env) {
     const { shell, tools, image, runs, source, release, list } = await request.json();
@@ -71,7 +87,10 @@ export default {
       // As the engine does for each call: a new session, which has only what the log gives it
       if (options?.anew) { await at.app.close(); at.app = await at.open(); await at.app.sync(); }
       const app = at.app;
-      try { return await runPageShell(app, { topic: 'os/dev', cmd, keep: true, timeoutMs: 20_000, ...options }); }
+      try {
+        if (options?.line) return await commandLine(app, cmd);
+        return await runPageShell(app, { topic: 'os/dev', cmd, keep: true, timeoutMs: 20_000, ...options });
+      }
       catch (error) { return { error: String(error?.message ?? error), code: error?.code ?? null, stops: app.session.interruptedFolds.size }; }
     })));
     for (const at of Object.values(pages)) await (await at).app.close();
@@ -82,7 +101,7 @@ export default {
 `;
 
 interface PageCheck { ok: boolean; problems: { path: string; line?: number; code: string }[]; files?: { path: string }[] }
-interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number }
+interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number; called?: string[] }
 
 test('the runner has the programs of the image that a page gets, with their limits', () => {
   const { packages } = JSON.parse(readFileSync(join(root, 'node_modules/@chronolog/wasm-os-nixpkgs/preinstalled.json'), 'utf8')) as {
@@ -177,6 +196,41 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   );
   assert.equal(JSON.stringify(other).includes('secret-of-a'), false, JSON.stringify(other));
   assert.deepEqual([first?.stdout, second?.stdout], ['secret-of-a\n', '0\n']);
+
+  // A line that guards `page archive` behind a check which fails, as a shell would run it. Each: the line, the
+  // operations it reached, and its exit code.
+  const failing = 'tendril page check', archive = 'tendril page archive', show = 'tendril page show';
+  const guards: (readonly [line: string, called: string[], exitCode: number])[] = [
+    [`set -e; ${failing}; ${archive}`, ['page_check'], 1],
+    [`set -e\n${failing}\n${archive}`, ['page_check'], 1],
+    [`set -euo pipefail; ${failing} | cat; ${archive}`, ['page_check'], 1],
+    [`set -o pipefail; ${failing} | cat && ${archive}`, ['page_check'], 1],
+    [`set -e; ${show}; false; ${archive}`, ['describe_application'], 1],
+    [`set -e; ${show} | false; ${archive}`, ['describe_application'], 1],
+    [`set -e; ${failing} || false; ${archive}`, ['page_check'], 1],
+    [`set -e; ${failing} > /tmp/o; ${archive}`, ['page_check'], 1],
+    [`${failing} > /tmp/o && ${archive}`, ['page_check'], 1],
+    [`${archive} < /tmp/none`, [], 1],
+    // Where the shell would meet tendril, which it does not have, nothing of the line runs
+    [`! ${failing} && ${archive}`, [], 2],
+    [`if ${failing}; then echo; fi; ${archive}`, [], 2],
+    [`x=$(${failing}); ${archive}`, [], 2],
+    [`echo "$(${failing})"; ${archive}`, [], 2],
+    // Where only running it says so, the line ends there
+    [`command ${failing} || true; ${archive}`, [], 126],
+    // What a shell goes on after
+    [`set -e; ${show}; ${archive}`, ['describe_application', 'archive_page'], 0],
+    [`set -e; ${failing} || echo caught; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`set -e; ${failing} && echo yes; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`set -e; false && ${failing}; ${archive}`, ['archive_page'], 0],
+    [`set -e; ${failing} | cat; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`set -e; set +e; ${failing}; ${archive}`, ['page_check', 'archive_page'], 0],
+    [`set -e; ${show} > /tmp/o && ${archive}`, ['describe_application', 'archive_page'], 0],
+    // $? in the words of a command is what the one before it came to
+    [`${failing}; tendril page releases b$?`, ['page_check', 'page_releases b1'], 0],
+  ];
+  const guarded = await ask(...guards.map(([line]) => [['a', line, { line: true }] as const]));
+  assert.deepEqual(guarded.map(({ called, exitCode }, i) => [guards[i]![0], called, exitCode]), guards.map(guard => [...guard]), JSON.stringify(guarded));
 
   // What the runner cannot finish says so, nothing of it stays on the page, and others go on: more memory than one
   // program may have, and a page whose shell is another version than the runner's
