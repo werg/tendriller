@@ -24,7 +24,9 @@ export class ShellLineError extends Error {
 }
 
 interface Heredoc { readonly end: string; readonly tabs: boolean; readonly at: number }
-interface Stage { readonly start: number; end: number; bodies: string }
+/** The body of a here-document, and where in the line it stands. */
+interface Body { readonly from: number; readonly text: string }
+interface Stage { readonly start: number; end: number; readonly bodies: Body[] }
 interface Pipeline { readonly stages: Stage[]; before: '' | '&&' | '||' | ';'; end: number }
 
 const OPENS: Readonly<Record<string, string>> = { if: 'fi', for: 'done', while: 'done', until: 'done', select: 'done', case: 'esac', '{': '}' };
@@ -116,9 +118,12 @@ function pipelines(text: string): Pipeline[] {
   const all: Pipeline[] = [];
   const nested: string[] = [];
   let line: Pipeline | null = null, before: Pipeline['before'] = '', leads = true, documents: { doc: Heredoc; stage: Stage }[] = [];
+  // After a | the pipeline goes on, over newlines and comments, to its next command
+  let piping = false;
   const stage = (at: number): Stage => {
+    piping = false;
     if (line === null) all.push(line = { stages: [], before, end: at });
-    if (line.stages.length === 0 || line.stages.at(-1)!.end >= 0) line.stages.push({ start: at, end: -1, bodies: '' });
+    if (line.stages.length === 0 || line.stages.at(-1)!.end >= 0) line.stages.push({ start: at, end: -1, bodies: [] });
     return line.stages.at(-1)!;
   };
   const endStage = (at: number): void => { const last = line?.stages.at(-1); if (last && last.end < 0) last.end = at; };
@@ -128,6 +133,7 @@ function pipelines(text: string): Pipeline[] {
     // A line may break after && and ||, which then still hold
     if (line !== null || by !== ';') before = by;
     line = null;
+    piping = false;
   };
   let i = 0;
   while (i < text.length) {
@@ -142,9 +148,9 @@ function pipelines(text: string): Pipeline[] {
           after = stop < 0 ? text.length : stop + 1;
           found = (doc.tabs ? row.replace(/^\t+/u, '') : row) === doc.end;
         }
-        of.bodies += text.slice(from, after);
+        of.bodies.push({ from, text: text.slice(from, after) });
       }
-      if (top) {
+      if (top && !piping) {
         endLine(i, ';');
         if (documents.length > 0) all.at(-1)!.end = after;
       }
@@ -155,7 +161,8 @@ function pipelines(text: string): Pipeline[] {
     }
     if (two === '\\\n') { i += 2; continue; }
     if (/\s/u.test(char)) { i++; continue; }
-    if (char === '#' && (i === 0 || /[\s;&|(]/u.test(text[i - 1]!))) {
+    // # begins a comment where it begins a word: at the start, or after a blank or an operator
+    if (char === '#' && (i === 0 || WORD_END.test(text[i - 1]!))) {
       const end = text.indexOf('\n', i);
       i = end < 0 ? text.length : end;
       continue;
@@ -174,7 +181,10 @@ function pipelines(text: string): Pipeline[] {
       continue;
     }
     if (char === '|') {
-      if (top) endStage(i);
+      if (top) {
+        endStage(i);
+        piping = line !== null;
+      }
       leads = true;
       i += two === '|&' ? 2 : 1;
       continue;
@@ -206,7 +216,8 @@ function pipelines(text: string): Pipeline[] {
         i = to;
         continue;
       }
-      if (text[i + 1] === '(') { i = skipQuoted(text, i); leads = false; continue; }
+      // What follows a <(…) without a blank is part of its word
+      if (text[i + 1] === '(') { i = wordEnd(text, skipQuoted(text, i)); leads = false; continue; }
       i += /^(?:&>>|>>|>&|<&|<>|>\||&>)/u.exec(text.slice(i, i + 3))?.[0].length ?? 1;
       while (text[i] === ' ' || text[i] === '\t') i++;
       i = wordEnd(text, i);
@@ -222,6 +233,7 @@ function pipelines(text: string): Pipeline[] {
   }
   if (documents.length > 0) throw new ShellLineError(`The line has a here-document without its end, ${documents[0]!.doc.end}.`);
   if (nested.length > 0) throw new ShellLineError(`The line ends before its ${nested.at(-1)}.`);
+  if (piping) throw new ShellLineError('The line ends after a |.');
   endLine(text.length, ';');
   return all;
 }
@@ -252,8 +264,9 @@ function tendrilParts({ start, end, bodies }: Stage, line: string): ShellPart[] 
     words.push({ raw: text.slice(i, to), text: literal(text.slice(i, to)) });
     i = to;
   }
+  const read = bodies.map(body => body.text).join('');
   return [
-    ...(input ? [{ kind: 'shell' as const, text: `cat${input}${bodies ? `\n${bodies}` : ''}` }] : []),
+    ...(input ? [{ kind: 'shell' as const, text: `cat${input}${read ? `\n${read}` : ''}` }] : []),
     { kind: 'tendril', words, errors },
     ...(output ? [{ kind: 'shell' as const, text: `cat${output}` }] : []),
   ];
@@ -291,16 +304,20 @@ export function shellSteps(line: string): ShellStep[] {
     flush();
     chain = true;
     const parts: ShellPart[] = [];
-    let shell: { start: number; end: number; bodies: string } | null = null;
+    let shell: Stage | null = null;
     const flushShell = (): void => {
-      if (shell) parts.push({ kind: 'shell', text: line.slice(shell.start, shell.end).trim() + (shell.bodies ? `\n${shell.bodies}` : '') });
+      if (shell) {
+        // A body between two of these commands is in their text already
+        const { start, end } = shell, after = shell.bodies.filter(body => body.from >= end).map(body => body.text).join('');
+        parts.push({ kind: 'shell', text: line.slice(start, end).trim() + (after ? `\n${after}` : '') });
+      }
       shell = null;
     };
     for (const stage of at.stages) {
       if (isTendril(line.slice(stage.start, stage.end))) {
         flushShell();
         parts.push(...tendrilParts(stage, line));
-      } else shell = shell ? { start: shell.start, end: stage.end, bodies: shell.bodies + stage.bodies } : { start: stage.start, end: stage.end, bodies: stage.bodies };
+      } else shell = shell ? { start: shell.start, end: stage.end, bodies: [...shell.bodies, ...stage.bodies] } : stage;
     }
     flushShell();
     steps.push({ when: when(at), parts });
