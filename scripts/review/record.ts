@@ -130,15 +130,28 @@ export async function recordReview({
     if (video) recorded.push(page.video());
     client = await nativeHost({ origin: access.origin, token, cwd: project });
     const server = client.status.data.find((item) => item.name === 'tendriller_review');
-    assert(server && server.tools.tendril_guide && server.tools.call_application_command);
+    assert(server && server.tools.tendril_guide && server.tools.read && server.tools.change && server.tools.manage);
     report.checks.push('Static reviewer login, live OAuth consent, PKCE and native MCP discovery');
     await present('Selected service MCP connected', access.origin + '/mcp', { client: report.codex, authenticated: server.authStatus, tools: Object.keys(server.tools).sort() });
     const call = async (tool: string, arguments_: Record<string, unknown> = {}): Promise<ToolCallResult> => {
       const result = (await client!.call(tool, arguments_)) as unknown as ToolCallResult;
       report.checks.push(tool);
+      const stderr = typeof result?.structuredContent?.stderr === 'string' ? result.structuredContent.stderr : '';
+      const rawCode = result?.structuredContent?.code ?? (/\(([a-z0-9_]+)\)/u.exec(stderr)?.[1] ?? undefined);
       // Only the structured error code of a failed call, from a closed vocabulary.
-      mcpCode = result?.isError ? reviewMcpCode(result.structuredContent?.code) : undefined;
+      mcpCode = result?.isError || (typeof result?.structuredContent?.exitCode === 'number' && result.structuredContent.exitCode !== 0)
+        ? reviewMcpCode(rawCode) : undefined;
       return result;
+    };
+    const runLine = async (tool: 'read' | 'change', command: string, pageId: string | null | undefined = handle.id) => {
+      const result = await call(tool, pageId ? { command, page: pageId } : { command });
+      const sc = (result.structuredContent ?? {}) as { exitCode?: number; stdout?: string; stderr?: string };
+      const failed = Boolean(result.isError) || (typeof sc.exitCode === 'number' && sc.exitCode !== 0);
+      let parsed: Record<string, unknown> | undefined;
+      if (typeof sc.stdout === 'string' && sc.stdout.trim()) {
+        try { parsed = JSON.parse(sc.stdout) as Record<string, unknown>; } catch {}
+      }
+      return { result, failed, sc, parsed };
     };
     const app = { applicationId: handle.application.id };
     const positive = async (index: number, run: () => Promise<unknown>): Promise<void> => {
@@ -156,20 +169,22 @@ export async function recordReview({
       await present('Negative case ' + (index + 1), prompt, observation);
     };
     const query = async (): Promise<ChecklistItem[]> => {
-      const result = await call('query_application', { ...app, query: 'checklist', input: null });
-      assert(!result.isError);
-      return result.structuredContent.value as ChecklistItem[];
+      const { failed, parsed } = await runLine('read', 'tendril data query checklist');
+      assert(!failed && parsed);
+      return parsed.value as ChecklistItem[];
     };
     await positive(0, async () => {
-      const result = await call('list_tendrils');
-      const applications = result.structuredContent.applications as Array<{ applicationId: string }>;
+      const { failed, parsed } = await runLine('read', 'tendril page connected', undefined);
+      assert(!failed && parsed);
+      const applications = parsed.applications as Array<{ applicationId: string }>;
       assert(applications.some((item) => item.applicationId === app.applicationId));
       return { applications };
     });
     await positive(1, async () => {
-      const result = await call('describe_application', app);
-      assert(JSON.stringify(result.structuredContent).includes('completeItem'));
-      const value = result.structuredContent as {
+      const { failed, parsed } = await runLine('read', 'tendril page show');
+      assert(!failed && parsed);
+      assert(JSON.stringify(parsed).includes('completeItem'));
+      const value = parsed as {
         hostedParticipant: { handle: string; keyCustody: string };
         commands: Array<{ name: string }>;
         queries: Array<{ name: string }>;
@@ -208,24 +223,24 @@ export async function recordReview({
       writeFileSync(operationFile, JSON.stringify({ ...app, operationId }), { flag: 'wx', mode: 0o600, flush: true });
     }
     await positive(3, async () => {
-      const args = { ...app, command: 'completeItem', input: { id: 'check-labels' }, operationId };
-      const result = await call('call_application_command', args);
-      assert(!result.isError);
+      const cmd = `tendril data run completeItem '{"id":"check-labels"}' --operation-id ${operationId}`;
+      const { failed, parsed } = await runLine('change', cmd);
+      assert(!failed && parsed);
       const deadline = Date.now() + 20000;
       while (!(await query()).find((item) => item.id === 'check-labels')?.complete) {
         assert(Date.now() < deadline);
         await new Promise((done) => setTimeout(done, 200));
       }
-      assert(!(await call('call_application_command', args)).isError);
-      return { operationId, outcome: result.structuredContent.outcome, verified: await query(), exactRetryPreservedOperationId: true };
+      assert(!(await runLine('change', cmd)).failed);
+      return { operationId, outcome: parsed.outcome, verified: await query(), exactRetryPreservedOperationId: true };
     });
     await positive(4, async () => {
       const deadline = Date.now() + 20000;
       for (;;) {
         // The page log's settled commands on the checklist topic: the completion, once, despite the exact retry
-        const result = await call('read_application_events', { ...app, topics: ['checklist'] });
-        assert(!result.isError);
-        const rawEvents = (result.structuredContent.value as { events: ReviewEvent[] }).events;
+        const { failed, parsed } = await runLine('read', `tendril data events --topics '["checklist"]'`);
+        assert(!failed && parsed);
+        const rawEvents = (parsed.value as { events: ReviewEvent[] }).events;
         const events = rawEvents.filter((event) => event.command === 'completeItem' && event.input?.id === 'check-labels');
         if (events.length && events.every((event) => event.outcome !== 'pending')) {
           assert.equal(events.length, 1);
@@ -258,22 +273,22 @@ export async function recordReview({
     });
     const unchanged = await query();
     await negative(0, async () => {
-      const result = await call('call_application_command', { ...app, command: 'deleteAll', input: null, operationId: randomUUID() });
-      assert(result.isError);
-      return result.structuredContent;
+      const { failed, sc } = await runLine('change', `tendril data run deleteAll null --operation-id ${randomUUID()}`);
+      assert(failed);
+      return sc;
     });
     await negative(1, async () => {
-      const result = await call('describe_application', { applicationId: 'f'.repeat(64) });
-      assert(result.isError);
-      return result.structuredContent;
+      const { failed, sc } = await runLine('read', 'tendril page show', 'aaaaaaaaaaaa');
+      assert(failed);
+      return sc;
     });
     await negative(2, async () => {
       assert.deepEqual(await query(), unchanged);
       return { decision: 'Ask which item: Check labels or Check links?', requestedWriteSent: false, stateUnchanged: true };
     });
     check = 'malformed-input-rejected';
-    const invalid = await call('call_application_command', { ...app, command: 'completeItem', input: {}, operationId: randomUUID() });
-    assert(invalid.isError);
+    const invalid = await runLine('change', `tendril data run completeItem '{}' --operation-id ${randomUUID()}`);
+    assert(invalid.failed);
     report.checks.push('Additional server guard rejects malformed input before admission');
     check = 'state-unchanged-after-rejections';
     assert.deepEqual(await query(), unchanged);

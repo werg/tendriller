@@ -6,6 +6,9 @@ on:
       manifest_sha256:
         type: string
         required: true
+      full:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -20,6 +23,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     container: mcr.microsoft.com/playwright:v1.65.0-noble@sha256:f6fe3cf9a493670b9a20f33597a807262abb25c40c31839ba4ac1dbc51fe7366
+    env:
+      TENDRILLER_TEST_CACHE_FULL: ${{ inputs.full && '1' || '0' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,36 +32,70 @@ jobs:
           path: core
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE/core"
-      - uses: ./core/.github/actions/node-modules
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Compute incremental gate key
+        id: gate-key
+        working-directory: core
+        run: node scripts/ci-gate-cache.ts key sql-starter --extra playwright=f6fe3cf9a493
+      - name: Restore cached gate verdict
+        uses: actions/cache/restore@v6
+        with:
+          path: core/.cache/ci-gates/sql-starter.json
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.gate-key.outputs.key }}-
+      - name: Check cached gate verdict
+        id: gate
+        working-directory: core
+        run: node scripts/ci-gate-cache.ts check sql-starter .cache/ci-gates/sql-starter.json --extra playwright=f6fe3cf9a493
+      - if: steps.gate.outputs.hit != 'true'
+        uses: ./core/.github/actions/node-modules
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
           directory: core
       - name: Read the canonical public session pin
+        if: steps.gate.outputs.hit != 'true'
         id: session
         working-directory: core
         run: node scripts/session-pin.ts
-      - uses: actions/download-artifact@v8
+      - if: steps.gate.outputs.hit != 'true'
+        uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: core/dist
-      - run: node scripts/deployment-bundle.ts
+      - if: steps.gate.outputs.hit != 'true'
+        run: node scripts/deployment-bundle.ts
         working-directory: core
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
       - name: Install the pinned Chronolog session consumer
+        if: steps.gate.outputs.hit != 'true'
         working-directory: core
         run: |
           SESSION_ARCHIVE="$PWD/dist/$(node -p "require('./dist/manifest.json').artifacts.find(a => a.role === 'session').file")"
           npm install --prefix "$RUNNER_TEMP/consumer" --ignore-scripts "$SESSION_ARCHIVE"
       - name: Qualify actual signed SQL tutorial UI, enrollment, replication and reopen
+        if: steps.gate.outputs.hit != 'true'
         working-directory: core
         timeout-minutes: 6
         run: |
           export E2E_CHRONOLOG_CONSUMER="$RUNNER_TEMP/consumer"
           node node_modules/@playwright/test/cli.js test --config test/e2e/browser-sql-opening.playwright.config.ts sql-tutorial.spec.ts
+      - name: Record passing gate verdict
+        if: steps.gate.outputs.hit != 'true'
+        working-directory: core
+        run: node scripts/ci-gate-cache.ts write sql-starter .cache/ci-gates/sql-starter.json --extra playwright=f6fe3cf9a493
+      - name: Save gate verdict to cache
+        if: steps.gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: core/.cache/ci-gates/sql-starter.json
+          key: ${{ steps.gate-key.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && steps.gate.outputs.hit != 'true'
         with:
           name: sql-starter-qualification
           path: |
