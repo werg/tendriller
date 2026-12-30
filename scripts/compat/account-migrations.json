@@ -15,7 +15,8 @@
     "0058_open_oauth_clients.sql": "3e984298ba8c12bdf5bdfdcd1416166ffa1e4cdc4a480ec32812b62a7effd19d",
     "0060_oauth_client_registrations.sql": "debf1e6324533836e032aa451f760743306d179eb04683dd08a5e90b3fd8b05d",
     "0061_assistant_page_removals.sql": "900c8df0e9bc32cec26ea2c1cfd28b1b926efc93689cdea0c2d5dee914c3328f",
-    "0062_assistants_publish.sql": "ce2643c91c727f111ae7e884d471881bd8c352a94c5b7bdc9cc1a612fc08ef49"
+    "0062_assistants_publish.sql": "ce2643c91c727f111ae7e884d471881bd8c352a94c5b7bdc9cc1a612fc08ef49",
+    "0063_changing_includes_publishing.sql": "a3b2c1fc81d334cfcf0bb0334ac1abcc249fb5243ab50cf4e1da8ad6df0f086b"
   },
   "dropped": {}
 }

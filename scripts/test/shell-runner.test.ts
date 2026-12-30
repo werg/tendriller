@@ -247,7 +247,7 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   assert.equal(after?.stdout, 'after.txt\n', JSON.stringify(after));
   for (const answer of [old, later]) {
     assert.deepEqual([answer?.code, answer?.stops], ['needs_own_device', 0], JSON.stringify(answer));
-    assert.match(answer?.error ?? '', /opening the page once in a browser/u);
+    assert.match(answer?.error ?? '', /needs another program/u);
   }
 
   // The same Worker builds a page from its source
