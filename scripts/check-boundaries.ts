@@ -79,7 +79,7 @@ const lowerLayers = new Map<string, RegExp>([
 ]);
 const importSpecifier = /(?:\bfrom|\bimport\s*\(|\bimport|\brequire\s*\()\s*["']([^"']+)["']/g;
 const hostedMcpImports = new Set([
-  'server/src/release-log.ts', 'server/src/quickjs.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-page-reads.ts', 'server/src/mcp-programs.ts',
+  'server/src/release-log.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-page-reads.ts', 'server/src/mcp-programs.ts',
   'server/src/mcp-public.ts',
   'server/src/mcp-events.ts',
   'server/src/mcp-log-session.ts',

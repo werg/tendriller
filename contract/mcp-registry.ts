@@ -152,6 +152,9 @@ export const MCP_NON_REPEATABLE_TOOLS: Set<string> = new Set([
   'page_notebook_run',
   'desktop_notebook_run',
   'page_fork_and_test',
+  // A line may hold any of the above, and each run of it writes anew
+  'change',
+  'manage',
 ]);
 
 /**
