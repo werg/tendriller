@@ -192,7 +192,7 @@ export async function unsealHostConfigSecret(
   stored: string,
   context: string,
 ): Promise<string> {
-  if (!stored.startsWith(HOST_SECRET_PREFIX)) throw new HttpError(500, 'config_secret_unsealed', 'A stored OAuth config secret is not sealed; run scripts/reseal-oauth-secrets.mjs');
+  if (!stored.startsWith(HOST_SECRET_PREFIX)) throw new HttpError(500, 'config_secret_unsealed', 'A stored OAuth config secret is not sealed.');
   const material = hostKeyMaterial(env);
   const parts = stored.slice(HOST_SECRET_PREFIX.length).split(':');
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
