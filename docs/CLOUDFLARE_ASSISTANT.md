@@ -63,6 +63,11 @@ service access to the private topics included in that OAuth grant. The public
   It gets no such right when it only reads, when its owner chose the commands it may run, where several
   people confirm who owns or administers the page, or where the page has a role of its own named `publisher` with other rights. The sign-in screen says that changing includes publishing. A
   connection made before it said so (`may_publish = 0`) waits until its owner allows it at `/oauth/connections`.
+- **A new page** that an assistant made begins with its first `source_commit`, which has the page's `tendril.json`, or with
+  `tendril page start` (`server/src/hosted-page-log.ts`). The connection's device makes the page's log and hands it to the owner's account in
+  the log's first fact, with the keys sealed for the host's central access and the owner's Home. It gives the source and
+  the releases their programs, and is a writer from then on. The page's other topics get their programs, and the page
+  its shell, once its owner has it open. Where an account makes its new pages paranoid, their owner begins them.
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the signing seed with the token's key, opens the
   connection's session on the page's own log service in RAM
@@ -77,10 +82,9 @@ service access to the private topics included in that OAuth grant. The public
   account's devices from the log, which rotates the page key. Revoking the OAuth
   grant on `/connections` invalidates the token; also disconnect the page so the
   roster and key rotation follow.
-- **Not on the page log yet:** `query_as_of`, `propose_sql_branch`,
-  `audit_verifications` and the `source_*` tools are not advertised and answer
-  `mcp_tool_unported` / `source_unported`; run them on a local peer
-  (`tendril mcp-stdio`).
+- **Not on the page log yet:** `query_as_of`, `propose_sql_branch` and
+  `audit_verifications` are not advertised and answer `mcp_tool_unported`;
+  run them on a local peer (`tendril mcp-stdio`).
 
 ## Command tools (listed where the shell runs)
 
@@ -128,12 +132,6 @@ connection's raw read right, or raw write right to keep anything, as `page_vfs_r
 - **Templates:** `tendril page start notes` commits a template's files as the source of a page that has none yet, with its
   settings in `origin.json`. `tendril page templates` lists those that need nothing but their own source (`TEMPLATES`,
   `scripts/shell-programs.ts`). The CLI has the others.
-- **A new page** that an assistant made begins with that or its first `tendril source commit`, which has the page's `tendril.json`
-  (`server/src/hosted-page-log.ts`). The connection's device makes the page's log and hands it to the owner's account in
-  the log's first fact, with the keys sealed for the host's central access and the owner's Home. It gives the source and
-  the releases their programs, and is a writer that publishes from then on. So the page can be published before anybody
-  opened it. Its other topics get their programs, and the page its shell, once its owner has it open.
-  Where an account makes its new pages paranoid, their owner begins them.
 
 ## Guides and conversation delivery
 

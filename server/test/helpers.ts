@@ -173,6 +173,28 @@ export function inDO<R>(id: string, fn: (t: Tendril) => R | Promise<R>): Promise
   return runInDurableObject(stub(id), (inst: Tendril) => fn(inst));
 }
 
+/**
+ * The page's next write of its log's id to the accounts database fails, as D1 now and then does; the
+ * log is there by then. Answers the undo.
+ */
+export async function failLogIdWrite(id: string): Promise<() => Promise<void>> {
+  let undo: (t: Tendril) => void = () => {};
+  await inDO(id, t => {
+    const db = t.env.ACCOUNTS!;
+    let failed = false;
+    t.env.ACCOUNTS = new Proxy(db, { get(target, property) {
+      if (property === 'prepare') return (sql: string) => {
+        if (!failed && sql.startsWith('UPDATE tendrils SET log_id=?')) { failed = true; throw new Error('D1_ERROR: injected'); }
+        return target.prepare(sql);
+      };
+      const value = Reflect.get(target, property, target) as unknown;
+      return typeof value === 'function' ? value.bind(target) : value;
+    } });
+    undo = at => { at.env.ACCOUNTS = db; };
+  });
+  return () => inDO(id, t => { undo(t); });
+}
+
 /** Moves the tendril's clock forward. */
 export function advance(id: string, ms: number): Promise<void> {
   return inDO(id, (t) => {

@@ -1,0 +1,15 @@
+{
+  "slug": "2026-12-30-assistants-begin-pages",
+  "date": "2026-12-30",
+  "category": "feature",
+  "core_version": "0.3.0-rc.17",
+  "title": "Correction: assistants cannot run a shell or publish over MCP",
+  "summary": "A page that an assistant made with `create_page` begins with its first `source_commit`. `/mcp` offers no shell and no tool that publishes a page: an earlier notice that said so was wrong.",
+  "body": "This replaces the notice “Assistants work in a page’s shell, and publish it” of 2026-12-29. `/mcp` does not offer what it described: the tools `read`, `change` and `manage` are not listed, so an assistant there has no `tendril page publish`, `page check`, `page rollback` or page template.\n\nWhat changed:\n\n- A page that an assistant made with `create_page` begins with its first `source_commit`, whose `patch` has the page’s `tendril.json`. Where the account makes new pages paranoid, the owner begins them.\n- The sign-in screen says that an assistant which may change a page may publish it, and one connected before can be allowed that at `/oauth/connections`. No tool that `/mcp` lists publishes a release.",
+  "docs_url": "/docs/CLOUDFLARE_ASSISTANT.md",
+  "supersedes": "2026-12-29-assistants-publish-pages",
+  "broadcast": true,
+  "severity": "info",
+  "audiences": ["agents", "mcp"],
+  "expires_after_days": 30
+}

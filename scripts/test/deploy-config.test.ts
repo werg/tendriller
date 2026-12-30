@@ -213,6 +213,8 @@ test('each deployed Worker binds a shell runner of its own, which is deployed be
     assert.deepEqual(config.services, [{ binding: 'SHELL_RUNNER', service, entrypoint: 'ShellRunner' }]);
     const runner = workflow.indexOf(`wrangler deploy --config server/wrangler.shell.jsonc --name ${service}\n`), worker = workflow.indexOf(`wrangler deploy --config server/wrangler.${stage}.deploy.jsonc`);
     assert.ok(runner > 0 && runner < worker, `${stage}: the workflow deploys the shell runner first`);
-    assert.ok(deploy.includes(`shell: '${service}'`), `${stage}: scripts/deploy.ts deploys the shell runner`);
   }
+  // scripts/deploy.ts takes its name from the configuration that it deploys
+  const named = deploy.indexOf("binding === 'SHELL_RUNNER'"), runner = deploy.indexOf("'server/wrangler.shell.jsonc', '--name', shell]"), worker = deploy.indexOf('  target.deployConfig,\n');
+  assert.ok(named > 0 && named < runner && runner < worker, 'scripts/deploy.ts deploys the shell runner first');
 });
