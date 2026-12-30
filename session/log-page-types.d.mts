@@ -145,7 +145,6 @@ export interface OpenLogPageOptions {
   /** Where Home's delegation and the roster are read from (default: the page origin's routes). */
   readonly homeSource?: LogServiceApi;
   readonly rosterSource?: LogServiceApi;
-  readonly sandbox?: OpenLogApplicationOptions['sandbox'];
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly syncIntervalMs?: number;

@@ -3,9 +3,9 @@
 // one definition of a publication file's hash on both sides. A regression here broke every
 // first-app deploy.
 import { describe, expect, it } from 'vitest';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { bytesToHex } from '@chronolog/peer-session';
-import { computeBlobDagHash, QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { computeBlobDagHash } from '@chronolog/peer-session/kernel';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
@@ -19,8 +19,7 @@ async function openPageLog(h: Handle) {
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account! });
-  return LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+  return LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
 }
 
 const uploadAssets = (h: Handle, assets: readonly { hash: string; bytes: string; type: string }[]) => req(`${h.page_url}_tendril/log/assets`, {
