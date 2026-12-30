@@ -9,9 +9,10 @@ import type { ReleaseBase } from './shell/page-publish.ts';
 import type { Tendril } from './tendril';
 
 /** The page's host routes that a publication uses, for `accountId`, the page's owner. */
-export const publishingHost = (t: Tendril, accountId: string): PageHostRequest => async (path, { method = 'GET', body } = {}) => {
+export const publishingHost = (t: Tendril, accountId: string, admit?: () => Promise<void>): PageHostRequest => async (path, { method = 'GET', body } = {}) => {
   if (path === '/log/page') return { logId: pageLogId(t) };
   if (path !== '/log/assets') throw new HttpError(404, 'not_found');
+  if (admit && isPlainObject(body) && Array.isArray(body.assets)) await admit();
   const answer = await handleLogAssets(t, new Request(`https://tendril.internal${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), accountPrincipal(accountId));
   return answer.json();
 };

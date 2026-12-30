@@ -562,14 +562,20 @@ describe('a private page that follows its owner’s Home', () => {
     await page.app.sync();
     expect((await publish({ branch: 'alice' })).error).toContain('publish_not_permitted');
 
-    // Withdrawn, the branch counts from 1 again: the number names what has it now
+    // Withdrawn and published again, the numbers go on: each release has its own
     expect(await unpublishPrivateRelease(page.app, { branch: 'main' })).toMatchObject({ unpublished: true });
     await commit('two');
     const two = await publish({ passive: true });
     expect(two.error).toBeNull();
     await commit('three');
     expect((await publish()).value).toMatchObject({ ok: true });
-    expect((await a.tool('page_rollback', { applicationId, revision: 1 })).value).toMatchObject({ from: 1, treeRoot: two.value.treeRoot });
+    const numbered = async () => {
+      const { serving, releases } = (await a.tool('page_releases', { applicationId })).value as { serving: number | null; releases: { revision: number }[] };
+      return [serving, releases.map(release => release.revision)];
+    };
+    expect(await numbered()).toEqual([3, [3, 2, 1]]);
+    expect((await a.tool('page_rollback', { applicationId, revision: 2 })).value).toMatchObject({ from: 2, treeRoot: two.value.treeRoot });
+    expect(await numbered()).toEqual([4, [4, 3, 2, 1]]);
 
     // Taken back while the page was building
     await commit('four');
@@ -585,6 +591,127 @@ describe('a private page that follows its owner’s Home', () => {
     expect((await publish()).error).toContain('authorization_revoked');
     await page.app.sync();
     expect(readPrivateReleases(page.app).default!.branches.main!.revision).toBe(before);
+    await close(page); await close(home);
+  });
+
+  it('states nothing for an assistant whose right was taken back while the call ran', { timeout: 200_000 }, async () => {
+    const { p, owner, home, page: made } = await homeAndPage(), applicationId = await appId(p);
+    await close(made);
+    const page = await open(await enter(p, owner), { store: made.store, builtins: isolateBuiltins() });
+    await page.background;
+    await configured(p.id);
+    await buildsIn(p.id);
+    await stateNotes(page, p);
+    await (pageOwnerExtensions(page.app).methods as unknown as Record<string, () => Promise<unknown>>)['source.init']!();
+    const a = await connect(owner, 'all');
+    await home.home['homeAssistants.letIn']!();
+    const commit = committer(a, applicationId);
+    // With a file for everyone to read, so each publication uploads one
+    const next = (word: string) => commit(word, 'main', { 'logo.txt': word, 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', publication: { publicAssets: ['logo.txt'] } }) });
+    await next('one');
+    await home.home['homeAssistants.letIn']!();
+    expect((await a.tool('page_publish', { applicationId, passive: true })).error).toBeNull();
+    const released = async () => { await page.app.sync(); return [page.app.releases().main!.treeRoot, readPrivateReleases(page.app).default!.branches.main!.revision]; };
+    const revoke = () => env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET revoked_at=? WHERE id=?').bind(Date.now(), a.grant).run();
+    const restoreGrant = () => env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET revoked_at=NULL WHERE id=?').bind(a.grant).run();
+
+    // Taken back while the files of the release were on their way
+    for (const [label, takeBack, restore] of [
+      ['connection-changed',
+        () => inDO(p.id, t => { t.db.run('UPDATE mcp_connections SET updated_at=updated_at+1 WHERE grant_id=?', a.grant); }),
+        async () => {}],
+      ['grant-revoked', revoke, restoreGrant],
+    ] as const) {
+      await next(label);
+      const before = await released();
+      let taken = false;
+      const files = await inDO(p.id, t => {
+        const at = t.env.FILES;
+        t.env.FILES = new Proxy(at, { get: (bucket, key) => {
+          const value = Reflect.get(bucket, key) as unknown;
+          if (typeof value !== 'function') return value;
+          if (key !== 'put') return value.bind(bucket);
+          return async (name: string, ...rest: unknown[]) => {
+            if (!taken && !name.includes('log-store')) { taken = true; await takeBack(); }
+            return (value as (...given: unknown[]) => unknown).call(bucket, name, ...rest);
+          };
+        } });
+        return at;
+      });
+      expect((await a.tool('page_publish', { applicationId })).error).toContain('authorization_revoked');
+      await inDO(p.id, t => { t.env.FILES = files; });
+      await restore();
+      expect([taken, await released()]).toEqual([true, before]);
+      // And with the right back, the same publication goes out
+      expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
+      expect((await released())[1]).toBe((before[1] as number) + 1);
+    }
+
+    // Any tool that writes: revoked just after the call was let in
+    const add = (text: string) => a.tool('call_application_command', { applicationId, command: 'addNote', input: { text }, operationId: crypto.randomUUID() });
+    expect((await add('before')).error).toBeNull();
+    let revoked = false;
+    const database = await inDO(p.id, t => {
+      const at = t.env.ACCOUNTS;
+      const then = (statement: D1PreparedStatement): D1PreparedStatement => ({
+        bind: (...values: unknown[]) => then(statement.bind(...values)),
+        first: async (...given: []) => {
+          const row = await statement.first(...given);
+          if (!revoked) { revoked = true; await revoke(); }
+          return row;
+        },
+      }) as D1PreparedStatement;
+      t.env.ACCOUNTS = new Proxy(at, { get: (db, key) => key === 'prepare'
+        ? (sql: string) => sql.includes('FROM integration_oauth_grants g JOIN accounts') ? then(db.prepare(sql)) : db.prepare(sql)
+        : typeof Reflect.get(db, key) === 'function' ? (Reflect.get(db, key) as (...given: unknown[]) => unknown).bind(db) : Reflect.get(db, key) });
+      return at;
+    });
+    expect((await add('after')).error).toContain('authorization_revoked');
+    await inDO(p.id, t => { t.env.ACCOUNTS = database; });
+    await restoreGrant();
+    await page.app.sync();
+    expect([revoked, texts(page).filter(text => text === 'before' || text === 'after')]).toEqual([true, ['before']]);
+    await close(page); await close(home);
+  });
+
+  it('puts nothing for everyone on a private page from a first publication of another branch than main', { timeout: 200_000 }, async () => {
+    const { p, owner, home, page: made } = await homeAndPage(), applicationId = await appId(p);
+    await close(made);
+    const page = await open(await enter(p, owner), { store: made.store, builtins: isolateBuiltins() });
+    await page.background;
+    await configured(p.id);
+    await buildsIn(p.id);
+    await stateNotes(page, p);
+    await (pageOwnerExtensions(page.app).methods as unknown as Record<string, () => Promise<unknown>>)['source.init']!();
+    const a = await connect(owner, 'all');
+    await home.home['homeAssistants.letIn']!();
+    const commit = committer(a, applicationId);
+    const manifest = (more: object = {}) => ({ 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', ...more }), 'teaser.txt': 'unannounced' });
+    const declared = { publication: { publicAssets: ['teaser.txt'], publicBranding: { title: 'Launch' } } };
+    await commit('draft', 'preview', manifest({ ...declared, configuration: { color: 'red' } }));
+    await home.home['homeAssistants.letIn']!();
+    expect((await a.tool('page_publish', { applicationId, branch: 'preview' })).error).toBeNull();
+    const shared = async () => {
+      await page.app.sync();
+      const files = page.app.releases().main!.files;
+      const text = async (path: string) => (await storedFileImmutable(env, p.id, files[path]!.hash, { sha256: files[path]!.hash, expectedBytes: files[path]!.size }))!.text();
+      return [Object.keys(files).includes('teaser.txt'), /<title>Launch</u.test(await text('index.html')), (JSON.parse(await text('configuration.json')) as { color?: string }).color];
+    };
+    // The shell that preview is opened with, and nothing of its draft beside it (assets, branding or configuration): that is in the preview's own release
+    expect(await shared()).toEqual([false, false, undefined]);
+    expect((await capturePrivateReleases(page.app)).releases.flatMap(release => release.files.map(file => file.path))).toContain('teaser.txt');
+
+    // main's first release puts its own shell there, though it declares nothing for everyone: its settings, not the draft's
+    await commit('one', 'main', manifest({ configuration: { color: 'green' } }));
+    expect((await a.tool('page_publish', { applicationId, passive: true })).error).toBeNull();
+    expect(await shared()).toEqual([false, false, 'green']);
+    await commit('two', 'main', manifest({ ...declared, configuration: { color: 'green' } }));
+    expect((await a.tool('page_publish', { applicationId })).error).toBeNull();
+    expect(await shared()).toEqual([true, true, 'green']);
+    // Removing public assets and branding, or changing configuration, updates the shell on main
+    await commit('three', 'main', manifest({ configuration: { color: 'blue' } }));
+    expect((await a.tool('page_publish', { applicationId })).error).toBeNull();
+    expect(await shared()).toEqual([false, false, 'blue']);
     await close(page); await close(home);
   });
 

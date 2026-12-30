@@ -506,7 +506,7 @@ export async function buildWorkspacePage(
   if (sandbox !== false && usePortableBuild(plan)) {
     if (target.encrypted) {
       const { writePageOutput, pageStartupReport } = await import('./page-config.ts');
-      const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan: plan as BundlePlan, context: page, paranoid: false, signal }));
+      const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan: plan as BundlePlan, context: page, paranoid: false, branch: target.branch, signal }));
       await writePageOutput(plan.source.output, built.publicFiles);
       return {
         built: plan.source.output,
@@ -533,7 +533,7 @@ export async function buildWorkspacePage(
   }
   if (target.encrypted) {
     const { writePageOutput, pageStartupReport } = await import('./page-config.ts');
-    const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan: plan as BundlePlan, context: page, paranoid: false, signal }));
+    const built = await traceSpan('build:portable-encrypted', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan: plan as BundlePlan, context: page, paranoid: false, branch: target.branch, signal }));
     await writePageOutput(plan.source.output, built.publicFiles);
     return {
       built: plan.source.output,
@@ -1115,7 +1115,7 @@ async function publishEncryptedPlan(
     const sandboxed = await tryInLogSandboxBuild({ session, plan, commitFiles, requireSandbox: sandbox === true });
     if (sandboxed) {
       const { packageEncryptedPlanBuild } = await import('./sandbox-build.ts');
-      built = await packageEncryptedPlanBuild(plan as BundlePlan, sandboxed.built, { commitFiles, paranoid });
+      built = await packageEncryptedPlanBuild(plan as BundlePlan, sandboxed.built, { commitFiles, paranoid, branch });
       inLog = true;
     }
   }
@@ -1131,6 +1131,7 @@ async function publishEncryptedPlan(
         ? new Map([...commitFiles].map(([p, v]) => [p, v instanceof Uint8Array ? v : v.bytes]))
         : undefined,
       paranoid,
+      branch,
     });
   }
   const existingReleases = typeof session.releases === 'function'
