@@ -88,11 +88,16 @@ test('two authenticated native clients share one signer, isolate identical local
   assert.deepEqual((await notes(second.session)).map(n => n.text).sort(), ['planned', 'reviewed']);
   await first.detach();
   assert.equal((await (await second.session.operations.get('same-local-id'))!.inspect()).operationId, b.operationId);
+  // A command of a batch goes by the same names, so its write is found again
+  const batch = await (second.session as unknown as { extensions: { call(name: string, args: unknown[]): Promise<{ results: { operationId: string }[] }> } }).extensions
+    .call('tendril.write', ['call_application_commands_batch', { commands: [{ command: 'add', input: 'in a batch', operationId: 'of-a-batch' }] }]);
+  assert.equal(batch.results[0]?.operationId, second.session.scopeOperationId('of-a-batch'));
+  assert.equal((await (await second.session.operations.get('of-a-batch'))!.inspect()).stored, true);
   await second.detach(); await supervisor.close();
   supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner });
   const returning = await f.attach(firstKey); t.after(() => returning.detach());
   assert.equal((await (await returning.session.operations.get('same-local-id'))!.inspect()).operationId, a.operationId);
-  assert.equal((await notes(returning.session)).length, 2);
+  assert.equal((await notes(returning.session)).length, 3);
 });
 
 test('two actual terminal processes attach without reopening storage and retain independent operation namespaces', { timeout: 30_000 }, async t => {

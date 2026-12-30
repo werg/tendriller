@@ -14,6 +14,7 @@ import {
   proposalBranchId,
 } from '../../docs/tutorial/shared/helpers/customize-panel.ts';
 import { resolveEncryptedBranch } from '../../contract/private-publication.ts';
+import { createSourceRepo } from '../../contract/source.ts';
 import type { PrivateReleasesState } from '../../contract/private-publication.ts';
 import { dispatchSandboxMcpTool, isSandboxMcpTool, sandboxMcpToolAccess } from '../../contract/sandbox-mcp.ts';
 import type { runSourceCheck } from '../../contract/sandbox-tools.ts';
@@ -80,6 +81,31 @@ test('unit helpers: diffSqlSchemas, personalBranchName, proposalBranchId, and sh
   assert.equal(resolveEncryptedBranch({ publicationsByGroup, selfInviteId: 'b'.repeat(64), selfPublicKey: 'a'.repeat(64) })?.branch, 'byPk');
   assert.equal(resolveEncryptedBranch({ publicationsByGroup, selfPublicKey: 'a'.repeat(64), selfAccountId: 'acc_1' })?.branch, 'byAccount');
   assert.equal(resolveEncryptedBranch({ publicationsByGroup, selfAccountId: 'acc_1', fragmentBranch: 'main' })?.branch, 'main');
+  // A group's people get its newest release, or the branch it was given as its default
+  const board = { branches: { main: mkRec('main', 200), preview: mkRec('preview', 201) } };
+  const withGroup = (state: object) => ({ ...pubs, board: state }) as unknown as typeof publicationsByGroup;
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: withGroup(board) })?.branch, 'preview');
+  assert.equal(resolveEncryptedBranch({ publicationsByGroup: withGroup({ ...board, defaultBranch: 'main' }) })?.branch, 'main');
+});
+
+test('a target is routed in one private group at most, and clearing it finds that group', async () => {
+  const record = { current: { files: [] }, revision: 1 };
+  const groups: Record<string, { branches: object; routes: Record<string, string> }> = {
+    default: { branches: { main: record }, routes: { 'account:ada': 'main' } }, board: { branches: { draft: record }, routes: {} },
+  };
+  const repo = createSourceRepo({ content: {}, query: async () => null, extensions: { call: async (name: string, [asked]: [{ target: string; branch: string | null; group: string }]) => {
+    if (name === 'source.meta') return { log: true, privateLog: true };
+    if (name === 'branches.list') return { branches: [] };
+    if (name === 'privatePub.list') return { publicationsByGroup: groups };
+    assert.equal(name, 'privatePub.route');
+    if (asked.branch === null) delete groups[asked.group]!.routes[asked.target];
+    else groups[asked.group]!.routes[asked.target] = asked.branch;
+    return asked;
+  } } } as unknown as Parameters<typeof createSourceRepo>[0]);
+  await repo.route('account:ada', 'draft');
+  assert.deepEqual([groups.default!.routes, groups.board!.routes], [{}, { 'account:ada': 'draft' }]);
+  await repo.route('account:ada', null);
+  assert.deepEqual([groups.default!.routes, groups.board!.routes], [{}, {}]);
 });
 
 test('wasm-page-build byte-budget + CAS-ref staging compiles >160 KiB files with zero ATOMIC_FACT_ROLLED_BACK', { timeout: 60_000 }, async () => {
