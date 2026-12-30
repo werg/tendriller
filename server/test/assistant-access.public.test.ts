@@ -697,6 +697,43 @@ describe('a private page that follows its owner’s Home', () => {
     await close(page); await close(home);
   });
 
+  it('puts nothing for everyone on a private page from a first publication of another branch than main', { timeout: 200_000 }, async () => {
+    const { p, owner, home, page: made } = await homeAndPage(), applicationId = await appId(p);
+    await close(made);
+    const page = await open(await enter(p, owner), { store: made.store, builtins: isolateBuiltins() });
+    await page.background;
+    await configured(p.id);
+    await buildsIn(p.id);
+    await stateNotes(page, p);
+    await (pageOwnerExtensions(page.app).methods as unknown as Record<string, () => Promise<unknown>>)['source.init']!();
+    const a = await connect(owner, 'all');
+    await home.home['homeAssistants.letIn']!();
+    const commit = committer(a, applicationId);
+    const manifest = (more: object = {}) => ({ 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', ...more }), 'teaser.txt': 'unannounced' });
+    const declared = { publication: { publicAssets: ['teaser.txt'], publicBranding: { title: 'Launch' } } };
+    await commit('draft', 'preview', manifest({ ...declared, configuration: { color: 'red' } }));
+    await home.home['homeAssistants.letIn']!();
+    expect((await a.tool('page_publish', { applicationId, branch: 'preview' })).error).toBeNull();
+    const shared = async () => {
+      await page.app.sync();
+      const files = page.app.releases().main!.files;
+      const text = async (path: string) => (await storedFileImmutable(env, p.id, files[path]!.hash, { sha256: files[path]!.hash, expectedBytes: files[path]!.size }))!.text();
+      return [Object.keys(files).includes('teaser.txt'), /<title>Launch</u.test(await text('index.html')), (JSON.parse(await text('configuration.json')) as { color?: string }).color];
+    };
+    // The shell that preview is opened with, and nothing of its draft beside it: that is in the preview's own release
+    expect(await shared()).toEqual([false, false, 'red']);
+    expect((await capturePrivateReleases(page.app)).releases.flatMap(release => release.files.map(file => file.path))).toContain('teaser.txt');
+
+    // main's first release puts its own shell there, though it declares nothing for everyone: its settings, not the draft's
+    await commit('one', 'main', manifest({ configuration: { color: 'green' } }));
+    expect((await a.tool('page_publish', { applicationId, passive: true })).error).toBeNull();
+    expect(await shared()).toEqual([false, false, 'green']);
+    await commit('two', 'main', manifest({ ...declared, configuration: { color: 'green' } }));
+    expect((await a.tool('page_publish', { applicationId })).error).toBeNull();
+    expect(await shared()).toEqual([true, true, 'green']);
+    await close(page); await close(home);
+  });
+
   it('it exports the page’s data, tries a command without running it, and sends the open page a live message', { timeout: 120_000 }, async () => {
     const { p, owner, home, page } = await homeAndPage();
     await configured(p.id);

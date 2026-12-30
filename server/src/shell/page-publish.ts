@@ -160,7 +160,8 @@ export async function buildRelease(runner: ShellRunnerBinding, source: PageSourc
   assertNoLinkKey(page.entries ?? [], as.linkKey);
   return { ok: true, problems: [], release: {
     built: page, configuration, params, pageName: as.name, publication: manifest.publication, sourceCommit: source.commitSha,
-    skipPublicShell: base.hasShell && Object.keys(manifest.publication).length === 0,
+    // main's first release puts its own shell, over one that another branch's publication put there
+    skipPublicShell: !base.first && base.hasShell && Object.keys(manifest.publication).length === 0,
   } };
 }
 
