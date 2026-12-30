@@ -3,7 +3,7 @@
 // background; a new device syncs before it returns; housekeeping that fails is reported.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogApplicationSession, LogSession, MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
+import { LogApplicationSession, LogSession, MemoryBytesStore, createBuiltinRuntime, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { onTimeline } from '../../session/timeline.ts';
 import type { PageStepFailure } from '../../session/log-page.ts';
@@ -94,6 +94,42 @@ test('a returning visitor without an account opens a public page without the log
   assert.deepEqual(await again.background, { failures: [] });
   assert.deepEqual((again.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept', 'later']);
   for (const s of [again, owner]) await s.app.close();
+});
+
+test('a first visitor sees the log as its first answer has it, and what came since follows', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const opened = { base: BASE, imports, topics, privateLog: false, builtins };
+  const owner = await openLogPage({ ...opened, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner'), syncIntervalMs: 0 });
+  assert.deepEqual(await owner.background, { failures: [] });
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
+  // Somebody writes while the first answer is on its way, and the service is slow to say more
+  const asVisitor = host.fetchAs(null);
+  let goOn!: () => void;
+  const more = new Promise<void>(resolve => { goOn = resolve; });
+  const slow: typeof globalThis.fetch = async (input, init) => {
+    const path = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname;
+    if (/\/(?:newsSince|pullAfter)$/u.test(path)) await more;
+    const answer = await asVisitor(input, init);
+    if (path.endsWith('/boot')) await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'later' } })).finalized();
+    return answer;
+  };
+  // The stream of changes opens with the page: whoever hears it asks at once what it missed before
+  class Stream extends EventTarget {
+    readyState = 0;
+    constructor() { super(); setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); }, 0); }
+    send() { this.dispatchEvent(new MessageEvent('message', { data: encodeLogWire({ ring: 'ring', cursor: 0, signals: [] }) })); }
+    close() { this.readyState = 3; }
+  }
+  const opening = openLogPage({ ...opened, store: new MemoryBytesStore(), fetch: slow, signals: Stream as unknown as typeof WebSocket });
+  assert.equal(await settle(opening, 20_000), 'opened', 'the first answer is enough');
+  const visit = await opening;
+  assert.deepEqual((visit.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept']);
+  goOn();
+  assert.deepEqual(await visit.background, { failures: [] });
+  await visit.app.sync();
+  assert.deepEqual((visit.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept', 'later']);
+  for (const s of [visit, owner]) await s.app.close();
 });
 
 test('a new device syncs and joins before the open returns', { timeout: 120_000 }, async () => {
