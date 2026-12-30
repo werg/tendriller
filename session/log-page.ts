@@ -726,7 +726,7 @@ export function watchAccountRoles(
 export async function openLogPage({
   base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
-  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
+  homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints, onPictures,
   deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, beforeOpen, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
 }: OpenLogPageOptions): Promise<OpenedLogPage> {
   // Whom this device believes about machine runs (`chronolog:derive`)
@@ -787,6 +787,7 @@ export async function openLogPage({
     ...(prefetch !== undefined ? { prefetch } : {}),
     ...(residentTopics !== undefined && { residentTopics }),
     ...(idlePrefetch !== undefined ? { idlePrefetch } : {}),
+    ...(onPictures ? { onPictures } : {}),
     ...(derive ? { derive } : {}),
     ...(compute === 'audit'
       ? { checkpoints: { trust: 'none' as const, publishEvery: 0 } }

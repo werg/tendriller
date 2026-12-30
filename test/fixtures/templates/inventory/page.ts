@@ -3,7 +3,7 @@ import { mountDiagnosticsPanel, registerLifecycleFlush } from '@tendriller/kit/h
 import { mountDevTelemetry } from '@tendriller/kit/helpers/dev-telemetry';
 import { createOperationView } from '@tendriller/kit/helpers/operation-view';
 import { openBrowserOwner, type BrowserPageSession } from '@tendriller/core/browser-owner';
-import { createLiveView, createViewStore, createApplicationBackend, isSigningPublicKeyHex, applicationCommand } from '@chronolog/peer-session/browser';
+import { createViewStore, createApplicationBackend, isSigningPublicKeyHex, applicationCommand } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { createSubmissionState, type SubmissionAdmissionState } from '@tendriller/kit/helpers/submission-state';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
@@ -12,7 +12,9 @@ import { listUnresolvedConflicts, resolveConflictEntry } from '@tendriller/kit/u
 import { renderProposalCard } from '@tendriller/kit/ui/proposal-card';
 import { mountPageRecovery } from '@tendriller/kit/ui/trusted-contacts';
 import { definition, deriveInventory } from './domain.ts';
-import { currentSnapshotReads, liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import type { LogReadView } from '@chronolog/peer-session';
+import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { currentSnapshotReads, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
@@ -107,7 +109,6 @@ const profileId = browserProfileId(configuration.applicationId);
 // Drafts and retained intents; every write is a no-op once a removal wipe starts.
 const { storage, viewId } = openPageStorage({ profileId });
 const local = createViewStore({ storage, applicationId: configuration.applicationId, profileId, viewId });
-const viewKey = liveViewKey('inventory');
 const read = <T,>(key: string, fallback: T): T => { try { return (local.readDraft(key) as T | null | undefined) ?? fallback; } catch { return fallback; } };
 const save = (key: string, value: unknown): void => { try { local.writeDraft(value, key); } catch { toast('Couldn’t keep your draft on this device. Finish this change before leaving.', { tone: 'danger' }); } };
 const intents = read<Record<string, PendingIntent>>('intents', {});
@@ -603,8 +604,18 @@ $('#sql-grant')!.addEventListener('click', () => {
 });
 renderOutbox();
 
-// Stale-while-revalidate first paint: this device's last snapshot, before the Worker opens.
-void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) try { render(saved as InventorySnapshot); } catch { /* repainted by the live view */ } });
+const onViewError = (error: unknown): void => {
+  stale = true; viewError.hidden = false;
+  viewError.replaceChildren(icon('alert'), el('p', 'Couldn’t refresh the inventory. What you see may be out of date; you can keep making changes.', el('small', (error as Error)?.message ?? String(error))),
+    el('button.ds-btn.sm.secondary', { type: 'button', onclick: () => void live?.refresh() }, icon('refresh'), 'Try again'));
+  shell.setSubtitle(snapshot ? `${snapshot.value.stock.length} bins · not current` : 'Not loaded yet');
+  if (!snapshot) collection.setItems([]);
+};
+// The first paint, before the Worker opens: from the picture this device kept or the page's signers published
+const pageView = createPageView(profileId, deriveInventory as unknown as (view: LogReadView) => Promise<InventoryValue>, {
+  render: next => render(next as InventorySnapshot), watchTopics: ['inventory'], onError: onViewError,
+});
+live = pageView.live;
 try {
   attachment = await openBrowserOwner({
     workerUrl: new URL('./worker.mjs', import.meta.url), profileId, applicationId: configuration.applicationId, configuration,
@@ -647,16 +658,8 @@ try {
   devices = mountDevices({ root: $('#devices'), session, pageUrl: configuration.page_url, storage, configuration, onAttention: () => { if (!document.querySelector('dialog[open] #devices')) { autoOpenedDevices = true; system.open('devices'); } },
     onAttentionEnd: () => { if (autoOpenedDevices && document.querySelector('dialog[open] #devices')) { autoOpenedDevices = false; system.close(); } } });
   pageForks = mountPageForks({ root: $('#forks'), session, configuration: configuration as Parameters<typeof mountPageForks>[0]['configuration'] });
-  const onViewError = (error: unknown): void => {
-    stale = true; viewError.hidden = false;
-    viewError.replaceChildren(icon('alert'), el('p', 'Couldn’t refresh the inventory. What you see may be out of date; you can keep making changes.', el('small', (error as Error)?.message ?? String(error))),
-      el('button.ds-btn.sm.secondary', { type: 'button', onclick: () => void live?.refresh() }, icon('refresh'), 'Try again'));
-    shell.setSubtitle(snapshot ? `${snapshot.value.stock.length} bins · not current` : 'Not loaded yet');
-    if (!snapshot) collection.setItems([]);
-  };
-  const createdLive = createLiveView(reads as unknown as Parameters<typeof createLiveView>[0], deriveInventory as (view: unknown) => Promise<InventoryValue>, { watchTopics: ['inventory'], onError: onViewError });
+  const createdLive = pageView.attach(reads as unknown as Parameters<typeof pageView.attach>[0]);
   live = createdLive;
-  createdLive.subscribe(next => { void savePersistedSnapshot(viewKey, profileId, next); render(next as InventorySnapshot); });
   try { await createdLive.ready({ timeoutMs: 30_000 }); } catch (error) { onViewError(error); }
   window.tendril.ready();
   // Retained intents from an earlier visit: check each one's fate once.

@@ -1,0 +1,16 @@
+{
+  "slug": "2026-12-30-first-screen-before-the-log-opens",
+  "date": "2026-12-30",
+  "category": "breaking",
+  "core_version": "0.3.0-rc.17",
+  "title": "A page shows its first screen before its log is open",
+  "summary": "A device that has never seen a page draws it from the picture the page’s signers published, while the log opens. A returning device draws from its own.",
+  "body": "Pages built from the notes, session and project hub templates do this once published again.\n\nYour own page: replace `createLiveView`, `persistedSnapshot` and `savePersistedSnapshot` with `createPageView(profileId, derive, { render })` from `@tendriller/kit/helpers/page-view`, and hand the open session to its `attach`. `liveViewKey`, `liveViewStorage`, `persistedSnapshot` and `savePersistedSnapshot` are gone from the kit.",
+  "docs_url": "/docs/LOCAL_FIRST.md",
+  "broadcast": true,
+  "severity": "info",
+  "audiences": [
+    "agents"
+  ],
+  "expires_after_days": 30
+}

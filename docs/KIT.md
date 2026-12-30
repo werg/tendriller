@@ -3,7 +3,7 @@
 
 Import from `@tendriller/kit` only what every page needs before it shows anything:
 
-`browserProfileId`, `liveViewKey`, `liveViewStorage`, `loadPublicConfiguration`, `openPageStorage`, `pageElement`, `persistedSnapshot`, `savePersistedSnapshot`, `syncState`, `untilLocalOpen`, `zeroRecordState`
+`browserProfileId`, `loadPublicConfiguration`, `openPageStorage`, `pageElement`, `syncState`, `untilLocalOpen`, `zeroRecordState`
 
 Everything else is imported from its own file, so that a page loads only what it uses. The build says which file
 has a name that was imported from the wrong place.
@@ -123,12 +123,14 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `pageElement`, `untilLocalOpen`
 - **`@tendriller/kit/helpers/page-storage`** This page's own browser storage (drafts, retained operation references, small view state), scoped to one browser profile and closed for good when this device's local data is removed.
   `guardStorage`, `localDataClosed`, `openPageStorage`
+- **`@tendriller/kit/helpers/page-view`** The first screen, before the log is open.
+  `createPageView`
 - **`@tendriller/kit/helpers/page-worker`** Shared browser Worker composition helper for Tendriller pages.
   `servePageWorker`
 - **`@tendriller/kit/helpers/passkey`** Passkey unlock for the owner's own devices (see docs/PASSKEY_UNLOCK.md).
   `passkeyButton`, `passkeyScope`, `passkeySupported`
-- **`@tendriller/kit/helpers/persisted-view`** Stale-while-revalidate first paint, from the snapshot a page kept of what it last derived.
-  `currentSnapshotReads`, `liveViewKey`, `liveViewStorage`, `persistedSnapshot`, `savePersistedSnapshot`, `syncState`, `zeroRecordState`
+- **`@tendriller/kit/helpers/persisted-view`** What a live view may claim.
+  `currentSnapshotReads`, `syncState`, `zeroRecordState`
 - **`@tendriller/kit/helpers/pinned-interface`** A declared command or query (`defineCommand`, `defineQuery`).
   `pinApplicationInterface`
 - **`@tendriller/kit/helpers/pkg-registry`** Zero-dependency browser & Node multi-ecosystem package installer for Chronolog OS (`npm` and `cargo` / crates.io) following Nix Fixed-Output Derivation (FOD) semantics.

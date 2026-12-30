@@ -1,11 +1,14 @@
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
 import type { BrowserPageConfiguration } from '@tendriller/core/browser-owner';
-import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
+import { createApplicationBackend } from '@chronolog/peer-session/browser';
+import type { LogReadView } from '@chronolog/peer-session';
+import type { createLiveView } from '@chronolog/peer-session/browser';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState } from '@tendriller/kit/helpers/persisted-view';
+import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { syncState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { memberLabel } from '@tendriller/kit/helpers/member-names';
 import { rejectionFeedback } from '@tendriller/kit/helpers/access-feedback';
@@ -206,7 +209,6 @@ if (params.description) $('#project-desc').textContent = params.description;
 
 const profileId = browserProfileId(configuration.applicationId);
 const { storage, viewId } = openPageStorage({ profileId });
-const viewKey = liveViewKey('project-hub');
 
 let shutDown = false;
 let hostedMcp: ReturnType<typeof import('@tendriller/kit/helpers/hosted-mcp').enableHostedMcp> | undefined;
@@ -2291,10 +2293,7 @@ async function connect() {
       if (forksDetails.open) ensureForks();
     }
     // A read view answers `query`
-    live = createLiveView(session, deriveHubView as unknown as Parameters<typeof createLiveView>[1], {
-      onError: err => setOpenStatus(`View not current: ${errorText(err)}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
-    });
-    live.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); renderSnapshot(snapshot); });
+    live = pageView.attach(session as unknown as Parameters<typeof pageView.attach>[0]);
     if (session.signals?.subscribe) {
       signalAbort = new AbortController();
       void (async () => {
@@ -2380,7 +2379,12 @@ async function connect() {
   }
 }
 
-void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) renderSnapshot(saved); });
+// The first paint, before the Worker opens: from the picture this device kept or the page's signers published
+const pageView = createPageView(profileId, deriveHubView as unknown as (view: LogReadView) => Promise<unknown>, {
+  render: renderSnapshot,
+  onError: err => setOpenStatus(`View not current: ${errorText(err)}`, { sub: 'Showing the most recent readable snapshot.', tone: 'danger', steady: true }),
+});
+live = pageView.live;
 const launchHintTimer = setInterval(updateLaunchHints, 10_000);
 function shutdown() {
   if (shutDown) return;

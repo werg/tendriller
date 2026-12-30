@@ -6,12 +6,13 @@ import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 // Phone: one view at a time behind a bottom tab bar (#now, #tasks, #activity, #chat; Back
 // returns to the previous view). Desktop: all components with chat beside them.
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
-import type { LiveView, LogApplicationStatus, ReactiveRevision } from '@chronolog/peer-session';
+import { createApplicationBackend } from '@chronolog/peer-session/browser';
+import type { LiveView, LogApplicationStatus, ReactiveRevision, LogReadView } from '@chronolog/peer-session';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { currentSnapshotReads, liveViewKey, persistedSnapshot, savePersistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { currentSnapshotReads, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { bindSessionIdentity } from '@tendriller/kit/helpers/member-names';
@@ -35,7 +36,6 @@ const accentColor = [params.accent, configuration.theme_color].find(c => typeof 
 if (accentColor) design.setAccent(accentColor.trim());
 const profileId = browserProfileId(configuration.applicationId);
 const { storage } = openPageStorage({ profileId });
-const viewKey = liveViewKey('session');
 
 // The tab each component lives on at phone width.
 const TAB_OF: Record<string, string> = { now: 'now', data: 'now', controls: 'now', decisions: 'now', points: 'now', artifacts: 'now', todos: 'tasks', burndown: 'tasks', timeline: 'activity', metrics: 'activity', charts: 'activity', chat: 'chat' };
@@ -249,8 +249,7 @@ async function connect() {
     pageForks = mountPageForks({ root: $('#forks'), session, configuration: configuration as Parameters<typeof mountPageForks>[0]['configuration'] });
     // The cast: these reads announce a change with no arguments, which the live view does not read
     // A read view answers `query`
-    live = createLiveView(current as unknown as Parameters<typeof createLiveView<SessionView>>[0], createSessionReader() as unknown as Parameters<typeof createLiveView<SessionView>>[1], { pauseWhenHidden: true, onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${(error as Error).message}. The last snapshot stays on screen.`; } });
-    live.subscribe(snapshot => { void savePersistedSnapshot(viewKey, profileId, snapshot); render(snapshot); });
+    live = pageView.attach(current as unknown as Parameters<typeof pageView.attach>[0]);
     // Page options, Agents & MCP: the owner connects an assistant to this page
     void import('@tendriller/kit/helpers/hosted-mcp').then(({ enableHostedMcp }) => { if (!shutDown) hostedMcp = enableHostedMcp({ session: opened }); })
       .catch(error => console.error('Connecting an assistant is not available', error));
@@ -267,7 +266,14 @@ async function connect() {
 
 route();
 closeTicker = tickRelativeTimes();
-void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) render(saved as NonNullable<typeof shown>); });
+// The first paint, before the Worker opens: from the picture this device kept or the page's signers published.
+// The cast: a read view answers `query`, which is all the reader asks
+const pageView = createPageView(profileId, createSessionReader() as unknown as (view: LogReadView) => Promise<SessionView>, {
+  render,
+  pauseWhenHidden: true,
+  onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${(error as Error).message}. The last snapshot stays on screen.`; },
+});
+live = pageView.live;
 let hostedMcp: ReturnType<typeof import('@tendriller/kit/helpers/hosted-mcp').enableHostedMcp> | undefined;
 let shutDown = false;
 function shutdown() { if (shutDown) return; shutDown = true; hostedMcp?.close(); closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }

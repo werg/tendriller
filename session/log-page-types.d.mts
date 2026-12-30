@@ -107,6 +107,8 @@ export interface OpenLogPageOptions {
   readonly compute?: 'audit';
   /** The device's heavy-builtin runtime (`createBuiltinRuntime`); default: the session's own. */
   readonly builtins?: OpenLogApplicationOptions['builtins'];
+  /** The pictures published beside the log's checkpoints, as soon as the log's first answer brings them: the first screen. */
+  readonly onPictures?: OpenLogApplicationOptions['onPictures'];
   /** Where this device runs reducer programs (a browser or Node WASI run lane); default: the session's own. */
   readonly runLane?: PageRunSetting['runLane'];
   /** The process-proof options the session's derive step takes. */
