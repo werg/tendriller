@@ -304,6 +304,39 @@ test('the page and its Worker load the code they both import from one URL; a fla
   }
 });
 
+test('a page built with its Worker still loads on demand what it asked to load on demand', async () => {
+  const dir = ownedTempDir('page-build-deferred-');
+  try {
+    const src = join(dir, 'src');
+    const files: Record<string, string> = {
+      'index.html': '<!doctype html><html><head><meta charset="utf-8"><title>deferred</title></head><body></body></html>',
+      // The page reaches the session only through a runtime helper that imports it on demand
+      'page.mjs': "import { load } from '@tendriller/core/session'; globalThis.loadSession = load;",
+      'worker.mjs': "import { engine } from '@chronolog/peer-session'; self.engine = engine;",
+      '../node_modules/@tendriller/core/package.json': JSON.stringify({ name: '@tendriller/core', type: 'module', exports: { './session': './session.mjs' } }),
+      '../node_modules/@tendriller/core/session.mjs': "export const load = () => import('@chronolog/peer-session');",
+      '../node_modules/@chronolog/peer-session/package.json': JSON.stringify({ name: '@chronolog/peer-session', type: 'module', exports: { '.': './index.mjs' } }),
+      '../node_modules/@chronolog/peer-session/index.mjs': "export const engine = 'the session engine';",
+    };
+    for (const [name, body] of Object.entries(files)) {
+      await mkdir(join(src, name, '..'), { recursive: true });
+      await writeFile(join(src, name), body);
+    }
+    const out = join(dir, 'dist');
+    await buildPageDirectory(fake({ workspaceRoot: dir, pageDir: src, output: out, params: { entry: 'page.mjs', workerEntry: 'worker.mjs', configuration: {}, runtimeGroups: 1 } }));
+    const boot = JSON.parse(await readFile(join(out, 'tendriller-boot.json'), 'utf8')) as BootHints;
+    const holds = async (paths: string[]) => {
+      const holding = [];
+      for (const path of new Set(paths)) if ((await readFile(join(out, path), 'utf8')).includes('the session engine')) holding.push(path);
+      return holding;
+    };
+    assert.deepEqual(await holds(['page.mjs', ...boot.modules]), [], 'the page starts without it');
+    assert.equal((await holds(['worker.mjs', ...boot.workerModules])).length, 1, 'the Worker starts with it');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('a page built with its Worker names SQLite-CAS under builtins, not startup WASM', async () => {
   const dir = ownedTempDir('page-build-builtins-');
   try {
