@@ -16,41 +16,24 @@ import { copyDeepLink, deepLinkNotice, deepLinkUrl, replaceDeepLink, resolveDeep
 import type { DeepLink, DeepLinkPart, DeepLinkResult } from '@tendriller/kit/helpers/deep-link';
 import type { PastView } from '@chronolog/wasm-os/timeline';
 import type { OsApp, ProcRecord, Session, TopicReader } from '@chronolog/wasm-os/shapes';
-import type { LogApplicationSession, LogOperation } from '@chronolog/peer-session';
+import type { LogOperation } from '@chronolog/peer-session';
 import type { BrowserPageSession } from '@tendriller/core/browser-owner';
-import { createMachineTimeline, guardSession, momentText, retainedAt, viewingPastError } from './machine-timeline.ts';
-import type { Moment, TimelineState as MachineTimelineState } from './machine-timeline.ts';
+import { createMachineTimeline, diffSections, diffSummary, guardSession, momentText, retainedAt, viewingPastError } from './machine-timeline.ts';
+import type { DiffItem, ForkMoment, Moment, TimelineState as MachineTimelineState } from './machine-timeline.ts';
 import { announce, badge, button, openDialog, panel, toast } from './desktop-design.ts';
 import { desktopShortcuts } from './desktop-keys.ts';
 import { registerTourStep } from './tour.ts';
-import { createForkShelf, diffSections, diffSummary } from './machine-forks.ts';
-import type { DiffItem, ForkEntry as MachineForkEntry, Moment as ForkMoment } from './machine-forks.ts';
 import { addWindowMenuItem } from './window-menu.ts';
 import { diffLines } from './diff-utils.ts';
 import type { DesktopWindow, WmState } from './desktop-store.ts';
-import type { DesktopSession } from './page.ts';
 
 export type { DesktopWindow, PastView, Moment, TopicReader, DiffItem, DeepLink };
 export type TimelineState = MachineTimelineState<PastView>;
 /** The state while an earlier moment is shown. */
 export type PastState = TimelineState & { selected: Moment };
 export type Timeline = ReturnType<typeof createMachineTimeline<PastView>>;
-/** The present, a moment or a fork: anything that answers topic queries. */
+/** The present, a moment or a private fork: anything that answers topic queries. */
 export type Machine = TopicReader & { at?: PastView['at'] };
-/** A fork open in this tab. */
-export type ForkHandle = Machine & { id: string; discard: () => unknown };
-export type ForkEntry = MachineForkEntry<ForkHandle>;
-/** A fork as the window manager lists it (domain.mjs `recordFork`). */
-export type ForkRecord = {
-  id: string;
-  name: string;
-  branch: string;
-  genesis: Parameters<LogApplicationSession['joinBranch']>[0];
-  moment?: string | null;
-  maker?: string;
-  author: string;
-  at: number;
-};
 /** One side of a comparison. */
 export type Side = { label: string; machine: Machine; open: (item: DiffItem) => unknown; opens?: (kind: string) => boolean };
 /** What a restore copies from. */
@@ -211,48 +194,8 @@ export function createTimeTravel({
   let ownsAddress = false;
   let ui: ReturnType<typeof mountUi>; // set by `attach`
   let names = new Map<string, string>(); // display names by member
-  // Forks others can open, recorded in the window manager (`recordFork`): each a log of its own beside
-  // the page's. A host keeps one log for a page, so the Desktop makes private forks only
-  // (private-fork.ts) and still opens the recorded ones it finds. The shelf holds those open in this
-  // tab (machine-forks.ts).
-  const shelf = createForkShelf<ForkHandle>({
-    fork: () => { throw Error('A recorded fork is opened, not made.'); },
-    onChange: () => void refreshForks(),
-  });
-  const wmUpdate = (command: string, args: Record<string, unknown>) => ({ topic: 'wm', command, input: { command, arguments: args } });
-  const FORK_REFUSED: Record<string, string | undefined> = {
-    'wm:fork_limit': 'This page keeps as many forks as it allows for you. Discard one first.',
-    'wm:not_fork_maker': 'Only whoever made a fork, or an administrator, can discard it.',
-    'wm:invalid_fork': 'This fork could not be recorded.',
-  };
   // wasm-os's types name their own copy of peer-session until a release ships them: the same session
   const osSession = () => (deps.session as unknown) as Session & OsApp;
-  async function submitWm(command: string, args: Record<string, unknown>, operationId: string) {
-    // A fork's record changes the present on purpose, also while the past is shown: the session itself
-    const op = await ((deps.session as unknown) as DesktopSession) // a page log with domains submits OS updates
-      .submit({ operationId, updates: [wmUpdate(command, args)] });
-    const done = await op.materialized();
-    if (done.outcome !== 'accepted') throw Object.assign(Error(FORK_REFUSED[done.rejectionCode ?? ''] ?? `Refused: ${done.rejectionCode ?? 'unknown reason'}`), { code: done.rejectionCode });
-  }
-  // Open a recorded fork in this tab: join its branch once
-  const joinFork = (record: ForkRecord) => shelf.make({
-    id: record.id,
-    label: record.name,
-    at: record.moment ? { factId: record.moment } : null,
-    open: async () => {
-      const branch = await deps.session.joinBranch(record.genesis);
-      return { id: record.id, branch, query: (topic: string, input: unknown) => branch.query(topic, input), discard: () => branch.close() };
-    },
-  });
-  async function forkRecords(): Promise<ForkRecord[]> {
-    const wm = await deps.session.query('wm', { query: 'wm', arguments: {} }).then(answer => answer as { forkList?: ForkRecord[] } | null, () => null);
-    return Array.isArray(wm?.forkList) ? wm.forkList : [];
-  }
-  async function refreshForks() {
-    const records = deps ? await forkRecords() : [];
-    ui?.renderForks?.(records, shelf.list());
-    forksDialog?.render(records, shelf.list());
-  }
   // Each shared window's title-bar menu copies its link (while the past is shown, each window's
   // card under "Windows then" copies its link at that moment)
   addWindowMenuItem(win => (win?.isLocal || !win?.id ? null
@@ -304,7 +247,6 @@ export function createTimeTravel({
     if (blocked()) { toast('History shows the shared computer. Go back to it first.', { action: { text: 'Go back', onClick: () => leaveFork() } }); return; }
     const shown = ensureTimeline();
     ui.showBar(true);
-    void refreshForks();
     await shown.load();
   }
 
@@ -586,15 +528,8 @@ export function createTimeTravel({
       void compareMachines(then, presentSide(), { title: 'Changed since then' });
     }
 
-    // The recorded forks of this computer, when it has any
-    const forksBtn = button('Forks', { variant: 'ghost', size: 'sm', title: 'Forks of this computer, and Compare', onClick: () => showForks() });
-    forksBtn.dataset.action = 'tt-forks';
-    forksBtn.hidden = true;
-    now.before(forksBtn);
-
     return {
       showBar, render, close: closeBar, stop: stopPlay,
-      renderForks(records: ForkRecord[], _open: ForkEntry[]) { forksBtn.hidden = !records.length; forksBtn.textContent = `Forks (${records.length})`; },
       selectFile: null as ((path: string) => Promise<void>) | null,
       highlightWindow(id: string | null | undefined) {
         for (const node of pastLayer.querySelectorAll('.tt-win')) { const card = node as HTMLElement; card.dataset.highlight = String(card.dataset.window === id); }
@@ -679,15 +614,7 @@ export function createTimeTravel({
       else if (item.kind === 'window') deps.focusWindow?.(item.id);
     },
   });
-  const forkSide = (entry: ForkEntry): Side => ({
-    label: entry.label,
-    machine: entry.handle as ForkHandle, // an entry `make` resolved has its handle
-    open: item => (item.kind === 'file' ? showForkFiles(entry, item.id) : null),
-    opens: kind => kind === 'file',
-  });
   const pastSource = (state: PastState & { past: PastView }): RestoreSource => ({ machine: state.past, key: state.selected.id, label: stamp(state.selected.atMs ?? Date.now()), what: 'at that moment' });
-  // A fork keeps changing, so each look at it restores under its own operation id
-  const forkSource = (entry: ForkEntry): RestoreSource => ({ machine: entry.handle as ForkHandle, key: `${entry.id}.${crypto.randomUUID()}`, label: entry.label, what: 'in ' + entry.label });
 
   /** Compare two machines (`{ label, machine, open(item), opens?(kind) }`) in a dialog: what differs, each side openable. */
   async function compareMachines(left: Side, right: Side, { title = `${left.label} and ${right.label}` } = {}) {
@@ -838,100 +765,12 @@ export function createTimeTravel({
 
   const forkHere = (state: PastState) => makeFork({ at: { factId: state.selected.id }, label: `as it was at ${clock(state.selected.atMs ?? Date.now())}` });
 
-  async function discardFork(id: string) {
-    try {
-      await submitWm('discardFork', { id }, `fork.discard.${id}`);
-      await shelf.discard(id);
-      toast('Fork discarded');
-    } catch (error) { toast(failureOf(error).message, { tone: 'danger' }); }
-  }
-
-  // A fork's files, read-only, with Bring to now (a restore from the fork into the present)
-  function showForkFiles(entry: ForkEntry, path: string | null = null) {
-    const source = forkSource(entry);
-    const browser = filesBrowser(entry.handle as ForkHandle, {
-      label: `Files in ${entry.label}`, missing: p => `${p} is not in ${entry.label}.`,
-      actions: item => [
-        button(item.kind === 'dir' ? 'Bring this folder to now' : 'Bring this file to now', { variant: 'primary', onClick: () => void restore(source, item.path) }),
-        button('Compare with now', { onClick: () => void compareMachines(presentSide('Main'), forkSide(entry)) }),
-        button('Copy link', { onClick: () => void copyLink({ fork: entry.id, file: item.path }, `${item.path} in ${entry.label}`) }),
-      ],
-    });
-    openDialog({
-      title: `Files in ${entry.label}`,
-      body: [el(doc, 'div', { className: 'tt-dialog', dataset: { forkFiles: entry.id } }, el(doc, 'p', { className: 'tt-note' },
-        'A fork changes nothing here. Bring a file or folder back to have it in the present.'), ...browser.nodes)],
-    });
-    if (path) void browser.select(path);
-  }
-
-  // The Forks dialog: the page's forks, anyone's, and for each its files, Compare, a link and Discard
-  let forksDialog: { render: (records: ForkRecord[], open: ForkEntry[]) => void } | null = null;
-  function showForks() {
-    const body = el(doc, 'div', { className: 'tt-dialog' });
-    const dialog = openDialog({ title: 'Forks of this computer', body: [body] });
-    const withOpen = (record: ForkRecord, run: (entry: ForkEntry) => unknown) => async () => {
-      try { const entry = await joinFork(record); dialog.close('open'); run(entry); }
-      catch (error) { toast('Could not open the fork: ' + failureOf(error).message, { tone: 'danger' }); }
-    };
-    const render = (records: ForkRecord[], open: ForkEntry[]) => {
-      if (!dialog.dialog.open) return;
-      const making = open.filter(f => f.status === 'making' && !records.some(r => r.id === f.id));
-      const rows = records.map(record => {
-        const others = records.filter(o => o.id !== record.id);
-        const pick = others.length ? el(doc, 'select', { 'aria-label': `Compare ${record.name} with` },
-          ...others.map(o => el(doc, 'option', { value: o.id }, o.name))) : null;
-        const actions = [
-          button('Files', { size: 'sm', onClick: withOpen(record, entry => showForkFiles(entry)) }),
-          button('Compare with main', { size: 'sm', onClick: withOpen(record, entry => void compareMachines(presentSide('Main'), forkSide(entry))) }),
-          ...(pick ? [pick, button('Compare', {
-            size: 'sm',
-            onClick: async () => {
-              const other = records.find(o => o.id === pick.value);
-              if (!other) return;
-              try {
-                const [a, b] = await Promise.all([joinFork(other), joinFork(record)]);
-                dialog.close('compare');
-                void compareMachines(forkSide(a), forkSide(b));
-              } catch (error) { toast('Could not open the forks: ' + failureOf(error).message, { tone: 'danger' }); }
-            },
-          })] : []),
-          button('Copy link', { size: 'sm', onClick: () => void copyLink({ fork: record.id }, record.name) }),
-          button('Discard', { size: 'sm', variant: 'danger', onClick: () => void discardFork(record.id) }),
-        ];
-        const by = record.author === selfAuthorId() ? 'you' : names.get(record.author) ?? 'a visitor';
-        return el(doc, 'div', { className: 'tt-fork', dataset: { fork: record.id } },
-          el(doc, 'strong', {}, record.name),
-          el(doc, 'span', { className: 'tt-note' }, `${record.moment ? 'From an earlier moment' : 'From the computer as it was'} · made by ${by} at ${stamp(record.at)}`),
-          el(doc, 'div', { className: 'tt-actions' }, ...actions));
-      });
-      body.replaceChildren(
-        el(doc, 'p', { className: 'tt-note' }, 'Copies of the whole computer that people here recorded. Anyone who can see this page can open one from its link. It changes nothing here. For a copy only you see, choose Fork in the history bar.'),
-        ...making.map(f => el(doc, 'p', { className: 'tt-note', role: 'status', dataset: { fork: f.id } }, `Making ${f.label}…`)),
-        ...(rows.length || making.length ? rows : [el(doc, 'p', { className: 'tt-note' }, 'No forks yet.')]));
-    };
-    forksDialog = { render };
-    void dialog.closed.then(() => { if (forksDialog?.render === render) forksDialog = null; });
-    body.append(el(doc, 'p', { className: 'tt-note', role: 'status' }, 'Reading the forks…'));
-    void refreshForks();
-  }
-
   // ─────────────────────────────────────────────── links
   /** Follow a deep link (`parseDeepLink`): its moment, then its window and file in it (or now). */
   async function follow(link: (DeepLink & { invalid?: readonly DeepLinkPart[] }) | null | undefined) {
     if (!link) return null;
     if (!deps) { pending = link; return null; }
-    let forkLinked = false;
     const resolution = await resolveDeepLink(link, {
-      // A fork is recorded in the window manager: anyone who can read the page joins its branch
-      fork: async id => {
-        const record = (await forkRecords()).find(r => r.id === id);
-        if (!record) return { status: 'gone', message: 'That fork was discarded. Showing this computer now.' };
-        const entry = await joinFork(record);
-        showForkFiles(entry, link.file ?? null);
-        forkLinked = true;
-        return { status: 'ok' };
-      },
       at: async id => {
         await open();
         if (!timeline.state.moments.some(m => m.id === id)) {
@@ -949,7 +788,6 @@ export function createTimeTravel({
         return deps.focusWindow(id) ? { status: 'ok' } : { status: 'gone', message: 'That window has been closed. The rest of the desktop is here.' };
       },
       file: async path => {
-        if (forkLinked) return { status: 'ok' };
         if (timeline?.state.mode === 'past') {
           focus = { ...focus, file: path };
           if (!timeline.state.past) return { status: 'not-yet', message: 'Files at earlier moments open once this page runs a newer Chronolog.' };
@@ -965,7 +803,6 @@ export function createTimeTravel({
       ...(deps.openCell ? {
         cell: cell => {
           const openCell = deps.openCell as NonNullable<TimeTravelDeps['openCell']>;
-          if (forkLinked) return { status: 'unsupported', message: 'Cells open in the computer now, not in a fork. The fork\'s files are shown.' };
           if (timeline?.state.mode === 'past') return { status: 'not-yet', message: 'The cell opens in the present. Go back to now to see it.' };
           return openCell(link.window, cell);
         },
@@ -983,19 +820,6 @@ export function createTimeTravel({
     get state() { return timeline?.state ?? null; },
     /** Hear `restored`, `forked` and `viewed` (a moment shown). */
     on,
-    /** The forks of this computer made in this tab (machine-forks.mjs). */
-    forks: shelf,
-    /** Compare two of: the present (`'now'`), a recorded fork's id. */
-    async compare(leftId: string, rightId: string) {
-      const records = await forkRecords();
-      const side = async (id: string) => {
-        if (id === 'now') return presentSide('Main');
-        const record = records.find(r => r.id === id);
-        if (!record) throw Object.assign(Error('That fork was discarded.'), { code: 'FORK_UNKNOWN' });
-        return forkSide(await joinFork(record));
-      };
-      return compareMachines(await side(leftId), await side(rightId));
-    },
     /** A link to a moment, window, file or cell of this page (`deepLinkUrl`). */
     linkTo: linkFor,
     copyLink,
@@ -1035,7 +859,7 @@ export function createTimeTravel({
       let refresh: ReturnType<typeof setTimeout> | null = null;
       deps.session.onChange?.(() => {
         if (!timeline || doc.getElementById('tt-bar')?.hidden || refresh) return;
-        refresh = setTimeout(() => { refresh = null; void timeline.load(); void refreshForks(); }, 1000);
+        refresh = setTimeout(() => { refresh = null; void timeline.load(); }, 1000);
       });
       if (pending) { const link = pending; pending = null; void follow(link); }
     },

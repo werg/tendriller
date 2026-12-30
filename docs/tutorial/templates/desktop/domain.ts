@@ -45,11 +45,6 @@ const MAX_WINDOWS_PER_USER = 10;
 // A guest (no account on the log, signed in or not) keeps fewer shared windows, and never
 // evicts anyone else's: one visitor cannot fill or churn the room.
 const MAX_WINDOWS_PER_GUEST = 4;
-// Whole-computer forks (UX1): each names a shared branch of this log, so a fork link opens for
-// anyone who can read the page. A guest keeps fewer; a full list refuses, it never evicts.
-const MAX_FORKS = 16;
-const MAX_FORKS_PER_USER = 8;
-const MAX_FORKS_PER_GUEST = 2;
 // The running index: each shared process a window started, kept from its spawn until it ends, so
 // Process Manager lists a running process no window shows without reading its tree. It is
 // bookkeeping and never refuses a spawn: full, it drops its oldest entry no window shows (a window
@@ -84,15 +79,6 @@ function indexRunning(cur, ctx, entry) {
   }
   cur.running[key] = entry;
 }
-// A branch genesis carries the parent's post-quantum keys and finality policy: about 21 KB for a
-// Desktop page, so a record allows 64 KB
-const MAX_GENESIS_CHARS = 65536;
-// A fork record as readers see it: its genesis parsed (kept as JSON text, see recordFork)
-const openedFork = f => {
-  let genesis = null;
-  try { genesis = typeof f.genesis === 'string' ? JSON.parse(f.genesis) : f.genesis; } catch {}
-  return { ...f, genesis };
-};
 const HEX64_RE = /^[0-9a-f]{64}$/;
 const ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const KINDS = new Set(['gui', 'terminal', 'tui', 'canvas', 'view', 'procs', 'shared-browser']);
@@ -145,7 +131,6 @@ function normalize(state) {
       windows: {},
       apps: {}, packages: {},
       builds: {},
-      forks: {},
       running: {},
       unlisted: 0,
       games: [],
@@ -164,7 +149,6 @@ function normalize(state) {
     windows: { ...(state.windows ?? {}) },
     apps: { ...(state.apps ?? {}) }, packages: { ...(state.packages ?? {}) },
     builds: { ...(state.builds ?? {}) },
-    forks: { ...(state.forks ?? {}) },
     running: { ...(state.running ?? {}) },
     unlisted: Number.isSafeInteger(state.unlisted) && state.unlisted > 0 ? state.unlisted : 0,
     games: Array.isArray(state.games) ? state.games : [],
@@ -350,8 +334,6 @@ const implementation = {
         const seats = w.seats.map(s => s && (s.who === principal || (account === null && s.author === subject)) ? null : s);
         cur.windows[w.id] = {...w,seats,epoch:w.epoch + 1,updatedAtMs:at};
       }
-      // Whole-computer forks (UX1): a kicked guest's fork records go too (the branches stay the log's)
-      for (const f of Object.values(cur.forks)) if (f.maker === principal || (account === null && f.author === subject)) delete cur.forks[f.id];
       return {ok:true,state:cur};
     }
 
@@ -525,40 +507,6 @@ const implementation = {
       return { ok: true, state: cur };
     }
 
-    // Whole-computer forks (UX1): record a shared branch's genesis under a name; its maker or an
-    // administrator discards the record. The branch itself is the log's; this is how others find it.
-    if (input.action === 'recordFork') {
-      const id = typeof input.id === 'string' && ID_RE.test(input.id) ? input.id : '';
-      const name = typeof input.name === 'string' ? input.name.trim() : '';
-      // The genesis is JSON text, in the command and in the state: as an object its cas:
-      // references (the parent's own authority rules and roles) would be content the log must
-      // hold. Readers get it parsed (the wm query).
-      let genesis = null, size = Infinity;
-      if (typeof input.genesis === 'string') {
-        size = input.genesis.length;
-        try { genesis = JSON.parse(input.genesis); } catch {}
-      }
-      if (!id || !name || name.length > 80 || typeof input.branch !== 'string' || !HEX64_RE.test(input.branch) ||
-          !genesis || typeof genesis !== 'object' || Array.isArray(genesis) || genesis.logId !== input.branch || size > MAX_GENESIS_CHARS ||
-          (input.moment != null && (typeof input.moment !== 'string' || !HEX64_RE.test(input.moment))))
-        return {ok:false,code:'wm:invalid_fork'};
-      if (cur.forks[id]) return {ok:false,code:'wm:fork_exists'};
-      if (!admin) {
-        const mine = Object.values(cur.forks).filter(f => f.maker === who).length;
-        if (mine >= (isGuest(tx) ? MAX_FORKS_PER_GUEST : MAX_FORKS_PER_USER)) return {ok:false,code:'wm:fork_limit'};
-      }
-      if (Object.keys(cur.forks).length >= MAX_FORKS) return {ok:false,code:'wm:fork_limit'};
-      cur.forks[id] = {id,name,branch:input.branch,genesis:input.genesis,moment:input.moment ?? null,maker:who,author:String(tx.author),at,opId:tx.opId};
-      return {ok:true,state:cur};
-    }
-    if (input.action === 'discardFork') {
-      const fork = cur.forks[typeof input.id === 'string' ? input.id : ''];
-      if (!fork) return {ok:true,state:cur};
-      if (fork.maker !== who && !admin) return {ok:false,code:'wm:not_fork_maker'};
-      delete cur.forks[fork.id];
-      return {ok:true,state:cur};
-    }
-
     if (input.action === 'setDesktopMeta') {
       const isPrivateScope = input.scope === 'private';
       if (!isPrivateScope && !admin && !cur.demoMode && isGuest(tx)) return { ok: false, code: 'wm:not_authorized' };
@@ -692,7 +640,6 @@ const implementation = {
         openWindows: list.map(compactWindow),
         installedPackages: Object.values(cur.packages).map(p => ({ name: p.name, title: p.title, build: p.build, bytes: p.bytes })),
         registeredApps: Object.keys(cur.apps),
-        forkCount: Object.keys(cur.forks).length,
       };
     }
     if (!req) {
@@ -709,7 +656,6 @@ const implementation = {
         installedPackages: Object.values(cur.packages).map(p => ({ name: p.name, title: p.title, build: p.build, bytes: p.bytes })),
         registeredApps: Object.keys(cur.apps),
         buildCount: buildList.length,
-        forkCount: Object.keys(cur.forks).length,
       };
     }
     return {
@@ -723,8 +669,6 @@ const implementation = {
       apps: cur.apps, packages:cur.packages,
       builds: cur.builds,
       buildList,
-      forks: Object.fromEntries(Object.entries(cur.forks).map(([id, f]) => [id, openedFork(f)])),
-      forkList: Object.values(cur.forks).map(openedFork).sort((a, b) => (a.at - b.at) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
       // Shared processes started with a window and not yet seen to end, oldest first
       unlisted: cur.unlisted,
       games: cur.games,
@@ -804,7 +748,6 @@ export interface DesktopSnapshotResult {
   openWindows: DesktopCompactWindow[];
   installedPackages: DesktopInstalledPackageSummary[];
   registeredApps: string[];
-  forkCount: number;
 }
 
 export interface DesktopWmState {
@@ -819,8 +762,6 @@ export interface DesktopWmState {
   packages: Record<string, Record<string, unknown>>;
   builds: Record<string, Record<string, unknown>>;
   buildList: Record<string, unknown>[];
-  forks: Record<string, Record<string, unknown>>;
-  forkList: Record<string, unknown>[];
   unlisted: number;
   running: Record<string, unknown>[];
 }
@@ -1176,34 +1117,6 @@ export const definition = defineApplication({
       topic: 'wm',
       command: 'setWindowAccess',
     }),
-    recordFork: defineCommand({
-      description: 'Record a named whole-computer fork branch so peers can open it from the Remix gallery.',
-      input: {
-        type: 'object',
-        properties: {
-          id: { type: 'string', description: 'Unique fork record ID.' },
-          name: { type: 'string', description: 'Display name for the fork.' },
-          branch: { type: 'string', description: 'Chronolog branch ID.' },
-          genesis: { anyOf: [{ type: 'string' }, { type: 'object', properties: {}, additionalProperties: true }], description: 'JSON-encoded branch genesis.' },
-          moment: { anyOf: [{ type: 'string' }, { type: 'null' }], description: 'Optional moment/opId forked from.' },
-        },
-        required: ['id', 'name', 'branch', 'genesis'],
-        additionalProperties: true,
-      },
-      topic: 'wm',
-      command: 'recordFork',
-    }),
-    discardFork: defineCommand({
-      description: 'Remove a fork record (its maker or an administrator).',
-      input: {
-        type: 'object',
-        properties: { id: { type: 'string', description: 'Fork record ID to remove.' } },
-        required: ['id'],
-        additionalProperties: false,
-      },
-      topic: 'wm',
-      command: 'discardFork',
-    }),
     kick: defineCommand({
       description: 'Remove a guest\'s shared windows and free its seats (administrators only).',
       input: {
@@ -1262,7 +1175,7 @@ export const definition = defineApplication({
   queries: {
     ...conversation.queries,
     desktopSnapshot: defineQuery<typeof desktopSnapshotInput, DesktopSnapshotResult>({
-      description: 'Single-call concise snapshot of the desktop VM: desktopMeta, openWindows, Live Preview status/errors, installedPackages, registeredApps, and forkCount.',
+      description: 'Single-call concise snapshot of the desktop VM: desktopMeta, openWindows, Live Preview status/errors, installedPackages, and registeredApps.',
       input: desktopSnapshotInput,
       topic: 'wm',
       query: 'desktopSnapshot',
@@ -1274,7 +1187,7 @@ export const definition = defineApplication({
       query: 'image',
     }),
     wm: defineQuery<typeof wmQueryInput, DesktopWmState>({
-      description: 'Full window-manager state: all shared windows, desktopMeta, previewStatus, registered Wasm apps, packages, builds, and forks.',
+      description: 'Full window-manager state: all shared windows, desktopMeta, previewStatus, registered Wasm apps, packages, and builds.',
       input: wmQueryInput,
       topic: 'wm',
       query: 'wm',

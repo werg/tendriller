@@ -75,8 +75,6 @@ export interface WmState {
   packages?: Record<string, unknown>;
   builds?: Record<string, unknown>;
   buildList?: unknown[];
-  forks?: Record<string, unknown>;
-  forkList?: unknown[];
   running?: unknown[];
   /** the live games that were played and closed, newest first */
   games?: readonly { topic: string; appName: string; title: string; at: number }[];
