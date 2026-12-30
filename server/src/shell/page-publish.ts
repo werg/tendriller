@@ -5,7 +5,7 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import { givesPublishing } from '../../../contract/assistant-publishing.ts';
 import type { PageBuildProblem } from '../../../contract/page-build.ts';
-import { assertNoOwnerLinks } from '../../../contract/owner-links.ts';
+import { assertNoLinkKey, assertNoOwnerLinks } from '../../../contract/owner-links.ts';
 import { readOrigin } from '../../../contract/page-template.ts';
 import { mayPublishPrivately, privateReleaseHistory, readPrivateReleases, restorePrivateRelease } from '../../../contract/private-publication.ts';
 import { logReleaseHistory, mayPublishBranch, preparePublication, publicationType, type PageHostRequest } from '../../../contract/publication.ts';
@@ -28,6 +28,8 @@ export interface ReleaseBase {
   readonly privateApp: boolean;
   /** A private page's public part is there: every release of its app uses the same. */
   readonly hasShell: boolean;
+  /** Nothing was published for visitors yet. */
+  readonly first: boolean;
   readonly params: Record<string, unknown>;
   /** The hash of the public release's `configuration.json`. */
   readonly configuration: { readonly hash: string; readonly size: number } | null;
@@ -41,7 +43,24 @@ export interface PublishedPage {
   readonly treeRoot?: string;
   readonly files?: number;
   readonly url?: string;
+  /** Said with the first release: how this connection hears the page. */
+  readonly listening?: PageHearing;
 }
+
+/** As commands of the CLI that create a page say it (`listening`, tools/cli/lib/page-listening.ts). */
+export type PageHearing = { readonly state: 'opted-out'; readonly note: string }
+  | { readonly state: 'open'; readonly since: 'before-publication'; readonly idleWake: 'not-established'; readonly after: string; readonly note: string; readonly now: string };
+
+/**
+ * A page asks people to write to it from the moment it is published, so its first release says how this connection
+ * hears them. The service keeps what they write; `after` is where a wait goes on from, so that nothing written
+ * before the first one is missed.
+ */
+export const pageHearing = (pageId: string, after: string | null): PageHearing => after === null
+  ? { state: 'opted-out', note: 'Nobody answers this page. Tell its people so.' }
+  : { state: 'open', since: 'before-publication', idleWake: 'not-established', after,
+    note: 'The service keeps what people write on this page. Nothing is waiting for it yet, and a finished turn does not hear it.',
+    now: `Call wait_for_messages with page "${pageId}" and after "${after}" before you give anybody the link, and again after each answer. If you will not, tell the person when you will look.` };
 
 const DEFAULT_BRANCH = 'main';
 const BRANCH = /^[a-z0-9][a-z0-9_-]{0,47}$/u;
@@ -63,9 +82,10 @@ export function requirePublishing(app: LogApplicationSession, branch: string): v
 
 export function releaseBase(app: LogApplicationSession): ReleaseBase {
   const files = app.releases()[DEFAULT_BRANCH]?.files ?? {}, configuration = files['configuration.json'];
+  const privateApp = isPrivateSession(app as unknown as PageBuildSession), current = readPrivateReleases(app).default?.branches[DEFAULT_BRANCH]?.current;
   return {
-    privateApp: isPrivateSession(app as unknown as PageBuildSession), hasShell: files['shell.mjs'] !== undefined,
-    params: { ...readPrivateReleases(app).default?.branches[DEFAULT_BRANCH]?.current.params },
+    privateApp, hasShell: files['shell.mjs'] !== undefined, first: privateApp ? current === undefined : Object.keys(files).length === 0,
+    params: { ...current?.params },
     configuration: configuration ? { hash: configuration.hash, size: configuration.size } : null,
   };
 }
@@ -120,6 +140,7 @@ export async function buildRelease(runner: ShellRunnerBinding, source: PageSourc
     const { files, assets, treeRoot } = await preparePublication(entries);
     page = { ...built, entries, files, assets, treeRoot };
   }
+  assertNoLinkKey(page.entries ?? [], as.linkKey);
   return { ok: true, problems: [], release: {
     built: page, configuration, params, pageName: as.name, publication: manifest.publication, sourceCommit: source.commitSha,
     skipPublicShell: base.hasShell && Object.keys(manifest.publication).length === 0,

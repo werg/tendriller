@@ -508,6 +508,7 @@ const tools = [
       ...app,
       branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', description: 'main (when left out) is what visitors get, built from the default source branch. Another one, such as preview, is built from the source branch of that name.' },
       ref: { type: 'string', minLength: 1, maxLength: 256, description: 'What to build another branch than main from: a source branch, tag or commit.' },
+      passive: { type: 'boolean', description: 'For the first release of a page that nobody answers. Without it, the answer says how to hear what people write there.' },
     },
     ['applicationId'], false),
   tool('page_rollback', 'Give visitors an earlier release of a page again. It is published as a new release, and the source stays as it is.',
