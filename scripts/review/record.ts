@@ -143,7 +143,7 @@ export async function recordReview({
         ? reviewMcpCode(rawCode) : undefined;
       return result;
     };
-    const runLine = async (tool: 'read' | 'change', command: string, pageId: string | undefined = handle.id) => {
+    const runLine = async (tool: 'read' | 'change', command: string, pageId: string | null | undefined = handle.id) => {
       const result = await call(tool, pageId ? { command, page: pageId } : { command });
       const sc = (result.structuredContent ?? {}) as { exitCode?: number; stdout?: string; stderr?: string };
       const failed = Boolean(result.isError) || (typeof sc.exitCode === 'number' && sc.exitCode !== 0);
