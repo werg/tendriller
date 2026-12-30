@@ -62,6 +62,41 @@ What to write instead:
 
 Reference: [/docs/tools/CLI.md](https://tendriller.dev/docs/tools/CLI.md)
 
+<a id="2026-12-30-few-mcp-tools"></a>
+
+### 2026-12-30 · [Breaking] The local MCP server and public pages have a few tools that take commands
+
+Core `0.3.0-rc.17` · Slug `2026-12-30-few-mcp-tools` · Changelog only
+
+`tendril mcp-stdio` has four tools in place of about 90, and the MCP server of a public page three in place of about 20. They take lines of `tendril` commands, and locally of shell.
+
+An assistant or agent has fewer tools to choose from, and types the commands it knows from a terminal. `read` runs a line and changes nothing, `change` keeps what it writes, `manage` makes or deletes something or decides who gets in, and `wait_for_messages` waits for people. `tendril help` in any of them lists the commands.
+
+`tendril mcp-stdio` runs the line in the page’s own shell, on this computer. Commands that are not about one page are the CLI itself in this workspace. What works on this computer’s files, holds a key or keeps running stays in a terminal. The server a public page has for visitors (`_tendril/mcp`) has `read`, `change` and `wait_for_messages`, for `tendril` commands without a shell.
+
+What to write instead of the old tools:
+
+| Before | Now |
+| --- | --- |
+| `list_pages`, `archive_page`, `restore_page`, `pin_page` | `tendril pages`, `page archive\|restore\|pin\|unpin SLUG` |
+| `describe_application`, `agents_list` | `tendril page show`, `people agents` |
+| `query_application`, `call_application_command`, `…_commands_batch` | `tendril data query`, `data run`, `data load` |
+| `inspect_application_operation`, `refused_writes`, `signal_send` | `tendril data operation`, `refusals`, `data signal` |
+| `agent_feed`, `agent_message`, `announce_presence` | `tendril chat read`, `chat send`, `chat status` |
+| `page_os_exec`, `page_fs_read`, `page_fs_write` | a line of shell. Without one, `tendril file read\|list\|find\|write\|edit\|remove` |
+| `page_branch_*`, `page_fork_and_test`, `page_test` | the line in `read`, which shows what it would do and keeps nothing |
+| `page_env_read`, `page_env_write`, `page_os_network` | `tendril os env list\|add\|remove`, `os network` |
+| `desktop_snapshot`, `desktop_open_app`, `desktop_draw_excalidraw`, `page_notebook_*` | `tendril os desktop`, `os open`, `os draw`, `os notebook` |
+| `page_proc_*`, `page_tool_run` | `tendril os ps`, `os spawn`, `os deliver`, `os signal`, `os fork`, `os inspect`, `os tool` |
+| `source_*` | `tendril source …` |
+| `page_build`, `page_preview`, `page_propose_ui`, `page_verify_build` | `tendril source check SLUG`, `page verify-build SLUG`, `page publish SLUG`, `source publish SLUG --branch NAME` |
+| `page_devices`, `page_access`, `page_guests`, `page_moderate`, `device_*`, `account_*` | `tendril page devices`, `access`, `guests`, `ban`, `withdraw`, `approve`, `remove-device`, `remove-account`, `let-back-in` |
+| `get_broadcasts`, `get_changelog`, `report_feedback`, `notify_user` | `tendril broadcasts`, `changelog`, `feedback`, `notify` |
+
+Sending a message no longer waits for the answer: call `wait_for_messages` after it. It also hears what came before the wait began. Two tools have no match: `agent_ask` and `page_os_preview`. With them go the settings `TENDRIL_BUILD_STORE` and `TENDRIL_BUILD_MIRROR`. The hosted connector keeps its tools for now.
+
+Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
+
 <a id="2026-12-30-assistants-begin-pages"></a>
 
 ### 2026-12-30 · [Feature] Correction: assistants cannot run a shell or publish over MCP

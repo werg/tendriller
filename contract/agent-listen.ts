@@ -280,7 +280,7 @@ export function formatOwnedWaitText({
   const again = `${waitTool}(page: "${pageId}", after: "${after}")`;
   if (status === 'activity') return [
     `A person wrote on ${label}. This connection sees that they did, not what they wrote.`,
-    `Read it from the workspace that made the page: \`tendril listen ${pageId} --timeout 0\`. Answer there with the page's own commands (\`tendril mcp-stdio\` agent_message, or \`tendril --page <slug> commands\`).`,
+    `Read it from the workspace that made the page: \`tendril listen ${pageId} --timeout 0\`. Answer there with \`tendril chat send\`.`,
     `Then call \`${again}\` to keep listening.`,
   ].join('\n');
   return `(No one has written on ${label} in ${Math.max(0, Math.round(elapsedSeconds))}s. You are still listening.)\nCall \`${again}\` again to keep listening.`;

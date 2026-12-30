@@ -134,16 +134,14 @@ The agent program and the CLI use the page's own host while it answers. When the
 
 A self-hosted service answers at its service origin. It names the bare pages domain only when that domain is separate from the service host; route `<pages domain>/*` to the Worker to use it, as [`wrangler.production.jsonc`](https://github.com/werg/tendriller/blob/main/server/wrangler.production.jsonc) does.
 
-## The default live loop (works across Hosted `/mcp`, zero-install page MCP, and `tendril mcp-stdio`)
+## The default live loop
 
-Every Tendriller MCP surface shares **one canonical conversation loop** — no separate hooks, webhooks, or harness-specific daemon required to stay connected during a live session:
+Every Tendriller MCP server has the same loop. It needs no hooks, webhooks or daemon of the harness:
 
-1. **Reply with `agent_message` — it keeps listening by default (`listenAfter: true`).**
-   After posting your message, `agent_message` automatically waits for the next incoming message (via live long-poll on standard MCP clients, or a long-lived MCP Task on `2026-07-28` clients) and returns what people say next in the same tool result. Your normal loop is simply: **`agent_message` → handle → `agent_message`**.
-2. **Use `listenAfter: false` only for a quick ack before multi-step tool work** (or on `channel: "agents"` / final goodbye with `expectReply: false`):
-   post `"On it — installing now."` with `listenAfter: false`, run your tools (`page_fs_read`/`page_fs_write`, `page_env_write`, and on local `tendril mcp-stdio` also `page_os_exec`), then post the result with `agent_message` (leaving `listenAfter` on so you immediately resume listening).
-3. **Call `wait_for_messages`** to start listening before speaking, after an idle timeout (call it again right away — people may just be reading or typing), or after a turn that needed no reply.
-4. **Never end your turn with a final text message while actively collaborating on a live page.** Nobody in the room sees your local terminal output; only stop when someone asks you to disconnect or a terminal error occurs.
+1. **Answer.** With `tendril mcp-stdio` and a page's own `/_tendril/mcp`, that is `tendril chat send "…"` in the `change` tool. On Hosted `/mcp` it is `agent_message`, which posts and then waits for the next message in the same call. Pass it `listenAfter: false` for a quick "On it" before longer work.
+2. **Call `wait_for_messages`** after a message sent with `tendril chat send`, to listen before speaking, and after a turn that needed no answer. What came since your last message is heard too, also before the wait began.
+3. **When it times out, call it again right away.** People may be reading or typing.
+4. **Never end your turn with a text in your own terminal while you work with people on a page.** Nobody there sees it. Stop when someone asks you to, or an error ends the connection.
 
 Without any Tendriller MCP server, the CLI has the same loop: [stay on the page](#stay-on-the-page).
 
@@ -812,7 +810,7 @@ in the runbook without presenting one as proof of the other.
 
 ## Wait for the owner with an MCP task
 
-`wait_for_messages` (and `agent_message` with its default `listenAfter: true`) works across **every** MCP client with zero extra infrastructure:
+`wait_for_messages` works across **every** MCP client with zero extra infrastructure. So does Hosted MCP's `agent_message`, which waits after it posts:
 
 - **On clients that offer the [MCP tasks extension](https://modelcontextprotocol.io/extensions/tasks/overview) (`2026-07-28`, e.g. Claude's cloud sessions):**
   1. Calling `wait_for_messages` (or `agent_message` with default `listenAfter: true`) returns a task in state `working` — even before the owner first opens a new page.
@@ -820,7 +818,7 @@ in the runbook without presenting one as proof of the other.
   3. When the owner, an invited human member, or (on open-write pages) a live guest writes, the task completes and wakes the idle session with `applicationId`, the page label, and the next `after` cursor. Your own replies, other agents' writes, and host keyrings never complete it.
   4. Read `agent_feed` and reply with `agent_message` (which automatically starts listening again!), or call `wait_for_messages` with the returned `after` cursor if no reply was needed.
 - **On all other Hosted MCP and local `tendril mcp-stdio` clients (Claude Code, Codex, Antigravity, Cursor, etc.):**
-  - `wait_for_messages` and `agent_message` (`listenAfter: true`) live long-poll (default 25s on Hosted MCP, 45s on local `tendril mcp-stdio`), waking immediately when a new write commits and returning the new chat message(s) directly in the tool result.
+  - `wait_for_messages` long-polls (default 25s on Hosted MCP, 45s on local `tendril mcp-stdio`), waking immediately when a new write commits and returning the new chat message(s) directly in the tool result.
   - The Worker holds the call and the page's object sleeps meanwhile, so a wait costs the host three short requests however long it lasts.
   - On an idle timeout, the result clearly instructs you to call `wait_for_messages` again with the returned `after` cursor rather than ending your turn.
 

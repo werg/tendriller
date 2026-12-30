@@ -523,7 +523,7 @@ reload. Nothing waits for a verdict to do this.
 - Give a write no person made (a reaction to an event, a report, a transcript) an operation ID that
   starts with `background.`. People are not told when it is refused; diagnostics count it.
 - Agents hear of their own refused writes in the next answer of the CLI and MCP; `tendril --page P refusals`
-  and the `refused_writes` tool list them.
+  lists them.
 
 The notice takes other things a person should know as well:
 

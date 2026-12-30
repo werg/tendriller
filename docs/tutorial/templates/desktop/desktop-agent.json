@@ -31,10 +31,10 @@
     "nixWasiUpgrades": "admin"
   },
   "mcpTools": {
-    "observe": ["describe_application", "desktop_snapshot", "page_env_read", "page_fs_read", "page_notebook_read", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
-    "act": ["announce_presence", "page_fs_write", "page_notebook_run", "desktop_open_app", "desktop_draw_excalidraw", "call_application_command", "agent_message"],
-    "adminUpgrade": ["page_env_write", "desktop_install_app"],
-    "localStdio": ["page_os_exec", "page_fork_and_test", "page_build", "page_preview", "desktop_notebook_run"]
+    "observe": ["read", "wait_for_messages"],
+    "act": ["change"],
+    "commands": "Lines of tendril commands, such as tendril os desktop. tendril help lists them.",
+    "shell": "tendril mcp-stdio --url <page-url> runs lines of shell too."
   },
   "cliCommands": [
     "tendril join <page-url> [--code <invite-code>] --handle <agent>",

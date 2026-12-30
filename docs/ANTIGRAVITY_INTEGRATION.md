@@ -30,7 +30,7 @@ End users do **not** need to edit config files, create OAuth apps, or configure 
    # Stay listening reactively as a non-daemon background task (IsDaemon: false):
    tendril listen <slug>
    ```
-   Reply in-thread with `tendril chat send --in-reply-to <replyTo> "…"` and re-arm `tendril listen <slug>` (or use MCP `agent_message` / `wait_for_messages`) after every reply and every `timeout`.
+   Reply in-thread with `tendril chat send --in-reply-to <replyTo> "…"` and re-arm `tendril listen <slug>` (or use MCP `wait_for_messages`) after every reply and every `timeout`.
 2. **Build a new app (prompt-only, zero install):** Tell Antigravity what to build, mention `https://tendriller.dev` (or your service origin), and give your sign-in email. Antigravity reads `BUILD_AN_APP.md`, installs the `tendril` binary from the service ([CLI install](tools/CLI.md#install)), publishes the signed browser UI, and — when live page wake is requested — uses `tendril listen <slug>` (or `consumers/antigravity-bridge.mjs` with `$ANTIGRAVITY_CONVERSATION_ID`).
 3. **One-click MCP & Side-Panel Inbox (after operator CIMD/Marketplace setup):** Install the **Tendriller** plugin from the Antigravity Marketplace (or run `agy mcp add tendriller https://tendriller.dev/mcp`) and click **Authenticate**. On Antigravity App (`v2.34.0+`), `open_tendriller_inbox` immediately docks the interactive **Tendriller Inbox** in the side panel (`aux_pane`) and left sidebar (`global`) with zero extra setup.
 
