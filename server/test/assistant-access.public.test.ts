@@ -9,7 +9,6 @@ import { handlePageMcp } from '../src/mcp-participant';
 import { challengeFor } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
 import { logServiceHost, pageLogId } from '../src/log-service';
-import { pageLogId } from '../src/log-service';
 import { isolateBuiltins } from '../src/mcp-log-session';
 import { storedFileImmutable } from '../src/shared-files';
 import { route } from '../src/router';
