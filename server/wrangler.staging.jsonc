@@ -41,6 +41,9 @@
     "CloudAgent": { "type": "durable-object", "storage": "sqlite" }
   },
   "ai": { "binding": "AI" },
+  "services": [
+    { "binding": "SHELL_RUNNER", "service": "tendriller-staging-s11-shell", "entrypoint": "ShellRunner" }
+  ],
   "d1_databases": [
     {
       "binding": "ACCOUNTS",

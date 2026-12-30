@@ -5,8 +5,9 @@
 //
 // Builds core/runtime/engine/tools, seals a fresh dist/manifest.json for HEAD,
 // applies remote D1 migrations, publishes immutable runtime assets to R2,
-// deploys the Worker, fills shared OS images, and runs live verification.
+// deploys the shell runner and the Worker, fills shared OS images, and runs live verification.
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { CORE_RELEASE, CONTRACT_VERSION } from '../contract/index.ts';
@@ -65,6 +66,10 @@ const deployed = writeDeployConfig(resolve(ROOT, target.config), {
 });
 console.log(`Wrote ${deployed.path}` + (channel ? ` (channel ${channel.logId.slice(0, 12)})` : ''));
 
+// The Worker binds its shell runner by name, so that is there first. A configuration without the binding has none
+const { services = [] } = JSON.parse(readFileSync(deployed.path, 'utf8')) as { services?: { binding: string; service: string }[] };
+const shell = services.find(({ binding }) => binding === 'SHELL_RUNNER')?.service;
+if (shell) run('npx', ['wrangler', 'deploy', '--config', 'server/wrangler.shell.jsonc', '--name', shell]);
 run('npx', [
   'wrangler',
   'deploy',

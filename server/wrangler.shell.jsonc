@@ -1,0 +1,21 @@
+{
+  // The shell runner (server/src/shell/runner.ts): runs a page's shell commands for hosted connections.
+  // One beside each service Worker, deployed before it with `--name <service Worker>-shell`, which that Worker's
+  // SHELL_RUNNER binding names. It has no address of its own and holds nothing.
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "tendriller-shell",
+  "main": "../dist/shell/worker.mjs",
+  "no_bundle": true,
+  "rules": [
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"] },
+    { "type": "Data", "globs": ["**/*.bin"] }
+  ],
+  "workers_dev": false,
+  "preview_urls": false,
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1, "invocation_logs": false }
+  }
+}

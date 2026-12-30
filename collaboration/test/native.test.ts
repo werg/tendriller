@@ -93,6 +93,11 @@ test('two authenticated native clients share one signer, isolate identical local
     .call('tendril.write', ['call_application_commands_batch', { commands: [{ command: 'add', input: 'in a batch', operationId: 'of-a-batch' }] }]);
   assert.equal(batch.results[0]?.operationId, second.session.scopeOperationId('of-a-batch'));
   assert.equal((await (await second.session.operations.get('of-a-batch'))!.inspect()).stored, true);
+  // A scoped id is longer than the caller's own, and the tools of the source take it too
+  const policy = { read: { mode: 'restricted', hidden: true } };
+  const set = await (second.session as unknown as { extensions: { call(name: string, args: unknown[]): Promise<{ policy: unknown }> } }).extensions
+    .call('tendril.write', ['source_branch_policy', { branch: 'inside', policy, operationId: 'of-a-branch' }]);
+  assert.deepEqual(set.policy, policy);
   await second.detach(); await supervisor.close();
   supervisor = await createNativeSessionSupervisor({ directory: f.ownerDirectory, profileId: 'retained-main', openOwner: f.openOwner });
   const returning = await f.attach(firstKey); t.after(() => returning.detach());

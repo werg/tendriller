@@ -413,7 +413,7 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.ts');
   const f = fixture(t);
   f.prepare();
-  for (const path of ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
+  for (const path of ['dist/engine', 'dist/shell', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
     mkdirSync(join(f.root, path), { recursive: true });
     writeFileSync(join(f.root, path, 'qualified.mjs'), `exact ${path} bytes`);
   }
@@ -427,8 +427,10 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   verifyReleaseArtifacts(f.root, manifest as unknown as ReleaseManifest);
   writeFileSync(join(f.root, 'server/public/stale.html'), 'unqualified');
   assert.throws(() => verifyRestoredDeployment(f.root, expectedHash), /differ from the qualified bundle/);
+  assert.equal(execFileSync('tar', ['-tzf', join(f.root, 'dist/tendriller-deployment.tgz')], { encoding: 'utf8' }).includes('dist/shell'), false);
   rmSync(join(f.root, 'dist/engine'), { recursive: true });
   rmSync(join(f.root, 'server/src/runtime-release.json'));
+  writeFileSync(join(f.root, 'dist/shell/qualified.mjs'), 'other bytes');
   restoreDeployment(f.root, expectedHash);
   // Source-bundled Workers import this gitignored build output after a restore without a build.
   assert.equal(readFileSync(join(f.root, 'server/src/runtime-release.json'), 'utf8'), runtimeRecord);
@@ -438,6 +440,7 @@ test('deployment sealing restores all qualified bytes and rejects tampering and 
   assert.throws(() => verifyRestoredDeployment(f.root, expectedHash), /Restored OS differs/);
   writeFileSync(runtimePath, runtimeRecord);
   assert.equal(readFileSync(join(f.root, 'dist/engine/qualified.mjs'), 'utf8'), 'exact dist/engine bytes');
+  assert.equal(readFileSync(join(f.root, 'dist/shell/qualified.mjs'), 'utf8'), 'exact dist/shell bytes');
   assert.throws(() => readFileSync(join(f.root, 'server/public/stale.html')), /ENOENT/);
   assert.throws(() => restoreDeployment(f.root, '0'.repeat(64)), /manifest SHA-256 mismatch/);
   writeFileSync(join(f.root, 'dist/tendriller-deployment.tgz'), 'tampered');
@@ -473,7 +476,7 @@ test('sealing omits development runtime residue while restored-graph checks reje
   const { sealDeployment, restoreDeployment, verifyRestoredDeployment } = await import('../deployment-bundle.ts');
   const f = fixture(t);
   f.prepare();
-  for (const path of ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
+  for (const path of ['dist/engine', 'dist/shell', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools']) {
     mkdirSync(join(f.root, path), { recursive: true });
     writeFileSync(join(f.root, path, 'bytes.mjs'), 'qualified');
   }
