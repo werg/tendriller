@@ -73,10 +73,10 @@ Anyone can register anything, so a registration proves nothing about who made th
 | `tendrils:list` | List assistant-connected pages for the linked account. With `applications:read`, also wait for activity on any page the account owns (`wait_for_messages({ page })`), without its content. |
 | `tendrils:create` | Use `register_agent` to give the assistant an account-level agent credential (one `ta_` token, one signing key) that creates and maintains the account's pages. |
 | `applications:read` | Execute approved read queries and read retained events. |
-| `applications:write` | Execute approved commands. |
-| `pages:publish` | Use explicit reviewed publication flows. |
+| `applications:write` | Execute approved commands, change a page's source, and publish it for everyone who visits. |
+| `pages:publish` | Asks for nothing more: publishing comes with `applications:write`. |
 
-Scopes are ceilings only; current account status, per-page owner consent, and Chronolog device grants are checked independently. Every authorization request presents an explicit Allow/Cancel consent screen. For a client that asks for `applications:read`, it also asks which pages the client may use, with nothing chosen beforehand: **Only pages I pick** or **All my pages** (`integration_oauth_grants.page_access`). See [which pages an assistant may use](CLOUDFLARE_ASSISTANT.md#security--key-custody-model).
+Scopes are ceilings only; current account status, per-page owner consent, and Chronolog device grants are checked independently. Every authorization request presents an explicit Allow/Cancel consent screen. For a client that asks for `applications:read`, it also asks which pages the client may use, with nothing chosen beforehand: **Only pages I pick** or **All my pages** (`integration_oauth_grants.page_access`). The screen says that changing a page includes publishing it, and the grant records that it was said (`may_publish`). One made before that publishes nothing until its owner allows it, once, at `/oauth/connections`. See [which pages an assistant may use](CLOUDFLARE_ASSISTANT.md#security--key-custody-model).
 
 Defaults: `accessTokenTtlSeconds` = 300 (range 60–600), no `grantTtlSeconds`: a client that can refresh stays connected until the person disconnects it. Set `grantTtlSeconds` (600–2,592,000) to make people approve again after that time. Refresh requires `allowRefresh: true` on the client. `claudeClients` = `true`, `openClients` = `true`, `clientRegistration` = the value of `openClients`. Configuration allows at most 32 clients and 8 redirects per client; unknown fields, duplicate IDs/redirects, or unsupported scopes fail closed.
 
