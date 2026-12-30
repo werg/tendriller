@@ -93,7 +93,7 @@ test('a target is routed in one private group at most, and clearing it finds tha
   const groups: Record<string, { branches: object; routes: Record<string, string> }> = {
     default: { branches: { main: record }, routes: { 'account:ada': 'main' } }, board: { branches: { draft: record }, routes: {} },
   };
-  const repo = createSourceRepo({ extensions: { call: async (name: string, [asked]: [{ target: string; branch: string | null; group: string }]) => {
+  const repo = createSourceRepo({ content: {}, query: async () => null, extensions: { call: async (name: string, [asked]: [{ target: string; branch: string | null; group: string }]) => {
     if (name === 'source.meta') return { log: true, privateLog: true };
     if (name === 'branches.list') return { branches: [] };
     if (name === 'privatePub.list') return { publicationsByGroup: groups };
