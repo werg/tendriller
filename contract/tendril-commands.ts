@@ -26,8 +26,10 @@ export interface TendrilCommand {
   readonly about: string;
   /** Fields that arguments without a flag fill, in order; `?` for one that may be left out. */
   readonly takes?: readonly string[];
-  /** Fields it always sends. */
+  /** Fields it always sends: no flag of the command changes one, unless `takes` names it. */
   readonly sends?: Readonly<Record<string, unknown>>;
+  /** Values of fields with which it lets people in or cannot be undone: a command with one of them is for `manage`. */
+  readonly manages?: Readonly<Record<string, unknown>>;
   /** What the operation takes from the arguments given, where that is not the arguments themselves. */
   readonly asks?: (given: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>>;
   /** Fields of `asks`, which the operation's schema does not have. */
@@ -47,7 +49,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'page start', does: 'change', tool: 'page_start', takes: ['template'], about: 'Give a page that has no source yet the source of a template, to change and publish: `page start notes --params \'{"title": "Groceries"}\'`.' },
   { name: 'page publish', does: 'change', tool: 'page_publish', takes: ['branch?'], about: 'Build the page from its source and publish it for everyone who visits. `page publish preview` publishes the source branch preview beside it.' },
   { name: 'page rollback', does: 'change', tool: 'page_rollback', takes: ['revision?'], about: 'Give visitors an earlier release again, the one before the current one when none is named.' },
-  { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], about: 'Make a page. Then start it from a template with `tendril page start`, or commit its source with a tendril.json, and `tendril page publish`.' },
+  { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], manages: { publicRead: true }, about: 'Make a page. With --public-read, so that anybody sees it, it is for the manage tool.' },
   { name: 'page restore', does: 'change', tool: 'restore_page', takes: ['page?'], about: 'Bring an archived page back.' },
   { name: 'page pin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: true }, about: 'Keep a page from being archived by itself.' },
   { name: 'page unpin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: false }, about: 'Take the pin off again.' },
@@ -101,7 +103,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'os fork', does: 'change', tool: 'page_proc_fork', takes: ['input'], sends: { preview: false }, about: 'Copy a process as it stands.' },
   { name: 'os inspect', does: 'read', tool: 'page_proc_debug', takes: ['pid'], about: 'Look into a process.' },
   { name: 'os tool', does: 'change', tool: 'page_tool_run', takes: ['topic', 'command?'], sends: { preview: false }, about: 'Run a command of a tool that page show lists.' },
-  { name: 'os take-back', does: 'change', tool: 'sandbox_take_back_command', takes: ['factId'], about: 'Take back a command the page stands still at.' },
+  { name: 'os take-back', does: 'change', tool: 'sandbox_take_back_command', takes: ['factId'], manages: { confirmed: true }, about: 'Ask what taking back a command the page stands still at does. With --confirmed, which drops it for good, it is for the manage tool.' },
   { name: 'os notebook show', does: 'read', tool: 'page_notebook_read', takes: ['cell?'], about: 'Read a notebook: its state, or --op outputs.' },
   { name: 'os notebook run', does: 'change', tool: 'page_notebook_run', takes: ['cell?'], about: 'Run a cell of a notebook.' },
 
@@ -142,6 +144,9 @@ const kindOf = (field: FieldSchema | undefined): string => {
 };
 /** Fields the connector fills in: which page, and an id for a write. */
 const FILLED = new Set(['applicationId', 'operationId']);
+/** Whether the command sends `name` itself, whatever is written. */
+const fixed = (command: TendrilCommand, name: string): boolean =>
+  Object.hasOwn(command.sends ?? {}, name) && !command.takes?.some(at => at.replace('?', '') === name);
 
 /** The command `words` name, by its longest name, and the words after it. */
 function named(words: readonly string[]): { command: TendrilCommand; rest: readonly string[] } | null {
@@ -155,7 +160,7 @@ function named(words: readonly string[]): { command: TendrilCommand; rest: reado
 /** How a command is written: `tendril data query <query> [input] [--limit <number>]`. */
 export function commandUsage(command: TendrilCommand, schema: OperationSchema): string {
   const fields = { ...command.fields ?? schema.properties } as Fields, takes = (command.takes ?? []).map(name => name.replace('?', ''));
-  const flags = Object.entries(fields).filter(([name]) => !takes.includes(name) && !Object.hasOwn(command.sends ?? {}, name) && name !== 'applicationId').map(([name, field]) => {
+  const flags = Object.entries(fields).filter(([name]) => !takes.includes(name) && !fixed(command, name) && name !== 'applicationId').map(([name, field]) => {
     const kind = kindOf(field), choices = field.enum, needed = schema.required?.includes(name) && !FILLED.has(name);
     const flag = `--${kebab(name)}${kind === 'boolean' ? '' : ` <${choices ? choices.join('|') : kind === 'object' || kind === 'json' ? 'json' : kind === 'array' ? 'a,b' : kind === 'string' ? 'text' : 'number'}>`}`;
     return needed ? flag : `[${flag}]`;
@@ -172,7 +177,7 @@ export function commandHelp(words: readonly string[], schemaOf: (tool: string) =
     const schema = schemaOf(one.tool);
     const said = Object.entries({ ...one.fields ?? schema?.properties } as Fields).flatMap(([name, field]) => {
       const about = field.description;
-      return about && name !== 'applicationId' ? [`  ${name}: ${about}`] : [];
+      return about && name !== 'applicationId' && !fixed(one, name) ? [`  ${name}: ${about}`] : [];
     });
     return [schema ? commandUsage(one, schema) : `tendril ${one.name}`, one.about, `Tool: ${one.does}`, ...said].join('\n');
   }
@@ -216,11 +221,14 @@ export function commandCall(words: readonly string[], { stdin, pageId, applicati
   const { command, rest } = found, schema = schemaOf(command.tool);
   if (!schema) throw new CommandError(`tendril ${command.name} is not available on this server.`, 'unknown_command');
   const fields = { ...command.fields ?? schema.properties } as Fields, usage = (): string => `Usage: ${commandUsage(command, schema)}`;
-  if (!runs.includes(command.does)) {
-    throw new CommandError(command.does === 'manage' ? `tendril ${command.name} deletes something, or decides who gets in. Send it with the manage tool.`
+  const allow = (does: CommandKind): void => {
+    if (runs.includes(does)) return;
+    throw new CommandError(does === 'manage' ? `tendril ${command.name} deletes something, or decides who gets in. Send it with the manage tool.`
       : `tendril ${command.name} changes something. Send it with the change tool.`, 'wrong_tool');
-  }
-  const flags = new Map(Object.keys(fields).filter(name => name !== 'applicationId').map(name => [kebab(name), name]));
+  };
+  // What a command does may hang on what it is given, so one of those is asked about once that is read
+  if (!command.manages) allow(command.does);
+  const flags = new Map(Object.keys(fields).filter(name => name !== 'applicationId' && !fixed(command, name)).map(name => [kebab(name), name]));
   const given: Record<string, unknown> = {}, takes = [...command.takes ?? []];
   const text = (value: string): string => {
     if (value !== '-') return value;
@@ -243,6 +251,7 @@ export function commandCall(words: readonly string[], { stdin, pageId, applicati
     if (name === undefined) throw new CommandError(`${JSON.stringify(word)} is one argument too many. ${usage()}`);
     given[name] = valueOf(name, fields[name], text(word));
   }
+  if (command.manages) allow(Object.entries(command.manages).some(([name, value]) => given[name] === value) ? 'manage' : command.does);
   if (Object.hasOwn(fields, 'page') && takes.includes('page?') && given.page === undefined && pageId !== null) given.page = pageId;
   for (const name of [...takes.filter(at => !at.endsWith('?')), ...(command.fields ? [] : schema.required ?? [])]) {
     if (given[name] === undefined && !FILLED.has(name) && !Object.hasOwn(command.sends ?? {}, name)) throw new CommandError(`${name} is missing. ${usage()}`);
