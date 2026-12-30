@@ -28,6 +28,7 @@
 import type { DomainRecord, LogApplicationSession } from '@chronolog/peer-session';
 import { bytesToHex, concatBytes, encodeCanonicalCbor, hexToBytes, sha256Sync, utf8 } from '@chronolog/peer-session/canonical';
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel';
+import { PUBLISH } from './assistant-publishing.ts';
 import { gathersWrites, storeContentBatch, type ContentRef } from './content-batch.ts';
 
 /**
@@ -241,6 +242,13 @@ export default {
   query(state) { return state; },
 };
 `;
+
+/**
+ * The same program for a page whose log declares `PUBLISH`: whoever holds that publishes and takes
+ * back too. A program may ask only for a capability its log declares, so other pages keep the one above.
+ */
+export const PUBLISHERS_RELEASES_SOURCE = RELEASES_SOURCE.replace("if (!ctx.can('administrator')) return", () => `const says = tx.payload?.command;
+    if (!ctx.can('administrator') && !((says === 'publish' || says === 'unpublish') && ctx.can('${PUBLISH}'))) return`);
 
 const RELEASES = 'tendriller.releases';
 /** The topic with the app's releases, or in a declared group (`domain` is its label) with the group's, which its key encrypts. */
@@ -520,10 +528,14 @@ export function resolveEncryptedBranch({
 const releasesState = (app: LogApplicationSession, topic: string): PrivateReleasesState | null | undefined =>
   app.topic(topic) as PrivateReleasesState | null | undefined;
 
+const givesPublish = (app: LogApplicationSession): boolean => app.session.authority?.latest().registers.capabilities.has(PUBLISH) === true;
+/** Whether this device publishes private releases: an administrator, or one that was given that right alone. */
+const mayPublish = (app: LogApplicationSession): boolean => app.can('bind') || (givesPublish(app) && app.can(PUBLISH));
+
 /** The binding of a domain's releases topic, or null when the log has it. */
 async function releasesBinding(app: LogApplicationSession, { domain }: { readonly domain: string }): Promise<ReleasesBinding | null> {
   const topic = releasesTopic(domain);
-  const map = await contentImports(app.cas, { [RELEASES_MODULE]: RELEASES_SOURCE });
+  const map = await contentImports(app.cas, { [RELEASES_MODULE]: givesPublish(app) ? PUBLISHERS_RELEASES_SOURCE : RELEASES_SOURCE });
   const module = map[RELEASES_MODULE];
   if (module === undefined) throw fail('private_release_module_missing', 'Private releases module import is missing.');
   const bound = app.session.authority?.latest().registers.bindings.get(topic);
@@ -533,6 +545,7 @@ async function releasesBinding(app: LogApplicationSession, { domain }: { readonl
 async function ensureReleasesBound(app: LogApplicationSession, target: { readonly domain: string }): Promise<string> {
   const binding = await releasesBinding(app, target);
   if (binding) {
+    if (!app.can('bind')) throw fail('private_release_unprepared', 'An administrator opens this page once first: it has yet to take releases from others.');
     const result = await app.session.bindTopic(binding);
     if (result.ok === false) throw fail(result.code ?? 'private_release_bind_refused', `Binding the private releases of ${target.domain} was refused: ${result.code}`);
   }
@@ -551,6 +564,17 @@ export async function initialReleaseBindings(app: LogApplicationSession): Promis
 }
 
 /**
+ * Let whoever holds `PUBLISH` publish the page's own app (its log declares it): the releases topic of a
+ * private page, or one the log has already, runs the program that asks for it. Needs `bind`.
+ */
+export async function bindReleasesForPublishers(app: LogApplicationSession): Promise<void> {
+  const own = releaseDomains(app).find(d => d.key === 'default');
+  if (own === undefined || !givesPublish(app)) return;
+  if (own.public && app.session.authority?.latest().registers.bindings.has(releasesTopic(own.domain)) !== true) return;
+  await ensureReleasesBound(app, own);
+}
+
+/**
  * Publish `files` (`[{ path, bytes, type? }]`) as `group`'s private release on `branch`: seal each
  * file as the group's private content (published to the log service as ciphertext), then write
  * the release record to the group's encrypted releases topic. Needs `bind` and the group's key.
@@ -559,7 +583,7 @@ export async function publishPrivateRelease(
   app: LogApplicationSession,
   options: PublishPrivateReleaseOptions = {} as PublishPrivateReleaseOptions,
 ): Promise<PublishedPrivateRelease> {
-  if (!app.can('bind')) throw fail('private_release_bind_required', 'Publish from the page owner’s device or its agent: publishing needs the bind right.');
+  if (!mayPublish(app)) throw fail('private_release_bind_required', 'Publish from the page owner’s device or its agent: publishing needs the bind right.');
   return sealPrivateRelease(app, domainFor(app, options.group ?? 'default'), options);
 }
 
@@ -944,7 +968,7 @@ export async function unpublishPrivateRelease(
   app: LogApplicationSession,
   { group = 'default', branch }: { readonly group?: string; readonly branch?: string } = {},
 ): Promise<{ readonly unpublished: boolean; readonly branch: string }> {
-  if (!app.can('bind')) throw fail('private_release_bind_required', 'Withdraw from the page owner’s device or its agent: it needs the bind right.');
+  if (!mayPublish(app)) throw fail('private_release_bind_required', 'Withdraw from the page owner’s device or its agent: it needs the bind right.');
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
   const topic = releasesTopic(domainFor(app, group).domain);
   if (!releasesState(app, topic)?.branches?.[branch]) return { unpublished: false, branch };
