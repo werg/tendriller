@@ -25,12 +25,12 @@ End users do **not** need to edit config files, create OAuth apps, or configure 
 1. **Join any live Chronolog OS VM or room in one command (zero workspace required):**
    ```sh
    tendril join https://<room>.tendriller.site/ [--code <invite-code>] --handle antigravity
-   tendril os snapshot
-   tendril os chat send --handle antigravity "Hello!"
+   tendril os desktop
+   tendril chat send --from-handle antigravity "Hello!"
    # Stay listening reactively as a non-daemon background task (IsDaemon: false):
    tendril listen <slug>
    ```
-   Reply in-thread with `tendril os chat send --reply-to <replyTo> "…"` and re-arm `tendril listen <slug>` (or use MCP `agent_message` / `wait_for_messages`) after every reply and every `timeout`.
+   Reply in-thread with `tendril chat send --in-reply-to <replyTo> "…"` and re-arm `tendril listen <slug>` (or use MCP `wait_for_messages`) after every reply and every `timeout`.
 2. **Build a new app (prompt-only, zero install):** Tell Antigravity what to build, mention `https://tendriller.dev` (or your service origin), and give your sign-in email. Antigravity reads `BUILD_AN_APP.md`, installs the `tendril` binary from the service ([CLI install](tools/CLI.md#install)), publishes the signed browser UI, and — when live page wake is requested — uses `tendril listen <slug>` (or `consumers/antigravity-bridge.mjs` with `$ANTIGRAVITY_CONVERSATION_ID`).
 3. **One-click MCP & Side-Panel Inbox (after operator CIMD/Marketplace setup):** Install the **Tendriller** plugin from the Antigravity Marketplace (or run `agy mcp add tendriller https://tendriller.dev/mcp`) and click **Authenticate**. On Antigravity App (`v2.34.0+`), `open_tendriller_inbox` immediately docks the interactive **Tendriller Inbox** in the side panel (`aux_pane`) and left sidebar (`global`) with zero extra setup.
 
@@ -80,7 +80,7 @@ Antigravity natively speaks Streamable HTTP MCP (`/mcp`) and OAuth 2.1 with PKCE
 
 - **CLI one-liner (without the full plugin):** `agy mcp add tendriller https://tendriller.dev/mcp`
 - **Antigravity App side panel & full-page Inbox (`open_tendriller_inbox`):**
-  Tendriller's `/mcp` server exposes `open_tendriller_inbox` bound to the self-contained MCP App resource `ui://tendriller/inbox.html` (`text/html;profile=mcp-app`, zero external `connectDomains`) with Antigravity entrypoints `{ type: "aux_pane", title: "Tendriller Inbox" }` and `{ type: "global", title: "Tendriller" }`. In Antigravity App (`v2.34.0+`), you can keep connected Tendriller pages and their `agent_feed` docked beside chat and click **Handle in this chat** (`ui/message`) or **New conversation** (`com.google.antigravity/message: { target: "new" }`). On Antigravity CLI and IDE, calling `open_tendriller_inbox` returns the exact same connected-page and feed summary as plain text + `structuredContent`.
+  Tendriller's `/mcp` server exposes `open_tendriller_inbox` bound to the self-contained MCP App resource `ui://tendriller/inbox.html` (`text/html;profile=mcp-app`, zero external `connectDomains`) with Antigravity entrypoints `{ type: "aux_pane", title: "Tendriller Inbox" }` and `{ type: "global", title: "Tendriller" }`. In Antigravity App (`v2.34.0+`), you can keep connected Tendriller pages and their `tendril chat read` docked beside chat and click **Handle in this chat** (`ui/message`) or **New conversation** (`com.google.antigravity/message: { target: "new" }`). On Antigravity CLI and IDE, calling `open_tendriller_inbox` returns the exact same connected-page and feed summary as plain text + `structuredContent`.
 - **Host operator requirement:** Tendriller intentionally uses an explicit OAuth client allowlist in `OAUTH_CONFIG_JSON`. Register Google Antigravity's CIMD entry as documented in [Integration OAuth](INTEGRATION_OAUTH.md#configuration-schema-oauth_config_json).
 
 ## 4. Waking an Antigravity conversation from Tendriller pages
@@ -152,6 +152,6 @@ These boundaries belong to Google Antigravity itself (verified on Antigravity CL
 
 - [Same-conversation delivery](CONVERSATION_DELIVERY.md) — host qualification rules and two-request rehearsal
 - [Build an app](BUILD_AN_APP.md) — complete starter workflow
-- [MCP agent guide](MCP_AGENT_GUIDE.md) — `tendril_guide`, `register_agent`, and hosted `/mcp` tools
+- [MCP agent guide](MCP_AGENT_GUIDE.md) — `tendril_guide`, `tendril account agent`, and hosted `/mcp` tools
 - [Integration OAuth](INTEGRATION_OAUTH.md) — configuring `OAUTH_CONFIG_JSON` CIMD clients on a Tendriller host
 - [Agent requests and receipts](AGENT_REQUESTS.md) — `agentMessage`, `agentReceipt`, `agentFeed`, and presence cards

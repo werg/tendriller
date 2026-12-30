@@ -2,7 +2,7 @@
 /**
  * Shared agent/CLI feedback & bug report contract (`chronolog-feedback/v1`).
  * Portable across Cloudflare Workers (Hosted MCP + D1 admin stash), Node CLI (`tendril feedback`),
- * and Local Stdio MCP (`report_feedback`). Zero `node:*` imports.
+ * and Local Stdio MCP (`tendril feedback`). Zero `node:*` imports.
  */
 
 export const FEEDBACK_FORMAT = 'chronolog-feedback/v1' as const;

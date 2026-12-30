@@ -162,8 +162,8 @@ test('multi-user email invite on the page log and live two-user + agent converge
 
     agent = ws.startAgent();
     await ws.waitFor(e => e.page === pageId && e.canAuthor === true, 'notes page can author', 90_000);
-    await ws.tendril('command', 'putNote', JSON.stringify({ noteId: 'agent-1', text: 'Note from the agent' }),
-      '--operation', 'agent-seed-note', '--page', 'notes', '--wait', 'materialized');
+    await ws.tendril('data', 'run', 'putNote', JSON.stringify({ noteId: 'agent-1', text: 'Note from the agent' }),
+      '--operation-id', 'agent-seed-note', '--page', 'notes');
 
     // Owner opens the page and sees the agent's note live.
     const ownerPage = await ownerCtx.newPage();
@@ -235,8 +235,9 @@ test('atomic restricted hidden branch invite', async () => {
     expect(hiddenInvite.hidden).toBe(true);
     expect(hiddenInvite.readLinkToken).toBe(`invite:${hiddenInvite.inviteId}`);
     // The page log holds the route and the restriction
-    const branches = await ws.tendril('source', 'branch-policy', 'notes', 'supervisor', '--read', 'restricted', '--read-links', hiddenInvite.readLinkToken, '--hidden');
-    expect(branches.policy).toEqual({ read: { mode: 'restricted', links: [hiddenInvite.readLinkToken], hidden: true } });
+    const read = { mode: 'restricted', links: [hiddenInvite.readLinkToken], hidden: true };
+    const branches = await ws.tendril('--page', 'notes', 'source', 'branch', 'access', 'supervisor', JSON.stringify({ read }));
+    expect(branches.policy).toEqual({ read });
   } finally {
     await ws.cleanup(pageId ? [pageId] : []);
   }

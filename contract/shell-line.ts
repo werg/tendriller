@@ -1,5 +1,5 @@
 // A shell line with `tendril` in it. The page's shell runs programs of the page, and `tendril` is not one: it is
-// whoever runs the line (the hosted connector, server/src/mcp-commands.ts). So the line is cut at its top level into
+// whoever runs the line (the hosted connector, command-line.ts). So the line is cut at its top level into
 // what the shell runs, kept word for word, and the `tendril` commands between. Inside a loop, a function or `$(…)`
 // there is nothing to cut: the shell would meet `tendril` there, not find it, and go on as if the command had failed
 // (or, after `!`, as if it had worked). Such a line is refused.

@@ -3,7 +3,7 @@
  * Real-world Agentic Dev Workflow Benchmark Suite for Chronolog OS & Tendriller.
  *
  * Measures end-to-end latency, phase breakdown, fuel, log operations, and RSS for:
- *   1. Code edit + test + speculative branch (`page_fs_read`/`page_fs_write`, `page_os_exec`, `page_fork_and_test`)
+ *   1. Code edit + test + speculative branch (`page_fs_read`/`page_fs_write`, `execOsSandbox`)
  *   2. In-VM C / Nix-style package -> Wasm compilation (`wcc` and full `cc`/Clang + `make`)
  *      + `wasm-tools validate` + `page_env_write` (`page:/…`) + running `/pkg/<tool>`
  *   3. Self-hosted OS Desktop Demo UI build (all ~60+ real Desktop `.mjs` files, `worker.mjs`,
@@ -84,7 +84,6 @@ const {
 const {
   desktopSnapshot,
   execOsSandbox,
-  forkAndTestSandbox,
   inspectPageAstOnSandbox,
   pageFsOp,
 } = await import(pathToFileURL(join(ROOT, 'contract/sandbox-tools.ts')).href);
@@ -320,7 +319,7 @@ try {
     });
     record({ ...r1a, meta: r1a.value });
 
-    const r1b = await timed('w1:page_os_exec read-only (rg search)', async () => {
+    const r1b = await timed('w1:execOsSandbox read-only (rg search)', async () => {
       const out = (await execOsSandbox(session, { topic: 'os/desktop', cmd: 'rg "Hello Chronolog" /mnt/shared/app' })) as {
         ok: boolean;
         stderr: string;
@@ -332,7 +331,7 @@ try {
     });
     record({ ...r1b, meta: r1b.value });
 
-    const r1c = await timed('w1:page_os_exec mutating (tendril-build transpile)', async () => {
+    const r1c = await timed('w1:execOsSandbox mutating (tendril-build transpile)', async () => {
       const out = (await execOsSandbox(session, {
         topic: 'os/desktop',
         cmd: 'tendril-build transpile /mnt/shared/app/page.tsx --out /mnt/shared/app/page.mjs --minify',
@@ -341,18 +340,6 @@ try {
       return { stored: out.stored };
     });
     record({ ...r1c, meta: r1c.value });
-
-    const r1d = await timed('w1:page_fork_and_test (speculative edit + build + publish)', async () => {
-      const out = (await forkAndTestSandbox(session, {
-        topic: 'os/desktop',
-        edits: [{ path: '/shared/app/page.tsx', oldText: 'Hello Chronolog v2', newText: 'Hello Chronolog v3' }],
-        cmd: 'tendril-build transpile /mnt/shared/app/page.tsx --out /mnt/shared/app/page.mjs --minify && js -e "console.log(42)"',
-        publishOnPass: true,
-      })) as { ok: boolean; published: boolean; diff: unknown[] };
-      if (!out.ok || !out.published) throw new Error(`forkAndTest failed: ${JSON.stringify(out)}`);
-      return { diffFiles: out.diff.length, published: out.published };
-    });
-    record({ ...r1d, meta: r1d.value });
   }
 
   // ---------------------------------------------------------------------------

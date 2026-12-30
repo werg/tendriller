@@ -8,7 +8,7 @@ export { ASSISTANT_GUIDES as assistantGuides } from '../../contract/onboarding.t
 import { ASSISTANT_GUIDES as assistantGuides, cliInstallCommands } from '../../contract/onboarding.ts';
 export type AssistantGuideTopic = keyof typeof assistantGuides;
 
-/** Said where an assistant's own connection makes, builds and publishes pages (mcp-commands.ts). */
+/** Said where an assistant's own connection makes, builds and publishes pages (contract/command-line.ts). */
 const NO_CLI_NEEDED = 'With the tools `read`, `change` and `manage` you can make, publish and look after a page without installing anything: the steps are under “With this connector alone” in topic "start".\n\n';
 
 // The CLI install commands for this service, ahead of a start or build guide that does not already carry them.
@@ -57,8 +57,8 @@ export function assistantSetup(origin: string, empty?: boolean) {
     conversationGuide: onboarding.documentation.conversation_delivery,
     starter: onboarding.starter,
     nextAction: empty === true
-      ? 'This assistant may use no page yet. Pages made with create_page are open to it at once. For the owner\'s other pages, ask them to choose "All my pages" for it at /oauth/connections, or to connect it on the page under Page options, Agents & MCP. tendril_guide says how to build an app.'
-      : 'describe_application shows what a page lets this assistant do. tendril_guide says how to build or connect one.',
+      ? 'This assistant may use no page yet. Pages it makes with `tendril page new` are open to it at once. For the owner\'s other pages, ask them to choose "All my pages" for it at /oauth/connections, or to connect it on the page under Page options, Agents & MCP. tendril_guide says how to build an app.'
+      : '`tendril page show` says what a page lets this assistant do. tendril_guide says how to build or connect one.',
   };
 }
 

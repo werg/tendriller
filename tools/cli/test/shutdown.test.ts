@@ -43,8 +43,11 @@ export async function attach({ signal, page }) {
   const lost = () => Object.assign(Error(process.env.LARGE_ERROR ? 'x'.repeat(1024*1024) : 'Reply lost'), { code:'ACK_LOST' });
   const handle={id:saved.opId,operationId:saved.operationId,stored:true,inspect:()=>saved,materialized:async()=>{throw lost();}};
   return { session: {
-    query: async () => { if (process.env.LARGE_ERROR) throw lost(); return {value:process.env.LARGE_RESULT ? 'x'.repeat(1024*1024) : 'ready'}; },
-    command: async (_name, _input, options) => { await record({command:options.operationId}); return handle; },
+    extensions: { call: async (method, [, args]) => {
+      if (method === 'tendril.write') { await record({command:args.operationId}); throw lost(); }
+      if (process.env.LARGE_ERROR) throw lost(); return {value:process.env.LARGE_RESULT ? 'x'.repeat(1024*1024) : 'ready'};
+    } },
+    refusedWrites: { list: async () => [], dismiss: async () => {} },
     operations: { get:async()=>handle },
     async *changes() {
       yield {watch:'started'};
@@ -79,14 +82,14 @@ export async function attach({ signal, page }) {
 }
 
 test('finite owned query exits after awaited cleanup despite an actual half-open closing WebSocket', async t => {
-  const f = await fixture(t), result = await f.start(['query', 'items', 'null']).result();
+  const f = await fixture(t), result = await f.start(['data', 'query', 'items']).result();
   assert.equal(result.code, 0); assert.deepEqual(JSON.parse(result.stdout), { value: 'ready' });
   assert.deepEqual(JSON.parse(await readFile(f.cleanup, 'utf8')), { finished: true, readyState: 2 });
   assert.equal(f.closeFrames(), 1);
 });
 
 test('uncertain command and secondary cleanup failure retain the original signed operation evidence and exit failure', async t => {
-  const f = await fixture(t), result = await f.start(['command', 'addItem', '{}', '--operation', 'stable-op', '--wait', 'materialized'], { CLOSE_FAIL: '1' }).result();
+  const f = await fixture(t), result = await f.start(['data', 'run', 'addItem', '{}', '--operation-id', 'stable-op'], { CLOSE_FAIL: '1' }).result();
   const error = JSON.parse(result.stderr); assert.equal(result.code, 1); assert.equal(result.stdout, '');
   assert.equal(error.error.code, 'ACK_LOST'); assert.equal(error.cleanup.code, 'CLOSE_FAILED');
   assert.equal(error.operation.stored, true); assert.equal(error.operation.operationId, 'stable-op'); assert.equal(error.operation.opId, 'c'.repeat(64)); assert.equal(error.operation.materialized, null);
@@ -95,7 +98,7 @@ test('uncertain command and secondary cleanup failure retain the original signed
 });
 
 test('cleanup failure after a successful query remains a failure without printing a success result', async t => {
-  const f = await fixture(t), result = await f.start(['query', 'items', 'null'], { CLOSE_FAIL: '1' }).result();
+  const f = await fixture(t), result = await f.start(['data', 'query', 'items'], { CLOSE_FAIL: '1' }).result();
   assert.equal(result.code, 1); assert.equal(result.stdout, ''); assert.equal(JSON.parse(result.stderr).error.code, 'CLOSE_FAILED');
   assert.equal(JSON.parse(await readFile(f.cleanup, 'utf8')).finished, true);
 });
@@ -113,7 +116,7 @@ test('bounded flush preserves complete large stdout and primary stderr through t
   const f = await fixture(t);
   const cases: [Record<string, string>, 'stdout' | 'stderr'][] = [[{ LARGE_RESULT: '1' }, 'stdout'], [{ LARGE_ERROR: '1' }, 'stderr']];
   for (const [variables, stream] of cases) {
-    const invocation = f.start(['query', 'items', 'null'], variables, [stream]);
+    const invocation = f.start(['data', 'query', 'items'], variables, [stream]);
     await delay(250); present(invocation.child[stream]).resume(); const result = await invocation.result();
     assert.equal(result.code, stream === 'stdout' ? 0 : 1);
     const value = JSON.parse(result[stream]);
@@ -122,7 +125,7 @@ test('bounded flush preserves complete large stdout and primary stderr through t
 });
 
 test('a reader that never drains stderr cannot keep a settled failed executable alive', async t => {
-  const f = await fixture(t), started = Date.now(), invocation = f.start(['query', 'items', 'null'], { LARGE_ERROR: '1' }, ['stderr']);
+  const f = await fixture(t), started = Date.now(), invocation = f.start(['data', 'query', 'items'], { LARGE_ERROR: '1' }, ['stderr']);
   assert.equal(await invocation.exit(), 1);
   assert(Date.now() - started >= 900, 'the bounded flush should be attempted before forced disposal');
   invocation.child.stderr.resume(); await invocation.result();
@@ -130,7 +133,7 @@ test('a reader that never drains stderr cannot keep a settled failed executable 
 });
 
 test('closed stdout reports output failure after cleanup instead of crashing or returning success', async t => {
-  const f = await fixture(t), invocation = f.start(['query', 'items', 'null']);
+  const f = await fixture(t), invocation = f.start(['data', 'query', 'items']);
   invocation.child.stdout.destroy();
   const result = await invocation.result();
   assert.equal(result.code, 1); assert.equal(JSON.parse(result.stderr).error.code, 'EPIPE');

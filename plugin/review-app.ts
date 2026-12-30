@@ -31,8 +31,8 @@ if (mode === 'setup') {
     throw Error('Use: REVIEW_ACCESS_TOKEN=<linked account OAuth token with tendrils:create> node review-app.ts setup SERVICE_ORIGIN [NAME]');
   }
   if (!existsSync(join(root, 'tendriller.json'))) {
-    const { register_agent } = await workspaceKey(root, { service: origin, handle: 'review-fixture' });
-    const result = await registerAgentThroughMcp(origin, accessToken, register_agent);
+    const { command } = await workspaceKey(root, { service: origin, handle: 'review-fixture' });
+    const result = await registerAgentThroughMcp(origin, accessToken, command);
     const file = join(root, '.tendriller', 'register-agent-result.json');
     await mkdir(join(root, '.tendriller'), { recursive: true, mode: 0o700 });
     await writeFile(file, JSON.stringify(result), { mode: 0o600, flag: 'w' });

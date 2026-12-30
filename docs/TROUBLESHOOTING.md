@@ -4,7 +4,7 @@ Locate the actual boundary. Do not respond to a late reply, missing key, stale q
 
 ## MCP has no applications or the agent cannot find setup
 
-Read the selected connector's `tendril_guide` (`start`, `build`, `capabilities`, `delivery`, `troubleshooting`) and public service/discovery/readiness. An empty list is not lack of creation capability. With account-linked creation, run `tendril workspace key --handle HANDLE`, call `register_agent` with its exact public `handle`, `bio`, `publicKey` and `wrapKey`, and retain the result with `tendril workspace adopt`; calling again with the same handle rotates the token and key. Without a linked account, use `tendril join [<page-url>] --service ORIGIN --code CODE --handle HANDLE` with a one-time invite code or `tendril workspace init --owner EMAIL --handle HANDLE` (or `tendril join <public-url> --handle HANDLE` with no account for public URL rooms). Missing catalog/scope/deployment support requires that exact update/owner approval; it does not authorize another client's credentials or service origin.
+Read the selected connector's `tendril_guide` (`start`, `build`, `capabilities`, `delivery`, `troubleshooting`) and public service/discovery/readiness. An empty list is not lack of creation capability. With account-linked creation, run `tendril workspace key --handle HANDLE`, call `tendril account agent` with its exact public `handle`, `bio`, `publicKey` and `wrapKey`, and retain the result with `tendril workspace adopt`; calling again with the same handle rotates the token and key. Without a linked account, use `tendril join [<page-url>] --service ORIGIN --code CODE --handle HANDLE` with a one-time invite code or `tendril workspace init --owner EMAIL --handle HANDLE` (or `tendril join <public-url> --handle HANDLE` with no account for public URL rooms). Missing catalog/scope/deployment support requires that exact update/owner approval; it does not authorize another client's credentials or service origin.
 
 ## npm cannot write to its cache
 
@@ -32,7 +32,7 @@ permissions. A writable cache does not fix a failed download, checksum, or conne
 | --- | --- |
 | Readiness missing/malformed/unavailable, paused or read-only | Stop package acquisition/new allocation; report same-origin `creation.nextAction`. No fallback host or guessed compatibility. |
 | Immutable kit/manifest/hash/source differs | Operator must publish/qualify the matching SDK/tools/authority/session/runtime/host graph. Do not mix same-version archives. |
-| Agent registered | `tendril status` shows the workspace agent and `GET /api/agent` accepts its token. | Create a page with `tendril page new <slug>`. Without a workspace, run `tendril join`, `tendril workspace init`, or the MCP `register_agent` route. |
+| Agent registered | `tendril status` shows the workspace agent and `GET /api/agent` accepts its token. | Create a page with `tendril page new <slug>`. Without a workspace, run `tendril join`, `tendril workspace init`, or the MCP `tendril account agent` route. |
 | Workspace `.tendriller/` unavailable | Restore the agent credential, shared signer, wrap key and page device stores from their original verified checkpoint. A public result cannot recreate the secret or authorize a replacement agent or key. |
 | Page created | `tendril page list` shows the slug with its page ID; `.tendriller/pages/<page-id>/page.json` holds `page_url` and `application.id`. Do not wait for a claimed reply. |
 | Created page but no application authority | Run `tendril page init <slug>`: the agent creates the page keys. On a `--browser-first` page this is expected until the owner's first browser creates them. |
@@ -63,7 +63,7 @@ permissions. A writable cache does not fix a failed download, checksum, or conne
 | Optional agent/provider offline | Only its tools/inference dispatch are unavailable. Ordinary browser data edits continue. Preserve provider idempotency and original operation references. |
 | Not final yet | A write is final only once an anchor statement from the log's settlement signers covers it ([time and finality](TIME_AND_FINALITY.md)). Normal flows never wait for it: display local revisable materialization, not fake finalized status. |
 | Settlement signer absent | The page's host anchors by default; on a page created with `finality: 'owners'`, no anchors appear while no owner or admin device is online. Keep local authoring/provisional reads enabled. |
-| "Not saved" at the bottom of a page, or `WRITES_REFUSED` in diagnostics | The page refused writes this device made. The notice, `tendril --page P refusals` and the `refused_writes` tool say which and why. Send one again if they offer it, or dismiss it once it is dealt with |
+| "Not saved" at the bottom of a page, or `WRITES_REFUSED` in diagnostics | The page refused writes this device made. The notice and `tendril --page P refusals` say which and why. Send one again if they offer it, or dismiss it once it is dealt with |
 | Refused as `late` | A write that reaches the signers after they closed its date is written again by itself, under a new date, and shows meanwhile. One that reads as refused (its author time was asked for, or writing it again would undo something newer) keeps its reason: show it; never retimestamp it yourself. |
 
 ## Agent credential, grants and the agent program
@@ -71,7 +71,7 @@ permissions. A writable cache does not fix a failed download, checksum, or conne
 | Observation or code | Next action |
 | --- | --- |
 | `404` `not_found` ("No such granted page") from `/api/agent/pages/<id>/...` | The agent holds no grant for that page ID, or the page was deleted. Run `tendril connect <page-id>` to ask the owner for access. Run `tendril status` and `tendril page list`. The owner grants an existing page from the dashboard card's **Add people & devices → An agent**, then `tendril page grant <slug> <page-id>`. Creating a page with the agent grants it automatically. |
-| `401 unauthorized` ("Invalid or revoked agent token") | Check `.tendriller/agent/credential.json` and the service origin. A revoked agent stays revoked: the owner creates a new invite (**Dashboard → Your agents → Add agent** or **Page → Agents & MCP → Add agent**) and you run `tendril join --service ORIGIN --code CODE --handle HANDLE --workspace <fresh-dir>`, or call `register_agent` again with the same handle to rotate the token and key, then `tendril workspace adopt`. Do not create another page to work around it. |
+| `401 unauthorized` ("Invalid or revoked agent token") | Check `.tendriller/agent/credential.json` and the service origin. A revoked agent stays revoked: the owner creates a new invite (**Dashboard → Your agents → Add agent** or **Page → Agents & MCP → Add agent**) and you run `tendril join --service ORIGIN --code CODE --handle HANDLE --workspace <fresh-dir>`, or call `tendril account agent` again with the same handle to rotate the token and key, then `tendril workspace adopt`. Do not create another page to work around it. |
 | `agent_credential_missing`, `agent_signer_missing` or `agent_signer_mismatch` | `.tendriller/agent/` is damaged or from another workspace. Restore `.tendriller/` from a copy of the stopped workspace ([Move a workspace](tools/CLI.md#move-a-workspace)); a new key would not match the registered agent or its signed page grants, and a lost token is never reissued silently. |
 | `workspace_required`, `page_required` or `page_unknown` | Run the command inside the workspace (the nearest `tendriller.json`, `--workspace DIR` or `TENDRIL_WORKSPACE`), and add `--page <slug or id>` when it has more than one page. `tendril page list` shows the slugs. |
 | `workspace_exists` or `workspace_not_empty` | The folder already is a workspace, or holds `pages/` without `tendriller.json`. Resume it; never register a second agent for the same folder. Restore a missing `tendriller.json` from a copy of the workspace. |
@@ -123,7 +123,7 @@ the `open_tendriller_inbox` card, use the separate
 Read [same-conversation delivery](CONVERSATION_DELIVERY.md) and identify the exact
 blocked stage: worker absent, host admission unavailable, reauthentication,
 refused receiver admission, admitted turn without receipt, or receipt without
-answer. `agent_feed` shows each message with its receipts (seen, thinking, done,
+answer. `tendril chat read` shows each message with its receipts (seen, thinking, done,
 error) and replies, which is the actual acknowledgement and answer.
 
 Keep the last handled cursor, request references and uncertain operation inputs.

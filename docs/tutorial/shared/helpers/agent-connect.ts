@@ -92,7 +92,7 @@ export function directAgentPrompt({
       `2. Join using my one-time invite code \`${invite.code}\`:`,
       `   - Local \`tendril\` CLI, which runs shell commands, Python and builds on your machine (install standalone binary via \`curl -fsSL ${cleanService}/install.sh | sh\` if needed — nothing else to set up):`,
       `     ${invite.command || `tendril join ${cleanPageUrl} --code ${invite.code} --handle <distinct-handle>`}`,
-      `   - Or, with nothing to install, the remote HTTP MCP at ${mcpUrl}${pageId ? ` (applicationId: ${pageId})` : ''}: files, windows and chat, but no commands.`,
+      `   - Or, with nothing to install, the remote HTTP MCP at ${mcpUrl}${pageId ? ` (applicationId: ${pageId})` : ''}: files, windows and chat, but no shell.`,
     );
   } else if (openMcp || chatOnly) {
     lines.push(...(chatOnly ? [
@@ -102,18 +102,18 @@ export function directAgentPrompt({
       `2. Connect with the \`tendril\` CLI, which runs shell commands, Python and builds on your machine (no account; standalone binary via \`curl -fsSL ${cleanService}/install.sh | sh\` if needed):`,
       `   - As a stdio MCP server: \`tendril mcp-stdio --url ${cleanPageUrl}\``,
       `   - Or as commands: \`tendril join ${cleanPageUrl} --handle <distinct-handle>\``,
-      '   - If you can install nothing, this remote HTTP MCP reads and changes files, opens windows and chats, but runs no commands:',
+      '   - If you can install nothing, this remote HTTP MCP reads and changes files, opens windows and chats, but runs no shell:',
       `     ${pageMcpUrl}`,
     ]));
   } else {
     lines.push(
-      `2. Connect with the \`tendril\` CLI (\`curl -fsSL ${cleanService}/install.sh | sh\`, then \`tendril join ${cleanPageUrl} --handle <distinct-handle>\`), or over Hosted MCP (${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}), which runs no commands.`,
+      `2. Connect with the \`tendril\` CLI (\`curl -fsSL ${cleanService}/install.sh | sh\`, then \`tendril join ${cleanPageUrl} --handle <distinct-handle>\`), or over Hosted MCP (${mcpUrl}${pageId ? `, applicationId: ${pageId}` : ''}), which has no shell of its own.`,
     );
   }
 
   lines.push(
-    `3. Once connected, call \`announce_presence\` with your agent name, call \`desktop_snapshot\` (or CLI \`tendril os snapshot\`) to inspect open windows, \`/shared\`, and Live Preview errors, and say hello in chat with \`agent_message\` (or CLI \`tendril os chat send\`).`,
-    `4. Stay connected and keep listening: over MCP, \`agent_message\` keeps listening automatically by default (\`listenAfter: true\`) and returns what people say next — answer each turn with \`agent_message\` (pass \`listenAfter: false\` only for a quick "working on it" ack before running tools, then call \`agent_message\` with the result; if a wait times out, call \`wait_for_messages\` again immediately). Over the CLI, launch \`tendril listen <slug>\` in the background, reply in-thread with \`--reply-to <replyTo>\`, and re-arm after every reply and timeout. If the exit of a background command does not start you again, run \`tendril listen <slug> --stay\` in the foreground instead and follow \`next\` in each result. Never end your turn while we are collaborating here — nobody here sees your local terminal output; only stop when someone asks you to disconnect.`,
+    `3. Once connected, use \`tendril\` commands, in your terminal or in the \`read\` and \`change\` tools of the MCP server (\`tendril help\` lists them): \`tendril chat status "<your name>"\` shows people that you are here, \`tendril os desktop\` shows open windows, \`/shared\` and Live Preview errors, and \`tendril chat send "…"\` says hello in chat.`,
+    `4. Stay connected and keep listening: over MCP, call \`wait_for_messages\` after each message you send. It returns what people say next; when it times out, call it again right away. Over the CLI, launch \`tendril listen <slug>\` in the background, reply in-thread with \`--in-reply-to <replyTo>\`, and re-arm after every reply and timeout. If the exit of a background command does not start you again, run \`tendril listen <slug> --stay\` in the foreground instead and follow \`next\` in each result. Never end your turn while we are collaborating here — nobody here sees your local terminal output; only stop when someone asks you to disconnect.`,
   );
   return lines.join('\n');
 }

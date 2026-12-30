@@ -1,97 +1,27 @@
-// Local MCP builds a verified source snapshot in memory. SDK selection, configuration and
+// Builds of a page's own files with the compiler that Chronolog OS runs too. SDK selection, configuration and
 // publication are owner-side decisions. Source code cannot opt itself into a host build hook.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as SourceModule from '@tendriller/core/source';
-import type * as PublicationModule from '@tendriller/core/publication';
 import type { packageEncryptedSandboxBuild as PackageEncryptedFn } from '@tendriller/core/sandbox-build';
 import { pageConfiguration, pageStartupReport, resolveEntryFile, writePageOutput, type PageStartupReport } from './page-config.ts';
 import { runPageBuild, PAGE_BUILD_PROTOCOL } from './page-derivation.ts';
 import {
-  buildPureRuntimePage,
   createWasmPageExecutor,
   servedRuntime,
   buildRuntimeBundle,
   buildRuntimePage,
   loadRuntimeDirectory,
-  recordRuntimeBuild,
   RUNTIME_PAGE_PROTOCOL,
-  type BuilderPolicy,
   type RecordInputs,
   type WasmPageExecutor,
 } from './runtime-bundle.ts';
-import type { BuildPlan, BundlePlan, CommitFiles, PublishSession } from './page-publish.ts';
+import type { BuildPlan, BundlePlan, CommitFiles } from './page-publish.ts';
 import type { PageContext } from './workspace.ts';
 import type { SdkRuntime } from './wasm-page-build.ts';
 
 const failure = (code: string, message: string): Error & { code: string } => Object.assign(Error(message), { code });
 const decoder = new TextDecoder('utf-8', { fatal: true });
-const engine = {
-  type: 'string',
-  enum: ['sdk', 'wasm'],
-  description: 'wasm (default) uses the local /pkg/tendril-build Oxc compiler on a fresh fork. Use sdk for pinned esbuild.',
-};
-const ref = { type: 'string', minLength: 1, maxLength: 256 };
-
-interface BuildToolProperty {
-  enum?: readonly string[];
-  pattern?: string;
-}
-
-export const buildTools = [
-  {
-    name: 'page_os_preview',
-    description: 'Inspect outputs staged by chronolog preview on a public or private page. Supply the reviewed treeRoot to publish that exact branch release (encrypted automatically on private pages).',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        osName: { type: 'string', pattern: '^[a-z0-9][a-z0-9._-]{0,63}$' },
-        branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
-        group: { type: 'string', minLength: 1, maxLength: 128 },
-        treeRoot: { type: 'string', pattern: '^cas:sha256-[a-f0-9]{64}$' },
-      },
-      required: ['branch'],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: 'page_build',
-    description: 'Build a public static or declarative source commit in memory. Returns the commit SHA and release treeRoot for review. Does not publish.',
-    inputSchema: { type: 'object', properties: { ref, engine }, additionalProperties: false },
-  },
-  {
-    name: 'page_preview',
-    description: 'Publish the exact public build reviewed with page_build to a non-default UI branch. This signs a real release. It does not change the page default route.',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        engine,
-        commitSha: { type: 'string', pattern: '^[a-f0-9]{40}$' },
-        treeRoot: { type: 'string', pattern: '^cas:sha256-[a-f0-9]{64}$' },
-        branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$' },
-      },
-      required: ['commitSha', 'treeRoot', 'branch'],
-      additionalProperties: false,
-    },
-  },
-] as const;
-
-function validate(name: string, args: Record<string, unknown>): asserts args is Record<string, string> {
-  const schema = buildTools.find(tool => tool.name === name)?.inputSchema;
-  const required: readonly string[] = schema && 'required' in schema ? schema.required : [];
-  if (!schema || required.some(key => !Object.hasOwn(args, key))) {
-    throw failure('invalid_arguments', 'Missing build arguments.');
-  }
-  const properties = schema.properties as Record<string, BuildToolProperty>;
-  for (const [key, value] of Object.entries(args)) {
-    const field = properties[key];
-    if (!field || !Object.hasOwn(properties, key) || typeof value !== 'string' || !value.trim() || value.length > 256 ||
-        (field.enum && !field.enum.includes(value)) || (field.pattern && !new RegExp(field.pattern, 'u').test(value))) {
-      throw failure('invalid_arguments', 'Invalid ' + key);
-    }
-  }
-}
-
 /** A builder that starts now, for a page whose files come later. */
 export function warmPageBuilder(workspaceRoot: string): ReturnType<typeof createWasmPageExecutor> {
   const builder = createWasmPageExecutor(undefined, workspaceRoot);
@@ -324,7 +254,6 @@ export interface BuildPublicSnapshotOptions {
   wasm?: WasmPageExecutor;
   signal?: AbortSignal;
   configuration?: unknown;
-  cache?: Awaited<ReturnType<typeof previewCache>>;
   allowEncrypted?: boolean;
 }
 
@@ -333,7 +262,6 @@ export interface BuildPublicSnapshotResult {
   protocol: string;
   runtimeRoot?: string;
   compilerRef?: string;
-  cacheHit?: boolean;
   inputs?: RecordInputs;
 }
 
@@ -345,7 +273,6 @@ export async function buildPublicSnapshot({
   wasm,
   signal,
   configuration: prepared,
-  cache,
   allowEncrypted = false,
 }: BuildPublicSnapshotOptions): Promise<BuildPublicSnapshotResult> {
   source.assertPublicSourceSafe(commitFiles.keys());
@@ -418,150 +345,10 @@ export async function buildPublicSnapshot({
     const { generatedPageWorker } = await import('@tendriller/core/sandbox-build');
     const generated = generatedPageWorker(path => files.has('page/' + path), manifest.worker);
     if (generated !== null) files.set('page/worker.mjs', new TextEncoder().encode(generated));
-    const job = { files, runtime: sdk, configuration, signal, wasm };
-    let result;
-    if (cache) {
-      try { result = await buildPureRuntimePage(job, cache); }
-      catch (cause) {
-        signal?.throwIfAborted();
-        if ((cause as { code?: string })?.code === 'preview_tree_mismatch') throw cause;
-        // Unavailable mirror or unsettled policy. Recompute locally.
-      }
-    }
-    result ??= await wasm.build({ files, runtime: sdk, configuration, signal });
+    const job = { files, runtime: sdk, configuration, signal };
+    const result = await wasm.build(job);
     return { ...result, inputs: { files, runtime: sdk, params: { protocol: result.protocol, configuration }, wasm } };
   }
   const built = await buildRuntimePage({ runtime: sdk, files, params });
   return { built, protocol: params.protocol, runtimeRoot: sdk.treeRoot, inputs: { files, runtime: sdk, params } };
-}
-
-// This optional public store is owned by the operator, separate from the page's device DB.
-async function record(inputs: Parameters<typeof recordRuntimeBuild>[1], path: string) {
-  const { NativeBytesStore, ContentAddressedStore } = await import('@chronolog/peer-session/native');
-  const store = await NativeBytesStore.open(path);
-  try { return await recordRuntimeBuild(new ContentAddressedStore({ store }), inputs); }
-  finally { await store.close(); }
-}
-
-// Mirror selection belongs to the local agent operator, never the page or MCP arguments.
-async function previewCache(session: PublishSession, expectedTreeRoot: string, signal?: AbortSignal) {
-  const url = process.env.TENDRIL_BUILD_MIRROR;
-  if (!url || !session.extensions?.call) return;
-  const { createCasMirrorClient } = await import('@chronolog/peer-session/mirror');
-  const endpoint = new URL(url);
-  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) {
-    throw failure('invalid_build_mirror', 'Expected an HTTPS build mirror.');
-  }
-  const timeout = AbortSignal.timeout(10_000);
-  const bounded = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  return {
-    expectedTreeRoot,
-    readPolicy: () => session.extensions!.call('builders.policy') as Promise<BuilderPolicy>,
-    mirror: createCasMirrorClient(endpoint.href, {
-      fetch: (targetUrl: string | URL | Request, init?: RequestInit) =>
-        fetch(targetUrl, { ...init, redirect: 'error', signal: bounded }),
-    }),
-  };
-}
-
-export interface RunBuildToolOptions {
-  repo: import('./page-publish.ts').SourceRepo | null;
-  context: PageContext;
-  runtime?: () => Promise<SdkRuntime>;
-  session: PublishSession;
-  signal?: AbortSignal;
-  source: typeof SourceModule;
-  publication: typeof PublicationModule;
-  wasm?: WasmPageExecutor;
-}
-
-/** Check the named immutable commit and tree before any upload. */
-export async function runBuildTool(
-  name: string,
-  args: Record<string, unknown>,
-  { repo, context, runtime, session, signal, source, publication, wasm }: RunBuildToolOptions,
-) {
-  validate(name, args);
-  if (name === 'page_os_preview') {
-    const { handleOsPreview } = await import('@tendriller/core/sandbox-build');
-    const result = await handleOsPreview(session as Parameters<typeof handleOsPreview>[0], {
-      ...args,
-      signal,
-      request: (path, init) => context.host.request(path, { ...init, signal }),
-    });
-    const url = result.published
-      ? (result.encrypted ? new URL(`#~${result.branch}`, context.page.pageUrl).href : new URL('~' + result.branch + '/', context.page.pageUrl).href)
-      : undefined;
-    return { ...result, ...(url ? { url } : {}) };
-  }
-  // Only the OS preview above goes without a repository
-  const sources = repo!;
-  if (await sources.isPrivateLog() !== false) {
-    throw failure('private_source', 'Use the encrypted workspace publication workflow for private pages.');
-  }
-  const preview = name === 'page_preview';
-  if (preview && (!args.branch || args.branch === 'main' || args.branch === (await sources.branches()).defaultBranch)) {
-    throw failure('preview_branch_required', 'Select a non-default preview branch.');
-  }
-  signal?.throwIfAborted();
-  const { readBuildFiles } = await import('@tendriller/core/source-upstreams');
-  const { files: commitFiles, commit } = await readBuildFiles(sources, preview ? args.commitSha : args.ref);
-  if (preview && commit.sha !== args.commitSha) throw failure('preview_commit_mismatch', 'Commit changed.');
-  if (args.engine === 'wasm' && !wasm) throw failure('page_build_unsupported', 'Missing local Wasm executor.');
-  const portable = args.engine !== 'sdk' && wasm;
-  const { built, protocol, runtimeRoot, compilerRef, inputs, cacheHit } = await buildPublicSnapshot({
-    ...(preview && portable && args.treeRoot ? { cache: await previewCache(session, args.treeRoot, signal) } : {}),
-    commitFiles,
-    runtime: portable && !args.engine && !process.env.TENDRIL_SDK_DIR && !process.env.TENDRIL_SDK_TREE
-      ? servedRuntime
-      : runtime!,
-    context,
-    source,
-    signal,
-    ...(portable ? { wasm } : {}),
-  });
-  const release = await publication.preparePublication([...built].map(([path, bytes]) => ({ path, bytes })));
-  const startup = pageStartupReport(built);
-  const receipt = {
-    commitSha: commit.sha,
-    treeRoot: release.treeRoot,
-    protocol,
-    ...(cacheHit ? { cacheHit } : {}),
-    ...(compilerRef ? { compilerRef } : {}),
-    ...(runtimeRoot ? { runtimeRoot } : {}),
-    ...(startup ? { startup } : {}),
-    files: release.files.length,
-    bytes: release.files.reduce((sum: number, file: { size: number }) => sum + file.size, 0),
-  };
-  signal?.throwIfAborted();
-  if (!preview) {
-    const derivation = inputs && process.env.TENDRIL_BUILD_STORE ? await record(inputs, process.env.TENDRIL_BUILD_STORE) : {};
-    return { ...receipt, ...derivation, published: false };
-  }
-  if (release.treeRoot !== args.treeRoot) throw failure('preview_tree_mismatch', 'Build changed. Review a new page_build result.');
-  // The owner signs the release. There is deliberately no fallback to a bootstrap upload.
-  const uploaded = await publication.uploadReleaseAssets(
-    (path: string, init: Parameters<typeof context.host.request>[1]) => context.host.request(path, { ...init, signal }),
-    release.files,
-    release.assets,
-  );
-  signal?.throwIfAborted();
-  const branch = args.branch;
-  if (!branch) throw failure('preview_branch_required', 'Select a non-default preview branch.');
-  const publishingSession = session as unknown as {
-    publishRelease(release: { branch: string; treeRoot: string; entry: string; files: Record<string, unknown> }): Promise<unknown>;
-  };
-  await publishingSession.publishRelease({
-    branch,
-    treeRoot: release.treeRoot,
-    entry: 'index.html',
-    files: publication.releaseFileRecord(release.files),
-  });
-  return {
-    ...receipt,
-    uploaded,
-    published: true,
-    branch,
-    url: context.page.pageUrl.replace(/\/+$/u, '') + '/~' + branch + '/',
-  };
 }

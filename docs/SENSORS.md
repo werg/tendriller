@@ -191,7 +191,7 @@ while keeping consent and review strictly local:
    a declared `session.command` bound to `requestId`, `sha256`, and the captured
    revision.
 5. **Agent observes the result** via `session.changes`, `session.signals.subscribe`,
-   or `read_application_events`, fetches any referenced bytes via
+   or `tendril data events`, fetches any referenced bytes via
    `session.content.get(reference)` (null when no source holds it), and continues its work.
 
 ## Runnable reference and modality cookbooks

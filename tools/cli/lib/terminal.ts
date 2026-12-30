@@ -11,10 +11,10 @@ import { foregroundArgv, isProcessTreeTopic, processTreeRoot, processTreeTopic }
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.ts';
 import type { DeliveryOperation, Receipt, ReceiptReader } from './terminal-delivery.ts';
 import { commandJob } from './terminal-job.ts';
-import { askInTerminal, networkFlag, runWithNetwork } from './os-network.ts';
+import { askInTerminal, networkFlag, osTopicOf, runWithNetwork } from './os-network.ts';
 import type { DesktopWindow, PendingExit, Process, TerminalSession } from './terminal-job.ts';
 import type { Flags } from './args.ts';
-import { asksForRoot, findOsTopic, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
+import { asksForRoot, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
 import type { OpenLogPageOptions, openLogPage as OpenLogPageFn } from '@tendriller/core/log-page';
 import type { createLocalDispatcher as CreateLocalDispatcherFn } from '../../../scripts/local-desktop-network.ts';
 
@@ -38,9 +38,10 @@ export async function openDesktopUrl(
   { signal, local, readOnly }: { signal?: AbortSignal; local?: string | boolean; readOnly?: boolean } = {},
 ) {
   const base = new URL(desktopUrl(url));
-  const [{ openLogPage }, { pageSession }, { MemoryBytesStore, createBuiltinRuntime, sqliteProvider }] = await Promise.all([
+  const [{ openLogPage }, { pageSession }, { tendrilExtensions }, { MemoryBytesStore, createBuiltinRuntime, sqliteProvider }] = await Promise.all([
     import('@tendriller/core/log-page'),
     import('@tendriller/core/page-session'),
+    import('@tendriller/core/log-tendril'),
     import('@chronolog/peer-session/log-service'),
   ]);
   const options: { -readonly [K in 'signals' | 'fetch']?: NonNullable<OpenLogPageOptions>[K] } = { signals: globalThis.WebSocket };
@@ -75,7 +76,16 @@ export async function openDesktopUrl(
       await Promise.resolve(app.presence.start()).catch(() => {});
     }
   } catch (error) { await close(); throw error; }
-  const wrapped = pageSession(app);
+  // The page's own commands, run here beside the log this process opened
+  const opened = app, { methods, access } = tendrilExtensions(opened, { pageId: base.hostname.split('.')[0], label: 'visitor', envKit: async () => (await import('./page-env-kit.ts')).localPageEnvKit(opened, { app: opened, convert: true }) });
+  const wrapped = pageSession(app, { extensions: {
+    call: async (name: string, args: unknown = []) => {
+      const method = Object.hasOwn(methods, name) && !(readOnly && access[name as keyof typeof access] === 'write') ? methods[name as keyof typeof methods] : undefined;
+      if (!method) throw Object.assign(Error(`A page opened by its address does not serve ${name}. Use a page of the workspace.`), { code: 'EXTENSION_UNKNOWN' });
+      return method(...(args as Parameters<typeof method>));
+    },
+    subscribe: () => () => {},
+  } });
   return { session: wrapped, app, url: base.href, detach: async () => { try { if (!readOnly) await app.sync(); } finally { await close(); } } };
 }
 
@@ -200,7 +210,7 @@ export async function terminalCommand(
       stdin = Buffer.concat(chunks);
     }
     // Any page's OS, not a Desktop's alone
-    const name = (await findOsTopic(session as unknown as Parameters<typeof findOsTopic>[0]))?.slice(3) ?? 'desktop';
+    const name = (await osTopicOf(session))?.slice(3) ?? 'desktop';
     // A command that uses the network is a job of its own, fetched for from here; others run as they always do
     const online = flags.wait || flags.timings || flags.operation !== undefined ? null : await runWithNetwork(session, {
       name, cwd, signal, network: networkFlag(flags.network),

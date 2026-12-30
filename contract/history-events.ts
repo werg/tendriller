@@ -1,5 +1,5 @@
 // Commands as they happen, read from an application session's history (`history()` of a
-// `LogApplicationSession` or an owner session): what `tendril events`, `tendril watch --events` and
+// `LogApplicationSession` or an owner session): what `tendril data events`, `tendril watch --events` and
 // MCP `read_application_events` deliver. Nothing here waits for finality.
 //
 // A read lists the final commands from the cursor in authored order and, once it has caught up,

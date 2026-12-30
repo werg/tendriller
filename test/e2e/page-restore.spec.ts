@@ -72,7 +72,7 @@ test('an archived page whose host copy was deleted comes back from its running a
 
     program = startAgentProgram({ cwd: app, preload, cli, events, env: { TENDRIL_SESSION: '', CLAUDE_CODE_SESSION_ID: '' } });
     await waitFor(e => e.page === pageId && e.canAuthor === true, 'the page session can author data', 90_000);
-    await tendril('command', 'putNote', JSON.stringify({ noteId: 'kept', text: NOTE }), '--operation', 'restore-round-trip-note', '--page', SLUG, '--wait', 'materialized');
+    await tendril('data', 'run', 'putNote', JSON.stringify({ noteId: 'kept', text: NOTE }), '--operation-id', 'restore-round-trip-note', '--page', SLUG);
 
     const theirs = await owners.newPage();
     await theirs.goto(pageUrl);
@@ -112,7 +112,7 @@ test('an archived page whose host copy was deleted comes back from its running a
     await expect(again.locator('#notes')).toContainText(NOTE, { timeout: 90_000 });
     await waitFor(e => e.page === pageId && e.state === 'running', 'the agent is online on the page again', 60_000);
     expect((await tendril('pages')).pages.find((page: { id: string }) => page.id === pageId)).toMatchObject({ lifecycle: 'active' });
-    await tendril('command', 'putNote', JSON.stringify({ noteId: 'after', text: 'Written after the restore' }), '--operation', 'after-restore-note', '--page', SLUG, '--wait', 'materialized');
+    await tendril('data', 'run', 'putNote', JSON.stringify({ noteId: 'after', text: 'Written after the restore' }), '--operation-id', 'after-restore-note', '--page', SLUG);
     await expect(again.locator('#notes')).toContainText('Written after the restore', { timeout: 60_000 });
 
     // A fresh browser profile of the owner opens the page and reads the agent's data.

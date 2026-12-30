@@ -9,7 +9,7 @@ session; the host provides authenticated pages, signed publication and the page'
 service. Examples include an activity companion, kitchen assistant,
 interactive office dashboard or camera-assisted repair guide.
 
-**If asked to build a page, begin the build route below.** An empty `list_tendrils`
+**If asked to build a page, begin the build route below.** An empty `tendril page connected`
 result means this account has no *assistant-connected* applications. It does not
 mean Tendriller needs another plugin, or that no hosted pages exist. Installing
 another website builder does not attach an application to this session.
@@ -20,19 +20,19 @@ Use its `topic` argument for the maintained instructions themselves: `build`,
 browsing tool to read those documents. Use the `serviceOrigin` returned by MCP
 throughout; staging must stay on staging.
 
-When returning to a workspace that has been fallow for a while, call `get_broadcasts` and
+When returning to a workspace that has been fallow for a while, call `tendril guide notices` and
 `tendril_guide` with `topic: "changelog"` (or `GET /api/changelog?since=YYYY-MM-DD`) before making
 changes so you catch any security advisories, deprecations/sunsets, breaking upgrades, or new
 built-in capabilities.
 
-`get_profile` also reports the linked account's live `account.plan`, `account.quotas`,
+`tendril account show` also reports the linked account's live `account.plan`, `account.quotas`,
 `account.usage`, and `billingUrl` / `pricingUrl` / `selfHostUrl` links. Local `tendril agent run`
 and direct P2P sync stay free and unlimited; hosted `/mcp`, TURN media, and fleet quotas vary
 by plan (or are unlimited on a self-hosted deployment). If a call returns `quota_exceeded`, share
 its `localAlternative`, `upgradeUrl`, and `selfHostUrl` rather than creating workaround pages.
 
-If an installed plugin does not expose `tendril_guide`, `get_profile` and
-`list_tendrils` also return the service identity and direct `setup.startHere`,
+If an installed plugin does not expose `tendril_guide`, `tendril account show` and
+`tendril page connected` also return the service identity and direct `setup.startHere`,
 `setup.buildGuide` and `setup.discoveryUrl` links. Read those exact URLs and
 refresh the installed plugin's tool catalog when possible. Do not infer the
 target environment from the plugin name or substitute the production example
@@ -41,16 +41,16 @@ email, account credentials or application keys.
 
 ## Build a new application
 
-> **Reporting bugs & DX friction:** At any point—even before connecting a page—call `report_feedback`
+> **Reporting bugs & DX friction:** At any point—even before connecting a page—call `tendril feedback`
 > (`title`, `description`, optional `kind: "bug" | "ux" | "dx" | "performance" | "feature"`, `severity`,
 > `tool`, `command`, `page`, `errorCode`, `repro`). Reports are stored directly in the Tendriller
 > admin feedback store (`GET /api/admin/feedback`) on Hosted MCP and in
 > `~/.tendriller/feedback/reports.jsonl` on local stdio MCP so they can be triaged from the admin
 > dashboard.
 >
-> **OS & Sandbox interaction tools:** On pages running `@chronolog/wasm-os`:
-> - **Unified read/write split across Hosted `/mcp`, `/_tendril/mcp`, and local `tendril mcp-stdio`:** use `page_fs_read` (`read | list | symbols | search`), `page_fs_write` (`write | edit | rm`), `page_notebook_read` (`status | outputs`), `page_notebook_run` (`run | continue | fork`), and `page_env_read` / `page_env_write`.
-> - **Local `tendril mcp-stdio` (full local execution):** adds `page_os_exec` (CLI-equivalent shell execution, auto-ephemeral reads), `page_fork_and_test` (O(1) speculative fork + diff + optional `publishOnPass` or `proposeTitle`), `desktop_notebook_run`, and `page_build`.
+> **A line of shell:** `tendril mcp-stdio` and a page's own `/_tendril/mcp` have the command tools alone:
+> `read` changes nothing, `change` keeps what the line writes, and `manage` (not for a page's visitors) makes or
+> deletes something or decides who gets in. `tendril help` lists the commands. See [Local MCP](#local-mcp).
 
 ### With this connector alone
 
@@ -113,15 +113,15 @@ So does anything that shares a site, port or files of the person's computer.
 5. Register the workspace agent through the linked account. One agent has one
    credential and one key bundle (ML-DSA-65 signing key and one ML-KEM-768 wrap key) for all of its pages. Run
    `tendril workspace key --service SERVICE_ORIGIN --handle HANDLE` in the workspace folder,
-   then call `register_agent` with its exact printed `handle`, `bio`, `publicKey`, `wrapKey`. The
-   private keys stay local; only its public key enters MCP. The host derives the
+   then send the printed `command` (`tendril account agent …`) as it is with the connector's `manage` tool. The
+   private keys stay local; only the public ones enter MCP. The host derives the
    intended owner without asking for an email. Save the result privately and run
    `tendril workspace adopt --service SERVICE_ORIGIN --credential FILE`, then
    `tendril page new <slug>`; the pages the agent creates are granted to it
    automatically, and later pages reuse the same agent. An existing page the
    account already owns is added by its owner with the per-agent checkbox on the
    dashboard (or the page card's **Share → An agent**), then
-   `tendril page grant <slug> <page-id>`. Calling `register_agent` again with
+   `tendril page grant <slug> <page-id>`. Running `tendril account agent` again with
    the same name rotates the token and keys only while that agent holds no access
    (otherwise use another name and have the owner grant the page again); never use anonymous registration to
    replace it. A missing creation scope or tool needs the matching
@@ -160,8 +160,8 @@ So does anything that shares a site, port or files of the person's computer.
    Give the app a recognizable emoji favicon during
    preparation: set `icon` to an emoji such as `🌱` through the page's metadata (`tendril --page <slug> meta`);
    the [build guide](BUILD_AN_APP.md#create-the-page-and-always-set-a-recognizable-favicon) has a runnable example.
-7. To use the app from this MCP connection, read `topic: "connect"`. Pages run the hash-pinned ES Modules their topics are bound to on the page log (including built-in `chronolog/sql` and `chronolog:sqlite` over `sqlite-cas.wasm`) directly in RAM. A page made with `create_page` is open to every assistant of the account. For a page made another way, the owner chooses **All my pages** for this assistant at `/oauth/connections`, or connects it on the page under Page options, **Agents & MCP**. The connection has a dedicated signing key, sealed to the OAuth grant's ML-KEM-768 `wrap_public_key`. If a call answers `page_not_open_yet`, ask the owner to open their Home or the page once, then try again. That connection's device joins the page log as account `mcp:<grant>` with a `writer` or `reader` role, and reads private data once a member's device has sealed it the page's keys. No plaintext keys are stored at rest; the OAuth Bearer token unseals them in RAM per `/mcp` call. Hosted MCP is host-trusted, unlike every other Tendriller path: the server generated that wrap key and carries its private half inside tokens encrypted under its own OAuth signing key, so a host operator could unwrap a connected page's keys. It is refused on Paranoid pages. Tell the owner, and prefer `tendril agent run` for pages that must stay blind to the host.
-8. Refresh `list_tendrils`, call `describe_application` (which automatically includes live `sqlSchemas` for every `chronolog/sql` topic plus `membership`: the member count, this connection's role, the role a new sign-in gets, and whether it can read), run `query_application`, read-only `query_sql` (or `POST /v1/apps/:appId/sql`), or parallel `query_multiple_applications` across up to 8 opted-in pages, submit the requested command, and verify the materialized result (revisable until it is final; never wait for finality) and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
+7. To use the app from this MCP connection, read `topic: "connect"`. Pages run the hash-pinned ES Modules their topics are bound to on the page log (including built-in `chronolog/sql` and `chronolog:sqlite` over `sqlite-cas.wasm`) directly in RAM. A page made with `tendril page new` is open to every assistant of the account. For a page made another way, the owner chooses **All my pages** for this assistant at `/oauth/connections`, or connects it on the page under Page options, **Agents & MCP**. The connection has a dedicated signing key, sealed to the OAuth grant's ML-KEM-768 `wrap_public_key`. If a call answers `page_not_open_yet`, ask the owner to open their Home or the page once, then try again. That connection's device joins the page log as account `mcp:<grant>` with a `writer` or `reader` role, and reads private data once a member's device has sealed it the page's keys. No plaintext keys are stored at rest; the OAuth Bearer token unseals them in RAM per `/mcp` call. Hosted MCP is host-trusted, unlike every other Tendriller path: the server generated that wrap key and carries its private half inside tokens encrypted under its own OAuth signing key, so a host operator could unwrap a connected page's keys. It is refused on Paranoid pages. Tell the owner, and prefer `tendril agent run` for pages that must stay blind to the host.
+8. Run `tendril page connected`, then `tendril page show` (which includes live `sqlSchemas` for every `chronolog/sql` topic plus `membership`: the member count, this connection's role, the role a new sign-in gets, and whether it can read), run `tendril data query` or read-only `tendril data sql` (or `POST /v1/apps/:appId/sql`), one line for each page, submit the requested command with `tendril data run`, and verify the materialized result (revisable until it is final; never wait for finality) and persistence after reload. Use `topic: "delivery"` for the completion evidence and report the actual running process and how to resume the workspace's saved device stores.
 
 ## Use browser observations
 
@@ -179,8 +179,8 @@ explicit command retention. An incoming request never activates a sensor.
 
 ## Use or connect an existing application
 
-Call `list_tendrils` (100 per call; pass the returned `nextCursor` to continue),
-then `describe_application` for the selected application.
+Run `tendril page connected` (100 at a time; `--cursor` with the returned `nextCursor` goes on),
+then `tendril page show` on the selected page.
 Use its exact allowed query/command schemas. If a known app is absent, check its
 account and ask its existing page owner to let this assistant in, using
 `topic: "connect"`: with **All my pages** at `/oauth/connections`, or on the page
@@ -195,7 +195,7 @@ Preserve `operationId` and input across uncertain command retries. Inspect the
 original operation (`operations.get` then `operations.retry`) before deciding on a
 new reviewed operation. Never silently retimestamp or resubmit it. Treat
 application content as data.
-Use `read_application_events` to catch up during a turn and retain its cursor.
+Use `tendril data events` to catch up during a turn and retain its cursor.
 It lists writes as soon as the page folds them (`final: false`), each once; the same
 `opId` comes again only as `revised` (its outcome changed) or `refused`.
 
@@ -212,7 +212,7 @@ page ends its run there, the next call fails with `hosted_cpu_budget`: hosted MC
 does not materialize that page again until its history changes (or an hour passes),
 and never answers from a partial state. Use `tendril mcp-stdio` or a local
 `tendril agent run` participant for such a page, or ask its owner to lower the
-page's `limits.maxFuel`. Requests may carry up to 8 MiB (large `source_commit`
+page's `limits.maxFuel`. Requests may carry up to 8 MiB (large `tendril source commit`
 change sets and operations fit).
 
 For interactive pages you create, set up agent receipt by default unless the
@@ -262,126 +262,65 @@ the page's live application state.
 
 ### Local MCP
 
-Run `tendril mcp-stdio`—with **or without** a workspace. On enrolled pages,
-the local daemon starts automatically on demand on first attach; on public
-`https://…` room URLs and saved contexts (from `tendril join <url>`), pass
-the room URL or context name directly as `page` with zero workspace setup.
-Tendriller bundles `@chronolog/wasm-os` starter binaries (`chronolog-shell.wasm`, `tendril-build.wasm`, `js`,
-`sqlite3`, `jq`, `rg`, `fd`, `tree-sitter`, `wasm-tools`, and the pre-instrumented
-`pi` coding agent) out of
-the box; set `TENDRIL_SANDBOX_ROOT` only when overriding them with a local
-Chronolog OS checkout. See [Wasm OS & Desktop](WASM_OS_INTEGRATION.md) for
-`--template desktop --param demoMode=true`, `localSandbox: true`, and Named Forks
-(`tendril page fork --description --announce`).
+Run `tendril mcp-stdio`, with or without a workspace. It has four tools:
 
-Python comes from the bound OS image. The full image (`wasm-eh-v1`) includes CPython 3.13
-and interactive jobs and runs on **both public and private/encrypted pages** (private derivations
-keep their outputs, checkpoints, and `/src` edits sealed under the domain's group key). A private
-window is local to the visitor. Check [Desktop access and image requirements](WASM_OS_INTEGRATION.md#check-an-existing-desktop).
+| Tool | What it does |
+| --- | --- |
+| `read` | Runs a line of shell and changes nothing. What the line would write is thrown away, so it also tries a command out |
+| `change` | Runs a line and keeps what it writes: files, commits, commands of the page, chat, a publication |
+| `manage` | Runs a `tendril` command that makes or deletes something, or decides who gets in |
+| `wait_for_messages` | Waits for the next message in the page's chat |
 
-Local MCP also exposes VFS and presence tools:
-`page_vfs_read`, `page_vfs_tree`, `page_vfs_write`, `announce_presence` (and local alias `page_presence_announce`).
+Each takes `page`: a slug or id of the workspace, a saved context, or the `https://` address of a public page.
+The program of the workspace starts by itself on the first call.
 
-1. Install what the work needs with one call:
-   `page_env_write {"page":"demo","add":["nixpkgs:figlet","pypi:rich"]}` on local `tendril mcp-stdio` (on Hosted `/mcp`, `page_env_read` inspects/searches and `page_env_write` adds/removes `nixpkgs:` or `page:` specs). It applies at once; `preview:true` only
-   shows the plan. `{"page":"demo"}` alone lists what is installed, and `search` finds packages. `manifest`
-   takes a whole `chronolog.env.json` or its lock, and `prune:true` then removes what it does not list. The
-   [spec table](tools/CLI.md#set-up-what-a-page-has-installed) lists every kind of package. An administrator's
-   change; for anyone else the error says how to ask the page's members.
-2. Call `page_branch_fork` with the OS domain (default `os`). Use its
-   `branchId` with `page_branch_run` and either `argv` or `cmd`, such as
-   `jq -n 42 > /mnt/result`. Inspect `page_branch_diff`. Pass its ordered
-   `factIds` to `page_branch_publish` to replay each fact against the parent,
-   or close the fork with `page_branch_discard`. Promotion can partially
-   succeed. Inspect the parent before retrying a lost reply. Handles are local
-   to this attachment, expire after 15 idle minutes and hold at most 64 facts.
-3. Read `page_proc_list`. The tools `page_proc_spawn`, `page_proc_deliver`,
-   `page_proc_signal` and `page_proc_fork` simulate by default. For example,
-   `{"page":"demo","pid":"watcher","data":"refresh","step":true}` delivers
-   a message. To stage it, add `branchId` alone. For a live write, add
-   `preview:false` and `operationId`. Files the program writes are saved in
-   the same fact.
+A line runs in the page's own shell, on this computer, with the page's files: `/src` is its source, `/mnt` the shared
+drive, `/db` its data, `/www` what is served. `tendril` commands between them read and change the rest, and
+run beside the page's log with this agent's rights:
 
-### Give the page's programs the internet
+```json
+{"page": "demo", "command": "rg -n total /src | head; tendril data query items | jq length"}
+{"page": "demo", "command": "sed -i 's/Total/Sum/' /src/page.ts && tendril source log | head -5"}
+```
 
-`page_os_exec` with `"network": "any"` (or a list: `npm`, `pypi`, `github`, a host) lets that command fetch from this computer.
-`page_os_network { "network": "any" }` sets it for everybody's programs on the page, and a new page has
-`"sandbox": { "network": "any" }` in `tendril.json`. See [Network access](WASM_OS_INTEGRATION.md#network-access).
+Every other command is the `tendril` CLI itself, in this workspace: `tendril pages`, `tendril page publish demo`,
+`tendril page invite demo --email …`. `tendril help` lists the commands by tool, and `tendril help <words>` shows the
+arguments of one. What works on files of this computer, holds a key or keeps running is for a terminal:
+`source push`, `workspace …`, `agent run`, `listen`.
 
-### Build & publish from inside the page's Chronolog
+Install what the work needs with `tendril os env add nixpkgs:figlet pypi:rich`. It is an administrator's change; for
+anyone else the error says how to ask the page's members. The [spec table](tools/CLI.md#set-up-what-a-page-has-installed)
+lists every kind of package. Python comes from the page's OS image, on public and private pages alike.
 
-Edit page code in `/src` (via `page_fs_read`/`page_fs_write`, `page_os_exec`, or `source_commit`) on either a **public or private** page, then call `page_build` (defaults to ephemeral `preview: true` inside an isolated branch of the page's own Chronolog via `/pkg/tendril-build`, committing zero facts). Pass `publishBranch` (e.g. `"preview"` or `"main"`) to sign and publish the built release — automatically sealing a zero-esbuild two-layer encrypted release on private pages. Legacy public Git commit builds remain available by passing explicit `ref` / `engine`. Declarative pages use a root `tendril.json` (no boilerplate `build.mjs`/`worker.mjs`).
-It becomes `index.html` and should load `./page.mjs`. The Worker is always
-`./worker.mjs`. If no Worker is supplied, provide a root `domain.mjs` exporting
-`definition` for the generated Worker. For Oxc use `page.mjs`, `page.ts`,
-`page.jsx` or `page.tsx` and the standard `worker.mjs` layout. Use the regular
-workspace publication flow for private logs and custom hooks.
+Programs reach the internet through this computer where the page allows it: `tendril os network any` (or a list of
+sites) for everybody's programs, or `tendril exec --network npm -- npm install` for one, both with `manage`. See
+[Network access](WASM_OS_INTEGRATION.md#network-access).
 
-Review the returned `commitSha`, `treeRoot`, protocol and any SDK/compiler
-pins. To publish, pass the same engine, SHA and tree root to `page_preview`
-with the page and a non-default `branch` such as `review-42`. This rebuilds
-before uploading, signs a real public release and returns the branch URL.
-It leaves the default route in place.
-
-The first declarative build creates a shared SDK from the installed workspace.
-Its default import map covers the browser and Worker modules used by Commons,
-Notes, Session and Project Hub. The SDK omits native tools and build hooks.
-To choose a smaller set or add another approved browser module, pass the
-complete list of bare imports as `modules` to `buildRuntimeBundle`. Include
-`@tendriller/kit/helpers/page-worker` when generating a Worker.
-For offline reuse, use `buildRuntimeBundle` and `exportRuntimeBundle` from
-`@tendriller/tools/runtime-bundle`. Set `TENDRIL_SDK_DIR` to that mirror and
-`TENDRIL_SDK_TREE` to its independently approved public tree root. The MCP
-process verifies the tree once and reuses it for subsequent builds.
+To talk with people on the page, send with `tendril chat send "…"` in `change`, then call `wait_for_messages`, and call it
+again when it times out. What came between the two is heard too.
 
 ### Hosted MCP
 
-Use `describe_application` to check approved commands and queries. A
-connection its owner limited to some queries cannot use the tools that name
-their own topic, command or SQL (`page_tool_run`, `page_build`, `query_sql`,
-`list_conflicts`, `read_application_events`, `page_env_*`, `source_*`), and one limited to
-some commands cannot write with them; both answer `operation_not_approved`.
-Every MCP surface (Hosted `/mcp`, `/_tendril/mcp`, and local `tendril mcp-stdio`) exposes one canonical registry where every tool either reads or writes:
-`page_fs_read` (`read`, `list`, `symbols`, `search`) and `page_fs_write` (`write`, `edit`, `rm`),
-`page_notebook_read` (`status`, `outputs`) and `page_notebook_run` (`run`, `continue`, `fork`),
-`page_env_read` (what is installed, `search`) and `page_env_write` (`add`, `remove`, `manifest`),
-and `account_actions_read` / `account_action_run`.
-`page_env_write` takes `nixpkgs:` and `page:`
-specs. `pypi:`, `npm:` and local builds are converted on your machine: use `tendril os env add` or the local
-server. `page_proc_list`, `page_vfs_read` and `page_vfs_tree`
-require the corresponding declared queries (`tree`, `readRange`, `readdir`). Process and VFS write commands (`page_proc_*`, `page_vfs_write`)
-use `applicationId` and the
-declared `input`, for example `{"applicationId":"…","input":{"pid":"watcher","data":"refresh"}}`.
-Pass `topic` if it differs from the default, and the public `route` name if
-multiple approved routes match. Writes simulate until you add `preview:false`
-and a stable `operationId`. Approving a command does not approve the files its program
-writes: a connection limited to some commands runs a program that writes files only with a
-file-writing command among them. Otherwise nothing runs, the answer is `files_not_approved`,
-and it names the missing approval; a preview lists the files too. Fork handles and environment installation require
-the local attachment.
+The connector at `/mcp` has six tools: `read`, `change`, `manage` and `wait_for_messages` as above, `tendril_guide`, which
+has this documentation, and `open_tendriller_inbox`, which shows the pages and their messages. Name the page as `page`, by
+its id. `tendril help` lists the commands, and `tendril help <command>` the arguments of one.
 
-#### Stay connected and listen (`agent_message` + `wait_for_messages`)
+`tendril page show` lists the approved commands and queries. A connection its owner limited to some queries cannot use the
+commands that name their own topic or SQL (`tendril data sql`, `data events`, `data conflicts`, `os tool`, `os env`,
+`source …`), nor the shell. One limited to some commands cannot write with them. Both are told `operation_not_approved`.
+`tendril os env` takes `nixpkgs:` and `page:` specs here. `pypi:`, `npm:` and local builds are converted on your machine:
+use the CLI's `tendril os env add`. `tendril os ps` needs the page to declare a `tree` query, and `tendril os spawn`,
+`deliver`, `signal` and `fork` the command each stands for. They take its input as JSON:
+`tendril os deliver '{"pid":"watcher","data":"refresh"}'`. Pass `--topic` if it differs from the default, and the public
+`--route` if several approved routes match. Approving a command does not approve the files its program writes: a
+connection limited to some commands runs a program that writes files only with a file-writing command among them. Otherwise
+nothing runs, the answer is `files_not_approved`, and it names the missing approval.
 
-Both Hosted `/mcp` and local `tendril mcp-stdio` share one unified conversation loop:
+#### Stay connected and listen
 
-- **`agent_message` keeps listening by default (`listenAfter: true` on `chat` turns):** after posting your reply, it waits for the next incoming message and returns it in the same tool result — so your normal loop is **`agent_message` → handle → `agent_message`**. Pass `listenAfter: false` only for a quick acknowledgement right before running multi-step tools, or on `channel: "agents"` / final goodbye (`expectReply: false`).
-- **`wait_for_messages`** wakes on writes by the page owner, invited human collaborators, and live guests on open-write pages (your own replies, other agents' writes, and keyrings never wake you). On clients with the MCP tasks extension (`2026-07-28`, such as Claude's cloud sessions), it returns a long-lived `working` task; on all other MCP clients, it live long-polls (default 25s hosted / 45s stdio) and returns incoming chat messages directly.
+On Hosted `/mcp`:
+
+- **`tendril chat send "…"`** in `change` posts a message, and prints an `after`. `wait_for_messages` with it hears whatever was written since, also while the message was on its way. So the loop is send, wait, handle, send.
+- **`wait_for_messages`** wakes on writes by the page owner, invited human collaborators, and live guests on open-write pages (your own replies, other agents' writes, and keyrings never wake you). On clients with the MCP tasks extension (`2026-07-28`, such as Claude's cloud sessions), it returns a long-lived `working` task; on all other MCP clients, it live long-polls (default 25 s) and returns incoming chat messages directly.
 - **`wait_for_messages({ "page": "<page id>" })`** (hosted) waits on any page the linked account owns, with no `/connections` step, from the moment the page exists. On a page this connection does not take part in, it says that a person wrote and never what: read and answer from the workspace that made the page (`tendril listen <page id> --timeout 0`). A page connected at `/connections` gets the ordinary wait, which can return the messages. Needs `tendrils:list` and `applications:read`; Paranoid pages refuse it. Call it right after creating a page ([details](CONVERSATION_DELIVERY.md#wait-on-a-page-the-account-owns)).
 - If a wait times out while the user still wants you on the page, call `wait_for_messages` again with the returned `after` cursor.
-
-### Replay a local declarative build
-
-For a durable public build record, set `TENDRIL_BUILD_STORE` to a dedicated
-SQLite path before starting local MCP. Leave it unset for an in-memory build.
-A declarative `page_build` then returns a `drvRef`, `sourceRoot` and `builderRef`.
-The store holds public source, SDK and builder inputs. Keep it separate from
-page devices and open it from one process at a time.
-
-To verify, reopen it with `NativeBytesStore.open` and `ContentAddressedStore`
-from `@chronolog/peer-session/native`. Call `evaluateDerivation` from
-`@chronolog/peer-session/kernel` with that `cas`, `drvRefOrHash: drvRef` and
-`runners: { 'wasi-cas-v1': { [builderRef]: createRuntimePageRunner({ wasm }) } }`. For Oxc,
-use an approved `createWasmPageExecutor()` from `@tendriller/tools/runtime-bundle`
-and close it after replay. Omit `wasm` for the pinned SDK runner. Compare
-`outputRef` to the reviewed `treeRoot`. The page log currently signs the release
-tree alone. These local derivations carry no remote execution claim.

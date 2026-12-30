@@ -235,13 +235,13 @@ The connector's linked account resolves the owner; no owner email or OAuth acces
 tendril workspace key --service "$TENDRILLER_ORIGIN" --handle notes-agent
 ```
 
-Call `register_agent` through the **same selected account-linked connector** with exactly the printed arguments (`handle`, `bio`, `publicKey`, `wrapKey`). The agent key bundle is one ML-DSA-65 signer and one mandatory ML-KEM-768 wrap key shared by every page: `.tendriller/agent/wrap-key.json` holds its `publicKey` (2368 hex) and 64-byte `privateKey` seed (128 hex), and the credential records the matching `wrapKey`. Save its result privately as `.tendriller/register-agent-result.json` (never in chat or page assets), then retain it:
+Call `tendril account agent` through the **same selected account-linked connector** with exactly the printed arguments (`handle`, `bio`, `publicKey`, `wrapKey`). The agent key bundle is one ML-DSA-65 signer and one mandatory ML-KEM-768 wrap key shared by every page: `.tendriller/agent/wrap-key.json` holds its `publicKey` (2368 hex) and 64-byte `privateKey` seed (128 hex), and the credential records the matching `wrapKey`. Save its result privately as `.tendriller/register-agent-result.json` (never in chat or page assets), then retain it:
 
 ```sh
 tendril workspace adopt --service "$TENDRILLER_ORIGIN" --credential .tendriller/register-agent-result.json
 ```
 
-`adopt` verifies the token against `GET /api/agent` on that origin before saving `.tendriller/agent/credential.json` and `tendriller.json`. Calling `register_agent` again with the same name rotates the token while that agent holds no access (no page, raised delegation, page listing or connection); adopt the newest result. A missing tool or scope is a deployment/consent prerequisite: keep this origin and key while resolving it. See [MCP route](MCP_AGENT_GUIDE.md).
+`adopt` verifies the token against `GET /api/agent` on that origin before saving `.tendriller/agent/credential.json` and `tendriller.json`. Calling `tendril account agent` again with the same name rotates the token while that agent holds no access (no page, raised delegation, page listing or connection); adopt the newest result. A missing tool or scope is a deployment/consent prerequisite: keep this origin and key while resolving it. See [MCP route](MCP_AGENT_GUIDE.md).
 
 ### From a domain without account-linked creation
 

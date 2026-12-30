@@ -97,7 +97,7 @@ export async function qualifyFirstAppPublication({
   const publisherPath = join(workspace, 'qualification-publish.mjs');
   await writeFile(publisherPath, PUBLISHER);
   const publish = async (): Promise<{ treeRoot: string }> => JSON.parse(await node([publisherPath, slug])) as { treeRoot: string };
-  const release = async () => (await attached<{ releases: { main?: { treeRoot: string; author: string; files: Record<string, { size: number }> } } }>(['publication'])).releases.main;
+  const release = async () => (await attached<{ releases: { treeRoot: string; author: string; files: number; size: number }[] }>(['page', 'releases'])).releases[0];
   const ownerBefore = await attached<{ identity: { publicKey: string } }>(['self']);
   const browserDevice = await page.locator('#public-key').inputValue();
   // The preceding scenario reloads the browser and restarts the agent: both sync with the log service again
@@ -179,7 +179,7 @@ export async function qualifyFirstAppPublication({
     assert.ok(firstRelease);
     assert.equal(firstRelease.treeRoot, first.treeRoot, 'The release settled on the page log before publish returned');
     assert.equal(firstRelease.author, principalOfSubject(deviceSubjectOf(ownerBefore.identity.publicKey)), 'The agent signed the release');
-    assert.equal(firstRelease.files['resident-publication-proof.txt']?.size, proof.length);
+    assert.ok(firstRelease.size > proof.length, 'and the proof is one of its files');
     // The same bytes name the same release tree
     assert.equal((await publish()).treeRoot, first.treeRoot);
 

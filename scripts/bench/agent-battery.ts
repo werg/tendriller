@@ -5,7 +5,7 @@
 //   node scripts/bench/agent-battery.ts --url <page url> [--only text] [--json out.json] [--local]
 // It connects with `tendril mcp-stdio --url <page>`, which joins the page from this computer and runs the commands here.
 // The `address` steps go to the page's own address (<page>/_tendril/mcp), where Tendriller's server answers: it reads and
-// writes files and talks, and runs no commands.
+// writes files and talks, and runs no shell.
 // The page must take anonymous writes (a disposable Shared VM). Everything is written below /mnt/shared/agent-battery,
 // except the steps that change the machine itself (theme, database, a package).
 import { writeFileSync } from 'node:fs';
@@ -28,7 +28,6 @@ interface ShellOutcome extends ToolCallOutcome {
   code: number | null;
   out: string;
   err: string;
-  reason: unknown;
 }
 
 interface AgentHandle {
@@ -36,7 +35,7 @@ interface AgentHandle {
   rpc: RpcFn;
   call(name: string, args?: Record<string, unknown>): Promise<ToolCallOutcome>;
   sh(cmd: string, more?: Record<string, unknown>): Promise<ShellOutcome>;
-  fs(op: string, path: string, more?: Record<string, unknown>): Promise<ToolCallOutcome>;
+  run(command: string, stdin?: string): Promise<ToolCallOutcome>;
 }
 
 const { values } = parseArgs({ options: { url: { type: 'string' }, only: { type: 'string' }, json: { type: 'string' }, local: { type: 'boolean' } } });
@@ -139,17 +138,20 @@ function agent(label: string, rpc: RpcFn = overCli()): AgentHandle {
     call,
     /** Run a command; its exit code, output and errors, whatever wraps them. */
     async sh(cmd, more = {}) {
-      const answer = await call('page_os_exec', { cmd, cwd: ROOT, ...more });
-      const run = ((answer.data?.result ?? answer.data) ?? {}) as { exitCode?: number; stdout?: unknown; stderr?: unknown };
+      const answer = await call('change', { command: cmd, cwd: ROOT, ...more });
+      const run = (answer.data ?? {}) as { exitCode?: number; stdout?: unknown; stderr?: unknown };
       return {
         ...answer,
         code: run.exitCode ?? null,
         out: String(run.stdout ?? ''),
         err: String(run.stderr ?? (answer.failed ? answer.text : '')),
-        reason: answer.data?.reason ?? answer.data?.rejectionCode ?? null,
       };
     },
-    fs: (op, path, more = {}) => call(['read', 'list', 'symbols', 'search'].includes(op) ? 'page_fs_read' : 'page_fs_write', { op, path, ...more }),
+    /** A `tendril` command: what it printed, and whether it failed. */
+    async run(command, stdin) {
+      const answer = await call('change', { command: `tendril ${command}`, ...(stdin === undefined ? {} : { stdin }) });
+      return { ...answer, failed: answer.data?.exitCode !== 0, text: String(answer.data?.stdout ?? '') + String(answer.data?.stderr ?? answer.text) };
+    },
   };
 }
 
@@ -168,7 +170,7 @@ const want = (ok: unknown, got: unknown): void => {
 const says = async (who: AgentHandle, cmd: string, out: string | RegExp, code = 0): Promise<ShellOutcome> => {
   const r = await who.sh(cmd);
   want(r.code === code && (out instanceof RegExp ? out.test(r.out) : r.out === out), {
-    code: r.code, out: r.out, err: r.err, reason: r.reason, text: r.code === null ? r.text : undefined,
+    code: r.code, out: r.out, err: r.err, text: r.code === null ? r.text : undefined,
   });
   return r;
 };
@@ -177,14 +179,14 @@ step('connect', 'initialize and list tools', async () => {
   const i = await ada.rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'battery', version: '1' } });
   want((i.serverInfo as { name?: string } | undefined)?.name, i);
   const { tools } = (await ada.rpc('tools/list', {})) as { tools: unknown[] };
-  want(tools.length > 10, tools);
+  want(tools.length === 4, tools);
 });
 step('connect', 'announce presence', async () => {
-  const r = await ada.call('announce_presence', { label: ada.label, phase: 'running', summary: 'Agent battery' });
+  const r = await ada.run(`chat status '${ada.label}' 'Agent battery' --phase running`);
   want(!r.failed, r.text);
 });
 step('connect', 'snapshot of the desktop', async () => {
-  const r = await ada.call('desktop_snapshot');
+  const r = await ada.run('os desktop');
   want(!r.failed && r.text.length > 100, r.text);
 });
 step('connect', 'first command', async () => {
@@ -210,53 +212,38 @@ const soon = async (ask: () => Promise<ToolCallOutcome | ShellOutcome>, right: (
 const guest = agent('Guest', overHttp());
 step('address', 'it says what runs commands', async () => {
   const { tools } = (await guest.rpc('tools/list', {})) as { tools: Array<{ name: string }> };
-  want(tools.some((tool) => tool.name === 'page_fs_read') && tools.some((tool) => tool.name === 'page_fs_write') && !tools.some((tool) => tool.name === 'page_os_exec'), tools.map((tool) => tool.name).join(' '));
-  const r = await guest.call('page_os_exec', { cmd: 'uname -s' });
-  want(r.failed && r.data?.code === 'needs_own_device' && /mcp-stdio --url/u.test(r.text), r.text);
+  want(tools.map((tool) => tool.name).join() === 'read,change,wait_for_messages', tools.map((tool) => tool.name).join());
+  const r = await guest.sh('uname -s');
+  want(r.failed && /needs_own_device/u.test(r.text), r.text);
 });
 step('address', 'it reads what a command wrote, and writes on', async () => {
   await says(ada, `mkdir -p ${ROOT}; echo from a command > ${ROOT}/written.txt && cat ${ROOT}/written.txt`, 'from a command\n');
-  await soon(() => guest.fs('read', '/shared/agent-battery/written.txt'), (r) => r.data?.content === 'from a command\n');
-  const r = await guest.fs('write', '/shared/agent-battery/guest.txt', { content: 'from the guest\n' });
+  await soon(() => guest.run('file read /shared/agent-battery/written.txt'), (r) => r.text === 'from a command\n');
+  const r = await guest.run('file write /shared/agent-battery/guest.txt -', 'from the guest\n');
   want(!r.failed, r.text);
   await soon(() => ada.sh('cat guest.txt'), (r) => r.out === 'from the guest\n');
 });
 step('address', 'it talks', async () => {
-  const r = await guest.call('agent_message', { text: 'Hello from the address', listenAfter: false, expectReply: false });
+  const r = await guest.run('chat send "Hello from the address"');
   want(!r.failed, r.text);
 });
 step('address', 'a file outside the drive takes a program, and it says so', async () => {
-  const r = await guest.fs('read', '/proc/version');
-  want(r.failed && r.data?.code === 'needs_own_device', r.text);
+  const r = await guest.run('file read /proc/version');
+  want(r.failed && /needs_own_device/u.test(r.text), r.text);
 });
 
-step('files', 'write, read and edit with page_fs_read/page_fs_write', async () => {
-  let r = await ada.fs('write', '/shared/agent-battery/a.txt', { content: 'one\ntwo\n' });
+step('files', 'write, read and edit with tendril file', async () => {
+  let r = await ada.run('file write /shared/agent-battery/a.txt -', 'one\ntwo\n');
   want(!r.failed, r.text);
-  r = await ada.fs('edit', '/shared/agent-battery/a.txt', { oldText: 'two', newText: 'zwei' });
+  r = await ada.run('file edit /shared/agent-battery/a.txt two zwei');
   want(!r.failed, r.text);
-  r = await ada.fs('read', '/shared/agent-battery/a.txt');
-  want(r.data?.content === 'one\nzwei\n', r.text);
+  r = await ada.run('file read /shared/agent-battery/a.txt');
+  want(r.text === 'one\nzwei\n', r.text);
 });
 step('files', 'an edit whose text is not there is refused', async () => {
-  const r = await ada.fs('edit', '/shared/agent-battery/a.txt', { oldText: 'nowhere', newText: 'x' });
+  const r = await ada.run('file edit /shared/agent-battery/a.txt nowhere x');
   want(r.failed, r.text);
   await says(ada, 'cat a.txt', 'one\nzwei\n');
-});
-step('files', 'a write on a version somebody else changed is refused', async () => {
-  const read = await ada.fs('read', '/shared/agent-battery/a.txt');
-  const version = read.data?.version;
-  want(version, read.text);
-  let r = await bob.fs('write', '/shared/agent-battery/a.txt', { content: 'bob\n' });
-  want(!r.failed, r.text);
-  r = await ada.fs('write', '/shared/agent-battery/a.txt', { content: 'ada\n', expectedVersion: version });
-  want(r.failed || r.data?.ok === false, r.text);
-  await says(ada, 'cat a.txt', 'bob\n');
-});
-step('files', 'expectedVersion null writes only a file that is not there', async () => {
-  const r = await ada.fs('write', '/shared/agent-battery/a.txt', { content: 'overwritten\n', expectedVersion: null });
-  want(r.failed || r.data?.ok === false, r.text);
-  await says(ada, 'cat a.txt', 'bob\n');
 });
 step('files', '300 files with one command', () => says(ada, 'mkdir many; for i in $(seq 1 300); do echo "line $i" > many/f$i.txt; done; ls many | wc -l; cat many/* | wc -l', /^\s*300\n\s*300\n$/u));
 step('files', 'search and replace across them', () => says(ada, "sed -i 's/line/row/' many/*.txt; grep -rl 'row' many | wc -l", /^\s*300\n$/u));
@@ -268,7 +255,7 @@ step('git', 'a diff an agent would read', () => says(ada, 'cd repo && echo chang
 
 step('python', 'a project whose test fails, then passes', async () => {
   await says(ada, `mkdir -p py && cd py && cat > calc.py <<'E'\ndef add(a, b): return a - b\nE\ncat > test_calc.py <<'E'\nimport unittest, calc\nclass T(unittest.TestCase):\n    def test_add(self): self.assertEqual(calc.add(2, 3), 5)\nE\npython3 -m unittest -q test_calc`, /.*/su, 1);
-  const r = await ada.fs('edit', '/shared/agent-battery/py/calc.py', { oldText: 'a - b', newText: 'a + b' });
+  const r = await ada.run("file edit /shared/agent-battery/py/calc.py 'a - b' 'a + b'");
   want(!r.failed, r.text);
   await says(ada, 'cd py && python3 -m unittest -q test_calc && echo passed', /passed\n$/u);
 });
@@ -285,8 +272,8 @@ step('sql', 'the shared database', async () => {
 });
 
 step('machine', 'edit the app and build it', async () => {
-  const r = await ada.fs('read', '/shared/app/page.tsx');
-  want(!r.failed && String(r.data?.content ?? '').length > 0, r.text);
+  const r = await ada.run('file read /shared/app/page.tsx');
+  want(!r.failed && r.text.length > 0, r.text);
   await says(ada, 'cp /mnt/shared/app/page.tsx app.tsx && tendril-build transpile app.tsx -o app.mjs && test -s app.mjs && echo built', /built\n$/u);
 });
 step('machine', 'a syntax error in it is reported', async () => {
@@ -295,17 +282,17 @@ step('machine', 'a syntax error in it is reported', async () => {
 });
 step('machine', 'read processes, topics and sources', () => says(ada, 'ls /proc | head -3 >/dev/null && ls /sys/topics | wc -l && head -c 40 /src/page.mjs | wc -c', /^\s*\d+\n\s*40\n$/u));
 step('machine', 'open a window for everybody', async () => {
-  const r = await ada.call('desktop_open_app', { app: 'terminal' });
+  const r = await ada.run('os open terminal');
   want(!r.failed, r.text);
 });
 step('machine', 'draw', async () => {
-  const o = await ada.call('desktop_open_app', { app: 'excalidraw' });
+  const o = await ada.run('os open excalidraw');
   want(!o.failed, o.text);
-  const r = await ada.call('desktop_draw_excalidraw', { shapes: [{ type: 'rectangle', x: 0, y: 0, width: 100, height: 50 }] });
+  const r = await ada.run(`os draw '[{"type":"rectangle","x":0,"y":0,"width":100,"height":50}]'`);
   want(!r.failed, r.text);
 });
-step('machine', 'try something on a fork first', async () => {
-  const r = await ada.call('page_fork_and_test', { cmd: `rm -rf ${ROOT}/repo; ls ${ROOT}` });
+step('machine', 'try something first', async () => {
+  const r = await ada.call('read', { command: `rm -rf ${ROOT}/repo; ls ${ROOT}` });
   want(!r.failed, r.text);
   await says(ada, 'test -d repo && echo kept', 'kept\n');
 });
@@ -313,24 +300,18 @@ step('machine', 'try something on a fork first', async () => {
 step('together', 'both append to one file at once', async () => {
   await ada.sh(': > log.txt');
   const runs = await Promise.all([ada, bob, ada, bob].map((who, i) => who.sh(`echo ${who === ada ? 'ada' : 'bob'}-${i} >> log.txt`)));
-  want(runs.every((r) => r.code === 0), runs.map((r) => [r.code, r.reason, r.err]));
+  want(runs.every((r) => r.code === 0), runs.map((r) => [r.code, r.err]));
   await says(ada, 'sort log.txt', 'ada-0\nada-2\nbob-1\nbob-3\n');
 });
 step('together', "the page's own address shows that, or says that something is missing", async () => {
-  const r = await guest.fs('read', '/shared/agent-battery/log.txt');
-  want(/needs_own_device|does not show the newest/u.test(r.text) || /bob-3/u.test(String(r.data?.content ?? '')), r.text);
-  const said = await guest.call('agent_message', { text: 'Still here', listenAfter: false, expectReply: false });
+  const r = await guest.run('file read /shared/agent-battery/log.txt');
+  want(/needs_own_device|does not show the newest|bob-3/u.test(r.text), r.text);
+  const said = await guest.run('chat send "Still here"');
   // Nobody can write from a device whose copy of the page ends early; the refusal says what to use
   want(!said.failed || /needs_own_device.*tendril mcp-stdio/su.test(said.text), said.text);
 });
-step('together', 'the same operation sent twice happens once', async () => {
-  const operationId = `battery-${Date.now()}`;
-  await ada.sh('echo once >> once.txt', { operationId });
-  await ada.sh('echo once >> once.txt', { operationId });
-  await says(ada, 'cat once.txt', 'once\n');
-});
 step('together', 'a message', async () => {
-  const r = await ada.call('agent_message', { text: 'Battery at work', listenAfter: false, expectReply: false });
+  const r = await ada.run('chat send "Battery at work"');
   want(!r.failed, r.text);
 });
 

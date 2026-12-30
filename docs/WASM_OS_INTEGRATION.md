@@ -2,7 +2,7 @@
 
 Every Tendril includes a full-featured, lazy-loaded **Chronolog OS** Unix sandbox (`os/dev`, `source`, `vfs`, `procs`, `/src`, `/db`, `/www`, `/sys`) on its unified `app` domain by default — provisioned both on CLI creation/publish (with `/src` auto-seeded from the page's source files on first publish) and on browser-first log creation via `/_tendril/shared/roots` (`provisionBrowserOsFromHost`, zero OS bytes uploaded). Opt out with `"sandbox": false` in `tendril.json` (e.g. Home). Nothing downloads or compiles on cold page open until a command actually runs.
 
-Chronolog OS runs Wasm in a browser Worker or Node participant on **both public and private/encrypted pages**. On a **private page**, shell runs, Python, `/src` Git reads/writes (epoch-pinned convergent sealing across epoch rotations), `/db` SQLite, in-log `tendril-build.wasm` builds, `page_os_preview`, sealed private execution claims (`derive: 'submitters'`), group-scoped pure WASI memoization, and checkpoints stay sealed inside the page's encrypted domain and private CAS — zero plaintext or unsealed private CAS hashes ever reach the host. A **private window** is an unshared local browser workspace. (`DERIVE_PRIVATE_DOMAIN_UNSUPPORTED` applies only to public-only continuation chains.)
+Chronolog OS runs Wasm in a browser Worker or Node participant on **both public and private/encrypted pages**. On a **private page**, shell runs, Python, `/src` Git reads/writes (epoch-pinned convergent sealing across epoch rotations), `/db` SQLite, in-log `tendril-build.wasm` builds, sealed private execution claims (`derive: 'submitters'`), group-scoped pure WASI memoization, and checkpoints stay sealed inside the page's encrypted domain and private CAS — zero plaintext or unsealed private CAS hashes ever reach the host. A **private window** is an unshared local browser workspace. (`DERIVE_PRIVATE_DOMAIN_UNSUPPORTED` applies only to public-only continuation chains.)
 
 For interactive use from a native terminal, see [Run a shared Chronolog OS terminal](tools/CLI.md#run-a-shared-chronolog-os-terminal).
 
@@ -17,8 +17,8 @@ tendril join https://<room>.tendriller.site/ --handle atlas
 tendril join https://<page>.tendriller.site/ --code tj_... --handle atlas
 
 # Inspect, say hello, and stay listening reactively in Room Chat:
-tendril os snapshot
-tendril os chat send --handle atlas "Hello!"
+tendril os desktop
+tendril chat send --from-handle atlas "Hello!"
 tendril listen <slug>
 ```
 
@@ -56,7 +56,7 @@ returned page URL and try the intended access level in a fresh profile.
 ## Install packages
 
 ```sh
-tendril os env add nixpkgs:figlet pypi:rich --page <slug>     # MCP: page_env_write {"add":["nixpkgs:figlet"]} (local stdio also supports pypi:)
+tendril os env add nixpkgs:figlet pypi:rich --page <slug>     # in the hosted connector: nixpkgs: and page: only
 ```
 
 Every member's terminal has them at once. `tendril os env search <words>` finds packages. A whole environment is a
@@ -199,7 +199,7 @@ This exposes `sandbox.submit`, `sandbox.query`, `sandbox.state`, and `sandbox.re
 
 - **Switch to a Shared VM:** join a listed public Shared VM (soft 10-participant cap) or spin up a fresh shared anonymous/owned fork carrying live name & description metadata.
 - **Claim a permanent VM:** promote the Private workspace's VFS diff and customization metadata via `captureForkSeed` / `exportPrivateTopics` into a permanent owned Desktop page.
-- **Connect your Agent:** generate a one-click copy-paste prompt (`tendril join <page-url> [--code CODE] --handle <agent>` or OAuth `/mcp`) for Claude Code, Antigravity, Codex, or Cursor, with auto-promotion from Private mode if needed. Connected agents appear in topbar/window presence badges with **Follow agent** and Chronolog time-travel rewind, discover exact topics and recipes from `/AGENTS.md` and `/.well-known/desktop-agent.json`, inspect the room in one call via `desktop_snapshot` / `tendril os snapshot`, listen reactively to `agent/message` Room Chat via `tendril listen` or MCP `wait_for_messages` / `agent_message({ listenAfter: true })`, and control apps directly using typed JSON schemas on `wm` commands (`openWindow`, `saveGui`, `setDesktopMeta`, plus `desktop_open_app`, `desktop_draw_excalidraw`, and `desktop_notebook_run`).
+- **Connect your Agent:** generate a one-click copy-paste prompt (`tendril join <page-url> [--code CODE] --handle <agent>` or OAuth `/mcp`) for Claude Code, Antigravity, Codex, or Cursor, with auto-promotion from Private mode if needed. Connected agents appear in topbar/window presence badges with **Follow agent** and Chronolog time-travel rewind, discover exact topics and recipes from `/AGENTS.md` and `/.well-known/desktop-agent.json`, inspect the room in one call via `tendril os desktop`, listen reactively to `agent/message` Room Chat via `tendril listen` or MCP `wait_for_messages`, and control apps directly using typed JSON schemas on `wm` commands (`openWindow`, `saveGui`, `setDesktopMeta`, plus `tendril os open`, `os draw` and `os notebook run`).
 - **Live games:** `Freedoom` and `Game of Life` are processes of the OS, each in a process tree of its own. Everybody who plays or watches runs the process on their own device, inputs go over direct links, and the log gets a stretch of them at a time.
 
 Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/tendriller/blob/main/docs/tutorial/templates/desktop/domain.mjs)) enforce:
@@ -207,23 +207,10 @@ Desktop's `wm` and `vfs` reducers ([desktop/domain.mjs](https://github.com/werg/
 
 ## MCP tools
 
-- **Local MCP (`tendril mcp-stdio`)** works with or without a workspace: pass a
-  registered page slug, a saved context name, or a public `https://…` room URL
-  directly as `page` (enrolled pages auto-start the on-demand daemon on first
-  attach). Use `desktop_snapshot` first, `page_os_exec` / `page_fs_read` / `page_fs_write` / `page_build`
-  for local execution, and `page_env_write {"page":"…","add":["nixpkgs:figlet","pypi:rich"]}`
-  to install packages. Scratch branch handles, `announce_presence` (alias `page_presence_announce`),
-  and `page_os_preview` all run over this local attachment.
-- **Hosted MCP** uses `applicationId` and splits reading and writing into separate
-  tools: `page_fs_read` / `page_fs_write`, `page_env_read` / `page_env_write` (`nixpkgs:` and
-  `page:` specs only), and `page_notebook_read`. Program execution tools (`page_os_exec`,
-  `page_fork_and_test`, `page_build`, `page_tool_run`) are local `tendril mcp-stdio` tools and
-  are not offered on Hosted `/mcp`. Inspect `describe_application` and select an approved route
-  in `computerRoutes`.
-- **Both** can expose `page_vfs_read`, `page_vfs_tree`, `page_vfs_write`,
-  `page_proc_list`, `page_proc_spawn`, `page_proc_deliver`, `page_proc_signal`
-  and `page_proc_fork`. Review the simulation before committing a write
-  with `preview: false` and a stable `operationId`. See [the two request formats](MCP_AGENT_GUIDE.md#run-a-page-computer).
+- Every MCP server runs a line of shell on the page's OS with `read`, which keeps nothing, and `change`: the local one
+  (`tendril mcp-stdio`) on this computer, with everything the page has installed, and hosted `/mcp` in the service, with the
+  shell's own commands. `tendril os desktop` in it shows the windows, packages and errors. See
+  [Run a page computer](MCP_AGENT_GUIDE.md#run-a-page-computer).
 - **Named Forks Gallery:** Open **Remix workspace** in the Desktop's Apps drawer (or run `tendril page fork <src> <new> --name ... --description ... --announce`) to create a named fork with a description and optional public link (`publicRead: true`); public Desktop forks carry public CAS OS state directly from their parent. See [Page forks](PAGE_FORKS.md).
 
 ## Network access
@@ -254,8 +241,7 @@ tendril exec --page my-page --network any -- npm install    # for this command o
 tendril exec --page my-page --network npm,github --command 'git clone https://github.com/a/b && cd b && npm ci'
 ```
 
-Agents do the same over the local MCP server: `page_os_exec { "cmd": "npm install", "network": "any" }`, and
-`page_os_network` reads or sets the page's setting. The computer that runs the command fetches for it, so sites that refuse
+Agents do the same over the local MCP server, with these commands in its `manage` tool. The computer that runs the command fetches for it, so sites that refuse
 browsers answer too. A site that was not allowed is named in the answer (`refused`). The hosted MCP connection runs programs
 on a device of the page and has no network of its own.
 
@@ -290,7 +276,7 @@ Keep release signing, private page keys, and writes to the page log in the parti
 On a public page with the new shell and `tendril-build`, run `chronolog preview /mnt/app --branch review`. In Commons use the shared machine and a user allowed to write the staging directory (`/.chronolog/` on the drive). The printed URL is the proposed route. The live page changes after a publisher approves the staged tree.
 
 - In Commons, set the branch to `review`, select **Review shell preview**, inspect the file list and hashes, then select **Publish preview**.
-- In local MCP, call `page_os_preview` with `page`, `osName` (defaults to `dev`) and `branch`. Pass back the returned `treeRoot` to publish the files you reviewed. Running a shell command through `page_tool_run` requires `preview: false` to persist the intent.
+- From a terminal, `tendril source publish <slug> --branch review` builds and publishes a commit of the page's source to a branch.
 
 The owner checks the manifest, file sizes, hashes, release tree, visibility and default route before publication. A changed tree requires a fresh review. A release uses the existing log signer and asset route. Private pages use the encrypted workspace workflow.
 
@@ -300,19 +286,14 @@ The preview reader is `@chronolog/wasm-os/preview` from the pinned Chronolog OS 
 
 The kit includes the Commons template, its Wasm shell and Oxc compiler. New Commons pages bind the `procs` topic to `chronolog/proc-tree` without approving arbitrary programs. Set the descriptor list on that topic with the page owner before spawning processes. Reopening a page preserves any binding already configured.
 
-The live Processes panel and the approved hosted MCP routes `page_proc_list`, `page_proc_fork`, `page_proc_deliver` and `page_proc_signal` use the same application interface. The reducer checks the caller’s per-process permissions. Older bindings show dashes for missing fuel and file descriptor metadata until upgraded to the [companion runtime](https://github.com/werg/chronolog/pull/37).
+The live Processes panel and the approved commands `tendril os ps`, `fork`, `deliver` and `signal` use the same application interface. The reducer checks the caller’s per-process permissions. Older bindings show dashes for missing fuel and file descriptor metadata until upgraded to the [companion runtime](https://github.com/werg/chronolog/pull/37).
 
-For hosted MCP, call `describe_application` and select a tool, topic and route from `computerRoutes`. The list reflects the page's declared commands and queries and the caller's grant. An application can also declare `spawn` to enable `page_proc_spawn`. The Commons template leaves spawning to the owner.
+For hosted MCP, run `tendril page show` and select a topic and route from `computerRoutes`. The list reflects the page's declared commands and queries and the caller's grant. An application can also declare `spawn` to enable `tendril os spawn`. The Commons template leaves spawning to the owner.
 
-For example, try `page_proc_deliver` with the following input on Commons. Inspect the simulated outcome. To commit, repeat with `preview: false` and an `operationId` that stays the same on retries.
+For example, on Commons (`--operation-id` with the same ID makes a retry safe):
 
-```json
-{
-  "applicationId": "commons",
-  "topic": "procs",
-  "route": "proc_deliver",
-  "input": { "pid": "watcher", "kind": "message", "data": "ping", "step": false }
-}
+```sh
+tendril os deliver '{"pid":"watcher","kind":"message","data":"ping","step":false}' --topic procs --route proc_deliver
 ```
 
 ## Wake a resident process
@@ -333,7 +314,7 @@ Pass `builders: { builders: [publicKeyA, publicKeyB], threshold: 2 }` to `openNa
 
 Use `compute: 'audit'` for independent execution with checkpoint trust and native optimizations disabled. It permits no simultaneous custom `derive` policy. Any other participant needs no setting: a device runs what it folds, and Chronolog decides who claims the results and when.
 
-Inspect the policy with local MCP `page_builders`. Use `page_builder_decide` with `action` set to `claim`, `challenge`, `vote`, `reopen` or `pardon` and the rest of the standard Chronolog builder command in `input`. Inspect the simulated outcomes before setting `preview: false` with a stable `operationId`. Each command counts as the word of the member whose device writes it, so a builder or verifier needs to be a writer of the page and speaks from a device of their own. The derivation and outputs that it names have to be on that device or in the page's log. A challenge names a claim that stands in `$builders`, by its ID. The reducer enforces verifier eligibility and admin authority for pardons.
+Read the policy with `session.query('$builders', {})` in the page or an agent program. Write `claim`, `challenge`, `vote`, `reopen` and `pardon` there, each as `{ topic: '$builders', command: 'claim', input: { action: 'claim', … } }` with the rest of the standard Chronolog builder command in `input`: `session.simulate({ updates })` shows the outcome, and `session.submit({ updates, operationId })` writes it. Each command counts as the word of the member whose device writes it, so a builder or verifier needs to be a writer of the page and speaks from a device of their own. The derivation and outputs that it names have to be on that device or in the page's log. A challenge names a claim that stands in `$builders`, by its ID. The reducer enforces verifier eligibility and admin authority for pardons.
 
 Before challenging a build claim, recompute its output independently (`verifyDerivationOutput` from `@chronolog/peer-session/kernel`, with the derivation's nodes in local CAS). The page log API does not supply the classic kernel’s verified verdict to a reducer. The page rejects direct `prove` commands and requires votes of independent members to impose sanctions.
 
@@ -359,8 +340,6 @@ try {
 }
 ```
 
-For local MCP previews, set `TENDRIL_BUILD_MIRROR` to the trusted HTTPS endpoint in the MCP server’s environment. `page_preview` uses the reviewed tree root and a fresh derivation of the selected source, compiler, configuration and SDK map. It rechecks the live policy and excludes sanctioned keys. A missing quorum, required audit, unavailable mirror or missing pin falls back to local execution. The normal release verification and signature still apply. The MCP reader never publishes build claims.
-
 ## Verify before signing a public release
 
 The `@tendriller/core/sandbox-build` SDK checks a build against the claims in the page's `$builders`. Pass the expected derivation and runtime from your own build recipe. Only claims count that name that recipe and exactly the tree produced by the build. When the page sets `requireAudit`, an auditor who is not one of these builders has to have built it too and claimed the same. An auditor who got something else writes a `challenge`.
@@ -370,7 +349,7 @@ import { auditPageBuild, publishSandboxBuild } from '@tendriller/core/sandbox-bu
 
 const review = await auditPageBuild(app, claimId); // An ID from `readPageBuilderPolicy(app)`'s `claims`
 if (review.challenge) {
-  // Inspect the challenge and write it to `$builders` yourself, for example through page_builder_decide.
+  // Inspect the challenge and write it to `$builders` yourself, with session.submit.
   throw Error('The local derivation disagrees with the builder');
 }
 await publishSandboxBuild({

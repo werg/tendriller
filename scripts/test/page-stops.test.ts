@@ -12,6 +12,8 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel';
 import { createOs, putWasiToolPackage } from '@chronolog/wasm-os';
 import { stopExtensions } from '../../contract/page-stops.ts';
 import { dispatchSandboxMcpTool } from '../../contract/sandbox-mcp.ts';
+import { execOsSandbox } from '../../contract/sandbox-tools.ts';
+import type { SandboxSession } from '../../contract/sandbox-tools-types.mjs';
 import { PUBLIC_SANDBOX_TOOLS } from '../../contract/page-mcp.ts';
 import { diagnosePageSession } from '../../session/diagnostics.ts';
 import { createOsBridge } from '../../session/os-bridge.ts';
@@ -140,7 +142,7 @@ test('output kept as a blob is read for people and agents; what is not text is a
   });
   const unchanged = page(async () => ({ stored: false, outcomes }));
   const written = page(async () => ({ id: 'f', materialized: async () => ({ outcome: 'accepted' }) }));
-  const agent = (session: object, preview: boolean) => dispatchSandboxMcpTool(session as unknown as McpSession, 'page_os_exec', { topic: 'os/dev', cmd: 'show', preview });
+  const agent = (session: object, preview: boolean) => execOsSandbox(session as unknown as SandboxSession, { topic: 'os/dev', cmd: 'show', preview });
   for (const answer of [await bridge(unchanged).run('show'), await bridge(written).run('show'), await bridge(written).run('show', { preview: true }), await agent(unchanged, false), await agent(written, false), await agent(written, true)]) {
     const { stdout, stderr, binary } = answer as { stdout: string; stderr: string; binary?: { stdout?: { size: number } } };
     assert.match(stdout, /^4 bytes of binary output/u);

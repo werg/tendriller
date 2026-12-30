@@ -16,10 +16,7 @@ import {
   installTendrillerSdkPackage,
   SANDBOX_BUILD_PROTOCOL,
 } from '../../session/sandbox-build.ts';
-import { handleStdioMcpMessage } from '../../tools/cli/lib/mcp-stdio.ts';
-import type { AttachedSession } from '../../tools/cli/lib/agent.ts';
 import { buildPageFiles } from '../../contract/page-build.ts';
-import { fake } from './helpers/fake.ts';
 
 const { createOs } = await importWasmOsModule('os.mjs') as {
   createOs(app: LogApplicationSession, options: { name: string; drive: string }): Promise<unknown>;
@@ -27,14 +24,7 @@ const { createOs } = await importWasmOsModule('os.mjs') as {
 
 const BUILDER_WASM_PATH = resolveWasmArtifact('tendril-build.wasm');
 
-interface McpBuildResult {
-  ok: boolean;
-  protocol?: string;
-  treeRoot?: string;
-  ast?: { symbols: { name: string; exported: boolean }[] };
-}
-
-test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint + AST + MCP page_build)', async () => {
+test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint + AST)', async () => {
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
   const alice = createLogIdentity();
   const genesis = await createLog(host, {
@@ -198,48 +188,6 @@ test('on-sandbox Tendriller page build (Oxc Wasm + CAS importmap + reducer lint 
     assert.ok(ast.ast.symbols.some(s => s.name === 'boot' && s.exported === true));
     assert.ok(ast.ast.imports.some(i => (typeof i === 'string' ? i === './helper.ts' : i.source === './helper.ts')));
 
-    // 5. Real MCP JSON-RPC 2.0 `tools/list` + `page_build` (both build and astPath modes!)
-    // A deliberately partial page workspace
-    const fakePages = fake<Parameters<typeof handleStdioMcpMessage>[0]>({
-      list: async () => [{ slug: 'commons', id: 'pg_commons' }],
-      // The local session answers history at once, the attached one by promise: `await` takes either
-      open: async () => ({ session: app as unknown as AttachedSession, detach: async () => {} }),
-    });
-    const listed = await handleStdioMcpMessage(fakePages, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
-    assert.ok(listed && 'result' in listed);
-    const listedTools = (listed.result as { tools: { name: string }[] }).tools;
-    assert.ok(listedTools.some(t => t.name === 'page_build'), 'MCP tools/list must advertise page_build');
-
-    const mcpBuild = await handleStdioMcpMessage(fakePages, {
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'tools/call',
-      params: {
-        name: 'page_build',
-        arguments: { page: 'commons', pageDir: '/mnt/app', outDir: '/mnt/mcp-dist', preview: true },
-      },
-    });
-    assert.ok(mcpBuild && 'result' in mcpBuild);
-    const mcpBuildResult = mcpBuild.result as { isError?: boolean; structuredContent: McpBuildResult };
-    assert.equal(mcpBuildResult.isError, undefined, JSON.stringify(mcpBuild));
-    assert.equal(mcpBuildResult.structuredContent.ok, true);
-    assert.equal(mcpBuildResult.structuredContent.protocol, SANDBOX_BUILD_PROTOCOL);
-    assert.equal(mcpBuildResult.structuredContent.treeRoot, built.treeRoot);
-
-    const mcpAst = await handleStdioMcpMessage(fakePages, {
-      jsonrpc: '2.0',
-      id: 3,
-      method: 'tools/call',
-      params: {
-        name: 'page_build',
-        arguments: { page: 'commons', astPath: '/mnt/app/helper.ts' },
-      },
-    });
-    assert.ok(mcpAst && 'result' in mcpAst);
-    const mcpAstResult = mcpAst.result as { isError?: boolean; structuredContent: McpBuildResult };
-    assert.equal(mcpAstResult.isError, undefined, JSON.stringify(mcpAst));
-    assert.equal(mcpAstResult.structuredContent.ok, true);
-    assert.ok(mcpAstResult.structuredContent.ast?.symbols.some(s => s.name === 'formatGreeting' && s.exported === true));
   } finally {
     await app.close();
   }

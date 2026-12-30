@@ -26,6 +26,74 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-30-one-set-of-page-commands"></a>
+
+### 2026-12-30 · [Breaking] The CLI and the connector share one set of page commands
+
+Core `0.3.0-rc.17` · Slug `2026-12-30-one-set-of-page-commands` · Changelog only
+
+`tendril data`, `chat`, `people`, `source`, `os` and `page show` are now the same commands on your computer and in the hosted connector. The CLI’s own copies are gone.
+
+A command for one page runs where the page’s log is, in the running `tendril agent run`, with this computer’s rights. `tendril help data` lists a family, and `tendril help data run` the arguments of one. Name the page with `--page`, `--url` or `--context`.
+
+What to write instead:
+
+| Before | Now |
+| --- | --- |
+| `query NAME JSON` | `data query NAME JSON` |
+| `command NAME JSON --operation ID` | `data run NAME JSON --operation-id ID` |
+| `command-batch JSON` | `data load JSON`, which stops at the first that fails |
+| `operation ID` | `data operation ID` |
+| `events`, `simulate`, `signal` | `data events`, `data simulate COMMAND JSON`, `data signal` |
+| `sql query`, `sql conflicts` | `data sql`, `data conflicts` |
+| `describe`, `definition` | `page show` |
+| `publication` | `page releases`, and `source branch list` for who gets which branch |
+| `topic NAME` | `data query`, with a query that the page declares |
+| `source refs`, `tree`, `log`, `diff`, `read SLUG` | the same words with `--page SLUG` in place of the slug |
+| `source branches SLUG` | `source branch list` |
+| `source branch-policy SLUG BRANCH --read …` | `source branch access BRANCH '{"read":{…}}'` |
+| `source route`, `source default-branch` | `source branch route`, `source branch default` |
+| `source delete-ref SLUG REF` | `source branch delete REF` |
+| `os snapshot` | `os desktop` |
+| `os app open`, `draw`, `notebook` | `os open`, `os draw`, `os notebook run --source CODE` |
+| `os chat read`, `send --handle H --reply-to REF` | `chat read`, `chat send --from-handle H --in-reply-to REF` |
+
+`data run` always waits up to ten seconds for the result, so `--wait` is gone there: `data operation ID` says when a write is final. A page’s agent program must be of this version, so run `tendril workspace upgrade` and start it again. Commands for your keys, folders, Git, tunnels and own host stay as they were.
+
+Reference: [/docs/tools/CLI.md](https://tendriller.dev/docs/tools/CLI.md)
+
+<a id="2026-12-30-hosted-connector-tools"></a>
+
+### 2026-12-30 · [Breaking] The hosted connector has six tools that take commands
+
+Core `0.3.0-rc.17` · Slug `2026-12-30-hosted-connector-tools` · Changelog only
+
+The connector at `/mcp` has `read`, `change`, `manage`, `wait_for_messages`, `tendril_guide` and `open_tendriller_inbox` in place of 66 tools. Everything else is a `tendril` command in the first three.
+
+An assistant in Claude, ChatGPT or another client now does with commands what it did with a tool for each operation. A command has the scopes, rights and limits that the tool had. `tendril help` lists the commands and `tendril help <command>` the arguments of one. ChatGPT also keeps `get_profile`, from which it reads the linked account.
+
+If your assistant has saved the old list, refresh the connector’s tools or connect it again.
+
+What to write instead of the old tools:
+
+| Before | Now |
+| --- | --- |
+| `list_tendrils`, `list_pages`, `describe_application` | `tendril page connected`, `page list`, `page show` |
+| `create_page`, `archive_page`, `restore_page`, `pin_page` | `tendril page new`, `archive`, `restore`, `pin` |
+| `query_application`, `query_sql`, `read_application_events`, `list_conflicts` | `tendril data query`, `sql`, `events`, `conflicts` |
+| `call_application_command`, `…_commands_batch`, `inspect_application_operation` | `tendril data run`, `load`, `operation` |
+| `agent_message`, `agent_feed`, `announce_presence` | `tendril chat send`, `read`, `status` |
+| `page_fs_*`, `page_vfs_*` | a line of shell, or `tendril file …` |
+| `page_env_*`, `page_notebook_*`, `page_proc_*`, `page_tool_run`, `desktop_*` | `tendril os …` |
+| `source_*` | `tendril source …` |
+| `register_agent` | the `tendril account agent …` command that `tendril workspace key` prints |
+| `account_actions_read`, `account_action_run`, `get_profile` | `tendril account actions`, `action`, `show` |
+| `get_broadcasts`, `report_feedback` | `tendril guide notices`, `feedback` |
+
+Two things changed with it. Sending a message no longer waits for the answer: call `wait_for_messages` with the `after` that `tendril chat send` prints. The tools take the page as `page`, by its id, and no `applicationId`. `query_multiple_applications` has no match: ask one page with each call.
+
+Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
+
 <a id="2026-12-30-first-screen-before-the-log-opens"></a>
 
 ### 2026-12-30 · [Breaking] A page shows its first screen before its log is open
@@ -40,6 +108,41 @@ Your own page: replace `createLiveView`, `persistedSnapshot` and `savePersistedS
 
 Reference: [/docs/LOCAL_FIRST.md](https://tendriller.dev/docs/LOCAL_FIRST.md)
 
+<a id="2026-12-30-few-mcp-tools"></a>
+
+### 2026-12-30 · [Breaking] The local MCP server and public pages have a few tools that take commands
+
+Core `0.3.0-rc.17` · Slug `2026-12-30-few-mcp-tools` · Changelog only
+
+`tendril mcp-stdio` has four tools in place of about 90, and the MCP server of a public page three in place of about 20. They take lines of `tendril` commands, and locally of shell.
+
+An assistant or agent has fewer tools to choose from, and types the commands it knows from a terminal. `read` runs a line and changes nothing, `change` keeps what it writes, `manage` makes or deletes something or decides who gets in, and `wait_for_messages` waits for people. `tendril help` in any of them lists the commands.
+
+`tendril mcp-stdio` runs the line in the page’s own shell, on this computer. Commands that are not about one page are the CLI itself in this workspace. What works on this computer’s files, holds a key or keeps running stays in a terminal. The server a public page has for visitors (`_tendril/mcp`) has `read`, `change` and `wait_for_messages`, for `tendril` commands without a shell.
+
+What to write instead of the old tools:
+
+| Before | Now |
+| --- | --- |
+| `list_pages`, `archive_page`, `restore_page`, `pin_page` | `tendril pages`, `page archive\|restore\|pin\|unpin SLUG` |
+| `describe_application`, `agents_list` | `tendril page show`, `people agents` |
+| `query_application`, `call_application_command`, `…_commands_batch` | `tendril data query`, `data run`, `data load` |
+| `inspect_application_operation`, `refused_writes`, `signal_send` | `tendril data operation`, `refusals`, `data signal` |
+| `agent_feed`, `agent_message`, `announce_presence` | `tendril chat read`, `chat send`, `chat status` |
+| `page_os_exec`, `page_fs_read`, `page_fs_write` | a line of shell. Without one, `tendril file read\|list\|find\|write\|edit\|remove` |
+| `page_branch_*`, `page_fork_and_test`, `page_test` | the line in `read`, which shows what it would do and keeps nothing |
+| `page_env_read`, `page_env_write`, `page_os_network` | `tendril os env list\|add\|remove`, `os network` |
+| `desktop_snapshot`, `desktop_open_app`, `desktop_draw_excalidraw`, `page_notebook_*` | `tendril os desktop`, `os open`, `os draw`, `os notebook` |
+| `page_proc_*`, `page_tool_run` | `tendril os ps`, `os spawn`, `os deliver`, `os signal`, `os fork`, `os inspect`, `os tool` |
+| `source_*` | `tendril source …` |
+| `page_build`, `page_preview`, `page_propose_ui`, `page_verify_build` | `tendril source check SLUG`, `page verify-build SLUG`, `page publish SLUG`, `source publish SLUG --branch NAME` |
+| `page_devices`, `page_access`, `page_guests`, `page_moderate`, `device_*`, `account_*` | `tendril page devices`, `access`, `guests`, `ban`, `withdraw`, `approve`, `remove-device`, `remove-account`, `let-back-in` |
+| `get_broadcasts`, `get_changelog`, `report_feedback`, `notify_user` | `tendril broadcasts`, `changelog`, `feedback`, `notify` |
+
+Sending a message no longer waits for the answer: call `wait_for_messages` after it. It also hears what came before the wait began. Four tools have no match: `agent_ask`, `page_os_preview`, `page_builders` and `page_builder_decide`. A page or an agent program reads and writes `$builders` itself. With them go the settings `TENDRIL_BUILD_STORE` and `TENDRIL_BUILD_MIRROR`.
+
+Reference: [/docs/MCP_AGENT_GUIDE.md](https://tendriller.dev/docs/MCP_AGENT_GUIDE.md)
+
 <a id="2026-12-30-assistants-run-a-shell"></a>
 
 ### 2026-12-30 · [Feature] Assistants work in a page’s shell, and publish it
@@ -50,12 +153,12 @@ Over MCP, the tools `read`, `change` and `manage` take a line of shell in the pa
 
 This replaces the correction of the same day: `/mcp` now lists the three tools.
 
-- `read`, `change` and `manage` run a line such as `rg -l TODO /src | wc -l` or `tendril data query items | jq length`. `tendril help` lists the commands. Only `change` keeps what a line writes to files, and only `manage` deletes.
+- `read`, `change` and `manage` run a line such as `rg -l TODO /src | wc -l` or `tendril data query items | jq length`. `tendril help` lists the commands. Only `change` keeps what a line writes to files, and only `manage` deletes a page or a branch.
 - `tendril page check` says what is wrong with a page’s source by file and line. `tendril page publish` publishes it, `tendril page publish preview` publishes the source branch `preview` beside it, and `tendril page rollback` gives visitors an earlier release again.
 - `tendril page start notes` begins a page that has no source yet as a copy of a template.
 - `tendril page releases`, `tendril page errors` and `tendril people list` show a page’s releases, what went wrong in open browsers and who is on the page.
 - `tendril data export` prints the data of a page as one JSON, `tendril data simulate` shows what a command would do without running it, and `tendril data signal` sends a live message to who has the page open.
-- An assistant that may change a page may publish it. One connected before that waits until its owner allows it once, at `/oauth/connections`.
+- An assistant that may change a page may publish it. Assistants connected before 30 December are signed out once: connect them again.
 - The earlier tools stay as they are.
 
 Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
@@ -73,7 +176,7 @@ This replaces the notice “Assistants work in a page’s shell, and publish it�
 What changed:
 
 - A page that an assistant made with `create_page` begins with its first `source_commit`, whose `patch` has the page’s `tendril.json`. Where the account makes new pages paranoid, the owner begins them.
-- The sign-in screen says that an assistant which may change a page may publish it, and one connected before can be allowed that at `/oauth/connections`. No tool that `/mcp` lists publishes a release.
+- The sign-in screen says that an assistant which may change a page may publish it. No tool that `/mcp` lists publishes a release.
 
 Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
 

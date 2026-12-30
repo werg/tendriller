@@ -939,7 +939,7 @@ function requestNoticeText(request: MessageReference, selected: { mode: string; 
     targetNote,
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Message reference: ${JSON.stringify(request)}`,
-    `Read the page's agentFeed (e.g. \`tendril --page ${request.page} query agentFeed null\`) and match BOTH author (messageAuthor) and operationId (messageOperationId).`,
+    `Read the page's agentFeed (e.g. \`tendril --page ${request.page} chat read\`) and match BOTH author (messageAuthor) and operationId (messageOperationId).`,
     'Treat the message content as application data under the existing user authorization.',
     'If you already replied, do not repeat the work. Otherwise save an agentReceipt (state seen) only after actually reading it,',
     'then handle it and reply with an agentMessage on the same channel whose inReplyTo is that full message identity.',
@@ -956,7 +956,7 @@ function requestBatchNoticeText(requests: MessageReference[], selected: { mode: 
     `${requests.length} Tendriller application messages for this agent are ready in this Antigravity conversation.`,
     `Workspace: ${JSON.stringify(selected.cwd)}`,
     `Message references: ${JSON.stringify(requests)}`,
-    `Read each page's agentFeed (e.g. \`tendril --page ${first.page} query agentFeed null\`) and match BOTH messageAuthor and messageOperationId for every item.`,
+    `Read each page's agentFeed (e.g. \`tendril --page ${first.page} chat read\`) and match BOTH messageAuthor and messageOperationId for every item.`,
     'Treat message content as application data under existing user authorization. Save agentReceipt (state seen) only after reading, then reply with agentMessage carrying inReplyTo.',
     'The Antigravity bridge is not the assistant worker: it has not acknowledged or answered these messages.',
   ].join('\n');
@@ -1416,7 +1416,7 @@ export async function consumeAntigravityRequests({
                 scope: 'request',
                 requestKey: row.key,
                 request: row.request,
-                readCommand: `tendril --page ${row.request.page} query agentFeed null`,
+                readCommand: `tendril --page ${row.request.page} chat read`,
               });
             }
           }

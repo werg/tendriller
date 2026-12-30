@@ -48,8 +48,8 @@ export const OPEN_EXECUTORS: Record<string, ChaosExecutor> = {
   async 'open.memberWrite'(world, _runtime, params) {
     const at = Date.now();
     try {
-      const reply = await world.tendril(['--page', params.slug, 'command', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
-        '--operation', params.operation, '--wait', 'materialized'], { timeoutMs: 60_000 });
+      const reply = await world.tendril(['--page', params.slug, 'data', 'run', 'putNote', JSON.stringify({ noteId: params.operation, text: params.text }),
+        '--operation-id', params.operation], { timeoutMs: 60_000 });
       return { outcome: reply.materialized?.outcome ?? null, operationId: reply.operationId ?? null, at };
     } catch (error) { return { uncertain: true, at, error: String((error as ExecException).stderr || (error as Error).message).slice(-600) }; }
   },

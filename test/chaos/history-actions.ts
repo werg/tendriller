@@ -9,7 +9,7 @@ const agentRunning = (model: Model): boolean => model.agent === 'running';
 export const HISTORY_ACTIONS = {
   'history.fill': {
     weight: 0,
-    description: 'The agent program saves 16-64 notes on one page (one command-batch), or 256 (four), so the page log holds a long history for devices that join later.',
+    description: 'The agent program saves 16-64 notes on one page (one load), or 256 (four), so the page log holds a long history for devices that join later.',
     pre: (model: Model) => agentRunning(model) && model.host === 'running',
     plan(rng: Rng, model: Model, context: { runId?: string }) {
       // One batch of 16-64, or four of 64.

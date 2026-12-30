@@ -8,7 +8,7 @@
  * external OAuth connections.
  */
 import { defineExtension, defineTool, section, type Extension } from "@earendil-works/pi-durable";
-import { PROGRAM_TOOLS, PUBLIC_SANDBOX_TOOLS } from "../../../contract/page-mcp.ts";
+import { PUBLIC_SANDBOX_TOOLS } from "../../../contract/page-mcp.ts";
 import { DEVBOX_MCP_TOOL_SPECS } from "../../../contract/sandbox-mcp.ts";
 import { sourceTool, sourceToolDescriptors } from "../../../contract/source-tools.ts";
 import type { Env } from "../env";
@@ -55,14 +55,14 @@ const SOURCE_TOOLS: ReadonlySet<string> = new Set([
   "source_refs", "source_tree", "source_read", "source_log", "source_diff", "source_commit", "source_branches", "source_publication",
 ]);
 
-/** The tools every agent of a server has, less those that run a program of the page: a Worker runs none (mcp-programs.ts). */
+/** The tools every agent of a server has. */
 const SHARED_TOOLS: readonly SharedTool[] = [
   ...PUBLIC_SANDBOX_TOOLS.map(({ name, description, inputSchema, annotations }) =>
     ({ name, description, properties: inputSchema.properties, required: inputSchema.required, readOnly: annotations.readOnlyHint })),
   ...DEVBOX_MCP_TOOL_SPECS.filter(({ name }) => name === "page_env_read" || name === "page_env_write"),
   ...sourceToolDescriptors({}).filter(({ name }) => SOURCE_TOOLS.has(name)).map(({ name, description, inputSchema }) =>
     ({ name, description, properties: inputSchema.properties, required: inputSchema.required ?? [], readOnly: sourceTool(name)?.scope !== "write" })),
-].filter(({ name }) => !PROGRAM_TOOLS.has(name));
+];
 
 const MAX_TOOL_TEXT_BYTES = 32_768;
 

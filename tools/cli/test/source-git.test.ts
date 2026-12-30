@@ -13,7 +13,6 @@ import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner, type PageOwnerSession } from '@tendriller/core/native-owner';
 import { createSourceRepo } from '@tendriller/core/source';
 import { checkoutSourceToDirectory, commitDirectoryToSource, exportSourceToDirectory, mirrorSourceWithGitRemote, runGitRemoteHelper, stageGitRelease } from '../lib/source-git.ts';
-import { serveStdioMcp, type McpPage } from '../lib/mcp-stdio.ts';
 import { fake } from '../../../scripts/test/helpers/fake.ts';
 import { ownedTempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 
@@ -425,45 +424,6 @@ test('1,000 commits of 100 files push in chunks, page through log and tree, and 
   } finally {
     await session.close();
     rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('the stdio MCP source tools commit idempotently, read back, and refuse an escaping path', async () => {
-  const { session } = await openSourceLog();
-  const input = new PassThrough(), output = new PassThrough();
-  const responses: { result: { structuredContent: Record<string, unknown> } }[] = [];
-  let buf = '';
-  output.on('data', chunk => {
-    buf += chunk;
-    for (let nl; (nl = buf.indexOf('\n')) >= 0; buf = buf.slice(nl + 1)) if (buf.slice(0, nl).trim()) responses.push(JSON.parse(buf.slice(0, nl)));
-  });
-  const ac = new AbortController();
-  // a page owner's session, without a native attachment's operation scoping
-  const running = serveStdioMcp({ list: async () => [{ slug: 'notes', id: 'aaaaaaaaaaaa' }],
-    open: async () => ({ session, async detach() {} } as unknown as McpPage) }, { input, output, signal: ac.signal });
-  let id = 0;
-  const call = async (name: string, args: Record<string, unknown>) => {
-    const before = responses.length;
-    input.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } }) + '\n');
-    while (responses.length === before) await new Promise(r => setTimeout(r, 10));
-    return responses[before].result.structuredContent;
-  };
-  try {
-    const commit = { patch: { 'page.mjs': 'export const hi = "mcp";\n' }, message: 'Via MCP', operationId: 'mcp-1' };
-    const first = await call('source_commit', commit);
-    assert.match(String(first.commitSha), /^[0-9a-f]{40}$/u);
-    const retried = await call('source_commit', commit);
-    assert.equal(retried.replayed, true);
-    assert.equal(retried.sha, first.commitSha);
-    assert.deepEqual((await call('source_tree', {}) as { files: { path: string }[] }).files.map(f => f.path), ['page.mjs']);
-    assert.equal((await call('source_read', { path: 'page.mjs' })).content, 'export const hi = "mcp";\n');
-    assert.equal((await call('source_log', {}) as { commits: unknown[] }).commits.length, 1);
-    assert.equal((await call('source_read', { path: '../etc/passwd' })).code, 'source_path_invalid');
-  } finally {
-    ac.abort();
-    input.end();
-    await running.catch(() => {});
-    await session.close();
   }
 });
 

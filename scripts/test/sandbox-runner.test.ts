@@ -5,11 +5,8 @@ import { fake } from './helpers/fake.ts';
 import assert from 'node:assert/strict';
 import { createLog, createLogIdentity, LogApplicationSession, LogService, MemoryBytesStore, notaryPolicy } from '@chronolog/peer-session/log-service';
 import { seedStandardModules } from '@chronolog/peer-session/kernel';
-import { createOs } from '@chronolog/wasm-os';
 import { putProcTreeProgram } from '@chronolog/wasm-os/proc-tree';
-import { runSpeculativeMachineForks } from '../../contract/machine-fork-compare.ts';
 import { replayProcFromFrame } from '../../contract/proc-debugger.ts';
-import { runSandboxTestSuite } from '../../contract/sandbox-test-runner.ts';
 import { pageEnv } from '../../contract/page-env.ts';
 import { createIncrementalHmrSession } from '../../contract/sandbox-tools.ts';
 import { checkReducerModule } from '../../contract/source-tools.ts';
@@ -41,111 +38,6 @@ async function openLog(t: TestContext, settings?: CreateLogSettings) {
   await app.sync();
   return app;
 }
-
-interface FakeUpdate {
-  command?: string;
-}
-interface FakeSessionOptions {
-  files?: Record<string, string>;
-  run?: (update: FakeUpdate) => { exitCode: number; stdout: string; stderr: string };
-  refuse?: ((updates: FakeUpdate[]) => string | false) | null;
-}
-
-/** A session whose branch answers `run` and drive reads from `files`; `submit` may refuse. */
-function fakeSession({
-  files = {},
-  run = () => ({ exitCode: 0, stdout: '', stderr: '' }),
-  refuse = null,
-}: FakeSessionOptions = {}) {
-  const ran: FakeUpdate[] = [];
-  const reader = {
-    genesis: { settings: {} },
-    // A run asks a view of the page which topics it may write
-    async readView() { return { topics: [] as string[], query: async () => null, release() {} }; },
-    async query(_topic: string, input?: unknown) {
-      const request = input as { query?: string; arguments?: { path?: string } } | undefined;
-      const path = request?.arguments?.path;
-      if (path !== undefined && request?.query === 'stat') {
-        return Object.hasOwn(files, path) ? { kind: 'file', path, size: files[path].length } : null;
-      }
-      if (path !== undefined && request?.query === 'readRange') {
-        return Object.hasOwn(files, path) ? { base64: Buffer.from(files[path]).toString('base64') } : null;
-      }
-      return null;
-    },
-  };
-  const submit = async ({ updates }: { updates: FakeUpdate[] }) => {
-    ran.push(...updates);
-    const reason = refuse?.(updates);
-    if (reason) {
-      return {
-        accepted: false,
-        outcomes: [{ outcome: 'rejected' as const, reason: 'ATOMIC_FACT_ROLLED_BACK' }, { outcome: 'rejected' as const, reason }],
-        states: {},
-      };
-    }
-    return {
-      accepted: true,
-      outcomes: updates.map(update => ({
-        outcome: 'accepted' as const,
-        ...(update.command === 'run' ? { result: { result: run(update) } } : {}),
-      })),
-      states: {},
-    };
-  };
-  // As a real branch: it cannot branch again, and does not name its page's topics
-  const session = {
-    ...reader,
-    async simulate(submission: { updates: readonly FakeUpdate[] }) {
-      const { outcomes, states } = await submit(submission as { updates: FakeUpdate[] });
-      return { outcomes, states };
-    },
-    async branch() {
-      return { query: reader.query, readView: reader.readView, submit, async close() {} };
-    },
-  };
-  return { session: fake<Parameters<typeof runSandboxTestSuite>[0]>(session), ran };
-}
-
-test('on a Desktop page: tests by path run, forks compare with a page build, and refusals keep their reason', async t => {
-  const app = await openLog(t);
-  const imports = await seedStandardModules(app.cas);
-  assert.equal((await app.session.bindTopic({ topic: 'vfs', module: imports['chronolog/vfs'], imports })).ok, true);
-  await app.sync();
-  await createOs(app, { name: 'desktop', drive: 'vfs' });
-  const write = (path: string, text: string) => ({ topic: 'vfs', command: 'writeFile', input: { command: 'writeFile', arguments: { path, text, parents: true } } });
-  const seeded = await app.submit({
-    operationId: 'seed.tests',
-    updates: [
-      write('/shared/lib.mjs', 'export const double = x => x * 2;\n'),
-      write('/shared/tests/lib.test.mjs', `import test from 'node:test'; import assert from 'node:assert/strict'; import { double } from '../lib.mjs';
-      test('double', () => assert.equal(double(5), 10)); test('wrong on purpose', () => assert.equal(double(5), 11));`),
-    ],
-  });
-  assert.equal((await seeded.materialized()).outcome, 'accepted');
-
-  // No topic is named: the page's OS is os/desktop
-  const byPath = await runSandboxTestSuite(app, { kind: 'js', testFiles: [{ path: 'tests/lib.test.mjs' }] });
-  assert.deepEqual(
-    byPath.lanes[0].cases?.map(c => [c.name, c.ok]),
-    [['double', true], ['wrong on purpose', false]],
-    byPath.lanes[0].stderr ?? byPath.lanes[0].error ?? '',
-  );
-  assert.deepEqual([byPath.ok, byPath.passed, byPath.failed], [false, 1, 1]);
-
-  const compared = await runSpeculativeMachineForks(app, {
-    candidates: [
-      { label: 'refused', edits: [{ path: '/shared/lib.mjs', text: '' }, { path: '/', text: 'x' }] },
-      { label: 'built', edits: [{ path: '/shared/app/index.html', text: '<p>hi</p>' }], buildPageDir: '/mnt/shared/app' },
-      { label: 'tested', testKind: 'js', testFiles: [{ path: '/shared/a.test.mjs', text: `import test from 'node:test'; test('runs', () => {});` }] },
-    ],
-  });
-  const [refused, built, tested] = compared.candidates;
-  assert.deepEqual([refused.stage, refused.error], ['edit', 'vfs:invalid_path']);
-  assert.equal(built.build?.ok, false, 'no tendril-build is installed here: the candidate failed, not the comparison');
-  assert.equal(tested.tests?.passed, 1);
-  assert.equal(compared.winner, 'tested');
-});
 
 test('a process replays from a step of its history on the real proc-tree reducer', async t => {
   const app = await openLog(t);
@@ -185,50 +77,6 @@ test('a process replays from a step of its history on the real proc-tree reducer
   assert.equal(replay.stdout, 'one', 'it starts from step 1, not from where the process ended');
   const missing = await replayProcFromFrame(app, { pid: 'job', fromFrame: { step: 1, checkpointRoot: second } });
   assert.deepEqual([missing.ok, missing.reason], [false, 'proc:unknown_checkpoint']);
-});
-
-test('a suite that runs no test fails as no_tests_run in every lane', async () => {
-  const reasonOf = async (
-    options: NonNullable<Parameters<typeof runSandboxTestSuite>[1]>,
-    run?: (update: FakeUpdate) => { exitCode: number; stdout: string; stderr: string },
-  ) => {
-    const { session } = fakeSession({ run });
-    const receipt = await runSandboxTestSuite(session, { topic: 'os/dev', ...options });
-    return [receipt.ok, receipt.reason, receipt.total];
-  };
-  const none = [false, 'no_tests_run', 0];
-  const report = (cases: number) => () => ({
-    exitCode: 0,
-    stdout: `__CHRONOLOG_TEST_JSON__${JSON.stringify({ passed: cases, failed: 0, total: cases, cases: [] })}\n`,
-    stderr: '',
-  });
-  const files = [{ path: 'a.test.mjs', text: '// no test' }];
-  assert.deepEqual(await reasonOf({ kind: 'auto' }), none, 'no lane applies');
-  assert.deepEqual(await reasonOf({ kind: 'js' }), none, 'no file given');
-  assert.deepEqual(await reasonOf({ kind: 'js', testFiles: files }, report(0)), none, 'the files registered nothing');
-  assert.deepEqual(await reasonOf({ kind: 'js', testFiles: files }, () => ({ exitCode: 0, stdout: '', stderr: '' })), none, 'a file ended the program before the tests');
-  assert.deepEqual(await reasonOf({ kind: 'typecheck' }), none, 'neither a page nor a domain to check');
-  assert.deepEqual(await reasonOf({ kind: 'python' }, () => ({ exitCode: 0, stdout: '', stderr: 'Ran 0 tests in 0.000s\n\nOK\n' })), none);
-  assert.deepEqual(await reasonOf({ kind: 'python' }, () => ({ exitCode: 5, stdout: '', stderr: 'Ran 0 tests in 0.000s\n\nNO TESTS RAN\n' })), none);
-  assert.deepEqual(await reasonOf({ kind: 'python' }, () => ({ exitCode: 0, stdout: '', stderr: 'Ran 2 tests in 0.001s\n\nOK (skipped=2)\n' })), none);
-  assert.deepEqual(await reasonOf({ kind: 'c' }, () => ({ exitCode: 0, stdout: "make: Nothing to be done for 'test'.\n", stderr: '' })), none);
-  // The nearest suites that do run something pass
-  assert.deepEqual(await reasonOf({ kind: 'js', testFiles: files }, report(1)), [true, undefined, 1]);
-  assert.deepEqual(await reasonOf({ kind: 'python' }, () => ({ exitCode: 0, stdout: '', stderr: 'Ran 2 tests in 0.001s\n\nOK (skipped=1)\n' })), [true, undefined, 1]);
-  assert.deepEqual(await reasonOf({ kind: 'c' }, () => ({ exitCode: 0, stdout: 'ok\n', stderr: '' })), [true, undefined, 1]);
-});
-
-test('a test file that cannot be read, and a refused staging write, fail the run by name before anything runs', async () => {
-  const missing = fakeSession();
-  const unread = await runSandboxTestSuite(missing.session, { topic: 'os/dev', kind: 'js', testFiles: ['/shared/gone.test.mjs'] });
-  assert.deepEqual([unread.ok, unread.reason], [false, 'test_file_unreadable']);
-  assert.match(String(unread.lanes[0].error), /gone\.test\.mjs/u);
-  assert.deepEqual(missing.ran, []);
-
-  const refused = fakeSession({ files: { '/shared/a.test.mjs': 'x' }, refuse: updates => updates.some(u => u.command === 'writeFile') && 'WRITE_DENIED' });
-  const stage = await runSandboxTestSuite(refused.session, { topic: 'os/dev', kind: 'js', testFiles: ['a.test.mjs'] });
-  assert.deepEqual([stage.ok, stage.reason], [false, 'WRITE_DENIED']);
-  assert.equal(refused.ran.some(u => u.command === 'run'), false, 'the tests did not run on a drive without them');
 });
 
 test('an incremental rebuild drops what a writeTree changed from its cache, and only that', async () => {

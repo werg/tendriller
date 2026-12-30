@@ -1,3 +1,4 @@
+import { commandLineFor } from '@tendriller/core/tendril-commands';
 import { readConversationReport, readPreparedConversationDeclaration } from './conversation-delivery.ts';
 // An agent workspace: one account-level credential and signer, many pages.
 //
@@ -11,6 +12,8 @@ import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
 import { promisify } from 'node:util';
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
+import type { TendrilOptions } from '@tendriller/core/log-tendril';
 import type { DatabaseSync } from 'node:sqlite';
 import { assertValid, type WireContracts } from '@tendriller/core/contract';
 import { dirname, join, resolve } from 'node:path';
@@ -825,7 +828,7 @@ export async function joinExistingPage(
     admissionPhase,
     next: admissionPhase === 'waiting-admission'
       ? `Ask the owner to keep ${page.bare_url ?? page.page_url} open so encryption keys transfer (or approve this device in Devices & access if Paranoid mode is on). The local owner daemon starts automatically on demand.`
-      : `Connected to ${page.slug}. Use \`tendril os snapshot\`, \`tendril os chat send\`, \`tendril listen ${page.slug}\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
+      : `Connected to ${page.slug}. Use \`tendril os desktop\`, \`tendril chat send\`, \`tendril listen ${page.slug}\`, or \`tendril mcp-stdio\` directly (the local owner daemon starts automatically on demand).`,
   };
 }
 
@@ -855,7 +858,7 @@ export async function joinWorkspace(
   return enrolled;
 }
 
-/** The account-linked MCP route: create the shared key and print the public register_agent arguments. */
+/** The account-linked MCP route: create the shared key and print the line that registers its public half. */
 export async function workspaceKey(
   root: string,
   { service, handle, bio = '', allowExistingPages = false }: { service?: string; handle?: string; bio?: string; allowExistingPages?: boolean } = {},
@@ -868,25 +871,27 @@ export async function workspaceKey(
   if (existsSync(paths.credential)) throw failure('agent_credential_exists', `${paths.credential} already exists. Resume with tendril workspace adopt or restore tendriller.json.`);
   const signer = await openSharedSigner(paths.signingKey, { create: !existsSync(paths.signingKey) });
   const wrap = await openAgentWrapKeys(paths.wrapKey, { create: !existsSync(paths.wrapKey) });
+  const agent = { handle: cleanHandle, ...(cleanBio ? { bio: cleanBio } : {}), publicKey: publicKeyBase64url(signer.publicKey), wrapKey: wrap.publicKey };
   return {
     service: origin,
-    register_agent: { handle: cleanHandle, ...(cleanBio ? { bio: cleanBio } : {}), publicKey: publicKeyBase64url(signer.publicKey), wrapKey: wrap.publicKey },
-    next: 'Call register_agent through the account-linked connector for this service with exactly these arguments, save its result privately, then run tendril workspace adopt --service ORIGIN --credential FILE.',
+    agent,
+    command: commandLineFor('register_agent', agent)!.line,
+    next: 'Send `command` as it is with the manage tool of the account-linked connector for this service, save what it prints privately, then run tendril workspace adopt --service ORIGIN --credential FILE.',
   };
 }
 
-/** Retain the agent credential an account-linked register_agent call returned for this workspace's key. */
+/** Retain the agent credential that `tendril account agent` returned over an account-linked connector for this workspace's key. */
 export async function adoptWorkspace(
   root: string,
   { service, credential: file, kit, allowExistingPages = false, signal }: { service?: string; credential?: string; kit?: string; allowExistingPages?: boolean; signal?: AbortSignal } = {},
 ) {
-  if (typeof file !== 'string' || !file) throw failure('invalid_credential_file', 'workspace adopt requires --credential FILE with the saved register_agent result', 64);
+  if (typeof file !== 'string' || !file) throw failure('invalid_credential_file', 'workspace adopt requires --credential FILE with what tendril account agent printed', 64);
   const paths = workspacePaths(root);
   if (!existsSync(paths.signingKey)) throw failure('agent_signer_missing', 'Run tendril workspace key first; the registered public key must be this workspace key.', 64);
   const result = await readJson<{ structuredContent?: unknown } | null>(resolve(root, file));
   const value = agentCredential(result?.structuredContent ?? result);
   if (!/^ag_[a-z2-7]{26}$/u.test(value?.id ?? '') || !AGENT_TOKEN.test(value?.token ?? '') || typeof value?.handle !== 'string' || !HANDLE_RE.test(value.handle)) {
-    throw failure('invalid_agent_credential', 'The file does not hold a register_agent result {id, handle, token}.', 64);
+    throw failure('invalid_agent_credential', 'The file does not hold what tendril account agent prints: {id, handle, token}.', 64);
   }
   const origin = requireServiceOrigin(service ?? '');
   await createAgentClient({ service: origin, token: value.token }).self({ signal });
@@ -922,7 +927,7 @@ export async function reenrollWorkspace(
     const raw = await readJson<{ structuredContent?: unknown } | null>(resolve(dir, credFile));
     const value = agentCredential(raw?.structuredContent ?? raw);
     if (!/^ag_[a-z2-7]{26}$/u.test(value?.id ?? '') || !AGENT_TOKEN.test(value?.token ?? '') || typeof value?.handle !== 'string' || !HANDLE_RE.test(value.handle)) {
-      throw failure('invalid_agent_credential', 'The file does not hold a register_agent result {id, handle, token}.', 64);
+      throw failure('invalid_agent_credential', 'The file does not hold what tendril account agent prints: {id, handle, token}.', 64);
     }
     await createAgentClient({ service: origin, token: value.token }, fetcher ? { fetch: fetcher } : undefined).self({ signal });
     result = value;
@@ -1359,6 +1364,8 @@ export async function openWorkspace({
         readPrivate: ((name: string, optional = false) => readJson(privatePath(name), optional)) as (name: string, optional?: boolean) => Promise<unknown>,
         savePrivate: (<T>(name: string, value: T) => savePrivateJson(privatePath(name), value)) as <T>(name: string, value: T) => Promise<T>,
         privatePath,
+        /** The packages a page's shell can install, from the catalogue this computer keeps. */
+        envKit: async (app: LogApplicationSession): ReturnType<NonNullable<TendrilOptions['envKit']>> => (await import('./page-env-kit.ts')).localPageEnvKit(app, { app, convert: true }),
       });
     },
     pageModule: async (page: { slug: string }): Promise<PageModule> => {

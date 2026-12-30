@@ -238,8 +238,8 @@ test('the agent program joins the page log as its agent account and its note rea
     // Joined attested as its agent account; the owner's device delivers it the page key
     await agent.waitFor(value => value.page === w?.pageId && value.canAuthor === true, 'agent keyed', 180_000);
     const written = (await w.node([
-      w.cli, 'command', 'putNote', JSON.stringify({ noteId: 'agent-1', text: 'From the agent program' }),
-      '--page', 'notes', '--operation', 'agent-note-1', '--wait', 'materialized',
+      w.cli, 'data', 'run', 'putNote', JSON.stringify({ noteId: 'agent-1', text: 'From the agent program' }),
+      '--page', 'notes', '--operation-id', 'agent-note-1',
     ])) as { materialized?: { outcome?: string } };
     assert.equal(written.materialized?.outcome, 'accepted', JSON.stringify(written));
     await tab.locator('#notes li', { hasText: 'From the agent program' }).waitFor({ timeout: 90_000 });

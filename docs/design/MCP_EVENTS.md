@@ -13,7 +13,7 @@ and ChatGPT [supports its webhooks](https://developers.openai.com/plugins/build/
 2. Someone writes on the page.
 3. The page's object checks whether the write is a message for that assistant.
 4. If it is, the object posts a signed event to the callback.
-5. The assistant reads the page with its own token (`agent_feed`) and answers (`agent_message`).
+5. The assistant reads the page with its own token (`tendril chat read`) and answers (`tendril chat send`).
 
 The event says only that there is something to read: `{ applicationId, kind }`. It carries no text,
 author or page name.

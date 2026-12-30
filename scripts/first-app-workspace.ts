@@ -177,7 +177,7 @@ export async function qualifyFirstAppWorkspace({
   const running = (id: string) => (value: WorkspaceEvent): boolean => value.page === id && value.state === 'running';
   const tendrilJson = async (args: string[]): Promise<unknown> => tendril(args);
   const command = async (target: string, id: string, text: string): Promise<CommandResponse> => {
-    const result = (await tendrilJson(['--page', target, 'command', 'putNote', JSON.stringify({ noteId: id, text }), '--operation', id, '--wait', 'materialized'])) as CommandResponse;
+    const result = (await tendrilJson(['--page', target, 'data', 'run', 'putNote', JSON.stringify({ noteId: id, text }), '--operation-id', id])) as CommandResponse;
     assert.equal(result.materialized?.outcome, 'accepted');
     return result;
   };
@@ -262,10 +262,10 @@ export async function qualifyFirstAppWorkspace({
       ((await tendrilJson(['--page', slug, 'self'])) as SelfResponse).applicationId,
       ((await tendrilJson(['--page', 'journal', 'self'])) as SelfResponse).applicationId,
     );
-    await expect.poll(async () => ((await tendrilJson(['--page', 'journal', 'query', 'notes', 'null'])) as QueryResponse).value.map(row => row.text), { timeout: 30000 }).toContain('Journal browser operation');
+    await expect.poll(async () => ((await tendrilJson(['--page', 'journal', 'data', 'query', 'notes'])) as QueryResponse).value.map(row => row.text), { timeout: 30000 }).toContain('Journal browser operation');
     await command('journal', 'journal-native-exact', 'Journal native operation');
     await expect(journalProfile.page.locator('#notes')).toContainText('Journal native operation');
-    assert.equal(((await tendrilJson(['--page', slug, 'query', 'notes', 'null'])) as QueryResponse).value.some(row => row.text.includes('Journal ')), false);
+    assert.equal(((await tendrilJson(['--page', slug, 'data', 'query', 'notes'])) as QueryResponse).value.some(row => row.text.includes('Journal ')), false);
     await journalProfile.context.close();
     journalProfile = undefined;
 
@@ -310,7 +310,7 @@ export async function qualifyFirstAppWorkspace({
     await expect(first.page.locator('#note')).toHaveValue('Draft survives optional agent restart');
     await peer.request('configure', { browserDeviceId: browserKey });
     await expect(first.page.locator('#notes')).toContainText('Native work while browser closed', { timeout: 60000 });
-    await expect.poll(async () => ((await tendrilJson(['--page', slug, 'query', 'notes', 'null'])) as QueryResponse).value.some(row => row.text === 'Stored with optional agent stopped'), { timeout: 60000 }).toBe(true);
+    await expect.poll(async () => ((await tendrilJson(['--page', slug, 'data', 'query', 'notes'])) as QueryResponse).value.some(row => row.text === 'Stored with optional agent stopped'), { timeout: 60000 }).toBe(true);
     // The agent holds the browser's exact signed write (its fact, author and author time), not a copy
     let importedOffline: { factId: string; authorHex: string; authorTimeMs: number | string } | null = null;
     await expect.poll(async () => {

@@ -164,13 +164,13 @@ This walkthrough runs the release's own npm kit, on Node 24+, in this terminal o
 ```sh
 export NODE_OPTIONS="--import $TENDRILLER_DEV_STATE/local-network.mjs"
 cd "$TENDRILLER_APP" && export PATH="$PWD/node_modules/.bin:$PATH"
-tendril --page notes query notes null
+tendril --page notes data query notes
 ```
 <!-- /npm-route -->
 
 Also submit a native command and observe it in the browser, reload the browser,
 and check that the original notes remain. Inspect the signed publication with
-`tendril --page notes publication`. These checks exercise real host setup,
+`tendril --page notes page releases`. These checks exercise real host setup,
 publication, browser admission and connected application state. A successful
 server startup alone does not establish application connectivity.
 
@@ -190,8 +190,8 @@ This walkthrough runs the release's own npm kit, on Node 24+, in this terminal o
 ```sh
 export NODE_OPTIONS="--import $TENDRILLER_DEV_STATE/local-network.mjs"
 cd "$TENDRILLER_APP" && export PATH="$PWD/node_modules/.bin:$PATH"
-tendril --page notes command addNote \
-  '{"text":"A realistic local review note"}' --operation local-ux-note-1
+tendril --page notes data run addNote \
+  '{"text":"A realistic local review note"}' --operation-id local-ux-note-1
 ```
 <!-- /npm-route -->
 
