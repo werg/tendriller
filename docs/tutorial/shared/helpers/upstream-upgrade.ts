@@ -563,10 +563,6 @@ export function mountUpstreamUpdateBanner(
         ),
         el('p.ds-muted', { style: 'margin:0;font-size:.9rem' },
           'Update this page while keeping your data and access settings. You can restore the previous version if needed.'),
-        inspection.adoptsReleaseChannel && inspection.upstream?.releaseChannel
-          ? el('p', { style: 'margin:0;font-size:.9rem', dataset: { adoptsReleaseChannel: '1' } },
-            `With this update, your Home starts to follow the release log ${inspection.upstream.releaseChannel.logId.slice(0, 12)}…, which ${new URL(inspection.upstream.url).host} names. Later updates come only from that log.`)
-          : null,
         changelogEl,
         el('div.home-bounce-actions', upgradeBtn, dismissBtn, statusText),
       );

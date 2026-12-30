@@ -47,7 +47,6 @@ import {
   delegateToRoster,
   homeDelegationCutTime,
   homeDelegationGrants,
-  readHomeDelegation,
   rosterDelegationOf,
   rosterDelegationSource,
   signsHomeList,
@@ -1178,10 +1177,10 @@ export function homeExtensions(
       'homeDevices.roster': () => { accessHolder(); return roster(links()); },
       /** Publish Home's delegation view now if the roster changed since its last cut (it also does so on its own). */
       'homeDelegation.publish': async () => (await delegation.flush()) ?? { published: false },
-      /** Home's latest published cut: its cutTimeMs, source time and grants (null before the first). */
+      /** Home's latest authority cut: its cutTimeMs and grants (null before the first). */
       'homeDelegation.status': async () => {
-        const cut = app.session.host && await readHomeDelegation(app.session.host, app.logId);
-        const cutTimeMs = cut?.cutTimeMs ?? app.session.authority?.latest().registers.timeMs ?? null;
+        const cutTimeMs = (app.session.host && await homeDelegationCutTime(app.session.host, app.logId))
+          ?? app.session.authority?.latest().registers.timeMs ?? null;
         return cutTimeMs === null ? null : { cutTimeMs, grants: homeDelegationGrants(roster()) };
       },
       /** Why Home's list last failed to go out (null: it is out); pages that follow it keep the one they have. */

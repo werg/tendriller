@@ -44,10 +44,8 @@ An upstream is never accepted without an independent pin: the log id, the releas
 base revision is refused (`UPSTREAM_DOWNGRADE_REFUSED`), and every manifest file names its SHA-256
 (`UPSTREAM_MANIFEST_INVALID`, `UPSTREAM_FILE_HASH_MISMATCH`).
 
-A Home takes its release log's id from its service when it is made. A Home that has none, because its
-service had no release log yet, asks the service at each check (`GET /api/release-channel`). The panel then
-says which log the Home will follow, and the update its owner accepts writes the id into the Home in the
-same signed release. A Home that has an id never asks. While the service names none, nothing is offered.
+A Home takes its release log's id from its service when it is made. While a Home has no pin,
+nothing is offered automatically (`artifact_pin_required`).
 
 ## Agent-free fast-forward
 

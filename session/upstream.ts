@@ -458,23 +458,6 @@ async function boundedResponseBytes(response: Response, maximum: number): Promis
 }
 
 /**
- * The release log a Home's service names, for a Home that names none (made before the service had one).
- * Null while the service names none or its answer can't be read: the next check asks again.
- */
-async function serviceReleaseChannel(spec: UpstreamSpec, { fetcher = globalThis.fetch, signal }: ReleaseChannelReadOptions) {
-  try {
-    const response = await fetcher(new URL('/api/release-channel', spec.url).href, { signal, redirect: 'manual', credentials: 'omit' });
-    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400) || !response.ok) {
-      await response.body?.cancel();
-      return null;
-    }
-    return normalizeReleaseChannelSource(((await response.json()) as { readonly releaseChannel?: unknown }).releaseChannel);
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Inspect upstream vs local page state and classify whether an agent-free fast-forward
  * upgrade is safe, whether the page has diverged (requiring an agent merge), or is blocked.
  */
@@ -487,14 +470,6 @@ export async function inspectUpstream(
     return { status: 'none', fastForwardEligible: false, blockedReason: null, upstream: null, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
   }
   if (resolved.kind === 'home-bundle' && !resolved.releaseChannel && !resolved.manifestHash) {
-    const releaseChannel = await serviceReleaseChannel(resolved, { fetcher, signal });
-    // Nothing is written here. The update its owner accepts carries it into the Home's configuration.
-    if (releaseChannel) {
-      return {
-        ...(await inspectUpstream(session, { upstream: { ...resolved, releaseChannel }, configuration, fetcher, signal, store })),
-        adoptsReleaseChannel: true,
-      };
-    }
     return {
       status: 'blocked',
       fastForwardEligible: false,

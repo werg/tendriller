@@ -66,21 +66,6 @@ test('updates explain connection and verification failures and allow safe retry 
       phase: 'update-available',
       verified: { digest: 'two', payload: { remote: { version: '3' }, fastForwardEligible: true, verified: true } },
     }));
-    assert.equal(await page.getByText('release log', { exact: false }).count(), 0);
-    await page.evaluate(() => (window as unknown as UpdateWindow).emitUpdate({
-      phase: 'update-available',
-      verified: {
-        digest: 'three',
-        payload: {
-          remote: { version: '3' },
-          fastForwardEligible: true,
-          verified: true,
-          adoptsReleaseChannel: true,
-          upstream: { url: 'https://service.example/_tendril/home-bundle/manifest.json', releaseChannel: { logId: 'a'.repeat(64) } },
-        },
-      },
-    }));
-    await page.getByText(`your Home starts to follow the release log ${'a'.repeat(12)}…, which service.example names`, { exact: false }).waitFor();
     assert.equal(await page.getByText('null', { exact: true }).count(), 0, 'absent release notes never become literal null text');
     await page.getByRole('button', { name: 'Update page', exact: true }).click();
     await page.getByText('We could not confirm the update.', { exact: false }).waitFor();
