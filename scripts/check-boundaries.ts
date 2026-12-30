@@ -38,6 +38,8 @@ const contractCodecImports = new Map<string, Set<string>>([
   ['contract/publication.ts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   // A build is published through a log session, named for its type only
   ['contract/sandbox-publish.ts', new Set(['@chronolog/peer-session/log-service'])],
+  // The right to publish, as statements of the log (their type only)
+  ['contract/assistant-publishing.ts', new Set(['@chronolog/peer-session/log-service'])],
   // What a page log starts with, whoever makes it: its groups (types only) and its first keyrings
   ['contract/page-groups.ts', new Set(['@chronolog/peer-session/log-service'])],
   ['contract/first-keyrings.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/log-service'])],
@@ -77,7 +79,7 @@ const lowerLayers = new Map<string, RegExp>([
 ]);
 const importSpecifier = /(?:\bfrom|\bimport\s*\(|\bimport|\brequire\s*\()\s*["']([^"']+)["']/g;
 const hostedMcpImports = new Set([
-  'server/src/release-log.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-programs.ts',
+  'server/src/release-log.ts', 'server/src/quickjs.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-programs.ts',
   'server/src/mcp-public.ts',
   'server/src/mcp-events.ts',
   'server/src/mcp-log-session.ts',
