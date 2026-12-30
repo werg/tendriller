@@ -61,7 +61,7 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
 import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
-import { COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellRun } from './mcp-commands';
+import { COMMAND_TOOLS, MAX_LINE, runCommandLine, type ShellRun } from './mcp-commands';
 import { SHELL_METHOD } from './shell/run';
 import type { CommandKind } from '../../contract/tendril-commands.ts';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
@@ -93,7 +93,7 @@ const commandTool = (name: CommandKind, description: string) => tool(name, descr
 const tools = [
   commandTool('read', 'Look at the pages of the account with a line of shell. Changes nothing. A page’s own shell has its files: /src (source), /mnt (shared drive), /db (data), /www (what is served); with ls, cat, rg, sed, jq, git and pipes. `tendril` commands read the rest: pages, queries, SQL, events, chat, history. `tendril help` lists them.'),
   commandTool('change', 'Change a page with a line of shell, and keep what it writes: edit files in /src or /mnt, commit, run a page command, post in its chat, make a page. `tendril help` lists the commands. Deleting pages and branches, and who gets in, is for the manage tool.'),
-  commandTool('manage', 'Run a tendril command that deletes something or decides who sees it: archive or delete a page, choose, limit or delete a branch, run an account action. Some wait for the owner’s approval. `tendril help` lists them under manage.'),
+  commandTool('manage', 'Run a tendril command that deletes something or decides who sees it: archive or delete a page, make one that anybody sees, choose, limit or delete a branch, drop a command the page stands at, run an account action. Some wait for the owner’s approval. `tendril help` lists them under manage.'),
   {
     ...tool('tendril_guide', 'Read Tendriller’s documentation on one topic: building a page, connecting one, its capabilities, pricing, security or troubleshooting. Returns the document’s text. Works before sign-in.', null,
       { topic: { type: 'string', enum: Object.keys(assistantGuides), default: 'start' } }, []),
@@ -652,11 +652,16 @@ function extractQuotaFields(error: unknown): QuotaErrorFields {
   return out;
 }
 
-function failure(id: Rpc['id'], error: unknown, toolCall: boolean, modern: boolean) {
-  const expected = error instanceof HttpError;
-  const message = expected ? error.message : knownCode(error) === null
+/** What may be said of an error; one nobody expected is logged, and told by its reference. */
+function sayable(error: unknown, toolCall: boolean): string {
+  return error instanceof HttpError ? error.message : knownCode(error) === null
     ? `Application connection unavailable (reference ${logFault(error)})`
     : `Application connection unavailable${toolCall ? `: ${(error as Error).message}` : ''}`;
+}
+
+function failure(id: Rpc['id'], error: unknown, toolCall: boolean, modern: boolean) {
+  const expected = error instanceof HttpError;
+  const message = sayable(error, toolCall);
   const reason = expected ? error.code : 'mcp_unavailable';
   const quotaFields = extractQuotaFields(error);
   if (toolCall) return result(id, { ...(modern ? { resultType: 'complete' } : {}), ...toolResult({ code: reason, message, ...quotaFields }), isError: true });
@@ -1270,13 +1275,13 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           if (answer.structuredContent === undefined) return { value: parseJson(said), text: null };
           return { value: answer.structuredContent, text: said === JSON.stringify(answer.structuredContent) ? null : said };
         },
-        shell: async input => {
-          if (!env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+        shell: !env.SHELL_RUNNER ? null : async input => {
           if (page === null) throw new HttpError(400, 'page_required', 'A shell line runs on a page. Give one as `page`; `tendril page connected` lists them.');
           await admitMcpGrant(env, who.grant);
           await resolveConnection(env, who.account, who.grant, page.applicationId);
           return (await pageMcpRequest(env, page.pageId, req, who, page.applicationId, SHELL_METHOD, input)).value as ShellRun;
         },
+        fault: error => error instanceof HttpError ? `${sayable(inWords(error, null, null), true)} (${error.code})` : sayable(error, true),
       });
       return complete({ ...toolResult(ran, modern, [ran.stdout, ran.stderr, ran.exitCode === 0 ? '' : `exit ${ran.exitCode}\n`].filter(Boolean).join('') || '(no output)\n'), isError: ran.exitCode !== 0 && ran.stdout === '' && ran.stderr !== '' });
     };
@@ -1353,14 +1358,14 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           broadcasts: {
             latestSeq: feed.latest_seq,
             issuer: feed.issuer,
-            keys: feed.keys,
             active: feed.broadcasts,
           },
         }));
       }
       if (selected.name === 'list_tendrils') {
         const { applications, nextCursor } = await listConnected(env, principal.account, principal.grant, args.cursor === undefined ? null : string(args.cursor, 12));
-        return complete(toolResult({ applications, nextCursor, ...await assistantDiscovery(env, config.issuer, applications.length === 0 && args.cursor === undefined) }));
+        const none = applications.length === 0 && args.cursor === undefined;
+        return complete(toolResult({ applications, nextCursor, ...(none ? await assistantDiscovery(env, config.issuer, true) : serviceIdentity(env)) }));
       }
       if (selected.name === 'list_pages') {
         const query = new URL('https://mcp.internal/');
