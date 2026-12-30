@@ -3,11 +3,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { createVersion, storeContent } from '../src/files';
 import { sha256Hex } from '../src/ids';
 import { createOwnerPage } from '../src/owner-pages';
@@ -161,8 +160,7 @@ describe('Phase 2: Untrusted upstream watch hints & Paranoid isolation', () => {
       ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Cookie: pageCookie, Origin: pageOrigin } }) });
     const device = createLogIdentity();
     const genesis = await createLog(host, { creator: device, creatorAccountId: owner.accountId });
-    const app = await LogApplicationSession.open({ genesis, identity: device, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+    const app = await LogApplicationSession.open({ genesis, identity: device, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
     try { await app.setAdmissionMode('approval'); } finally { await app.close(); }
 
     const watchRes = await req(`${pageBase}_tendril/upstream/watch`, {

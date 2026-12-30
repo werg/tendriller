@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import * as log from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createInProcessSandbox } from '@chronolog/peer-session/kernel';
 import { MemoryBytesStore, createAuthorityEntry, signLogSignalFrame } from '@chronolog/peer-session';
 import { createTestLogServiceServer } from '../../test/log-service.ts';
 
@@ -23,7 +23,7 @@ test('the Node service pushes notices of new facts on its signal socket: a reade
     const { issuerPublicKeyHex: anchorKeyHex } = await host.info();
     const genesis = await log.createLog(host, { creator: owner, finality: log.notaryPolicy(anchorKeyHex, { quietMs: 3_000, intervalMs: 20 }),  });
     const cas = new log.ContentAddressedStore({ store: new MemoryBytesStore() });
-    const setup = new log.LogSession({ logId: genesis.logId, identity: owner, host, genesis, modules: { cas, sandbox: new QuickJsSandbox() } });
+    const setup = new log.LogSession({ logId: genesis.logId, identity: owner, host, genesis, modules: { cas, sandbox: createInProcessSandbox() } });
     await setup.bootFromHost();
     const module = `cas:sha256-${await cas.put(new TextEncoder().encode('export default { reduce(s, tx) { return { ok: true, state: [...(s ?? []), tx.payload] } } }'), [], 'public')}`;
     assert.equal((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok, true);

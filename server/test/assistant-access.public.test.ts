@@ -10,7 +10,6 @@ import { challengeFor } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
 import { pageLogId } from '../src/log-service';
 import { storedFileImmutable } from '../src/shared-files';
-import { hostedReducerSandbox } from '../src/mcp-log-session';
 import { route } from '../src/router';
 import { publishingRights } from '../../contract/assistant-publishing.ts';
 import { capturePrivateReleases, readPrivateReleases } from '../../contract/private-publication.ts';
@@ -298,7 +297,7 @@ describe('a public page', () => {
     const h = await create(), owner = ownerOf(h), applicationId = await appId(h);
     await configured(h.id);
     await buildsIn(h.id);
-    const as = { privateLog: false, sandbox: hostedReducerSandbox() };
+    const as = { privateLog: false };
     let page = await open(await enter(h, owner), as);
     await page.background;
     await stateNotes(page, h);
@@ -443,7 +442,7 @@ describe('a private page that follows its owner’s Home', () => {
     const { p, owner, home, page: made } = await homeAndPage(), applicationId = await appId(p);
     // With SQLite, which the page's source is kept in
     await close(made);
-    const page = await open(await enter(p, owner), { store: made.store, sandbox: hostedReducerSandbox() });
+    const page = await open(await enter(p, owner), { store: made.store });
     await page.background;
     await configured(p.id);
     await buildsIn(p.id);

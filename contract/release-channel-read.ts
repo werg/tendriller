@@ -1,7 +1,6 @@
 import { normalizeReleaseChannelSource } from './release-channel.ts';
 import type { ReleaseChannelSource } from './release-channel.ts';
 import type { BytesStore } from '@chronolog/peer-session';
-import type { OpenLogApplicationOptions } from '@chronolog/peer-session/log-service';
 
 export { normalizeReleaseChannelSource } from './release-channel.ts';
 export type { ReleaseChannelSource } from './release-channel.ts';
@@ -10,7 +9,6 @@ export interface ReleaseChannelReadOptions {
   readonly fetcher?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly store?: BytesStore;
-  readonly sandbox?: OpenLogApplicationOptions['sandbox'];
   readonly now?: () => number;
 }
 
@@ -105,7 +103,7 @@ const matchesKey = (key: string, patterns: readonly string[]): boolean =>
  */
 export async function readVerifiedReleaseChannel(
   source: ReleaseChannelSource,
-  { keys, fetcher = globalThis.fetch, signal, store, sandbox, now }: ReleaseChannelReadOptions & { readonly keys?: readonly string[] } = {},
+  { keys, fetcher = globalThis.fetch, signal, store, now }: ReleaseChannelReadOptions & { readonly keys?: readonly string[] } = {},
 ): Promise<ChannelCutSnapshot & { readonly cut: NonNullable<ChannelCutSnapshot['cut']> }> {
   const pin = normalizeReleaseChannelSource(source);
   if (!pin) throw error('RELEASE_CHANNEL_REQUIRED', 'Configure a trusted release channel before requesting a cut.');
@@ -134,7 +132,6 @@ export async function readVerifiedReleaseChannel(
     host,
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
-    ...(sandbox ? { sandbox } : {}),
     ...(now ? { now } : {}),
   });
   try {

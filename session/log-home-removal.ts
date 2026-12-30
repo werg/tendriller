@@ -18,7 +18,8 @@
 // a page takes the sign-in service's word and Home holds no keyring (a public page, or the keyring is
 // gone), Home joins as a device of the owner for the moment of the removal, with a key made for that.
 import { LogApplicationSession, MemoryBytesStore, connectLogService, createLogIdentity, deriveLogPrincipal, deviceSubjectOf } from '@chronolog/peer-session/log-service';
-import type { LogServiceApi, OpenLogApplicationOptions } from '@chronolog/peer-session/log-service';
+import type { LogServiceApi } from '@chronolog/peer-session/log-service';
+import type { BuiltinRuntime } from './log-builtins.ts';
 import { bytesToHex, hexToBytes, principalOfSubject, signHostRequest } from '@chronolog/peer-session';
 import { HOME_VISIT_GROUP, registersOf, submitAssertions } from './log-grants.ts';
 import { governed } from './log-governance.ts';
@@ -142,10 +143,10 @@ async function inStep<T>(act: () => Promise<T>, catchUp: () => Promise<unknown>)
 }
 
 export interface HomeRemovalOptions {
+  /** For the programs of each page's log opened here; default Chronolog's own. */
+  builtins?: BuiltinRuntime;
   ready: Promise<unknown>;
   pages: HomePageRoutes | null;
-  /** Makes the sandbox of each page's log opened here. */
-  sandbox?: () => NonNullable<OpenLogApplicationOptions['sandbox']>;
   signOut: SignOut | null;
   /** Refuses unless this device holds Home's private directory. */
   accessHolder: () => void;
@@ -175,7 +176,7 @@ export interface HomeRemovalOptions {
  */
 export function homeRemovalExtensions(
   app: LogApplicationSession,
-  { ready, pages, sandbox, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, proposedOf, forget, publishList, forgetCode, cameBack }: HomeRemovalOptions,
+  { ready, pages, builtins, signOut, accessHolder, records, inboxSeed, inboxKey: presentInbox, renewInbox, openSeal, linkOf, proposedOf, forget, publishList, forgetCode, cameBack }: HomeRemovalOptions,
 ) {
   const work = new Map<string, RemovalWork>();
   const own = () => registersOf(app)?.accounts.get(app.id) ?? null;
@@ -269,7 +270,7 @@ export function homeRemovalExtensions(
     const host = connectLogService(routes.logUrl(pageId), { fetch: routes.fetch, signals: false });
     const reader = signHostRequest({ action: 'read', to: host.address, logId, body: null, issuedAtMs: Date.now(), signer: identity });
     read.genesis ??= await host.genesisOf(logId, { reader });
-    const page = await LogApplicationSession.open({ genesis: read.genesis, identity, host, store: read.store, syncIntervalMs: 0, ...(sandbox ? { sandbox: sandbox() } : {}) });
+    const page = await LogApplicationSession.open({ genesis: read.genesis, identity, host, store: read.store, syncIntervalMs: 0, ...(builtins ? { builtins } : {}) });
     return { page, close: async () => { await page.close().catch(() => {}); wipe(identity); } };
   }
 

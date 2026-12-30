@@ -5,6 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { BOOT_HINTS_PATH } from '../src/boot-hints';
 import { bindingsBuiltins, type BindingLike } from '../src/log-builtins';
 import { createVersion, storeContent } from '../src/files';
+import { env } from 'cloudflare:workers';
+import { connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
 import { create, inDO, req, type Handle } from './helpers';
 
 async function publish(h: Handle, files: Array<[string, string, string]>) {
@@ -94,6 +96,32 @@ describe('boot hints', () => {
     // DOMContentLoaded, not in head Link preload (keeps tendril.js / kit-private-shell uncontested).
     await inDO(h.id, t => t.db.set('log_builtins', { key: 'notes=x', builtins: ['chronolog:sqlite'] }));
     expect(await wasm()).toEqual({ preloaded: ['quickjs-ng'], planned: ['quickjs-ng.wasm', 'sqlite-cas.wasm'] });
+  });
+
+  it('a visitor\'s document asks for the public page\'s log ahead of the Worker; nobody else\'s does', async () => {
+    const h = await create();
+    await publish(h, starter({ format: 'tendriller-boot/v1', worker: 'worker.mjs' }));
+    const bare = `${new URL(h.page_url).origin}/`;
+    const asks = async (url: string, init: Parameters<typeof req>[1] = {}) => config(await (await req(url, init)).text()).firstLogRead;
+    const opens = async (open: boolean) => {
+      await env.ACCOUNTS.prepare('UPDATE tendrils SET open_readers = ?, private_log = ? WHERE id = ?').bind(+open, +!open, h.id).run();
+      await inDO(h.id, t => { t.db.set('open_readers', open); });
+    };
+    await opens(true);
+    expect(await asks(bare, { anonymous: true })).toBeUndefined();
+    const asked: string[] = [];
+    const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => { asked.push(`${init?.method} ${String(input)}`); return req(String(input), init); } });
+    const { logId } = await createLog(host, { creator: createLogIdentity(), creatorAccountId: h.account! });
+    await opens(true);
+    const first = await asks(bare, { anonymous: true });
+    // Worded as the visitor's own client words it, so that the Worker finds its answer
+    await host.boot({ logId, cursors: {} }).catch(() => {});
+    expect(asked.at(-1)).toBe(`GET ${h.page_url}${first}`);
+    // The owner's device joins the log and asks as itself
+    expect(await asks(h.page_url)).toBeUndefined();
+    // Nobody reads a private page's log without joining
+    await opens(false);
+    expect(await (await req(h.page_url, { anonymous: true })).text()).not.toContain('firstLogRead');
   });
 
   it('a private page\'s document names all the shared files that its shell and its Worker import', async () => {
