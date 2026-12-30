@@ -6,11 +6,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity, encodeLogValue, LOG_WIRE_TYPE,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { bytesToHex, createAuthorityEntry } from '@chronolog/peer-session';
 import { LogEntrance } from '@chronolog/peer-session/entrance';
 import { sha256Hex } from '../src/ids';
@@ -115,8 +114,7 @@ describe('trusted contacts between Personal Homes', () => {
     const logHost = connectLogService(`${owner.origin}/_tendril/log`, { fetch: owner.fetcher });
     const ownerDevice = createLogIdentity();
     const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId, signers: { devices: [ownerDevice.id] } });
-    const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
-    const app = await LogApplicationSession.open({ genesis, identity: ownerDevice, host: logHost, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
+    const app = await LogApplicationSession.open({ genesis, identity: ownerDevice, host: logHost, store: new MemoryBytesStore(), syncIntervalMs: 0 });
 
     const route = (who: typeof ana, homeId = owner.home.id) => `${who.origin}/_tendril/account/guarding/${homeId}/log`;
     const call = async (who: typeof ana, method: string, args: unknown[], homeId?: string) => {
@@ -142,7 +140,7 @@ describe('trusted contacts between Personal Homes', () => {
 
     // A recovery request (the owner's account, signed in), and Ana's approval through her route
     const device = createLogIdentity();
-    const recovering = await LogApplicationSession.open({ genesis, identity: device, host: logHost, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
+    const recovering = await LogApplicationSession.open({ genesis, identity: device, host: logHost, store: new MemoryBytesStore(), syncIntervalMs: 0 });
     const attestRes = await owner.fetcher(`${owner.origin}/_tendril/log/attest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: device.publicKeyHex }) });
     expect(attestRes.status, await attestRes.clone().text()).toBe(200);
     const asked = await recovering.requestRecovery({ label: 'new laptop', attestation: await attestRes.json() as never });
@@ -153,7 +151,7 @@ describe('trusted contacts between Personal Homes', () => {
     const guardianHost = connectLogService(route(ana), { fetch: ana.fetcher, signals: false });
     const guardianEntrance = new LogEntrance({ host: guardianHost, logId: genesis.logId, identity: anaKey });
     const guardian = await LogApplicationSession.open({ genesis, identity: anaKey, host: guardianHost,
-      store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
+      store: new MemoryBytesStore(), syncIntervalMs: 0 });
     await guardian.sync();
     expect(guardian.recoveryRequests().map(r => r.label)).toEqual(['new laptop']);
     await guardianEntrance.approveRecovery(device.id, { code: asked.code });
