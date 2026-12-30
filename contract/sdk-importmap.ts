@@ -85,8 +85,6 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['kit-local-llm-server', '@tendriller/kit/helpers/local-llm-server', 'kit', 'helpers/local-llm-server'],
   ['kit-local-sandbox', '@tendriller/kit/helpers/local-sandbox', 'kit', 'helpers/local-sandbox'],
   ['kit-pkg-registry', '@tendriller/kit/helpers/pkg-registry', 'kit', 'helpers/pkg-registry'],
-  ['kit-wasm-builder', '@tendriller/kit/helpers/wasm-builder', 'kit', 'helpers/wasm-builder'],
-  ['kit-build-plan', '@tendriller/kit/helpers/build-plan', 'kit', 'helpers/build-plan'],
   ['kit-builds-session', '@tendriller/kit/helpers/builds-session', 'kit', 'helpers/builds-session'],
   ['kit-process-scheduler', '@tendriller/kit/helpers/process-scheduler', 'kit', 'helpers/process-scheduler'],
   ['kit-silent-steps', '@tendriller/kit/helpers/silent-steps', 'kit', 'helpers/silent-steps'],

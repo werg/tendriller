@@ -19,7 +19,7 @@ import {
   type SdkPackageOptions,
 } from '@tendriller/core/sandbox-build';
 export { STANDARD_SANDBOX_SPEC, STANDARD_SANDBOX_TOOLS };
-import { ensureTendrilProgram, tendrilUpdate } from '@tendriller/core/os-tendril-package';
+import { tendrilUpdate } from '@tendriller/core/os-tendril-package';
 import { setGuestDeciders } from '@tendriller/core/log-admission';
 import type { BindTopicParams, LogApplicationSession, LogTopicUpdate } from '@chronolog/peer-session';
 import {
@@ -198,18 +198,15 @@ function tryWasmOsArtifact(wasmOsDir: string, name: string): string | null {
 
 const require = createRequire(import.meta.url);
 
-/** Resolve a module inside `@chronolog/wasm-os` across `dist/*.js` (0.16+) and `src/*.mjs` (0.15). */
+/** Resolve a module inside `@chronolog/wasm-os` (`dist/*.js`). */
 function wasmOsModulePath(dir: string, file: string): string | null {
   const stem = file.replace(/\.(?:m?js|ts)$/u, '');
-  for (const rel of [`dist/${stem}.js`, `dist/${stem}.mjs`, `src/${stem}.mjs`, `src/${stem}.js`]) {
-    const full = join(dir, rel);
-    if (existsSync(full)) return full;
-  }
-  return null;
+  const full = join(dir, 'dist', `${stem}.js`);
+  return existsSync(full) ? full : null;
 }
 
 /**
- * Locate the `@chronolog/wasm-os` package root (containing `dist/os.js` or `src/os.mjs` and `artifacts/`).
+ * Locate the `@chronolog/wasm-os` package root (containing `dist/os.js` and `artifacts/`).
  * Prefers explicit `TENDRIL_SANDBOX_ROOT`, then installed `@chronolog/wasm-os`, then bundled
  * `@tendriller/kit` / template fallback, then sibling `../chronolog-os/packages/wasm-os`.
  */
@@ -287,17 +284,11 @@ export async function ensureVfsDirs(
   );
   const missing = dirs.filter((_, i) => !stats[i]);
   if (missing.length === 0) return;
-  if (missing.length > 1 && typeof app.submit === 'function') {
-    const op = await app.submit({
-      operationId: `setup.dirs.${globalThis.crypto.randomUUID()}`,
-      updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
-    } as OsSubmission);
-    await op.materialized().catch(() => {});
-    return;
-  }
-  for (const path of missing) {
-    await (await app.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path } })).materialized().catch(() => {});
-  }
+  const op = await app.submit({
+    operationId: `setup.dirs.${globalThis.crypto.randomUUID()}`,
+    updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
+  } as OsSubmission);
+  await op.materialized().catch(() => {});
 }
 
 /**
@@ -313,21 +304,15 @@ export async function seedVfsFiles(
   );
   const missing = files.filter((_, i) => !stats[i]);
   if (missing.length === 0) return;
-  if (missing.length > 1 && typeof app.submit === 'function') {
-    const op = await app.submit({
-      operationId: `setup.seed.${globalThis.crypto.randomUUID()}`,
-      updates: missing.map(({ path, text, mediaType = 'text/plain' }) => ({
-        topic: vfsTopic,
-        command: 'writeFile',
-        input: { command: 'writeFile', arguments: { path, text, mediaType } },
-      })),
-    } as OsSubmission);
-    await op.materialized();
-    return;
-  }
-  for (const { path, text, mediaType = 'text/plain' } of missing) {
-    await (await app.write(vfsTopic, 'writeFile', { command: 'writeFile', arguments: { path, text, mediaType } })).materialized();
-  }
+  const op = await app.submit({
+    operationId: `setup.seed.${globalThis.crypto.randomUUID()}`,
+    updates: missing.map(({ path, text, mediaType = 'text/plain' }) => ({
+      topic: vfsTopic,
+      command: 'writeFile',
+      input: { command: 'writeFile', arguments: { path, text, mediaType } },
+    })),
+  } as OsSubmission);
+  await op.materialized();
 }
 
 /**
@@ -416,113 +401,6 @@ export async function installWasiToolPackage(
   } as OsSubmission);
   await op.materialized();
   return true;
-}
-
-/**
- * Bring a bound `os/<name>` to the image this checkout ships (`upgradeOs` of `@chronolog/wasm-os`):
- * the OS reducer, descriptors, job builds and program limits, in one binding that keeps the OS's
- * state, its settings and the job builds running processes use. Needs the log's bind right (an
- * owner or administrator device). Returns `{ upgraded: false }` when the OS is not bound or is
- * already current, and submits nothing then.
- *
- * With `host` (a page context's), the OS names the host's shared image root (`sharedOsImage`, as
- * setup does), so a device without the image package upgrades too. When neither the host nor this
- * device has the image, nothing changes: `{ upgraded: false, skipped }` says why, and the OS keeps
- * its image.
- *
- * With `sudo`, an OS bound before root votes ran anything names that topic too.
- */
-export async function upgradeWasmOsTopic(
-  app: LogApplicationSession,
-  { name, sudo }: { name?: string; sudo?: string } = {},
-  { callerDir = null, host = null }: { callerDir?: string | null; host?: SharedImageHost | null } = {},
-): Promise<{ upgraded: boolean; skipped?: string; procTreeDescriptorsAdded?: number }> {
-  const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const os = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'os')!).href)) as Os;
-  const osTopicName = os.osTopic(name);
-  if (!app.session.authority?.latest().registers.bindings?.has(osTopicName)) return { upgraded: false };
-  let image: string | null = null;
-  try {
-    // An upgrade never waits for a host still receiving its image: the next start picks it up
-    image = await sharedOsImage(app, os, host, { waitMs: 0, log: () => {} });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/^(?:OS_IMAGE_UNAVAILABLE|PREINSTALLED_IMAGE_MISSING)/u.test(message)) return { upgraded: false, skipped: message };
-    throw error;
-  }
-  let result: { upgraded: boolean; skipped?: string; procTreeDescriptorsAdded?: number };
-  if (image !== null) {
-    result = await os.upgradeOs(app, { name: name!, image }); // osTopic refused any other
-  } else {
-    try {
-      result = await os.upgradeOs(app, { name: name! }); // osTopic refused any other
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (!message.startsWith('PREINSTALLED_IMAGE_MISSING')) throw error;
-      return { upgraded: false, skipped: 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host shares none; the OS keeps its image' };
-    }
-  }
-  const before = app.session.authority?.latest().registers.bindings;
-  const boundOs = before?.get(osTopicName);
-  const boundOsConfig = boundOs?.config as OsConfig | undefined;
-  if (sudo && boundOs && before?.has(sudo) && boundOsConfig?.sudo !== sudo) {
-    const done = await app.session.bindTopic({
-      topic: osTopicName, module: boundOs.module,
-      exportName: boundOs.exportName ?? 'default', imports: boundOs.imports, builtins: boundOs.builtins ?? {},
-      initialState: boundOs.initialState ?? null, config: { ...boundOsConfig, sudo },
-    });
-    if (done.ok === false) throw new Error(`OS_UPGRADE_REFUSED:${osTopicName}:${done.code ?? 'refused'}`);
-    await app.sync?.();
-    result = { ...result, upgraded: true };
-  }
-  // Ensure prefix-bound `proc-tree/*` grants every job descriptor currently configured on
-  // `os/<name>` so interactive programs (`python3`, `nano`, `sqlite3`, etc.) never fail with
-  // `proc:no_descriptor` after an OS image upgrade.
-  const bindings = app.session.authority?.latest().registers.bindings;
-  const osBinding = bindings?.get(osTopicName);
-  const osConfig = osBinding?.config as BindingConfig | undefined;
-  const procs = osConfig?.procs ?? 'procs';
-  const procTarget = typeof procs === 'string' && procs.endsWith('/') ? procs + '*' : procs;
-  const tree = typeof procTarget === 'string' ? bindings?.get(procTarget) : null;
-  if (tree && osConfig?.jobs && typeof osConfig.jobs === 'object') {
-    const treeConfig = tree.config as BindingConfig | undefined;
-    const granted = Array.isArray(treeConfig?.derive?.descriptors) ? treeConfig.derive.descriptors : [];
-    const jobDescs = [...new Set(Object.values(osConfig.jobs)
-      .map(entry => (typeof entry === 'string' ? entry : entry?.descriptor))
-      .filter((ref): ref is string => typeof ref === 'string' && ref.startsWith('cas:sha256-')))];
-    const missing = jobDescs.filter(ref => !granted.includes(ref));
-    if (missing.length > 0) {
-      const done = await app.session.bindTopic({
-        topic: procTarget,
-        module: tree.module,
-        exportName: tree.exportName ?? 'default',
-        imports: tree.imports,
-        builtins: tree.builtins ?? {},
-        initialState: tree.initialState ?? null,
-        config: { ...treeConfig, derive: { ...(treeConfig?.derive ?? {}), descriptors: [...granted, ...missing] } },
-      });
-      if (done.ok === false) throw new Error(`OS_UPGRADE_REFUSED:${procTarget}:${done.code ?? 'refused'}`);
-      await app.sync?.();
-      result = { ...result, upgraded: true, procTreeDescriptorsAdded: missing.length };
-    }
-  }
-  if (await ensureTendrilProgram(app, osTopicName)) result = { ...result, upgraded: true };
-  return result;
-}
-
-/**
- * Bring the bound mail ledger and sudo vote of `os/<name>` to the installed wasm-os sources,
- * keeping their state and rules: a page bound before a fix gets it. Use `setSudoRules` to change
- * `voters` or `minQuorum`. Binds nothing when they already match. Returns `{ upgraded: [topics] }`.
- */
-export async function upgradeWasmOsServices(
-  app: LogApplicationSession,
-  { name, mail = 'mail', sudo = 'sudo' }: Parameters<Os['upgradeOsServices']>[1] = {},
-  { callerDir = null }: { callerDir?: string | null } = {},
-) {
-  const wasmOsDir = resolveWasmOsDir({ callerDir });
-  const { upgradeOsServices } = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'os')!).href)) as Os;
-  return upgradeOsServices(app, { name, mail, sudo });
 }
 
 /**
@@ -633,11 +511,6 @@ async function prepareWasmOsTopic(
         await createOs(app, { name: name!, drive, procs, claimedAccounts, anonymousNames, sudoTopic: sudo, packages: {}, shellWasmBytes, ...(alsoBind ? { alsoBind } : {}) });
       }
     }
-  } else if (image) {
-    // A log bound with an older image gets this one; its state and settings stay.
-    await os.upgradeOs(app, { name: name!, image });
-  } else if (!allowMinimalShell) {
-    await upgradeWasmOsTopic(app, { name, ...(sudo ? { sudo } : {}) }, { callerDir });
   }
   // The tools' and the builder's modules are the kit's content (kit-content.ts): a host that
   // shares them holds them for the page, and this device sends only their package nodes
@@ -923,9 +796,8 @@ export async function provisionDeclarativeSandbox(
   const { jobDescriptors, osTopic } = os;
   const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
   const files = Array.isArray(spec.seed) ? spec.seed : [];
-  const batchSeed = dirs.length + files.length > 0 && typeof app.submit === 'function';
-  // The drive can join the OS fact when no seed operation reads it before binding (the seed goes in
-  // with the packages). Preserve a page's configured policy and imports.
+  const hasSeed = dirs.length + files.length > 0;
+  // The drive can join the OS fact (the seed goes in with the packages). Preserve a page's configured policy and imports.
   const topicKey = (t: string | readonly string[]): string => (typeof t === 'string' ? t : (t[0] ?? ''));
   const pending = () => binds.filter(b => !bindings()?.has(topicKey(b.params.topic)));
   const bindRemaining = async (): Promise<void> => {
@@ -937,7 +809,7 @@ export async function provisionDeclarativeSandbox(
       if (bound.ok === false && entry) throw new Error(`${entry.code}:${entry.params.topic}:${bound.code ?? 'refused'}`);
     }
   };
-  const defer = binds.length > 0 && (bindings()?.has(drive) || batchSeed) && !bindings()?.has(osTopic(name));
+  const defer = binds.length > 0 && (bindings()?.has(drive) || hasSeed) && !bindings()?.has(osTopic(name));
   if (!defer) await bindRemaining();
 
   // 3. Seed starter directories and files on the VFS drive.
@@ -950,10 +822,6 @@ export async function provisionDeclarativeSandbox(
     const stats = await Promise.all(entries.map(({ arguments: { path } }) => app.query(drive, { query: 'stat', arguments: { path } })));
     return entries.flatMap((input, i) => stats[i] ? [] : [{ topic: drive, command: input.command, input }]);
   });
-  if (!batchSeed) {
-    await traceSpan('sandbox:dirs', () => ensureVfsDirs(app, dirs, { vfsTopic: drive }));
-    if (files.length) await traceSpan('sandbox:seed-files', () => seedVfsFiles(app, files, { vfsTopic: drive }));
-  }
 
   // Apply optional OS policy (`writes`, `env`, `maxFuel`, `network`) atomically if declared. A request goes out from the
   //    device that started the program; `network` says which sites it may use without a question there.
@@ -963,9 +831,7 @@ export async function provisionDeclarativeSandbox(
   const maxFuelLimit = spec.limits?.maxFuel;
   if (typeof maxFuelLimit === 'number' && Number.isSafeInteger(maxFuelLimit) && maxFuelLimit > 0) policy.maxFuel = maxFuelLimit;
   if (spec.network !== undefined) {
-    const networkModule = wasmOsModulePath(wasmOsDir, 'network');
-    if (!networkModule) throw new Error('SANDBOX_NETWORK_UNSUPPORTED: this version of @chronolog/wasm-os has no network setting');
-    const { networkAccess } = (await import(pathToFileURL(networkModule).href)) as typeof import('@chronolog/wasm-os/network');
+    const { networkAccess } = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'network')!).href)) as typeof import('@chronolog/wasm-os/network');
     policy.network = networkAccess(spec.network);
   }
 
@@ -1048,7 +914,7 @@ export async function provisionDeclarativeSandbox(
   // Check paths after binding, immediately before submitting. Files,
   // package policy and registrations either all apply or all stay absent.
   const extra = setupUpdates?.(registeredApps);
-  const seed = batchSeed ? await seedUpdates() : [];
+  const seed = hasSeed ? await seedUpdates() : [];
   await commit({ updates: [...seed, ...(extra?.updates ?? [])], content: extra?.content });
 
   // 7. Let guests decide derivations when the spec says so (`derivationDeciders: { guests }`):

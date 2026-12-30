@@ -267,12 +267,8 @@ export async function buildPublicArtifacts() {
   const osModules = (source: string, base: string): string =>
     source.replaceAll(/(['"])@chronolog\/wasm-os\/(stopped|run-output)\1/gu, (_, quote: string, name: string) => `${quote}${base}wasm-os-${name}.mjs${quote}`);
   for (const name of ['stopped', 'run-output']) {
-    const wasmOsModEntry = [
-      join(root, 'node_modules/@chronolog/wasm-os/dist', name + '.js'),
-      join(root, 'node_modules/@chronolog/wasm-os/dist', name + '.mjs'),
-      join(root, 'node_modules/@chronolog/wasm-os/src', name + '.mjs'),
-    ].find(existsSync);
-    if (!wasmOsModEntry) throw new Error(`Missing @chronolog/wasm-os module ${name} in dist/ or src/`);
+    const wasmOsModEntry = join(root, 'node_modules/@chronolog/wasm-os/dist', name + '.js');
+    if (!existsSync(wasmOsModEntry)) throw new Error(`Missing @chronolog/wasm-os module ${name} in dist/`);
     const built = await build({
       entryPoints: [wasmOsModEntry],
       outfile: join(sdk, `wasm-os-${name}.mjs`),
@@ -537,7 +533,6 @@ export async function buildPublicArtifacts() {
     'wallpaper-light.webp',
     'wallpaper-dark.webp',
     'notebook.json',
-    'os-image.json',
     'AGENTS.md',
     'desktop-agent.json',
   ]);
@@ -581,8 +576,6 @@ export async function buildPublicArtifacts() {
     'chronolog-shell.wasm',
     'tendril-build.wasm',
     'js.wasm',
-    'jq.wasm',
-    'sqlite3.wasm',
     'rg.wasm',
     'fd.wasm',
     'chronolog-tools.wasm',

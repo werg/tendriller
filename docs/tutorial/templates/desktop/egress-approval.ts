@@ -63,7 +63,7 @@ export interface ApprovalRequest {
 /** Resolves to 'once', 'always', 'any' (every site from now on) or 'deny'. */
 export type Ask = (request: ApprovalRequest) => Promise<string>;
 /** A process as far as the gateway's owner is matched. */
-export type OwnedProc = Partial<ProcRecord> & { ownerKey?: string; exchanges?: readonly Exchange[]; watching?: Watching };
+export type OwnedProc = Partial<ProcRecord> & { ownerKey?: string; exchanges?: readonly Exchange[]; watching?: Watching | null };
 export type Trees = Record<string, Record<string, OwnedProc> | null | undefined>;
 export type OpenDialog = typeof desktopOpenDialog;
 

@@ -1,4 +1,3 @@
-import { executableBytes, type BuildReceipt } from '@tendriller/kit/helpers/wasm-builder';
 import { reportCard } from '@tendriller/kit/helpers/interaction';
 import { fingerprint } from './app-saves.ts';
 
@@ -19,7 +18,9 @@ export interface InstalledPackage {
 }
 
 /** A build receipt, as much of it as the shelf names. */
-export type Derivation = Partial<Pick<BuildReceipt, 'drvHash' | 'rawDigest'>> & {
+export type Derivation = {
+  drvHash?: string;
+  rawDigest?: string;
   authority?: unknown;
   engine?: string;
   drv?: { language?: string; compiler?: { tool?: string } };
@@ -54,8 +55,7 @@ export async function inspectPackage(bytes: Uint8Array) {
     typeof wasm !== 'string'
   )
     throw Error('Invalid portable app manifest.');
-  const raw = Uint8Array.from(atob(wasm), (c) => c.charCodeAt(0));
-  const module = doc.recipe ? executableBytes(raw, doc.language, 'rgba-wasm') : raw;
+  const module = Uint8Array.from(atob(wasm), (c) => c.charCodeAt(0));
   const compiled = await WebAssembly.compile(module);
   const imports = WebAssembly.Module.imports(compiled);
   const firstImport = imports[0];

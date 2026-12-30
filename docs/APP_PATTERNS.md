@@ -189,10 +189,9 @@ prefetchOnIntent(openButton, () => import('./editor.mjs'), { bytes: 90_000 });
   session is the page client of its Worker, which serves them as round trips:
   `session.demand.observe`, `act`, `verify` and `checkProof`, plus `session.attestation`,
   `session.costs`, `session.derivationEvidence` and `session.previews`. Verify reports the `fuel`
-  it used. If a client is older and lacks a call, `demand-session.mjs` asks the Worker's
-  `demand-worker.mjs` instead. That file is also the page's one bridge for `builds.*`. If the
-  Worker lacks the call too, the stand-in answers: leases are kept locally, Verify answers
-  `unavailable`, attestation is unknown, and costs come from `lazy.counters`.
+  it used. `demand-worker.ts` remains the page Worker's bridge for `builds.*`. Before a session
+  connects, `demand-session.ts` returns a no-op placeholder (leases are kept locally, Verify
+  answers `unavailable`, attestation is unknown, and costs are `null`).
 - `demand.attestation(target)` and `demand.verify(target)` do the same for a target with no view
   (a file, a topic), without taking a lease. `demand.checkProof(target)` checks each proof behind
   the target again here.

@@ -37,19 +37,15 @@ import { publicBase } from './urls';
 import { advanceDelegationAsKeyring, logServiceHost, logWire, pageLogId, pageLogRegisters, type DelegationChanges, type DelegationSource } from './log-service';
 import { centralKeyring } from './central-access';
 import { acknowledgeRevocations, applyPushedRevocations, pendingRevocations, type PushedRevocation } from './page-session-revocation';
-import { TEAM_ROSTER_ALIAS, TEAM_ROSTER_VIEW, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
+import { TEAM_ROSTER_ALIAS, announceTeamRoster, ensureTeamRosterLog, isTeamMember, noteTeamRosterRetry, publishTeamRoster, teamOfHome, teamRosterLogId } from './team-roster';
 import { accountIsPageMember } from './access';
 import { PAGE, type AuthorityRegisters } from './log-authority';
 
-/** The view Home publishes (session/log-home-delegation.mjs `HOME_DELEGATION_VIEW`). */
-export const HOME_DELEGATION_VIEW = 'delegation';
 /** The methods a page reaches Home's log and its team's roster log with. */
 const HOME_LOG_METHODS = new Set(['genesisOf', 'boot', 'pullAfter', 'getLatestCheckpoint', 'certificatesAfter']);
 const LOG_ID_RE = /^[0-9a-f]{64}$/u;
 const FOLLOWERS_KEY = 'home_delegation_followers';
 const FOLLOWERS_MAX = 1024;
-/** The cutTimeMs of each source log's cut last pushed to followers: the next push carries what changed since. */
-const PUSHED_KEY = (logId: string) => `home_delegation_pushed:${logId}`;
 /** Pushes in flight at once (an object keeps six connections open; more would wait out their timeout queued). */
 const PUSH_CONCURRENCY = 6;
 /** How long a roster announce waits for its pushes before answering (its caller gives up after 20 s). */
@@ -70,8 +66,6 @@ type Behind = Record<string, { readonly cutTimeMs: number | null; readonly tries
  */
 export const followerRetry = { ms: 15_000 };
 const BEHIND_RETRY_MAX_MS = 3_600_000;
-/** Wire bytes of changes a push carries at most; a page moved by a larger change reads it itself. */
-const PUSH_CHANGES_MAX_BYTES = 96 * 1024;
 const HOME_CACHE_KEY = 'home_delegation_home';
 const HOME_CACHE_MS = 5 * 60_000;
 const SUBSCRIBED_KEY = 'home_delegation_subscribed';
@@ -222,7 +216,7 @@ function localSource(t: Tendril): DelegationSource {
 }
 
 /** Whether a call `(method, args)` reads only `logId` (and its authority domain where applicable). */
-const readsOnly = (method: string, args: unknown, logId: string | null, _view: string) => {
+const readsOnly = (method: string, args: unknown, logId: string | null) => {
   if (logId === null || !Array.isArray(args)) return false;
   const target = method === 'boot' ? (args[0] as { logId?: unknown } | null)?.logId : args[0];
   return target === logId && (method === 'genesisOf' || method === 'boot' || args[1] === 'authority');
@@ -248,7 +242,7 @@ export async function handleDelegationSourceLog(t: Tendril, req: Request, which:
     const own = await ensureTeamRosterLog(t);
     if (own !== null) {
       if (principal.manage !== true && !(await isTeamMember(t, principal.accountId))) throw new HttpError(403, 'forbidden', "Only the team's members read its roster");
-      if (!readsOnly(method, args, own, TEAM_ROSTER_VIEW)) return logWire.response(403, { error: "FORBIDDEN: this route reads only the team's roster" });
+      if (!readsOnly(method, args, own)) return logWire.response(403, { error: "FORBIDDEN: this route reads only the team's roster" });
       try {
         const result = method === 'genesisOf' ? await logServiceHost(t).service.heldGenesis((args as string[])[0]!) : await logServiceHost(t).call(method as never, args as unknown[]);
         return logWire.response(200, { result });
@@ -293,8 +287,8 @@ async function readDelegationSource(t: Tendril, body: { method?: unknown; args?:
   const method = String(body.method);
   if (!HOME_LOG_METHODS.has(method) || typeof body.args !== 'string') throw new HttpError(400, 'bad_request', 'Unknown Home log method');
   const args = logWire.decode(body.args) as unknown[];
-  if (!readsOnly(method, args, logId, HOME_DELEGATION_VIEW) && !readsOnly(method, args, rosterLogId, TEAM_ROSTER_VIEW)) {
-    return json({ wire: logWire.encode({ error: "FORBIDDEN: a page reads only its Home's delegation view and its team's roster" }) });
+  if (!readsOnly(method, args, logId) && !readsOnly(method, args, rosterLogId)) {
+    return json({ wire: logWire.encode({ error: "FORBIDDEN: a page reads only its Home's authority and its team's roster" }) });
   }
   try {
     const result = method === 'genesisOf' ? await logServiceHost(t).service.heldGenesis(args[0] as string) : await logServiceHost(t).call(method as never, args);
@@ -365,7 +359,7 @@ export async function handleHomeDelegationInternal(t: Tendril, req: Request, url
  * here: a page that holds that cut moves without calling back. Pages that stopped following are
  * forgotten.
  */
-async function pushToFollowers(t: Tendril, sourceLogId: string, _viewName: string, _changedFrom?: number | null, revoke?: Withdrawal, onRevoking?: (pageIds: string[]) => void): Promise<void> {
+async function pushToFollowers(t: Tendril, sourceLogId: string, revoke?: Withdrawal, onRevoking?: (pageIds: string[]) => void): Promise<void> {
   const followers = t.db.get<{ pageId: string; at: number }[]>(FOLLOWERS_KEY, []);
   if (!followers.length) return;
   const service = logServiceHost(t).service;
@@ -387,7 +381,6 @@ async function pushToFollowers(t: Tendril, sourceLogId: string, _viewName: strin
   }
   t.db.set(BEHIND_KEY, behind);
   t.scheduleAlarm();
-  if (cutTimeMs !== null) t.db.set(PUSHED_KEY(sourceLogId), cutTimeMs);
   const changes = cutTimeMs !== null ? logWire.encode({ cutTimeMs }) : undefined;
   await moveFollowers(t, followers.map(f => `${f.pageId} ${sourceLogId}`), changes, onRevoking);
 }
@@ -481,13 +474,6 @@ export async function retryBehindFollowers(t: Tendril): Promise<number> {
   return due.length;
 }
 
-/** After Home published a cut of its view: tell every page that follows it (once the call returned). */
-export function scheduleHomeDelegationPush(t: Tendril, changedFrom: number | null = null): void {
-  const logId = pageLogId(t);
-  if (logId === null) return;
-  t.ctx.waitUntil(new Promise<void>(resolve => setTimeout(resolve, 0)).then(() => pushToFollowers(t, logId, HOME_DELEGATION_VIEW, changedFrom)).then(() => undefined, () => undefined));
-}
-
 /**
  * On a team's Home, after its roster changed (teams.ts): publish the roster log's next cut, move
  * Home's own log to it (as Home's central keyring) and push it to every page that follows it, so a
@@ -502,7 +488,7 @@ export async function teamRosterChanged(t: Tendril, revoke?: Withdrawal): Promis
     // The pages move before the answer while that is quick; past a bound the push goes on after it
     // (the announce's caller waits for at most 20 s), and a page it misses catches up as it opens.
     // A member's session withdrawal (`revoke`) rides in the same push, retried with it until applied.
-    const push = pushToFollowers(t, out.logId, TEAM_ROSTER_VIEW, out.since, revoke, pages => { revoking = pages; }).catch(() => undefined);
+    const push = pushToFollowers(t, out.logId, revoke, pages => { revoking = pages; }).catch(() => undefined);
     t.ctx.waitUntil(push);
     await Promise.race([push, new Promise(resolve => setTimeout(resolve, PUSH_ANSWER_MS))]);
   }

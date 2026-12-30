@@ -1,7 +1,6 @@
 import { prepareHost } from '@tendriller/kit/helpers/prepare-host';
 import { initializePageData } from '@tendriller/kit/helpers/page-data';
 import { importWasmOs, provisionDeclarativeSandbox, STANDARD_SANDBOX_TOOLS } from '@tendriller/kit/helpers/wasm-os-setup';
-import { STARTER_BUILD_APPS } from '@tendriller/kit/helpers/wasm-builder';
 import { osSettlement } from '@tendriller/kit/helpers/os-settlement';
 import { definition, imports, desktopInitialTopics } from './domain.ts';
 import { guestsOf, setGuestDeciders } from '@tendriller/core/log-admission';
@@ -51,10 +50,10 @@ const STARTER_NOTES = [
   '',
   '## Included Tools',
   '- `/pkg/tendril-build` — Oxc Wasm TypeScript/JSX compiler',
-  '- `/pkg/chronolog-tools` — native WASI `npm`, `npx`, `make`, `zip`, `unzip`, `curl`, `wget`, and HTTPS `git`',
-  '- `/pkg/nano`, `/pkg/sqlite3`, `/pkg/bc` — run in the terminal: try `nano notes.txt`',
+  '- `/pkg/chronolog-tools` — native WASI `make`, `zip`, `unzip`, `curl`, `wget`, and HTTPS `git`',
+  '- `/pkg/node`, `/pkg/npm`, `/pkg/nano`, `/pkg/sqlite3`, `/pkg/jq`, `/pkg/bc` — from nixpkgs: try `nano notes.txt`',
   '- `/pkg/less`, `/pkg/lua`, `/pkg/gawk`, `/pkg/sed`, `/pkg/diff`, `/pkg/xz` and more from nixpkgs',
-  '- `/pkg/jq`, `/pkg/rg`, `/pkg/fd` — fast data & code search',
+  '- `/pkg/rg`, `/pkg/fd`, `/pkg/tendril` — fast code search & page commands in the shell',
   '- Full CAS-native `git` — status, diff, branch, merge, stash, blame, log, and Tendril remotes',
   '',
   '> Tip: Press `Ctrl+K` / `Cmd+K` anywhere to open the Quick Command Palette.',
@@ -73,8 +72,7 @@ export const DESKTOP_SANDBOX = Object.freeze({
   sudo: 'sudo',
   dirs: [
     '/shared', '/shared/app', '/shared/assets', '/shared/packages', '/shared/builds',
-    '/shared/apps', '/shared/apps/plasma-c', '/shared/apps/mandelbrot-wat',
-    '/shared/apps/wordstats-c', '/shared/apps/rust-life', '/shared/apps/rust-life/src', '/shared/demo',
+    '/shared/apps', '/shared/apps/rust-life', '/shared/apps/rust-life/src', '/shared/demo',
   ],
   seed: [
     { path: '/shared/app/index.html', text: STARTER_INDEX, mediaType: 'text/html' },
@@ -87,7 +85,6 @@ export const DESKTOP_SANDBOX = Object.freeze({
     { path: REPORT_PATH, text: REPORT_SCRIPT, mediaType: 'text/x-python' },
     // The notebook the Notebook app opens with; its cells read /mnt/shared/sales.csv
     { path: EXPLORE_NOTEBOOK_PATH, text: EXPLORE_NOTEBOOK_TEXT, mediaType: 'application/x-ipynb+json' },
-    ...STARTER_BUILD_APPS.map(app => ({ path: app.sourcePath, text: app.source, mediaType: 'text/plain' })),
   ],
   tools: STANDARD_SANDBOX_TOOLS,
   apps: [

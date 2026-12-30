@@ -294,14 +294,13 @@ describe("System-wide ML-DSA-65-signed broadcasts and version inventory", () => 
   it("auto-syncs bundled deploy broadcasts idempotently without resurrecting revoked rows, and serves /api/changelog", async () => {
     const cookie = await adminCookie("github", "bc-admin-rel");
 
-    // /api/changelog returns structured entries with filtering and sunsetting policy.
+    // /api/changelog returns structured entries with filtering.
     const clRes = await req("/api/changelog?category=feature", { anonymous: true });
     expect(clRes.status).toBe(200);
     const cl = await clRes.json() as {
       issuer: string;
       core_release: string;
       changelog_md_url: string;
-      sunsetting_policy: Record<string, unknown>;
       entries: Array<{ slug: string; category: string; broadcast_id: string | null; docs_url: string }>;
     };
     expect(cl.issuer).toBe(BASE);

@@ -129,7 +129,7 @@ Inside both ephemeral shell commands (`os/<name>`) and resident `chronolog/proc-
 | --- | --- | --- |
 | `/mnt` | `chronolog/vfs` (`vfs`) | Shared virtual drive (demand-paged CAS blobs, policy-enforced `/home/<user>` and `/system/*`). |
 | `/src` | `chronolog/source` (`source`) | The page's own Git source tree; edits commit atomically back to `chronolog/source` (visible in File Explorer, shell tools, and Live Preview `/src` mode). |
-| `/db` | `chronolog/sql` (`db`) | Live SQLite projection (`/db/schema.sql`, `/db/tables/*.csv`, `/db/exec`, `/db/main.sqlite`). Writing SQL through `/db/exec` or `sqlite3 /db/main.sqlite` commits committed transactions directly to the replicated `chronolog/sql` topic (rolled-back transactions are discarded). |
+| `/db` | `chronolog/sql` (`db`) | Live SQLite projection (`/db/schema.sql`, `/db/tables/*.csv`, `/db/exec`, read-only `file:/db/main.sqlite?immutable=1`). Writing SQL through `/db/exec` commits directly to the replicated `chronolog/sql` topic (rolled-back transactions are discarded). |
 | `/www` | `$publications` | Read-only view of published release assets. |
 | `/proc` | `chronolog/proc-tree` | Running process metadata and status. |
 | `/sys/topics/<topic>` | Any bound topic | Structured topic inspection (`state.json`, `ctl` where supported, such as `/sys/topics/wm/ctl`). |

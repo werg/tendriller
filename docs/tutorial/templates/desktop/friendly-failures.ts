@@ -22,7 +22,7 @@ export const SHELL_BUILTINS = Object.freeze(['echo', 'printf', 'pwd', 'true', 'f
   'whoami', 'id', 'groups', 'who', 'mktemp', 'readlink', 'env', 'tar', 'gzip', 'gunzip', 'zcat', 'cmp', 'comm', 'realpath',
   'diff', 'patch', 'sha256sum', 'sha1sum', 'base64', 'sleep', 'basename', 'dirname', 'seq', 'rev', 'sed', 'date', 'which',
   'chmod', 'ln', 'file', 'dd', 'timeout', 'git', 'npm', 'npx', 'curl', 'wget', 'make', 'zip', 'unzip', 'pytest', 'node',
-  'cd', 'export', 'kill', 'read', 'set', 'unset', 'source', 'xargs', 'chronolog']);
+  'cd', 'export', 'kill', 'read', 'set', 'unset', 'source', 'xargs', 'chronolog', 'tendril']);
 
 const DIM = '\x1b[2m', RED = '\x1b[31m', CYAN = '\x1b[36m', RESET = '\x1b[0m';
 

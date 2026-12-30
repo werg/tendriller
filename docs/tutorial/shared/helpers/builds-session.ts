@@ -19,7 +19,11 @@
 // false, `claims` null, so a caller shows no claim rather than guessing.
 import type { LogSession } from '@chronolog/peer-session';
 import type { buildKey as BuildKeyFn } from '@chronolog/peer-session/kernel';
-import { workerLacks } from './demand-session.ts';
+
+const workerRefused = (error: unknown): boolean => {
+  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
+  return /LOG_OWNER_METHOD_REFUSED|ENDPOINT_METHOD_UNKNOWN|not available here|unknown method/iu.test(`${code ?? ''} ${message ?? ''}`);
+};
 
 export type BuildKey = typeof BuildKeyFn;
 export type Key = ReturnType<BuildKey>;
@@ -106,7 +110,7 @@ export function sessionBuilds(
       : Promise.resolve().then(() => extensions.call(method, args)).then(
         (value) => (value as T | null | undefined) ?? fallback(),
         (error: unknown) => {
-          if (!workerLacks(error)) throw error;
+          if (!workerRefused(error)) throw error;
           lacking.add(method);
           return fallback();
         },

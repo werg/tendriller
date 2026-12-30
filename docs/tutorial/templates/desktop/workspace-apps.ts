@@ -1151,16 +1151,9 @@ export function createFileExplorer(container: HTMLElement, {
     const dec = new TextDecoder();
     if (!session) return { entries: out, virtualFiles: nextVirtual };
     if (mountId === 'src') {
-      let topic = 'source';
+      const topic = 'source';
       type SourceSummary = { head?: string | null } | null | undefined;
-      let summary = (await session.query('source', { kind: 'summary' }).catch(() => null)) as SourceSummary;
-      if (!summary?.head) {
-        const legacy = (await session.query('source/desktop', { kind: 'summary' }).catch(() => null)) as SourceSummary;
-        if (legacy?.head) {
-          topic = 'source/desktop';
-          summary = legacy;
-        }
-      }
+      const summary = (await session.query('source', { kind: 'summary' }).catch(() => null)) as SourceSummary;
       activeSrcTopic = topic;
       addFile('/.meta.json', 0, async () => JSON.stringify({ topic, ...(summary ?? {}) }, null, 2) + '\n');
       if (summary?.head) {

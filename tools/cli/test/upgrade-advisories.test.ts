@@ -40,7 +40,7 @@ async function makeWorkspaceFixture(prefix = 'tendriller-advisories-') {
   return { root, workspace };
 }
 
-test('collectUpgradeAdvisories surfaces stale catchup, upstream divergence, quorum release-channel advisories, and staleChannels', async () => {
+test('collectUpgradeAdvisories surfaces stale catchup, quorum release-channel advisories, and staleChannels', async () => {
   const { root, workspace } = await makeWorkspaceFixture();
   try {
     const logId = 'a'.repeat(64);
@@ -65,19 +65,6 @@ test('collectUpgradeAdvisories surfaces stale catchup, upstream divergence, quor
       'utf8',
     );
 
-    await mkdir(join(root, 'pages/custom-board'), { recursive: true });
-    await writeFile(
-      join(root, 'pages/custom-board/tendril.json'),
-      JSON.stringify({ title: 'Custom Board', upstream: { url: 'https://tendriller.example/p/template-board' } }),
-      'utf8',
-    );
-    await mkdir(join(root, 'pages/clean-board'), { recursive: true });
-    await writeFile(
-      join(root, 'pages/clean-board/tendril.json'),
-      JSON.stringify({ title: 'Clean Board', upstream: { url: 'https://tendriller.example/p/template-board' } }),
-      'utf8',
-    );
-
     const advisories = await collectUpgradeAdvisories(workspace, {
       catchup: {
         stale: true,
@@ -86,17 +73,12 @@ test('collectUpgradeAdvisories surfaces stale catchup, upstream divergence, quor
         hostCore: '0.3.0-rc.17',
         nextAction: 'Run tendril workspace upgrade --kit <verified-first-app.tgz>',
       },
-      upstreamInspections: {
-        'custom-board': { status: 'diverged', fastForwardEligible: false, ahead: 2, behind: 3 },
-        'clean-board': { status: 'behind', fastForwardEligible: true, ahead: 0, behind: 1 },
-      },
     });
 
     assert.equal(advisories.hasUpdates, true);
     assert.ok(advisories.workspaceUpgrade);
     assert.equal(advisories.workspaceUpgrade.installedCore, '0.3.0-rc.16');
     assert.equal(advisories.workspaceUpgrade.hostCore, '0.3.0-rc.17');
-    assert.equal(advisories.upstreamPages.length, 2);
     assert.deepEqual(advisories.advisories.map(a => a.id), ['adv-upg']);
     assert.equal(advisories.staleChannels.length, 1);
     assert.ok(advisories.nextActions.includes('tendril upgrade --channel production'));
@@ -154,22 +136,14 @@ test('collectUpgradeAdvisories detects template instances behind local templates
   }
 });
 
-test('an unpinned home-bundle manifest fails closed, and non-overlapping upstream edits merge cleanly', async () => {
-  const { normalizeUpstreamSpec, fetchUpstreamDescriptor, previewThreeWayMerge } = await import('../../../session/upstream.ts');
+test('an unpinned home-bundle manifest fails closed', async () => {
+  const { normalizeUpstreamSpec, fetchUpstreamDescriptor } = await import('../../../session/upstream.ts');
   const spec = normalizeUpstreamSpec({ url: 'https://chronolog.dev/_tendril/home-bundle/manifest.json', logId: 'a'.repeat(64) });
   assert.ok(spec);
   await assert.rejects(
     fetchUpstreamDescriptor(spec, { fetcher: async () => new Response('{}', { status: 200 }) }),
     (err: Error & { code?: string; status?: number }) => err.code === 'UPSTREAM_MANIFEST_HASH_REQUIRED',
   );
-
-  const cleanMerge = previewThreeWayMerge({
-    base: { 'app.js': 'a\nb\nc' },
-    ours: { 'app.js': 'a-ours\nb\nc' },
-    theirs: { 'app.js': 'a\nb\nc-theirs' },
-  });
-  assert.equal(cleanMerge.clean, true);
-  assert.equal(cleanMerge.merged['app.js'], 'a-ours\nb\nc-theirs');
 });
 
 test('online advisory discovery writes the verified cut for offline status and a revocation replaces it', async t => {

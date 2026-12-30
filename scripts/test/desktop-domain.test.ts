@@ -1040,16 +1040,13 @@ test('JSON project applications reconstruct compact source edits and reject a di
   await assert.rejects(reconstruct(changed, present(action.command), digest), /did not match/);
 });
 
-test('a publisher cannot self-certify a compiler result', async t => {
+test('only an administrator can install a room package', async t => {
   const { owner, open } = await newFixture(t);
   const identity = createLogIdentity();
   await owner.admitMember({ principalHex: identity.publicKeyHex, role: 'writer' });
   const alice = await open(identity);
   const input = { name: 'pkg-plasma', build: 'a'.repeat(64), title: 'Plasma', base: null, bytes: 1024, prefix: '/shared/packages' };
   assert.equal((await result(alice, update('wm', 'installPackage', { ...input, derivation: { drvHash: 'b'.repeat(64) } }))).rejectionCode, 'wm:admin_only');
-  assert.equal((await result(alice, update('wm', 'installPackage', { ...input, recipe: 'b'.repeat(64) }))).rejectionCode, 'wm:invalid_artifact');
-  assert.equal((await result(alice, update('wm', 'recordBuild', { recipe: '{}' }))).rejectionCode, 'wm:missing_build');
-  assert.deepEqual(((await alice.query('wm', { query: 'wm', arguments: {} })) as { builds: Record<string, unknown> }).builds, {});
 });
 
 test('unrecognized Wasm package compares both orders, rebases a stale peer once, follows its profile and preserves conflicts', async t => {

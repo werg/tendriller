@@ -35,7 +35,7 @@ Publishing UI code is a signed `release` / `route` register assertion (evaluated
 2. The files go to the host first (`POST log/assets`), where each is checked against its SHA-256. `session.publishRelease` then signs the `release` fact (`tendril page publish` does both through the running agent program).
 3. **Serving rule:** the host serves a branch's current release once it holds the branch's `release` fact (`servePageLogReleases`, run after every authority fact it takes), and builds its branch view from the log's `release`, `route` and `branch_policy` registers and members. Before the page has a log, the host serves a granted agent's bootstrap release (`log/bootstrap-release`) until the log names one.
 
-Release provenance claims (`claim(Builder, Drv, Tree)`, `derivation`) are not on the page log yet: a release on the log names no derivation, so `publication()` reports `reason: 'no_derivation'`.
+Release provenance claims (`claim(Builder, Drv, Tree)`) are not on the page log yet: `publication()` reports `drift: null` once a release exists.
 
 ## Derivations and claims
 

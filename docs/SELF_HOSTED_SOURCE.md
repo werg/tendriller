@@ -178,7 +178,7 @@ Use `--sandbox=false` for a compatibility `esbuild` build, or MCP `engine: "sdk"
 
 > **On the page log** (every new page), a release does not name a derivation yet: `source publish`
 > builds and publishes the commit, and `tendril page releases` reports the served tree with
-> `reason: 'no_derivation'` and `drift: null`. What follows describes the provenance that
+> `drift: null` (or `true` when there is source and no release yet). What follows describes the provenance that
 > returns once derivations and builder claims are on the log.
 
 `tendril source publish` builds the release from the commit it just pushed and publishes it with
@@ -199,10 +199,9 @@ the built page code contains them anyway. Anyone who rebuilds the tree different
 the claim in `$builders` (its `claim`, `challenge`, `vote`, `reopen` and `pardon` commands; see
 [verified compute](WASM_OS_INTEGRATION.md#opt-into-verified-compute-on-a-public-page)). The CLI has no `builders` command.
 
-`tendril source status <slug>` compares the served release's
-source tree with `ref` (default HEAD): `drift: true` means the branch moved since the last publish.
-In code: `createSourceRepo(session).derivation({ ref, fn, params, inputs })` and
-`.publication({ ref })`.
+`tendril source status <slug>` compares the served release with `ref` (default HEAD):
+`drift: true` when there is source and no release yet.
+In code: `createSourceRepo(session).publication({ ref })`.
 
 ### Forks as Git remotes
 
@@ -281,8 +280,7 @@ call `session.extensions.call('upstreams.list', [{ check: true }])`, `upstreams.
 `upstreams.update` and `upstreams.remove` with the same arguments. A public page's commit objects are
 at `GET <page>/_tendril/log/source-commit?sha=<commit>`; a private page answers 404.
 
-A single object in `upstream` (`{ "url": … }`) is the older template tracking, which follows releases
-(`tendril source merge-upstream`). A page uses one form or the other.
+A single object in `upstream` (`{ "url": … }`) is the template/Home release-tracking form (`session/upstream.ts`). A page uses one form or the other.
 
 ### Two-way GitHub mirroring
 
@@ -401,7 +399,7 @@ surface:
 | `tendril source read` | One verified file at `ref` (UTF-8, or base64 for binary) |
 | `tendril source log` | Commit history from `ref`, newest first, paginated |
 | `tendril source diff` | Paths added, modified or deleted between `base` (default the first parent) and `head` |
-| `tendril page releases` | A branch's published release and the commit at `ref`; a release on the page log names no derivation yet, so it reports `reason: 'no_derivation'` and `drift: null` (`true` with source and no release) |
+| `tendril page releases` | A branch's published release and the commit at `ref`; reports `drift: null` (`true` with source and no release) |
 | `tendril source commit` | Apply a `{ [path]: content \| null }` patch with a stable `operationId`; `expectedOldSha` names the commit you edited; `dryRunReducerPath` loads a changed reducer in QuickJS first |
 | `tendril source branch delete` | Delete a branch, tag, or resolved conflict ref |
 | `tendril source branch default` | Read or change the repository's default branch |

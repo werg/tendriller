@@ -14,12 +14,6 @@
 // A page's session is the page client of its Worker (`connectLogApplication`), which offers these
 // as round trips: every answer may be a promise, and `demand.observe` resolves to a lease. A
 // session opened in this thread answers at once. Both are used as they are.
-//
-// Fallbacks, for a client or Worker from before these calls: the Worker's `demand.*` methods
-// (demand-worker.mjs, the page's one bridge), else this file's stand-in. Leases kept by the
-// stand-in change no work, Verify and checkProof answer `unavailable` (apps still run their own
-// check), attestation is unknown (null), evidence is empty, and costs come from the Worker's
-// `lazy.counters`. Delete the fallbacks when every pinned client has `demand`.
 
 import type { DemandTarget as ChronologDemandTarget, LogSession } from '@chronolog/peer-session';
 
@@ -42,7 +36,7 @@ export interface FactCounts {
 /** One value per `COST_COUNTERS` name; null where this session does not count it. */
 export type Costs = Readonly<Record<string, number | null>>;
 
-/** A lease a view holds: the session's, or one the page keeps. */
+/** A lease a view holds: the session's, or a no-op before a session connects. */
 export interface PageLease {
   target?: DemandTarget;
   readonly acting: boolean;
@@ -53,7 +47,7 @@ export interface PageLease {
 }
 
 export interface DemandBackend {
-  native: boolean | 'worker';
+  native: boolean;
   observe: (target: DemandTarget) => PageLease;
   /** May be a promise, as every answer here. */
   verify: (target?: DemandTarget | null) => unknown;
@@ -61,24 +55,23 @@ export interface DemandBackend {
   attestation: (target?: DemandTarget | null) => unknown;
   costs: () => Costs | Promise<Costs>;
   evidence: () => readonly unknown[] | Promise<readonly unknown[]>;
-  /** The stand-in's. */
+  /** Local leases held when no session is attached yet (for diagnostics and tests). */
   leases?: () => { target: DemandTarget; acting: boolean }[];
 }
 
-/** What `sessionDemand` reads of a session: a page client, a session in this thread, or an older one. */
+/** What `sessionDemand` reads of a session: a page client or a session in this thread. */
 export interface DemandSession {
   demand?: {
     observe?: (target: DemandTarget) => unknown;
     verify?: (target?: DemandTarget | null) => unknown;
     checkProof?: (target?: DemandTarget | null) => unknown;
   } | null;
-  /** The session's `attestation`, whose overloads vary by version. */
+  /** The session's `attestation`, whose overloads vary by target shape. */
   attestation?: Function;
   costs?: () => unknown;
   /** A list, or a function giving one. */
   derivationEvidence?: unknown;
   session?: { derivationEvidence?: unknown } | null;
-  extensions?: { call: (method: string, args?: readonly unknown[]) => Promise<unknown> } | null;
 }
 
 /** Every counter a cost snapshot has. Null: not counted by this session. */
@@ -102,12 +95,6 @@ export function costsSince(before: Costs | null | undefined, after: Costs | null
     before?.[name] == null || after?.[name] == null ? null : (after[name] as number) - (before[name] as number),
   ])));
 }
-
-/** Whether `error` says the page Worker has no such method (an older Worker): the owner refuses it by name. */
-export const workerLacks = (error: unknown): boolean => {
-  const { code, message } = (error ?? {}) as { code?: unknown; message?: unknown };
-  return /LOG_OWNER_METHOD_REFUSED|ENDPOINT_METHOD_UNKNOWN|DEMAND_UNAVAILABLE|not available here|unknown method/iu.test(`${code ?? ''} ${message ?? ''}`);
-};
 
 /**
  * Counts a badge reads (`trustBadge` in trust.mjs) from one fact's attestation, or null.
@@ -136,7 +123,7 @@ const thenable = (value: unknown): value is PromiseLike<unknown> =>
   typeof (value as { then?: unknown } | null | undefined)?.then === 'function';
 
 /**
- * A lease the page holds while `pending` (a promise of the session's lease, or null) resolves:
+ * A lease the page holds while `pending` (a promise of the session's lease) resolves:
  * act, observe and release are passed on in order once it is there.
  */
 function deferredLease(
@@ -156,111 +143,38 @@ function deferredLease(
 }
 
 /**
- * The demand interface of `session`: its own (`session.demand`: the page client of its Worker, or
- * a session opened in this thread), else its page Worker's (`demand.*` methods, demand-worker.mjs),
- * else the stand-in. A call the client or Worker lacks answers as the next one would.
+ * The demand interface of `session` (`session.demand`: the page client of its Worker, or a session
+ * opened in this thread), or a no-op backend when no session is attached yet.
  */
 export function sessionDemand(session: DemandSession | null | undefined): Readonly<DemandBackend> {
-  const next = workerDemand(session);
-  if (typeof session?.demand?.observe !== 'function') return next;
+  if (typeof session?.demand?.observe !== 'function') return noSession();
   const demand = session.demand as NonNullable<DemandSession['demand']> & { observe: Function };
-  // A call the client lacks (a page client from before it served demand) falls to the Worker's
-  const via = (run: () => unknown, fallback: () => unknown) =>
-    Promise.resolve().then(run).catch(error => (workerLacks(error) ? fallback() : Promise.reject(error)));
   return Object.freeze({
     native: true as const,
     observe(target: DemandTarget): PageLease {
       const lease = demand.observe(target) as PageLease | Promise<PageLease>;
-      if (!thenable(lease)) return lease;
-      return deferredLease(target, (lease as Promise<PageLease>).catch(error => {
-        if (!workerLacks(error)) return null;
-        const instead = next.observe(target);
-        return { act: () => instead.act(), observe: () => instead.observe?.(), release: () => instead.release() };
-      }));
+      return thenable(lease) ? deferredLease(target, lease as Promise<PageLease>) : lease;
     },
-    verify: (target?: DemandTarget | null) => via(() => demand.verify?.(target), () => next.verify(target)),
+    verify: (target?: DemandTarget | null) => Promise.resolve().then(() => demand.verify?.(target)),
     checkProof: (target?: DemandTarget | null) => (typeof demand.checkProof === 'function'
-      ? via(() => demand.checkProof?.(target), () => next.checkProof(target))
-      : next.checkProof(target)),
+      ? Promise.resolve().then(() => demand.checkProof?.(target))
+      : Promise.resolve({ checked: 0, failed: 0, unavailable: true })),
     attestation: (target?: DemandTarget | null) => (typeof session.attestation === 'function'
-      ? via(() => session.attestation?.(target ?? {}), () => next.attestation(target)).then(value => value ?? null)
-      : next.attestation(target)),
-    costs: () => (typeof session.costs === 'function'
-      ? via(async () => costsOf((await session.costs?.()) as Record<string, unknown> | null | undefined), () => next.costs()) as Promise<Costs>
-      : next.costs()),
-    evidence: () => {
+      ? Promise.resolve().then(() => session.attestation?.(target ?? {})).then(value => value ?? null)
+      : Promise.resolve(null)),
+    costs: async (): Promise<Costs> => (typeof session.costs === 'function'
+      ? costsOf((await session.costs()) as Record<string, unknown> | null | undefined)
+      : costsOf(null)),
+    evidence: async (): Promise<unknown[]> => {
       const own = session.derivationEvidence ?? session.session?.derivationEvidence;
-      if (own === undefined) return next.evidence();
-      return via(
-        async () => [...(((typeof own === 'function' ? await own.call(session) : own) ?? []) as Iterable<unknown>)],
-        () => next.evidence(),
-      ) as Promise<unknown[]>;
+      if (own === undefined) return [];
+      return [...(((typeof own === 'function' ? await own.call(session) : own) ?? []) as Iterable<unknown>)];
     },
   });
 }
 
-/**
- * The page Worker's `demand.*` methods (demand-worker.mjs), else the stand-in.
- */
-function workerDemand(session: DemandSession | null | undefined): Readonly<DemandBackend> {
-  const extensions = session?.extensions;
-  if (typeof extensions?.call !== 'function') return standIn(session);
-  const call = (method: string, args: unknown[]) => Promise.resolve().then(() => extensions.call(method, args));
-  const local = standIn(session);
-  let workerHas: boolean | null = null; // unknown until the first answer
-  const absent = (error: unknown): boolean => {
-    if (workerLacks(error)) { workerHas = false; return true; }
-    return false;
-  };
-  const ask = (method: string, args: unknown[], fallback: () => unknown) => (workerHas === false
-    ? fallback()
-    : call(method, args).then(value => value ?? fallback(), error => (absent(error) ? fallback() : Promise.reject(error))));
-  return Object.freeze({
-    native: 'worker' as const,
-    observe(target: DemandTarget): PageLease {
-      if (workerHas === false) return local.observe(target);
-      // Kept here too, for `leases()`; the Worker's lease does the work
-      const mirror = local.observe(target);
-      // null: the Worker's session has no demand model; an error naming no method: this target only
-      const id = call('demand.observe', [target]).then(
-        value => { workerHas = value != null; return value ?? null; },
-        error => { absent(error); return null; },
-      );
-      const remote = deferredLease(target, id.then(lease => lease != null ? {
-        act: () => call('demand.act', [lease]),
-        observe: () => call('demand.calm', [lease]),
-        release: () => call('demand.release', [lease]),
-      } : null));
-      return {
-        target,
-        get acting() { return remote.acting; },
-        get released() { return remote.released; },
-        act() { remote.act(); mirror.act(); },
-        observe() { remote.observe(); mirror.observe(); },
-        release() { remote.release(); mirror.release(); },
-      };
-    },
-    // null from the Worker or a Worker without the method: the stand-in's answer
-    verify: (target?: DemandTarget | null) => ask('demand.verify', [target], () => local.verify(target)),
-    checkProof: (target?: DemandTarget | null) => ask('demand.checkProof', [target], () => local.checkProof(target)),
-    attestation: (target?: DemandTarget | null) => (workerHas === false
-      ? local.attestation(target)
-      : call('demand.attestation', [target]).then(value => value ?? null, () => null)),
-    costs: async (): Promise<Costs> => {
-      const own = workerHas === false ? null : await call('demand.costs', []).catch(error => { absent(error); return null; });
-      return own ? costsOf(own as Record<string, unknown>) : local.costs();
-    },
-    evidence: () => (workerHas === false
-      ? local.evidence()
-      : call('demand.evidence', []).then(value => (Array.isArray(value) ? value : []), () => [])),
-    leases: local.leases,
-  });
-}
-
-/**
- * Leases kept on the page, which change no work; costs from the page Worker's `lazy.counters`.
- */
-function standIn(session: DemandSession | null | undefined): Readonly<DemandBackend> {
+/** Local placeholder backend used before a session connects. */
+function noSession(): Readonly<DemandBackend> {
   const leases = new Set<PageLease & { target: DemandTarget }>();
   return Object.freeze({
     native: false as const,
@@ -276,15 +190,11 @@ function standIn(session: DemandSession | null | undefined): Readonly<DemandBack
       leases.add(lease);
       return lease;
     },
-    /** Nothing in the session re-runs, and it says so: the app's own Verify does the work. */
-    verify: async (_target?: DemandTarget | null) => ({ verified: 0, overturned: 0, unavailable: true }),
-    checkProof: async (_target?: DemandTarget | null) => ({ checked: 0, failed: 0, unavailable: true }),
-    attestation: async (_target?: DemandTarget | null) => null,
-    costs: async (): Promise<Costs> => costsOf(
-      (await Promise.resolve().then(() => session?.extensions?.call?.('lazy.counters', [])).catch(() => null)) as Record<string, unknown> | null | undefined,
-    ),
+    verify: async () => ({ verified: 0, overturned: 0, unavailable: true }),
+    checkProof: async () => ({ checked: 0, failed: 0, unavailable: true }),
+    attestation: async () => null,
+    costs: async (): Promise<Costs> => costsOf(null),
     evidence: async () => [],
-    /** The leases held now (the stand-in only, for diagnostics and tests). */
     leases: () => [...leases].map(l => ({ target: l.target, acting: l.acting })),
   });
 }

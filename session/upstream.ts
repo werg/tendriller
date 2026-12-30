@@ -345,7 +345,6 @@ export async function fetchUpstreamDescriptor(
       sourceCommit: release?.commitSha ?? (typeof manifest.sourceCommit === 'string' ? manifest.sourceCommit : null),
       bundleHash,
       treeRoot,
-      derivation: typeof manifest.derivation === 'string' ? manifest.derivation : null,
       signer: null,
       runtime: null,
       entry,
@@ -418,7 +417,6 @@ async function fetchTendrilUpstream(
       sourceCommit: (channelRelease?.commitSha as string | undefined) ?? null,
       bundleHash: await publicationFileHash(encoder.encode(JSON.stringify(files.map((f) => [f.path, f.hash])))),
       treeRoot: release.treeRoot ?? null,
-      derivation: null,
       signer: release.author ?? null,
       runtime: null,
       entry: String(release.entry || 'index.html'),
@@ -460,23 +458,6 @@ async function boundedResponseBytes(response: Response, maximum: number): Promis
 }
 
 /**
- * The release log a Home's service names, for a Home that names none (made before the service had one).
- * Null while the service names none or its answer can't be read: the next check asks again.
- */
-async function serviceReleaseChannel(spec: UpstreamSpec, { fetcher = globalThis.fetch, signal }: ReleaseChannelReadOptions) {
-  try {
-    const response = await fetcher(new URL('/api/release-channel', spec.url).href, { signal, redirect: 'manual', credentials: 'omit' });
-    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400) || !response.ok) {
-      await response.body?.cancel();
-      return null;
-    }
-    return normalizeReleaseChannelSource(((await response.json()) as { readonly releaseChannel?: unknown }).releaseChannel);
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Inspect upstream vs local page state and classify whether an agent-free fast-forward
  * upgrade is safe, whether the page has diverged (requiring an agent merge), or is blocked.
  */
@@ -489,14 +470,6 @@ export async function inspectUpstream(
     return { status: 'none', fastForwardEligible: false, blockedReason: null, upstream: null, remote: null, ahead: 0, behind: 0, changelog: [], verified: false };
   }
   if (resolved.kind === 'home-bundle' && !resolved.releaseChannel && !resolved.manifestHash) {
-    const releaseChannel = await serviceReleaseChannel(resolved, { fetcher, signal });
-    // Nothing is written here. The update its owner accepts carries it into the Home's configuration.
-    if (releaseChannel) {
-      return {
-        ...(await inspectUpstream(session, { upstream: { ...resolved, releaseChannel }, configuration, fetcher, signal, store })),
-        adoptsReleaseChannel: true,
-      };
-    }
     return {
       status: 'blocked',
       fastForwardEligible: false,
@@ -541,7 +514,6 @@ export async function inspectUpstream(
         ahead: 0,
         behind: 0,
         changelog: [],
-        derivation: null,
         verified: false,
         ...extra,
       });
@@ -600,7 +572,6 @@ export async function inspectUpstream(
       ahead: 0,
       behind: 0,
       changelog: [],
-      derivation: remote.derivation,
       verified: remote.verified,
     };
   }
@@ -634,7 +605,6 @@ export async function inspectUpstream(
     ahead,
     behind,
     changelog: remote.changelog,
-    derivation: remote.derivation,
     verified: remote.verified,
   };
 }
@@ -1537,72 +1507,4 @@ export function createUpstreamWatcher(
       watcher.stop();
     },
   });
-}
-
-/**
- * Deterministic 3-way merge preview for cleanly mergeable diverged forks (works in browsers,
- * Workers, and Node with zero `node:*` imports; mirrors `runDeterministicThreeWayMerge` in `@chronolog/pack`).
- */
-export function previewThreeWayMerge<T>({
-  base = {},
-  ours = {},
-  theirs = {},
-}: {
-  readonly base?: Readonly<Record<string, T>>;
-  readonly ours?: Readonly<Record<string, T>>;
-  readonly theirs?: Readonly<Record<string, T>>;
-} = {}): { clean: boolean; merged: Record<string, T | string>; conflicts: string[] } {
-  const allPaths = [...new Set([...Object.keys(base), ...Object.keys(ours), ...Object.keys(theirs)])].sort();
-  const merged: Record<string, T | string> = {};
-  const conflicts: string[] = [];
-  for (const path of allPaths) {
-    const b = base[path];
-    const o = ours[path];
-    const t = theirs[path];
-    if (o === t) {
-      if (o !== undefined) merged[path] = o;
-      continue;
-    }
-    if (o === b) {
-      if (t !== undefined) merged[path] = t;
-      continue;
-    }
-    if (t === b) {
-      if (o !== undefined) merged[path] = o;
-      continue;
-    }
-    if (typeof b === 'string' && typeof o === 'string' && typeof t === 'string') {
-      const bl = b.split('\n');
-      const ol = o.split('\n');
-      const tl = t.split('\n');
-      const maxLen = Math.max(bl.length, ol.length, tl.length);
-      const out: string[] = [];
-      let conflicted = false;
-      for (let i = 0; i < maxLen; i++) {
-        const bv = bl[i];
-        const ov = ol[i];
-        const tv = tl[i];
-        if (ov === tv) {
-          if (ov !== undefined) out.push(ov);
-        } else if (ov === bv) {
-          if (tv !== undefined) out.push(tv);
-        } else if (tv === bv) {
-          if (ov !== undefined) out.push(ov);
-        } else {
-          conflicted = true;
-          out.push('<<<<<<< ours');
-          if (ov !== undefined) out.push(ov);
-          out.push('=======');
-          if (tv !== undefined) out.push(tv);
-          out.push('>>>>>>> theirs');
-        }
-      }
-      merged[path] = out.join('\n');
-      if (conflicted) conflicts.push(path);
-    } else {
-      conflicts.push(path);
-      if (o !== undefined) merged[path] = o;
-    }
-  }
-  return { clean: conflicts.length === 0, merged, conflicts };
 }

@@ -1,19 +1,6 @@
-// The page Worker's one bridge to Chronolog's demand, trust and previews: `app.demand`,
-// `app.attestation()`, `app.costs()`, the session's `derivationEvidence` and `app.previews`, as
-// methods the page calls (demand-session.ts, previews.ts):
+// The page Worker's bridge for program builds (`builds.*`), which `LogApplicationClient` does
+// not yet expose over the port (builds-session.ts):
 //
-//   demand.observe(target) -> id      a view shows the target (a lease, held here by id)
-//   demand.act(id)                    its user acts on it; resolves once the steps behind it ran
-//   demand.calm(id)                   the user stopped acting; the lease only observes again
-//   demand.release(id)                the view was hidden or closed
-//   demand.verify(target)             the user's Verify: run the target's steps here again now
-//   demand.checkProof(target)         the user's "check the proof": adopt its proofs again here
-//   demand.attestation(target)        how the answers behind the target were obtained; for
-//                                     `{ factId }`, that one result's badge
-//   demand.costs()                    what this session ran and fetched since it opened (numbers)
-//   demand.evidence()                 the overturns and disputes it saw, newest last (at most 64)
-//   previews.list(topic, {author})    the signed previews of a topic (fetches nothing)
-//   previews.read(preview)            one preview's bytes (one bounded node)
 //   builds.key(spec)                  a build's key (Chronolog's `buildKey`)
 //   builds.find(at, key)              the program a build key names here: this device's own build,
 //                                     else one enough trusted signers claimed alike (hex sha256)
@@ -21,56 +8,24 @@
 //   builds.claims(at, key)            who claimed a build of `key`, trusted or not, earliest first:
 //                                     `[{ signerHex, outputRoot, atMs }]` (at most 64)
 //
-// Chronolog's page client serves the same itself (`session.demand`, `session.attestation`, ...);
-// demand-session.ts asks the client first and these only when it lacks a call.
-//
-// A target is `{ topic }` or `{ factId }`, a short name; a build's `at` is `{ topic }`. Each method
-// answers null where the Worker's session lacks the call, so the page stands in and says "unknown"
-// or "unavailable" rather than guessing. All but one are local reads or local work, granted with
-// read access: Verify re-runs steps on this device and folds again if one was wrong.
-//
 // `builds.built` is the one that writes: the session claims the build with this device's next
 // attestations (when it attests in public) and reports a claim it contradicts. So it is
 // granted to the page's own documents only (admin access: the owner's own device, never an app
 // frame or a peer), and only for a key this Worker computed from its spec, in that spec's format.
 
-import type { DemandLease, DemandTarget, LogApplicationSession, LogSession, PreviewAttachment } from '@chronolog/peer-session';
+import type { DemandTarget, LogSession } from '@chronolog/peer-session';
 import type { BuildKey, ProgramBuilds } from './builds-session.ts';
 
 export type { BuildKey, DemandTarget, ProgramBuilds };
 export type BuildSpec = Parameters<BuildKey>[0];
 
-/**
- * The Worker's `app`; an older one lacks some of these.
- */
 export interface WorkerApp {
   session?: Partial<LogSession> | null;
-  previews?: LogApplicationSession['previews'];
-  demand?: LogApplicationSession['demand'];
   programBuilds?: (topic: string) => ProgramBuilds | Promise<ProgramBuilds>;
-  attestation?: (topic?: string) => unknown;
-  costs?: () => unknown;
-  derivationEvidence?: unknown;
 }
 
 export interface DemandExtensionsOptions {
   buildKey?: BuildKey | null;
-}
-
-const EVIDENCE_KEPT = 64;
-
-/** A target the session accepts: `{ topic }` or `{ factId }`, a short name, else null. */
-function targetOf(raw: unknown): DemandTarget | null {
-  if (!raw || typeof raw !== 'object') return null;
-  const given = raw as Record<string, unknown>;
-  const out: { topic?: string; factId?: string } = {};
-  for (const key of ['topic', 'factId'] as const) {
-    const value = given[key];
-    if (value === undefined || value === null) continue;
-    if (typeof value !== 'string' || !value || value.length > 200) return null;
-    out[key] = value;
-  }
-  return out;
 }
 
 const BUILD_FORMAT_PREFIX = 'chronolog-build/';
@@ -80,9 +35,7 @@ const KEYS_KEPT = 4096;
 const CLAIMS_KEPT = 64;
 const plainObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-/**
- * A build spec Chronolog's `buildKey` takes (`{ format, source, profile, limits }`), else null.
- */
+/** A build spec Chronolog's `buildKey` takes (`{ format, source, profile, limits }`), else null. */
 function buildSpecOf(raw: unknown): BuildSpec | null {
   if (!plainObject(raw) || typeof raw.format !== 'string' || !raw.format.startsWith(BUILD_FORMAT_PREFIX) || raw.format.length > 200) return null;
   if (typeof raw.source !== 'string' || !HEX64.test(raw.source) || !plainObject(raw.profile) || !plainObject(raw.limits)) return null;
@@ -96,17 +49,16 @@ function buildSpecOf(raw: unknown): BuildSpec | null {
 }
 
 /** The topic that a build is taken or claimed for. */
-const buildTopicOf = (raw: unknown): string | null => targetOf(raw)?.topic ?? null;
+function buildTopicOf(raw: unknown): string | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const topic = (raw as { topic?: unknown }).topic;
+  return typeof topic === 'string' && topic.length > 0 && topic.length <= 200 ? topic : null;
+}
 
 const failure = (code: string) => Object.assign(new Error(code), { code });
+const targetError = () => failure('DEMAND_TARGET');
 // Chronolog's own `buildKey`, loaded with the kernel the first time a page asks for a key
 const kernelBuildKey = async () => (await import('@chronolog/peer-session/kernel')).buildKey;
-
-const targetError = () => Object.assign(new Error('DEMAND_TARGET'), { code: 'DEMAND_TARGET' });
-// Numbers only: a snapshot's `since` does not cross the port
-const plainCosts = (costs: unknown): Record<string, number | null> | null => (costs && typeof costs === 'object'
-  ? Object.fromEntries(Object.entries(costs).filter((entry): entry is [string, number | null] => typeof entry[1] === 'number' || entry[1] === null))
-  : null);
 
 /**
  * `{ methods, access }` for `serveLogApplication`'s extensions, over the Worker's `app`.
@@ -129,72 +81,7 @@ export function demandExtensions(app: WorkerApp | null | undefined, { buildKey =
     builds.set(topic, next);
     return next;
   };
-  const demand = () => app?.demand ?? session()?.demand ?? null;
-  const leases = new Map<string, DemandLease>();
-  let next = 0;
-  const lease = (id: string): DemandLease => {
-    const held = leases.get(id);
-    if (!held) throw Object.assign(new Error('DEMAND_LEASE_UNKNOWN'), { code: 'DEMAND_LEASE_UNKNOWN' });
-    return held;
-  };
   const methods = {
-    'previews.list': (topic: unknown, options: { author?: unknown } | null = {}) =>
-      typeof app?.previews?.list === 'function' ? app.previews.list(String(topic), options?.author ? { author: String(options.author) } : {}).map(p => ({ ...p })) : [],
-    'previews.read': (preview: PreviewAttachment) => (typeof app?.previews?.read === 'function' ? app.previews.read(preview) : null),
-    'demand.observe': (raw: unknown) => {
-      const target = targetOf(raw);
-      if (!target || !Object.keys(target).length) throw targetError();
-      const held = demand();
-      if (typeof held?.observe !== 'function') return null;
-      const id = 'lease-' + (++next);
-      leases.set(id, held.observe(target));
-      return id;
-    },
-    'demand.act': async (id: string) => { await lease(id).act(); return true; },
-    'demand.calm': (id: string) => { lease(id).observe(); return true; },
-    'demand.release': (id: string) => { leases.get(id)?.release(); leases.delete(id); return true; },
-    // The user's explicit check; no target: the whole log
-    'demand.verify': async (raw: unknown = null) => {
-      const target = raw === null ? {} : targetOf(raw);
-      if (target === null) throw targetError();
-      const held = demand();
-      if (typeof held?.verify === 'function') return held.verify(target);
-      const current = session();
-      if (typeof current?.verify === 'function') return current.verify(target);
-      return null;
-    },
-    'demand.attestation': (raw: unknown = null) => {
-      const target = raw === null ? {} : targetOf(raw);
-      if (target === null) throw targetError();
-      const current = session();
-      if (target.factId !== undefined) {
-        if (typeof current?.factAttestation === 'function') return current.factAttestation(target.factId) ?? null;
-        return null;
-      }
-      // The session takes a target; an older application takes a topic name
-      if (typeof current?.attestation === 'function') return current.attestation(target);
-      if (typeof app?.attestation === 'function') return app.attestation(target.topic);
-      return null;
-    },
-    'demand.checkProof': async (raw: unknown = null) => {
-      const target = raw === null ? {} : targetOf(raw);
-      if (target === null) throw targetError();
-      const held = demand();
-      if (typeof held?.checkProof === 'function') return held.checkProof(target);
-      const current = session();
-      if (typeof current?.checkProofs === 'function') return current.checkProofs(target);
-      return null;
-    },
-    'demand.costs': () => {
-      if (typeof app?.costs === 'function') return plainCosts(app.costs());
-      const current = session();
-      if (typeof current?.costs === 'function') return plainCosts(current.costs());
-      return null;
-    },
-    'demand.evidence': () => {
-      const list = session()?.derivationEvidence ?? app?.derivationEvidence;
-      return Array.isArray(list) ? list.slice(-EVIDENCE_KEPT) : null;
-    },
     'builds.key': async (raw: unknown) => {
       const spec = buildSpecOf(raw);
       if (!spec) throw failure('BUILD_SPEC_INVALID');

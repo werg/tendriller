@@ -99,13 +99,11 @@ export async function removeAccount(
 
 /**
  * Remove one device. The last one of somebody else's account removes the person (`removeAccount`).
- * `_views` is kept for caller compatibility; Chronolog 0.4.0 has no exported view signers.
  */
 export async function removeDevice(
   app: LogApplicationSession,
   publicKey: string,
   self?: string | null,
-  _views: readonly string[] = [],
 ): Promise<void> {
   const accountId = app.members().find(m => m.principalHex === publicKey)?.accountId;
   if (accountId && keepsOut(app, accountId, self) && !app.members().some(m => m.accountId === accountId && m.principalHex !== publicKey)) {

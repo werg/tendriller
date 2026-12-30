@@ -138,7 +138,7 @@ async function countServiceCalls(id: string) {
     const calls: Record<string, number> = {};
     const undo: (() => void)[] = [];
     for (const target of [host, host.service]) {
-      for (const name of ['boot', 'pullAfter', 'fetchLockbox', 'listLockboxes', 'lockboxPresence', 'storeLockboxes', 'submitAuthorityFact', 'readExportedView', 'publishExportedView', 'authorityRegisters', 'proveGroupEpoch']) {
+      for (const name of ['boot', 'pullAfter', 'fetchLockbox', 'listLockboxes', 'lockboxPresence', 'storeLockboxes', 'submitAuthorityFact', 'authorityRegisters', 'proveGroupEpoch']) {
         const original = target[name];
         if (typeof original !== 'function' || Object.hasOwn(target, name)) continue;
         target[name] = (...args: unknown[]) => { calls[name] = (calls[name] ?? 0) + 1; return (original as (...a: unknown[]) => unknown).apply(target, args); };

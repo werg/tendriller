@@ -52,14 +52,11 @@ function candidateWasmOsDirs({ root = process.env.TENDRIL_SANDBOX_ROOT, workspac
   return [...new Set(dirs)];
 }
 
-/** Resolve a module file inside a `@chronolog/wasm-os` directory across both `dist/*.js` (0.16+) and `src/*.mjs` (0.15). */
+/** Resolve a module file inside a `@chronolog/wasm-os` directory (`dist/*.js`). */
 export function wasmOsModulePath(dir: string, file: string): string | null {
   const stem = file.replace(/\.(?:m?js|ts)$/u, '');
-  for (const rel of [`dist/${stem}.js`, `dist/${stem}.mjs`, `src/${stem}.mjs`, `src/${stem}.js`]) {
-    const full = join(dir, rel);
-    if (existsSync(full)) return full;
-  }
-  return null;
+  const full = join(dir, 'dist', `${stem}.js`);
+  return existsSync(full) ? full : null;
 }
 
 export function resolveWasmOsDir(options: WasmOsLocatorOptions = {}): string {

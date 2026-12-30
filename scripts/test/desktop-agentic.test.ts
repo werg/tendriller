@@ -29,7 +29,6 @@ test('desktopSnapshot, desktopOpenApp, desktopDrawExcalidraw and desktopInstallA
           openWindows: [{ id: 'win-excalidraw-1', kind: 'gui', appName: 'excalidraw', title: 'Excalidraw', pointCount: 0 }],
           installedPackages: [],
           registeredApps: [],
-          forkCount: 0,
         };
       }
       if (topic === 'wm' && req.query === 'wm') {

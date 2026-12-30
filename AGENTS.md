@@ -84,9 +84,9 @@ Keep the host application-neutral:
 - `tools/` consumes built public artifacts only.
 - `docs/tutorial/` is the public starter workspace; never import it into `server/` or `runtime/`.
 
-### Release changelog, sunsetting & deploy broadcasts
+### Release changelog & deploy broadcasts
 
-Tendriller compiles `releases/entries/<YYYY-MM-DD>-<slug>.json` during `npm run build` into `docs/CHANGELOG.md` and `server/src/release-changelog.json`. Add entries ONLY for major features, security advisories, deprecations (with `sunset_at`), or breaking removals; automated deploy broadcasts target `audiences: ["agents", "mcp"]` only. Run `npm run build` after adding an entry.
+Tendriller compiles `releases/entries/<YYYY-MM-DD>-<slug>.json` during `npm run build` into `docs/CHANGELOG.md` and `server/src/release-changelog.json`. Add entries ONLY for major features, security advisories, or breaking removals; automated deploy broadcasts target `audiences: ["agents", "mcp"]` only. Run `npm run build` after adding an entry.
 
 ## Subagent model selection
 

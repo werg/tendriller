@@ -517,4 +517,45 @@ describe("Cloud Agents (pi-durable)", () => {
       await app.close();
     }
   });
+
+  it("validateBaseUrl rejects private, loopback, CGNAT, ULA, link-local, unspecified and IPv4-mapped IPv6 hosts", async () => {
+    const { validateBaseUrl } = await import("../src/cloud-agents/types");
+    expect(validateBaseUrl("")).toBeNull();
+    expect(validateBaseUrl("https://api.example.com/v1/")).toBe("https://api.example.com/v1");
+    expect(validateBaseUrl("https://[2001:4860:4860::8888]/v1")).toBe("https://[2001:4860:4860::8888]/v1");
+    for (const bad of [
+      "http://api.example.com",
+      "https://user:pass@api.example.com",
+      "https://localhost/v1",
+      "https://localhost./v1",
+      "https://sub.localhost/v1",
+      "https://0.0.0.0/v1",
+      "https://0.1.2.3/v1",
+      "https://127.0.0.1/v1",
+      "https://10.0.0.1/v1",
+      "https://100.64.0.1/v1",
+      "https://100.127.255.254/v1",
+      "https://169.254.169.254/latest/meta-data",
+      "https://172.16.0.1/v1",
+      "https://192.168.1.1/v1",
+      "https://[::]/v1",
+      "https://[::1]/v1",
+      "https://[0:0:0:0:0:0:0:0]/v1",
+      "https://[fc00::1]/v1",
+      "https://[fd12:3456:789a::1]/v1",
+      "https://[fe80::1]/v1",
+      "https://[febf::1]/v1",
+      "https://[::ffff:127.0.0.1]/v1",
+      "https://[::ffff:169.254.169.254]/v1",
+      "https://[::ffff:10.0.0.1]/v1",
+      "https://[::ffff:100.64.0.1]/v1",
+      "https://[::ffff:0.0.0.1]/v1",
+      "https://[::ffff:7f00:1]/v1",
+    ]) {
+      expect(() => validateBaseUrl(bad), bad).toThrow();
+    }
+    // Public IPv4-mapped IPv6 and public 100.x outside 100.64.0.0/10 remain allowed
+    expect(validateBaseUrl("https://100.63.255.255/v1")).toBe("https://100.63.255.255/v1");
+    expect(validateBaseUrl("https://100.128.0.1/v1")).toBe("https://100.128.0.1/v1");
+  });
 });

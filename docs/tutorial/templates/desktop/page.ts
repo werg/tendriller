@@ -55,7 +55,6 @@ import { readPoint, record as pointsOf, type PointSession } from './shared-point
 import { addWindowMenuItem, openMenu, refreshWindowMenus, windowCommands, windowMenuButton } from './window-menu.ts';
 import { arrivalNotice, arrivalPlace, windowInUse } from './stage-arrivals.ts';
 import { deepLinkUrl, parseDeepLink } from '@tendriller/kit/helpers/deep-link';
-import { osUpdateAvailable, mountOsUpdate } from './os-update.ts';
 import { hostDock } from './page-options.ts';
 import { createLaunchQueue } from './launch-queue.ts';
 import { hasAccount, mayAuthor, showSignIn } from './visitor-access.ts';
@@ -557,10 +556,6 @@ const boot = async () => {
   let mountNameHome!: Runtime['mountNameHome'];
   let mountProcessScrubber!: Runtime['mountProcessScrubber'];
   let roomFullNotified = false;
-  // An administrator sees when the log's OS is older than the image this page ships.
-  let osUpdate = false;
-  // …shown as the status bar's "OS update" button, whose popover says what updating does (os-update.ts)
-  const osUpdateUi = mountOsUpdate({ button: $('sb-os-update'), pop: $('os-update-pop') });
   let publicWorkspace = false;
   let anonymousWrite = false;
   let pageAccess: string | null = null;
@@ -2084,7 +2079,7 @@ const boot = async () => {
               applicationId: configuration?.applicationId ?? 'private-os',
               content: session?.content,
               query: (topic: Parameters<DesktopBranch['query']>[0], input: Parameters<DesktopBranch['query']>[1]) =>
-                (topic === 'source' || topic === 'source/desktop' || topic === '$publications') && session
+                (topic === 'source' || topic === '$publications') && session
                   ? session.query(topic, input)
                   : branch.query(topic, input),
             }) as unknown as ExplorerSession;
@@ -2470,7 +2465,6 @@ const boot = async () => {
     // status bar keeps no scope switch. Who you are shows in the session popover; the status bar
     // keeps no other standing text.
     showSignIn(statusEl, { url: signed ? null : signInUrl, writer: canWrite() });
-    osUpdateUi.set(osUpdate);
     // Pi runs as soon as the machine has it, signed out too (a private sandbox process)
     const noPi = !snapshot.wm?.apps?.pi;
     for (const launch of [$('open-pi'), ...document.querySelectorAll('[data-quick-exp="pi"]')]) {
@@ -3925,10 +3919,6 @@ const boot = async () => {
         egress?.setOwner(myPrincipal());
         administrator = Boolean(admission?.administrator);
         welcomeCopy?.syncRole();
-        if (!administrator) osUpdate = false;
-        else void osUpdateAvailable(session).then(available => {
-          if (available !== osUpdate) { osUpdate = available; renderStatus(); }
-        }).catch(warnOn('Checking for OS updates'));
         rebasing.update(admission ?? null);
         publicWorkspace = Boolean(admission?.canOpenAccess);
         if (publicWorkspace && accountHolder() && !cloudChecked) {

@@ -12,7 +12,7 @@
 // a page takes another account's private files only by sending them.
 //
 //   node scripts/bench/desktop-create.ts [--root DIR] [--pages 3] [--accounts 1] [--access private]
-//     [--no-official-template] [--out FILE] [--max-page-bytes N] [--legacy-setup]
+//     [--no-official-template] [--out FILE] [--max-page-bytes N]
 //
 // The run fails when a page after the first sent more than --max-page-bytes request bytes
 // (default MAX_LATER_PAGE_BYTES).
@@ -87,7 +87,6 @@ const { values } = parseArgs({
     accounts: { type: 'string', default: '1' },
     access: { type: 'string', default: 'private' },
     'official-template': { type: 'boolean', default: true },
-    'legacy-setup': { type: 'boolean' },
   },
   allowNegative: true,
 });
@@ -132,7 +131,7 @@ try {
     pages,
     log,
     tracePreload,
-    combinedDesktopSetup: !values['legacy-setup'],
+    combinedDesktopSetup: true,
     aroundPage: async (slug, service, work) => {
       const hostLog = createHostLog(service);
       const trace = join(directory, `trace-${slug}.jsonl`);
@@ -202,23 +201,21 @@ try {
     process.exitCode = 1;
     console.error(`Pages after the first sent more than ${limit} bytes: ${over.map((p) => `${p.slug} ${p.requestBytes}`).join(', ')}`);
   }
-  if (!values['legacy-setup']) {
-    if (official && values.access === 'private') {
-      const failures = desktopRequestFailures(result.pages);
-      if (failures.length) {
-        process.exitCode = 1;
-        console.error(`Expected at most ${MAX_DESKTOP_REQUESTS} requests per private Desktop: ${failures.map((p) => p.slug + ' ' + p.requests).join(', ')}`);
-      }
-    }
-    const redundant = result.pages.filter((p) => p.ownerOpens !== 1 || p.publicationLogProbes !== 0 || p.separateOsServiceBinds !== 0);
-    if (redundant.length > 0) {
+  if (official && values.access === 'private') {
+    const failures = desktopRequestFailures(result.pages);
+    if (failures.length) {
       process.exitCode = 1;
-      console.error(
-        `Expected one owner open, zero publication log probes and zero separate OS service binds: ${redundant
-          .map((p) => `${p.slug} had ${p.ownerOpens} opens, ${p.publicationLogProbes} probes and ${p.separateOsServiceBinds} service binds`)
-          .join(', ')}`,
-      );
+      console.error(`Expected at most ${MAX_DESKTOP_REQUESTS} requests per private Desktop: ${failures.map((p) => p.slug + ' ' + p.requests).join(', ')}`);
     }
+  }
+  const redundant = result.pages.filter((p) => p.ownerOpens !== 1 || p.publicationLogProbes !== 0 || p.separateOsServiceBinds !== 0);
+  if (redundant.length > 0) {
+    process.exitCode = 1;
+    console.error(
+      `Expected one owner open, zero publication log probes and zero separate OS service binds: ${redundant
+        .map((p) => `${p.slug} had ${p.ownerOpens} opens, ${p.publicationLogProbes} probes and ${p.separateOsServiceBinds} service binds`)
+        .join(', ')}`,
+    );
   }
 } finally {
   await mkdir(resolve(outPath, '..'), { recursive: true });

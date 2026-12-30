@@ -984,7 +984,10 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           broadcasts: {
             latestSeq: feed.latest_seq,
             issuer: feed.issuer,
-            active: feed.broadcasts,
+            activeCount: feed.broadcasts.length,
+            active: feed.broadcasts.slice(-10).map(({ payload: { id, seq, kind, severity, title, summary, created_at } }) => ({
+              id, seq, kind, severity, title, summary, created_at,
+            })),
           },
         }));
       }

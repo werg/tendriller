@@ -108,7 +108,7 @@ it('Home\'s list names whom Home itself lets in, and a page that follows it take
   const annHome = await home.join(ann), benHome = await home.join(ben);
   await home.app.grant({ subject: `acct:${ben.accountId}`, role: 'writer', target: 'page' });
   // Mark Home as followed and let its signers sign the authority state so members can show seats
-  await publishHomeDelegation(home.app, [{ accountId: account, role: 'admin' }, { accountId: ann.accountId, role: 'writer' }, { accountId: ben.accountId, role: 'writer' }]);
+  await publishHomeDelegation(home.app);
   await vi.waitFor(async () => {
     await home.app.sync();
     await annHome.app.sync();
@@ -159,7 +159,7 @@ it('Home\'s list names whom Home itself lets in, and a page that follows it take
   const grants = homeDelegationGrants(homeRoster(home.app));
   expect(grants.map(g => [g.accountId, g.role]).sort()).toEqual([[account, 'admin'], [ben.accountId, 'writer']].sort());
   await home.app.removePerson(ann.accountId);
-  await publishHomeDelegation(home.app, grants);
+  await publishHomeDelegation(home.app);
   const stopHearing = app.hearFrom(home.app);
   try {
     await vi.waitFor(async () => {

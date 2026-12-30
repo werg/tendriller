@@ -1034,16 +1034,6 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     return { sha: gitObjectSha('commit', raw), raw, treeRef: tree.ref, files: tree.files, bytes: tree.bytes };
   }
 
-  /**
-   * The commit a publication of `ref` would build: a release on the page log names no derivation,
-   * so `derivation` is null and the build is not re-derivable (`verifiable: false`).
-   */
-  async function derivation(options: { readonly ref?: string } = {}): ReturnType<SourceRepo['derivation']> {
-    const commit = await commitOf(options.ref ?? null);
-    if (!commit) throw failure('source_ref_not_found', `This page's source has no commit at ${options.ref ?? 'its default branch'}.`);
-    return { commitSha: commit.sha, treeHash: commit.treeHash, derivation: null, verifiable: false };
-  }
-
   /** The page log's published branches, with each branch's private release (on a private page) beside its public one. */
   async function logBranches() {
     const listed = await ownerCall('branches.list');
@@ -1075,13 +1065,12 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     release: { readonly treeRoot?: string } | undefined,
     privateRelease: { readonly group: string; readonly entry: PrivateReleaseEntry } | undefined,
   ): SourcePublished | null => privateRelease
-    ? { branch: name, revision: privateRelease.entry.revision ?? 0, treeRoot: privateRelease.entry.current.treeRoot ?? null, derivation: null, visibility: 'private', group: privateRelease.group }
-    : release?.treeRoot ? { branch: name, treeRoot: release.treeRoot, derivation: null, visibility: 'public' } : null;
+    ? { branch: name, revision: privateRelease.entry.revision ?? 0, treeRoot: privateRelease.entry.current.treeRoot ?? null, visibility: 'private', group: privateRelease.group }
+    : release?.treeRoot ? { branch: name, treeRoot: release.treeRoot, visibility: 'public' } : null;
 
   /**
    * The published release of `branch` (default: the page's default branch) beside `ref`'s head:
-   * a public release, or the branch's private release on a private page. Releases on the page log
-   * name no derivation, so `source` and `drift` are null (`reason: 'no_derivation'`).
+   * a public release, or the branch's private release on a private page.
    */
   async function publication({ ref, branch }: { readonly ref?: string; readonly branch?: string } = {}): Promise<SourcePublication> {
     const { listed, privateReleases } = await logBranches();
@@ -1089,8 +1078,7 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     const commit = await commitOf(ref ?? (branch ? `refs/heads/${branch}` : null));
     const head = commit ? { commitSha: commit.sha, treeHash: commit.treeHash } : null;
     const published = logPublished(resolvedBranch, listed.branches.find(b => b.name === resolvedBranch), privateReleases.get(resolvedBranch));
-    if (!published) return { branch: resolvedBranch, published: null, head, source: null, drift: head !== null };
-    return { branch: resolvedBranch, published, head, source: null, drift: null, reason: 'no_derivation' };
+    return { branch: resolvedBranch, published, head, drift: published ? null : head !== null };
   }
 
   async function readApproval(): Promise<SourceApprovalStatus> {
@@ -1159,8 +1147,6 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
   const repo: SourceRepo = {
     get privateLog() { return meta?.privateLog === true; },
     isPrivateLog,
-    /** The CAS a build is recorded in: none, a release on the page log names no derivation. */
-    buildCas: async () => null,
     init,
     isInitialized: isBound,
     repositories: async () => (await sourceMeta()).repositories,
@@ -1262,7 +1248,6 @@ export function createSourceRepo(session: SourceSession, { topic = SOURCE_TOPIC 
     resolve: async (ref, { peel = false } = {}) => (await query({ kind: 'resolve', ref: ref ?? null, ...(peel ? { peel: true } : {}) }))?.sha ?? null,
     getCommit: commitOf,
     getTag: tagOf,
-    derivation,
     publication,
     /** Published branches and their policies (the log's releases, routes and read rules) beside the source branch heads. */
     async branches() {

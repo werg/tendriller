@@ -25,10 +25,6 @@ function ensureSchema(db) {
       updated_at INTEGER NOT NULL
     );
   \`);
-  const def = rowsToObjects(db.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'home_links'"))[0]?.sql ?? '';
-  if (def && !def.includes('created_by')) {
-    db.exec("ALTER TABLE home_links ADD COLUMN created_by TEXT NOT NULL DEFAULT ''");
-  }
 }
 
 function validUrlAndOrigin(url, origin) {
