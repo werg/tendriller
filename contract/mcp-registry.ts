@@ -8,6 +8,11 @@
 
 /** Human-readable titles for every canonical Tendriller MCP tool (required by connector directories). */
 export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
+  // A line of shell, with `tendril` as one of its commands
+  read: 'Read with commands',
+  change: 'Change with commands',
+  manage: 'Manage with commands',
+
   // Discovery, profile & account lifecycle
   tendril_guide: 'Read Tendriller documentation',
   get_broadcasts: 'Read service notices',

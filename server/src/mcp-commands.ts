@@ -1,0 +1,171 @@
+// The command tools of hosted MCP: `read`, `change` and `manage` take a line of shell. What the page's shell runs goes
+// to the page, and each `tendril` command between calls the tool behind it (contract/tendril-commands.ts)
+// as a call of that tool would, with the same scopes, rights and limits. Folder and variables go on from one part of
+// the line to the next.
+import { shellSteps, ShellLineError, type ShellPart, type ShellStep } from '../../contract/shell-line.ts';
+import { commandCall, CommandError, commandHelp, type CommandKind } from '../../contract/tendril-commands.ts';
+import { HttpError, isPlainObject } from './http.ts';
+
+/** Commands that each tool runs. A changing tool reads too, since a line often does both. */
+const RUNS: Readonly<Record<CommandKind, readonly CommandKind[]>> = { read: ['read'], change: ['read', 'change'], manage: ['read', 'manage'] };
+export const COMMAND_TOOLS: ReadonlySet<string> = new Set(Object.keys(RUNS));
+
+/** More than this of an answer is cut: an assistant reads all it is sent. */
+const OUTPUT_LIMIT = 60_000;
+/** Commands of one line, each of which is a call. */
+const STEP_LIMIT = 24;
+
+export const MAX_LINE = 256 * 1024;
+
+/** A line that ran in a page's own shell. */
+export interface ShellRun {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  /** The folder it ended in, where the next command goes on. */
+  readonly cwd: string;
+  /** Whether it changes something on the page, and the files among that. */
+  readonly changes: boolean;
+  readonly files: readonly string[];
+  /** Whether that change was kept. */
+  readonly kept: boolean;
+}
+
+/** Said where a server cannot run a page's shell. */
+export const NO_SHELL = 'This server runs no page’s shell, only tendril commands (`tendril help`). Run the line on a device of the page: `tendril os exec` with the CLI, or a terminal on the page.';
+
+export interface CommandHost {
+  /** The page of the call: its id and application id, or null for a call that named none. */
+  readonly page: { readonly pageId: string; readonly applicationId: string } | null;
+  schemaOf(tool: string): { readonly properties: object; readonly required?: readonly string[] } | null;
+  /** Call a tool of the table; an error it answers is thrown. */
+  call(tool: string, args: Record<string, unknown>): Promise<{ readonly value: unknown; readonly text: string | null }>;
+  /** Run a line in the shell of the page. */
+  shell(input: { readonly cmd: string; readonly cwd?: string | undefined; readonly stdin?: string | undefined; readonly keep: boolean }): Promise<ShellRun>;
+}
+
+export interface CommandLineResult {
+  readonly exitCode: number;
+  readonly stdout: string;
+  readonly stderr: string;
+  /** Where the next line may go on. */
+  readonly cwd?: string;
+  /** Files of the page that the line changed. */
+  readonly files?: readonly string[];
+}
+
+const RS = '\u001e', MARK = `${RS}tendril-state${RS}`;
+/** Variables that each run has anew. */
+const FRESH = /^declare -\S+ (?:CHRONOLOG_\w+|BASH_\w+|CONFIG_SITE|PWD|UID|USER)=.*$/gmu;
+
+/** `text`, after which the shell says how it ended and what it knows. */
+const tellState = (text: string): string => `${text}\n__tendril=$?; printf '%s' '${MARK}'; declare -p; declare -f; exit $__tendril`;
+
+/** What a tool answered, as a command prints it. */
+function printed(value: unknown, text: string | null): string {
+  if (text !== null) return text.endsWith('\n') ? text : `${text}\n`;
+  if (isPlainObject(value) && typeof value.content === 'string' && value.encoding !== 'base64') return value.content;
+  return `${typeof value === 'string' ? value : JSON.stringify(value)}\n`;
+}
+
+/** What a page or tool refuses, in words. The limits of the connection itself are its caller's to answer. */
+function refusal(error: unknown): string {
+  if (!(error instanceof HttpError) || error.code === 'rate_limited' || error.code === 'quota_exceeded') throw error;
+  return error.message === error.code ? error.code : `${error.message} (${error.code})`;
+}
+
+/** `stopped`: it did not run, so nothing after it in its pipe does. */
+interface Ran { readonly code: number; readonly out: string; readonly stopped?: true }
+
+const cut = (text: string): string => text.length <= OUTPUT_LIMIT ? text
+  : `${text.slice(0, OUTPUT_LIMIT)}\n… ${text.length - OUTPUT_LIMIT} more characters. Print less, for example with head, grep or jq.\n`;
+
+/** Run `line` for the tool `kind`. What a command refuses is its exit code and its words, as in any shell. */
+export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { readonly line: string; readonly cwd?: string | undefined; readonly stdin?: string | undefined }, host: CommandHost): Promise<CommandLineResult> {
+  let steps: ShellStep[];
+  try { steps = shellSteps(line); }
+  catch (error) {
+    if (error instanceof ShellLineError) return { exitCode: 2, stdout: '', stderr: `${error.message}\n` };
+    throw error;
+  }
+  if (steps.length > STEP_LIMIT) return { exitCode: 2, stdout: '', stderr: `The line has ${steps.length} steps, and may have ${STEP_LIMIT}. Send it in parts.\n` };
+  const files = new Set<string>(), several = steps.length > 1 || steps[0]!.parts.length > 1;
+  let code = 0, stdout = '', stderr = '', folder = cwd, state = '', ended = false, unkept = false;
+
+  const inShell = async (text: string, input: string | null, last: boolean, alone: boolean): Promise<Ran> => {
+    const cmd = `${state}${state || code !== 0 ? `(exit ${code})\n` : ''}${several && !last ? tellState(text) : text}`;
+    let ran: ShellRun;
+    try { ran = await host.shell({ cmd, cwd: folder, ...(input === null ? {} : { stdin: input }), keep: kind === 'change' }); }
+    catch (error) {
+      stderr += `${refusal(error)}\n`;
+      return { code: 126, out: '', stopped: true };
+    }
+    if (ran.changes && !ran.kept) unkept = true;
+    if (ran.kept) for (const file of ran.files) files.add(file);
+    folder = ran.cwd;
+    stderr += ran.stderr;
+    let out = ran.stdout;
+    if (several && !last) {
+      const at = out.lastIndexOf(MARK);
+      // `exit` ends the line, but in a pipe only its own part
+      if (at < 0) ended = alone;
+      else {
+        state = `${out.slice(at + MARK.length).replace(FRESH, '').replace(/^declare \S+ __tendril=.*$/mu, '').replace(/\n{2,}/gu, '\n').trim()}\n`;
+        out = out.slice(0, at);
+      }
+    }
+    return { code: ran.exitCode, out };
+  };
+
+  const runTendril = async (part: Extract<ShellPart, { kind: 'tendril' }>, input: string | null): Promise<Ran> => {
+    const said = (exit: number, words: string): Ran => {
+      if (part.errors === 'join') return { code: exit, out: `${words}\n` };
+      if (part.errors === 'show') stderr += `${words}\n`;
+      return { code: exit, out: '' };
+    };
+    let words = part.words.map(({ text }) => text ?? '');
+    if (part.words.some(({ text }) => text === null)) {
+      let ran: ShellRun;
+      try { ran = await host.shell({ cmd: `${state}printf '%s${RS}' ${part.words.map(({ raw }) => raw).join(' ')}`, cwd: folder, keep: false }); }
+      catch (error) { return { ...said(126, refusal(error)), stopped: true }; }
+      if (ran.exitCode !== 0) return said(ran.exitCode, ran.stderr.trimEnd());
+      stderr += ran.stderr;
+      words = ran.stdout.split(RS).slice(0, -1);
+    }
+    const helps = words[0] === 'help' || words.length === 0 ? words.slice(1) : words.some(word => word === '--help' || word === '-h') ? words.filter(word => !word.startsWith('-')) : null;
+    if (helps !== null) return { code: 0, out: `${commandHelp(helps, tool => host.schemaOf(tool))}\n` };
+    try {
+      const { tool, args } = commandCall(words, {
+        stdin: input, pageId: host.page?.pageId ?? null, applicationId: host.page?.applicationId ?? null,
+        runs: RUNS[kind], schemaOf: tool => host.schemaOf(tool), newId: () => `mcp.${crypto.randomUUID()}`,
+      });
+      const { value, text } = await host.call(tool, args);
+      return { code: 0, out: printed(value, text) };
+    } catch (error) {
+      if (error instanceof CommandError) return said(2, `tendril: ${error.message}`);
+      return said(1, `tendril: ${refusal(error)}`);
+    }
+  };
+
+  for (const [index, { when, parts }] of steps.entries()) {
+    if (ended) break;
+    if (when === 'ok' && code !== 0 || when === 'failed' && code === 0) continue;
+    let piped: string | null = index === 0 ? stdin ?? null : null, exit = 0;
+    for (const [at, part] of parts.entries()) {
+      const step = part.kind === 'tendril' ? await runTendril(part, piped) : await inShell(part.text, piped, index === steps.length - 1 && at === parts.length - 1, parts.length === 1);
+      piped = step.out;
+      exit = step.code;
+      if (step.stopped) break;
+    }
+    code = exit;
+    stdout += piped ?? '';
+  }
+  if (/tendril: (?:command )?not found/u.test(stderr)) {
+    stderr += 'tendril runs only at the top level of the line: not in a loop, a function, ( ), $( ) or a script. Pipe into it, or send one line for each.\n';
+  }
+  if (unkept) {
+    stderr += `Nothing on the page was changed: ${kind === 'read' ? 'this tool only reads' : 'this tool keeps no changes to files'}. Send the line with the change tool to keep what it writes.\n`;
+    if (code === 0) code = 1;
+  }
+  return { exitCode: code, stdout: cut(stdout), stderr: cut(stderr), ...(folder === undefined ? {} : { cwd: folder }), ...(files.size > 0 ? { files: [...files] } : {}) };
+}
