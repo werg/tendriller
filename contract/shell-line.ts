@@ -2,7 +2,8 @@
 // whoever runs the line (the hosted connector, server/src/mcp-commands.ts). So the line is cut at its top level into
 // what the shell runs, kept word for word, and the `tendril` commands between. Inside a loop, a function or `$(…)`
 // there is nothing to cut: the shell would meet `tendril` there, not find it, and go on as if the command had failed
-// (or, after `!`, as if it had worked). Such a line is refused.
+// (or, after `!`, as if it had worked). Such a line is refused. So is one with a `trap`: each part of the line is a
+// run of the shell by itself, where a trap would fire at the wrong time and be gone at the next part.
 
 /** One word of a `tendril` command: its text, or null where only the shell can say it (`$x`, `*.json`, `~`). */
 export interface ShellWord {
@@ -143,11 +144,11 @@ const runsTendril = ({ stages }: Pipeline, text: string): boolean => stages.some
 
 /**
  * The pipelines of `text` that stand outside every loop, function and group. `hidden`: it has a `tendril` command that
- * is not one of their stages, so that only the shell would meet it.
+ * is not one of their stages, so that only the shell would meet it. `trapped`: it sets a trap outside every `( )`.
  */
-function pipelines(text: string): { readonly lines: Pipeline[]; readonly hidden: boolean } {
+function pipelines(text: string): { readonly lines: Pipeline[]; readonly hidden: boolean; readonly trapped: boolean } {
   const all: Pipeline[] = [];
-  let hidden = false;
+  let hidden = false, trapped = false;
   const nested: string[] = [];
   let line: Pipeline | null = null, before: Pipeline['before'] = '', leads = true, documents: { doc: Heredoc; stage: Stage }[] = [];
   // After a | the pipeline goes on, over newlines and comments, to its next command
@@ -268,6 +269,8 @@ function pipelines(text: string): { readonly lines: Pipeline[]; readonly hidden:
     const end = wordEnd(text, i), word = text.slice(i, end);
     if (leads && word === 'tendril') hidden ||= nested.length > 0 || !isTendril(text.slice(line!.stages.at(-1)!.start, end));
     hidden ||= substitutes(word);
+    // In ( ) a trap ends with its part
+    trapped ||= leads && word === 'trap' && !nested.includes(')');
     if (leads && CLOSES.has(word)) {
       if (nested.at(-1) !== word) throw new ShellLineError(`The line has a ${word} that nothing opens.`);
       nested.pop();
@@ -279,7 +282,7 @@ function pipelines(text: string): { readonly lines: Pipeline[]; readonly hidden:
   if (nested.length > 0) throw new ShellLineError(`The line ends before its ${nested.at(-1)}.`);
   if (piping) throw new ShellLineError('The line ends after a |.');
   endLine(text.length, ';');
-  return { lines: all, hidden };
+  return { lines: all, hidden, trapped };
 }
 
 const isTendril = (text: string): boolean => /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*tendril(?=[\s<>]|$)/u.test(text);
@@ -327,12 +330,15 @@ export function shellSteps(line: string): ShellStep[] {
     if (/(?:^|[;&|\n])\s*tendril\s/u.test(line)) throw error;
     return whole;
   }
-  const { lines, hidden } = parsed;
+  const { lines, hidden, trapped } = parsed;
   if (hidden) {
     throw new ShellLineError('tendril runs only at the top level of the line: not after ! or time, and not in if, a loop, a function, { }, ( ) or $( ). Pipe into it, chain it with && or ||, or send one line for each. Nothing of this line was run.');
   }
   const has = (at: Pipeline): boolean => runsTendril(at, line);
   if (!lines.some(has)) return whole;
+  if (trapped) {
+    throw new ShellLineError('A trap does not go on past a tendril command, so a line has not both. Guard with set -e or &&, or set the trap inside ( ). Nothing of this line was run.');
+  }
   const steps: ShellStep[] = [];
   // Whether a `tendril` command came earlier in this chain of && and ||: from there each command is its own step
   let chain = false, run: Pipeline[] = [];

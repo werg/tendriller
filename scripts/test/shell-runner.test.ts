@@ -228,6 +228,20 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
     [`set -e; ${show} > /tmp/o && ${archive}`, ['describe_application', 'archive_page'], 0],
     // $? in the words of a command is what the one before it came to
     [`${failing}; tendril page releases b$?`, ['page_check', 'page_releases b1'], 0],
+    // A trap would not be there for the next command: refused as it is written, and ends the line where only running it shows one
+    [`trap 'exit 1' ERR; ${failing}; ${archive}`, [], 2],
+    [`${show}; trap cleanup EXIT`, [], 2],
+    [`eval 'trap "exit 1" ERR'; ${failing}; ${archive}`, [], 126],
+    [`command trap 'exit 1' ERR; ${failing}; ${archive}`, [], 126],
+    [`(trap 'echo left' EXIT); ${show}`, ['describe_application'], 0],
+    // PIPESTATUS says what each command of the pipeline before came to, also a tendril one
+    [`${failing} | cat; test \${PIPESTATUS[0]} = 0 && ${archive}`, ['page_check'], 1],
+    [`false | ${show}; tendril page releases b\${PIPESTATUS[0]}\${PIPESTATUS[1]}`, ['describe_application', 'page_releases b10'], 0],
+    [`false | true; ${show} > /tmp/o; tendril page releases b\${PIPESTATUS[*]}`, ['describe_application', 'page_releases b0'], 0],
+    [`false | true || ${show}; true; ${show}; false | true; tendril page releases b\${PIPESTATUS[0]}\${PIPESTATUS[1]}`, ['describe_application', 'page_releases b10'], 0],
+    [`(exit 4) | true && tendril page releases b\${PIPESTATUS[0]}$?`, ['page_releases b40'], 0],
+    [`set -e; ! true; tendril page releases b$?\${PIPESTATUS[0]}; ${show}`, ['page_releases b10', 'describe_application'], 0],
+    [`set -eo pipefail; ${failing} | cat || tendril page releases b\${PIPESTATUS[0]}\${PIPESTATUS[1]}$?`, ['page_check', 'page_releases b101'], 0],
   ];
   const guarded = await ask(...guards.map(([line]) => [['a', line, { line: true }] as const]));
   assert.deepEqual(guarded.map(({ called, exitCode }, i) => [guards[i]![0], called, exitCode]), guards.map(guard => [...guard]), JSON.stringify(guarded));

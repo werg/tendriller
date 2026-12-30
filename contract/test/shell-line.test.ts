@@ -66,6 +66,15 @@ test('a tendril command that only the shell would meet is refused', () => {
   }
 });
 
+test('a line has not both a trap and a tendril command', () => {
+  for (const line of ['trap \'exit 1\' ERR; tendril page check', 'tendril a; trap - EXIT', 'c() { trap x INT; }; tendril a', 'if true; then trap x ERR; fi; tendril a']) {
+    assert.throws(() => shellSteps(line), /trap.*Nothing of this line was run/u, line);
+  }
+  // Without one, or in a ( ) of its own, the line stands
+  assert.deepEqual(say(shellSteps('trap \'rm x\' EXIT; ls')), ['sh<trap \'rm x\' EXIT; ls>']);
+  assert.deepEqual(say(shellSteps('(trap x EXIT; ls); echo trap; tendril a')), ['sh<(trap x EXIT; ls); echo trap>', 'tendril[a]']);
+});
+
 test('what the shell chains into a tendril command is a step of its own, with its here-documents', () => {
   const cases: [string, string[]][] = [
     // errexit ends no line at `false`, which the && takes, and does at `set -e` and `a`

@@ -101,9 +101,10 @@ that it is not sent again.
 
 The rest of the line runs in the page's own Chronolog OS shell, cut out at the line's top level
 (`contract/shell-line.ts`). What a `tendril` command came to holds for the line as in one shell: `&&`, `||`, `$?`,
-`set -e` and `pipefail`, also where its output goes to a file. The shell has no `tendril` of its own, so a line with one
-in `if`, a loop, a function, `( )`, `{ }`, `$( )` or after `!` or `time` is refused before any of it runs. A `trap` does
-not hold from one side of a `tendril` command to the other. `change` keeps what it writes; `read` and `manage` do not. Such a run needs the
+`PIPESTATUS`, `set -e` and `pipefail`, also where its output goes to a file. The shell has no `tendril` of its own, so a
+line with one in `if`, a loop, a function, `( )`, `{ }`, `$( )` or after `!` or `time` is refused before any of it runs.
+So is one with both a `trap` and a `tendril` command, unless the trap is inside `( )`: a trap would not hold from one
+side of such a command to the other. `change` keeps what it writes; `read` and `manage` do not. Such a run needs the
 connection's raw read right, or raw write right to keep anything, as `page_vfs_read` and `page_vfs_write` do.
 
 - **Where it runs:** in a Worker of its own, the `SHELL_RUNNER` binding (`server/src/shell/runner.ts`,
