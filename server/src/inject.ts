@@ -11,6 +11,8 @@ import { RUNTIME_RETRY_SCRIPT } from "./runtime-retry";
 // Start the page Worker, `_tendril/log/page` fetch, and preloaded WASM compilation as soon as
 // `<head>` parses, overlapping them with `tendril.js` download instead of waiting 1-2 s for
 // `tendril.js` to arrive and execute first. `runtime/src/prestart.ts` adopts `__TENDRIL_PRESTART__`.
+// A visitor's first read of the page's log goes out with them. The device notes that it asked: from
+// then on it keeps the log itself, and asks only for what is new.
 // The SDK files of a private page's Worker are asked for at once, in the way its module imports ask,
 // so that those find them in the browser's cache instead of one import after the other.
 const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
@@ -28,7 +30,11 @@ const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `var buf=[],fail=false,onM=function(e){buf.push(e.data)},onE=function(){fail=true};` +
   `w.addEventListener("message",onM);w.addEventListener("error",onE);` +
   `var pl=null;try{if(c.base)pl=new URL("_tendril/log/page",new URL(c.base,location.href)).href}catch(e){}` +
-  `w.postMessage({protocol:"tendriller/prestart",type:"wasm-plan",urls:planUrls,pageLogUrl:pl});` +
+  `var fr=null;try{if(c.base&&c.firstLogRead&&localStorage.getItem("tendril:first-log-read")!==c.firstLogRead){` +
+    `fr=new URL(c.firstLogRead,new URL(c.base,location.href)).href;localStorage.setItem("tendril:first-log-read",c.firstLogRead)}}catch(e){fr=null}` +
+  `w.postMessage({protocol:"tendriller/prestart",type:"wasm-plan",urls:planUrls,pageLogUrl:pl,firstReadUrl:fr});` +
+  `if(fr)fetch(fr,{credentials:"same-origin",cache:"no-store"}).then(function(r){return r.ok?r.arrayBuffer().then(function(a){return{bytes:a,type:r.headers.get("Content-Type")}}):null}).catch(function(){return null}).then(` +
+    `function(d){try{w.postMessage({protocol:"tendriller/prestart",type:"first-read",url:fr,answer:d},d?[d.bytes]:[])}catch(e){}});` +
   `if(pl)fetch(pl,{credentials:"same-origin",cache:"no-store"}).then(function(r){return r.ok?r.json():null}).then(` +
     `function(d){try{w.postMessage({protocol:"tendriller/prestart",type:"page-log",url:pl,data:d})}catch(e){}},` +
     `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"page-log",url:pl,data:null})}catch(e){}});` +
@@ -86,6 +92,8 @@ export type InjectConfig = {
   viewerRole?: import("../../contract/index.ts").Role;
   /** A visitor without an account, on a page open to anyone (false: the page knows who this is). */
   signedOut?: boolean;
+  /** Such a visitor's first read of the page's log, relative to `base` (log-edge.ts `firstLogRead`). */
+  firstLogRead?: string;
   /** Optional default facet id bound to the share/invite link that opened this page. */
   defaultView?: string;
   /** Server-rendered install branding, not part of the runtime configuration. */
@@ -125,6 +133,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     ...(cfg.broadcastLatestSeq ? { broadcastLatestSeq: cfg.broadcastLatestSeq } : {}),
     ...(cfg.viewerRole ? { viewerRole: cfg.viewerRole } : {}),
     ...(cfg.signedOut !== undefined ? { signedOut: cfg.signedOut } : {}),
+    ...(cfg.firstLogRead ? { firstLogRead: cfg.firstLogRead } : {}),
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
     ...(cfg.boot ? { boot: cfg.boot } : {}),
     ...(cfg.paranoia ? { paranoia: cfg.paranoia } : {}),

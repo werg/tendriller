@@ -518,11 +518,12 @@ test('an encrypted page publishes its private release before the public shell th
       },
     }],
   })).outputFiles[0].text;
-  const dir = ownedTempDir('publish-order-');
+  // The code lies beside the page, not in it: a page of that size goes up in more than one batch
+  const dir = ownedTempDir('publish-order-'), codeDir = ownedTempDir('publish-order-code-');
   try {
-    await writeFile(dir + '/publish.mjs', code);
+    await writeFile(codeDir + '/publish.mjs', code);
     await writeFile(dir + '/index.html', '<!doctype html><title>shell</title>');
-    const { publishEncryptedPage } = (await import(pathToFileURL(dir + '/publish.mjs').href)) as {
+    const { publishEncryptedPage } = (await import(pathToFileURL(codeDir + '/publish.mjs').href)) as {
       publishEncryptedPage: (ctx: unknown, opts: unknown) => Promise<unknown>;
     };
     const run = async ({ refusePrivate = false } = {}) => {
@@ -561,6 +562,7 @@ test('an encrypted page publishes its private release before the public shell th
     assert.deepEqual(await run({ refusePrivate: true }), { order: ['host:/log/assets', 'host:/log/assets', 'privatePub.publish'], failure: 'refused' });
   } finally {
     await rm(dir, { recursive: true, force: true });
+    await rm(codeDir, { recursive: true, force: true });
   }
 });
 

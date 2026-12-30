@@ -92,7 +92,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as p from '@chronolog/peer-session';
 import * as log from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createInProcessSandbox } from '@chronolog/peer-session/kernel';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
@@ -129,7 +129,7 @@ export async function openPage(context) {
   else {
     genesis = await log.createLog(host, { creator: identity, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 } });
     const cas = new log.ContentAddressedStore({ store });
-    const setup = new log.LogSession({ logId: genesis.logId, genesis, identity, host, modules: { cas, sandbox: new QuickJsSandbox() } });
+    const setup = new log.LogSession({ logId: genesis.logId, genesis, identity, host, modules: { cas, sandbox: createInProcessSandbox() } });
     await setup.bootFromHost();
     const module = 'cas:sha256-' + await cas.put(new TextEncoder().encode(NOTES_REDUCER), [], 'public');
     if (!(await setup.bindTopic({ topic: 'notes', module, initialState: { notes: [] } })).ok) throw Error('FIXTURE_BIND_FAILED');

@@ -39,7 +39,7 @@ const HEX64 = /^[0-9a-f]{64}$/u;
 
 /**
  * Open the public page at `pageUrl` for reading its source. Options: `fetch` (credentials are
- * always omitted), `store`, `sandbox`, `builtins`, `checkpoints` (as for `openPublicLog`).
+ * always omitted), `store`, `builtins`, `checkpoints` (as for `openPublicLog`).
  * Returns `{ logId, app, session, close() }`; `session` is a read-only source session.
  * `logId`: skip page discovery and open this exact log through the supplied page's log route.
  */

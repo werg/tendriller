@@ -1,7 +1,6 @@
 // Several pages at addresses of their own, each on the in-process host (log-page-host.ts), and the
 // network an anonymous visitor reaches them by.
 import { MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { createSourceRepo } from '../../../contract/source.ts';
 import { admissionExtensions } from '../../../session/log-admission.ts';
 import { sourceExtensions } from '../../../session/log-source.ts';
@@ -45,8 +44,7 @@ export function network() {
     fetch: fetchFn,
     requests,
     hosts,
-    // As a page's Worker gives them: a sandbox for each upstream log opened
-    context: { fetch: fetchFn, builtins, sandbox: () => new QuickJsSandbox({ builtins }) },
+    context: { fetch: fetchFn, builtins },
     set tamper(value: TamperFn | null) { tamper = value; },
     async page(name: string, { privateLog = false }: { privateLog?: boolean } = {}): Promise<NetworkPage> {
       const host = pageHost();

@@ -74,6 +74,22 @@ function links(latency: number) {
   };
 }
 
+/** `app`, whose writes take `ms` more until the log has them. */
+function slowToTake(app: LogApplicationSession, ms: number): LogApplicationSession {
+  if (ms === 0) return app;
+  return new Proxy(app, {
+    get(target, name) {
+      const value = Reflect.get(target, name, target) as unknown;
+      if (name !== 'write') return value;
+      return async (...args: Parameters<LogApplicationSession['write']>) => {
+        const write = await target.write(...args);
+        const materialized: typeof write.materialized = async options => { await pause(ms); return write.materialized(options); };
+        return Object.create(write, { materialized: { value: materialized } }) as typeof write;
+      };
+    },
+  });
+}
+
 async function desktop(t: TestContext, latency = 1) {
   const before = globalThis.Worker;
   Object.assign(globalThis, { Worker: ChannelWorker });
@@ -95,9 +111,9 @@ async function desktop(t: TestContext, latency = 1) {
   await owner.sync();
   await owner.submit({ updates: [update('wm', 'openWindow', { id: 'game', kind: 'canvas', appName: 'life' })] }).then(done => done.materialized());
 
-  /** A page that shows the game, as live-view.ts drives it. */
-  async function page() {
-    const app = await session(), runs = liveRuns({ app: between.of(app), privateBranch: () => Promise.reject(new Error('No private workspace here')) });
+  /** A page that shows the game, as live-view.ts drives it. `logTakes`: how long the log takes for what it writes. */
+  async function page({ logTakes = 0 } = {}) {
+    const app = await session(), runs = liveRuns({ app: slowToTake(between.of(app), logTakes), privateBranch: () => Promise.reject(new Error('No private workspace here')) });
     t.after(() => runs.closeAll());
     let at: RunStep['at'] | null = null, shown: Record<string, unknown> = {}, steps = 0, acted = 0;
     const events: unknown[] = [];
@@ -211,6 +227,21 @@ test("the player's tab is gone right after the pause: whoever watched has it, an
   await cy.open();
   await cy.frame();
   assert.deepEqual([isPaused(cy), cy.shown.alive], [true, 0]);
+});
+
+test('a seal ends though the game goes on and the log takes longer than a tick for it', { timeout: 90_000 }, async t => {
+  const { page } = await desktop(t), ada = await page({ logTakes: 250 });
+  await ada.start();
+  await ada.open();
+  await until('the board goes on', () => ada.at.tick > 3, () => ada.frame());
+  const asked = ada.at.tick;
+  let sealed = false;
+  const sealing = ada.runs.seal({ run: 'run' }).then(() => { sealed = true; });
+  await until('the seal ends', () => sealed, () => ada.frame());
+  await sealing;
+  assert.ok((await ada.live()).tick >= asked, 'what was played is in the log');
+  const after = ada.at.tick;
+  await until('the board goes on again', () => ada.at.tick > after, () => ada.frame());
 });
 
 test('two start the board at the same moment: the log takes one start, and whoever asked for the board plays on a seat beside the other', { timeout: 90_000 }, async t => {

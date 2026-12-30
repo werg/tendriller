@@ -5,9 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { openAccountSession } from '../src/accounts/browsers';
 import { provisionHomeWithSteward } from '../src/steward';
 import { BASE, create, req } from './helpers';
@@ -47,7 +46,7 @@ const jsonOf = async (response: Response) => ({ status: response.status, body: a
 const post = (visit: Visit, path: string, body: unknown) => visit.fetcher(`${visit.origin}/_tendril/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then(jsonOf);
 const client = (visit: Visit) => connectLogService(`${visit.origin}/_tendril/log`, { fetch: visit.fetcher, signals: false });
 type LogOpenOpts = Parameters<typeof LogApplicationSession.open>[0];
-const openLog = (genesis: LogOpenOpts['genesis'], identity: LogOpenOpts['identity'], visit: Visit) => LogApplicationSession.open({ genesis, identity, host: client(visit), store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+const openLog = (genesis: LogOpenOpts['genesis'], identity: LogOpenOpts['identity'], visit: Visit) => LogApplicationSession.open({ genesis, identity, host: client(visit), store: new MemoryBytesStore(), syncIntervalMs: 0 });
 
 /** A page's log made on `first`, with the other browser's device joined. */
 async function logOn(account: string, first: Visit, second: Visit) {

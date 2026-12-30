@@ -12,11 +12,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { openKeyBytes } from '../../contract/key-envelope.ts';
 import { keyringIdentity, recoveryEnrollmentId } from '../../contract/keyring.ts';
 import { LogApplicationSession, MemoryBytesStore as LogMemoryStore, connectLogService, createLog, createLogIdentity } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { bytesToHex } from '@chronolog/peer-session';
 import type { HomeSetup } from '../../contract/home-setup.ts';
 import { createJoinCode, setAgentGrant } from '../src/agents';
@@ -461,8 +460,7 @@ describe('Home Tendril chaos: host-bridge security, provisioning races, lifecycl
     const logHost = connectLogService(pageOrigin + '/_tendril/log', { fetch: fetcher });
     const ownerDevice = createLogIdentity();
     const genesis = await createLog(logHost, { creator: ownerDevice, creatorAccountId: owner.accountId, signers: { devices: [ownerDevice.id] } });
-    const app = await LogApplicationSession.open({ genesis, identity: ownerDevice, host: logHost, store: new LogMemoryStore(), syncIntervalMs: 0,
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+    const app = await LogApplicationSession.open({ genesis, identity: ownerDevice, host: logHost, store: new LogMemoryStore(), syncIntervalMs: 0 });
 
     // Home recovery: a keyring `keyring:recovery` on Home's log; the host keeps account copies of its code
     const api = pageOrigin + '/_tendril/account/recovery-backup';
