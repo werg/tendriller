@@ -593,14 +593,20 @@ describe('a private page that follows its owner’s Home', () => {
     await page.app.sync();
     expect((await publish({ branch: 'alice' })).error).toContain('publish_not_permitted');
 
-    // Withdrawn, the branch counts from 1 again: the number names what has it now
+    // Withdrawn and published again, the numbers go on: each release has its own
     expect(await unpublishPrivateRelease(page.app, { branch: 'main' })).toMatchObject({ unpublished: true });
     await commit('two');
     const two = await publish({ passive: true });
     expect(two.error).toBeNull();
     await commit('three');
     expect((await publish()).value).toMatchObject({ ok: true });
-    expect((await a.tool('page_rollback', { applicationId, revision: 1 })).value).toMatchObject({ from: 1, treeRoot: two.value.treeRoot });
+    const numbered = async () => {
+      const { serving, releases } = (await a.tool('page_releases', { applicationId })).value as { serving: number | null; releases: { revision: number }[] };
+      return [serving, releases.map(release => release.revision)];
+    };
+    expect(await numbered()).toEqual([3, [3, 2, 1]]);
+    expect((await a.tool('page_rollback', { applicationId, revision: 2 })).value).toMatchObject({ from: 2, treeRoot: two.value.treeRoot });
+    expect(await numbered()).toEqual([4, [4, 3, 2, 1]]);
 
     // Taken back while the page was building
     await commit('four');
@@ -720,8 +726,8 @@ describe('a private page that follows its owner’s Home', () => {
       const text = async (path: string) => (await storedFileImmutable(env, p.id, files[path]!.hash, { sha256: files[path]!.hash, expectedBytes: files[path]!.size }))!.text();
       return [Object.keys(files).includes('teaser.txt'), /<title>Launch</u.test(await text('index.html')), (JSON.parse(await text('configuration.json')) as { color?: string }).color];
     };
-    // The shell that preview is opened with, and nothing of its draft beside it: that is in the preview's own release
-    expect(await shared()).toEqual([false, false, 'red']);
+    // The shell that preview is opened with, and nothing of its draft beside it (assets, branding or configuration): that is in the preview's own release
+    expect(await shared()).toEqual([false, false, undefined]);
     expect((await capturePrivateReleases(page.app)).releases.flatMap(release => release.files.map(file => file.path))).toContain('teaser.txt');
 
     // main's first release puts its own shell there, though it declares nothing for everyone: its settings, not the draft's
@@ -731,6 +737,10 @@ describe('a private page that follows its owner’s Home', () => {
     await commit('two', 'main', manifest({ ...declared, configuration: { color: 'green' } }));
     expect((await a.tool('page_publish', { applicationId })).error).toBeNull();
     expect(await shared()).toEqual([true, true, 'green']);
+    // Removing public assets and branding, or changing configuration, updates the shell on main
+    await commit('three', 'main', manifest({ configuration: { color: 'blue' } }));
+    expect((await a.tool('page_publish', { applicationId })).error).toBeNull();
+    expect(await shared()).toEqual([false, false, 'blue']);
     await close(page); await close(home);
   });
 

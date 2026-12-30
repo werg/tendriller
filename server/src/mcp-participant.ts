@@ -629,10 +629,10 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       throw new HttpError(403, 'authorization_revoked');
     }
   };
-  /** Ask again what let the call in: the connection, and for one that writes, its grant, that writes are open and that it may publish. */
+  /** Ask again what let the call in: the connection, its grant scopes, and for one that writes, that writes are open and that it may publish. */
   const admit = async () => {
+    for (const scope of asked) await checkGrant(scope);
     if (asked.has('applications:write')) {
-      await checkGrant('applications:write');
       // A live message is kept nowhere, so a service that takes no writes still sends it
       if (method !== 'page_signal') await requireWritesOpen(t.env);
       if (method === 'page_publish' || method === 'page_rollback') await requirePublishingAllowed(t.env, principal.grant);
@@ -995,7 +995,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     if (method === 'page_publish' && !runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
     meterCall();
     const branch = publicationBranch(params.branch === undefined ? 'main' : string(params.branch, 48));
-    const host = publishingHost(t, principal.account);
+    const host = publishingHost(t, principal.account, admit);
     if (method === 'page_rollback') {
       const revision = params.revision;
       if (revision !== undefined && (!Number.isSafeInteger(revision) || (revision as number) < 1)) throw new HttpError(400, 'bad_request', 'A release is named by its number: see tendril page releases.');
@@ -1017,7 +1017,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       throw new HttpError(409, 'page_listener_unavailable', 'Nothing was published: this connection may not read pages, so it would not hear what people write on this one. Connect it with the right to read, or publish with passive if nobody should answer.');
     }
     const hearing = first ? pageHearing(t.tid, passive ? null : (await startOwnerWait(t, {})).after) : null;
-    const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), publisher: conn.public_key, linkKey: new URL(t.mainPageUrl()).pathname.split('/')[2] ?? '', identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base)).catch(error => { throw namedError(error); });
+    const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), publisher: conn.public_key, linkKey: new URL(t.mainPageUrl()).pathname.split('/')[2] ?? '', identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base), branch).catch(error => { throw namedError(error); });
     if (!built.release) return json({ value: { ok: false, branch, commitSha: source.commitSha, problems: built.problems } });
     const published = await t.serializeMcp(() => hosted(({ app }) => publishRelease(app, built.release!, branch, host)));
     await serveSettledReleases(t);

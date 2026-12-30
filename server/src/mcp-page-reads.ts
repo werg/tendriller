@@ -2,7 +2,7 @@
 import { ANYONE, PAGE, SIGNED_IN } from '@chronolog/peer-session';
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
 import { normalizePageErrorPayload, PAGE_ERROR_SIGNAL_TOPIC, type PageError } from '../../contract/page-errors.ts';
-import { privateReleaseHistory, readPrivateReleases } from '../../contract/private-publication.ts';
+import { DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT, privateReleaseHistory, readPrivateReleases } from '../../contract/private-publication.ts';
 import { logReleaseHistory } from '../../contract/publication.ts';
 import { allPublic } from '../../contract/topic-readers.ts';
 
@@ -53,7 +53,7 @@ export async function readReleases(app: LogApplicationSession, branch: string) {
     return { branch, serving: readPrivateReleases(app).default?.branches[branch]?.revision ?? null, releases };
   }
   const now = app.releases()[branch] ?? null;
-  const releases = logReleaseHistory(app, branch).map(({ revision, treeRoot, entry, files, author }) => ({ revision, treeRoot, entry, author, files: Object.keys(files).length, size: size(Object.values(files)) })).reverse();
+  const releases = logReleaseHistory(app, branch).slice(-DEFAULT_PRIVATE_RELEASE_HISTORY_LIMIT).map(({ revision, treeRoot, entry, files, author }) => ({ revision, treeRoot, entry, author, files: Object.keys(files).length, size: size(Object.values(files)) })).reverse();
   const last = releases[0];
   return { branch, serving: now !== null && last?.treeRoot === now.treeRoot ? last.revision : null, releases };
 }

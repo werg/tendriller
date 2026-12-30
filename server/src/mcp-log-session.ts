@@ -127,7 +127,7 @@ function presenceAwareHost(
 ): ReturnType<typeof logServiceHost>['service'] {
   return new Proxy(service, {
     get(target, prop, receiver) {
-      if (prop === 'submitEntries' || prop === 'submitTogether') {
+      if (prop === 'submitEntries' || prop === 'submitTogether' || prop === 'putContent' || prop === 'storeLockboxes' || prop === 'publishCheckpoint') {
         return async (...args: unknown[]) => {
           await admit();
           return (Reflect.get(target, prop, receiver) as (...given: unknown[]) => unknown).apply(target, args);
@@ -343,6 +343,7 @@ export async function withHostedLogSession<T>(
     await app.caughtUp();
     await admitted();
     const value = await work(withStops(app), store);
+    if (refused !== undefined) throw refused;
     await app.sync();
     if (refused !== undefined) throw refused;
     ensureCurrent();

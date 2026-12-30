@@ -439,6 +439,41 @@ test("rollback targets on a private page are the group's earlier private release
   assert.ok(htmlFile);
   assert.equal(new TextDecoder().decode(htmlFile.bytes), '<title>First</title>');
   assert.deepEqual((await listRollbackTargets(session, { encrypted: true })).map(t => t.treeRoot), [second.treeRoot]);
+
+  // Withdrawn and published again: revision numbers go on, and bounded history walks back without touching earlier history
+  assert.deepEqual(await session.extensions.call('privatePub.unpublish', [{ branch: 'main' }]), { unpublished: true, branch: 'main' });
+  const fourth = await session.extensions.call('privatePub.publish', [{ files: html('<title>Fourth</title>'), entry: 'app.html' }]) as PublishedPrivateRelease;
+  assert.equal(fourth.revision, 4);
+  const fifth = await session.extensions.call('privatePub.publish', [{ files: html('<title>Fifth</title>'), entry: 'app.html' }]) as PublishedPrivateRelease;
+  assert.equal(fifth.revision, 5);
+  assert.deepEqual((await privateReleaseHistory(app)).map(r => r.revision), [1, 2, 3, 4, 5]);
+  assert.deepEqual((await privateReleaseHistory(app, { limit: 2 })).map(r => [r.revision, r.treeRoot]), [[4, fourth.treeRoot], [5, fifth.treeRoot]]);
+
+  // Bounded scan: even if `lacksEarlier` is true, reading the newest 2 releases does not call `holdEarlier`
+  const proxyWithSession = (overrides: Record<string, unknown>) => {
+    const proxiedSession = new Proxy(app.session, {
+      get(target, prop) {
+        if (typeof prop === 'string' && Object.hasOwn(overrides, prop)) return overrides[prop];
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    return new Proxy(app, {
+      get(target, prop) {
+        if (prop === 'session') return proxiedSession;
+        const value = Reflect.get(target, prop);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+  };
+  let heldEarlier = 0;
+  const tailApp = proxyWithSession({ lacksEarlier: () => true, holdEarlier: async () => { heldEarlier += 1; } });
+  assert.deepEqual((await privateReleaseHistory(tailApp, { limit: 2 })).map(r => r.revision), [4, 5]);
+  assert.equal(heldEarlier, 0, 'bounded tail read should not load earlier history once limit is met');
+
+  // Checkpoint-booted session with no post-checkpoint release commands still reports the serving release with its revision
+  const checkpointedApp = proxyWithSession({ finalCommands: () => [], provisionalCommands: () => [], lacksEarlier: () => false });
+  assert.deepEqual((await privateReleaseHistory(checkpointedApp)).map(r => [r.revision, r.treeRoot]), [[5, fifth.treeRoot]]);
 });
 
 // `checkNow()` resolves to nothing (the outcome is the watcher's `snapshot()`), so the banner's
