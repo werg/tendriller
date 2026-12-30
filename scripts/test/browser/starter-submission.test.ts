@@ -143,23 +143,26 @@ async function bundles() {
               if (mode.hold) await readGate;
               if (mode.failRead) throw Error('Read unavailable');
               const captured = { revision: revision(), events: structuredClone(store.events) };
-              return { applicationId, revision: captured.revision, release() {},
-                async query(topic, input) {
-                  if (topic === 'notes') {
-                    if (mode.holdNoteQuery && input?.count !== true) await new Promise(resolve => noteQueries.push(resolve));
-                    const byId = new Map();
-                    for (const ev of captured.events) {
-                      if (ev.topic === 'note.put') byId.set(ev.payload.noteId, { id: ev.payload.noteId, text: ev.payload.text, author: ev.author, opId: ev.opId, operationId: ev.operationId, authorTimestampMs: ev.authorTimestampMs });
-                      else if (ev.topic === 'note.deleted') byId.delete(ev.payload.noteId);
-                    }
-                    return [...byId.values()].sort((a, b) => {
-                      const ta = BigInt(a.authorTimestampMs ?? 0), tb = BigInt(b.authorTimestampMs ?? 0);
-                      if (ta !== tb) return ta < tb ? -1 : 1;
-                      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-                    });
+              const query = async (topic, input) => {
+                if (topic === 'notes') {
+                  if (mode.holdNoteQuery && input?.count !== true) await new Promise(resolve => noteQueries.push(resolve));
+                  const byId = new Map();
+                  for (const ev of captured.events) {
+                    if (ev.topic === 'note.put') byId.set(ev.payload.noteId, { id: ev.payload.noteId, text: ev.payload.text, author: ev.author, opId: ev.opId, operationId: ev.operationId, authorTimestampMs: ev.authorTimestampMs });
+                    else if (ev.topic === 'note.deleted') byId.delete(ev.payload.noteId);
                   }
-                  return { columns: [], rows: [] };
-                } };
+                  return [...byId.values()].sort((a, b) => {
+                    const ta = BigInt(a.authorTimestampMs ?? 0), tb = BigInt(b.authorTimestampMs ?? 0);
+                    if (ta !== tb) return ta < tb ? -1 : 1;
+                    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+                  });
+                }
+                return { columns: [], rows: [] };
+              };
+              return { applicationId, revision: captured.revision, release() {},
+                topicSource: () => ({ domain: '/', root: captured.revision.digest, throughMs: Date.now(), program: 'fixture', stateRoot: null, lastOpId: null }),
+                query,
+                queryMany: requests => Promise.all(requests.map(async ({ topic, input }) => ({ ok: true, value: await query(topic, input) }))) };
             },
             async command(name, input, options) {
               calls.push({ name, input, options });

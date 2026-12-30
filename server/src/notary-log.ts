@@ -798,15 +798,28 @@ export async function mirrorObjectAuthority(env: Env, tid: string, genesis: Doma
   if (members.length || said(before) !== said(after)) await env.ACCOUNTS.batch([authorityStatement(env, tid, after, crypto.randomUUID()), ...members]);
 }
 
-/** A join's answer (`{ result: { ok, entry, lockboxes } }`) with the lockboxes the page's object sealed the device (`sync`) added. */
+type JoinLockbox = { readonly group: string; readonly epoch: string };
+type JoinBoot = { readonly lockboxes?: readonly JoinLockbox[] } & Record<string, unknown>;
+/**
+ * A join's answer (`{ result: { ok, entry, lockboxes, boot? } }`) with the lockboxes the page's
+ * object sealed the device (`sync`) added: both at top level and inside the piggybacked `boot`
+ * answer so `bootFromHost` opens them before checkpoints and pictures run.
+ */
 async function withJoinKeys(res: Response, sync: Response): Promise<Response> {
-  const sealed = (await readLogAnswer(sync) as { lockboxes?: { group: string; epoch: number }[] }).lockboxes ?? [];
+  const sealed = (await readLogAnswer(sync) as { lockboxes?: JoinLockbox[] }).lockboxes ?? [];
   if (!sealed.length) return res;
-  const body = await readLogAnswer(res) as { result: { lockboxes?: { group: string; epoch: number }[] } };
-  const held = new Set((body.result.lockboxes ?? []).map(lb => `${lb.group}@${lb.epoch}`));
-  const lockboxes = [...(body.result.lockboxes ?? []), ...sealed.filter(lb => !held.has(`${lb.group}@${lb.epoch}`))];
+  const body = await readLogAnswer(res) as { result: { lockboxes?: JoinLockbox[]; boot?: JoinBoot } };
+  const merge = (existing: readonly JoinLockbox[] = []) => {
+    const held = new Set(existing.map(lb => `${lb.group}@${lb.epoch}`));
+    return [...existing, ...sealed.filter(lb => !held.has(`${lb.group}@${lb.epoch}`))];
+  };
+  const lockboxes = merge(body.result.lockboxes);
+  const boot = body.result.boot ? { ...body.result.boot, lockboxes: merge(body.result.boot.lockboxes) } : undefined;
   const headers = new Headers(res.headers);
   headers.delete('Content-Encoding');
   headers.delete('Content-Length');
-  return new Response(encodeLogValue({ ...body, result: { ...body.result, lockboxes } }) as BodyInit, { status: res.status, headers });
+  return new Response(
+    encodeLogValue({ ...body, result: { ...body.result, lockboxes, ...(boot ? { boot } : {}) } }) as BodyInit,
+    { status: res.status, headers },
+  );
 }
