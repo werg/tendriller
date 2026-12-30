@@ -244,7 +244,7 @@ export function commandCall(words: readonly string[], { stdin, pageId, applicati
       : `There is no tendril ${words[0]}. tendril help lists the commands.`, 'unknown_command');
   }
   const { command, rest } = found, schema = schemaOf(command.tool);
-  if (!schema) throw new CommandError(`tendril ${command.name} is not available on this server.`, 'unknown_command');
+  if (!schema) throw new CommandError(`tendril ${command.name} is not available here. tendril help lists what is.`, 'unknown_command');
   const fields = { ...command.fields ?? schema.properties } as Fields, usage = (): string => `Usage: ${commandUsage(command, schema)}`;
   const allow = (does: CommandKind): void => {
     if (runs.includes(does)) return;
@@ -289,4 +289,39 @@ export function commandCall(words: readonly string[], { stdin, pageId, applicati
   }
   if (schema.required?.includes('operationId') && args.operationId === undefined) args.operationId = newId();
   return { command, tool: command.tool, args, does };
+}
+
+/** What a command came to, where a program or a line of shell asked for it. */
+export interface CommandRun { readonly code: number; readonly out: string; readonly err: string }
+
+/** Who runs a command for a program or a line of shell: which there are, and what runs one. */
+export interface CommandRunner {
+  readonly pageId: string | null;
+  readonly applicationId: string | null;
+  readonly runs: readonly CommandKind[];
+  schemaOf(tool: string): OperationSchema | null;
+  newId(): string;
+  /** Whether it may run now. What it throws as a CommandError is the command's answer. */
+  allow?(call: CommandCall): void | Promise<void>;
+  /** `text`: its own words, in place of the value's. */
+  run(call: CommandCall): Promise<{ readonly value: unknown; readonly text?: string | null }>;
+  /** What a refusal says. It throws what is not one, and that ends the line. */
+  refusal(error: unknown): string;
+}
+
+/** Run `tendril <words>`: what is refused is an exit code and words, as in any shell. */
+export async function runTendril(words: readonly string[], stdin: string | null, runner: CommandRunner): Promise<CommandRun> {
+  const { schemaOf } = runner;
+  const helps = words[0] === 'help' || words.length === 0 ? words.slice(1) : words.some(word => word === '--help' || word === '-h') ? words.filter(word => !word.startsWith('-')) : null;
+  if (helps !== null) return { code: 0, out: `${commandHelp(helps, schemaOf)}\n`, err: '' };
+  try {
+    const call = commandCall(words, { ...runner, stdin, schemaOf, newId: runner.newId });
+    await runner.allow?.(call);
+    const { value, text = null } = await runner.run(call);
+    // An answer that says what is wrong is a failure too: `tendril page check && …`
+    return { code: commandFailed(value) ? 1 : 0, out: text === null ? commandOutput(value) : text.endsWith('\n') ? text : `${text}\n`, err: '' };
+  } catch (error) {
+    if (error instanceof CommandError) return { code: 2, out: '', err: `tendril: ${error.message}\n` };
+    return { code: 1, out: '', err: `tendril: ${runner.refusal(error)}\n` };
+  }
 }

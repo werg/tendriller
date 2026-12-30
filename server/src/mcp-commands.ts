@@ -3,8 +3,8 @@
 // calls the tool behind it (contract/tendril-commands.ts) as a call of that tool would, with the same scopes, rights
 // and limits. A line that only spells out such commands needs no shell, and works on a page that has none.
 import { readAsk, tendrilAnswer } from '../../contract/os-tendril.ts';
-import { spelledCommands, type SpelledCommand } from '../../contract/shell-words.ts';
-import { commandCall, CommandError, commandFailed, commandHelp, commandOutput, type CommandKind } from '../../contract/tendril-commands.ts';
+import { spelledCommands, spells, type SpelledCommand } from '../../contract/shell-words.ts';
+import { CommandError, runTendril, type CommandKind, type CommandRun } from '../../contract/tendril-commands.ts';
 import { HttpError, isPlainObject } from './http.ts';
 
 /** Commands that each tool runs. A changing tool reads too, since a line often does both. */
@@ -75,9 +75,6 @@ export interface CommandLineResult {
   readonly files?: readonly string[];
 }
 
-/** What a tool answered, as a command prints it: its own words where it has some. */
-const printed = (value: unknown, text: string | null): string => text === null ? commandOutput(value) : text.endsWith('\n') ? text : `${text}\n`;
-
 /** What a page or tool refuses, in words. The limits of the connection itself are its caller's to answer. */
 function refusal(error: unknown): string {
   if (!(error instanceof HttpError) || error.code === 'rate_limited' || error.code === 'quota_exceeded') throw error;
@@ -87,8 +84,6 @@ function refusal(error: unknown): string {
 const cut = (text: string): string => text.length <= OUTPUT_LIMIT ? text
   : `${text.slice(0, OUTPUT_LIMIT)}\n… ${text.length - OUTPUT_LIMIT} more characters. Print less, for example with head, grep or jq.\n`;
 
-const saysTheSame = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && a.every((word, at) => word === b[at]);
-
 /** Run `line` for the tool `kind`. What a command refuses is its exit code and its words, as in any shell. */
 export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { readonly line: string; readonly cwd?: string | undefined; readonly stdin?: string | undefined }, host: CommandHost): Promise<CommandLineResult> {
   const { shell } = host, { commands, whole } = spelledCommands(line), keep = kind === 'change';
@@ -96,29 +91,25 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
   let done = 0, at: string | null = null;
 
   /** `asked`: a program of the line asks for it, and the line itself may not say so. */
-  const tendril = async (words: readonly string[], input: string | null, asked: boolean): Promise<{ code: number; out: string; err: string }> => {
-    const helps = words[0] === 'help' || words.length === 0 ? words.slice(1) : words.some(word => word === '--help' || word === '-h') ? words.filter(word => !word.startsWith('-')) : null;
-    if (helps !== null) return { code: 0, out: `${commandHelp(helps, tool => host.schemaOf(tool))}\n`, err: '' };
+  const tendril = (words: readonly string[], input: string | null, asked: boolean): Promise<CommandRun> => {
     at = `tendril ${words.slice(0, 3).join(' ')}`.slice(0, 120);
-    try {
-      const { command, tool, args, does } = commandCall(words, {
-        stdin: input, pageId: host.page?.pageId ?? null, applicationId: host.page?.applicationId ?? null,
-        runs: RUNS[kind], schemaOf: name => host.schemaOf(name), newId: () => `mcp.${crypto.randomUUID()}`,
-      });
-      if (asked && (does === 'manage' || command.publishes) && !commands.some(spelled => saysTheSame(spelled.words, words))) {
-        throw new CommandError(`tendril ${command.name} runs only where the line itself says it, word for word, and not from a script, a variable or a quoted text. Write out the whole command in the line.`, 'not_spelled');
-      }
-      if (asked && keep && command.account) {
-        throw new CommandError(`What tendril ${command.name} answers is about your account, and would stay on the page with this line. Send it as a line of its own.`, 'account_command');
-      }
-      const { value, text } = await host.call(tool, args);
-      done++;
-      // An answer that says what is wrong is a failure too: `tendril page check && …`
-      return { code: commandFailed(value) ? 1 : 0, out: printed(value, text), err: '' };
-    } catch (error) {
-      if (error instanceof CommandError) return { code: 2, out: '', err: `tendril: ${error.message}\n` };
-      return { code: 1, out: '', err: `tendril: ${refusal(error)}\n` };
-    }
+    return runTendril(words, input, {
+      pageId: host.page?.pageId ?? null, applicationId: host.page?.applicationId ?? null,
+      runs: RUNS[kind], schemaOf: name => host.schemaOf(name), newId: () => `mcp.${crypto.randomUUID()}`, refusal,
+      allow: ({ command, does }) => {
+        if (asked && (does === 'manage' || command.publishes) && !spells(line, words)) {
+          throw new CommandError(`tendril ${command.name} runs only where the line itself says it, word for word, and not from a script, a variable or a quoted text. Write out the whole command in the line.`, 'not_spelled');
+        }
+        if (asked && keep && command.account) {
+          throw new CommandError(`What tendril ${command.name} answers is about your account, and would stay on the page with this line. Send it as a line of its own.`, 'account_command');
+        }
+      },
+      run: async ({ tool, args }) => {
+        const answer = await host.call(tool, args);
+        done++;
+        return answer;
+      },
+    });
   };
   /** A limit of the connection or a fault is the whole answer only while nothing has run: after that the answer says what did, or a retry would do it all again. */
   const stoppedAt = (error: unknown): string => {

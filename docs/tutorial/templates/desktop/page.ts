@@ -3380,8 +3380,11 @@ const boot = async () => {
     const rebasing = rebasePreference($('rebase-mode') as HTMLSelectElement, $('rebase-help'), processStorage.storage,
       configuration.applicationId, configuration.params?.demoMode === true);
     member = Boolean(session.status?.canAuthor);
+    let answers: ReturnType<Awaited<ReturnType<typeof loadEgress>>['desktopTendril']> | null = null;
+    const tendril = () => loadEgress().then(({ desktopTendril }) => (answers ??= desktopTendril(session))());
     os = createOsBridge(session, {
       topic: OS_TOPIC, procTopic: PROCS_TOPIC, procTopicFor: processTreeTopic as (pid?: string) => string, vfsTopic: 'vfs',
+      outside: async (request, line) => (await tendril()).outside(request, line),
     });
     admissionCache = createAdmissionCache(session);
     shellWarmer = createShellWarmer({
@@ -3485,7 +3488,7 @@ const boot = async () => {
     notebookKernel = makeKernels(null);
     // Network access for this device's own processes in the shared workspace, asked here (egress-approval.ts).
     void loadEgress().then(({ desktopEgress }) => {
-      egress = desktopEgress({ session, simulate: simulateSubmission as unknown as PageSimulate, storage: processStorage.storage, procTopic: PROCS_TOPIC,
+      egress = desktopEgress({ session, simulate: simulateSubmission as unknown as PageSimulate, storage: processStorage.storage, tendril, procTopic: PROCS_TOPIC,
         onError: error => {
           console.warn('Network access:', error);
           const plain = friendlyError(error);

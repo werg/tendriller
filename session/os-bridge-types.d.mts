@@ -76,6 +76,8 @@ export interface OsBridgeOptions {
   /** The process topic of a pid (default: `procTopic` for all). */
   readonly procTopicFor?: (pid?: string) => string;
   readonly vfsTopic?: string;
+  /** Does what the programs of a line ask of the outside (`tendril` does), once each; `line` is the line as it was typed. */
+  readonly outside?: ((request: { readonly method: string; readonly url: string; readonly body: Uint8Array }, line: string) => Promise<{ readonly status: number; readonly body?: Uint8Array } | { readonly error: 'offline' }>) | null;
 }
 
 /** A path of the drive: its `stat`. */

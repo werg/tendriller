@@ -129,3 +129,7 @@ export function spelledCommands(line: string): SpelledLine {
   const commands = read.filter(({ literal, words }) => literal && words[0] === 'tendril' && words.every(at => at !== null));
   return { commands: commands.map(({ when: at, words, stdin }) => ({ when: at, words: words.slice(1) as string[], stdin })), whole: whole && read.length > 0 && commands.length === read.length };
 }
+
+/** Whether `line` itself says `tendril <words>`, word for word: a script or a variable that says it does not count. */
+export const spells = (line: string, words: readonly string[]): boolean =>
+  spelledCommands(line).commands.some(({ words: said }) => said.length === words.length && said.every((word, at) => word === words[at]));

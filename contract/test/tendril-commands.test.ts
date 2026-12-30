@@ -44,7 +44,7 @@ test('a command that does not fit says what does', () => {
   assert.match(said(['data', 'run', 'add'], ['read']), /^wrong_tool: .*change tool/u);
   assert.match(said(['data', 'erase']), /^unknown_command: .*tendril data query/u);
   assert.match(said(['nothing']), /^unknown_command: .*tendril help/u);
-  assert.match(said(['source', 'log']), /^unknown_command: .*not available on this server/u);
+  assert.match(said(['source', 'log']), /^unknown_command: .*not available here/u);
   assert.match(said(['data', 'query']), /^usage: query is missing\. Usage: tendril data query <query> \[input\]/u);
   assert.match(said(['page', 'delete']), /^usage: page is missing/u);
   assert.match(said(['data', 'query', 'a', '1', '2']), /one argument too many/u);

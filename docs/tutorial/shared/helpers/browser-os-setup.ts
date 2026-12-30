@@ -5,6 +5,7 @@ import type { BindTopicParams, LogApplicationSession } from '@chronolog/peer-ses
 import { seedStandardModules } from '@chronolog/peer-session/kernel';
 import type { AlsoBind, readOsImageRoot } from '@chronolog/wasm-os/browser';
 import type { OsSubmission } from '@chronolog/wasm-os/shapes';
+import { tendrilUpdate } from '@tendriller/core/os-tendril-package';
 import { prepareTendrillerSdkPackage } from '@tendriller/core/sandbox-build';
 
 export type BrowserOsProvision =
@@ -109,12 +110,14 @@ export async function provisionBrowserOsFromHost(
   });
 
   const sdkPkg = await prepareTendrillerSdkPackage(app.cas, { baseUrl: sdkBaseUrl }).catch(() => null);
+  const tendril = await tendrilUpdate(app, osTopic);
   const updates = [
+    ...(tendril ? [tendril] : []),
     ...(sdkPkg ? [{ topic: osTopic, command: 'installPackage', input: { name: 'tendriller-sdk', ref: sdkPkg.ref } }] : []),
     { topic: osTopic, command: 'setPolicy', input: { writes: ['source', 'db', 'procs'] } },
   ];
   const op = await app.submit({
-    ...(sdkPkg ? { content: [sdkPkg.ref.slice('cas:sha256-'.length)] } : {}),
+    content: [tendril?.input.ref, sdkPkg?.ref].flatMap(ref => ref ? [ref.slice('cas:sha256-'.length)] : []),
     operationId: `browser.os.init.${globalThis.crypto.randomUUID()}`,
     updates,
   } as OsSubmission);

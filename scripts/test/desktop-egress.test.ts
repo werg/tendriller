@@ -8,7 +8,7 @@ import { createEgressGateway, memoryHttpJournal, readHttpBody } from '@chronolog
 import { createOutside } from '@chronolog/wasm-os/outside';
 import { keepSecret, memoryVault } from '@chronolog/wasm-os/vault';
 import {
-  approvalMemory, approvalText, createApprover, keyOrigin, mountEgress,
+  approvalMemory, approvalText, askTendril, createApprover, keyOrigin, mountEgress,
   type ApprovalRequest, type Session, type Store,
 } from '../../docs/tutorial/templates/desktop/egress-approval.ts';
 import { importWasmOsModule } from '../../tools/cli/lib/wasm-os-runtime.ts';
@@ -279,6 +279,24 @@ test('desktop HTTP listeners follow this owner’s waiting trees independently o
   assert.deepEqual(events, ['+gateway proc-tree/a', '-gateway proc-tree/a', '+gateway proc-tree/b', '-gateway proc-tree/b']);
 });
 
+test('tendril asks one question at a time, and none for a program that gave up', async () => {
+  const shown: { said: string; close: (value: string) => void }[] = [];
+  const doc = fake<Document>({ createElement: () => ({}) });
+  const ask = askTendril({ doc, openDialog: ({ body = [] }: { body?: (string | Node)[] } = {}) => fake({
+    closed: new Promise<string>(close => { shown.push({ said: (body[1] as Node).textContent ?? '', close }); }),
+  }) });
+  const gone = new AbortController();
+  const asked = ['one', 'two', 'three'].map((line, at) => ask({ words: [line], line, about: '', program: 'sh', signal: at === 1 ? gone.signal : null }));
+  await new Promise(setImmediate);
+  assert.deepEqual(shown.map(({ said }) => said), ['one']);
+  gone.abort();
+  shown[0]!.close('allow');
+  await new Promise(setImmediate);
+  assert.deepEqual(shown.map(({ said }) => said), ['one', 'three']);
+  shown[1]!.close('');
+  assert.deepEqual(await Promise.all(asked), [true, false, false]);
+});
+
 test('a program that streams answers or watches files is served from its first request until it ends', () => {
   const events: string[] = [];
   const egress = mountEgress(fake({
@@ -296,6 +314,10 @@ test('a program that streams answers or watches files is served from its first r
   assert.deepEqual(events, ['-outside proc-tree/n', '-watch proc-tree/n']);
   egress.setTrees({ 'proc-tree/o': fake({ o: { pid: 'o', owner: 'other', status: 'waiting', exchanges: [{ id: 1 }] } }) });
   assert.equal(events.length, 2, 'another person’s program is theirs to serve');
+  egress.setTrees({ 'proc-tree/o': fake({ o: { pid: 'o', owner: 'other', status: 'waiting', exchanges: [{ id: 1 }, { id: 2, account: 'me', device: 'mine' }] } }) });
+  assert.deepEqual(events.slice(2), ['+outside proc-tree/o'], 'what this person typed in a terminal of somebody else is theirs');
+  egress.setTrees({ 'proc-tree/mine': fake({ p: { pid: 'p', owner: 'me', status: 'waiting', exchanges: [{ id: 1, account: 'other', device: 'theirs' }] } }) });
+  assert.deepEqual(events.slice(3), ['-outside proc-tree/o'], 'and what somebody else typed in this person’s is not');
   egress.stop();
 });
 

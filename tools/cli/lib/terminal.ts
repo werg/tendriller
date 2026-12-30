@@ -15,6 +15,7 @@ import { askInTerminal, networkFlag, runWithNetwork } from './os-network.ts';
 import type { DesktopWindow, PendingExit, Process, TerminalSession } from './terminal-job.ts';
 import type { Flags } from './args.ts';
 import { asksForRoot, findOsTopic, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
+import { tendrilOnDevice } from '@tendriller/core/tendril-device';
 import type { OpenLogPageOptions, openLogPage as OpenLogPageFn } from '@tendriller/core/log-page';
 import type { createLocalDispatcher as CreateLocalDispatcherFn } from '../../../scripts/local-desktop-network.ts';
 
@@ -146,11 +147,14 @@ export async function runLine(
 ) {
   const tracker = tracking && deliveryTracker(tracking);
   const operationId = options.operationId ?? (stream || 'exec.') + crypto.randomUUID();
+  // `tendril` in the line runs with this device's rights. Nobody is asked here, so a script can't do what needs a yes
+  const tendril = tendrilOnDevice({ call: (method, args) => session.extensions.call(method, args), ask: () => false });
   try {
     const run = await runOnOs(session as unknown as Parameters<typeof runOnOs>[0], {
       name: 'desktop', ...options, operationId, writes: ['mail', 'sudo'],
       ...(asksForRoot(options.cmd, options.argv) ? { env: { ...ROOT_VOTE_ENV } } : {}),
       ...(stream ? { also: [update('os/journals', 'record', { stream })] } : {}),
+      outside: request => tendril.outside(request, options.cmd),
     });
     const result = run.result as RunResult | null | undefined;
     if (!result || !Number.isInteger(result.exitCode)) throw Error(run.code ?? 'Missing OS result.');
