@@ -901,6 +901,10 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     if (method === 'openLog') {
       tendril.db.set(LOG_KEY, (result as { readonly logId: string }).logId);
       tendril.db.set(HOME_SEAL_KEY, homeSeal);
+      // The page's first release, where it came along. Marked with the log itself: should what follows fail,
+      // a later request serves it
+      const released = publish && [...statedAtOpening(args[0] as OpenLogParam)].some(stated => stated.relation === 'release');
+      if (released) tendril.db.set('log_releases_dirty', true);
       const { genesis } = args[0] as { readonly genesis: DomainLogGenesis };
       recordLogFinality(tendril, genesis, serviceKeys(tendril).anchorKeyHex);
       if (principal) noteDeviceBrowser(tendril, principal, genesis.creator);
@@ -909,11 +913,8 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
       invalidateNotaryPage(tendril.tid);
       await noteTeamHomeLog(tendril.env, tendril.tid, tendril.db.get(HOME_SETUP_KEY, null), pageLogId(tendril));
       tendril.ctx.waitUntil(pageBuiltins(tendril).catch(() => {}));
-      // The page's first release, where it came along, is served before its publisher hears back
-      if (publish && [...statedAtOpening(args[0] as OpenLogParam)].some(stated => stated.relation === 'release')) {
-        tendril.db.set('log_releases_dirty', true);
-        await serveSettledReleases(tendril).catch(error => { console.error('first release', tendril.tid, error); });
-      }
+      // That release is served before its publisher hears back
+      if (released) await serveSettledReleases(tendril).catch(error => { console.error('first release', tendril.tid, error); });
     }
     return wire(200, { result });
   } catch (err) {

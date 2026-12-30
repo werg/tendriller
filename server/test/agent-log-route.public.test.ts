@@ -6,11 +6,11 @@ import '../src/quickjs';
 import { createAgentClient } from '../../contract/client.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { homeInboxId } from '../../contract/keyring.ts';
-import { preparePublication, publishPageRelease } from '../../contract/publication.ts';
+import { preparePublication, publishPageRelease, uploadReleaseAssets } from '../../contract/publication.ts';
 import { openLogPage } from '../../session/log-page.ts';
 import { agentLogApexResponse, agentLogUrls, isAgentLogPath } from '../src/agent-log-route';
 import type { Env } from '../src/env';
-import { agentReq, base64urlKey, create, createAgent, createPage, grantAgent, joinAccountAgent, req, revokeGrant, sleep, type Handle } from './helpers';
+import { agentReq, base64urlKey, create, createAgent, createPage, failLogIdWrite, grantAgent, joinAccountAgent, req, revokeGrant, sleep, type Handle } from './helpers';
 
 const APEX = 'https://tendriller.site';
 const SERVICE = 'https://tendriller.dev';
@@ -234,7 +234,8 @@ it('an agent makes a page for its owner with an area agents do not read', { time
   } finally { await owner?.app.close(); await agent.app.close(); client.close(); }
 });
 
-it("serves a page from the request that opens its log, where the agent's first release came along", { timeout: 60_000 }, async () => {
+/** An agent that made a page's first data and first release on its device, with nothing of the log at the host yet. */
+async function gathered() {
   const identity = createLogIdentity();
   const h = await create({ agentKeys: { publicKey: base64urlKey(identity.publicKeyHex), wrapKey: Array.from(identity.wrapPublicKey, byte => byte.toString(16).padStart(2, '0')).join('') } });
   const base = h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`, net = confined(h.token), client = createAgentClient({ service: SERVICE, token: h.token }, { fetch: net.fetch }), page = client.page(h.id);
@@ -247,16 +248,35 @@ it("serves a page from the request that opens its log, where the agent's first r
     openLog: async (param: unknown) => {
       const answer = await page.fetch(`${page.base}/log/openLog?protocol=${CHRONOLOG_PROTOCOL}`, { method: 'POST', headers: { 'content-type': LOG_WIRE_TYPE }, body: encodeLogValue([param]) as BodyInit });
       opened.push(answer.status);
-      return (decodeLogValue(new Uint8Array(await answer.arrayBuffer())) as { result: unknown }).result;
+      const body = decodeLogValue(new Uint8Array(await answer.arrayBuffer())) as { result?: unknown; error?: string };
+      if (!answer.ok) throw Object.assign(Error(body.error ?? `The page host answered ${answer.status}`), { code: `http_${answer.status}` });
+      return body.result;
     } } as never);
+  const release = await preparePublication([{ path: 'index.html', bytes: new TextEncoder().encode('<!doctype html><title>first</title>') }]);
+  await publishPageRelease({ ...release, session: agent.app as never, request: (path, init) => page.request(path, init as never) });
+  const logId = async () => (await (await agentReq(h.token, 'GET', logPath(h, 'page'))).json() as { logId: string | null }).logId;
+  expect(await logId(), 'the page has no log yet').toBeNull();
+  const served = async () => (await (await agentReq(h.token, 'GET', `/api/agent/pages/${h.id}`)).json() as { version?: { current?: number } }).version?.current;
+  return { h, page, agent, release, opened, wrote, logId, served, close: async () => { await agent.app.close(); client.close(); } };
+}
+
+it("serves a page from the request that opens its log, where the agent's first release came along", { timeout: 60_000 }, async () => {
+  const { agent, opened, wrote, served, close } = await gathered();
   try {
-    const html = '<!doctype html><title>first</title>';
-    const release = await preparePublication([{ path: 'index.html', bytes: new TextEncoder().encode(html) }]);
-    await publishPageRelease({ ...release, session: agent.app as never, request: (path, init) => page.request(path, init as never) });
-    expect((await (await agentReq(h.token, 'GET', logPath(h, 'page'))).json() as { logId: string | null }).logId, 'the page has no log yet').toBeNull();
     await agent.handIn!({ closes: true });
     expect([opened, wrote]).toEqual([[200], []]);
-    const served = await (await agentReq(h.token, 'GET', `/api/agent/pages/${h.id}`)).json() as { version?: { current?: number } };
-    expect(served.version?.current).toBeGreaterThan(0);
-  } finally { await agent.app.close(); client.close(); }
+    expect(await served()).toBeGreaterThan(0);
+  } finally { await close(); }
+});
+
+it('serves that release once the command runs again, where the request failed with the log already there', { timeout: 60_000 }, async () => {
+  const { h, page, agent, release, opened, logId, served, close } = await gathered(), restore = await failLogIdWrite(h.id);
+  try {
+    await expect(agent.handIn!({ closes: true })).rejects.toThrow();
+    expect(opened[0]).toBe(400);
+    expect(await logId()).not.toBeNull();
+    // What a publication does first: its files go to the host, which holds them already
+    await uploadReleaseAssets((path, init) => page.request(path, init as never), release.files, release.assets);
+    expect(await served() ?? 0).toBeGreaterThan(0);
+  } finally { await restore(); await close(); }
 });
