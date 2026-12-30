@@ -52,19 +52,9 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   call_application_commands_batch: 'Run several page commands',
   inspect_application_operation: 'Check a page operation',
   read_application_events: 'Read recent page events',
-  signal_send: 'Send a live page signal',
-  notify_user: 'Notify page visitors',
 
   // Page admission & governance (local admin stdio)
-  page_devices: 'List page devices and invites',
   page_access: 'Read or set page access',
-  page_guests: 'Read or set guest write limits',
-  page_retention: 'Read or set history retention',
-  page_moderate: 'Moderate guest writes and bans',
-  device_approve: 'Approve a pending device',
-  device_remove: 'Remove a device and rotate keys',
-  account_remove: 'Remove an account and rotate keys',
-  account_let_back_in: 'Restore a removed account',
 
   // Chronolog OS processes, VFS, files, notebook & environments (strict read/write split)
   page_proc_list: 'List page processes',
@@ -78,7 +68,6 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   page_vfs_write: 'Write a file to the page drive',
   page_tool_run: 'Run a page tool',
   page_os_exec: 'Run a shell command on a page',
-  page_os_network: 'Read or set network access of page programs',
   page_fs_read: 'Read and search page files',
   page_fs_write: 'Write, edit or delete page files',
   page_fork_and_test: 'Test edits on a copy',
@@ -97,16 +86,9 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   page_rollback: 'Give visitors an earlier release again',
   page_build: 'Build a page',
   page_test: 'Test a page',
-  page_preview: 'Publish a page preview branch',
   page_machine_fork: 'Compare page variants',
   page_env_read: 'List page packages',
   page_env_write: 'Add or remove page packages',
-  page_branch_fork: 'Fork an OS branch',
-  page_branch_run: 'Run a command on an OS branch',
-  page_branch_diff: 'Diff an OS branch',
-  page_branch_publish: 'Promote an OS branch',
-  page_branch_discard: 'Discard an OS branch',
-  page_os_preview: 'Preview an OS command',
 
   // Self-hosted Git source & upstreams
   source_refs: 'List source branches and tags',
@@ -138,9 +120,6 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   audit_verifications: 'Audit page verifications',
 
   // Studio & workspace lifecycle
-  page_create: 'Create a page',
-  page_info: 'Show page details',
-  workspace_status: 'Show workspace status',
 });
 
 /** Tools that produce a new effect each time they are called with identical arguments. */
