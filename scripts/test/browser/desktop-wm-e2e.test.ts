@@ -799,12 +799,14 @@ test(scenarioName, { timeout: SCENARIO_MS + DIAGNOSTICS_MS }, async () => {
     await lifeGeneration(tabB, life, before);
     await lifeView(tabA).locator('[data-sim="step"]').click();
     await lifeGeneration(tabA, life, before + 1);
-    // A paused board that nobody touches rests: what was played is in the log at once, not when the
-    // stretch is full
     const steppedTo = Number(await lifeView(tabA).evaluate(view => (view as HTMLElement).dataset.tick));
     assert.ok(steppedTo > 0, 'the step was played');
     // Tab B renders the same generation
     await lifeGeneration(tabB, life, before + 1);
+    // Tab B has the board open, so it doesn't rest: the step is in the log once its stretch is full
+    // (240 ticks at 12 a second), and until then there is nothing to rewind
+    await tabB.waitForFunction(([at, tick]) => Number((document.querySelector(at) as HTMLElement | null)?.dataset.sealed) >= tick,
+      [life, steppedTo] as const, { timeout: 90_000 });
     // A signed-in guest, not a writer, can watch and rewind the board and take over from a sealed
     // moment: a take-over opens a new shared window, which the wm topic accepts from a guest within its
     // window limit (domain.mjs launch with a source, 99a6f717), as the Desktop's canWrite offers it.

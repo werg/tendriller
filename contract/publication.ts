@@ -45,6 +45,8 @@ export type PageHostRequest = (path: string, init?: { readonly method?: string; 
 export interface PublishingSession {
   logId?: string | null;
   publishRelease?: (release: { branch: string; treeRoot: string; entry: string; files: ReleaseFileRecord }) => unknown;
+  /** The log's public releases by branch; an attached session asks the program that holds the page. */
+  releases?: () => unknown;
 }
 
 export interface PublishedPageRelease {
@@ -53,6 +55,8 @@ export interface PublishedPageRelease {
   uploaded: number;
   version?: number;
   bootstrap?: true;
+  /** The log had this release already (`unlessCurrent`). */
+  unchanged?: true;
 }
 
 /** A release a page log branch held: `revision` counts its releases, oldest first. */
@@ -230,6 +234,7 @@ export async function publishPageRelease({
   entry = 'index.html',
   branch,
   uploaded: stored,
+  unlessCurrent = false,
 }: {
   readonly request: PageHostRequest;
   readonly session?: PublishingSession | null;
@@ -239,6 +244,8 @@ export async function publishPageRelease({
   readonly entry?: string;
   readonly branch?: string;
   readonly uploaded?: number;
+  /** State nothing where the branch's release is this one already: a private page's shell, which an update of the app leaves as it was. */
+  readonly unlessCurrent?: boolean;
 }): Promise<PublishedPageRelease> {
   const uploaded = stored ?? await uploadReleaseAssets(request, files, assets);
   const logId = typeof session?.logId === 'string'
@@ -261,6 +268,12 @@ export async function publishPageRelease({
       Error('This page has a log: publish through its session (start tendril agent run, or publish from the attached CLI).'),
       { code: 'OWNER_UNREACHABLE' },
     );
+  }
+  if (unlessCurrent) {
+    // Where the releases can't be read, it is stated again: that only takes longer
+    const releases = await Promise.resolve().then(() => session.releases?.()).catch(() => null) as Readonly<Record<string, { readonly treeRoot?: string; readonly entry?: string } | null | undefined>> | null | undefined;
+    const current = releases?.[branch ?? 'main'];
+    if (current?.treeRoot === treeRoot && current.entry === entry) return { branch: branch ?? 'main', treeRoot, uploaded, unchanged: true };
   }
   const { publishRelease } = session;
   await traceSpan('publish:release', () =>

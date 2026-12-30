@@ -7,13 +7,12 @@ import type { Env } from '../src/env';
 import { route } from '../src/router';
 import { base64url, challengeFor, oauthConfig, signAccessToken } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   createSigningIdentity, defineApplication, defineCommand, defineQuery, deviceSubjectOf, exportSigningIdentity, hexToBytes, principalOfSubject,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore as LogMemoryStore, createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { openLogPage } from '../../session/log-page.ts';
 import { pageOwnerExtensions } from '../../session/log-admission.ts';
 import { branchExtensions } from '../../session/publication.ts';
@@ -120,7 +119,6 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     topics: options.topics,
     definition: options.definition,
     privateLog: options.privateLog ?? true,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }),
     builtins,
     fetch: ownerFetch,
     syncIntervalMs: 0,
@@ -840,7 +838,7 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   const other = await create(), otherOwner = ownerHeaders(other.page_url), builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })] });
   const upstream = await openLogPage({
     base: other.page_url, store: new LogMemoryStore(), imports: { 'app/notes': 'export default { reduce(state) { return { ok: true, state }; } };' }, topics: { notes: { module: 'app/notes', initialState: {} } },
-    privateLog: false, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins, syncIntervalMs: 0,
+    privateLog: false, builtins, syncIntervalMs: 0,
     fetch: (input: RequestInfo | URL, init: RequestInit = {}) => request(String(input instanceof Request ? input.url : input), f.settings, { ...init, headers: { ...otherOwner, ...Object.fromEntries(new Headers(init.headers)) } }),
   });
   t.onTestFinished(() => upstream.app.close());
@@ -1327,7 +1325,7 @@ it('wait_for_messages works even before the page owner first opens a new page lo
         input: { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' } }, required: ['id', 'text'], additionalProperties: false } }) },
       queries: { notes: defineQuery({ description: 'List notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) },
     }),
-    privateLog: true, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins, fetch: ownerFetch, syncIntervalMs: 0,
+    privateLog: true, builtins, fetch: ownerFetch, syncIntervalMs: 0,
   });
   t.onTestFinished(() => owner.app.close());
   await owner.background;

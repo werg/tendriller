@@ -14,8 +14,7 @@ import {
   LogApplicationSession,
   MemoryBytesStore,
 } from "@chronolog/peer-session/log-service";
-import { QuickJsSandbox } from "@chronolog/peer-session/kernel";
-import quickJsWasm from "@chronolog/peer-session/quickjs.wasm";
+import '../src/quickjs';
 import { deleteAccountWithChecks } from "../src/accounts/data";
 import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
 import type { CloudAgent } from "../src/cloud-agents/durable-agent";
@@ -252,7 +251,6 @@ describe("Cloud Agents (pi-durable)", () => {
       host: host1,
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
     });
     await app1.sync();
 
@@ -474,7 +472,6 @@ describe("Cloud Agents (pi-durable)", () => {
       host,
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
     });
     const demoAi = vi.fn(async (model: string) => ({
       choices: [{ finish_reason: "stop", message: { content: `Demo reply from ${model}` } }],
