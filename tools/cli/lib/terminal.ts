@@ -38,9 +38,10 @@ export async function openDesktopUrl(
   { signal, local, readOnly }: { signal?: AbortSignal; local?: string | boolean; readOnly?: boolean } = {},
 ) {
   const base = new URL(desktopUrl(url));
-  const [{ openLogPage }, { pageSession }, { MemoryBytesStore, createBuiltinRuntime, sqliteProvider }] = await Promise.all([
+  const [{ openLogPage }, { pageSession }, { tendrilExtensions }, { MemoryBytesStore, createBuiltinRuntime, sqliteProvider }] = await Promise.all([
     import('@tendriller/core/log-page'),
     import('@tendriller/core/page-session'),
+    import('@tendriller/core/log-tendril'),
     import('@chronolog/peer-session/log-service'),
   ]);
   const options: { -readonly [K in 'signals' | 'fetch']?: NonNullable<OpenLogPageOptions>[K] } = { signals: globalThis.WebSocket };
@@ -75,7 +76,16 @@ export async function openDesktopUrl(
       await Promise.resolve(app.presence.start()).catch(() => {});
     }
   } catch (error) { await close(); throw error; }
-  const wrapped = pageSession(app);
+  // The page's own commands, run here beside the log this process opened
+  const opened = app, { methods, access } = tendrilExtensions(opened, { pageId: base.hostname.split('.')[0], label: 'visitor', envKit: async () => (await import('./page-env-kit.ts')).localPageEnvKit(opened, { app: opened, convert: true }) });
+  const wrapped = pageSession(app, { extensions: {
+    call: async (name: string, args: unknown = []) => {
+      const method = Object.hasOwn(methods, name) && !(readOnly && access[name as keyof typeof access] === 'write') ? methods[name as keyof typeof methods] : undefined;
+      if (!method) throw Object.assign(Error(`A page opened by its address does not serve ${name}. Use a page of the workspace.`), { code: 'EXTENSION_UNKNOWN' });
+      return method(...(args as Parameters<typeof method>));
+    },
+    subscribe: () => () => {},
+  } });
   return { session: wrapped, app, url: base.href, detach: async () => { try { if (!readOnly) await app.sync(); } finally { await close(); } } };
 }
 

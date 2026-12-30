@@ -3,7 +3,7 @@
 // as a call of that tool would, with the same scopes, rights and limits. Folder and variables go on from one part of
 // the line to the next.
 import { shellSteps, ShellLineError, type ShellPart, type ShellStep } from '../../contract/shell-line.ts';
-import { commandCall, CommandError, commandHelp, type CommandKind } from '../../contract/tendril-commands.ts';
+import { commandCall, CommandError, commandFailed, commandHelp, commandOutput, type CommandKind } from '../../contract/tendril-commands.ts';
 import { HttpError, isPlainObject } from './http.ts';
 
 /** Commands that each tool runs. A changing tool reads too, since a line often does both. */
@@ -66,12 +66,8 @@ const FRESH = /^declare -\S+ (?:CHRONOLOG_\w+|BASH_\w+|CONFIG_SITE|PWD|UID|USER)
 /** `text`, after which the shell says how it ended and what it knows. */
 const tellState = (text: string): string => `${text}\n__tendril=$?; printf '%s' '${MARK}'; declare -p; declare -f; exit $__tendril`;
 
-/** What a tool answered, as a command prints it. */
-function printed(value: unknown, text: string | null): string {
-  if (text !== null) return text.endsWith('\n') ? text : `${text}\n`;
-  if (isPlainObject(value) && typeof value.content === 'string' && value.encoding !== 'base64') return value.content;
-  return `${typeof value === 'string' ? value : JSON.stringify(value)}\n`;
-}
+/** What a tool answered, as a command prints it: its own words where it has some. */
+const printed = (value: unknown, text: string | null): string => text === null ? commandOutput(value) : text.endsWith('\n') ? text : `${text}\n`;
 
 /** What a page or tool refuses, in words. The limits of the connection itself are its caller's to answer. */
 function refusal(error: unknown): string {
@@ -167,7 +163,7 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
       const { value, text } = await host.call(tool, args);
       done++;
       // An answer that says what is wrong is a failure too: `tendril page check && …`
-      return { code: isPlainObject(value) && value.ok === false ? 1 : 0, out: printed(value, text) };
+      return { code: commandFailed(value) ? 1 : 0, out: printed(value, text) };
     } catch (error) {
       if (error instanceof CommandError) return said(2, `tendril: ${error.message}`);
       return said(1, `tendril: ${refusal(error)}`);

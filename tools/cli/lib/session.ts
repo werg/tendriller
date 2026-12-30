@@ -11,7 +11,6 @@ import { normalizeSelector } from '@tendriller/core/log-groups';
 import { refusalReport } from '@tendriller/core/refused-writes';
 import type { AttachedSession } from './agent.ts';
 import type { Flags as CommandOptions } from './args.ts';
-import { defaultQueryInput, describeQueries } from '@tendriller/core/page-export';
 
 export interface KeyGroup {
   id?: string;
@@ -148,11 +147,6 @@ const identity = (options: CommandOptions) => ({
   ...(options['author-time'] === undefined ? {} : { authorTimeMs: authorTime(options['author-time']) }),
 });
 
-async function inspection(session: AttachedSession, id: string) {
-  const operation = await session.operations.get(id);
-  return operation === null ? null : operation.inspect();
-}
-
 type WaitStage = 'materialized' | 'finalized';
 type SubmittedOperation = Record<WaitStage, (options: { signal?: AbortSignal }) => Promise<unknown>> & {
   inspect(): Promise<unknown>;
@@ -177,15 +171,12 @@ export async function refusedWritesOf(session: AttachedSession) {
 }
 
 /** `result` of a write, with the earlier writes that were refused meanwhile. */
-async function withRefused(session: AttachedSession, result: object | null, ids: readonly string[] = []) {
+export async function withRefused(session: AttachedSession, result: object | null, ids: readonly string[] = []) {
   // A verdict in the answer is told by it (as `materialized()` read by a page is)
   for (const id of ids) await session.refusedWrites.dismiss(id);
   const refusedWrites = await refusedWritesOf(session).catch(() => []);
   return refusedWrites.length ? { ...result, refusedWrites } : result;
 }
-
-const refusedNow = (inspection: unknown): boolean =>
-  (inspection as { materialized?: { outcome?: string } | null } | null)?.materialized?.outcome === 'rejected';
 
 /** The log's roles, from the words the CLI takes. */
 const ROLE: Record<string, 'admin' | 'writer' | 'reader' | undefined> = {
@@ -224,7 +215,6 @@ export async function runSessionCommand(
 ) {
   const { session } = owned;
   signal?.throwIfAborted();
-  if (command === 'describe') return session.describe();
   if (command === 'status') return session.status;
   if (command === 'self') return {
     mode: 'attach',
@@ -253,70 +243,6 @@ export async function runSessionCommand(
       } : {}),
     };
   }
-  if (command === 'query') {
-    const queryName = required(args[0], 'a query name');
-    if (args[1] !== undefined) return session.query(queryName, jsonInput(args[1]));
-    const desc = await Promise.resolve(session.describe?.() ?? null).catch(() => null);
-    const meta = describeQueries(desc).find((q: { name: string; inputSchema?: unknown }) => q.name === queryName);
-    const inferred = meta ? defaultQueryInput(meta.inputSchema) : undefined;
-    const primary = inferred === undefined ? {} : inferred;
-    try {
-      return await session.query(queryName, primary);
-    } catch (error) {
-      const msg = String(fields(error)?.message ?? '');
-      if (primary !== null && /expected null/iu.test(msg)) {
-        return session.query(queryName, null);
-      }
-      throw error;
-    }
-  }
-  if (command === 'operation') return inspection(session, required(args[0], 'an operation identity'));
-  if (command === 'command') {
-    const metadata = writeOptions(options);
-    try {
-      const operation = await session.command(required(args[0], 'a command name'), jsonInput(args[1]), metadata);
-      const observed = (await observe(operation, options, signal)) as object | null;
-      return await withRefused(session, observed, refusedNow(observed) ? [metadata.operationId] : []);
-    } catch (error) {
-      (error as { operation?: unknown }).operation = await inspection(session, metadata.operationId).catch(() => null);
-      throw error;
-    }
-  }
-  if (command === 'command-batch') {
-    const items = jsonInput(args[0], 'command batch JSON array');
-    if (!Array.isArray(items) || items.length > 64) throw Error('Supply a JSON array of 0..64 command objects');
-    for (const item of items) {
-      if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).some(key => !['operationId', 'command', 'input', 'authorTimestampMs'].includes(key)) || !Object.hasOwn(item, 'input')) throw Error('Every batch item needs command, input and stable operationId');
-      required(item.operationId, 'operationId on every command');
-      required(item.command, 'command name');
-      if (item.authorTimestampMs !== undefined) authorTime(item.authorTimestampMs);
-    }
-    const results: { operationId: string; command: string; observation: unknown; error?: unknown; nextAction?: string }[] = [];
-    for (const item of items) {
-      if (signal?.aborted) break;
-      try {
-        const operation = await session.command(item.command, item.input, {
-          operationId: item.operationId,
-          ...(item.authorTimestampMs === undefined ? {} : { authorTimeMs: authorTime(item.authorTimestampMs) }),
-        });
-        results.push({ operationId: item.operationId, command: item.command, observation: await observe(operation, options, signal) });
-      } catch (error) {
-        results.push({
-          operationId: item.operationId,
-          command: item.command,
-          observation: await inspection(session, item.operationId).catch(() => null),
-          error: { code: fields(error)?.code ?? 'operation_uncertain', message: fields(error)?.message ?? String(error) },
-          nextAction: 'Inspect this original ID; exact retry never changes authored time or signed intent.',
-        });
-        break;
-      }
-    }
-    return withRefused(
-      session,
-      { results, complete: results.length === items.length && results.every(item => !item.error), nextIndex: results.length },
-      results.filter(item => refusedNow(item.observation)).map(item => item.operationId),
-    );
-  }
   if (command === 'refusals') {
     const sub = args[0] ?? 'list';
     if (sub === 'list') return { refusedWrites: await refusedWritesOf(session) };
@@ -329,28 +255,6 @@ export async function runSessionCommand(
     const operation = await session.operations.retry(required(args[0], 'the original operation identity'));
     if (operation === null) throw Object.assign(Error('No such operation on this device'), { code: 'operation_not_found' });
     return observe(operation, options, signal);
-  }
-  if (command === 'events') {
-    // Commands as they happen: final ones, then the provisional ones as folded here. The cursor
-    // remembers what was delivered, so a revision or a refusal comes as an event (contract/history-events.mjs)
-    return readHistoryEvents(session, {
-      ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
-      ...(options.topics === undefined ? {} : { topics: jsonInput(options.topics, 'topic array JSON') }),
-      ...(options.limit === undefined ? {} : { limit: Number(options.limit) }),
-    });
-  }
-  if (command === 'simulate') {
-    // What a write would do, folded into a fork of the owner's local state; nothing is stored or sent
-    const target = required(args[0], 'a command name, a topic, or a JSON updates array');
-    // The answer shows the states of the topics written, which a preview brings only when asked
-    const preview = (updates: Parameters<typeof session.simulate>[0]['updates']) =>
-      session.simulate({ updates, states: [...new Set(updates.map(update => update.topic))] });
-    if (target.trim().startsWith('[')) return preview(jsonInput(target, 'updates JSON array') as Parameters<typeof session.simulate>[0]['updates']);
-    const route = session.definition?.commands?.[target];
-    const input = jsonInput(args[1] ?? '{}');
-    return preview([route
-      ? { topic: route.topic, command: route.command, input: { command: route.command, arguments: input } }
-      : { topic: target, input }]);
   }
   if (command === 'forks') {
     // The page's lineage and family; following and merging are workspace commands over both pages
@@ -378,19 +282,6 @@ export async function runSessionCommand(
     }
     return bp;
   }
-  if (command === 'definition') return session.describe();
-  if (command === 'publication') return { releases: await session.releases(), routes: await session.routes() };
-  if (command === 'signal') {
-    await session.signals.send(
-      required(args[0], 'a live topic'),
-      jsonInput(args[1]),
-      options.ttl === undefined ? {} : { ttlMs: Number(options.ttl) },
-    );
-    return { sent: true, durable: false };
-  }
-  if (command === 'topic') {
-    return session.topic(required(args[0], 'a topic name'));
-  }
   if (command === 'sql') {
     const sub = required(args[0], 'sql subcommand: query, exec, migrate, migrate-file, rls, schema, tables, audit, conflicts or resolve-conflict');
     const topic = options.topic || 'sql';
@@ -401,12 +292,6 @@ export async function runSessionCommand(
         ...(options.table ? { table: String(options.table) } : {}),
         ...(options.limit !== undefined ? { limit: Number(options.limit) } : {}),
       });
-    }
-    if (sub === 'conflicts') return ask('conflicts', { unresolvedOnly: options.all !== true });
-    if (sub === 'query') {
-      const input = args[1] ? (args[1].trim().startsWith('{') ? jsonInput(args[1], 'SQL query JSON') : { sql: args[1], format: 'objects' }) : null;
-      if (!input) throw Error('Supply a SQL string or JSON query object');
-      return ask('sql', input);
     }
     if (sub === 'resolve-conflict') {
       const conflictOpId = required(args[1], 'the conflicting operation ID');
@@ -423,7 +308,7 @@ export async function runSessionCommand(
       const payload = jsonInput(args[1], `SQL ${sub} JSON payload`);
       return observe(await topicCommand(session, topic, sub === 'rls' ? 'setRls' : sub, payload, options), options, signal);
     }
-    throw Error('Use sql query|exec|migrate|migrate-file|rls|schema|tables|audit|conflicts|resolve-conflict');
+    throw Error('Use sql exec|migrate|migrate-file|rls|schema|tables|audit|resolve-conflict; reading is `tendril data sql` and `tendril data conflicts`');
   }
   if (command === 'reducers') {
     const sub = args[0] ?? 'inspect';

@@ -17,6 +17,7 @@ import { declaredGroups, groupPolicyOf, keysTarget, logGroupPolicy, normalizeGro
 import type { KeyGroupGrant, KeyGroupPolicy } from './log-groups.ts';
 export { guestDecidersOf, ownerGrantOf, setGuestDeciders, setOwnerGrant } from './log-grants.ts';
 import { ANYONE, PAGE, SIGNED_IN, audienceSubject, grantsTo, isHomeVisit, accountRoleOf, accountRoles, guestWritesOf, liveGrants, openRolesOf, ownerGrantOf, keyReaderRevocations, nameInvitedAccounts, registersOf, replaceGrantAssertions, setGrant, setOwnerGrant, signedInRoleOf, submitAssertions } from './log-grants.ts';
+import type { TendrilOptions } from './log-tendril.ts';
 import type { UpstreamReach } from './log-upstreams.ts';
 import { agentAskCounts, groupAskExtensions } from './log-group-asks.ts';
 import { attachInviteKeys, retireRevokedInvite, inviteOfKeyring, openWithInvite, takeKeyringBack } from './log-invite-keyring.ts';
@@ -1228,7 +1229,7 @@ export function admissionExtensions(
  */
 export function pageOwnerExtensions(
   app: LogApplicationSession,
-  { definition = null, onJoined, inviteEmail, invitesAt, inviteSignIn, departures = null, signIn, names = null, store = null, groups: givenGroups = null, refresh = null, home = false, upstreams: reach = undefined }: {
+  { definition = null, onJoined, inviteEmail, invitesAt, inviteSignIn, departures = null, signIn, names = null, store = null, groups: givenGroups = null, refresh = null, home = false, upstreams: reach = undefined, tendril: here = {} }: {
     definition?: unknown;
     onJoined?: () => Promise<unknown>;
     inviteEmail?: InviteEmail | null;
@@ -1242,6 +1243,8 @@ export function pageOwnerExtensions(
     refresh?: (() => Promise<unknown>) | null;
     home?: boolean;
     upstreams?: UpstreamReach;
+    /** What this device brings to the operations of `tendril` (log-tendril.ts). */
+    tendril?: Omit<TendrilOptions, 'definition' | 'upstreams'>;
   } = {},
 ) {
   const admission = admissionExtensions(app, { onJoined, inviteEmail, invitesAt, inviteSignIn, departures, groups: givenGroups, refresh, store, home, ...(names ? { joinName: names.joinName } : {}) });
@@ -1273,6 +1276,10 @@ export function pageOwnerExtensions(
   const upstreams = lazyExt<ReturnType<typeof import('./log-upstreams.ts').upstreamExtensions>>(
     { 'upstreams.list': 'read', 'upstreams.files': 'read', 'upstreams.add': 'write', 'upstreams.update': 'write', 'upstreams.remove': 'write', 'upstreams.start': 'write' },
     () => import('./log-upstreams.ts').then(({ upstreamExtensions }) => upstreamExtensions(app, reach)),
+  );
+  const tendril = lazyExt<ReturnType<typeof import('./log-tendril.ts').tendrilExtensions>>(
+    { 'tendril.read': 'read', 'tendril.write': 'write' },
+    () => import('./log-tendril.ts').then(({ tendrilExtensions }) => tendrilExtensions(app, { ...here, definition, ...(reach ? { upstreams: reach } : {}) })),
   );
   const content = contentExtensions(app);
   const recovery = lazyExt<ReturnType<typeof import('./log-recovery.ts').recoveryExtensions>>(
@@ -1322,8 +1329,8 @@ export function pageOwnerExtensions(
     },
   };
   return {
-    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...refusals.methods, ...shown.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
-    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...content.access, ...recovery.access, ...naming.access, ...refusals.access, ...shown.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' } satisfies OwnerAccess,
+    methods: { ...admission.methods, ...governance.methods, ...bindings.methods, ...groups.methods, ...source.methods, ...upstreams.methods, ...tendril.methods, ...content.methods, ...recovery.methods, ...naming.methods, ...refusals.methods, ...shown.methods, ...stops.methods, ...checkpointMethods, 'app.definition': () => plain },
+    access: { ...admission.access, ...governance.access, ...bindings.access, ...groups.access, ...source.access, ...upstreams.access, ...tendril.access, ...content.access, ...recovery.access, ...naming.access, ...refusals.access, ...shown.access, ...stops.access, 'log.checkpoint': 'admin', 'log.checkpointStatus': 'read', 'log.perfCounters': 'read', 'app.definition': 'read' } satisfies OwnerAccess,
     subscribe: (emit: (message: unknown) => void) => { const ends = [admission, refusals].map(part => part.subscribe(emit)); return () => { for (const end of ends) end(); }; },
     close: () => { refusals.close(); },
   };

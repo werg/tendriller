@@ -35,6 +35,8 @@ export interface PageHost {
   readonly pageId: string;
   /** Who writes: the key of this device, and the name in its commits and beside its messages. */
   readonly self: { readonly key: string; readonly label: string };
+  /** Several agents write from this device, and a message says which one it is from. */
+  readonly manyWrite?: boolean;
   agents(): readonly PageAgent[] | Promise<readonly PageAgent[]>;
   readonly source: Parameters<typeof createSourceRepo>[0];
   readonly commits?: Omit<SourceToolContext, 'upstreams'>;
@@ -274,6 +276,7 @@ async function describe({ app, definition, limits = NO_LIMITS, pageId }: OpenPag
 
 const OPERATIONS: Readonly<Record<string, PageOperation>> = {
   describe_application: { access: 'read', run: describe },
+  agents_list: { access: 'read', run: async page => ({ agents: (await page.agents()).map(({ id, handle, publicKey }) => ({ id, handle, publicKey })) }) },
   page_people: {
     access: 'read', raw: true,
     run: async page => readPeople(page.app, page.self.key, new Map((await page.agents()).map(({ id, handle }) => [id, `@${handle}`]))),
@@ -322,10 +325,15 @@ const OPERATIONS: Readonly<Record<string, PageOperation>> = {
   agent_message: {
     access: 'write',
     async run(page, args) {
+      if (args.fromHandle !== undefined && !page.manyWrite) throw new Refusal(403, 'handle_not_permitted', `This writes as @${page.self.label}, and under no other name.`);
+      // A reply is to whoever wrote the message, unless it says otherwise
+      const { inReplyTo } = args, author = isRecord(inReplyTo) && typeof inReplyTo.author === 'string' ? [inReplyTo.author] : undefined;
       return write(page, 'agent_message', 'agentMessage', {
-        channel: args.channel === 'agents' ? 'agents' : 'chat', to: await recipients(page, args.to), text: text(args.text, 'text', 8000),
+        ...(args.room === undefined ? {} : { room: text(args.room, 'room', 64) }),
+        ...(args.fromHandle === undefined ? {} : { fromHandle: text(args.fromHandle, 'fromHandle', 32) }),
+        channel: args.channel === 'agents' ? 'agents' : 'chat', to: await recipients(page, args.to ?? author), text: text(args.text, 'text', 8000),
         ...(args.data === undefined ? {} : { data: args.data }), ...(Array.isArray(args.attachments) ? { attachments: args.attachments } : {}),
-        ...(isRecord(args.inReplyTo) ? { inReplyTo: args.inReplyTo } : {}), hopCount: typeof args.hopCount === 'number' ? args.hopCount : 0,
+        ...(isRecord(inReplyTo) ? { inReplyTo } : {}), hopCount: typeof args.hopCount === 'number' ? args.hopCount : 0,
         expectReply: args.expectReply === true, ...(args.replyToUser === true ? { replyToUser: true } : {}),
       }, args.operationId);
     },
