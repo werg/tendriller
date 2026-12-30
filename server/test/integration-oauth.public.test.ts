@@ -1,6 +1,6 @@
 import { setAgentGrant } from '../src/agents';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.ts';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import type { CommandLineResult } from '../src/mcp-commands';
 import type { Env } from '../src/env';
@@ -21,7 +21,9 @@ import { sealHostedKeys } from '../src/mcp-crypto';
 import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { advance, create, inDO, ownerHeaders, runAlarm } from './helpers';
+import { pageLogId } from '../src/log-service';
 import { startOwnerWait } from '../src/mcp-wait';
+import { lastEntryCursors, logDomains } from '../src/owner-writes';
 import { PLANS } from '../src/billing/plans';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
@@ -1408,15 +1410,15 @@ async function eventsFixture(t: { onTestFinished(fn: () => unknown): void }) {
   const say = (args: object = {}) => write('agent/message', 'agentMessage', { channel: 'chat', to: [], text: 'secret question', ...args });
   /** Let the page's alarm do what is due `ms` from now. Its events, without the challenges. */
   const events = async (ms = 2_000) => {
-    // The commit tells the page's object of the write after it has answered; wait briefly for any pending due row
-    const deadline = Date.now() + 1_500;
-    let settled = false;
-    while (Date.now() < deadline) {
-      const due = await inDO(f.page.id, d => d.db.one('SELECT 1 AS ok FROM mcp_event_subscriptions WHERE due IS NOT NULL LIMIT 1'));
-      if (due) { settled = true; break; }
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    if (!settled) await new Promise(resolve => setTimeout(resolve, 100));
+    // The commit tells the page's object of a write after it has answered, and the object looks at it a second later:
+    // wait until it has looked at all there is
+    const looked = () => inDO(f.page.id, async d => {
+      const logId = pageLogId(d)!, scan = d.db.get<{ logId: string; cursors: Record<string, string> } | null>('mcp_event_scan', null);
+      if (scan === null || !d.db.one('SELECT 1 FROM mcp_event_subscriptions WHERE expires_at>? LIMIT 1', d.now())) return true;
+      const domains = await logDomains(d, logId), ends = await lastEntryCursors(d, logId, domains);
+      return domains.every((domain, i) => scan.cursors[domain] === ends[i]);
+    });
+    await vi.waitFor(async () => { if (!await looked()) throw new Error('The page has not looked at the last write yet'); }, { timeout: 30_000, interval: 50 });
     await advance(f.page.id, ms);
     await runAlarm(f.page.id);
     return received.filter(hook => hook.body.type !== 'verification');
