@@ -14,7 +14,7 @@ const write = (root: string, path: string, body: string): void => {
 
 test('a runtime file that is also served goes into the deployment once and is unpacked into both places', t => {
   const root = tempDir(t, 'deployment-mirrored-');
-  for (const path of ['dist/engine/e', 'dist/shell/h', 'dist/sdk/s', 'dist/kit/k', 'dist/tools/t', 'server/src/runtime-release.json']) write(root, path, path);
+  for (const path of ['dist/engine/e', 'dist/sdk/s', 'dist/kit/k', 'dist/tools/t', 'server/src/runtime-release.json']) write(root, path, path);
   write(root, 'dist/runtime/assets/wasm/engine.wasm', 'the same bytes');
   write(root, `server/public/_tendril/runtime/${runtime}/wasm/engine.wasm`, 'the same bytes');
   write(root, 'dist/runtime/assets/changed.js', 'as built');

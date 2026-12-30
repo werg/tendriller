@@ -178,7 +178,7 @@ All three must show the same 3904-hex public key the generator printed.
 
 Run `npm run check:release` against a clean commit checkpoint and verify `dist/provenance.json` and `dist/manifest.json` hashes before staging or production deployment. Deployment restores the exact sealed deployment archive (`--no-bundle`); it never rebuilds bytes on the fly.
 
-A deployment is two Workers: the service, and `<service Worker>-shell`, which runs pages' shells for hosted assistants (`server/wrangler.shell.jsonc`, `dist/shell`). The service binds the second by name, so the second is deployed first. It has no route, no storage and no secrets.
+A deployment is two Workers: the service, and `<service Worker>-shell`, which runs pages' shells for hosted assistants (`server/wrangler.shell.jsonc`, `dist/shell`). The service binds the second by name, so the second is deployed first. It has no route, no storage and no secrets. It travels in an archive of its own beside the deployment (`tendriller-shell.tgz`).
 
 - Verify host outages separately from peer availability: initialized devices keep authoring and materializing locally, and direct peer sessions continue working while the host is unreachable.
 - Verify host restart preserves signed authority, publication head, historical immutable code, and idempotent retries. Code rollback is always a new signed publication.

@@ -302,7 +302,7 @@ export function verifyReleaseArtifacts(root: string, manifest: ReleaseManifest, 
     fail('Release manifest must identify the exact clean source tree, contract and runtime.');
   const seaRoles = verifySeaManifest(manifest, manifest.version, { require: requireSea });
   const required = [...seaRoles, ...roles, 'session', 'starter', 'composition', 'first-app', 'core-provenance', 'tools-provenance', 'plugin'];
-  const optionalSealed = ['deployment', 'platform-manifest'].filter(role => manifest.artifacts.some(item => item.role === role));
+  const optionalSealed = ['shell', 'deployment', 'platform-manifest'].filter(role => manifest.artifacts.some(item => item.role === role));
   if (!Array.isArray(manifest.artifacts) || manifest.artifacts.length !== required.length + optionalSealed.length ||
       [...required, ...optionalSealed].some(role => manifest.artifacts.filter(item => item.role === role).length !== 1))
     fail('Release manifest must contain the complete SDK/runtime/engine/tools/kit/session/starter composition and its proofs.');

@@ -14,7 +14,10 @@ import { ownedTempDir } from './lib/owned-temp-dir.ts';
 
 // The only paths a sealed deployment contains. runtime-release.json is a gitignored
 // build output that source-bundled Workers import.
-const paths = ['dist/engine', 'dist/shell', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools', 'server/public', 'server/src/runtime-release.json'];
+const paths = ['dist/engine', 'dist/runtime', 'dist/sdk', 'dist/kit', 'dist/tools', 'server/public', 'server/src/runtime-release.json'];
+// The shell runner's Worker (dist/shell) has an archive of its own: who runs the service on their own machine has no use for
+// it, and it would take the deployment past the size that released CLIs accept of one artifact.
+const SHELL = { role: 'shell', file: 'tendriller-shell.tgz', path: 'dist/shell' } as const;
 /** Whether an archive entry belongs to the sealed deployment: one of `paths` or inside one. */
 export const isDeploymentPath = (path: string): boolean => !path.split('/').includes('..') &&
   paths.some(prefix => path === prefix || path.startsWith(prefix + '/'));
@@ -185,52 +188,57 @@ export function sealDeployment(root: string): DeploymentManifest {
     url: `https://github.com/werg/tendriller/releases/download/source-${manifest.source_commit}/platform-manifest.json`,
     type: 'application/json',
   });
+  const seal = (role: string, file: string): void => {
+    const bytes = readFileSync(join(root, 'dist', file));
+    manifest.artifacts.push({ role, file, size: bytes.length, sha256: hash(bytes),
+      url: `https://github.com/werg/tendriller/releases/download/source-${manifest.source_commit}/${file}`, type: 'application/gzip' });
+  };
+  packArchive(join(root, 'dist', SHELL.file), root, [SHELL.path]);
+  seal(SHELL.role, SHELL.file);
   const file = 'tendriller-deployment.tgz';
   // Development may retain previous immutable runtimes. Deploy only this
   // qualified graph; older published runtimes are retained independently in R2.
   listMirrored(root, manifest.runtime);
   packDeployment(root, join(root, 'dist', file), previousRuntimePaths(root, manifest.runtime));
-  const bytes = readFileSync(join(root, 'dist', file));
-  manifest.artifacts.push({
-    role: 'deployment',
-    file,
-    size: bytes.length,
-    sha256: hash(bytes),
-    url: `https://github.com/werg/tendriller/releases/download/source-${manifest.source_commit}/${file}`,
-    type: 'application/gzip',
-  });
+  seal('deployment', file);
   writeFileSync(join(root, 'dist/manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
   writeFileSync(join(root, 'dist/SHA256SUMS'), manifest.artifacts.map(item => `${item.sha256}  ${item.file}\n`).join(''));
   return manifest;
 }
 
-export function verifyDeploymentBundle(root: string, expectedHash: string | undefined): DeploymentArtifactRecord {
+export function verifyDeploymentBundle(root: string, expectedHash: string | undefined): { deployment: DeploymentArtifactRecord; shell: DeploymentArtifactRecord } {
   const manifestBytes = readFileSync(join(root, 'dist/manifest.json'));
   if (hash(manifestBytes) !== expectedHash) throw Error('Deployment manifest SHA-256 mismatch.');
   const manifest = JSON.parse(manifestBytes.toString('utf8')) as DeploymentManifest;
   verifyReleaseArtifacts(root, manifest);
-  const artifact = manifest.artifacts.find(item => item.role === 'deployment');
-  if (!artifact || artifact.file !== 'tendriller-deployment.tgz') throw Error('Missing sealed deployment artifact.');
-  return artifact;
+  const deployment = manifest.artifacts.find(item => item.role === 'deployment'), shell = manifest.artifacts.find(item => item.role === SHELL.role);
+  if (deployment?.file !== 'tendriller-deployment.tgz' || shell?.file !== SHELL.file) throw Error('Missing sealed deployment artifact.');
+  return { deployment, shell };
 }
 
-export function restoreDeployment(root: string, expectedHash: string | undefined): void {
-  const artifact = verifyDeploymentBundle(root, expectedHash);
+/** Unpacks an archive of the release over `under`, the paths it may hold. */
+function restore(root: string, artifact: DeploymentArtifactRecord, under: readonly string[], holds: (path: string) => boolean): void {
   // The verified archive was generated locally from these fixed roots. Refuse
   // links and any path outside them before extracting even authenticated bytes.
   const archive = join(root, 'dist', artifact.file);
   const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split('\n');
-  if (entries.some(path => !isDeploymentPath(path))) throw Error('Deployment archive contains an unexpected path.');
+  if (entries.some(path => !holds(path))) throw Error('Deployment archive contains an unexpected path.');
   const listing = execFileSync('tar', ['-tvzf', archive], { encoding: 'utf8' }).trim().split('\n');
   if (listing.some(line => !line[0] || !['-', 'd'].includes(line[0]))) throw Error('Deployment archive contains a link or special file.');
-  for (const path of paths) rmSync(join(root, path), { recursive: true, force: true });
+  for (const path of under) rmSync(join(root, path), { recursive: true, force: true });
   execFileSync('tar', ['-xzf', archive, '-C', root]);
+}
+
+export function restoreDeployment(root: string, expectedHash: string | undefined): void {
+  const { deployment, shell } = verifyDeploymentBundle(root, expectedHash);
+  restore(root, deployment, paths, isDeploymentPath);
+  restore(root, shell, [SHELL.path], path => !path.split('/').includes('..') && (path === SHELL.path || path.startsWith(SHELL.path + '/')));
   restoreMirrored(root);
   linkBuiltPackages(root);
 }
 
 export function verifyRestoredDeployment(root: string, expectedHash: string | undefined): void {
-  const artifact = verifyDeploymentBundle(root, expectedHash);
+  const { deployment, shell } = verifyDeploymentBundle(root, expectedHash);
   const manifest = json<DeploymentManifest>(join(root, 'dist/manifest.json'));
   if (!isDeepStrictEqual(manifest.os, osInventory(root))) throw Error('Restored OS differs from the release inventory.');
   const home = homeRelease(root, manifest);
@@ -245,7 +253,9 @@ export function verifyRestoredDeployment(root: string, expectedHash: string | un
   try {
     const file = join(scratch, 'deployment.tgz');
     packDeployment(root, file);
-    if (hash(readFileSync(file)) !== artifact.sha256) throw Error('Restored deployment bytes differ from the qualified bundle.');
+    if (hash(readFileSync(file)) !== deployment.sha256) throw Error('Restored deployment bytes differ from the qualified bundle.');
+    packArchive(file, root, [SHELL.path]);
+    if (hash(readFileSync(file)) !== shell.sha256) throw Error('Restored shell runner bytes differ from the qualified bundle.');
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
