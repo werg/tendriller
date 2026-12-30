@@ -31,18 +31,23 @@ const FAMILIES = new Set(['data', 'chat', 'people', 'file']);
 /** The words of a command for one page, and where that is; null for any other command. */
 export function pageCommand(argv: readonly string[]): { words: string[]; target: PageTarget } | null {
   const words: string[] = [], target: Record<string, string | boolean> = {};
+  let missing: string | null = null;
   for (let i = 0; i < argv.length; i++) {
-    const word = argv[i]!, [, name, value] = /^--([a-z-]+)(?:=([\s\S]*))?$/u.exec(word) ?? [];
+    const word = argv[i]!;
+    if (word === '--') { words.push(...argv.slice(i)); break; }
+    const [, name, value] = /^--([a-z-]+)(?:=([\s\S]*))?$/u.exec(word) ?? [];
     if (name !== undefined && (SWITCHES as readonly string[]).includes(name)) target[name] = value === undefined || value === 'true';
     else if (name !== undefined && (VALUES as readonly string[]).includes(name)) {
       const given = value ?? argv[++i];
-      if (given === undefined) throw Object.assign(Error(`--${name} needs a value`), { exit: 64 });
+      if (given === undefined) { missing ??= name; break; }
       target[name] = given;
     } else if (word === '-p') target.pretty = true;
     else words.push(word);
   }
   const named = namedCommand(words)?.command;
-  return (named ? toolOnPage(named.tool) !== null : FAMILIES.has(words[0] ?? '')) ? { words, target } : null;
+  if (!(named ? toolOnPage(named.tool) !== null : FAMILIES.has(words[0] ?? ''))) return null;
+  if (missing !== null) throw Object.assign(Error(`--${missing} needs a value`), { exit: 64 });
+  return { words, target };
 }
 
 /** `tendril help <words>` (or `<words> --help`), or null where these commands have nothing by that name. */

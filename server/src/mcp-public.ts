@@ -109,7 +109,7 @@ const TOOLS = [
 const WITHHELD: ReadonlySet<string> = new Set(['page_env_read', 'page_env_write', 'desktop_install_app', 'sandbox_take_back_command']);
 const guestTool = (name: string, scope: Scope) => {
   const tool = WITHHELD.has(name) ? null : pageTool(name);
-  return tool && (scope !== 'chat' || name === 'agent_message' || accessOf(name, {}) === 'read') ? tool : null;
+  return tool && (scope !== 'chat' || name === 'agent_message' || (accessOf(name, {}) === 'read' && accessOf(name, { preview: false }) === 'read')) ? tool : null;
 };
 
 function pageMcpSecret(t: Tendril): Uint8Array {
@@ -449,6 +449,9 @@ export async function handlePublicPageMcp(
       schemaOf: name => guestTool(name, scope),
       call: async (name, given) => {
         const writes = accessOf(name, given) === 'write';
+        if (scope === 'chat' && writes && name !== 'agent_message') {
+          throw new HttpError(403, 'write_not_permitted', 'This address changes nothing but the chat.');
+        }
         if (writes) { checkPublicMcpRate(t, ip, true); await requireWritesOpen(t.env); }
         if (name === 'announce_presence') {
           const { label, phase, path, summary } = parsePresenceArgs(given, guest.meta.label);
@@ -467,7 +470,7 @@ export async function handlePublicPageMcp(
       fault: error => { const { code, message } = toldOf(error); return `${message} (${code})`; },
     });
     return rpcOk(id, {
-      structuredContent: ran, isError: ran.exitCode !== 0,
+      structuredContent: ran, isError: ran.exitCode !== 0 && ran.stdout === '' && ran.stderr !== '',
       content: [{ type: 'text', text: [ran.stdout, ran.stderr, ran.exitCode === 0 ? '' : `exit ${ran.exitCode}\n`].filter(Boolean).join('') || '(no output)\n' }],
     }, guest.id);
   } catch (error) {

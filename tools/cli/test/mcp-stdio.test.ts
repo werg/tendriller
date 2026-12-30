@@ -92,10 +92,26 @@ test('a tool runs only the CLI commands of its kind, and none that is for a term
     assert.match(says(line, 'change'), /for the manage tool/u, line);
     assert.doesNotMatch(says(line, 'manage'), /^tendril: /u, line);
   }
+  // `--page` is inserted before `--` so it targets `tendril exec`, not the program after `--`
+  assert.equal(says('exec --network any -- curl x', 'manage'), 'exec --network any --page notes -- curl x');
+  assert.equal(says('os app install --vfs-path /shared/app.wasm --page notes', 'change'), 'os app install --vfs-path /shared/app.wasm --page notes');
   for (const line of [
     'git push', 'workspace key', 'agent run', 'host run', 'mcp-stdio', 'shell', 'cp a b', 'session install', 'tunnel start notes', 'connection pull', 'content put /etc/passwd', 'source push notes /home',
     'page export notes out.json', 'reducers publish a b.mjs', 'pages --workspace /elsewhere', 'service --server https://elsewhere.example', 'template list --repo=/x',
+    // Flag/argument parser bypasses, host file reads, short flags and long-running holds
+    'page --name list export notes',
+    'workspace key -- --help',
+    'os app install /etc/passwd --page notes',
+    'os env apply /etc/passwd',
+    'os env add --cargo figlet',
+    'os fs write /shared/x --file /etc/passwd',
+    'os fs write /shared/x -f /etc/passwd',
+    'exec -it -- sh',
+    'os presence announce --label x --hold 60',
   ]) assert.match(says(line, 'manage'), /in a terminal, not here/u, line);
+  // Value flags before the verb and `-- -h` after `--` cannot masquerade as read or help
+  assert.match(says('page --name list archive notes', 'read'), /for the manage tool/u);
+  assert.match(says('page archive notes -- -h', 'read'), /for the manage tool/u);
 });
 
 test('a cancelled call ends, and the server goes on', async () => {

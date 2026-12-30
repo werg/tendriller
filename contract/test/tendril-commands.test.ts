@@ -73,6 +73,7 @@ test('what a command always sends is no flag of it', () => {
   assert.deepEqual(call(['chat', 'send', 'hi']), ['agent_message', { text: 'hi', applicationId: 'app' }]);
   // Where it is an argument too, it is one
   assert.deepEqual(call(['data', 'query', 'items', '--input', '[1]'])[1].input, [1]);
+  assert.deepEqual(call(['chat', 'send', '--', '--channel'], ['change'])[1].text, '--channel');
   assert.doesNotMatch(commandHelp(['chat', 'send'], name => SCHEMAS[name] ?? null), /listen/u);
 });
 

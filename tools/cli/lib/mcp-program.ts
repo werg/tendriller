@@ -3,17 +3,23 @@
 // writes any file of this computer, holds a key, or keeps running is for a terminal alone.
 import { spawn } from 'node:child_process';
 import type { CommandKind } from '@tendriller/core/tendril-commands';
+import { parseArgs } from './args.ts';
 
 const FAMILIES: ReadonlySet<string> = new Set([
   'page', 'pages', 'source', 'template', 'os', 'exec', 'sql', 'reducers', 'admission', 'groups', 'refusals', 'retry', 'forks', 'info', 'meta', 'link', 'release',
   'notify', 'activity', 'status', 'doctor', 'guide', 'service', 'readiness', 'broadcasts', 'changelog', 'feedback', 'action', 'team', 'home', 'connection',
 ]);
+const TWO_WORD: ReadonlySet<string> = new Set(['page', 'source', 'template', 'os', 'reducers', 'sql', 'connection']);
 const TERMINAL_ONLY: ReadonlySet<string> = new Set([
   'page export', 'page eject', 'page init', 'page join', 'page passkey', 'source checkout', 'source export', 'source push', 'source mirror', 'source remotes',
   'template new', 'template install', 'template update', 'template publish', 'reducers publish', 'sql migrate-file', 'sql rls', 'connection connect', 'connection pull',
+  'os fs', 'os pkg',
 ]);
-/** Flags that name a file, a folder or another service. */
-const COMPUTER_FLAGS = /^--(?:workspace|project|repo|dir|out|folder|from-dir|policies|server|context|local|tty|stdin|credential|manifest)(?:=|$)/u;
+/** Flags that name a file, a folder, another service, a local build tool, or keep a command running. */
+const COMPUTER_FLAGS: ReadonlySet<string> = new Set([
+  'workspace', 'project', 'repo', 'repos', 'dir', 'out', 'folder', 'from-dir', 'policies', 'server', 'context', 'local', 'tty', 'stdin', 'credential', 'manifest',
+  'file', 'cargo', 'hold', 'playwright-path', 'profile', 'cdp', 'cli', 'artifacts',
+]);
 const READS: ReadonlySet<string> = new Set([
   'pages', 'page list', 'page info', 'page errors', 'page devices', 'source status', 'source check', 'template list', 'template show', 'template search', 'template sources',
   'status', 'doctor', 'guide', 'service', 'readiness', 'broadcasts', 'changelog',
@@ -22,7 +28,9 @@ const CHANGES: ReadonlySet<string> = new Set([
   'page build', 'page publish', 'page restore', 'page pin', 'page unpin', 'page sync-template', 'source publish', 'os env', 'os app', 'exec', 'retry', 'refusals', 'notify', 'feedback',
 ]);
 /** Flags that make a command do more than its name says: clear something, or decide who sees it. */
-const WIDENS = /^--(?:clear|access|publication|group|owner-grant|public|paranoid|no-paranoid|network|start-over|force)(?:=|$)/u;
+const WIDENS: ReadonlySet<string> = new Set([
+  'clear', 'access', 'publication', 'group', 'owner-grant', 'public', 'paranoid', 'no-paranoid', 'network', 'start-over', 'force',
+]);
 /** Families whose commands name their page as a word, not as `--page`. */
 const NAMES_PAGE = /^(?:page|pages|source|template|guide|service|readiness|broadcasts|changelog|status|action|team|home|connection)$/u;
 
@@ -36,23 +44,35 @@ manage:  page new|fork|follow|merge|archive|invite|approve|access|guests|ban|wit
 What works on files of this computer, keys, or what keeps running is for a terminal.
 `;
 
-const named = (words: readonly string[]): string => {
-  const plain = words.filter(word => !word.startsWith('-')), [family = '', verb] = plain;
-  return ['page', 'source', 'template', 'os', 'reducers', 'sql', 'connection'].includes(family) && verb !== undefined ? `${family} ${verb}` : family;
-};
-
 export type ProgramCommand = { readonly argv: readonly string[] } | { readonly refused: string };
 
 /** The words to start `tendril` with for this command, or why a tool of this `kind` does not run it. */
 export function programCommand(words: readonly string[], kind: CommandKind, page: string | undefined): ProgramCommand {
-  if (words.length === 0 || words[0] === 'help' || words.some(word => word === '--help' || word === '-h')) return { argv: words.length === 0 ? ['help'] : words };
-  const name = named(words), barred = words.find(word => COMPUTER_FLAGS.test(word));
-  if (!FAMILIES.has(words[0]!) || TERMINAL_ONLY.has(name) || barred !== undefined) {
-    return { refused: `tendril: ${barred === undefined ? name : `${name} with ${barred.replace(/=.*/su, '')}`} works on this computer, not on a page: it runs in a terminal, not here. \`tendril help\` lists the commands.` };
+  if (words.length === 0) return { argv: ['help'] };
+  let parsed: ReturnType<typeof parseArgs>;
+  try { parsed = parseArgs([...words]); }
+  catch (error) { return { refused: `tendril: ${error instanceof Error ? error.message : String(error)}` }; }
+  const family = parsed.cmd ?? '', verb = parsed.args[0], sub = parsed.args[1];
+  if (family === 'help') return { argv: ['help', ...parsed.args] };
+  if (parsed.flags.help === true) return { argv: family ? [family, ...parsed.args, '--help'] : ['help'] };
+  const name = TWO_WORD.has(family) && verb !== undefined ? `${family} ${verb}` : family;
+  const flagNames = Object.keys(parsed.flags);
+  const barred = flagNames.find(flag => COMPUTER_FLAGS.has(flag));
+  const localFileSubcommand =
+    (name === 'os env' && sub === 'apply') ||
+    (name === 'os app' && sub === 'install' && typeof parsed.flags['vfs-path'] !== 'string');
+  if (!FAMILIES.has(family) || TERMINAL_ONLY.has(name) || localFileSubcommand || barred !== undefined) {
+    const why = barred !== undefined ? `${name} with --${barred}` : localFileSubcommand ? `${name} ${sub}` : name;
+    return { refused: `tendril: ${why} works on this computer, not on a page: it runs in a terminal, not here. \`tendril help\` lists the commands.` };
   }
-  const widens = words.some(word => WIDENS.test(word)), needs: CommandKind = widens ? 'manage' : READS.has(name) ? 'read' : CHANGES.has(name) ? 'change' : 'manage';
+  const widens = flagNames.some(flag => WIDENS.has(flag) && parsed.flags[flag as keyof typeof parsed.flags] !== false);
+  const needs: CommandKind = widens ? 'manage' : READS.has(name) ? 'read' : CHANGES.has(name) ? 'change' : 'manage';
   if (needs !== 'read' && needs !== kind) return { refused: `tendril: ${name}${widens ? ' with these flags' : ''} is for the ${needs} tool.` };
-  return { argv: page === undefined || NAMES_PAGE.test(words[0]!) || words.some(word => /^--(?:page|url)(?:=|$)/u.test(word)) ? words : [...words, '--page', page] };
+  if (page === undefined || NAMES_PAGE.test(family) || parsed.flags.page !== undefined || parsed.flags.url !== undefined) return { argv: words };
+  const sep = words.indexOf('--');
+  if (sep >= 0) return { argv: [...words.slice(0, sep), '--page', page, ...words.slice(sep)] };
+  if (family === 'exec' && parsed.args.length > 0) return { argv: [words[0]!, '--page', page, ...words.slice(1)] };
+  return { argv: [...words, '--page', page] };
 }
 
 export interface ProgramRun { readonly code: number; readonly out: string; readonly err: string }
