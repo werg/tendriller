@@ -21,10 +21,9 @@ export type UpstreamMethods = Record<
 };
 
 /**
- * How it reaches other pages: `sandbox` makes the sandbox one upstream's log runs in (closing that log
- * disposes it: never the page's own) over `builtins`, default the runtime's own; `fetch`, default `fetch`.
+ * How it reaches other pages: with `builtins` for the programs of their logs, default the runtime's own; `fetch`, default `fetch`.
  */
-export type UpstreamReach = Pick<UpstreamContext, 'sandbox' | 'builtins' | 'fetch'>;
+export type UpstreamReach = Pick<UpstreamContext, 'builtins' | 'fetch'>;
 
 const TOOLS = {
   'upstreams.list': 'source_upstreams',
@@ -40,11 +39,10 @@ const READS = new Set<string>(['upstreams.list', 'upstreams.files']);
  */
 export function upstreamExtensions(
   app: LogApplicationSession,
-  { sandbox, builtins, fetch: reach }: UpstreamReach = {},
+  { builtins, fetch: reach }: UpstreamReach = {},
 ): { readonly methods: UpstreamMethods; readonly access: Readonly<Record<string, 'read' | 'write'>> } {
   const source = sourceExtensions(app).methods;
   const context: UpstreamReach = {
-    ...(sandbox ? { sandbox } : {}),
     ...(builtins ? { builtins } : {}),
     ...(reach ? { fetch: reach } : {}),
   };

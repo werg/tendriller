@@ -10,7 +10,7 @@ import {
   ContentAddressedStore, LogApplicationSession, LogService, LogSession, MemoryBytesStore,
   createLog, createLogIdentity, serveLogApplication, type LogOwnerPort,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createInProcessSandbox } from '@chronolog/peer-session/kernel';
 import { bytesToHex, defineApplication, defineCommand } from '@chronolog/peer-session';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
 import { connectPageOwner, type PageOwnerSession } from '@tendriller/core/native-owner';
@@ -71,7 +71,7 @@ async function page(t: TestContext) {
   const genesis = await createLog(host, { creator: owner, finality: { signers: { roles: ['owner', 'admin'] }, quietMs: 3_000, intervalMs: 20 },  });
   const store = new MemoryBytesStore();
   const cas = new ContentAddressedStore({ store });
-  const setup = new LogSession({ logId: genesis.logId, identity: owner, host, genesis, modules: { cas, sandbox: new QuickJsSandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, identity: owner, host, genesis, modules: { cas, sandbox: createInProcessSandbox() } });
   await setup.bootFromHost();
   const module = `cas:sha256-${await cas.put(new TextEncoder().encode(NOTES), [], 'public')}`;
   assert.equal((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok, true);

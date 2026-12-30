@@ -25,6 +25,7 @@ import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { DEFAULT_BRANCH, branchesOf, canReadBranch, defaultBranchOf, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState, pageLogId } from "./log-service";
+import { firstLogRead } from "./log-edge";
 import { knownPageBuiltins, pageBuiltins } from "./log-builtins";
 import { sharedStaticOrigin } from "./urls";
 import { adoptableSharedFiles, isServicePrincipal, pageFileKey, releaseSharedFile, sharedFileKey, sharedFilesStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFiles, type FilePrincipal, type SharedFile } from "./shared-files";
@@ -975,12 +976,14 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   const brand = branding();
   const rasterReq = iconRasterRequest(t, role);
   const features = t.features();
+  const firstLog = t.db.get<boolean>("open_readers", false) ? pageLogId(t) : null;
   const config = {
     id: t.tid, base, version, application, branch: forkInfo, documentPath: path, features, publication: pubManifest,
     broadcastKeys,
     ...(bcSummary.activeCount > 0 ? { broadcastLatestSeq: bcSummary.latestSeq } : {}),
     viewerRole: role,
     signedOut: role === "guest" && !accountId,
+    ...(role === "guest" && !accountId && firstLog !== null ? { firstLogRead: firstLogRead(firstLog) } : {}),
     ...(linkView ? { defaultView: linkView } : {}),
     branding: { ...brand, appleIcon, rasterIcon },
     iconRaster: rasterReq,

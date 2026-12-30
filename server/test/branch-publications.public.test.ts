@@ -4,11 +4,10 @@
 // (`branch-delivery.ts`).
 import { describe, expect, it } from 'vitest';
 import { env } from 'cloudflare:workers';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { createAuthorityEntry } from '@chronolog/peer-session';
 import { servedVersion } from '../src/files';
 import { sha256Hex } from '../src/ids';
@@ -24,8 +23,7 @@ async function pageWithLog() {
   const host = connectLogService(logBase, { fetch: (input, init) => req(String(input), init) });
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account! });
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   /** Store `html` as the page's files, then release it on `branch`. */
   const publish = async (branch: string, html: string) => {
     const bytes = encoder.encode(html);
@@ -175,8 +173,7 @@ describe('published branches from the page log', () => {
         const fetchAs = (input: RequestInfo | URL, init: RequestInit = {}) => req(String(input), { ...init, headers: { ...(init.headers as Record<string, string> ?? {}), ...g.headers }, anonymous: true });
         const host = connectLogService(`${g.url}_tendril/log`, { fetch: fetchAs, signals: false });
         const device = createLogIdentity();
-        const session = await LogApplicationSession.open({ genesis: app.genesis, identity: device, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
-          sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+        const session = await LogApplicationSession.open({ genesis: app.genesis, identity: device, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
         const attested = await fetchAs(`${g.url}_tendril/log/attest`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: device.publicKeyHex }) });
         expect(attested.status, await attested.clone().text()).toBe(200);
         await session.join({ accountId: g.account, attestation: await attested.json() as never });

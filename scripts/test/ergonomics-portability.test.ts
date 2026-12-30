@@ -163,8 +163,8 @@ test('connectOrStartNativeSession supports bounded zero-IPC mode and concurrent 
   const genesis = await log.createLog(host, { creator: identity,  });
   const setupStore = new log.MemoryBytesStore();
   const cas = new log.ContentAddressedStore({ store: setupStore });
-  const { QuickJsSandbox } = await import('@chronolog/peer-session/kernel');
-  const setup = new log.LogSession({ logId: genesis.logId, identity, host, genesis, modules: { cas, sandbox: new QuickJsSandbox() } });
+  const { createInProcessSandbox } = await import('@chronolog/peer-session/kernel');
+  const setup = new log.LogSession({ logId: genesis.logId, identity, host, genesis, modules: { cas, sandbox: createInProcessSandbox() } });
   await setup.bootFromHost();
   const module = `cas:sha256-${await cas.put(new TextEncoder().encode(VALUE_REDUCER), [], 'public')}`;
   assert.equal((await setup.bindTopic({ topic: 'values', module, initialState: [] })).ok, true);

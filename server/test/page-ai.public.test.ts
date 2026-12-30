@@ -13,8 +13,7 @@ import {
   LogApplicationSession,
   MemoryBytesStore,
 } from "@chronolog/peer-session/log-service";
-import { QuickJsSandbox } from "@chronolog/peer-session/kernel";
-import quickJsWasm from "@chronolog/peer-session/quickjs.wasm";
+import '../src/quickjs';
 import { applyPlanToAccount, getAccountEntitlements } from "../src/billing/entitlements";
 import { saveAccountLlmKey } from "../src/cloud-agents/keys";
 import { sha256Hex } from "../src/ids";
@@ -87,7 +86,6 @@ describe("Page AI Compute (/_tendril/ai/*)", () => {
       host,
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
     });
     await app.sync();
     await app.setOpenRole("writer");
