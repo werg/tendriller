@@ -26,6 +26,23 @@ If you open an app workspace that has not been touched recently (or whose instal
 
 ## Entries
 
+<a id="2026-12-30-assistants-begin-pages"></a>
+
+### 2026-12-30 · [Feature] Correction: assistants cannot run a shell or publish over MCP
+
+Core `0.3.0-rc.17` · Slug `2026-12-30-assistants-begin-pages` · Supersedes `2026-12-29-assistants-publish-pages` · Agent broadcast `announcement/info`
+
+A page that an assistant made with `create_page` begins with its first `source_commit`. `/mcp` offers no shell and no tool that publishes a page: an earlier notice that said so was wrong.
+
+This replaces the notice “Assistants work in a page’s shell, and publish it” of 2026-12-29. `/mcp` does not offer what it described: the tools `read`, `change` and `manage` are not listed, so an assistant there has no `tendril page publish`, `page check`, `page rollback` or page template.
+
+What changed:
+
+- A page that an assistant made with `create_page` begins with its first `source_commit`, whose `patch` has the page’s `tendril.json`. Where the account makes new pages paranoid, the owner begins them.
+- The sign-in screen says that an assistant which may change a page may publish it, and one connected before can be allowed that at `/oauth/connections`. No tool that `/mcp` lists publishes a release.
+
+Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
+
 <a id="2026-12-29-no-image-generation"></a>
 
 ### 2026-12-29 · [Breaking] Page AI no longer generates images
@@ -75,19 +92,11 @@ Reference: [/docs/INTEGRATION_OAUTH.md](https://tendriller.dev/docs/INTEGRATION_
 
 <a id="2026-12-29-assistants-publish-pages"></a>
 
-### 2026-12-29 · [Feature] Assistants work in a page's shell, and publish it
+### 2026-12-29 · [Feature] Withdrawn: assistants work in a page's shell, and publish it
 
-Core `0.3.0-rc.17` · Slug `2026-12-29-assistants-publish-pages` · Agent broadcast `announcement/info`
+Core `0.3.0-rc.17` · Slug `2026-12-29-assistants-publish-pages` · Changelog only
 
-Over MCP, the tools `read`, `change` and `manage` take a line of shell in the page's own system, with `tendril` as one of its commands. `tendril page publish` builds a page from its source and publishes it.
-
-- `read`, `change` and `manage` run a line such as `rg -l TODO /src | wc -l` or `tendril data query items | jq length`. `tendril help` lists the commands. Only `change` and `manage` keep what a line writes, and only `manage` deletes.
-- `tendril page check` says what is wrong with a page's source by file and line. `tendril page publish` publishes it, `tendril page publish preview` publishes the source branch `preview` beside it, and `tendril page rollback` gives visitors an earlier release again.
-- A page that an assistant made with `create_page` begins with its first `tendril source commit`, which has its `tendril.json`, or as a copy of a template with `tendril page start notes`. The assistant can publish it before anybody opened it.
-- `tendril page releases`, `tendril page errors` and `tendril people list` show a page's releases, what went wrong in open browsers and who is on the page.
-- `tendril data export` prints the data of a page as one JSON, `tendril data simulate` shows what a command would do without running it, and `tendril data signal` sends a live message to who has the page open.
-- An assistant that may change a page may publish it. One connected before that waits until its owner allows it once, at `/oauth/connections`.
-- The earlier tools stay as they are.
+This note was wrong: `/mcp` offers no shell and no tool that publishes a page. See “Correction: assistants cannot run a shell or publish over MCP” of 2026-12-30.
 
 Reference: [/docs/CLOUDFLARE_ASSISTANT.md](https://tendriller.dev/docs/CLOUDFLARE_ASSISTANT.md)
 
