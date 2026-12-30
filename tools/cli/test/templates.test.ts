@@ -66,21 +66,18 @@ test('historical custom publication runs the selected commit scripts and rejects
         await writeFile(new URL('index.html', output), 'historical build');
       }`,
     'publish.mjs': `import { readFile } from 'node:fs/promises';
-      export async function publishPage(_page, { root, derivation }) {
-        return { derivation, pageBytes: await readFile(new URL('index.html', root), 'utf8') };
+      export async function publishPage(_page, { root }) {
+        return { pageBytes: await readFile(new URL('index.html', root), 'utf8') };
       }`,
   }).map(([name, text]) => [name, { mode: '100644', bytes: Buffer.from(text) }]));
   const repo = fake<SourceRepo>({
     summary: async () => ({ defaultBranch: 'main' }),
     readAllFiles: async () => ({ commit: { sha }, files }),
-    // A release on the page log names no derivation
-    derivation: async ({ ref }: { ref?: string } = {}) => { assert.equal(ref, sha); return { derivation: null }; },
   });
   await assert.rejects(() => publishFromCommit(workspace, 'demo', { repo, publicationMode: 'encrypted' }),
     { code: 'encrypted_publication_unsupported' });
-  const published = await publishFromCommit(workspace, 'demo', { repo, session: fake({}) }) as unknown as { pageBytes?: unknown; derivation?: unknown };
+  const published = await publishFromCommit(workspace, 'demo', { repo, session: fake({}) }) as unknown as { pageBytes?: unknown };
   assert.equal(published.pageBytes, 'historical build');
-  assert.equal(published.derivation, undefined, 'the publisher is handed no derivation');
 
   const staticDir = join(root, 'static');
   await mkdir(staticDir);

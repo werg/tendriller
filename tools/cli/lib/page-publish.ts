@@ -853,9 +853,7 @@ export interface PublishWorkspacePageOptions {
   plan?: BuildPlan;
   source?: PageSource;
   session?: PublishSession;
-  derivation?: string | null;
   branch?: string;
-  runtime?: string;
   publicationMode?: string;
   group?: string;
   signal?: AbortSignal;
@@ -867,7 +865,7 @@ export interface PublishWorkspacePageOptions {
 export async function publishWorkspacePage(
   workspace: Workspace,
   slug: string,
-  { context, plan, source, session, derivation, branch, runtime, publicationMode, group, signal }: PublishWorkspacePageOptions = {},
+  { context, plan, source, session, branch, publicationMode, group, signal }: PublishWorkspacePageOptions = {},
 ): Promise<Published> {
   const resolved = source ?? await pageSource(workspace.root, slug);
   const page = context ?? await workspace.pageContext(slug, { signal });
@@ -879,7 +877,6 @@ export async function publishWorkspacePage(
       group,
       mode: publicationMode,
       ...(session ? { attach: async () => ({ session, detach: async () => {} }) } : {}),
-      ...(derivation ? { derivation } : {}),
       signal,
     });
   }
@@ -887,7 +884,6 @@ export async function publishWorkspacePage(
   const options = {
     root: pathToFileURL(resolved.output + '/'),
     ...(session ? { session } : {}),
-    ...(derivation ? { derivation, runtime } : {}),
     ...(branch ? { branch } : {}),
   };
   const { publishPage } = (publishScript
@@ -908,9 +904,6 @@ export async function publishWorkspacePage(
     }
     finally { await traceSpan('session:detach', () => owned.detach()); }
   })();
-  if (derivation && published?.derivation !== derivation) {
-    throw failure('publish_provenance_unsupported', `pages/${slug}'s publish script predates source provenance; run tendril workspace upgrade and publish again.`);
-  }
   return published;
 }
 
@@ -1013,17 +1006,16 @@ export async function publishEncryptedWorkspacePage(
     session,
     branch,
     group,
-    derivation,
     skipPublicShell = false,
     signal,
-  }: { context?: PageContext; plan?: BuildPlan; session?: PublishSession; branch?: string; group?: string; derivation?: string | null; skipPublicShell?: boolean; signal?: AbortSignal } = {},
+  }: { context?: PageContext; plan?: BuildPlan; session?: PublishSession; branch?: string; group?: string; skipPublicShell?: boolean; signal?: AbortSignal } = {},
 ) {
   if (!session) throw failure('encrypted_publish_session_required', `Publishing ${slug} as an encrypted two-layer release requires an open Chronolog session.`);
   const page = context ?? await workspace.pageContext(slug, { signal });
   const selected = plan ?? await pageBuildPlan(workspace, slug, page);
   const target = publicationTarget(selected, { branch, group, mode: 'encrypted' });
   const privacy = await readSessionPrivacyMeta(session);
-  return publishEncryptedPlan(workspace, page, selected, { session, target, privacy, skipPublicShell, derivation });
+  return publishEncryptedPlan(workspace, page, selected, { session, target, privacy, skipPublicShell });
 }
 
 /**
@@ -1122,13 +1114,12 @@ async function publishEncryptedPlan(
     target,
     privacy,
     skipPublicShell,
-    derivation,
     sandbox,
     commitFiles,
     built: given,
     first = false,
   }: {
-    session?: PublishSession; target: PublicationTarget; privacy: PrivacyMeta; skipPublicShell?: boolean; derivation?: string | null; sandbox?: boolean; commitFiles?: CommitFiles;
+    session?: PublishSession; target: PublicationTarget; privacy: PrivacyMeta; skipPublicShell?: boolean; sandbox?: boolean; commitFiles?: CommitFiles;
     built?: EncryptedBuild;
     /** Among a new log's first writes: nothing of the log is at the host yet, so a checkpoint is made later (`checkpointPublished`). */
     first?: boolean;
@@ -1146,7 +1137,7 @@ async function publishEncryptedPlan(
     const sandboxed = await tryInLogSandboxBuild({ session, plan, commitFiles, requireSandbox: sandbox === true });
     if (sandboxed) {
       const { packageEncryptedPlanBuild } = await import('./sandbox-build.ts');
-      built = await packageEncryptedPlanBuild(plan as BundlePlan, sandboxed.built, { commitFiles, paranoid, sourceDerivation: derivation });
+      built = await packageEncryptedPlanBuild(plan as BundlePlan, sandboxed.built, { commitFiles, paranoid });
       inLog = true;
     }
   }
@@ -1162,7 +1153,6 @@ async function publishEncryptedPlan(
         ? new Map([...commitFiles].map(([p, v]) => [p, v instanceof Uint8Array ? v : v.bytes]))
         : undefined,
       paranoid,
-      sourceDerivation: derivation,
     });
   }
   const existingReleases = typeof session.releases === 'function'
@@ -1173,8 +1163,8 @@ async function publishEncryptedPlan(
   const publishPublicShell = !skipPublicShell && (branch === 'main' || !hasPublicShell);
   if (publishPublicShell) await writePageOutput(plan.source.output, built.publicFiles);
   const published = await publishEncryptedPage(page, {
-    session,
-    publicRoot: publishPublicShell ? pathToFileURL(plan.source.output + '/') : null,
+    session: session as PublishKit.PublishEncryptedPageOptions['session'],
+    publicRoot: publishPublicShell ? pathToFileURL(plan.source.output + '/') : undefined,
     encryptedFiles: built.encryptedFiles,
     externalBlobs: built.externalBlobs,
     entry: built.entry,
@@ -1182,10 +1172,8 @@ async function publishEncryptedPlan(
     params: built.encryptedParams,
     group,
     branch,
-    derivation,
     ...(publishPublicShell && given?.stored ? { stored: await given.stored } : {}),
-    runtime: inLog ? 'tendriller-page-build/v3-wasm' : 'tendriller-private-page-build/v1',
-  } as Parameters<typeof publishEncryptedPage>[1]).catch(async (error: Error & { code?: string }) => {
+  }).catch(async (error: Error & { code?: string }) => {
     if (error?.code !== 'private_release_group_not_held') throw error;
     const { askToJoinGroup } = await import('./page-groups.ts');
     throw await askToJoinGroup(
@@ -1234,13 +1222,12 @@ export interface PublishFromSourceOptions {
 }
 
 /**
- * Build pages/<slug> from the commit just pushed (`commitFiles`: its regular files) and publish it
- * naming that build's derivation.
+ * Build pages/<slug> from the commit just pushed (`commitFiles`: its regular files) and publish it.
  */
 export async function publishFromSource(
   workspace: Workspace,
   slug: string,
-  { session, repo, pageDir, commitSha, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal }: PublishFromSourceOptions,
+  { session, repo, pageDir, commitFiles, branch, group, publicationMode, skipPublicShell = false, signal }: PublishFromSourceOptions,
 ): Promise<Published> {
   const context = await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, context, pageDir, { files: commitFiles, repo, signal });
@@ -1253,8 +1240,7 @@ export async function publishFromSource(
       if (!session || !privacy.privateLog) {
         throw failure('encrypted_publication_unsupported', 'Encrypted publication requires a connected session on a private log.');
       }
-      const { derivation } = await repo.derivation({ ref: commitSha });
-      return publishEncryptedPlan(workspace, context, plan, { session, target, privacy, skipPublicShell, derivation, commitFiles });
+      return publishEncryptedPlan(workspace, context, plan, { session, target, privacy, skipPublicShell, commitFiles });
     }
     const { usePortableBuild, buildPortablePage } = await import('./sandbox-build.ts');
     if (privacy.privateLog === false && usePortableBuild(plan)) {
@@ -1265,15 +1251,12 @@ export async function publishFromSource(
         commitFiles: commitFiles as Map<string, Uint8Array> | undefined,
         signal,
       });
-      const { derivation } = await repo.derivation({ ref: commitSha });
       const published = await publishWorkspacePage(workspace, slug, {
         context,
         plan,
         source: plan.source,
         session,
-        derivation,
         branch,
-        runtime: build.protocol,
         publicationMode,
         group,
         signal,
@@ -1281,9 +1264,8 @@ export async function publishFromSource(
       if (published.treeRoot !== build.treeRoot) throw failure('publish_tree_mismatch', 'Published tree differs from the Oxc build.');
       return { ...published, build };
     }
-    const { pinnedPageBuild, writePageOutput, PAGE_BUILD_PROTOCOL } = await import('./page-derivation.ts');
-    // On a page log a release names no derivation: the build is recorded in a scratch store only
-    const buildCas = session?.cas ?? await repo.buildCas() ?? await scratchCas();
+    const { pinnedPageBuild, writePageOutput } = await import('./page-derivation.ts');
+    const buildCas = session?.cas ?? await scratchCas();
     const build = await pinnedPageBuild({
       cas: buildCas,
       commitFiles: commitFiles as BuildFiles,
@@ -1291,18 +1273,13 @@ export async function publishFromSource(
       collect: plan.collect ?? { workspaceRoot: workspace.root, pageDir: plan.pageDir },
       params: plan.params,
     });
-    // A page log's repo reads only `ref`; the pinned inputs ride along
-    const pinned = { ref: commitSha, fn: build.fn, params: build.params, inputs: build.inputs };
-    const { derivation } = await repo.derivation(pinned);
     await writePageOutput(plan.source.output, build.files);
     const published = await publishWorkspacePage(workspace, slug, {
       context,
       plan,
       source: plan.source,
       session,
-      derivation,
       branch,
-      runtime: PAGE_BUILD_PROTOCOL,
       publicationMode,
       group,
       signal,
@@ -1312,16 +1289,13 @@ export async function publishFromSource(
     }
     return { ...published, build: { mode: plan.mode, verifiable: true, fn: build.fn } };
   }
-  const { derivation } = await repo.derivation({ ref: commitSha });
   await buildExternalPage(workspace, context, plan);
   const published = await publishWorkspacePage(workspace, slug, {
     context,
     plan,
     source: plan.source,
     session,
-    derivation,
     branch,
-    runtime: `tendril-cli/node-${process.versions.node}`,
     publicationMode,
     group,
     signal,
@@ -1396,7 +1370,6 @@ export interface BuildAndPublishOptions {
   group?: string;
   mode?: string;
   bootstrap?: boolean;
-  derivation?: string | null;
   skipPublicShell?: boolean;
   sandbox?: boolean;
   attach?: Attach;
@@ -1413,7 +1386,6 @@ export async function buildAndPublishWorkspacePage(
     group,
     mode,
     bootstrap = false,
-    derivation,
     skipPublicShell = false,
     sandbox,
     attach,
@@ -1423,7 +1395,7 @@ export async function buildAndPublishWorkspacePage(
 ): Promise<Published> {
   const page = context ?? await workspace.pageContext(slug, { signal });
   const plan = await pageBuildPlan(workspace, slug, page);
-  return publishBuildPlan(workspace, slug, page, plan, { branch, group, mode, bootstrap, derivation, skipPublicShell, sandbox, attach, signal, timings });
+  return publishBuildPlan(workspace, slug, page, plan, { branch, group, mode, bootstrap, skipPublicShell, sandbox, attach, signal, timings });
 }
 
 /**
@@ -1462,7 +1434,6 @@ async function publishBuildPlan(
     group,
     mode,
     bootstrap = false,
-    derivation,
     skipPublicShell,
     sandbox,
     attach,
@@ -1607,7 +1578,7 @@ async function publishBuildPlan(
       return result;
     }
     return timed(timings, 'publish', () => publishEncryptedPlan(workspace, page, plan, {
-      session: pubSession, target, privacy: privacy!, skipPublicShell, derivation, sandbox, ...(encryptedBuild ? { built: encryptedBuild } : {}),
+      session: pubSession, target, privacy: privacy!, skipPublicShell, sandbox, ...(encryptedBuild ? { built: encryptedBuild } : {}),
     }));
   }, { signal });
 }

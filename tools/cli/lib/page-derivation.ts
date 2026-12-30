@@ -984,8 +984,8 @@ export async function recordPageBuild(cas: Cas, prepared: PreparedPageBuild) {
 }
 
 /**
- * The publisher's whole pinned build for `commitFiles`: the derivation fields for
- * `repo.derivation()` (`fn`, `params`, `inputs`), the built files and their `treeRoot`.
+ * The publisher's whole pinned build for `commitFiles`: the build descriptor (`fn`, `params`, `inputs`),
+ * the built files, and their `treeRoot`.
  */
 export async function pinnedPageBuild({
   cas,

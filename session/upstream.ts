@@ -345,7 +345,6 @@ export async function fetchUpstreamDescriptor(
       sourceCommit: release?.commitSha ?? (typeof manifest.sourceCommit === 'string' ? manifest.sourceCommit : null),
       bundleHash,
       treeRoot,
-      derivation: typeof manifest.derivation === 'string' ? manifest.derivation : null,
       signer: null,
       runtime: null,
       entry,
@@ -418,7 +417,6 @@ async function fetchTendrilUpstream(
       sourceCommit: (channelRelease?.commitSha as string | undefined) ?? null,
       bundleHash: await publicationFileHash(encoder.encode(JSON.stringify(files.map((f) => [f.path, f.hash])))),
       treeRoot: release.treeRoot ?? null,
-      derivation: null,
       signer: release.author ?? null,
       runtime: null,
       entry: String(release.entry || 'index.html'),
@@ -541,7 +539,6 @@ export async function inspectUpstream(
         ahead: 0,
         behind: 0,
         changelog: [],
-        derivation: null,
         verified: false,
         ...extra,
       });
@@ -600,7 +597,6 @@ export async function inspectUpstream(
       ahead: 0,
       behind: 0,
       changelog: [],
-      derivation: remote.derivation,
       verified: remote.verified,
     };
   }
@@ -634,7 +630,6 @@ export async function inspectUpstream(
     ahead,
     behind,
     changelog: remote.changelog,
-    derivation: remote.derivation,
     verified: remote.verified,
   };
 }

@@ -51,7 +51,6 @@ export interface UpstreamDescriptor {
   readonly sourceCommit: string | null;
   readonly bundleHash: string | null;
   readonly treeRoot: string | null;
-  readonly derivation: string | null;
   readonly signer: string | null;
   readonly runtime: Record<string, unknown> | null;
   readonly entry: string;
@@ -70,7 +69,6 @@ interface InspectionFields {
   readonly ahead: number;
   readonly behind: number;
   readonly changelog: readonly string[];
-  readonly derivation?: string | null;
   readonly verified: boolean;
   /** The host serves the build this page runs, ahead of the signed channel, whose entry is `signedRelease`. */
   readonly awaitingSignedRelease?: true;
@@ -228,7 +226,6 @@ export interface HomeBundleManifest {
   readonly revision?: number;
   readonly version?: unknown;
   readonly sourceCommit?: unknown;
-  readonly derivation?: unknown;
   readonly changelog?: unknown;
 }
 /** What `UPSTREAM_MANIFEST_HASH_MISMATCH` carries: the signed entry, and the host's manifest as its claim. */
