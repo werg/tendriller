@@ -91,18 +91,25 @@ it with that tool's own scopes, rights and limits. `server/test/mcp-commands.pub
 neither a command nor a reason.
 
 `manage` also has the commands that let people in or cannot be undone, where a flag decides it
-(`page new --public-read`, `os take-back --confirmed`). A line may hold 24 commands, piped ones included. A part that the
-shell fails to run ends its line. A limit or a fault that stops a line after something ran comes back with what ran, so
-that it is not sent again.
+(`page new --public-read`, `os take-back --confirmed`). A line may make 24 calls. A limit or a fault that stops a line after
+something ran comes back with what ran, so that it is not sent again.
 
-The rest of the line runs in the page's own Chronolog OS shell, cut out at the line's top level
-(`contract/shell-line.ts`). `change` keeps what it writes; `read` and `manage` do not. Such a run needs the
-connection's raw read right, or raw write right to keep anything, as `page_vfs_read` and `page_vfs_write` do.
+A line runs whole in the page's own Chronolog OS shell, and `tendril` works anywhere in it: in a loop, `$(…)`, a pipe or a
+script. The program there (`contract/os-tendril.ts`) asks at an address that exists nowhere, through `/dev/http`. The run
+ends at that, the server runs the command and starts the line again with the answer, so that each command runs once. Files
+are kept when the line ends, so a command in it does not see what the line wrote before. `change` keeps what it writes;
+`read` and `manage` do not. Such a run needs the connection's raw read right, or raw write right to keep anything, as
+`page_vfs_read` and `page_vfs_write` do. A line of `tendril` commands alone needs no shell, and works on a page that has none.
+
+A script on a page may be somebody else's. So a command that publishes, deletes or lets people in runs only if the line
+itself spells it out, word for word (`contract/shell-words.ts`): `./build.sh && tendril page publish` publishes once, and a
+`tendril page publish` inside `build.sh` is refused. What a command answers stands in the page's log with a line that is
+kept, so `change` refuses commands about the account beside others.
 
 - **Where it runs:** in a Worker of its own, the `SHELL_RUNNER` binding (`server/src/shell/runner.ts`,
   `scripts/shell-programs.ts`), because a Worker compiles no WebAssembly at run time and the shell's memory must not be a
   page's. `/mcp` lists the three tools only where that binding is set. Without it a line can hold `tendril`
-  commands only, and one with anything else is refused before any of it runs.
+  commands only, and one with anything else is refused.
 - **What it has:** the shell with its own commands (`ls`, `cat`, `find`, `sort`, `git`, `tar` and others) and grep, sed,
   awk, diff, cmp, patch, jq, rg, fd, tree, gzip, zip, unzip, base64, xxd and which. A page's other programs, Python,
   Node and compilers among them, and any other version of the shell need a device of the page.

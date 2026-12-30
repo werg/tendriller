@@ -29,6 +29,7 @@ import { putBlobDag } from '@chronolog/peer-session/kernel';
 import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chronolog/wasm-os/dist/wasi-package.js';
 import { checkPageSource } from './server/src/shell/page-check.ts';
 import { runPageShell } from './server/src/shell/run.ts';
+import { runCommandLine } from './server/src/mcp-commands.ts';
 import { shellRunLane } from './server/src/shell/lane.ts';
 
 const bytesOf = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
@@ -70,8 +71,13 @@ export default {
       const at = await (pages[name] ??= page(env, bytes, tools, image, lanes, name));
       // As the engine does for each call: a new session, which has only what the log gives it
       if (options?.anew) { await at.app.close(); at.app = await at.open(); await at.app.sync(); }
-      const app = at.app;
-      try { return await runPageShell(app, { topic: 'os/dev', cmd, keep: true, timeoutMs: 20_000, ...options }); }
+      const app = at.app, calls = [];
+      const shell = input => runPageShell(app, { topic: 'os/dev', timeoutMs: 20_000, ...input });
+      // As a line of the connector's command tool \`kind\`, whose calls answer with what they were given
+      if (options?.kind) return { ...await runCommandLine(options.kind, { line: cmd }, { page: { pageId: 'aaaaaaaaaaaa', applicationId: 'f' }, shell, fault: String,
+        schemaOf: () => ({ properties: { applicationId: {}, title: { type: 'string' }, description: { type: 'string' }, query: { type: 'string' }, input: {}, branch: { type: 'string' } } }),
+        call: async (tool, { applicationId, ...args }) => { calls.push(tool); return { value: args.query === 'no' ? { ok: false } : tool === 'report_feedback' ? args.description : args, text: null }; } }), calls };
+      try { return await shell({ cmd, keep: true, ...options }); }
       catch (error) { return { error: String(error?.message ?? error), code: error?.code ?? null, stops: app.session.interruptedFolds.size }; }
     })));
     for (const at of Object.values(pages)) await (await at).app.close();
@@ -82,7 +88,7 @@ export default {
 `;
 
 interface PageCheck { ok: boolean; problems: { path: string; line?: number; code: string }[]; files?: { path: string }[] }
-interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number }
+interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number; calls?: string[] }
 
 test('the runner has the programs of the image that a page gets, with their limits', () => {
   const { packages } = JSON.parse(readFileSync(join(root, 'node_modules/@chronolog/wasm-os-nixpkgs/preinstalled.json'), 'utf8')) as {
@@ -168,6 +174,30 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   );
   assert.deepEqual([small?.stdout, small?.files], ['kept\n3000000\n', ['/mnt/k.txt']], JSON.stringify(small));
   assert.equal(large?.stdout, 'kept\nmore\nbig.txt\nk.txt\nr\n', JSON.stringify(large));
+
+  // \`tendril\` anywhere in a line: in a loop, a condition, a pipe, beside others and in a script, with what it is given word for word. Each command runs once, and what
+  // comes of it stays with the rest of the line
+  const words = "two  words\\\\n%0A%% $x \\t \\\\\\t \"é\"";
+  const [, asked, script, refused, long, kept, quiet] = await ask(
+    [['a', `cat > /mnt/say.sh <<'END'\n#!/bin/bash\ntendril data query "$1"; echo "$? in the script"\nEND\nchmod +x /mnt/say.sh`]],
+    [['a', `x='$x'; for i in 1 2; do tendril data query $i; done; if ! tendril data query no; then echo failed; fi; printf '%s' '${words}' | tendril feedback t - > /mnt/said; tendril feedback '' "a\nb" | tail -1; (tendril data query 3 &); wait`, { kind: 'change' }]],
+    [['a', './say.sh "a b" | sed s/query/q/; tendril chat nothing 2>&1; tendril page publish', { kind: 'change', anew: true }]],
+    [['a', "bash -c 'tendril page publish'; echo $?", { kind: 'change' }]],
+    [['a', 'tendril data query "$(head -c 200000 /dev/zero | tr "\\0" y)" | wc -c', { kind: 'read' }]],
+    [['a', 'cat /mnt/said', { anew: true }]],
+    [['a', 'tendril data query 1 > /mnt/never', { kind: 'read' }]],
+  );
+  assert.deepEqual([asked?.exitCode, asked?.stderr, asked?.files, asked?.calls], [0, '', ['/mnt/said'], ['query_application', 'query_application', 'query_application', 'report_feedback', 'report_feedback', 'query_application']], JSON.stringify(asked));
+  assert.equal(asked?.stdout, '{"input":null,"query":"1"}\n{"input":null,"query":"2"}\n{"ok":false}\nfailed\nb\n{"input":null,"query":"3"}\n');
+  assert.deepEqual([kept?.stdout, kept?.stderr], [`${words}\n`, '']);
+  assert.match(script?.stdout ?? '', /^\{"input":null,"q":"a b"\}\n0 in the script\ntendril: There is no tendril chat nothing\. [^\n]*\n\{\}\n$/u);
+  assert.deepEqual([script?.stderr, script?.calls, script?.files], ['', ['query_application', 'page_publish'], undefined]);
+  // Publishing from a script is not what the line says
+  assert.deepEqual([refused?.stdout, refused?.calls], ['2\n', []]);
+  assert.match(refused?.stderr ?? '', /only where the line itself says it/u);
+  assert.equal(long?.stdout, '200026\n', JSON.stringify(long));
+  assert.deepEqual([quiet?.exitCode, quiet?.calls], [1, ['query_application']]);
+  assert.match(quiet?.stderr ?? '', /this tool only reads/u);
 
   // Another page sees nothing of it, one after the other and at the same time
   const [, other, first, second] = await ask(

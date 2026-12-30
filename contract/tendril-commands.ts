@@ -28,6 +28,10 @@ export interface TendrilCommand {
   readonly takes?: readonly string[];
   /** Fields it always sends: no flag of the command changes one, unless `takes` names it. */
   readonly sends?: Readonly<Record<string, unknown>>;
+  /** It gives visitors other code: from a script or a program it runs only if the line spells it out too, as one for `manage` does. */
+  readonly publishes?: true;
+  /** What it answers is the account's, not the page's: for nobody else who reads the page. */
+  readonly account?: true;
   /** Values of fields with which it lets people in or cannot be undone: a command with one of them is for `manage`. */
   readonly manages?: Readonly<Record<string, unknown>>;
   /** What the operation takes from the arguments given, where that is not the arguments themselves. */
@@ -39,17 +43,17 @@ export interface TendrilCommand {
 const page = { type: 'string', pattern: '^[a-z2-7]{12}$', description: 'A page id. The tool’s own page when left out.' };
 
 export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
-  { name: 'page list', does: 'read', tool: 'list_pages', takes: ['search?'], about: 'List or search the account’s pages.' },
-  { name: 'page connected', does: 'read', tool: 'list_tendrils', about: 'List the pages this assistant may use.' },
+  { name: 'page list', account: true, does: 'read', tool: 'list_pages', takes: ['search?'], about: 'List or search the account’s pages.' },
+  { name: 'page connected', account: true, does: 'read', tool: 'list_tendrils', about: 'List the pages this assistant may use.' },
   { name: 'page show', does: 'read', tool: 'describe_application', about: 'Show a page: its commands, queries, agents, data and what may be done on it.' },
   { name: 'page check', does: 'read', tool: 'page_check', takes: ['ref?'], about: 'Build the page from its source and list what is wrong, by file and line.' },
   { name: 'page releases', does: 'read', tool: 'page_releases', takes: ['branch?'], about: 'List the releases of a branch, newest first, and the one visitors get.' },
   { name: 'page errors', does: 'read', tool: 'page_errors', about: 'List errors of the last two minutes from browsers that have the page open. Have somebody open the page, then ask.' },
   { name: 'page templates', does: 'read', tool: 'page_templates', about: 'List the templates a page can start from, and the settings each takes.' },
   { name: 'page start', does: 'change', tool: 'page_start', takes: ['template'], about: 'Give a page that has no source yet the source of a template, to change and publish: `page start notes --params \'{"title": "Groceries"}\'`.' },
-  { name: 'page publish', does: 'change', tool: 'page_publish', takes: ['branch?'], about: 'Build the page from its source and publish it for everyone who visits. `page publish preview` publishes the source branch preview beside it.' },
-  { name: 'page rollback', does: 'change', tool: 'page_rollback', takes: ['revision?'], about: 'Give visitors an earlier release again, the one before the current one when none is named.' },
-  { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], manages: { publicRead: true }, about: 'Make a page. With --public-read, so that anybody sees it, it is for the manage tool.' },
+  { name: 'page publish', does: 'change', publishes: true, tool: 'page_publish', takes: ['branch?'], about: 'Build the page from its source and publish it for everyone who visits. `page publish preview` publishes the source branch preview beside it.' },
+  { name: 'page rollback', does: 'change', publishes: true, tool: 'page_rollback', takes: ['revision?'], about: 'Give visitors an earlier release again, the one before the current one when none is named.' },
+  { name: 'page new', account: true, does: 'change', tool: 'create_page', takes: ['name'], manages: { publicRead: true }, about: 'Make a page. With --public-read, so that anybody sees it, it is for the manage tool.' },
   { name: 'page restore', does: 'change', tool: 'restore_page', takes: ['page?'], about: 'Bring an archived page back.' },
   { name: 'page pin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: true }, about: 'Keep a page from being archived by itself.' },
   { name: 'page unpin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: false }, about: 'Take the pin off again.' },
@@ -110,13 +114,13 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'os notebook show', does: 'read', tool: 'page_notebook_read', takes: ['cell?'], about: 'Read a notebook: its state, or --op outputs.' },
   { name: 'os notebook run', does: 'change', tool: 'page_notebook_run', takes: ['cell?'], about: 'Run a cell of a notebook.' },
 
-  { name: 'account show', does: 'read', tool: 'get_profile', about: 'Show the linked account, its plan and usage.' },
-  { name: 'account actions', does: 'read', tool: 'account_actions_read', takes: ['request_id?'], about: 'List what account action can do, or show what became of one request.' },
-  { name: 'account action', does: 'manage', tool: 'account_action_run', takes: ['action', 'params?'], about: 'Run one of the account actions. The params are JSON.' },
-  { name: 'account agent', does: 'manage', tool: 'register_agent', takes: ['handle'], about: 'Register an agent of the account.' },
-  { name: 'account service list', does: 'read', tool: 'list_external_connections', about: 'List outside services linked to the account, such as GitHub, and what they can do.' },
-  { name: 'account service connect', does: 'change', tool: 'connect_external_provider', takes: ['provider'], about: 'Get a link with which the user links an outside service.' },
-  { name: 'account service call', does: 'change', tool: 'invoke_external_connection', takes: ['connection_id', 'action'], about: 'Use a linked service.' },
+  { name: 'account show', account: true, does: 'read', tool: 'get_profile', about: 'Show the linked account, its plan and usage.' },
+  { name: 'account actions', account: true, does: 'read', tool: 'account_actions_read', takes: ['request_id?'], about: 'List what account action can do, or show what became of one request.' },
+  { name: 'account action', account: true, does: 'manage', tool: 'account_action_run', takes: ['action', 'params?'], about: 'Run one of the account actions. The params are JSON.' },
+  { name: 'account agent', account: true, does: 'manage', tool: 'register_agent', takes: ['handle'], about: 'Register an agent of the account.' },
+  { name: 'account service list', account: true, does: 'read', tool: 'list_external_connections', about: 'List outside services linked to the account, such as GitHub, and what they can do.' },
+  { name: 'account service connect', account: true, does: 'change', tool: 'connect_external_provider', takes: ['provider'], about: 'Get a link with which the user links an outside service.' },
+  { name: 'account service call', account: true, does: 'change', tool: 'invoke_external_connection', takes: ['connection_id', 'action'], about: 'Use a linked service.' },
   { name: 'guide', does: 'read', tool: 'tendril_guide', takes: ['topic?'], about: 'Read the documentation on a topic.' },
   { name: 'guide notices', does: 'read', tool: 'get_broadcasts', about: 'Read the notices about this service.' },
   { name: 'guide changelog', does: 'read', tool: 'get_changelog', takes: ['since?'], about: 'Read what changed in Tendriller, newest first.' },
@@ -138,6 +142,8 @@ export interface CommandCall {
   readonly command: TendrilCommand;
   readonly tool: string;
   readonly args: Record<string, unknown>;
+  /** What it does with these arguments. */
+  readonly does: CommandKind;
 }
 
 const kebab = (name: string): string => name.replace(/_/gu, '-').replace(/[A-Z]/gu, letter => `-${letter.toLowerCase()}`);
@@ -254,7 +260,8 @@ export function commandCall(words: readonly string[], { stdin, pageId, applicati
     if (name === undefined) throw new CommandError(`${JSON.stringify(word)} is one argument too many. ${usage()}`);
     given[name] = valueOf(name, fields[name], text(word));
   }
-  if (command.manages) allow(Object.entries(command.manages).some(([name, value]) => given[name] === value) ? 'manage' : command.does);
+  const does = Object.entries(command.manages ?? {}).some(([name, value]) => given[name] === value) ? 'manage' : command.does;
+  allow(does);
   if (Object.hasOwn(fields, 'page') && takes.includes('page?') && given.page === undefined && pageId !== null) given.page = pageId;
   for (const name of [...takes.filter(at => !at.endsWith('?')), ...(command.fields ? [] : schema.required ?? [])]) {
     if (given[name] === undefined && !FILLED.has(name) && !Object.hasOwn(command.sends ?? {}, name)) throw new CommandError(`${name} is missing. ${usage()}`);
@@ -265,5 +272,5 @@ export function commandCall(words: readonly string[], { stdin, pageId, applicati
     if (applicationId !== null) args.applicationId = applicationId;
   }
   if (schema.required?.includes('operationId') && args.operationId === undefined) args.operationId = newId();
-  return { command, tool: command.tool, args };
+  return { command, tool: command.tool, args, does };
 }
