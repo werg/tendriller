@@ -45,12 +45,12 @@ export function readPeople(app: LogApplicationSession, ownKey: string, handles: 
   };
 }
 
-/** A branch's releases, newest first. `serving`: the one visitors get now, none after it was withdrawn. A private page's are its app's, whose files only its members read. */
+/** A branch's releases, newest first. `serving`: the one visitors get now, none after it was withdrawn. A private page's are its app's, whose files only its members read, unless it published for everybody. */
 export async function readReleases(app: LogApplicationSession, branch: string) {
   const size = (files: Iterable<{ readonly size: number }>): number => [...files].reduce((sum, file) => sum + file.size, 0);
   if (!allPublic(app.genesis)) {
     const releases = (await privateReleaseHistory(app, { branch })).map(({ revision, treeRoot, entry, files, publishedAtMs }) => ({ revision, treeRoot, entry, publishedAt: publishedAtMs, files: files.length, size: size(files) })).reverse();
-    return { branch, serving: readPrivateReleases(app).default?.branches[branch]?.revision ?? null, releases };
+    if (releases.length > 0) return { branch, serving: readPrivateReleases(app).default?.branches[branch]?.revision ?? null, releases };
   }
   const now = app.releases()[branch] ?? null;
   const releases = logReleaseHistory(app, branch).map(({ revision, treeRoot, entry, files, author }) => ({ revision, treeRoot, entry, author, files: Object.keys(files).length, size: size(Object.values(files)) })).reverse();
