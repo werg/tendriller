@@ -24,7 +24,7 @@ import { approvalNeeded, approves, codeForWaiting, confirmDevice, keyringOrigin,
 import { governanceExtensions, governed } from './log-governance.ts';
 import { approvalRole, homeListsAccount } from './log-home-delegation.ts';
 import { letBackIn, letDeviceBackIn, mayBan, needsOwner, otherPeople, removeAccount, removeDevice, removedAccounts, removePerson, requireOutranks, setPersonRole } from './log-removal.ts';
-import { takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.ts';
+import { bannedWith, takeBackGrants, takeBackInvites, throughKeyring } from './log-made-by.ts';
 import type { MadeGrant, MadeInvite } from './log-made-by.ts';
 import type { recoveryExtensions } from './log-recovery.ts';
 import { nameExtensions } from './log-names.ts';
@@ -965,16 +965,32 @@ export function admissionExtensions(
     },
     /**
      * Ban a guest key (its hex) or an account (`account:<id>`) from writing as a guest and from
-     * joining, or lift it (`{ subject, banned: false }`); no input lists the bans.
+     * joining, or lift it (`{ subject, banned: false }`); no input lists the bans. With `withAccount`
+     * a key's ban takes along, in the same fact, the account its guest writes signed in under, if
+     * this device has seen one; lifting a key's ban lifts the accounts banned with it. `accounts`
+     * answers which those were.
      */
-    'admission.ban': async (input?: string | { readonly subject?: string; readonly banned?: boolean } | null) => {
+    'admission.ban': async (input?: string | { readonly subject?: string; readonly banned?: boolean; readonly withAccount?: boolean } | null) => {
       if (input === undefined || input === null) return { banned: [...app.banned()].sort() };
-      const { subject, banned = true } = typeof input === 'string' ? { subject: input } : input;
+      const { subject, banned = true, withAccount = false } = typeof input === 'string' ? { subject: input } : input;
       if (typeof subject !== 'string' || subject.length === 0) throw refused('BAN_INPUT_INVALID', 'A ban names a key (hex) or an account (account:<id>).');
       const target = subject.startsWith('account:') ? `acct:${subject.slice('account:'.length)}` : subject;
-      if (banned !== false) requireOutranks(app, target);
-      await app.ban(target, banned !== false);
-      return { banned: [...app.banned()].sort(), state: await state() };
+      const lift = banned === false;
+      if (!lift) requireOutranks(app, target);
+      const device = target.startsWith('pid:') ? target : /^[0-9a-f]{64,}$/u.test(target) ? deviceSubjectOf(target) : null;
+      let accounts: string[] = [];
+      if (device !== null && lift) accounts = await bannedWith(app, device);
+      else if (device !== null && withAccount) {
+        const signedIn = app.session.signedInGuest(principalOfSubject(device));
+        if (signedIn) accounts = [signedIn.account];
+      }
+      if (device === null || accounts.length === 0) await app.ban(target, !lift);
+      else {
+        if (!lift) for (const account of accounts) requireOutranks(app, `acct:${account}`);
+        await submitAssertions(app, [device, ...accounts.map(account => `acct:${account}`)].map(each => ({ relation: 'ban' as const, subject: each, banned: !lift })));
+        await app.sync().catch(() => {}); // As `app.ban`: else the next sync hands it in
+      }
+      return { banned: [...app.banned()].sort(), accounts, state: await state() };
     },
     /**
      * Withdraw facts by id, every final fact of an author (`{ by }`), or what an author did since a

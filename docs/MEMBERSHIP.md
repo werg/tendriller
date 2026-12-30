@@ -105,7 +105,8 @@ organization group, the owner's devices) still join with their role.
 - `tendril page ban <slug> <key-hex>|account:<id> [--lift]` (MCP `page_moderate`) stops a guest key or
   a whole account from writing as a guest and from joining. It needs an owner's device, or one whose
   role holds `moderate`, that can do everything here the banned one can. A ban takes effect from its place in the
-  authority domain's order.
+  authority domain's order. On a `write` page the Desktop's **Ban** takes a guest's key and the account it signed
+  in under in one fact; lifting the ban of such a key, here or in the Desktop, lifts the account's too.
 - `tendril page withdraw <slug> <fact-id>,…` (or `--by <key>|account:<id>`, every fact of an author) withdraws facts (spam, abuse): they never happened.
   Every device folds the page again without them, wherever they stood in history; the agent program
   (or any owner or admin device) publishes a checkpoint without them at its next sync, which readers
