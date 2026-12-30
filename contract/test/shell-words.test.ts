@@ -19,13 +19,14 @@ test('a line of tendril commands alone needs no shell', () => {
     ["tendril source commit 'Add it' --patch - <<'END'\n{\"a.ts\": \"$x\"}\nEND\ntendril page check", 'always source|commit|Add it|--patch|- <{"a.ts": "$x"}\n', 'always page|check'],
     ['tendril source commit m --patch - <<-END && tendril page check\n\t{"a": 1}\n\tEND', 'always source|commit|m|--patch|- <{"a": 1}\n', 'ok page|check'],
     ['tendril chat send a#b=c!', 'always chat|send|a#b=c!'],
+    ['tendril data run clear {}', 'always data|run|clear|{}'],
   ] as const) assert.deepEqual(read(line), [commands, true], line);
 });
 
 test('what only a shell can say goes to a shell, and what the line spells out in it is known', () => {
   for (const [line, ...commands] of [
     ['ls'], [''], ['# tendril page publish'], ['echo tendril page publish'], ['X=1 tendril page list'], ['./tendril page list'],
-    ['tendril chat send $x'], ['tendril chat send "$x"'], ['tendril chat send `date`'], ['tendril chat send *.md'], ['tendril chat send {a,b}'], ['tendril chat send ~'],
+    ['tendril chat send $x'], ['tendril chat send "$x"'], ['tendril chat send `date`'], ['tendril chat send *.md'], ['tendril chat send {a,b}'], ['tendril chat send {}{a,b}'], ['tendril chat send ~'],
     ['tendril chat send $(cat x)'], ["tendril chat send 'a"], ['tendril chat send "a'], ['bash -c "tendril page publish"'], ["$'tendril' page publish"],
     ['tendril source commit m --patch - <<END\n$x\nEND'], ['tendril source commit m --patch - <<END\nx'],
     ['./build.sh && tendril page publish', 'ok page|publish'],

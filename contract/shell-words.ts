@@ -114,6 +114,10 @@ export function spelledCommands(line: string): SpelledLine {
       if (word !== undefined || command.words.length > 0) command.literal = false;
       endCommand('always');
       i++;
+    } else if (c === '{' && next === '}') {
+      // An empty JSON object: braces with nothing in them stand for themselves
+      add('{}');
+      i += 2;
     } else {
       if ('$`*?[~'.includes(c) || '{}'.includes(c) && (word !== undefined || !/^\s|^$/u.test(next ?? ''))) word = null;
       else add(c);
