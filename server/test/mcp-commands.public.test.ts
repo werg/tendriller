@@ -42,7 +42,8 @@ describe('a line of a command tool', () => {
 
   it('passes output from tendril to the shell and back', async () => {
     const { stdout, ran, calls } = await run('change', 'tendril source read a.ts | wc -l | tendril data run count - > /mnt/o', (cmd, stdin) => ({ out: cmd.startsWith('wc') ? '2\n' : stdin ?? '' }));
-    expect(ran).toEqual(['wc -l … < "one\\ntwo\\n"', '"{\\"tool\\":\\"call_application_command\\"}\\n"'].map((text, index) => index ? `cat > /mnt/o < ${text}` : text).map((text, index) => index ? expect.stringContaining('cat > /mnt/o') : text));
+    // The file is opened before the command runs, and written after it
+    expect(ran).toEqual(['wc -l … < "one\\ntwo\\n"', ": > '/mnt/o'", `cat >> '/mnt/o' < "{\\"tool\\":\\"call_application_command\\"}\\n"`]);
     expect(calls).toEqual([['source_read', { path: 'a.ts', applicationId: 'f'.repeat(64) }], ['call_application_command', { command: 'count', input: 2, applicationId: 'f'.repeat(64), operationId: expect.stringMatching(/^mcp\./u) }]]);
     expect(stdout).toBe('{"tool":"call_application_command"}\n');
   });

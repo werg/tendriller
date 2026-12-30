@@ -2,7 +2,7 @@
 // to the page, and each `tendril` command between calls the tool behind it (contract/tendril-commands.ts)
 // as a call of that tool would, with the same scopes, rights and limits. Folder, variables, options, `$?` and
 // `PIPESTATUS` go on from one part of the line to the next.
-import { shellSteps, ShellLineError, type ShellPart, type ShellStep } from '../../contract/shell-line.ts';
+import { shellSteps, ShellLineError, type ShellPart, type ShellStep, type ShellWord } from '../../contract/shell-line.ts';
 import { commandCall, CommandError, commandHelp, type CommandKind } from '../../contract/tendril-commands.ts';
 import { HttpError, isPlainObject } from './http.ts';
 
@@ -89,8 +89,11 @@ function refusal(error: unknown): string {
   return error.message === error.code ? error.code : `${error.message} (${error.code})`;
 }
 
-/** `stopped`: it did not run, so nothing after it in its pipe does. `pipe`: the statuses of a pipeline within it. */
-interface Ran { readonly code: number; readonly out: string; readonly stopped?: true; readonly pipe?: readonly number[] }
+/** `stopped`: it did not run, so nothing after it in its pipe does. `pipe`: the statuses of a pipeline within it.
+ * `lost`: it wrote something that this tool does not keep. */
+interface Ran { readonly code: number; readonly out: string; readonly stopped?: true; readonly pipe?: readonly number[]; readonly lost?: true }
+
+const quoted = (text: string): string => `'${text.replaceAll('\'', '\'\\\'\'')}'`;
 
 const cut = (text: string): string => text.length <= OUTPUT_LIMIT ? text
   : `${text.slice(0, OUTPUT_LIMIT)}\n… ${text.length - OUTPUT_LIMIT} more characters. Print less, for example with head, grep or jq.\n`;
@@ -109,7 +112,7 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
   if (length > STEP_LIMIT) return { exitCode: 2, stdout: '', stderr: `The line has ${length} commands, and may have ${STEP_LIMIT}. Send it in parts.\n` };
   const { shell } = host;
   // Without a shell nothing says how a test before ||, `set -e` or `$x` comes out, so nothing of such a line runs
-  if (shell === null && parts.some(part => part.kind === 'shell' || part.words.some(({ text }) => text === null))) {
+  if (shell === null && parts.some(part => part.kind === 'shell' || part.outputs.length > 0 || part.words.some(({ text }) => text === null))) {
     return { exitCode: 126, stdout: '', stderr: `${NO_SHELL} Nothing of this line was run. (needs_own_device)\n` };
   }
   const files = new Set<string>(), several = steps.length > 1 || steps[0]!.parts.length > 1;
@@ -128,8 +131,9 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
     return `${state}${not}${pipe.map(status => `(exit ${status})`).join(' | ')}${code !== 0 ? ' && :' : ''}\n${text}`;
   };
 
-  /** `chained`: && or || takes what it comes to, so errexit leaves it be, as it does in one shell. */
-  const inShell = async (text: string, input: string | null, last: boolean, alone: boolean, chained: boolean): Promise<Ran> => {
+  /** `chained`: && or || takes what it comes to, so errexit leaves it be, as it does in one shell. `counts`: a call that
+   * a retry of the line must not make again. */
+  const inShell = async (text: string, input: string | null, { last = true, alone = false, chained = false, counts = true } = {}): Promise<Ran> => {
     const cmd = goingOn(several && !last ? tellState(text, chained) : chained ? `{\n${text}\n} && :` : text);
     let ran: ShellRun;
     try { ran = await shell!({ cmd, cwd: folder, ...(input === null ? {} : { stdin: input }), keep: kind === 'change' }); }
@@ -139,8 +143,9 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
       ended = true;
       return { code: 126, out: '', stopped: true };
     }
-    done++;
-    if (ran.changes && !ran.kept) unkept = true;
+    if (counts) done++;
+    const lost = ran.changes && !ran.kept;
+    if (lost) unkept = true;
     if (ran.kept) for (const file of ran.files) files.add(file);
     folder = ran.cwd;
     stderr += ran.stderr;
@@ -167,7 +172,7 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
       ended = true;
       return { code: 126, out, stopped: true };
     }
-    return { code: ran.exitCode, out, ...(statuses ? { pipe: statuses } : {}) };
+    return { code: ran.exitCode, out, ...(statuses ? { pipe: statuses } : {}), ...(lost ? { lost } : {}) };
   };
 
   const runTendril = async (part: Extract<ShellPart, { kind: 'tendril' }>, input: string | null): Promise<Ran> => {
@@ -176,10 +181,11 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
       if (part.errors === 'show') stderr += `${words}\n`;
       return { code: exit, out: '' };
     };
-    let words = part.words.map(({ text }) => text ?? '');
-    if (part.words.some(({ text }) => text === null)) {
+    /** What the shell makes of `list`, or how saying it ended. */
+    const expand = async (list: readonly ShellWord[]): Promise<string[] | Ran> => {
+      if (list.every(({ text }) => text !== null)) return list.map(({ text }) => text!);
       let ran: ShellRun;
-      try { ran = await shell!({ cmd: goingOn(`printf '%s${RS}' ${part.words.map(({ raw }) => raw).join(' ')}`), cwd: folder, keep: false }); }
+      try { ran = await shell!({ cmd: goingOn(`printf '%s${RS}' ${list.map(({ raw }) => raw).join(' ')}`), cwd: folder, keep: false }); }
       catch (error) {
         ended = true;
         return { ...said(126, refusal(error)), stopped: true };
@@ -190,10 +196,34 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
         return { ...said(ran.exitCode, ran.stderr.trimEnd()), stopped: true };
       }
       stderr += ran.stderr;
-      words = ran.stdout.split(RS).slice(0, -1);
+      return ran.stdout.split(RS).slice(0, -1);
+    };
+    const words = await expand(part.words);
+    if (!Array.isArray(words)) return words;
+    if (part.outputs.length === 0) return command(words, input, said);
+    const targets: string[] = [];
+    for (const { target } of part.outputs) {
+      const at = await expand([target]);
+      if (!Array.isArray(at)) return at;
+      if (at.length !== 1) return said(1, `tendril: ${target.raw}: ambiguous redirect`);
+      targets.push(at[0]!);
     }
+    // As a shell does, open what takes the output first: a command whose output has nowhere to go does not run
+    const opened = await inShell(`: ${part.outputs.map(({ to }, at) => `${to} ${quoted(targets[at]!)}`).join(' ')}`, null, { counts: false });
+    if (opened.stopped) return opened;
+    if (opened.code !== 0 || opened.lost) {
+      stderr += `tendril ${words.slice(0, 2).join(' ')} did not run: its output cannot be written.\n`;
+      return { code: opened.code || 1, out: '' };
+    }
+    const ran = await command(words, input, said);
+    // Writing a command's output to a file is part of that command: how that went does not stand for how it did
+    const written = await inShell(`cat >> ${quoted(targets.at(-1)!)}`, ran.out);
+    return { code: written.code || ran.code, out: written.out, ...(written.stopped ? { stopped: written.stopped } : {}) };
+  };
+
+  const command = async (words: readonly string[], input: string | null, said: (exit: number, words: string) => Ran): Promise<Ran> => {
     const helps = words[0] === 'help' || words.length === 0 ? words.slice(1) : words.some(word => word === '--help' || word === '-h') ? words.filter(word => !word.startsWith('-')) : null;
-    if (helps !== null) return { code: 0, out: `${commandHelp(helps, tool => host.schemaOf(tool))}\n` };
+    if (helps !== null) return { code: 0, out: `${commandHelp([...helps], tool => host.schemaOf(tool))}\n` };
     try {
       const { tool, args } = commandCall(words, {
         stdin: input, pageId: host.page?.pageId ?? null, applicationId: host.page?.applicationId ?? null,
@@ -221,7 +251,7 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
       let step: Ran;
       try {
         // A command whose input cannot be read does not run
-        step = part.kind === 'shell' ? await inShell(part.text, piped, index === steps.length - 1 && at === parts.length - 1, parts.length === 1, chained)
+        step = part.kind === 'shell' ? await inShell(part.text, piped, { last: index === steps.length - 1 && at === parts.length - 1, alone: parts.length === 1, chained })
           : unread !== 0 ? { code: unread, out: '' } : await runTendril(part, piped);
       } catch (error) {
         // A limit of the connection or a fault is the whole answer only while nothing has run: after that the
@@ -235,12 +265,10 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
       }
       piped = step.out;
       unread = redirect === 'input' ? step.code : 0;
-      // Writing a command's output to a file is part of that command: how that went does not stand for how it did
-      exit = redirect === 'output' ? step.code || exit : step.code;
+      exit = step.code;
       failed = step.code || failed;
       // A redirect is no command of the pipeline, so it has no status of its own there
-      if (redirect === 'output') statuses.push(step.code || (statuses.pop() ?? 0));
-      else if (redirect === undefined) statuses.push(...step.pipe ?? [step.code]);
+      if (redirect === undefined) statuses.push(...step.pipe ?? [step.code]);
       if (step.stopped) break;
     }
     code = on('pipefail') ? failed : exit;

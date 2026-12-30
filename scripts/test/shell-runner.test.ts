@@ -56,10 +56,10 @@ async function page(env, bytes, tools, image, lanes, name) {
   await createOsFromBytes(app, { name: 'dev', drive: 'vfs', shellWasmBytes, packages });
   return { app, open };
 }
-/** A line of the manage tool in the page's shell. The tools behind tendril are made up: page_check finds a fault. */
-async function commandLine(app, line) {
+/** A line of the manage tool, or of kind, in the page's shell. The tools behind tendril are made up: page_check finds a fault. */
+async function commandLine(app, line, kind) {
   const called = [];
-  const answer = await runCommandLine('manage', { line }, {
+  const answer = await runCommandLine(kind, { line }, {
     page: { pageId: 'aaaaaaaaaaaa', applicationId: 'f'.repeat(64) },
     schemaOf: () => ({ properties: { branch: { type: 'string' } } }),
     call: async (tool, args) => {
@@ -88,7 +88,7 @@ export default {
       if (options?.anew) { await at.app.close(); at.app = await at.open(); await at.app.sync(); }
       const app = at.app;
       try {
-        if (options?.line) return await commandLine(app, cmd);
+        if (options?.line) return await commandLine(app, cmd, options.line === true ? 'manage' : options.line);
         return await runPageShell(app, { topic: 'os/dev', cmd, keep: true, timeoutMs: 20_000, ...options });
       }
       catch (error) { return { error: String(error?.message ?? error), code: error?.code ?? null, stops: app.session.interruptedFolds.size }; }
@@ -245,6 +245,18 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   ];
   const guarded = await ask(...guards.map(([line]) => [['a', line, { line: true }] as const]));
   assert.deepEqual(guarded.map(({ called, exitCode }, i) => [guards[i]![0], called, exitCode]), guards.map(guard => [...guard]), JSON.stringify(guarded));
+
+  // A file that takes a command's output is opened before the command runs, as a shell does
+  const file = '/mnt/out.txt';
+  const [written, directory_, ...unwritable] = await ask(
+    [['a', `${show} > ${file}; x=${file}; ${show} >> "$x"; wc -l < ${file}; ${show} > ${file}; wc -l < ${file}`, { line: 'change' }]],
+    [['a', `tendril page releases > /mnt; ${show} && ${show} > "$(echo /mnt)" || echo not`, { line: 'change' }]],
+    ...[`${archive} > /nowhere/x`, `${archive} > /mnt/kept.txt`, `x='a b'; ${archive} > $x`, `set -e; ${archive} > /nowhere/x; ${show}`]
+      .map(line => [['a', line, { line: true }] as const]),
+  );
+  assert.deepEqual([written?.stdout, written?.exitCode, written?.files], ['2\n1\n', 0, [file]], JSON.stringify(written));
+  assert.deepEqual([directory_?.stdout, directory_?.called], ['{"ok":true}\nnot\n', ['describe_application']], JSON.stringify(directory_));
+  assert.deepEqual(unwritable.map(({ called, exitCode }) => [called, exitCode]), unwritable.map(() => [[], 1]), JSON.stringify(unwritable));
 
   // What the runner cannot finish says so, nothing of it stays on the page, and others go on: more memory than one
   // program may have, and a page whose shell is another version than the runner's

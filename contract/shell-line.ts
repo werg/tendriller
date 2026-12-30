@@ -11,10 +11,14 @@ export interface ShellWord {
   readonly text: string | null;
 }
 
+/** Where a `tendril` command's output goes. */
+export interface ShellOutput { readonly to: '>' | '>>' | '>|'; readonly target: ShellWord }
+
 export type ShellPart =
-  /** `redirect`: what the `tendril` command beside it reads from or writes to, and so a part of that command. */
-  | { readonly kind: 'shell'; readonly text: string; readonly redirect?: 'input' | 'output' }
-  | { readonly kind: 'tendril'; readonly words: readonly ShellWord[]; readonly errors: 'show' | 'join' | 'drop' };
+  /** `redirect`: what the `tendril` command after it reads from, and so a part of that command. */
+  | { readonly kind: 'shell'; readonly text: string; readonly redirect?: 'input' }
+  /** `outputs`: its redirects of its output, in their order: each is opened before it runs, and the last is written. */
+  | { readonly kind: 'tendril'; readonly words: readonly ShellWord[]; readonly errors: 'show' | 'join' | 'drop'; readonly outputs: readonly ShellOutput[] };
 
 /** Parts that hand their output to the next one, run if the step before ended as `when` says. */
 export interface ShellStep {
@@ -110,7 +114,7 @@ function literal(raw: string): string | null {
     } else if (char === '\\') {
       if (raw[i + 1] !== '\n') out += raw[i + 1] ?? '';
       i += 2;
-    } else if (/[$`*?[]/u.test(char)) return null;
+    } else if (/[$`*?[<>]/u.test(char)) return null;
     else { out += char; i++; }
   }
   return out;
@@ -289,8 +293,9 @@ const isTendril = (text: string): boolean => /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)
 
 /** A `tendril` command with what it reads from and writes to, which the shell does. */
 function tendrilParts({ start, end, bodies }: Stage, line: string): ShellPart[] {
-  const text = line.slice(start, end), words: ShellWord[] = [];
-  let input = '', output = '', errors: 'show' | 'join' | 'drop' = 'show';
+  const text = line.slice(start, end), words: ShellWord[] = [], outputs: ShellOutput[] = [];
+  const word = (from: number, to: number): ShellWord => ({ raw: text.slice(from, to), text: literal(text.slice(from, to)) });
+  let input = '', errors: 'show' | 'join' | 'drop' = 'show';
   for (let i = text.search(/tendril(?=[\s<>]|$)/u) + 'tendril'.length; i < text.length;) {
     if (text.startsWith('\\\n', i)) { i += 2; continue; }
     if (/\s/u.test(text[i]!)) { i++; continue; }
@@ -301,21 +306,21 @@ function tendrilParts({ start, end, bodies }: Stage, line: string): ShellPart[] 
       if (kind!.startsWith('<') && from === '') input += ` ${whole}`;
       else if (kind === '>&' && from === '2' && target === '1') errors = 'join';
       else if (kind === '>' && from === '2' && target === '/dev/null') errors = 'drop';
-      else if (/^(?:>>?|>\|)$/u.test(kind!) && (from === '' || from === '1')) output += ` ${whole}`;
+      // A `>(…)` would be gone before the command's output is written
+      else if (/^(?:>>?|>\|)$/u.test(kind!) && (from === '' || from === '1') && target !== '' && !/^[<>]\(/u.test(target)) outputs.push({ to: kind as ShellOutput['to'], target: word(i + all.length, to) });
       else throw new ShellLineError(`tendril cannot be redirected with ${whole}. It takes <, <<, >, >>, 2>&1 and 2>/dev/null.`);
       i = to;
       continue;
     }
     const to = wordEnd(text, i);
     if (to === i) throw new ShellLineError(`tendril cannot be followed by ${text[i]}.`);
-    words.push({ raw: text.slice(i, to), text: literal(text.slice(i, to)) });
+    words.push(word(i, to));
     i = to;
   }
   const read = bodies.map(body => body.text).join('');
   return [
     ...(input ? [{ kind: 'shell' as const, text: `cat${input}${read ? `\n${read}` : ''}`, redirect: 'input' as const }] : []),
-    { kind: 'tendril', words, errors },
-    ...(output ? [{ kind: 'shell' as const, text: `cat${output}`, redirect: 'output' as const }] : []),
+    { kind: 'tendril', words, errors, outputs },
   ];
 }
 

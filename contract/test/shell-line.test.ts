@@ -4,7 +4,7 @@ import { shellSteps, ShellLineError, type ShellStep } from '../shell-line.ts';
 
 /** A step in one string: `ok: sh<…> | tendril[a, b]`. */
 const say = (steps: readonly ShellStep[]): string[] => steps.map(({ when, parts }) => `${when === 'always' ? '' : `${when}: `}${parts.map(part =>
-  part.kind === 'shell' ? `sh<${part.text}>` : `tendril[${part.words.map(({ raw, text }) => text ?? `?${raw}`).join(', ')}]${part.errors === 'show' ? '' : part.errors}`).join(' | ')}`);
+  part.kind === 'shell' ? `sh<${part.text}>` : `tendril[${part.words.map(({ raw, text }) => text ?? `?${raw}`).join(', ')}]${part.errors === 'show' ? '' : part.errors}${part.outputs.map(({ to, target }) => ` ${to} ${target.text ?? `?${target.raw}`}`).join('')}`).join(' | ')}`);
 
 test('a line without a tendril command stays as it is', () => {
   for (const line of ['ls -l; echo $x', 'grep tendril /mnt/a.txt | wc -l', 'echo "tendril page list"', 'cat > /mnt/a.sh <<\'E\'\ntendril page list\nE\nls',
@@ -20,9 +20,10 @@ test('tendril commands are cut out at the top level, and the rest keeps its word
     ['cd /src && sed -i s/a/b/ x.ts && tendril publish --check', ['sh<cd /src && sed -i s/a/b/ x.ts >', 'ok: tendril[publish, --check]']],
     ['tendril a && b || c; d | e; f', ['tendril[a]', 'ok: sh<b >', 'failed: sh<c>', 'sh<d | e; f>']],
     ['a; tendril b || c && d', ['sh<a>', 'tendril[b]', 'failed: sh<c >', 'ok: sh<d>']],
+    ['tendril data query x >> "$o" >| \'a b\' | wc', ['tendril[data, query, x] >> ?"$o" >| a b | sh<wc>']],
     ['tendril data query x | jq .a | sort > /mnt/o', ['tendril[data, query, x] | sh<jq .a | sort > /mnt/o>']],
     ['cat f | tendril data run y - | tendril chat send - | wc', ['sh<cat f> | tendril[data, run, y, -] | tendril[chat, send, -] | sh<wc>']],
-    ['tendril data query x > /mnt/o 2>&1', ['tendril[data, query, x]join | sh<cat > /mnt/o>']],
+    ['tendril data query x > /mnt/o 2>&1', ['tendril[data, query, x]join > /mnt/o']],
     ['tendril data run x - < /mnt/i 2>/dev/null', ['sh<cat < /mnt/i> | tendril[data, run, x, -]drop']],
     ['tendril chat send - <<\'E\'\nhello; tendril x\nE\ntendril y', ['sh<cat <<\'E\'\nhello; tendril x\nE\n> | tendril[chat, send, -]', 'tendril[y]']],
     ['cat <<E > /mnt/a\nx\nE\ntendril y', ['sh<cat <<E > /mnt/a\nx\nE\n>', 'tendril[y]']],
@@ -86,5 +87,5 @@ test('what the shell chains into a tendril command is a step of its own, with it
 });
 
 test('a line that cannot be cut says why', () => {
-  for (const line of ['tendril a "b', 'tendril a; if x', 'tendril a <<E\nx', 'tendril a 3> f', 'tendril a; done', 'tendril a |', 'tendril a |\n']) assert.throws(() => shellSteps(line), ShellLineError, line);
+  for (const line of ['tendril a >', 'tendril a > >(wc)', 'tendril a "b', 'tendril a; if x', 'tendril a <<E\nx', 'tendril a 3> f', 'tendril a; done', 'tendril a |', 'tendril a |\n']) assert.throws(() => shellSteps(line), ShellLineError, line);
 });
