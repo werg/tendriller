@@ -39,6 +39,8 @@ function fixture() {
     receiptPrefix: 'scoped.',
     scopeOperationId(id: string) { return this.receiptPrefix + id; },
     async sync() {},
+    // A line is tried first, since a program of it may ask for something
+    async simulate() { return { outcomes: [{ outcome: 'accepted', result: {} }], onlyRead: false }; },
     operations: { get: async () => ({ inspect: async () => ({ status: 'accepted' as const }), materialized: async () => ({ outcome: 'accepted' as const }) }) },
     async submit(spec: { operationId?: string; updates: readonly { topic: string; command?: string; input?: unknown }[] }) {
       submitted.push(spec as SubmittedSpec);
