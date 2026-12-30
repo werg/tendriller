@@ -64,3 +64,29 @@ test('a public page keeps a bundle at the edge whether or not its address names 
   assert.equal(await loadOf('/?log=other'), '2');
   assert.equal(await loadOf('/?log=other'), '3', 'another log is not kept');
 });
+
+// Answers a public page's boot, `?pictures` asking as a page's Worker does and without it as other clients do
+const boots = `
+import { readLogPull } from './server/src/log-edge.ts';
+import { encodeLogWire } from '@chronolog/peer-session/log-service';
+let loads = 0;
+export default { fetch(request) {
+  const pictures = new URL(request.url).searchParams.has('pictures');
+  const url = new URL('https://page.test/_tendril/log/boot');
+  url.searchParams.set('a', encodeLogWire([pictures ? { logId: 'log', pictures: true, cursors: {} } : { logId: 'log', cursors: {} }]));
+  return readLogPull('https://page.test', 'page', 'key', url, '', undefined,
+    async () => new Response(String(++loads), { headers: { 'cache-control': 'public, max-age=60' } }), 'log', true);
+} };`;
+
+test('a boot answer with pictures and one without are each kept, apart', async t => {
+  const bundle = await build({ stdin: { contents: boots, resolveDir: resolve(import.meta.dirname, '../..'), loader: 'ts' },
+    bundle: true, write: false, format: 'esm', platform: 'browser', conditions: ['workerd', 'worker', 'browser', 'import', 'default'], external: ['module', 'node:*'] });
+  const host = new Miniflare(convertV4MiniflareOptions({ modules: true, compatibilityDate: '2026-06-01', script: bundle.outputFiles[0]!.text }));
+  t.after(() => host.dispose());
+  const url = await host.ready;
+  const loadOf = async (query: string) => await (await fetch(new URL(query, url))).text();
+  assert.equal(await loadOf('/?pictures'), '1');
+  assert.equal(await loadOf('/'), '2', 'the answer without pictures is its own');
+  assert.equal(await loadOf('/?pictures'), '1');
+  assert.equal(await loadOf('/'), '2');
+});

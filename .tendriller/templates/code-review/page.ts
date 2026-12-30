@@ -1,11 +1,13 @@
 import { adoptTokens } from '@tendriller/kit/ui/foundation';
 import { mountPageForks } from '@tendriller/kit/helpers/forks-view';
 import { openBrowserOwner } from '@tendriller/core/browser-owner';
-import { createApplicationBackend, createLiveView } from '@chronolog/peer-session/browser';
+import { createApplicationBackend } from '@chronolog/peer-session/browser';
+import type { LogReadView } from '@chronolog/peer-session';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { pageElement, untilLocalOpen } from '@tendriller/kit/helpers/page-element';
-import { liveViewKey, persistedSnapshot, syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
+import { createPageView } from '@tendriller/kit/helpers/page-view';
+import { syncState, zeroRecordState } from '@tendriller/kit/helpers/persisted-view';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { messageDelivery, watchAgentsPresence, type AgentFeed, type AgentLiveState } from '@tendriller/kit/helpers/agent-requests';
@@ -48,7 +50,6 @@ const accentColor = [params.accent, configuration.theme_color].find(
 if (accentColor) design.setAccent(accentColor.trim());
 const profileId = browserProfileId(configuration.applicationId);
 const { storage } = openPageStorage({ profileId });
-const viewKey = liveViewKey('code-review');
 
 if (params.title) { $('#page-title').textContent = params.title; document.title = params.title; }
 $('#page-goal').textContent = params.goal ?? ''; $('#page-goal').hidden = !params.goal;
@@ -56,7 +57,7 @@ if (params.chat === false) $('#chat-tab').hidden = true;
 
 let session: BrowserSession | undefined;
 let attachment: BrowserAttachment | undefined;
-let live: ReturnType<typeof createLiveView<SessionView>> | undefined;
+let live: ReturnType<typeof createPageView<SessionView>>['live'] | undefined;
 let devices: ReturnType<typeof mountDevices> | undefined;
 let pageForks: ReturnType<typeof mountPageForks> | undefined;
 let chat: ChatHandle | undefined;
@@ -302,10 +303,7 @@ async function connect(): Promise<void> {
       onAttention: () => { const box = document.querySelector('#devices')?.closest('details'); if (box) { box.open = true; box.scrollIntoView({ block: 'center', behavior: 'smooth' }); } },
     });
     pageForks = mountPageForks({ root: $('#forks'), session, configuration });
-    live = createLiveView<SessionView>(session, deriveSessionView as unknown as Parameters<typeof createLiveView<SessionView>>[1], {
-      onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error instanceof Error ? error.message : String(error)}.`; },
-    });
-    live.subscribe(render);
+    live = pageView.attach(session as unknown as Parameters<typeof pageView.attach>[0]);
     watchPresence();
     await mountChat();
     route();
@@ -319,7 +317,12 @@ async function connect(): Promise<void> {
 
 route();
 closeTicker = tickRelativeTimes();
-void persistedSnapshot(viewKey, profileId).then(saved => { if (saved && !live?.snapshot) render(saved as ReviewSnapshot); });
+// The first paint, before the Worker opens: from the picture this device kept or the page's signers published
+const pageView = createPageView(profileId, deriveSessionView as unknown as (view: LogReadView) => Promise<ReviewSnapshot['value']>, {
+  render,
+  onError: error => { viewProblem = true; $('#open-status').hidden = false; $('#open-status').textContent = `View not current: ${error instanceof Error ? error.message : String(error)}.`; },
+});
+live = pageView.live;
 let shutDown = false;
 function shutdown(): void {
   if (shutDown) return;

@@ -60,13 +60,14 @@ async function bundles() {
         builder.onLoad({ filter: /.*/, namespace: 'fixture-session' }, () => ({
           resolveDir: root,
           contents: `export * from ${JSON.stringify(session)}; export const createApplicationBackend = () => ({});
-         export { persistentStorageState } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
+         export { persistentStorageState, openPictures, profilePictures } from ${JSON.stringify(root + 'node_modules/@chronolog/peer-session/browser.mjs')};`,
         }));
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
           resolveDir: root,
           contents: `
         import { definition } from ${JSON.stringify(root + 'docs/tutorial/templates/session/domain.ts')};
         import { shapeSessionView } from ${JSON.stringify(root + 'docs/tutorial/shared/helpers/programs/session-views.ts')};
+        export const publishedPictures = () => new Promise(() => {});
         export async function openBrowserOwner() {
           const me = 'b'.repeat(64), agent = 'a'.repeat(64), applicationId = 'c'.repeat(64), now = Date.now();
           const raw = window.fixtureRaw ?? {
@@ -114,12 +115,16 @@ async function bundles() {
               if (window.fixtureHang) await new Promise(() => {});
               const capturedRevision = revision(), value = shapeSessionView(structuredClone(raw));
               const capturedFeed = feed();
-              return { applicationId, revision: capturedRevision, release() {}, query(topic, input) {
+              const query = (topic, input) => {
                 if (topic !== 'session' || input.arguments !== null || Object.keys(input).length !== 2) throw Error('unsupported session query');
                 if (input.query === 'agentFeed') return structuredClone(capturedFeed);
                 if (input.query !== 'sessionView') throw Error('unsupported session query');
                 return structuredClone(value);
-              } };
+              };
+              return { applicationId, revision: capturedRevision, release() {},
+                topicSource: () => ({ domain: '/', root: capturedRevision.digest, throughMs: Date.now(), program: 'fixture', stateRoot: null, lastOpId: null }),
+                query,
+                queryMany: requests => Promise.resolve(requests.map(({ topic, input }) => ({ ok: true, value: query(topic, input) }))) };
             },
             async query(name) { if (name === 'agentFeed') return { value: feed() }; throw Error('unknown query ' + name); },
             async command(name, input, options) {
@@ -357,13 +362,22 @@ test('a reload during the first visit paints the saved first snapshot before the
     },
     initArg: CATCHING_UP,
   });
-  // Establish the view database before reloading; the saved-paint assertions below
-  // independently prove the snapshot rows survived and were actually restored.
+  // Wait until this device's own picture is stored (after the live view's rest window) before reloading.
   await waitFor(() => page.evaluate(async () => {
-    const names = (await indexedDB.databases()).map(db => db.name);
-    return names.some(name => name?.startsWith('chronolog-views:'));
-  }), 'the saved view database exists before reloading', 8000);
-  await page.waitForTimeout(300);
+    const name = (await indexedDB.databases()).find(db => db.name?.startsWith('chronolog-views:'))?.name;
+    if (!name) return false;
+    return await new Promise<boolean>(resolve => {
+      const req = indexedDB.open(name);
+      req.onerror = () => resolve(false);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('pictures')) { db.close(); resolve(false); return; }
+        const count = db.transaction('pictures', 'readonly').objectStore('pictures').count();
+        count.onsuccess = () => { db.close(); resolve(count.result > 0); };
+        count.onerror = () => { db.close(); resolve(false); };
+      };
+    });
+  }), 'this device saved its own picture before reloading', 8000);
   await page.evaluate(() => sessionStorage.setItem('fixture-hang', '1'));
   await page.reload();
   await page.waitForFunction(() => document.querySelector('.sc-now-text')?.textContent === 'Running the auth tests');

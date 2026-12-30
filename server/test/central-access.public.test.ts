@@ -193,6 +193,78 @@ describe('central access (the host as a key courier on a private page log)', () 
     }
   });
 
+  it('delivers the published picture on a cold join when an authority checkpoint exists', { timeout: 120_000 }, async () => {
+    const h = await create();
+    const base = h.page_url.endsWith('/') ? h.page_url : `${h.page_url}/`;
+    const fetchPage: typeof fetch = (input, init) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init);
+    const NOTES_MODULE = `export default {
+      reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload.text] }; },
+      query(state) { return state ?? []; },
+    };`;
+    const creator = await openLogPage({
+      base,
+      store: new MemoryBytesStore(),
+      imports: { 'app/notes': NOTES_MODULE },
+      topics: { notes: { module: 'app/notes' } },
+      privateLog: true,
+      settlement: { quietMs: 50, intervalMs: 0 },
+      syncIntervalMs: 0,
+      peers: false,
+      fetch: fetchPage,
+    });
+    const devices: LogApplicationSession[] = [];
+    try {
+      await creator.background;
+      creator.app.setFirstQueries([{ topic: 'notes', input: null }]);
+      await creator.app.write('notes', 'add', { text: 'From the first device' });
+      await creator.app.sync();
+      await new Promise(resolve => setTimeout(resolve, 80));
+      await inDO(h.id, t => runPageAnchorDuty(t));
+      await creator.app.sync();
+      // Publish checkpoints for both `/` (with the picture) and `authority`
+      const published = await creator.app.publishCheckpoint();
+      expect(published.some(cp => cp.domain === '/' && cp.picture !== undefined)).toBe(true);
+      expect(published.some(cp => cp.domain === 'authority')).toBe(true);
+      await creator.app.close();
+
+      // A brand-new device joins with `onPictures`: the piggybacked `boot` in `selfAdmit` carries
+      // central access's lockboxes, so it decrypts and shows the published picture on its first boot
+      type JoinPictureResult = { lockboxes?: { group: string; epoch: string }[]; boot?: { lockboxes?: { group: string; epoch: string }[] } };
+      const joined: { result: JoinPictureResult | null } = { result: null };
+      const host = connectLogService(logBase(h), { fetch: async (input, init) => {
+        const res = await req(input, init);
+        if (new URL(String(input)).pathname.endsWith('/selfAdmit')) {
+          joined.result = (decodeLogValue(new Uint8Array(await res.clone().arrayBuffer())) as { result: JoinPictureResult }).result;
+        }
+        return res;
+      } });
+      const identity = createLogIdentity();
+      const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body as JoinAttestationShape;
+      const shown: { by: string; pictures: readonly { domain: string; answers: readonly { topic: string; value: unknown }[] }[] }[] = [];
+      const device = await LogApplicationSession.open({
+        genesis: creator.app.genesis,
+        identity,
+        host,
+        store: new MemoryBytesStore(),
+        syncIntervalMs: 0,
+        deferSync: true,
+        onPictures: set => { shown.push(set); },
+      });
+      devices.push(device);
+      await device.join({ accountId: h.account!, attestation });
+      await eventually(async () => shown.length, n => n > 0);
+      expect(joined.result?.lockboxes?.length ?? 0).toBeGreaterThan(0);
+      expect(joined.result?.boot?.lockboxes?.length ?? 0).toBeGreaterThan(0);
+      expect(shown[0]).toMatchObject({
+        by: 'page',
+        pictures: [{ domain: '/', answers: [{ topic: 'notes', value: ['From the first device'] }] }],
+      });
+    } finally {
+      for (const d of devices) await d.close().catch(() => {});
+      await creator.app.close().catch(() => {});
+    }
+  });
+
   it('opens a private page open to anyone with its link with nobody online, the host anchoring its log', { timeout: 120_000 }, async () => {
     const h = await create();
     const { app, genesis, group } = await privatePage(h, page => notaryPolicy(page.anchorKeyHex, { quietMs: 180_000, intervalMs: 5_000 }));

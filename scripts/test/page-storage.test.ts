@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { createViewStore } from '@chronolog/peer-session';
 import type { RuntimeApi } from '../../contract/index.ts';
 import { guardStorage, localDataClosed, openPageStorage } from '../../docs/tutorial/shared/helpers/page-storage.ts';
-import { liveViewStorage, persistedSnapshot } from '../../docs/tutorial/shared/helpers/persisted-view.ts';
 import { registerLifecycleFlush } from '../../docs/tutorial/shared/helpers/diagnostics-panel.ts';
 import { mountDevTelemetry } from '../../docs/tutorial/shared/helpers/dev-telemetry.ts';
 import { pageElement, untilLocalOpen } from '../../docs/tutorial/shared/helpers/page-element.ts';
@@ -169,17 +168,6 @@ test('guardStorage passes writes through until the close, then drops them', () =
   assert.deepEqual(base.writes, ['a']);
   assert.equal(guarded.getItem('a'), null);
   assert.equal(guarded.length, 0);
-});
-
-test('closed live-view snapshot storage neither reads nor writes IndexedDB', async t => {
-  // No IndexedDB in Node: touching the database would reject.
-  const previous = globals.tendril;
-  globals.tendril = { local: { closed: true } };
-  t.after(() => { globals.tendril = previous; });
-  const snapshots = liveViewStorage('profile-closed');
-  assert.equal(await snapshots.getItem('tendril-live:notes:p'), null);
-  await snapshots.setItem('tendril-live:notes:p', '{}');
-  assert.equal(await persistedSnapshot('tendril-live:notes:p', 'profile-closed'), null);
 });
 
 test('lifecycle flushes and dev telemetry stop once local data closes', async t => {
