@@ -4,8 +4,7 @@
 import { afterEach, expect } from 'vitest';
 import { env } from 'cloudflare:workers';
 import { MemoryBytesStore, type LogApplicationSession } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../../src/quickjs';
 import * as homeDomain from '../../../docs/tutorial/templates/home/domain.ts';
 import { admissionExtensions } from '../../../session/log-admission.ts';
 import { centralAccessRoute, setCentralAccess } from '../../../session/log-central-access.ts';
@@ -14,7 +13,6 @@ import { assistantsRoute, HOME_INBOX_ENTRY, homeExtensions, homeInboxRoute, home
 import { accountRoleOf, registersOf } from '../../../session/log-grants.ts';
 import { openLogPage } from '../../../session/log-page.ts';
 import { sha256Hex } from '../../src/ids';
-import { hostedReducerSandbox } from '../../src/mcp-log-session';
 import { BASE, create, createPage, req, sleep, type Handle } from '../helpers';
 
 const NOTES = {
@@ -74,7 +72,7 @@ export async function enterByInvite(h: Handle, who: Person, invite: { inviteId: 
 }
 
 /** Open the page on a device: a new one, or with `store` one that was here before. */
-export async function open(at: Entry, { store = new MemoryBytesStore(), identity, program = NOTES as Record<string, unknown>, sandbox = new QuickJsSandbox({ wasmModule: quickJsWasm }) }: { store?: MemoryBytesStore; identity?: LogApplicationSession['identity']; program?: Record<string, unknown>; sandbox?: QuickJsSandbox } = {}): Promise<Device> {
+export async function open(at: Entry, { store = new MemoryBytesStore(), identity, program = NOTES as Record<string, unknown> }: { store?: MemoryBytesStore; identity?: LogApplicationSession['identity']; program?: Record<string, unknown> } = {}): Promise<Device> {
   const origin = new URL(at.base).origin;
   const fetcher = ((input: RequestInfo | URL, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
@@ -82,7 +80,7 @@ export async function open(at: Entry, { store = new MemoryBytesStore(), identity
     headers.set('Origin', origin);
     return req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, { ...init, headers });
   }) as typeof fetch;
-  const opened = await openLogPage({ base: at.base, store, ...(identity ? { identity } : {}), privateLog: true, syncIntervalMs: 0, peers: false, sandbox, fetch: fetcher, ...program } as Parameters<typeof openLogPage>[0]);
+  const opened = await openLogPage({ base: at.base, store, ...(identity ? { identity } : {}), privateLog: true, syncIntervalMs: 0, peers: false, fetch: fetcher, ...program } as Parameters<typeof openLogPage>[0]);
   const device: Device = { app: opened.app as unknown as LogApplicationSession, store, at, fetch: fetcher, background: opened.background as Device['background'],
     invite: (opened.page as { invite?: string }).invite ?? null,
     admission: admissionExtensions(opened.app, { inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, refresh: opened.refreshRoles }).methods as unknown as Device['admission'] };
@@ -136,11 +134,11 @@ export const redeem = (fragment: string) => (device: Device) => device.admission
 
 /** The account's Home, with its program and its owner methods, as the page Worker opens it. */
 export async function openHome(at: Entry, store?: MemoryBytesStore): Promise<HomeDevice> {
-  const device = await open(at, { ...(store ? { store } : {}), program: { imports: homeDomain.imports, topics: homeDomain.topics, groups: homeDomain.groups }, sandbox: hostedReducerSandbox() });
+  const device = await open(at, { ...(store ? { store } : {}), program: { imports: homeDomain.imports, topics: homeDomain.topics, groups: homeDomain.groups } });
   const home = homeExtensions(device.app as unknown as Parameters<typeof homeExtensions>[0], {
     identity: device.app.identity as never, backup: homeRecoveryBackup(at.base, device.fetch), inbox: homeInboxRoute(at.base, device.fetch),
     pages: homePageRoutes(at.base, device.fetch), central: centralAccessRoute(new URL('_tendril/log/central-access', at.base).href, device.fetch),
-    hostKeys: hostKeysRoute(at.base, device.fetch), assistants: assistantsRoute(at.base, device.fetch), sandbox: hostedReducerSandbox as never,
+    hostKeys: hostKeysRoute(at.base, device.fetch), assistants: assistantsRoute(at.base, device.fetch),
   });
   return Object.assign(device, { home: home.methods as unknown as HomeDevice['home'] });
 }

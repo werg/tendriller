@@ -94,7 +94,6 @@ export type {
 /** A topic's binding as the log's authority holds it. */
 type BindRegister = AuthorityRegisters['bindings'] extends ReadonlyMap<string, infer B> ? B : never;
 type DeriveOptions = OpenLogApplicationOptions['derive'];
-type ReducerSandbox = NonNullable<OpenLogApplicationOptions['sandbox']>;
 /** What the last open learned. */
 interface KeptPage {
   readonly page: PageLogInfo;
@@ -649,22 +648,6 @@ export function watchAccountRoles(
 
 
 /**
- * `sandbox` lent to a session that may be thrown away: its `dispose` does nothing until `keep()`,
- * when the session it was lent to becomes the sandbox's owner. Everything else is the sandbox's own.
- */
-export function lendSandbox<T extends ReducerSandbox>(sandbox: T): { readonly sandbox: T; keep(): void } {
-  let kept = false;
-  const lent = new Proxy(sandbox, {
-    get(target, property) {
-      if (property === 'dispose') return () => { if (kept) return target.dispose(); };
-      const value = Reflect.get(target, property, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
-  return { sandbox: lent, keep() { kept = true; } };
-}
-
-/**
  * Open the page's application session.
  *
  * - `base`: the page's own URL (its `_tendril/` routes are relative to it).
@@ -727,7 +710,7 @@ export function lendSandbox<T extends ReducerSandbox>(sandbox: T): { readonly sa
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
   deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, beforeOpen, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
@@ -771,7 +754,7 @@ export async function openLogPage({
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
   const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
-  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox, deferSync = false, begins: OpenLogApplicationOptions['begins'] | null = null) => LogApplicationSession.open({
+  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, deferSync = false, begins: OpenLogApplicationOptions['begins'] | null = null) => LogApplicationSession.open({
     genesis: targetGenesis, identity: targetIdentity, host, store,
     ...(casMaxCacheBytes !== undefined && Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
     ...(anonCold ? { bootAuthenticated: false } : {}),
@@ -790,7 +773,6 @@ export async function openLogPage({
     ...(prefetch !== undefined ? { prefetch } : {}),
     ...(residentTopics !== undefined && { residentTopics }),
     ...(idlePrefetch !== undefined ? { idlePrefetch } : {}),
-    ...(sandbox ? { sandbox } : {}),
     ...(derive ? { derive } : {}),
     ...(compute === 'audit'
       ? { checkpoints: { trust: 'none' as const, publishEvery: 0 } }
@@ -819,14 +801,11 @@ export async function openLogPage({
   // fold snapshot install) while the host is asked for the page (`GET _tendril/log/page`), so the
   // two overlap. The session depends on nothing else the host says, so it is the page's one session
   // unless the host names another log: the page's log was replaced since this device kept it.
-  let warming: { logId: string; opening: Promise<LogApplicationSession>; keep(): void } | null = null;
+  let warming: { logId: string; opening: Promise<LogApplicationSession> } | null = null;
   if (kept?.genesis?.logId && !forkSeed && !((compute || builders) && !allPublic(kept.genesis))) {
-    // The page has one sandbox and a session's close disposes the one it was given: the warm
-    // session borrows it, and owns it once it is the page's session
-    const lent = givenSandbox ? lendSandbox(givenSandbox) : null;
-    const opening = openSessionInstance(kept.genesis, identity, false, lent?.sandbox);
+    const opening = openSessionInstance(kept.genesis, identity, false);
     opening.catch(() => {});
-    warming = { logId: kept.genesis.logId, opening, keep: () => lent?.keep() };
+    warming = { logId: kept.genesis.logId, opening };
   }
   const dropWarm = async (): Promise<void> => {
     const opening = warming?.opening;
@@ -1089,12 +1068,11 @@ export async function openLogPage({
   let app: LogApplicationSession;
   if (warming?.logId === genesis.logId) {
     app = await warming.opening;
-    warming.keep();
     warming = null;
   } else {
     await dropWarm();
     await programs;
-    app = await openSessionInstance(genesis, identity, anonymousColdBoot, givenSandbox, deferColdPrivateJoin || gathers, begins);
+    app = await openSessionInstance(genesis, identity, anonymousColdBoot, deferColdPrivateJoin || gathers, begins);
     if (gathers) { app.setOnline(false); gathered = gatherWrites(app); }
   }
   stopWhenGone(app);

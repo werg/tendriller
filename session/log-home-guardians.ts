@@ -17,7 +17,6 @@
 import { bytesToHex, deriveLogPrincipal, deviceSubjectOf, hexToBytes, principalOfSubject } from '@chronolog/peer-session';
 import type { LogEntrance } from '@chronolog/peer-session/entrance';
 import { connectLogService } from '@chronolog/peer-session/log-service';
-import type { OpenLogApplicationOptions } from '@chronolog/peer-session/log-service';
 import { recoveryStatus, setGuardians } from './log-recovery.ts';
 import type { Caught, LogApplicationSession, LogPrincipalIdentity, OwnerAccess } from './log-primitives.ts';
 import type { GuardianAnswers } from './log-home-guardians-types.d.mts';
@@ -131,12 +130,10 @@ export function homeGuardianExtensions(
     links,
     accessHolder,
     route,
-    sandbox: _sandbox,
   }: {
     links: () => HomeLinks;
     accessHolder: () => void;
     route: HomeGuardianRoutes | null;
-    sandbox?: () => NonNullable<OpenLogApplicationOptions['sandbox']>;
   },
 ) {
   const requireRoute = (): HomeGuardianRoutes => {

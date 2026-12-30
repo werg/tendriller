@@ -2,10 +2,9 @@
 // agent of a server has, run in the page's Durable Object.
 import { env } from 'cloudflare:workers';
 import { expect, it } from 'vitest';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { defineApplication, defineQuery } from '@chronolog/peer-session';
 import { createLogIdentity, MemoryBytesStore, type LogApplicationSession } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { agentRequestCommands } from '../../docs/tutorial/shared/helpers/agent-requests.ts';
 import { setAccess } from '../../session/log-admission.ts';
@@ -47,7 +46,6 @@ async function agentOnPage() {
       queries: { texts: defineQuery({ description: 'What was said', input: { type: 'null' }, topic: 'agent/message', query: 'texts' }) },
     }),
     privateLog: false,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
     fetch: (input: RequestInfo | URL, init: RequestInit = {}) => req(String(input instanceof Request ? input.url : input),
       { ...init, headers: { ...headers, ...Object.fromEntries(new Headers(init.headers)) } }),
     syncIntervalMs: 0,

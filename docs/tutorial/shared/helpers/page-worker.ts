@@ -6,7 +6,7 @@
 // shared by its tabs, and the page's log service (`/_tendril/log/*`) for every read and write it syncs.
 import quickJsWasmUrl from '@chronolog/peer-session/quickjs.wasm';
 import sqliteWasmUrl from '@chronolog/peer-session/sqlite-cas.wasm';
-import { createBrowserWasiRunLane, isReducerWorkerScope, preloadMLDSA65 } from '@chronolog/peer-session/worker';
+import { createBrowserWasiRunLane, isReducerWorkerScope, preloadMLDSA65, provideQuickJsWasm } from '@chronolog/peer-session/worker';
 import {
   IndexedDbBytesStore,
   createBuiltinRuntime,
@@ -32,7 +32,7 @@ import { browserProfileId } from './browser-profile.ts';
 import { pageApiBase } from './page-api.ts';
 import { countingFetch, lazyCounters } from './lazy-counters.ts';
 import { demandExtensions } from './demand-worker.ts';
-import { createLazySandbox, loadedOnce } from './lazy-sandbox.ts';
+import { loadedOnce } from './loaded-once.ts';
 import { savesData } from './demand.ts';
 import { fetchBootJsonOnce, fetchBootResponse, startPageLookup, pageRequestUrl, pageRequestCache } from './boot-fetch.ts';
 import type { PageConfiguration } from './boot-fetch.ts';
@@ -302,8 +302,8 @@ const compileWasm = async (url: string | URL): Promise<WebAssembly.Module> => {
 };
 
 // This same script also runs as the session's reducer workers (nested Workers that run reducer
-// calls, so a long call never stalls sync, storage or signing). Those get the compiled modules
-// from the session and compile nothing themselves.
+// calls, so a long call never stalls sync, storage or signing). Those take QuickJS as this script
+// says below, and SQLite's compiled module from the session.
 const REDUCER_WORKER = isReducerWorkerScope(self);
 // A page build turns a `.wasm` import into its URL; reducer programs' types name a module
 const quickJsUrl = quickJsWasmUrl as unknown as string;
@@ -311,6 +311,8 @@ const quickJsUrl = quickJsWasmUrl as unknown as string;
 // re-exports `servePageWorker` on the main Window thread).
 const IN_WORKER_SCOPE = typeof self !== 'undefined' && typeof document === 'undefined';
 const quickJsWasm = loadedOnce(() => span('worker:quickjs-compile', () => compileWasm(quickJsUrl)));
+// Without it a sandbox looks for QuickJS beside its own code, where a page serves none
+provideQuickJsWasm(quickJsWasm);
 // Precompile ML-DSA-65 WASM eagerly alongside QuickJS so log open never stalls on crypto init.
 let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
 // Eagerly start loading QuickJsSandbox in the background without blocking openLogPage/boot.
@@ -618,13 +620,9 @@ export function servePageWorker({
           void store.get(SQLITE_HINT_KEY).then(hint => { if (hint) prewarmSqliteIfHinted(); }).catch(() => {});
           try {
             const builtins = workerBuiltins();
-            // Each log has one of its own: a session disposes its sandbox when it closes
-            const makeRealSandbox = async () => {
-              const [wasmModule, { QuickJsSandbox }] = await Promise.all([quickJsWasm(), sandboxModule()]);
-              return new QuickJsSandbox({ wasmModule, builtins });
-            };
-            const makeSandbox = () => createLazySandbox(makeRealSandbox, builtins);
-            const sandbox = makeSandbox();
+            // For what the page's own Worker code runs outside the log, which runs its programs on the owner's reducer workers
+            let extensionSandbox: QuickJsSandbox | null = null;
+            const sandbox = loadedOnce(async () => extensionSandbox = new (await sandboxModule()).QuickJsSandbox({ builtins }));
             // Counted, so `lazy.counters` can tell what this device fetched
             const askLog: typeof fetch = async (url, init) => {
               if (documentFirstRead && init?.method === 'GET') {
@@ -644,7 +642,6 @@ export function servePageWorker({
               ...(groups ? { groups } : {}),
               privateLog: configuration.privateLog !== false, builders, compute,
               ...(resolvedSettlement ? { settlement: resolvedSettlement } : {}),
-              sandbox,
               builtins,
               ...(effDerive !== undefined ? { derive: effDerive } : {}),
               runLane: workerRunLane(),
@@ -695,7 +692,7 @@ export function servePageWorker({
             const stopRoles = watchAccountRoles(opened.app, opened.refreshRoles, { onError: error => { mark('worker:roles-failed', { error: codeOf(error) ?? 'roles_failed' }); } });
             // A copy that follows its parent takes the parent's later commands while it is open
             let stopFollowing = () => {};
-            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { sandbox: makeSandbox as unknown as () => QuickJsSandbox, builtins } });
+            const page = pageOwnerExtensions(opened.app, { definition, onJoined: opened.bindTopics, inviteEmail: opened.inviteEmail, invitesAt: opened.page.invitesAt, inviteSignIn: opened.inviteSignIn, departures: opened.departures, refresh: opened.refreshRoles, home: effHome, signIn: opened.signIn, names: opened.names, store, groups: groups ?? null, upstreams: { builtins } });
             // A page made by "Use this app" (/fork?mode=use): its source starts here, as nothing but a
             // tendril.json over that app. Tried on each open until it is there; the page runs meanwhile
             if (upstreamStart?.log && opened.app.can('admin')) {
@@ -765,7 +762,7 @@ export function servePageWorker({
             const methodMap = methods as Record<string, Method>;
             const dynamicClosers: (() => unknown)[] = [];
             const loadedPlugins = new Set<unknown>();
-            const extensionCtx = async (): Promise<PageWorkerContext> => ({ app: opened.app, identity: opened.identity, names: opened.names, base, configuration, sandbox: await sandbox.resolve(), builtins, warmRunLane: () => workerRunLane().warm?.(),
+            const extensionCtx = async (): Promise<PageWorkerContext> => ({ app: opened.app, identity: opened.identity, names: opened.names, base, configuration, sandbox: await sandbox(), builtins, warmRunLane: () => workerRunLane().warm?.(),
               privateBranch: fork => local?.branch?.(fork) ?? Promise.reject(new Error('This page has no private workspace.')) });
             const attachRegistered = (extension: PageWorkerExtension | null | undefined | void) => {
               const registered = extension as PageWorkerExtension | null | undefined;
@@ -805,7 +802,7 @@ export function servePageWorker({
                 roster: rosterDelegationSource(base),
                 guardians: homeGuardianRoutes(base),
                 ensureZkSeatWasm,
-                sandbox: makeSandbox,
+                builtins,
                 ready: opened.background, notes: { list: deviceNote(store, 'tendriller:home-list'), cameBack: deviceNote(store, 'tendriller:home-came-back') },
               }));
               attachRegistered({ methods: { 'home.ready': () => opened.bound.catch(() => opened.bindTopics()) }, access: { 'home.ready': 'read' } });
@@ -875,7 +872,7 @@ export function servePageWorker({
                 : { extensions: owned }),
               onWake() { void opened.app.sync().catch(() => {}); if (follower && opened.app.can('admin')) void follower.follow().catch(() => {}); },
               async close() {
-                closed = true; stopPrewarm(); stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.();
+                closed = true; stopPrewarm(); stopRoles(); stopFollowing(); loading.close(); runLane?.trimIdle?.(); extensionSandbox?.dispose();
                 for (const fn of dynamicClosers) await Promise.resolve().then(fn).catch(() => {});
                 await Promise.resolve(page.close?.()).catch(() => {}); await (local?.close?.() as Promise<unknown> | undefined)?.catch(() => {}); rtc.close(); await follower?.close().catch(() => {}); store.close?.();
               },
