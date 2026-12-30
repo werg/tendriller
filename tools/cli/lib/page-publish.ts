@@ -1731,7 +1731,10 @@ export async function initializeAndPublishWorkspacePage(
         const target = publicationTarget(plan, {});
         if (plan.mode !== 'bundle' || (!target.encrypted && !usesAutomaticPrivateRelease(plan, target))) return null;
         const { buildPortableEncryptedPage } = await import('./sandbox-build.ts'), wasm = await builder;
-        return { parts: await traceSpan('build:private', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan, context: page, paranoid, ...(wasm ? { wasm } : {}) })), inLog: false };
+        const parts = await traceSpan('build:private', () => buildPortableEncryptedPage({ workspaceRoot: workspace.root, plan, context: page, paranoid, ...(wasm ? { wasm } : {}) }));
+        // The shell's files go to the host meanwhile: nothing names them before the log is there
+        const stored = importSharedKitModule<typeof PublishKit>(workspace.root, 'publish').then(({ storePageFiles }) => storePageFiles(page, parts.publicFiles)).catch(() => null);
+        return { parts, inLog: false, stored };
       });
       encryptedBuild.catch(() => {}); // `begin` hears of it
     },
@@ -1745,13 +1748,8 @@ export async function initializeAndPublishWorkspacePage(
       if (ownDir && existsSync(ownDir)) await traceSpan('source:seed', () => seedInitialSourceRepo(session, ownDir));
       const privacy = await readSessionPrivacyMeta(session);
       if (!needsPrivateRelease(plan, target, privacy) || privacy.paranoid !== paranoid) { encryptedBuild = undefined; return; }
-      // The shell's files go to the host meanwhile: nothing names them before the log is there
-      const { storePageFiles } = await importSharedKitModule<typeof PublishKit>(workspace.root, 'publish');
-      const stored = storePageFiles(page, built.parts.publicFiles).catch(() => null);
-      const ready = { ...built, stored };
-      encryptedBuild = Promise.resolve(ready);
       published = await traceSpan('publish:first', () => publishEncryptedPlan(workspace, page, plan, {
-        session, target, privacy, sandbox: false, first: true, built: ready,
+        session, target, privacy, sandbox: false, first: true, built,
       }));
       withoutCheckpoint = true;
     },
