@@ -106,7 +106,7 @@ const loadKernel = () => Promise.all([import('@chronolog/peer-session/kernel'), 
   .then(([k, source]) => ({ ...k, readPublicSourceTree: source.readPublicSourceTree }));
 const kernel = () => chronolog ??= loadKernel();
 
-export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v7';
+export const PAGE_BUILD_PROTOCOL = 'tendriller-page-build/v10';
 export const PAGE_LOCK_FORMAT = 'tendriller-page-lock/v1';
 
 const encoder = new TextEncoder();
@@ -479,16 +479,23 @@ async function bundlePage(
       : vfs.has(`${params.root}/worker-extensions.mjs`) ? 'worker-extensions.mjs' : null;
     vfs.set(`${params.root}/${GENERATED_WORKER}`, encoder.encode(generatedWorkerSource(domainFile, extFile)));
   }
+  // Where neither entry is flat, one build assigns one content-addressed URL to code that both the
+  // page and its Worker need, so a visit downloads it once.
+  const together = !imports && !params.compactPage && !params.compactWorker;
   // The pinned session SDK itself ships dozens of tiny ESM import()
   // boundaries. Lower only its bundled, synchronous module graph to lazy
   // initializers for the Worker (or combined sharedRuntime) build — never
   // for a split main-thread `page.mjs`, whose `@tendriller/core/*` helpers
   // keep `import('@chronolog/peer-session*')` dynamic specifically so the
-  // main thread does not eagerly download the Worker engine!
+  // main thread does not eagerly download the Worker engine! A build the page
+  // shares with its Worker therefore lowers only inside the SDK.
+  const lowers = together && !params.sharedRuntime
+    ? /^node_modules\/(?:@chronolog\/peer-session|quickjs-emscripten).*\.m?js$/u
+    : /^node_modules\/(?:@chronolog\/|quickjs-emscripten|@tendriller\/core\/).*\.m?js$/u;
   const workerVfs = params.runtimeGroups === 1 && !imports ? new Map(vfs) : vfs;
   if (params.runtimeGroups === 1 && !imports) {
     await Promise.all([...workerVfs].map(async ([path, bytes]) => {
-      if (!/^node_modules\/(?:@chronolog\/|quickjs-emscripten|@tendriller\/core\/).*\.m?js$/u.test(path)) return;
+      if (!lowers.test(path)) return;
       const lowered = await lowerEagerDynamicImports(new TextDecoder().decode(bytes), esbuild as Esbuild);
       if (lowered !== null) workerVfs.set(path, new TextEncoder().encode(lowered));
     }));
@@ -512,11 +519,13 @@ async function bundlePage(
       out.set(path, bytes);
     }
   };
-  // Keep shared chunks beside both entries so import.meta.url also resolves copied assets.
-  // Let esbuild assign one content-addressed URL to code needed by both
-  // realms. SDK externals require flat entries with their original base URL.
-  const combined = options.splitting && params.sharedRuntime
-    ? await esbuild.build({ ...options, chunkNames: 'runtime-[name]-[hash]', entryPoints: { page: entries.page, worker: entries.worker } })
+  // Built apart, a Desktop fetched 2 MB of the session twice. A flat entry (`compactPage`,
+  // `compactWorker`) shares nothing, and SDK externals require flat entries with their original base
+  // URL. A sharedRuntime page keeps its chunks beside both entries, so that import.meta.url also
+  // resolves copied assets.
+  const chunkPrefix = params.sharedRuntime ? 'runtime-' : 'chunks/';
+  const combined = together
+    ? await esbuild.build({ ...options, chunkNames: `${chunkPrefix}[name]-[hash]`, entryPoints: { page: entries.page, worker: entries.worker } })
     : null;
   const [page, worker] = combined ? [combined, combined] : await Promise.all([
     esbuild.build({ ...pageOptions, splitting: options.splitting && !params.compactPage, entryPoints: { page: entries.page } }),
@@ -528,18 +537,23 @@ async function bundlePage(
     const bytes = vfs.get(clean) ?? vfs.get(`/${clean}`);
     return bytes ? decoder.decode(bytes) : '';
   });
-  const eager = combined ? [] : sessionChunks(workerOutputs, 'worker.mjs', lazyTargets);
+  // The Worker names the session's chunks in its first wave. A sharedRuntime page leaves them out
+  const eager = params.sharedRuntime ? [] : sessionChunks(workerOutputs, 'worker.mjs', lazyTargets);
+  const withEager = (files: BuildFiles): void => {
+    if (eager.length) files.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(files.get('worker.mjs'))));
+  };
   if (combined) {
     const combinedFiles: BuildFiles = new Map();
     collectTo(combinedFiles, combined);
-    await groupBundleChunks(combinedFiles, { entries: ['page.mjs', 'worker.mjs'], roots: [['page.mjs'], ['worker.mjs']], esbuild, chunkPrefix: 'runtime-' });
+    withEager(combinedFiles);
+    await groupBundleChunks(combinedFiles, { entries: ['page.mjs', 'worker.mjs'], roots: [['page.mjs'], ['worker.mjs']], esbuild, chunkPrefix });
     mergeMap(combinedFiles);
   } else {
     const pageFiles: BuildFiles = new Map();
     const workerFiles: BuildFiles = new Map();
     collectTo(pageFiles, page);
     collectTo(workerFiles, worker);
-    if (eager.length) workerFiles.set('worker.mjs', encoder.encode(eager.map(path => `import"./${path}";`).join('') + decoder.decode(workerFiles.get('worker.mjs'))));
+    withEager(workerFiles);
     await Promise.all([
       options.splitting && !params.compactPage
         ? groupBundleChunks(pageFiles, { entries: ['page.mjs'], roots: [['page.mjs']], esbuild, chunkPrefix: 'chunks/' })
@@ -566,7 +580,7 @@ async function bundlePage(
   const wasmGraph = staticGraph(workerOutputs, 'worker.mjs', eager);
   const workerModules = staticMjsImportsOf(out, 'worker.mjs').closure;
   out.set(BOOT_HINTS_FILE, encoder.encode(JSON.stringify(pageBootHints(modules, {
-    modules: workerModules, wasm: wasmGraph.wasm, builtins: combined ? {} : wasmGraph.builtins,
+    modules: workerModules, wasm: wasmGraph.wasm, builtins: params.sharedRuntime ? {} : wasmGraph.builtins,
   })) + '\n'));
   // Key order is canonical: params round-trip through the drv node's canonical CBOR.
   out.set('configuration.json', encoder.encode(JSON.stringify(sortKeys(params.configuration), null, 2) + '\n'));

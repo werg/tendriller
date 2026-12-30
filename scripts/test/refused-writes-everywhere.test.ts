@@ -8,7 +8,7 @@ import {
   ContentAddressedStore, LogApplicationSession, LogService, LogSession, MemoryBytesStore, admitPrincipal, connectLogApplication,
   createLog, createLogIdentity, notaryPolicy, serveLogApplication,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createInProcessSandbox } from '@chronolog/peer-session/kernel';
 import { backgroundWrite, refusalReport } from '../../contract/refused-writes.ts';
 import { pageOwnerExtensions } from '../../session/log-admission.ts';
 import { notedWrites } from '../../session/log-refusals.ts';
@@ -47,7 +47,7 @@ async function world(t: TestContext, quietMs = 1_500) {
   });
   await admitPrincipal(host, genesis.logId, { admitter: identity, principalHex: somebody.publicKeyHex, role: 'writer' });
   const cas = new ContentAddressedStore({ store });
-  const setup = new LogSession({ logId: genesis.logId, identity, host, genesis, modules: { cas, sandbox: new QuickJsSandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, identity, host, genesis, modules: { cas, sandbox: createInProcessSandbox() } });
   await setup.bootFromHost();
   assert.equal((await setup.bindTopic({
     topic: 'notes',

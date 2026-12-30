@@ -206,6 +206,7 @@ export async function publishSandboxBuild({
         treeRoot: pub.treeRoot,
         entry: 'index.html',
         branch: 'main',
+        unlessCurrent: true,
       });
     }
     const privateRelease = (typeof session?.extensions?.call === 'function'
@@ -234,7 +235,7 @@ export async function publishSandboxBuild({
       treeRoot: privateRelease.treeRoot,
       revision: privateRelease.revision,
       buildAttestation,
-      publicShellUpdated: publishPublicShell,
+      publicShellUpdated: publicRelease !== null && !publicRelease.unchanged,
       ...(publicRelease ? { publicRelease } : {}),
       privateRelease,
     };

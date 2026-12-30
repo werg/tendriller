@@ -6,7 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as p from '@chronolog/peer-session';
 import * as log from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createInProcessSandbox } from '@chronolog/peer-session/kernel';
 import { NativeBytesStore } from '@chronolog/peer-session/native';
 import { bindApplicationSession } from '@chronolog/peer-session/browser';
 import { pageOwnerExtensions } from '../../session/log-admission.ts';
@@ -83,7 +83,7 @@ export async function preparePage(
     const cas = new log.ContentAddressedStore({ store });
     const setup = new log.LogSession({
       logId: created.logId, identity, host: host.service, genesis: created,
-      modules: { cas, sandbox: new QuickJsSandbox() },
+      modules: { cas, sandbox: createInProcessSandbox() },
     });
     await setup.bootFromHost();
     const module = 'cas:sha256-' + await cas.put(new TextEncoder().encode(EVENTS_REDUCER), [], 'public');

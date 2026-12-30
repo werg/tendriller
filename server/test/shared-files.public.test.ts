@@ -5,11 +5,10 @@
 // none, and its upload does the same work either way; only openly published files are shared unsent.
 import { env } from 'cloudflare:test';
 import { describe, expect, it } from 'vitest';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { createAuthorityEntry } from '@chronolog/peer-session';
 import { preparePublication } from '../../session/publication.ts';
 import { deleteUnreferencedContent, servedVersion, storeContent, storeContents } from '../src/files';
@@ -28,8 +27,7 @@ async function openPageLog(h: Handle, { open = false } = {}) {
       assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }] });
     expect((await host.submitEntries(genesis.logId, { domain: 'authority', items: [{ entry, keys }] }))[0]).toMatchObject({ ok: true });
   }
-  return LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+  return LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
 }
 
 const assets = async (h: Handle, body: unknown) => {

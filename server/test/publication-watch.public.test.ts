@@ -1,10 +1,9 @@
 import { evictDurableObject } from 'cloudflare:test';
 import { expect, it } from 'vitest';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { advance, create, inDO, req, stub, type Handle } from './helpers';
 import { PUBLICATION_WATCH_PROTOCOL } from '../src/publication-watch';
 import type { Tendril } from '../src/tendril';
@@ -66,8 +65,7 @@ async function publisher(h: Handle) {
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account! });
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   return async (text: string) => {
     const data = new TextEncoder().encode(`<main>${text}</main>`);
     const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), byte => byte.toString(16).padStart(2, '0')).join('');

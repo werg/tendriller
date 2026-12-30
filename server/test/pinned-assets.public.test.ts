@@ -1,11 +1,10 @@
 import { env } from 'cloudflare:workers';
 import { afterAll, describe, expect, it } from 'vitest';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { createAuthorityEntry } from '@chronolog/peer-session';
 import {
   LogApplicationSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import type { Env } from '../src/env';
 import { createVersion, servedVersion, storeContent } from '../src/files';
 import { route } from '../src/router';
@@ -239,8 +238,7 @@ async function publisher(h: Handle) {
   const host = connectLogService(`${h.page_url}_tendril/log`, { fetch: (input, init) => req(String(input), init) });
   const owner = createLogIdentity();
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account! });
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   const openRead = async () => {
     const { entry, keys } = createAuthorityEntry({
       logId: genesis.logId, author: owner, authorTimeMs: Date.now(), assertions: [{ relation: 'grant', subject: '@anyone', role: 'reader', target: 'page' }],

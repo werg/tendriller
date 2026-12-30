@@ -4,7 +4,7 @@
 import type { UpstreamContext } from '../../contract/source-upstreams.ts';
 import type { Env } from './env';
 import { HttpError } from './http';
-import { hostedReducerSandbox } from './mcp-log-session';
+import { isolateBuiltins } from './mcp-log-session';
 import { assertSafeExternalUrl } from './oauth-outbound/providers';
 import { parsePageHostLabel, publicBase } from './urls';
 
@@ -22,5 +22,5 @@ export async function withHostedUpstreams<T>(env: Env, ctx: { waitUntil(promise:
     if (response.status >= 300 && response.status < 400) throw new HttpError(409, 'upstream_unreachable', `${url.host} redirects. Use the page's own address.`);
     return response;
   };
-  return run({ fetch: reach, sandbox: hostedReducerSandbox });
+  return run({ fetch: reach, builtins: isolateBuiltins() });
 }
