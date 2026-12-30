@@ -1,7 +1,7 @@
 // What a key let in or handed out on a page: the invitations it made that still work, the keyrings it
 // set up, and the roles it gave to other accounts. Removing a device, or taking a recovery code back,
 // leaves these standing (the log's registers do not say who made them), so they are read from the
-// log's own entries, each signed by its author.
+// log's own entries, each signed by its author. So too which account was banned along with a key.
 import {
   AUTHORITY_DOMAIN,
   assertionOf,
@@ -64,6 +64,24 @@ async function authorityEntries(app: App): Promise<Iterable<LogEntry>> {
     ({ more, next: cursor } = page);
   }
   return entries;
+}
+
+/**
+ * The accounts banned in one fact with the key `device` (`pid:<id>`) that are still banned: lifting
+ * the key's ban lifts them too. The registers list bans one by one, so the fact says which go together.
+ */
+export async function bannedWith(app: App, device: string): Promise<string[]> {
+  const banned = app.banned();
+  const out = new Set<string>();
+  for (const entry of await authorityEntries(app)) {
+    const together = entry.says.flatMap((statement) => {
+      const a = assertionOf(statement);
+      return a?.relation === 'ban' && a.banned ? [a.subject] : [];
+    });
+    if (!together.includes(device)) continue;
+    for (const subject of together) if (subject.startsWith('acct:') && banned.has(subject)) out.add(subject.slice('acct:'.length));
+  }
+  return [...out].sort();
 }
 
 /** What `keys` made on the page that still counts. */
