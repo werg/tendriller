@@ -106,6 +106,8 @@ export async function authorizeReview(
   step('open OAuth consent');
   await page.goto(origin + '/oauth/authorize?' + params);
   step('approve OAuth consent');
+  const accessChoice = page.getByRole('radio', { name: /Only pages I pick/ });
+  if (await accessChoice.count()) await accessChoice.check();
   await page.getByRole('button', { name: 'Allow access' }).click();
   await page.waitForURL(callbackUri);
   const callback = new URL(redirect ?? '');
