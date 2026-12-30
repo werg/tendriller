@@ -39,7 +39,7 @@ export type Key = string | null | undefined;
 
 export interface Guests {
   who?: string;
-  topics?: string[] | null;
+  topics?: readonly string[] | null;
   limits?: Partial<Record<keyof typeof DEFAULT_LIMITS, number>> | null;
 }
 
@@ -51,6 +51,7 @@ export interface Admission {
   canModerate?: boolean;
   phase?: string;
   access?: string;
+  /** The log's ban subjects: `pid:<key id>` for a device, `acct:<id>` for an account. */
   banned?: string[];
   members?: { self?: boolean; writer?: boolean; publicKey?: string }[];
   guests?: Guests | null;
@@ -109,7 +110,7 @@ export function roleOf({ admission, names }: { admission?: Admission | null; nam
   const banned = new Set(admission?.banned ?? []);
   const account = names?.account ?? null;
   const guests = admission?.guests ?? null;
-  if ((key && (banned.has(key) || banned.has(`pid:${key}`))) || (account && banned.has(`account:${account}`)))
+  if ((key && banned.has(`pid:${key}`)) || (account && banned.has(`acct:${account}`)))
     return { role: 'banned', label: 'Banned', tone: 'danger', why: 'An administrator of this page stopped this device or account from making changes. You can still watch.' };
   if (admission?.administrator)
     return { role: 'admin', label: 'Administrator', tone: 'accent', why: 'You administer this page: you decide who may use it.' };
@@ -172,7 +173,7 @@ export function rightsOf({ admission, names, watchOnly = [] }: { admission?: Adm
  */
 export function guestList({ people = [], admission, wm, procs }: { people?: { device: string; label?: string | null }[]; admission?: Admission | null; wm?: Wm; procs?: Record<string, Proc> | null } = {}) {
   const members = new Set((admission?.members ?? []).map(m => m.publicKey));
-  const banned = new Set(admission?.banned ?? []);
+  const banned = new Set((admission?.banned ?? []).flatMap(subject => (subject.startsWith('pid:') ? [subject.slice('pid:'.length)] : [])));
   const windows = Object.values(wm?.windows ?? {});
   const processes = Object.values(procs ?? {}).filter(p => p && p.status !== 'exited' && p.status !== 'killed');
   const out = new Map<string, Readonly<{

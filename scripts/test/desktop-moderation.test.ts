@@ -342,6 +342,34 @@ test('a ban is an authority fact every replica applies; a guest cannot ban or ki
   assert.deepEqual(Object.keys(await windows(executing)).sort(), ['g3', 'o1']);
 });
 
+test('the panel reads the bans as the page lists them: a banned guest is badged and stays listed to unban once gone; a banned account reads as banned', async t => {
+  const m = await import('../../docs/tutorial/templates/desktop/moderation.ts');
+  const { owner, open } = await fixture(t);
+  const guest = await open(), other = await open();
+  const extensions = admission.admissionExtensions(owner as unknown as LogApplicationSession).methods;
+  await extensions['admission.ban']({ subject: guest.id });
+  await extensions['admission.ban']({ subject: 'account:gh:1' });
+  const rules = await extensions['admission.state']();
+  // While the guest is still present, and once its presence has aged out
+  for (const people of [[{ device: guest.id }, { device: other.id }], [{ device: other.id }]]) {
+    const rows = m.guestList({ people, admission: rules }).map(g => [g.key, g.name, g.banned]);
+    assert.deepEqual(rows.sort(), [[guest.id, m.nameOfKey(guest.id), true], [other.id, m.nameOfKey(other.id), false]].sort());
+  }
+  // Each visitor's own panel, from the rules its own device reads
+  const role = async (visitor: OpenSession, account: string | null) => {
+    await visitor.sync();
+    const own = await admission.admissionExtensions(visitor as unknown as LogApplicationSession).methods['admission.state']();
+    return m.roleOf({ admission: own, names: { account, signedIn: account !== null } }).role;
+  };
+  assert.equal(await role(guest, null), 'banned');
+  assert.equal(await role(other, 'gh:1'), 'banned', 'a banned account reads as banned on a device of its own');
+  assert.notEqual(await role(other, 'gh:2'), 'banned', 'another account is not banned');
+  // Unban by the row the panel lists
+  await extensions['admission.ban']({ subject: guest.id, banned: false });
+  const lifted = await extensions['admission.state']();
+  assert.deepEqual(m.guestList({ people: [{ device: other.id }], admission: lifted }).map(g => [g.key, g.banned]), [[other.id, false]]);
+});
+
 async function undoScenario(t: TestContext, undoFn: typeof withdrawSince) {
   const { owner, open } = await fixture(t);
   const guestId = createLogIdentity();
@@ -392,8 +420,8 @@ test('the panel says who each visitor is and what they may do, from the page rul
     m.roleOf({ admission: { ...base, ...admissionPatch }, names }).role;
   assert.equal(role({}), 'guest');
   assert.equal(role({}, { signedIn: true, account: 'gh:1' }), 'signed-in-guest');
-  assert.equal(role({ banned: [me] }), 'banned', 'a banned key reads as banned');
-  assert.equal(role({ banned: ['account:gh:1'] }, { signedIn: true, account: 'gh:1' }), 'banned', 'a banned account reads as banned');
+  assert.equal(role({ banned: [`pid:${me}`] }), 'banned', 'a banned key reads as banned');
+  assert.equal(role({ banned: ['acct:gh:1'] }, { signedIn: true, account: 'gh:1' }), 'banned', 'a banned account reads as banned');
   assert.equal(role({ guests: null, access: 'read' }), 'visitor');
   assert.equal(role({ guests: { who: 'signed-in', topics: null } }), 'visitor', 'an anonymous visitor on a sign-in page only watches');
   assert.equal(role({ phase: 'admitted', members: [{ publicKey: me, self: true, writer: true }] }), 'member');
@@ -408,7 +436,7 @@ test('the panel says who each visitor is and what they may do, from the page rul
   assert.equal(yes({ administrator: true, phase: 'admitted' }, 'Kick guests'), true);
   assert.equal(yes({ administrator: true, phase: 'admitted' }, 'Ban guests'), false, 'an administrator who is no owner may not ban');
   assert.equal(yes({ administrator: true, canModerate: true, phase: 'admitted' }, 'Ban guests'), true);
-  assert.deepEqual(m.rightsOf({ admission: { ...base, banned: [me] } }).map(l => l.yes), [true, false]);
+  assert.deepEqual(m.rightsOf({ admission: { ...base, banned: [`pid:${me}`] } }).map(l => l.yes), [true, false]);
   const watch = m.rightsOf({ admission: base, watchOnly: ['Fifteen'] }).find(l => l.what === 'Use “Fifteen”');
   assert.equal(watch?.yes, false);
 
@@ -416,7 +444,7 @@ test('the panel says who each visitor is and what they may do, from the page rul
   const guestKey = 'c0de'.padEnd(64, '1'), memberKey = 'beef'.padEnd(64, '2'), bannedKey = 'dead'.padEnd(64, '3');
   const list = m.guestList({
     people: [{ device: guestKey, label: 'Page Owner' }, { device: memberKey, label: 'Ada' }, { device: me, label: 'me' }, { device: 'not-a-key', label: 'x' }],
-    admission: { ...base, administrator: true, members: [{ publicKey: memberKey }], banned: [bannedKey] },
+    admission: { ...base, administrator: true, members: [{ publicKey: memberKey }], banned: [`pid:${bannedKey}`, 'acct:gh:9'] },
     wm: { windows: { a: { id: 'a', kind: 'terminal', title: 'Shell', owner: guestKey }, b: { id: 'b', kind: 'terminal', owner: memberKey, seats: [{ author: guestKey }, null] } } },
     procs: { p1: { pid: 'p1', procTopic: 'proc-tree/root', owner: guestKey, status: 'yielded' }, p2: { pid: 'p2', procTopic: 'proc-tree/root', owner: guestKey, status: 'exited' } },
   });
