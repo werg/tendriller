@@ -89,8 +89,13 @@ service access to the private topics included in that OAuth grant. The public
 `contract/tendril-commands.ts`; each belongs to one of the three tools, and calls the tool behind it with that
 tool's own scopes, rights and limits. What the page's shell has to run is cut out of the line at its top level
 (`contract/shell-line.ts`). `/mcp` answers these tools but does not list them until the server runs a page's shell:
-today a line can hold `tendril` commands only. `server/test/mcp-commands.public.test.ts` fails when a listed tool has
-neither a command nor a reason.
+today a line can hold `tendril` commands only. A line with anything the server cannot run (a test before `||`,
+`set -e`, a redirect, `$x`) is refused whole, before any of it runs, and a part that a shell fails to run ends its line.
+
+`manage` also has the commands that let people in or cannot be undone, where a flag decides it
+(`page new --public-read`, `os take-back --confirmed`). A line may hold 24 commands, piped ones included. A limit or a
+fault that stops a line after something ran comes back with what ran, so that it is not sent again.
+`server/test/mcp-commands.public.test.ts` fails when a listed tool has neither a command nor a reason.
 
 ## Guides and conversation delivery
 

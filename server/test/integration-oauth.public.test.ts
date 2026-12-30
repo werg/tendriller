@@ -712,6 +712,15 @@ it('hosted MCP acts on the page log as its own account: keyed by the owner, writ
   expect(await line('change', 'tendril source branch default main')).toMatchObject({ exitCode: 2, stderr: expect.stringContaining('manage tool') });
   expect(await line('read', 'ls /mnt')).toMatchObject({ exitCode: 126, stderr: expect.stringContaining('tendril os exec') });
   expect((await line('read', 'tendril page show', { page: 'aaaaaaaaaaaa' })).body).toContain('application_not_connected');
+  // A test that no shell here can run keeps what stands behind its || from running
+  expect(await line('manage', 'grep -q keep /mnt/a || tendril page archive')).toMatchObject({ exitCode: 126, stdout: '', stderr: expect.stringContaining('Nothing of this line was run') });
+  expect(await env.ACCOUNTS.prepare('SELECT state FROM tendrils WHERE id=?').bind(f.page.id).first('state')).toBe('active');
+  // The connection's limit, met by the line's second command: the answer still has what the first one did
+  let calls = 0;
+  const limited = { ...f.settings, AGENT_RATE: { limit: async ({ key }: { key: string }) => ({ success: !key.startsWith('mcp-grant:') || ++calls < 3 }) } } as Env;
+  const partly = await mcpCall(limited, issued.access_token, 'read', { command: 'tendril data query notes && tendril page show' });
+  expect(partly.value).toMatchObject({ exitCode: 1, stdout: expect.stringContaining('from hosted MCP'),
+    stderr: expect.stringMatching(/stopped at tendril page show: Too many requests at once\..*\(rate_limited\)\n1 of its calls ran/u) });
   // Not offered before this server runs a page's shell
   expect(names).not.toContain('change');
 
