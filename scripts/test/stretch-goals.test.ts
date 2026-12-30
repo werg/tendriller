@@ -146,14 +146,14 @@ test('wasm-page-build byte-budget + CAS-ref staging compiles >160 KiB files with
   assert.ok((built.built.get('big.mjs')?.byteLength ?? 0) > 130_000);
 });
 
-test('end-to-end stretch goals on encrypted page: buildAttestation verification, source_check CI gate, proposeUiBranch/promote/discard, branch diff, and personal branch', { timeout: 180_000 }, async () => {
+test('end-to-end stretch goals on encrypted page: buildAttestation verification, source_check CI gate, proposals to promote and discard, branch diff, and personal branch', { timeout: 180_000 }, async () => {
   const shellWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('chronolog-shell.wasm')));
   const builderWasmBytes = new Uint8Array(await readFile(resolveWasmArtifact('tendril-build.wasm')));
   const [
     { createLog, createLogIdentity, generateEpochKey, groupEpoch, LogApplicationSession, LogService },
     { MemoryBytesStore, seedStandardModules },
     { createOs },
-    { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, proposeUiBranch, publishSandboxBuild, verifyReleaseBuild },
+    { buildPageOnSandbox, installSandboxBuilder, installTendrillerSdkPackage, publishSandboxBuild, verifyReleaseBuild },
     { openPrivateRelease, privateReleaseExtensions, readPrivateReleases },
     { createSourceRepo, readSourceTreeText },
     { putSourceObjects },
@@ -212,16 +212,17 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     const source = app as unknown as Parameters<typeof createSourceRepo>[0];
 
     const repo = createSourceRepo(source);
+    const seed = {
+      'tendril.json': encoder.encode(JSON.stringify({ format: 'tendriller-page/v1', name: 'stretch-demo', entry: 'page.tsx', html: 'index.html' })),
+      'index.html': encoder.encode('<!doctype html><html><head><title>Stretch</title></head><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>'),
+      'page.tsx': encoder.encode("export const version: string = 'hello-v1';\nexport function mount() { return version; }\n"),
+      'domain.mjs': encoder.encode('export const definition = { id: "stretch-demo" };\nexport function reduce(s) { return { ok: true, state: s ?? {} }; }\n'),
+    };
     const seedCommit = await repo.commit({
       ref: 'refs/heads/main',
       message: 'Seed v1',
       operationId: 'seed-stretch-1',
-      files: {
-        'tendril.json': encoder.encode(JSON.stringify({ format: 'tendriller-page/v1', name: 'stretch-demo', entry: 'page.tsx', html: 'index.html' })),
-        'index.html': encoder.encode('<!doctype html><html><head><title>Stretch</title></head><body><div id="app"></div><script type="module" src="./page.mjs"></script></body></html>'),
-        'page.tsx': encoder.encode("export const version: string = 'hello-v1';\nexport function mount() { return version; }\n"),
-        'domain.mjs': encoder.encode('export const definition = { id: "stretch-demo" };\nexport function reduce(s) { return { ok: true, state: s ?? {} }; }\n'),
-      },
+      files: seed,
     });
 
     // 1. Verifiable in-log build + encrypted release with buildAttestation
@@ -266,19 +267,16 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.equal(checkFail.ok, false);
     assert.equal(checkFail.tests?.exitCode, 7);
 
-    // 3. Autonomous self-evolving proposal branch (`proposeUiBranch` -> list -> diff -> promote -> discard)
-    const proposed = await proposeUiBranch(app, {
-      branch: 'proposal-kanban',
-      edits: [{ path: 'page.tsx', oldText: 'hello-v1', newText: 'kanban-v2' }],
-      commitSource: true,
-      request: async () => ({ ok: true }),
-      configuration: { applicationId: 'app-stretch-1' },
-      pageUrl: 'https://stretch.example/',
-    });
-    assert.equal(proposed.ok, true, JSON.stringify(proposed));
-    assert.ok('encrypted' in proposed && 'previewUrl' in proposed && 'buildAttestation' in proposed);
+    // 3. A proposal: a branch of the source, published beside main (-> list -> diff -> promote -> discard)
+    const propose = async (branch: string, text: string) => {
+      const files = { ...seed, 'page.tsx': encoder.encode(`export const version: string = '${text}';\nexport function mount() { return version; }\n`) };
+      const { commitSha } = await repo.commit({ ref: `refs/heads/${branch}`, message: 'Propose', files });
+      const proposal = await buildPageOnSandbox(app, { topic: 'os/dev', sourceFiles: files, pageDir: '/mnt/src', outDir: '/mnt/dist', preview: true, minify: true, lint: true });
+      assert.equal(proposal.ok, true, JSON.stringify(proposal));
+      return publishSandboxBuild({ request: async () => ({ ok: true }), session: app, built: proposal, branch, configuration: { applicationId: 'app-stretch-1' }, sourceCommit: commitSha });
+    };
+    const proposed = await propose('proposal-kanban', 'kanban-v2');
     assert.equal(proposed.encrypted, true);
-    assert.equal(proposed.previewUrl, 'https://stretch.example/#~proposal-kanban');
     assert.equal(proposed.buildAttestation?.format, 'tendriller-build-attestation/v1');
 
     const proposals = await listProposalBranches({ session: app });
@@ -301,12 +299,7 @@ test('end-to-end stretch goals on encrypted page: buildAttestation verification,
     assert.equal((await listProposalBranches({ session: app })).length, 0);
 
     // Discard path check
-    const proposed2 = await proposeUiBranch(app, {
-      branch: 'proposal-discard',
-      edits: [{ path: 'page.tsx', oldText: 'hello-v1', newText: 'temp-v3' }],
-      request: async () => ({ ok: true }),
-    });
-    assert.equal(proposed2.ok, true);
+    await propose('proposal-discard', 'temp-v3');
     await discardProposalBranch(app, { branch: 'proposal-discard' });
     assert.equal((await listProposalBranches({ session: app })).length, 0);
 
