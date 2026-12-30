@@ -85,7 +85,7 @@ const ticksOf = (runs: Runs) => runs.reduce((sum, [count]) => sum + count, 0);
 interface TreeState { readonly live?: LiveTree; readonly procs?: Readonly<Record<string, ProcRecord | undefined>> }
 
 export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
-  interface Run { live: LiveTopic<LivePicture> | null; loaded: number; fault: string | null; sealing: number; stop: AbortController; free: () => void }
+  interface Run { live: LiveTopic<LivePicture> | null; loaded: number; fault: string | null; stop: AbortController; free: () => void }
   const runs = new Map<string, Run>();
   const stores = new WeakMap<LogBranch, Map<string, Uint8Array>>();
 
@@ -238,7 +238,7 @@ export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
 
     /** Bring what a game is made of, and write what starts it. `run`: whom to tell how much has come (`loaded`). */
     async start({ run: id, place, refs, updates }: { run: string; place: GamePlace; refs: readonly string[]; updates: readonly Update[] }): Promise<void> {
-      const run: Run = { live: null, loaded: 0, fault: null, sealing: 0, stop: new AbortController(), free: () => {} };
+      const run: Run = { live: null, loaded: 0, fault: null, stop: new AbortController(), free: () => {} };
       close(id);
       runs.set(id, run);
       try {
@@ -268,7 +268,7 @@ export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
      */
     async open({ run: id, place, pace, workerUrl, take = false }: { run: string; place: GamePlace; pace: LivePace; workerUrl: string; take?: boolean }): Promise<RunState | null> {
       close(id);
-      const run: Run = { live: null, loaded: 0, fault: null, sealing: 0, stop: new AbortController(), free: () => {} };
+      const run: Run = { live: null, loaded: 0, fault: null, stop: new AbortController(), free: () => {} };
       runs.set(id, run);
       const gone = () => { if (run.stop.signal.aborted) throw new Error('LIVE_CLOSED'); };
       try {
@@ -309,23 +309,14 @@ export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
     async step({ run: id, input }: { run: string; input: string }): Promise<RunStep | null> {
       const run = runs.get(id);
       if (!run?.live) return null;
-      // No tick is played while the log takes what `seal` was asked for
-      const out = run.sealing > 0 ? null : await run.live.step(input);
+      const out = await run.live.step(input);
       const { fault } = run;
       run.fault = null;
       return { at: stateOf(run.live), out, fault };
     },
 
-    /**
-     * Put what was played in the log now. Chronolog's `seal` writes and then looks for more until there is
-     * none, so a game that went on meanwhile would keep it going for as long as it is played.
-     */
-    async seal({ run: id }: { run: string }): Promise<void> {
-      const run = runs.get(id);
-      if (!run?.live) return;
-      run.sealing += 1;
-      try { await run.live.seal(); } finally { run.sealing -= 1; }
-    },
+    /** Put what was played in the log now. */
+    seal: async ({ run }: { run: string }): Promise<void> => runs.get(run)?.live?.seal(),
     close: ({ run }: { run: string }): void => close(run),
 
     /** The stretches of the game in the log, the earliest first. */
