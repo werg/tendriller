@@ -40,7 +40,9 @@ export async function assistantGuide(env: Env, origin: string, topic: unknown = 
       (_match, before, target, after) => `${before}${new URL(target, url).href}${after}`);
   const install = !notice && ['start', 'build'].includes(topic) ? installNotice(origin, body, env.SHELL_RUNNER !== undefined) : '';
   const text = notice + install + body;
-  return { topic, ...discovery, url, text, onboarding: onboardingDescriptor(origin) };
+  // Building starts from these two, so they come with the service's state and links. The others are only their document.
+  if (!['start', 'build'].includes(topic)) return { topic, ...serviceIdentity(env), url, text };
+  return { topic, ...discovery, url, text, ...(topic === 'start' ? { onboarding: onboardingDescriptor(origin) } : {}) };
 }
 
 export function assistantSetup(origin: string, empty?: boolean) {
@@ -53,19 +55,16 @@ export function assistantSetup(origin: string, empty?: boolean) {
     serviceDescriptor: onboarding.interfaces.service_descriptor,
     readinessUrl: onboarding.interfaces.readiness,
     conversationGuide: onboarding.documentation.conversation_delivery,
-    conversationWake: 'not-established',
-    conversationNextAction: 'Read the conversation guide and verify injection into the exact active turn plus two requests in the same existing thread across turn completion. A connected page owner or forwarded event is not an active assistant worker.',
     starter: onboarding.starter,
-    originPolicy: 'same-origin-only',
-    guideUnavailableAction: `If tendril_guide is missing from the installed tools, read ${origin + assistantGuides.start} directly, or use ${origin}/.well-known/tendriller.json. Refresh the installed plugin's tool catalog when possible. Keep all setup on ${origin}; do not substitute another service origin.`,
     nextAction: empty === true
-      ? 'This assistant may use no page yet. Pages made with create_page are open to it at once. For the owner\'s other pages, ask them to choose "All my pages" for it at /oauth/connections, or to connect it on the page under Page options, Agents & MCP. To build an app, call tendril_guide.'
-      : 'Use describe_application for an existing app. To build or connect an app, call tendril_guide or read startHere directly.',
+      ? 'This assistant may use no page yet. Pages made with create_page are open to it at once. For the owner\'s other pages, ask them to choose "All my pages" for it at /oauth/connections, or to connect it on the page under Page options, Agents & MCP. tendril_guide says how to build an app.'
+      : 'describe_application shows what a page lets this assistant do. tendril_guide says how to build or connect one.',
   };
 }
 
 export async function assistantDiscovery(env: Env, origin: string, empty?: boolean) {
-  const readiness = await serviceReadiness(env);
+  // The host's attestation key is some 4 KB that only a program verifying it needs: /api/readiness has it
+  const { attestation: { key: _key, ...attestation }, ...service } = await serviceReadiness(env), readiness = { ...service, attestation };
   const setup = assistantSetup(origin, empty);
   if (empty === true && !readiness.creation.available) setup.nextAction = readiness.creation.nextAction;
   return { ...serviceIdentity(env), readiness, setup };
