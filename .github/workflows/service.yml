@@ -194,36 +194,66 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/node-modules
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Compute incremental gate key
+        id: gate-key
+        run: node scripts/ci-gate-cache.ts key self-host --extra caddy=2.11.9 --extra playwright=f6fe3cf9a493
+      - name: Restore cached gate verdict
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/self-host.json
+          key: ${{ steps.gate-key.outputs.key }}
+      - name: Check cached gate verdict
+        id: gate
+        run: node scripts/ci-gate-cache.ts check self-host .cache/ci-gates/self-host.json --extra caddy=2.11.9 --extra playwright=f6fe3cf9a493
+      - if: steps.gate.outputs.hit != 'true'
+        uses: ./.github/actions/node-modules
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      - uses: actions/download-artifact@v8
+      - if: steps.gate.outputs.hit != 'true'
+        uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
-      - run: node scripts/deployment-bundle.ts
+      - if: steps.gate.outputs.hit != 'true'
+        run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - name: Qualify the local host with the exact release artifacts
+        if: steps.gate.outputs.hit != 'true'
         run: node scripts/test-dev-host.ts --artifacts "$GITHUB_WORKSPACE/dist"
       - name: Qualify self-hosting on the pinned workerd (upgrades, rollback, sudden stops)
+        if: steps.gate.outputs.hit != 'true'
         run: node scripts/test-self-host.ts
       - name: Restore cached Caddy 2.11.9 binary
+        if: steps.gate.outputs.hit != 'true'
         id: caddy-cache
         uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/caddy-bin
           key: caddy-linux-amd64-v2.11.9
       - name: Download Caddy 2.11.9 on cache miss
-        if: steps.caddy-cache.outputs.cache-hit != 'true'
+        if: steps.gate.outputs.hit != 'true' && steps.caddy-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/caddy-bin"
           curl -fsSL -o "$RUNNER_TEMP/caddy.tgz" https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz
           echo "0e85544340290a16ce4bfb76fe7d65e9de1bf3a6e67f5ccfff30b30d27ea4c73e078077b7bf3e58ae60b6b12e44327705287059c775bca5782e8ee85ea7edd75  $RUNNER_TEMP/caddy.tgz" | sha512sum -c -
           tar -xzf "$RUNNER_TEMP/caddy.tgz" -C "$RUNNER_TEMP/caddy-bin" caddy
       - name: Qualify the self-hosted service behind Caddy (certificates, sockets, a browser)
+        if: steps.gate.outputs.hit != 'true'
         run: node scripts/test-self-host-proxy.ts --caddy "$RUNNER_TEMP/caddy-bin/caddy"
+      - name: Record passing gate verdict
+        if: steps.gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write self-host .cache/ci-gates/self-host.json --extra caddy=2.11.9 --extra playwright=f6fe3cf9a493
+      - name: Save gate verdict to cache
+        if: steps.gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/self-host.json
+          key: ${{ steps.gate-key.outputs.key }}
 
   browser:
     name: browser (shard ${{ matrix.shard }}/2)
@@ -241,31 +271,59 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Compute incremental gate key
+        id: gate-key
+        run: node scripts/ci-gate-cache.ts key "browser-${{ matrix.shard }}" --extra playwright=f6fe3cf9a493
+      - name: Restore cached gate verdict
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/browser-${{ matrix.shard }}.json
+          key: ${{ steps.gate-key.outputs.key }}
+      - name: Check cached gate verdict
+        id: gate
+        run: node scripts/ci-gate-cache.ts check "browser-${{ matrix.shard }}" ".cache/ci-gates/browser-${{ matrix.shard }}.json" --extra playwright=f6fe3cf9a493
       - name: Install the browser audio tools
-        if: matrix.shard == 1
+        if: steps.gate.outputs.hit != 'true' && matrix.shard == 1
         run: apt-get update && apt-get install --yes --no-install-recommends pulseaudio pulseaudio-utils
-      - uses: ./.github/actions/node-modules
+      - if: steps.gate.outputs.hit != 'true'
+        uses: ./.github/actions/node-modules
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      - uses: actions/download-artifact@v8
+      - if: steps.gate.outputs.hit != 'true'
+        uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
-      - run: node scripts/deployment-bundle.ts
+      - if: steps.gate.outputs.hit != 'true'
+        run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       # Actions mounts a temporary home whose owner can differ from the image's
       # active user. Firefox requires its existing home to belong to that user.
       - name: Match temporary home ownership to the container user
+        if: steps.gate.outputs.hit != 'true'
         run: chown "$(id -u):$(id -g)" "$HOME"
       - name: Start Linux audio output for real Web Audio tests
-        if: matrix.shard == 1
+        if: steps.gate.outputs.hit != 'true' && matrix.shard == 1
         run: bash scripts/start-ci-audio.sh
       - name: Run browser suite shard ${{ matrix.shard }}/2
+        if: steps.gate.outputs.hit != 'true'
         run: node scripts/test-browser.ts --part ${{ matrix.shard }}
+      - name: Record passing gate verdict
+        if: steps.gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write "browser-${{ matrix.shard }}" ".cache/ci-gates/browser-${{ matrix.shard }}.json" --extra playwright=f6fe3cf9a493
+      - name: Save gate verdict to cache
+        if: steps.gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/browser-${{ matrix.shard }}.json
+          key: ${{ steps.gate-key.outputs.key }}
       - uses: actions/upload-artifact@v7
-        if: failure()
+        if: failure() && steps.gate.outputs.hit != 'true'
         with:
           name: browser-failure-traces-shard-${{ matrix.shard }}
           path: test-results/
@@ -288,54 +346,81 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - if: matrix.shard == 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Compute incremental gate key
+        id: gate-key
+        run: node scripts/ci-gate-cache.ts key "first-app-${{ matrix.shard }}" --extra playwright=f6fe3cf9a493
+      - name: Restore cached gate verdict
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/first-app-${{ matrix.shard }}.json
+          key: ${{ steps.gate-key.outputs.key }}
+      - name: Check cached gate verdict
+        id: gate
+        run: node scripts/ci-gate-cache.ts check "first-app-${{ matrix.shard }}" ".cache/ci-gates/first-app-${{ matrix.shard }}.json" --extra playwright=f6fe3cf9a493
+      - if: steps.gate.outputs.hit != 'true' && matrix.shard == 1
         run: apt-get update && apt-get install --yes --no-install-recommends dnsmasq-base
-      - uses: ./.github/actions/node-modules
+      - if: steps.gate.outputs.hit != 'true'
+        uses: ./.github/actions/node-modules
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      - uses: actions/download-artifact@v8
+      - if: steps.gate.outputs.hit != 'true'
+        uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
-      - run: node scripts/deployment-bundle.ts
+      - if: steps.gate.outputs.hit != 'true'
+        run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       # Actions mounts a temporary home whose owner can differ from the image's
       # active user. Firefox requires its existing home to belong to that user.
       - name: Match temporary home ownership to the container user
+        if: steps.gate.outputs.hit != 'true'
         run: chown "$(id -u):$(id -g)" "$HOME"
       # The executable resolves the service and per-page origins through the system resolver. A desktop's resolver
       # (systemd-resolved) answers every *.localhost name with loopback; this job container only forwards DNS, so a
       # local dnsmasq does the same and forwards every other name to the container's resolver.
       - name: Resolve *.localhost to loopback, as a desktop resolver does
-        if: matrix.shard == 1
+        if: steps.gate.outputs.hit != 'true' && matrix.shard == 1
         run: |
           upstream=$(awk '/^nameserver/ {print $2; exit}' /etc/resolv.conf)
           dnsmasq --user=root --listen-address=127.0.0.1 --bind-interfaces --no-resolv --server="$upstream" --address=/localhost/127.0.0.1
           echo 'nameserver 127.0.0.1' > /etc/resolv.conf
           getent hosts service.localhost check.pages.localhost
       - name: Qualify live owner workflows with the selected public composition
-        if: matrix.shard == 1
+        if: steps.gate.outputs.hit != 'true' && matrix.shard == 1
         run: npm run test:first-app:feedback -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --report .results/first-app-feedback.json
       - name: Qualify the first-app journey with the release's tendril executable
-        if: matrix.shard == 1
+        if: steps.gate.outputs.hit != 'true' && matrix.shard == 1
         run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --tendril-binary
       - name: Qualify the immutable first-app kit, installed with npm on Node 24, without SharedWorker
-        if: matrix.shard == 2
+        if: steps.gate.outputs.hit != 'true' && matrix.shard == 2
         env:
           FIRST_APP_NO_SHARED_WORKER: '1'
         run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --report .results/first-app-elected.json
       - name: Qualify automatic relay fallback when RTC is unavailable
-        if: matrix.shard == 2
+        if: steps.gate.outputs.hit != 'true' && matrix.shard == 2
         run: npm run test:first-app -- --first-app-archive "dist/tendriller-first-app-$(node -p "require('./package.json').version").tgz" --transport relay --report .results/first-app-relay.json
       - name: Qualify shared and elected application owners in Chromium
-        if: matrix.shard == 2
+        if: steps.gate.outputs.hit != 'true' && matrix.shard == 2
         env:
           TENDRILLER_BROWSER_LIFECYCLE: '1'
         run: xvfb-run -a npm run test:collaboration:browser
+      - name: Record passing gate verdict
+        if: steps.gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write "first-app-${{ matrix.shard }}" ".cache/ci-gates/first-app-${{ matrix.shard }}.json" --extra playwright=f6fe3cf9a493
+      - name: Save gate verdict to cache
+        if: steps.gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/first-app-${{ matrix.shard }}.json
+          key: ${{ steps.gate-key.outputs.key }}
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && steps.gate.outputs.hit != 'true'
         with:
           name: first-app-qualification-shard-${{ matrix.shard }}
           path: |
@@ -354,17 +439,44 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/node-modules
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: actions/download-artifact@v8
+      - name: Compute incremental gate key
+        id: gate-key
+        run: node scripts/ci-gate-cache.ts key native-owner --extra node=24
+      - name: Restore cached gate verdict
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/native-owner.json
+          key: ${{ steps.gate-key.outputs.key }}
+      - name: Check cached gate verdict
+        id: gate
+        run: node scripts/ci-gate-cache.ts check native-owner .cache/ci-gates/native-owner.json --extra node=24
+      - if: steps.gate.outputs.hit != 'true'
+        uses: ./.github/actions/node-modules
+        with:
+          node-version: 24
+      - if: steps.gate.outputs.hit != 'true'
+        uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
-      - run: node scripts/deployment-bundle.ts
+      - if: steps.gate.outputs.hit != 'true'
+        run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
-      - run: npm run test:collaboration:native
+      - if: steps.gate.outputs.hit != 'true'
+        run: npm run test:collaboration:native
+      - name: Record passing gate verdict
+        if: steps.gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write native-owner .cache/ci-gates/native-owner.json --extra node=24
+      - name: Save gate verdict to cache
+        if: steps.gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/native-owner.json
+          key: ${{ steps.gate-key.outputs.key }}
 
   # Builds the real standalone executables from the pinned Node and tests them in parallel with
   # artifacts/browser/first-app rather than blocking downstream jobs from starting.
@@ -378,15 +490,42 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/node-modules
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ needs.build.outputs.node_version }}
-      - uses: actions/download-artifact@v8
+      - name: Compute incremental gate key
+        id: gate-key
+        run: node scripts/ci-gate-cache.ts key sea --extra "node=${{ needs.build.outputs.node_version }}"
+      - name: Restore cached gate verdict
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/sea.json
+          key: ${{ steps.gate-key.outputs.key }}
+      - name: Check cached gate verdict
+        id: gate
+        run: node scripts/ci-gate-cache.ts check sea .cache/ci-gates/sea.json --extra "node=${{ needs.build.outputs.node_version }}"
+      - if: steps.gate.outputs.hit != 'true'
+        uses: ./.github/actions/node-modules
+        with:
+          node-version: ${{ needs.build.outputs.node_version }}
+      - if: steps.gate.outputs.hit != 'true'
+        uses: actions/download-artifact@v8
         with:
           name: build-output
           path: ${{ runner.temp }}
-      - run: node scripts/build-output.ts unpack "$RUNNER_TEMP/build-output.tar"
-      - run: npm run test:sea
+      - if: steps.gate.outputs.hit != 'true'
+        run: node scripts/build-output.ts unpack "$RUNNER_TEMP/build-output.tar"
+      - if: steps.gate.outputs.hit != 'true'
+        run: npm run test:sea
+      - name: Record passing gate verdict
+        if: steps.gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write sea .cache/ci-gates/sea.json --extra "node=${{ needs.build.outputs.node_version }}"
+      - name: Save gate verdict to cache
+        if: steps.gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/sea.json
+          key: ${{ steps.gate-key.outputs.key }}
 
   artifacts:
     name: Public package artifacts
@@ -456,6 +595,7 @@ jobs:
     uses: ./.github/workflows/agent-onboarding.yml
     with:
       manifest_sha256: ${{ needs.artifacts.outputs.manifest_sha256 }}
+      full: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full) }}
 
   # Page loads against the release production runs, both on one runner. Red fails the run; a
   # deployment does not wait for it.
@@ -482,46 +622,72 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
-      - uses: ./.github/actions/node-modules
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Compute incremental gate key
+        id: gate-key
+        run: node scripts/ci-gate-cache.ts key performance --extra playwright=f6fe3cf9a493
+      - name: Restore cached gate verdict
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/performance.json
+          key: ${{ steps.gate-key.outputs.key }}
+      - name: Check cached gate verdict
+        id: gate
+        run: node scripts/ci-gate-cache.ts check performance .cache/ci-gates/performance.json --extra playwright=f6fe3cf9a493
+      - if: steps.gate.outputs.hit != 'true'
+        uses: ./.github/actions/node-modules
         with:
           node-version: 24
           flavor: playwright-v1.65.0-noble
-      - uses: actions/download-artifact@v8
+      - if: steps.gate.outputs.hit != 'true'
+        uses: actions/download-artifact@v8
         with:
           name: public-packages
           path: dist
       # Restore SDK, runtime, and tools/ links via deployment-bundle.ts (no `npm --prefix tools ci`).
       - id: build
+        if: steps.gate.outputs.hit != 'true'
         run: node scripts/deployment-bundle.ts
         env:
           TENDRILLER_EXPECTED_MANIFEST_SHA256: ${{ needs.artifacts.outputs.manifest_sha256 }}
       - name: Bench unified Log Service, SQLite-CAS clean fork & memory ceiling
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.gate.outputs.hit != 'true' && steps.build.outcome == 'success' }}
         run: npm run bench:log-service -- --assert --out .results/performance/log-service.json
       - name: Bench E2EE live local tunnel (signal relay v2 + direct DataChannel fast path)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.gate.outputs.hit != 'true' && steps.build.outcome == 'success' }}
         run: npm run bench:tunnel -- --out .results/performance/tunnel.json
       - name: Bench Project Hub scale & FTS5 gate
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.gate.outputs.hit != 'true' && steps.build.outcome == 'success' }}
         run: npm run bench:hub
       - name: Bench Home and team roster scale (members, pages, guarded Homes at N and 10N)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.gate.outputs.hit != 'true' && steps.build.outcome == 'success' }}
         run: npm run bench:home-scale -- --assert --out .results/performance/home-scale.json
       # Every bench and the gate run whenever the build succeeded, each failing on its own.
       # The large page (2,000 operations, 2 MiB, desktop and phone, cold and warm) runs here too:
       # the gate fails a budgeted scenario that did not run.
       - name: Bench cold, warm, fresh-device and large-page loads
         id: bench
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.gate.outputs.hit != 'true' && steps.build.outcome == 'success' }}
         run: >-
           npm run bench -- --runs 5 --scenarios cold,warm,private,fresh-large,cold-agent,solo-join,large
           --large-runs 1 --large-ops 2000 --large-state-bytes 2097152 --skip-cold-object
           --out .results/performance/bench.json
       - name: Gate on the committed budgets (counters + memory ceilings + checkpoint publication cost; warn on wall-clock times)
-        if: ${{ !cancelled() && steps.build.outcome == 'success' && hashFiles('.results/performance/bench.json') != '' }}
+        if: ${{ !cancelled() && steps.gate.outputs.hit != 'true' && steps.build.outcome == 'success' && hashFiles('.results/performance/bench.json') != '' }}
         run: node scripts/bench/gate.ts --result .results/performance/bench.json
+      - name: Record passing gate verdict
+        if: steps.gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write performance .cache/ci-gates/performance.json --extra playwright=f6fe3cf9a493
+      - name: Save gate verdict to cache
+        if: steps.gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/performance.json
+          key: ${{ steps.gate-key.outputs.key }}
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && steps.gate.outputs.hit != 'true'
         with:
           name: performance-report
           path: .results/performance/
@@ -596,8 +762,29 @@ jobs:
         run: npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.staging.jsonc
       - if: steps.current.outputs.current == 'true'
         run: node scripts/publish-runtime.ts --config server/wrangler.staging.jsonc
-      - if: steps.current.outputs.current == 'true'
+      - name: Compute staging shell deploy key
+        if: steps.current.outputs.current == 'true'
+        id: shell-key
+        run: node scripts/ci-gate-cache.ts key shell-deploy --extra env=staging
+      - name: Restore staging shell deploy verdict
+        if: steps.current.outputs.current == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/shell-deploy-staging.json
+          key: ${{ steps.shell-key.outputs.key }}
+      - name: Check staging shell deploy verdict
+        if: steps.current.outputs.current == 'true'
+        id: shell-gate
+        run: node scripts/ci-gate-cache.ts check shell-deploy .cache/ci-gates/shell-deploy-staging.json --extra env=staging
+      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
         run: npx wrangler deploy --config server/wrangler.shell.jsonc --name tendriller-staging-s11-shell
+      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write shell-deploy .cache/ci-gates/shell-deploy-staging.json --extra env=staging
+      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/shell-deploy-staging.json
+          key: ${{ steps.shell-key.outputs.key }}
       - if: steps.current.outputs.current == 'true'
         run: >-
           node scripts/deploy-config.ts server/wrangler.staging.jsonc
@@ -612,9 +799,30 @@ jobs:
       # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
       # After the check above: until the new version answers, the old one names its own images as all there are
       # Resumable: a re-run asks the host what it still lacks and sends only that
-      - if: steps.current.outputs.current == 'true'
+      - name: Compute staging shared-images key
+        if: steps.current.outputs.current == 'true'
+        id: images-key
+        run: node scripts/ci-gate-cache.ts key shared-images --extra env=staging
+      - name: Restore staging shared-images verdict
+        if: steps.current.outputs.current == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/shared-images-staging.json
+          key: ${{ steps.images-key.outputs.key }}
+      - name: Check staging shared-images verdict
+        if: steps.current.outputs.current == 'true'
+        id: images-gate
+        run: node scripts/ci-gate-cache.ts check shared-images .cache/ci-gates/shared-images-staging.json --extra env=staging
+      - if: steps.current.outputs.current == 'true' && steps.images-gate.outputs.hit != 'true'
         timeout-minutes: 120
         run: node scripts/fill-shared-images.ts https://staging.tendriller.dev --this-release
+      - if: steps.current.outputs.current == 'true' && steps.images-gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write shared-images .cache/ci-gates/shared-images-staging.json --extra env=staging
+      - if: steps.current.outputs.current == 'true' && steps.images-gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/shared-images-staging.json
+          key: ${{ steps.images-key.outputs.key }}
       # A fresh accounts database starts with creation paused; once the checks pass, open it for
       # acceptance. Only a fresh one: a pause made since (budget, operator) stays (scripts/open-creation.ts)
       - if: steps.current.outputs.current == 'true'
@@ -711,8 +919,29 @@ jobs:
         run: npx wrangler d1 migrations apply ACCOUNTS --remote --config server/wrangler.production.jsonc
       - if: steps.current.outputs.current == 'true'
         run: node scripts/publish-runtime.ts --config server/wrangler.production.jsonc
-      - if: steps.current.outputs.current == 'true'
+      - name: Compute production shell deploy key
+        if: steps.current.outputs.current == 'true'
+        id: shell-key
+        run: node scripts/ci-gate-cache.ts key shell-deploy --extra env=production
+      - name: Restore production shell deploy verdict
+        if: steps.current.outputs.current == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/shell-deploy-production.json
+          key: ${{ steps.shell-key.outputs.key }}
+      - name: Check production shell deploy verdict
+        if: steps.current.outputs.current == 'true'
+        id: shell-gate
+        run: node scripts/ci-gate-cache.ts check shell-deploy .cache/ci-gates/shell-deploy-production.json --extra env=production
+      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
         run: npx wrangler deploy --config server/wrangler.shell.jsonc --name tendriller-production-s11-shell
+      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write shell-deploy .cache/ci-gates/shell-deploy-production.json --extra env=production
+      - if: steps.current.outputs.current == 'true' && steps.shell-gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/shell-deploy-production.json
+          key: ${{ steps.shell-key.outputs.key }}
       - if: steps.current.outputs.current == 'true'
         run: >-
           node scripts/deploy-config.ts server/wrangler.production.jsonc
@@ -725,9 +954,30 @@ jobs:
       # The release's OS images, once per host: every page then shares them (docs/design/SHARED_OS_IMAGE.md)
       # After the check above: until the new version answers, the old one names its own images as all there are
       # Resumable: a re-run asks the host what it still lacks and sends only that
-      - if: steps.current.outputs.current == 'true'
+      - name: Compute production shared-images key
+        if: steps.current.outputs.current == 'true'
+        id: images-key
+        run: node scripts/ci-gate-cache.ts key shared-images --extra env=production
+      - name: Restore production shared-images verdict
+        if: steps.current.outputs.current == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/ci-gates/shared-images-production.json
+          key: ${{ steps.images-key.outputs.key }}
+      - name: Check production shared-images verdict
+        if: steps.current.outputs.current == 'true'
+        id: images-gate
+        run: node scripts/ci-gate-cache.ts check shared-images .cache/ci-gates/shared-images-production.json --extra env=production
+      - if: steps.current.outputs.current == 'true' && steps.images-gate.outputs.hit != 'true'
         timeout-minutes: 120
         run: node scripts/fill-shared-images.ts https://tendriller.dev --this-release
+      - if: steps.current.outputs.current == 'true' && steps.images-gate.outputs.hit != 'true'
+        run: node scripts/ci-gate-cache.ts write shared-images .cache/ci-gates/shared-images-production.json --extra env=production
+      - if: steps.current.outputs.current == 'true' && steps.images-gate.outputs.hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/ci-gates/shared-images-production.json
+          key: ${{ steps.images-key.outputs.key }}
       # After staging's acceptance and MCP qualification of this build: open a fresh accounts
       # database once its checks pass; a pause made since stays (scripts/open-creation.ts)
       - if: steps.current.outputs.current == 'true'
