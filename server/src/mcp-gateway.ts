@@ -61,7 +61,7 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
 import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
-import { COMMAND_ONLY, COMMAND_TOOLS, MAX_LINE, runCommandLine, type ShellRun } from './mcp-commands';
+import { COMMAND_ONLY, COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellRun } from './mcp-commands';
 import { SHELL_METHOD } from './shell/run';
 import type { CommandKind } from '../../contract/tendril-commands.ts';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
