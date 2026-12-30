@@ -109,7 +109,7 @@ token:process.env.TENDRILLER_NATIVE_ATTACHMENT_KEY,connect:connectPageOwner,sign
   const cli = fileURLToPath(new URL('../../tools/cli/test/support/run-cli.ts', import.meta.url));
   const run = (token: string, text: string): Promise<{ stored: boolean; operationId: string }> => {
     const child = spawn(process.execPath, [cli, '--fixture', bootstrap, '--page', 'retained-main',
-      'command', 'add', JSON.stringify(text), '--operation', 'same-terminal-id'], {
+      'data', 'run', 'add', JSON.stringify(text), '--operation-id', 'same-terminal-id'], {
       env: { ...process.env, TENDRILLER_NATIVE_ATTACHMENT_KEY: token }, stdio: ['ignore', 'pipe', 'pipe'],
     });
     t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
