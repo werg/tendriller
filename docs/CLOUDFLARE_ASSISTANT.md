@@ -61,8 +61,7 @@ service access to the private topics included in that OAuth grant. The public
   `tendril page rollback` does, or publishing an earlier or corrected source. The sign-in screen says so in one sentence.
 
   It gets no such right when it only reads, when its owner chose the commands it may run, where several
-  people confirm who owns or administers the page, or where the page has a role of its own named `publisher` with other rights. The sign-in screen says that changing includes publishing. A
-  connection made before it said so (`may_publish = 0`) waits until its owner allows it at `/oauth/connections`.
+  people confirm who owns or administers the page, or where the page has a role of its own named `publisher` with other rights. The sign-in screen says that changing includes publishing.
 - **A new page** that an assistant made begins with its first commit (`tendril source commit`), which has the page's `tendril.json`, or with
   `tendril page start` (`server/src/hosted-page-log.ts`). The connection's device makes the page's log and hands it to the owner's account in
   the log's first fact, with the keys sealed for the host's central access and the owner's Home. It gives the source and

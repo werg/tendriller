@@ -21,8 +21,6 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['core-sandbox-build', '@tendriller/core/sandbox-build', 'core', 'sandbox-build'],
   ['core-pkg-store', '@tendriller/core/pkg-store', 'core', 'pkg-store'],
   ['core-proc-debugger', '@tendriller/core/proc-debugger', 'core', 'proc-debugger'],
-  ['core-machine-fork-compare', '@tendriller/core/machine-fork-compare', 'core', 'machine-fork-compare'],
-  ['core-sandbox-test-runner', '@tendriller/core/sandbox-test-runner', 'core', 'sandbox-test-runner'],
   ['core-os-bridge', '@tendriller/core/os-bridge', 'core', 'os-bridge'],
   ['core-view-protocol', '@tendriller/core/view-protocol', 'core', 'view-protocol'],
   ['core-publication', '@tendriller/core/publication', 'core', 'publication'],

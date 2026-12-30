@@ -265,7 +265,7 @@ it('challenges an empty OAuth setup probe and serves the public resource-templat
   const settings = configured({
     OAUTH_CONFIG_JSON: JSON.stringify({
       resource: ISSUER + '/mcp',
-      clients: [{ id: 'chatgpt', name: 'ChatGPT', redirectUris: [REDIRECT], scopes: ['applications:read'] }],
+      clients: [{ id: 'chatgpt', name: 'ChatGPT', redirectUris: [REDIRECT], scopes: ['applications:read', 'one:this-service-lacks'] }],
     }),
   });
   const probe = await request('/mcp', settings, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' } });
@@ -1106,8 +1106,8 @@ it('hosted MCP discovers approved process routes, previews and commits a single 
     mcpCall(f.settings, issued.access_token, name, { applicationId, ...args });
   const described = await call('describe_application');
   expect(described.value.computerRoutes).toEqual([
-    { name: 'page_proc_list', route: 'inspect', topic: 'procs' },
-    { name: 'page_proc_deliver', route: 'send', topic: 'procs' },
+    { command: 'tendril os ps', route: 'inspect', topic: 'procs' },
+    { command: 'tendril os deliver', route: 'send', topic: 'procs' },
   ]);
   expect(described.value.tendrilCommands).toEqual(expect.arrayContaining(['os ps', 'os deliver', 'chat read']));
   await hosted.keyHosted();

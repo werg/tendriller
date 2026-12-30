@@ -9,7 +9,7 @@ type McpComputerModule = typeof import('../page-computer.ts');
 const source = await readFile(new URL('../page-computer.ts', import.meta.url), 'utf8');
 const { code } = transformSync(source, { loader: 'ts', format: 'esm', target: 'es2022' });
 const {
-  computerRoute, hostedComputerTools, missingFileApproval, writtenFiles, validComputerInput, validProcessInput,
+  computerRoute, hostedComputerTools, missingFileApproval, writtenFiles, validProcessInput,
 } = await import('data:text/javascript;charset=utf-8,' + encodeURIComponent(code)) as McpComputerModule;
 
 const definition = {
@@ -40,26 +40,15 @@ test('hosted sandbox routes enforce declared topic, operation and grant together
   assert.equal(resolve('page_proc_signal', { route: 'send' }), null);
   assert.equal(resolve('page_proc_deliver', { route: 'send' }, { commands: [] }), null);
   assert.equal(resolve('page_proc_deliver'), 'send');
-  assert.equal(resolve('page_vfs_read'), 'vfsRead');
-  assert.equal(resolve('page_vfs_tree'), 'vfsList');
-  assert.equal(resolve('page_vfs_write'), 'vfsWrite');
-  assert.equal(resolve('page_vfs_write', {}, { commands: ['send'] }), null);
 });
 
-test('hosted process and VFS inputs validate strictly', () => {
+test('hosted process inputs validate strictly', () => {
   assert.ok(validProcessInput('signal', { pid: 'tool', signal: 'SIGTERM' }));
   assert.ok(!validProcessInput('signal', { pid: 'tool', signal: 'unknown' }));
   assert.ok(!validProcessInput('signal', { pid: 'tool' }));
   assert.ok(!validProcessInput('spawn', {}));
   assert.ok(!validProcessInput('fork', { pid: 'tool' }));
   assert.ok(validProcessInput('fork', { pid: 'tool', childPid: 'next' }));
-
-  const tool = (name: string) => hostedComputerTools.find(t => t.name === name)!;
-  assert.ok(validComputerInput(tool('page_vfs_read'), { path: '/shared/app/page.tsx' }));
-  assert.ok(!validComputerInput(tool('page_vfs_read'), { path: '/shared/../etc/passwd' }));
-  assert.ok(!validComputerInput(tool('page_vfs_read'), { path: 'relative/path' }));
-  assert.ok(validComputerInput(tool('page_vfs_write'), { path: '/shared/a.txt', text: 'hi' }));
-  assert.ok(!validComputerInput(tool('page_vfs_write'), { path: '/shared/a.txt' }));
 });
 
 test('a hosted preview names the files a program writes, and a connection limited to other commands may not write them', () => {

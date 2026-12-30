@@ -5,7 +5,6 @@ import { expect, it } from 'vitest';
 import '../src/quickjs';
 import { defineApplication, defineQuery } from '@chronolog/peer-session';
 import { createLogIdentity, MemoryBytesStore, type LogApplicationSession } from '@chronolog/peer-session/log-service';
-import { PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
 import { agentRequestCommands } from '../../docs/tutorial/shared/helpers/agent-requests.ts';
 import { setAccess } from '../../session/log-admission.ts';
 import { openLogPage } from '../../session/log-page.ts';
@@ -96,11 +95,4 @@ it('a write that is on the log, though its result is not known here, is not said
   const stop = (sent: boolean) => hostedCallError(app, Object.assign(new Error('The page stopped.'), { code: 'FOLD_STOPPED', sent }));
   expect(stop(true)).toMatchObject({ code: 'needs_own_device', message: expect.stringMatching(/^This change is saved, so do not send it again\./u) });
   expect(stop(false)).toMatchObject({ code: 'needs_own_device', message: expect.stringMatching(/^Nothing was changed\./u) });
-});
-
-it('a Cloud Agent is offered no tool that runs a program of the page', { timeout: 60_000 }, async () => {
-  const { tools } = await agentOnPage();
-  const names = tools.map(tool => tool.name);
-  expect(names).toEqual(expect.arrayContaining(['page_fs_read', 'page_fs_write', 'page_notebook_run', 'page_env_write', 'source_commit']));
-  expect(names.filter(name => PROGRAM_TOOLS.has(name))).toEqual([]);
 });

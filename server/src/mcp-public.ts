@@ -32,7 +32,7 @@ import {
   clampListenSeconds,
   extractNewFeedMessages,
 } from '../../contract/agent-listen.ts';
-import { finalizeListenResult, mcpToolSchema, parsePresenceArgs, PROGRAM_TOOLS, waitMessagesProperties } from '../../contract/page-mcp.ts';
+import { finalizeListenResult, mcpToolSchema, parsePresenceArgs, waitMessagesProperties } from '../../contract/page-mcp.ts';
 import { accessOf, runPageOperation, type PageHost } from '../../contract/page-operations.ts';
 import { pageTool } from '../../contract/page-tools.ts';
 import type { CommandKind } from '../../contract/tendril-commands.ts';
@@ -108,7 +108,7 @@ const TOOLS = [
 /** What a visitor is not offered: packages of everybody's OS are its administrators', and commands that hold up the page too. */
 const WITHHELD: ReadonlySet<string> = new Set(['page_env_read', 'page_env_write', 'desktop_install_app', 'sandbox_take_back_command']);
 const guestTool = (name: string, scope: Scope) => {
-  const tool = PROGRAM_TOOLS.has(name) || WITHHELD.has(name) ? null : pageTool(name);
+  const tool = WITHHELD.has(name) ? null : pageTool(name);
   return tool && (scope !== 'chat' || name === 'agent_message' || accessOf(name, {}) === 'read') ? tool : null;
 };
 

@@ -120,24 +120,20 @@ describe('a line that cannot run whole', () => {
 });
 
 describe('the table of tendril commands', () => {
-  it('names tools that this server has, with the hint of the tool that runs them', () => {
+  it('names tools that this server has, each for the tool that may run it', () => {
     const tools = new Map(hostedMcpTools.map(tool => [tool.name, tool]));
     for (const { name, tool, does, takes = [], sends = {}, fields } of TENDRIL_COMMANDS) {
       const at = tools.get(tool);
       expect(at, name).toBeDefined();
-      expect(at!.annotations.readOnlyHint, `${name} reads`).toBe(does === 'read');
+      expect(at!.reads, `${name} reads`).toBe(does === 'read');
       const properties = Object.keys(fields ?? at!.inputSchema.properties);
       for (const field of [...takes.map(field => field.replace('?', '')), ...Object.keys(sends)]) expect(properties, `${name} ${field}`).toContain(field);
     }
     // Every operation can be reached by a command, or says why not
     const LEFT: Record<string, string> = {
       wait_for_messages: 'a tool of its own: a client may hold it open', open_tendriller_inbox: 'a tool of its own: it shows a view',
-      page_vfs_read: 'the shell reads files', page_vfs_tree: 'the shell lists files', page_vfs_write: 'the shell writes files',
     };
     expect(hostedMcpTools.filter(({ name }) => !COMMAND_TOOLS.has(name) && !TENDRIL_COMMANDS.some(at => at.tool === name) && !LEFT[name])
       .map(({ name }) => name)).toEqual([]);
-    for (const name of COMMAND_TOOLS) expect(tools.get(name)?.annotations.readOnlyHint, name).toBe(name === 'read');
-    // A line that writes does so anew each time it is sent
-    expect([...COMMAND_TOOLS].map(name => [name, tools.get(name)?.annotations.idempotentHint])).toEqual([['read', true], ['change', false], ['manage', false]]);
   });
 });

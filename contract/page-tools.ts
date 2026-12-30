@@ -223,15 +223,13 @@ export const PAGE_TOOLS: readonly PageTool[] = [
       operationId: { type: 'string', minLength: 1, maxLength: 128 },
     },
     ['shapes']),
-  ...hostedComputerTools.map(({ name, description, kind, topicKind }) => {
-    const properties = { topic: schemaString, route: { type: 'string', description: 'Approved route from describe_application. Required if ambiguous.' } };
+  ...hostedComputerTools.map(({ name, description, kind }) => {
+    const properties = { topic: schemaString, route: { type: 'string', description: 'Approved route, as page show lists it. Required if ambiguous.' } };
     if (kind === 'command') {
       return tool(name, `${description} Simulates by default. Supply preview:false and a stable operationId to write.`, 'write',
         { ...properties, input: { type: 'object', description: 'Declared application input for the approved route.' }, preview: { type: 'boolean', default: true }, operationId: schemaString }, ['input']);
     }
-    return topicKind === 'vfs'
-      ? tool(name, description, 'read', { ...properties, input: { type: 'object', description: 'Query input (e.g. { path: "/shared" } or { path: "/shared/app/page.tsx", encoding: "utf8" }).' } }, ['input'])
-      : tool(name, description, 'read', properties);
+    return tool(name, description, 'read', properties);
   }),
   ...SOURCE_TOOLS.map(({ name, description, scope, inputSchema }) => tool(name, description, scope, inputSchema.properties, inputSchema.required)),
   ...DEVBOX_MCP_TOOL_SPECS.map(({ name, description, readOnly, properties, required }) => tool(name, description, readOnly ? 'read' : 'write', properties, required)),

@@ -284,20 +284,6 @@ describe('a page an assistant made', () => {
 });
 
 describe('the choice at sign-in', () => {
-  it('gives the right to publish only to who read that they give it', async () => {
-    const cookie = await signedIn(ownerOf(await create())), verifier = 'x'.repeat(50);
-    const allowed = async (before: () => Promise<unknown>) => {
-      const consent = await (await call('/oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: 'chatgpt', redirect_uri: CLIENTS.chatgpt, resource: RESOURCE, scope: SCOPES,
-        code_challenge_method: 'S256', code_challenge: await challengeFor(verifier), state: 'state' }), { headers: { Cookie: cookie } })).text();
-      await before();
-      expect((await form('/oauth/authorize', cookie, { intent: intentIn(consent), decision: 'allow', access: 'picked' })).status).toBe(303);
-      return env.ACCOUNTS.prepare('SELECT may_publish FROM integration_oauth_grants ORDER BY rowid DESC LIMIT 1').first<number>('may_publish');
-    };
-    expect(await allowed(async () => {})).toBe(1);
-    // A form from before it said so, answered after
-    expect(await allowed(() => env.ACCOUNTS.prepare("UPDATE integration_oauth_intents SET payload=json_remove(payload,'$.publishes')").run())).toBe(0);
-  });
-
   it('asks in plain words, chooses nothing beforehand, and without an answer gives only the pages they pick', async () => {
     const h = await create(), owner = ownerOf(h), a = await connect(owner, null);
     for (const text of ['Only pages I pick', 'All my pages', 'can read, change and publish every page of yours', 'publish them to everyone who visits', 'it can do whatever you can there', 'Paranoid mode']) expect(a.consent).toContain(text);
@@ -469,7 +455,7 @@ describe('a private page that follows its owner’s Home', () => {
     await close(back); await close(home);
   });
 
-  it('one that may change a page may publish it, and one connected before that was so once its owner allows it', { timeout: 120_000 }, async () => {
+  it('one that may change a page may publish it, and one that only reads may not', { timeout: 120_000 }, async () => {
     const { p, owner, home, page } = await homeAndPage();
     await configured(p.id);
     const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' }), account = `mcp:${a.grant}`;
@@ -494,30 +480,12 @@ describe('a private page that follows its owner’s Home', () => {
     expect(confirmed(page)).toBe(true);
     expect([binds(page, 'branch:main'), binds(page, 'page'), page.app.can('tendriller.publish', device), page.app.can('administrator', device)]).toEqual([true, false, true, false]);
 
-    // Connected before publishing was part of changing a page: not until its owner says so
-    await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
-    await close(page);
-    const again = await open(await enter(p, owner), { store: page.store });
-    await again.background;
-    expect(rights(again)).toEqual([]);
-    expect(accountRoleOf(registersOf(again.app), account)).toBe('writer');
-    const grants = async () => (await (await again.fetch(new URL('_tendril/mcp/grants', again.at.base).href)).json() as { grants: { id: string; publishes: string }[] }).grants;
-    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'ask' }), expect.objectContaining({ id: reads.grant, publishes: 'no' })]));
-    const connections = async () => (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
-    const html = await connections();
-    expect(html.match(/name="publish"/gu)).toHaveLength(1);
-    expect((await form('/oauth/connections', a.cookie, { intent: intentIn(html), grant_id: reads.grant, publish: 'allow' })).status).toBeGreaterThanOrEqual(400);
-    expect((await form('/oauth/connections', a.cookie, { intent: intentIn(await connections()), grant_id: a.grant, publish: 'allow' })).status).toBe(303);
-    expect(await connections()).not.toContain('name="publish"');
-    // Home gives it the right with nobody opening the page
-    await home.home['homeAssistants.letIn']!();
-    await again.app.sync();
-    expect(rights(again)).toEqual(all);
-    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'yes' })]));
+    const grants = async () => (await (await page.fetch(new URL('_tendril/mcp/grants', page.at.base).href)).json() as { grants: { id: string; publishes: string }[] }).grants;
+    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'yes' }), expect.objectContaining({ id: reads.grant, publishes: 'no' })]));
     // Several people confirm who owns the page from now on: no assistant publishes there
-    expect((await again.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok).toBe(true);
+    expect((await page.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok).toBe(true);
     expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'no' })]));
-    await close(again); await close(home);
+    await close(page); await close(home);
   });
 
   it('publishes a page from its source, says what is wrong with it, and takes a release back', { timeout: 120_000 }, async () => {
@@ -565,10 +533,8 @@ describe('a private page that follows its owner’s Home', () => {
     await page.app.sync();
     expect([now().treeRoot, readPrivateReleases(page.app).default!.branches.main!.revision]).toEqual([first.value.treeRoot, 3]);
 
-    // One that only reads never does, nor one whose owner has yet to allow it
+    // One that only reads never does
     expect((await reads.tool('page_publish', { applicationId })).error).not.toBeNull();
-    await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
-    for (const name of ['page_publish', 'page_rollback']) expect((await a.tool(name, { applicationId })).error).toContain('publish_not_allowed');
     await close(page); await close(home);
   });
 
@@ -610,13 +576,13 @@ describe('a private page that follows its owner’s Home', () => {
     await inDO(p.id, t => {
       const runner = t.env.SHELL_RUNNER!;
       t.env.SHELL_RUNNER = { ...runner, build: async (files, release) => {
-        await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
+        await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET revoked_at=1 WHERE id=?').bind(a.grant).run();
         return runner.build(files, release);
       } };
     });
     await page.app.sync();
     const before = readPrivateReleases(page.app).default!.branches.main!.revision;
-    expect((await publish()).error).toContain('publish_not_allowed');
+    expect((await publish()).error).toContain('authorization_revoked');
     await page.app.sync();
     expect(readPrivateReleases(page.app).default!.branches.main!.revision).toBe(before);
     await close(page); await close(home);

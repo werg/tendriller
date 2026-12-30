@@ -52,7 +52,7 @@ import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
 import { accessOf, declared, isRaw, runPageOperation, type PageHost } from '../../contract/page-operations.ts';
 import { checkPageSource, readPageSource } from './shell/page-check';
 import { buildRelease, pageHearing, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack, servedBranches } from './shell/page-publish';
-import { publishingHost, readConfiguration, releaseUrl, requirePublishingAllowed } from './publishing-host';
+import { publishingHost, readConfiguration, releaseUrl } from './publishing-host';
 import { templateFiles } from '../../contract/page-template.ts';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
 import { hostedCallError, namedError, onlyHere, readsBehind } from './mcp-programs';
@@ -508,13 +508,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         ...(definition ? {} : { definitionMissing: 'The page has not stated its commands and queries yet: open it once in the owner\'s browser, or run its agent.' }),
         computerRoutes: computer,
         // Commands of `tendril` that work here, by the operation behind each
-        tendrilCommands: commandsFor(['agents_list', 'agent_message', 'agent_feed',
+        tendrilCommands: [...commandsFor(['agents_list', 'agent_message', 'agent_feed',
           ...(rawAccessAllowed(caps, 'read') ? ['read_application_events', 'query_sql', 'list_conflicts'] : []),
           'inspect_application_operation',
           ...(rawAccessAllowed(caps, 'read') ? ['page_fs_read', 'page_notebook_read', 'desktop_snapshot', 'page_env_read', 'page_proc_debug'] : []),
           ...(rawAccessAllowed(caps, 'write') ? ['page_fs_write', 'page_notebook_run', 'page_tool_run', 'desktop_open_app', 'desktop_draw_excalidraw', 'page_env_write', 'desktop_install_app'] : []),
           ...(mayTakeBack && rawAccessAllowed(caps, 'write') ? ['sandbox_take_back_command'] : []),
-          ...computer.map(({ name }) => name)]),
+        ]), ...computer.map(({ command }) => command.slice('tendril '.length))],
       },
     });
   }
@@ -605,7 +605,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     await requireWritesOpen(t.env);
     if (!caps.write) throw new HttpError(403, 'write_not_permitted');
     requireRawAccess('write');
-    await requirePublishingAllowed(t.env, principal.grant);
     const runner = t.env.SHELL_RUNNER;
     if (method === 'page_publish' && !runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
     meterCall();
@@ -639,7 +638,6 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       ensureCurrent();
       await checkGrant('applications:write');
       await requireWritesOpen(t.env);
-      await requirePublishingAllowed(t.env, principal.grant);
       return publishRelease(app, built.release!, branch, host);
     }));
     await serveSettledReleases(t);
