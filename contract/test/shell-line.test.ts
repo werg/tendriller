@@ -38,6 +38,25 @@ test('tendril commands are cut out at the top level, and the rest keeps its word
   for (const [line, steps] of cases) assert.deepEqual(say(shellSteps(line)), steps, line);
 });
 
+test('a pipeline goes on over the newline after its |', () => {
+  const cases: [string, string[]][] = [
+    // As two steps, c would run whatever a came to
+    ['tendril a && tendril b |\n  tendril c', ['tendril[a]', 'ok: tendril[b] | tendril[c]']],
+    ['tendril a | # why\n\n  tendril b -', ['tendril[a] | tendril[b, -]']],
+    ['tendril a |& \n wc', ['tendril[a] | sh<wc>']],
+    // A here-document read at that newline is its command's, once
+    ['tendril a | cat <<E |\nx\nE\n wc', ['tendril[a] | sh<cat <<E |\nx\nE\n wc>']],
+    ['tendril chat send - <<E |\nhi\nE\n wc', ['sh<cat <<E\nhi\nE\n> | tendril[chat, send, -] | sh<wc>']],
+  ];
+  for (const [line, steps] of cases) assert.deepEqual(say(shellSteps(line)), steps, line);
+});
+
+test('a # that begins a word begins a comment, after an operator too', () => {
+  for (const line of ['(true)# ; tendril page archive', '((1))# ; tendril page archive']) assert.deepEqual(say(shellSteps(line)), [`sh<${line}>`], line);
+  // After <(…) it is part of that word
+  assert.deepEqual(say(shellSteps('cat <(true)#x; tendril a')), ['sh<cat <(true)#x>', 'tendril[a]']);
+});
+
 test('a line that cannot be cut says why', () => {
-  for (const line of ['tendril a "b', 'tendril a; if x', 'tendril a <<E\nx', 'tendril a 3> f', 'tendril a; done']) assert.throws(() => shellSteps(line), ShellLineError, line);
+  for (const line of ['tendril a "b', 'tendril a; if x', 'tendril a <<E\nx', 'tendril a 3> f', 'tendril a; done', 'tendril a |', 'tendril a |\n']) assert.throws(() => shellSteps(line), ShellLineError, line);
 });
