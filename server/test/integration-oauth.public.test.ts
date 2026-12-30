@@ -1054,6 +1054,29 @@ it('the tools that replaced a mixed one keep to their half, and a refused argume
   expect((await call('no_such_tool')).value.message).toContain('tools/list');
 });
 
+it('tells a connection that may only write nothing of the data a page holds', async t => {
+  const f = await hostFixture(), issued = await tokens(f);
+  const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));
+  await inDO(f.page.id, d => { d.env.OAUTH_CONFIG_JSON = f.settings.OAUTH_CONFIG_JSON; d.env.OAUTH_SIGNING_JWK = f.settings.OAUTH_SIGNING_JWK; });
+  t.onTestFinished(() => inDO(f.page.id, d => { Object.assign(d.env, restore); }));
+  const applicationId = f.page.application.id;
+  const hosted = await hostedOnLog(f, issued, {
+    imports: { 'app/notes': "export default { reduce(state) { return { ok: true, state }; }, query(state, asked) { return asked?.query === 'schema' ? { tables: [{ name: 'secrets' }] } : state; } };" },
+    topics: { notes: { module: 'app/notes', initialState: { notes: [] } } },
+    definition: defineApplication({
+      id: applicationId, version: '1',
+      commands: { putNote: defineCommand({ description: 'Save a note', topic: 'notes', command: 'putNote', input: { type: 'object', properties: {} } }) },
+      queries: { notes: defineQuery({ description: 'List notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) },
+    }),
+    capabilities: { read: false, write: true },
+  });
+  t.onTestFinished(() => hosted.close());
+  const described = await mcpCall(f.settings, issued.access_token, 'describe_application', { applicationId });
+  const { sqlSchemas, tools, queries } = described.value;
+  expect({ sqlSchemas, tools, queries }, JSON.stringify(described.body)).toEqual({ sqlSchemas: {}, tools: [], queries: [] });
+  expect(described.value.commands.map((c: { name: string }) => c.name)).toEqual(['putNote']);
+});
+
 it('hosted MCP discovers approved process routes, previews and commits a single delivery', async t => {
   const f = await hostFixture(), issued = await tokens(f);
   const restore = await inDO(f.page.id, d => ({ OAUTH_CONFIG_JSON: d.env.OAUTH_CONFIG_JSON, OAUTH_SIGNING_JWK: d.env.OAUTH_SIGNING_JWK }));

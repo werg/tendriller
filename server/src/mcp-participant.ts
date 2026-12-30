@@ -449,7 +449,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
       if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
       const label = conn.handle || conn.label || 'Tendriller MCP';
-      const page = { ...hostedPage(t, app, { key: conn.public_key, label }, `${conn.handle || 'mcp'}@tendriller.local`, ent.quotas.mcpSandboxTimeoutMs), limits: caps, requests: store };
+      const page = { ...hostedPage(t, app, { key: conn.public_key, label }, `${conn.handle || 'mcp'}@tendriller.local`, ent.quotas.mcpSandboxTimeoutMs),
+        // Who may not read learns nothing of what the page holds, and who may not write is offered no command
+        limits: { queries: caps.read ? caps.queries : [], commands: caps.write ? caps.commands : [] }, requests: store };
       try { return await work(page); } catch (error) { throw hostedCallError(app, error); }
     }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
       ...(starts ? { start: async (identity, accountId) => startHostedPageLog(t, identity, accountId, { manifest: committedManifest(committed), assistants: await assistantLogAccounts(t) }) } : {}) }).catch(error => { throw namedError(error); });
