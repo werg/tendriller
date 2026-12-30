@@ -10,6 +10,8 @@ import { challengeFor } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
 import { pageLogId } from '../src/log-service';
 import { route } from '../src/router';
+import { publishingRights } from '../../contract/assistant-publishing.ts';
+import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
 import { create, inDO, type Handle } from './helpers';
 import { close, enter, homeAndPage, open, ownerOf, texts, until, write, type Device, type Person } from './helpers/alone';
@@ -156,9 +158,23 @@ describe('a page an assistant made', () => {
 });
 
 describe('the choice at sign-in', () => {
+  it('gives the right to publish only to who read that they give it', async () => {
+    const cookie = await signedIn(ownerOf(await create())), verifier = 'x'.repeat(50);
+    const allowed = async (before: () => Promise<unknown>) => {
+      const consent = await (await call('/oauth/authorize?' + new URLSearchParams({ response_type: 'code', client_id: 'chatgpt', redirect_uri: CLIENTS.chatgpt, resource: RESOURCE, scope: SCOPES,
+        code_challenge_method: 'S256', code_challenge: await challengeFor(verifier), state: 'state' }), { headers: { Cookie: cookie } })).text();
+      await before();
+      expect((await form('/oauth/authorize', cookie, { intent: intentIn(consent), decision: 'allow', access: 'picked' })).status).toBe(303);
+      return env.ACCOUNTS.prepare('SELECT may_publish FROM integration_oauth_grants ORDER BY rowid DESC LIMIT 1').first<number>('may_publish');
+    };
+    expect(await allowed(async () => {})).toBe(1);
+    // A form from before it said so, answered after
+    expect(await allowed(() => env.ACCOUNTS.prepare("UPDATE integration_oauth_intents SET payload=json_remove(payload,'$.publishes')").run())).toBe(0);
+  });
+
   it('asks in plain words, chooses nothing beforehand, and without an answer gives only the pages they pick', async () => {
     const h = await create(), owner = ownerOf(h), a = await connect(owner, null);
-    for (const text of ['Only pages I pick', 'All my pages', 'can read and change every page of yours', 'Paranoid mode']) expect(a.consent).toContain(text);
+    for (const text of ['Only pages I pick', 'All my pages', 'can read, change and publish every page of yours', 'publish them to everyone who visits', 'it can do whatever you can there', 'Paranoid mode']) expect(a.consent).toContain(text);
     expect(a.consent).not.toContain(' checked');
     expect(await pagesOf(a)).toEqual([]);
     // Connecting it again offers what they chose before
@@ -213,8 +229,10 @@ describe('a private page that follows its owner’s Home', () => {
     const wrote = await a.tool('call_application_command', { applicationId, command: 'addNote', input: { text: 'bread' }, operationId: 'op-1' });
     expect(wrote.error).toBeNull();
     expect(wrote.value.materialized).toMatchObject({ outcome: 'accepted' });
-    // Looked at once: Home has nothing left to do until somebody is connected or given more
+    // Its device came with that call: Home looks once more, to confirm it, and then has nothing left to do until somebody is connected or given more
     const unseen = () => env.ACCOUNTS.prepare('SELECT COALESCE(let_in_at,0)<=access_at AS unseen FROM integration_oauth_grants WHERE id=?').bind(a.grant).first<number>('unseen');
+    expect(await unseen()).toBe(1);
+    expect(await home.home['homeAssistants.letIn']!()).toEqual({ letIn: 0, unlinked: [], failed: [] });
     expect(await unseen()).toBe(0);
 
     const html = await (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
@@ -228,6 +246,57 @@ describe('a private page that follows its owner’s Home', () => {
     await until(back, 'the assistant is gone', () => !back.app.members().some(m => m.accountId === `mcp:${a.grant}`));
     expect(texts(back)).toEqual(['from the first device', 'milk', 'bread']);
     await close(back); await close(home);
+  });
+
+  it('one that may change a page may publish it, and one connected before that was so once its owner allows it', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page } = await homeAndPage();
+    await configured(p.id);
+    const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' }), account = `mcp:${a.grant}`;
+    const rights = (device: Device) => publishingRights(registersOf(device.app)!, `acct:${account}`).held.map(({ role, target }) => `${role} ${target}`).sort();
+    const all = ['admin branch:main', 'admin branch:preview', 'publisher page'];
+    await home.home['homeAssistants.letIn']!();
+    await page.app.sync();
+    expect(rights(page)).toEqual(all);
+    // On the page itself it stays a writer, and nobody else got anything
+    expect(accountRoleOf(registersOf(page.app), account)).toBe('writer');
+    expect([...registersOf(page.app)!.grants.values()].filter(g => g.target.startsWith('branch:') || g.role === 'publisher').every(g => g.subject === `acct:${account}`)).toBe(true);
+
+    // Its first call brings its device, which only the host's word says is its own: Home confirms it
+    await stateNotes(page, p);
+    expect((await a.tool('query_application', { applicationId: await appId(p), query: 'notes', input: null })).error).toBeNull();
+    await page.app.sync();
+    const device = page.app.members().find(m => m.accountId === account)!.principalHex, confirmed = (at: Device) => registersOf(at.app)!.settledJoins.get(device) !== false;
+    const binds = (at: Device, target: string) => at.app.session.authority!.can(device, 'bind', target, Number.MAX_SAFE_INTEGER);
+    expect(binds(page, 'branch:main')).toBe(false);
+    expect(await home.home['homeAssistants.letIn']!()).toEqual({ letIn: 0, unlinked: [], failed: [] });
+    await page.app.sync();
+    expect(confirmed(page)).toBe(true);
+    expect([binds(page, 'branch:main'), binds(page, 'page'), page.app.can('tendriller.publish', device), page.app.can('administrator', device)]).toEqual([true, false, true, false]);
+
+    // Connected before publishing was part of changing a page: not until its owner says so
+    await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
+    await close(page);
+    const again = await open(await enter(p, owner), { store: page.store });
+    await again.background;
+    expect(rights(again)).toEqual([]);
+    expect(accountRoleOf(registersOf(again.app), account)).toBe('writer');
+    const grants = async () => (await (await again.fetch(new URL('_tendril/mcp/grants', again.at.base).href)).json() as { grants: { id: string; publishes: string }[] }).grants;
+    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'ask' }), expect.objectContaining({ id: reads.grant, publishes: 'no' })]));
+    const connections = async () => (await call('/oauth/connections', { headers: { Cookie: a.cookie } })).text();
+    const html = await connections();
+    expect(html.match(/name="publish"/gu)).toHaveLength(1);
+    expect((await form('/oauth/connections', a.cookie, { intent: intentIn(html), grant_id: reads.grant, publish: 'allow' })).status).toBeGreaterThanOrEqual(400);
+    expect((await form('/oauth/connections', a.cookie, { intent: intentIn(await connections()), grant_id: a.grant, publish: 'allow' })).status).toBe(303);
+    expect(await connections()).not.toContain('name="publish"');
+    // Home gives it the right with nobody opening the page
+    await home.home['homeAssistants.letIn']!();
+    await again.app.sync();
+    expect(rights(again)).toEqual(all);
+    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'yes' })]));
+    // Several people confirm who owns the page from now on: no assistant publishes there
+    expect((await again.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok).toBe(true);
+    expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'no' })]));
+    await close(again); await close(home);
   });
 
   it('the owner’s own device lets it in as it opens the page, a reading one as a reader, and one taken off stays off', { timeout: 120_000 }, async () => {
@@ -322,7 +391,7 @@ it('turning the host’s key off ends the assistants that came on their own, and
   expect(await connectedOn(p.id)).toEqual([chosen.grant]);
   expect([await reaches(a), await reaches(chosen)]).toEqual([false, true]);
   expect(await describes(a)).toContain('application_not_connected');
-  expect(await inDO(p.id, assistantLogAccounts)).toEqual([{ accountId: `mcp:${chosen.grant}`, role: 'writer' }]);
+  expect(await inDO(p.id, assistantLogAccounts)).toEqual([{ accountId: `mcp:${chosen.grant}`, role: 'writer', publishes: true }]);
 
   await setCentralAccess(page.app, central, true);
   expect(await describes(a)).toBeNull();
