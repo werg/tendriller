@@ -289,14 +289,15 @@ function pipelines(text: string): { readonly lines: Pipeline[]; readonly hidden:
   return { lines: all, hidden, trapped };
 }
 
-const isTendril = (text: string): boolean => /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*tendril(?=[\s<>]|$)/u.test(text);
+const TENDRIL_PREFIX = /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*tendril(?=[\s<>]|$)/u;
+const isTendril = (text: string): boolean => TENDRIL_PREFIX.test(text);
 
 /** A `tendril` command with what it reads from and writes to, which the shell does. */
 function tendrilParts({ start, end, bodies }: Stage, line: string): ShellPart[] {
   const text = line.slice(start, end), words: ShellWord[] = [], outputs: ShellOutput[] = [];
   const word = (from: number, to: number): ShellWord => ({ raw: text.slice(from, to), text: literal(text.slice(from, to)) });
   let input = '', errors: 'show' | 'join' | 'drop' = 'show';
-  for (let i = text.search(/tendril(?=[\s<>]|$)/u) + 'tendril'.length; i < text.length;) {
+  for (let i = TENDRIL_PREFIX.exec(text)![0].length; i < text.length;) {
     if (text.startsWith('\\\n', i)) { i += 2; continue; }
     if (/\s/u.test(text[i]!)) { i++; continue; }
     if (text[i] === '#') break;

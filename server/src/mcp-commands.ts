@@ -208,8 +208,12 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
       if (at.length !== 1) return said(1, `tendril: ${target.raw}: ambiguous redirect`);
       targets.push(at[0]!);
     }
-    // As a shell does, open what takes the output first: a command whose output has nowhere to go does not run
-    const opened = await inShell(`: ${part.outputs.map(({ to }, at) => `${to} ${quoted(targets[at]!)}`).join(' ')}`, null, { counts: false });
+    // As a shell does, open what takes the output first: a command whose output has nowhere to go does not run.
+    // Where this tool keeps no files (`keep: false`), write a probe byte so `>> /mnt/existing` also shows as an unkept change.
+    const probe = kind === 'change'
+      ? `: ${part.outputs.map(({ to }, at) => `${to} ${quoted(targets[at]!)}`).join(' ')}`
+      : part.outputs.map(({ to }, at) => `printf x ${to} ${quoted(targets[at]!)}`).join(' && ');
+    const opened = await inShell(probe, null, { counts: false });
     if (opened.stopped) return opened;
     if (opened.code !== 0 || opened.lost) {
       stderr += `tendril ${words.slice(0, 2).join(' ')} did not run: its output cannot be written.\n`;

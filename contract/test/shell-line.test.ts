@@ -32,6 +32,7 @@ test('tendril commands are cut out at the top level, and the rest keeps its word
     ['case $x in a) echo 1;; b) echo 2;; esac && tendril a', ['sh<case $x in a) echo 1;; b) echo 2;; esac >', 'ok: tendril[a]']],
     ['(cd /a; ls) | tendril chat send -', ['sh<(cd /a; ls)> | tendril[chat, send, -]']],
     ['X=1 tendril a # rest\n\n# more\ntendril b;', ['tendril[a]', 'tendril[b]']],
+    ['FOO=tendril tendril a', ['tendril[a]']],
     ['tendril a &&\n  tendril b ||\n\n tendril c', ['tendril[a]', 'ok: tendril[b]', 'failed: tendril[c]']],
     ['(( x = 1 << 2 )) && tendril a', ['sh<(( x = 1 << 2 )) >', 'ok: tendril[a]']],
     ['tendril a \\\n  --flag', ['tendril[a, --flag]']],

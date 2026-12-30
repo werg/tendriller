@@ -251,7 +251,7 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
   const [written, directory_, ...unwritable] = await ask(
     [['a', `${show} > ${file}; x=${file}; ${show} >> "$x"; wc -l < ${file}; ${show} > ${file}; wc -l < ${file}`, { line: 'change' }]],
     [['a', `tendril page releases > /mnt; ${show} && ${show} > "$(echo /mnt)" || echo not`, { line: 'change' }]],
-    ...[`${archive} > /nowhere/x`, `${archive} > /mnt/kept.txt`, `x='a b'; ${archive} > $x`, `set -e; ${archive} > /nowhere/x; ${show}`]
+    ...[`${archive} > /nowhere/x`, `${archive} > /mnt/kept.txt`, `${archive} >> ${file}`, `x='a b'; ${archive} > $x`, `set -e; ${archive} > /nowhere/x; ${show}`]
       .map(line => [['a', line, { line: true }] as const]),
   );
   assert.deepEqual([written?.stdout, written?.exitCode, written?.files], ['2\n1\n', 0, [file]], JSON.stringify(written));
