@@ -4,20 +4,31 @@
 
 export const TENDRIL_ORIGIN = 'https://tendril.internal';
 
-/** The program (session/os-tendril-package.ts). */
-export const TENDRIL_SCRIPT = `#!/bin/bash
+/** The program (session/os-tendril-package.ts): pure POSIX `#!/bin/sh` with NUL-safe stdin streaming. */
+export const TENDRIL_SCRIPT = `#!/bin/sh
+nl='
+'
 at= ask= reads= tmp=
 for word; do
   case $word in -|--*=-) reads=1;; esac
-  case $word in ''|*[!a-z-]*|-*) ;; *) [ $((\${#at} + \${#word})) -gt 40 ] || at+=/$word;; esac
-  word=\${word//%/%25}; word=\${word//$'\\n'/%0A}; ask+=\${word:-%}$'\\n'
+  case $word in ''|*[!a-z-]*|-*) ;; *) [ $((\${#at} + \${#word})) -gt 40 ] || at="$at/$word";; esac
+  case $word in
+    *%*|*"$nl"*)
+      s=$word; o=
+      while :; do case $s in *%*) o="$o\${s%%%*}%25"; s=\${s#*%};; *) break;; esac; done
+      s="$o$s"; o=
+      while :; do case $s in *"$nl"*) o="$o\${s%%"$nl"*}%0A"; s=\${s#*"$nl"};; *) break;; esac; done
+      word="$o$s"
+      ;;
+  esac
+  ask="$ask\${word:-%}$nl"
 done
-ask+=$'\\n'
+ask="$ask$nl"
 len=$(printf %s "$ask" | wc -c)
 if [ -n "$reads" ]; then
   i=0
-  tmp="/tmp/.tendril-\${BASHPID:-$$}-$i"
-  while ! (set -C; : > "$tmp") 2>/dev/null; do i=$((i + 1)); tmp="/tmp/.tendril-\${BASHPID:-$$}-$i"; done
+  tmp="/tmp/.tendril-$$-$i"
+  while ! (set -C; : > "$tmp") 2>/dev/null; do i=$((i + 1)); tmp="/tmp/.tendril-$$-$i"; done
   cat > "$tmp"
   in_len=$(wc -c < "$tmp")
   len=$((len + in_len))

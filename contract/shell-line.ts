@@ -172,6 +172,7 @@ function pipelines(text: string): { readonly lines: Pipeline[]; readonly trapped
       if (last) last.nestedTendril = true;
     }
   };
+  const markBackground = (): void => { if (line !== null) line.background = true; };
   const endStage = (at: number): void => { const last = line?.stages.at(-1); if (last && last.end < 0) last.end = at; };
   const endLine = (at: number, by: Pipeline['before'], background = false): void => {
     endStage(at);
@@ -225,6 +226,7 @@ function pipelines(text: string): { readonly lines: Pipeline[]; readonly trapped
     if (two === ';;' || two === ';&') { leads = true; i += 2; continue; }
     if (char === ';' || (char === '&' && text[i + 1] !== '>')) {
       if (top) endLine(char === '&' ? i + 1 : i, ';', char === '&');
+      else if (char === '&') markBackground();
       leads = true;
       i++;
       continue;
@@ -402,9 +404,11 @@ export function shellSteps(line: string): ShellStep[] {
       if (chain && !at.background) flush();
       continue;
     }
-    // Check that every top-level `tendril` stage in this pipeline can be cut cleanly; otherwise keep the pipeline in the shell
+    // Cut out standalone `tendril` (and pure `tendril | tendril`) pipelines so preceding shell edits commit first and
+    // top-level redirects probe cleanly. Mixed `tendril | shell` pipelines stay in one OS shell so `/pkg/tendril` streams
+    // arbitrarily large data over native POSIX pipes with faithful `pipefail` / `PIPESTATUS` semantics.
     const builtParts: ShellPart[] = [];
-    let shell: Stage | null = null, fallback = false;
+    let shell: Stage | null = null, fallback = at.stages.length > 1 && at.stages.some(stage => !isTopTendrilStage(stage, line));
     const flushShell = (): void => {
       if (shell) {
         const { start, end } = shell, after = bodiesAfter([shell], end);
@@ -412,13 +416,15 @@ export function shellSteps(line: string): ShellStep[] {
       }
       shell = null;
     };
-    for (const stage of at.stages) {
-      if (isTopTendrilStage(stage, line)) {
-        const cutParts = tendrilParts(stage, line);
-        if (cutParts === null) { fallback = true; break; }
-        flushShell();
-        builtParts.push(...cutParts);
-      } else shell = shell ? { start: shell.start, end: stage.end, bodies: [...shell.bodies, ...stage.bodies], nestedTendril: shell.nestedTendril || stage.nestedTendril } : stage;
+    if (!fallback) {
+      for (const stage of at.stages) {
+        if (isTopTendrilStage(stage, line)) {
+          const cutParts = tendrilParts(stage, line);
+          if (cutParts === null) { fallback = true; break; }
+          flushShell();
+          builtParts.push(...cutParts);
+        } else shell = shell ? { start: shell.start, end: stage.end, bodies: [...shell.bodies, ...stage.bodies], nestedTendril: shell.nestedTendril || stage.nestedTendril } : stage;
+      }
     }
     flushBefore(at);
     chain = true;

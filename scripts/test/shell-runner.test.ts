@@ -81,8 +81,8 @@ export default {
         call: async (tool, { applicationId, ...args }) => {
           calls.push(args.branch === undefined ? tool : tool + ' ' + args.branch);
           if (options.readVfs) {
-            const read = await app.query('vfs', { op: 'read', path: options.readVfs }).catch(() => null);
-            seenFiles.push(typeof read?.content === 'string' ? read.content.trim() : null);
+            const read = await app.query('vfs', { query: 'readRange', arguments: { path: options.readVfs, encoding: 'utf8' } }).catch(() => null);
+            seenFiles.push(typeof read?.text === 'string' ? read.text.trim() : null);
           }
           return { value: args.query === 'no' || tool === 'page_check' ? { ok: false } : tool === 'report_feedback' ? args.description : args, text: null };
         } }), calls, shellRuns, seenFiles };
@@ -283,7 +283,7 @@ test('a page\'s shell runs in the runner Worker, for each page apart', { timeout
       .map(line => [['a', line, { kind: 'manage' }] as const]),
   );
   assert.deepEqual([written?.stdout, written?.exitCode, written?.files], ['2\n1\n', 0, [file]], JSON.stringify(written));
-  assert.deepEqual([directory_?.stdout, directory_?.calls], ['{"ok":true}\nnot\n', ['describe_application']], JSON.stringify(directory_));
+  assert.deepEqual([directory_?.stdout, directory_?.calls], ['{}\nnot\n', ['describe_application']], JSON.stringify(directory_));
   assert.deepEqual(unwritable.map(({ calls, exitCode }) => [calls, exitCode]), unwritable.map(() => [[], 1]), JSON.stringify(unwritable));
 
   // What the runner cannot finish says so, nothing of it stays on the page, and others go on: more memory than one

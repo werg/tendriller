@@ -21,9 +21,9 @@ test('tendril commands are cut out at the top level, and the rest keeps its word
     ['echo "v2" > /src/app.ts && tendril page publish', ['sh<echo "v2" > /src/app.ts >', 'ok: tendril[page, publish]']],
     ['tendril a && b || c; d | e; f', ['tendril[a]', 'ok: sh<b >', 'failed: sh<c>', 'sh<d | e; f>']],
     ['a; tendril b || c && d', ['sh<a>', 'tendril[b]', 'failed: sh<c >', 'ok: sh<d>']],
-    ['tendril data query x >> "$o" >| \'a b\' | wc', ['tendril[data, query, x] >> ?"$o" >| a b | sh<wc>']],
-    ['tendril data query x | jq .a | sort > /mnt/o', ['tendril[data, query, x] | sh<jq .a | sort > /mnt/o>']],
-    ['cat f | tendril data run y - | tendril chat send - | wc', ['sh<cat f> | tendril[data, run, y, -] | tendril[chat, send, -] | sh<wc>']],
+    ['tendril data query x >> "$o" >| \'a b\' | wc', ['sh<tendril data query x >> "$o" >| \'a b\' | wc>']],
+    ['tendril data query x | jq .a | sort > /mnt/o', ['sh<tendril data query x | jq .a | sort > /mnt/o>']],
+    ['cat f | tendril data run y - | tendril chat send - | wc', ['sh<cat f | tendril data run y - | tendril chat send - | wc>']],
     ['tendril data query x > /mnt/o 2>&1', ['tendril[data, query, x]join > /mnt/o']],
     ['tendril data run x - < /mnt/i 2>/dev/null', ['sh<cat < /mnt/i> | tendril[data, run, x, -]drop']],
     ['tendril chat send - <<\'E\'\nhello; tendril x\nE\ntendril y', ['sh<cat <<\'E\'\nhello; tendril x\nE\n> | tendril[chat, send, -]', 'tendril[y]']],
@@ -31,7 +31,7 @@ test('tendril commands are cut out at the top level, and the rest keeps its word
     ['tendril data query x "$v" $(cat i) *.json ~/a {a,b} \'$v\'', ['tendril[data, query, x, ?"$v", ?$(cat i), ?*.json, ?~/a, ?{a,b}, $v]']],
     ['for i in 1 2; do echo $i; done; tendril a\nif x; then y; fi', ['sh<for i in 1 2; do echo $i; done>', 'tendril[a]', 'sh<if x; then y; fi>']],
     ['case $x in a) echo 1;; b) echo 2;; esac && tendril a', ['sh<case $x in a) echo 1;; b) echo 2;; esac >', 'ok: tendril[a]']],
-    ['(cd /a; ls) | tendril chat send -', ['sh<(cd /a; ls)> | tendril[chat, send, -]']],
+    ['(cd /a; ls) | tendril chat send -', ['sh<(cd /a; ls) | tendril chat send ->']],
     ['X=1 tendril a # rest\n\n# more\ntendril b;', ['tendril[a]', 'tendril[b]']],
     ['FOO=tendril tendril a', ['tendril[a]']],
     ['tendril a &&\n  tendril b ||\n\n tendril c', ['tendril[a]', 'ok: tendril[b]', 'failed: tendril[c]']],
@@ -46,10 +46,10 @@ test('a pipeline goes on over the newline after its |', () => {
     // As two steps, c would run whatever a came to
     ['tendril a && tendril b |\n  tendril c', ['tendril[a]', 'ok: tendril[b] | tendril[c]']],
     ['tendril a | # why\n\n  tendril b -', ['tendril[a] | tendril[b, -]']],
-    ['tendril a |& \n wc', ['tendril[a] | sh<wc>']],
+    ['tendril a |& \n wc', ['sh<tendril a |& \n wc>']],
     // A here-document read at that newline is its command's, once
-    ['tendril a | cat <<E |\nx\nE\n wc', ['tendril[a] | sh<cat <<E |\nx\nE\n wc>']],
-    ['tendril chat send - <<E |\nhi\nE\n wc', ['sh<cat <<E\nhi\nE\n> | tendril[chat, send, -] | sh<wc>']],
+    ['tendril a | cat <<E |\nx\nE\n wc', ['sh<tendril a | cat <<E |\nx\nE\n wc>']],
+    ['tendril chat send - <<E |\nhi\nE\n wc', ['sh<tendril chat send - <<E |\nhi\nE\n wc>']],
   ];
   for (const [line, steps] of cases) assert.deepEqual(say(shellSteps(line)), steps, line);
 });

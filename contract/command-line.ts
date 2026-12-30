@@ -341,6 +341,13 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
     return { code: written.code || ran.code, out: written.out, ...(written.stopped ? { stopped: written.stopped } : {}) };
   };
 
+  // When a line needs the page's shell later but starts with a bare `tendril` command, verify the shell is open before mutating anything.
+  const firstPart = steps[0]?.parts[0];
+  if (needsShell && firstPart?.kind === 'tendril' && firstPart.outputs.length === 0) {
+    const ready = await inShell(':', null, { counts: false });
+    if (ready.stopped) return { exitCode: ready.code, stdout: '', stderr: cut(stderr), ...(folder === undefined ? {} : { cwd: folder }) };
+  }
+
   for (const [index, { when, parts }] of steps.entries()) {
     if (ended) break;
     if (when === 'ok' && code !== 0 || when === 'failed' && code === 0) continue;
@@ -357,6 +364,7 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
           : unread !== 0 ? { code: unread, out: '' } : await runDirectTendril(part, piped);
       } catch (error) {
         stderr += stoppedAt(error);
+        piped = '';
         ended = true;
         exit = failed = 1;
         break;

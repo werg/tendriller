@@ -74,12 +74,21 @@ describe('a line of a command tool', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('passes output from tendril to the shell and back, opening outputs before running tendril', async () => {
-    const { stdout, ran, calls } = await run('change', 'tendril source read a.ts | wc -l | tendril data run count - > /mnt/o', (cmd, stdin) => ({ out: cmd.startsWith('wc') ? '2\n' : stdin ?? '' }));
+  it('opens outputs before running top-level tendril commands and runs mixed tendril|shell pipes in one OS shell', async () => {
+    const { stdout, ran, calls } = await run('change', 'tendril data run count \'2\' > /mnt/o');
     // The file is opened before the command runs, and written after it
-    expect(ran).toEqual(['wc -l … < "one\\ntwo\\n"', ": > '/mnt/o'", `cat >> '/mnt/o' < "{\\"tool\\":\\"call_application_command\\"}\\n"`]);
-    expect(calls).toEqual([['source_read', { path: 'a.ts', applicationId: 'f'.repeat(64) }], ['call_application_command', { command: 'count', input: 2, applicationId: 'f'.repeat(64), operationId: expect.stringMatching(/^mcp\./u) }]]);
-    expect(stdout).toBe('{"tool":"call_application_command"}\n');
+    expect(ran).toEqual([": > '/mnt/o'", `cat >> '/mnt/o' < "{\\"tool\\":\\"call_application_command\\"}\\n"`]);
+    expect(calls).toEqual([['call_application_command', { command: 'count', input: 2, applicationId: 'f'.repeat(64), operationId: expect.stringMatching(/^mcp\./u) }]]);
+    expect(stdout).toBe('');
+
+    const piped = await run('change', 'tendril source read a.ts | wc -l | tendril data run count - > /mnt/o', {
+      asks: [['source read a.ts'], ['data run count -', '2']],
+      out: '{"tool":"call_application_command"}\n',
+      writes: '/o',
+    });
+    expect(piped.ran).toEqual(['tendril source read a.ts | wc -l | tendril data run count - > /mnt/o with d0 d1']);
+    expect(piped.calls).toEqual([['source_read', { path: 'a.ts', applicationId: 'f'.repeat(64) }], ['call_application_command', { command: 'count', input: 2, applicationId: 'f'.repeat(64), operationId: expect.stringMatching(/^mcp\./u) }]]);
+    expect(piped.stdout).toBe('{"tool":"call_application_command"}\n');
   });
 
   it('keeps variables and the last exit code from one part to the next', async () => {
@@ -134,7 +143,7 @@ describe('a line of a command tool', () => {
       expect((await run('change', './run.sh', { asks: [[words]] })).calls, words).toEqual([]);
     }
     expect((await run('change', 'tendril page list > /mnt/x')).calls).toEqual([]);
-    expect(tools((await run('read', 'tendril page list | grep a')).calls)).toEqual(['list_pages']);
+    expect(tools((await run('read', 'tendril page list | grep a', { asks: [['page list']] })).calls)).toEqual(['list_pages']);
     expect(tools((await run('change', 'tendril page list')).calls)).toEqual(['list_pages']);
   });
 });
