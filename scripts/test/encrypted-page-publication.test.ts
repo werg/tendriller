@@ -31,15 +31,17 @@ async function page(t: TestContext) {
       return { missing: (have ?? []).filter(hash => !held.has(hash)) };
     } },
   };
+  const released = new Map<string, object>();
   const session = {
     logId: 'log',
     extensions: { call: async (name: string) => { events.push(name); return { group: 'default', revision: 1, treeRoot: 'tree:sha256-' + 'a'.repeat(64) }; } },
-    publishRelease: async () => { events.push('release'); },
+    publishRelease: async (release: { branch: string }) => { events.push('release'); released.set(release.branch, release); },
+    releases: async () => Object.fromEntries(released),
   };
   const publish = (stored?: Awaited<ReturnType<typeof storePageFiles>>) => publishEncryptedPage(context as never, {
     session: session as never, publicRoot: pathToFileURL(root + '/'), encryptedFiles: [{ path: 'app.mjs', bytes: bytes('export {}') }], ...(stored ? { stored } : {}),
   });
-  return { context: context as never, events, publish };
+  return { context: context as never, events, publish, root, session };
 }
 
 test('the private release is in the log before the shell that opens it is released', async t => {
@@ -64,4 +66,22 @@ test('files stored ahead for another shell stand for nothing', async t => {
   events.length = 0;
   await publish(stored);
   assert.deepEqual(events.filter(e => e.startsWith('/log/assets')), ['/log/assets probe', '/log/assets upload']);
+});
+
+test('an update that leaves the shell as it was states only the private release', async t => {
+  const { events, publish, root, session } = await page(t);
+  assert.equal('publicUnchanged' in await publish(), false);
+  events.length = 0;
+  const again = await publish();
+  assert.deepEqual(events.filter(e => !e.startsWith('/log/assets')), ['privatePub.publish']);
+  assert.equal((again as { publicUnchanged?: boolean }).publicUnchanged, true);
+  // Another shell, or releases that can't be read, are stated
+  await writeFile(join(root, 'index.html'), '<!doctype html><title>new shell</title>');
+  events.length = 0;
+  await publish();
+  assert.ok(events.includes('release'));
+  session.releases = async () => { throw new Error('away'); };
+  events.length = 0;
+  await publish();
+  assert.ok(events.includes('release'));
 });

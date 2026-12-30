@@ -16,8 +16,7 @@ import {
   type SettlementPolicy,
 } from '@chronolog/peer-session/log-service';
 import { CHRONOLOG_PROTOCOL, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { deliverCentralKeys, onlyWithdrewImportedGrants } from '../src/central-access';
 import { runPageAnchorDuty } from '../src/log-service';
 import { create, inDO, req, type Handle } from './helpers';
@@ -35,7 +34,7 @@ const getJson = async (h: Handle, path: string, init?: RequestInit) => {
 const bytesHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
 type OpenOpts = Parameters<typeof LogApplicationSession.open>[0];
 const open = (genesis: OpenOpts['genesis'], identity: OpenOpts['identity'], h: Handle) => LogApplicationSession.open({
-  genesis, identity, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
+  genesis, identity, host: client(h), store: new MemoryBytesStore(), syncIntervalMs: 0,
 });
 
 /** A private page log as the page Worker makes it: one key group, sign-ins attested by the page's service. */
@@ -173,7 +172,7 @@ describe('central access (the host as a key courier on a private page log)', () 
       } });
       const identity = createLogIdentity();
       const attestation = (await getJson(h, 'attest', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceHex: identity.publicKeyHex }) })).body as JoinAttestationShape;
-      const device = await LogApplicationSession.open({ genesis, identity, host: counted, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }) });
+      const device = await LogApplicationSession.open({ genesis, identity, host: counted, store: new MemoryBytesStore(), syncIntervalMs: 0 });
       devices.push(device);
       await device.join({ accountId: h.account!, attestation });
       // The join's own answer carried the key, sealed to this device: no delivery run by hand, nothing awaited
@@ -313,7 +312,6 @@ describe('central access (the host as a key courier on a private page log)', () 
       privateLog: true,
       syncIntervalMs: 0,
       peers: false,
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
       fetch: (input: RequestInfo | URL, init?: RequestInit) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init),
     });
     const devices: LogApplicationSession[] = [];

@@ -5,9 +5,9 @@ import {
   ContentAddressedStore, LogApplicationSession, LogSession, MemoryBytesStore, connectLogService, createLog, createLogIdentity,
   generateEpochKey, groupEpoch, notaryPolicy, type LogPrincipalIdentity, type LogServiceApi,
 } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { createInProcessSandbox } from '@chronolog/peer-session/kernel';
 import { pageRoleOf } from '@chronolog/peer-session';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../../src/quickjs';
 import { create, inDO, req, type Handle } from '../helpers';
 import { sha256Hex } from '../../src/ids';
 import { applyPlanToAccount } from '../../src/billing/entitlements';
@@ -42,7 +42,6 @@ const open: { close(): Promise<unknown> }[] = [];
 /** After each test. */
 export const closePages = async () => { for (const a of open.splice(0)) await a.close().catch(() => {}); };
 
-const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
 const NOTES = 'export default { reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload] } }, query(state) { return state ?? [] } }';
 
 /** A private page with a `notes` topic: the host lets in whom the page invites, and `rules` say what a group gives. */
@@ -59,12 +58,12 @@ export async function page(rules: Record<string, string> = { 'github-org:acme': 
     ...(windows ? { finality: notaryPolicy(info.anchorKeyHex, windows) } : {}),
   });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const setup = new LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: sandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: createInProcessSandbox() } });
   await setup.bootFromHost();
   const module = `cas:sha256-${await cas.put(new TextEncoder().encode(NOTES), [], 'public')}`;
   expect((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok).toBe(true);
   const session = async (identity: LogPrincipalIdentity, at: typeof host) => {
-    const app = await LogApplicationSession.open({ genesis, identity, host: at, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
+    const app = await LogApplicationSession.open({ genesis, identity, host: at, store: new MemoryBytesStore(), syncIntervalMs: 0 });
     open.push(app);
     return app;
   };

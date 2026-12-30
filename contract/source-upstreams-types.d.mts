@@ -1,6 +1,5 @@
 import type { GitIdentity } from '@chronolog/peer-session';
 import type { BuiltinRuntime } from '@chronolog/peer-session/log-service';
-import type { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 
 /** One file of a source tree. */
 export interface SourceFile { readonly mode: string; readonly bytes: Uint8Array }
@@ -40,8 +39,6 @@ export type LoadLayer = (entry: UpstreamEntry) => SourceFiles | Promise<SourceFi
 export interface UpstreamContext {
   /** Default: `fetch`. */
   readonly fetch?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
-  /** Makes the sandbox one upstream's log runs in; closing that log disposes it, so never hand out one in use. */
-  readonly sandbox?: () => QuickJsSandbox;
   readonly builtins?: BuiltinRuntime;
   readonly signal?: AbortSignal;
   readonly openUpstream?: typeof import('./source-upstreams.ts').openUpstream;
