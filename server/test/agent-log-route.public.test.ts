@@ -2,8 +2,7 @@ import { expect, it } from 'vitest';
 import { env, exports } from 'cloudflare:workers';
 import { LOG_WIRE_TYPE, connectLogService, createLog, createLogIdentity, decodeLogValue, encodeLogValue, LogSession, MemoryBytesStore } from '@chronolog/peer-session/log-service';
 import { CHRONOLOG_PROTOCOL, deviceSubjectOf, principalOfSubject } from '@chronolog/peer-session';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { createAgentClient } from '../../contract/client.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { homeInboxId } from '../../contract/keyring.ts';
@@ -150,8 +149,7 @@ it('an agent opens a private page and hears a person on it while its network ref
   const settings = {
     imports: { 'app/notes': 'export default { reduce: (state, tx) => ({ ok: true, state: [...(state ?? []), tx.payload.arguments.text] }) };' },
     topics: { notes: { module: 'app/notes', initialState: [] } }, privateLog: true, syncIntervalMs: 0, peers: false, signals: false };
-  const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
-  const agent = await openLogPage({ ...settings, base, identity, store: new MemoryBytesStore(), sandbox: sandbox(), fetch: transport.fetch,
+  const agent = await openLogPage({ ...settings, base, identity, store: new MemoryBytesStore(), fetch: transport.fetch,
     pageInfo: () => page.request('/log/page'),
     attest: (deviceHex: string) => page.request('/log/attest', { method: 'POST', body: { deviceHex } }),
     stateDefinition: (body: unknown) => page.request('/log/definition', { method: 'PUT', body }),
@@ -166,7 +164,7 @@ it('an agent opens a private page and hears a person on it while its network ref
     expect(agent.created).toBe(true);
     expect(routes).toEqual([`${APEX}/api/agent/pages/${h.id}/log`]);
     // The owner opens the page in a browser, on the page's own host
-    person = await openLogPage({ ...settings, base, store: new MemoryBytesStore(), sandbox: sandbox(),
+    person = await openLogPage({ ...settings, base, store: new MemoryBytesStore(),
       fetch: (input: RequestInfo | URL, init?: RequestInit) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init) } as never);
     await person.background;
     for (let i = 0; i < 20 && !person.app.isMember(); i++) await person.app.sync();
@@ -199,12 +197,11 @@ it('an agent makes a page for its owner with an area agents do not read', { time
   const inbox = Array.from(createLogIdentity().wrapPublicKey, byte => byte.toString(16).padStart(2, '0')).join(''), homes = await createPage({ token: h.token, agent: h.agent });
   await env.ACCOUNTS!.prepare("INSERT INTO home_tendrils (scope_kind, scope_id, tendril_id, set_by_account, updated_at, inbox_key) VALUES ('account', ?, ?, ?, ?, ?)")
     .bind(h.account!, homes.id, h.account!, Date.now(), inbox).run();
-  const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const program = {
     imports: { 'app/notes': 'export default { reduce: (state, tx) => ({ ok: true, state: [...(state ?? []), tx.payload.arguments.text] }) };' },
     topics: { notes: { module: 'app/notes', initialState: [] }, journal: { module: 'app/notes', initialState: [] } }, groups: { journal: { members: ['owner'], agents: false } },
     privateLog: true, syncIntervalMs: 0, peers: false, signals: false };
-  const agent = await openLogPage({ ...program, base, identity, store: new MemoryBytesStore(), sandbox: sandbox(), fetch: page.logTransport({ pageUrl: base }).fetch,
+  const agent = await openLogPage({ ...program, base, identity, store: new MemoryBytesStore(), fetch: page.logTransport({ pageUrl: base }).fetch,
     pageInfo: () => page.request('/log/page'),
     attest: (deviceHex: string) => page.request('/log/attest', { method: 'POST', body: { deviceHex } }),
     openLog: async (param: unknown) => {
@@ -222,7 +219,7 @@ it('an agent makes a page for its owner with an area agents do not read', { time
     expect([principalOfSubject(deviceSubjectOf(seal.keyring)), seal.inbox]).toEqual([agent.app.keyrings({ scope: 'home' })[0]!.principalHex, await homeInboxId(inbox)]);
     await agent.background;
     // Its owner makes that area's key, and writes there
-    owner = await openLogPage({ ...program, base, store: new MemoryBytesStore(), sandbox: sandbox(),
+    owner = await openLogPage({ ...program, base, store: new MemoryBytesStore(),
       fetch: (input: RequestInfo | URL, init?: RequestInit) => req(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, init) } as never);
     await owner.background;
     for (let i = 0; i < 40 && (!owner.app.isMember() || owner.app.status.awaitingKeys); i++) { await owner.app.sync(); await sleep(50); }

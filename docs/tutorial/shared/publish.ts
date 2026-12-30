@@ -69,17 +69,17 @@ async function prepareEntries(context: PublishContext, entries: Parameters<typeo
     treeRoot,
     /** Store the files on the host ahead of `publish`, which then only states the release. */
     upload: () => uploadReleaseAssets((path, init) => context.host.request(path, init), files, assets),
-    publish: (session?: PublishingSession, branch?: string, stored?: number) =>
-      publishPrepared(context, { session, branch, files, assets, treeRoot, stored }),
+    publish: (session?: PublishingSession, branch?: string, stored?: number, unlessCurrent = false) =>
+      publishPrepared(context, { session, branch, files, assets, treeRoot, stored, unlessCurrent }),
   };
 }
 
 async function publishPrepared(
   context: PublishContext,
-  { session, branch, files, assets, treeRoot, stored }: { session?: PublishingSession; branch?: string; stored?: number } & Pick<Release, 'files' | 'assets' | 'treeRoot'>,
+  { session, branch, files, assets, treeRoot, stored, unlessCurrent }: { session?: PublishingSession; branch?: string; stored?: number; unlessCurrent?: boolean } & Pick<Release, 'files' | 'assets' | 'treeRoot'>,
 ) {
-  const { uploaded, version = null } = await publishPageRelease({
-    request: (path, init) => context.host.request(path, init), session, files, assets, treeRoot, ...(branch ? { branch } : {}), ...(stored === undefined ? {} : { uploaded: stored }),
+  const { uploaded, version = null, unchanged = false } = await publishPageRelease({
+    request: (path, init) => context.host.request(path, init), session, files, assets, treeRoot, ...(branch ? { branch } : {}), ...(stored === undefined ? {} : { uploaded: stored }), ...(unlessCurrent ? { unlessCurrent } : {}),
   });
   const pageUrl = context.page.pageUrl;
   const branchUrl = branch && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/~${branch}/` : pageUrl;
@@ -87,6 +87,7 @@ async function publishPrepared(
     page_url: pageUrl,
     ...(branch ? { branch, url: branchUrl } : {}),
     treeRoot,
+    ...(unchanged ? { unchanged } : {}),
     ...(version !== null ? { version, bootstrap: true } : {}),
     uploaded,
     served: true,
@@ -127,6 +128,8 @@ export interface PublishEncryptedPageOptions {
  * 2. Then publishes the generic public shell and preloaded shared dependencies (`publicRoot`) as
  *    the page's public release (when given). In this order an open page learns of the private
  *    release before the shell update, and holds the switch until the release is on its device.
+ *    An update of the app usually leaves the shell as it was: then its release stands, and nothing
+ *    more is written to the log (`publicUnchanged`).
  */
 export async function publishEncryptedPage(
   context: PublishContext,
@@ -160,7 +163,7 @@ export async function publishEncryptedPage(
     treeRoot: string;
     unchanged?: boolean;
   };
-  const publicResult = shell ? await shell.publish(session, undefined, await stored) : null;
+  const publicResult = shell ? await shell.publish(session, undefined, await stored, true) : null;
   const pageUrl = context.page.pageUrl;
   const branchUrl = branch && branch !== 'main' && pageUrl ? `${pageUrl.replace(/\/+$/u, '')}/#~${branch}` : pageUrl;
   return {
@@ -172,6 +175,6 @@ export async function publishEncryptedPage(
     revision: published.revision,
     treeRoot: published.treeRoot,
     ...(published.unchanged ? { unchanged: true } : {}),
-    ...(publicResult ? { publicTreeRoot: publicResult.treeRoot } : {}),
+    ...(publicResult ? { publicTreeRoot: publicResult.treeRoot, ...(publicResult.unchanged ? { publicUnchanged: true } : {}) } : {}),
   };
 }

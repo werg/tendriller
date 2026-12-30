@@ -3,7 +3,9 @@
 import { createHash } from 'node:crypto';
 import { isBuiltin } from 'node:module';
 import { posix } from 'node:path';
-import type { LogApplicationSession as LogServiceSession } from '@chronolog/peer-session/log-service';
+import type { createLogIdentity, LogApplicationSession as LogServiceSession } from '@chronolog/peer-session/log-service';
+import type * as WasmOsPackages from '@chronolog/wasm-os/packages';
+import type { KeptBuilder } from './page-builder-cache.ts';
 import { importWasmOsModule } from './wasm-os-runtime.ts';
 
 export const WASM_PAGE_PROTOCOL = 'tendriller-page-build/v3-wasm';
@@ -48,17 +50,48 @@ const sha = (bytes: Uint8Array): string => createHash('sha256').update(bytes).di
 const enc = new TextEncoder();
 const dec = new TextDecoder('utf-8', { fatal: true });
 
-async function startBuilder(root: string | undefined, workspaceRoot: string | undefined) {
-  const os = (file: string) => importWasmOsModule(file, { root, workspaceRoot });
+/** The compiler's own log is on no host and carries nothing: anybody may sign it. */
+const builderIdentity = (create: typeof createLogIdentity) => create({ signingSeed: seed('sign', 32), wrapSeed: seed('wrap', 64) });
+const seed = (use: string, length: 32 | 64): Uint8Array =>
+  new Uint8Array(createHash(length === 32 ? 'sha256' : 'sha512').update('tendriller-page-builder/' + use).digest());
+const DERIVE = { policy: { mode: 'execute' } } as const;
+
+interface Builder { readonly app: CompilerLog; readonly ref: string; readonly tool: Uint8Array; readonly kept?: Promise<void> }
+
+async function startBuilder(root: string | undefined, workspaceRoot: string | undefined): Promise<Builder> {
+  const [{ readStarterPackageBytes }, cache] = await Promise.all([
+    importWasmOsModule('packages.mjs', { root, workspaceRoot }) as Promise<typeof WasmOsPackages>, import('./page-builder-cache.ts'), import('@chronolog/peer-session/log-service')]);
+  const tool = readStarterPackageBytes('tendril-build');
+  if (!tool) throw error('Missing tendril-build.wasm in the bundled @chronolog/wasm-os runtime.');
+  const key = await cache.builderKey(tool, { root, workspaceRoot });
+  const kept = key === null ? null : await cache.readKeptBuilder(key);
+  if (kept !== null) {
+    try { return { app: await openKept(kept), ref: kept.ref, tool }; } catch { await cache.dropKeptBuilder(key!); }
+  }
+  const made = await makeBuilder(tool, { root, workspaceRoot });
+  return { ...made, tool, ...(key === null ? {} : { kept: made.ready().then(ready => cache.keepBuilder(key, ready)).catch(() => {}) }) };
+}
+
+async function openKept({ genesis, entries }: KeptBuilder): Promise<CompilerLog> {
+  const { LogApplicationSession, MemoryBytesStore, createLogIdentity } = await import('@chronolog/peer-session/log-service');
+  const store = new MemoryBytesStore();
+  for (const { key, value } of entries) await store.put(key, value);
+  const app = await LogApplicationSession.open({ genesis, identity: builderIdentity(createLogIdentity), host: null, store, syncIntervalMs: 0, derive: DERIVE });
+  const bindings = app.session.authority?.latest().registers.bindings;
+  if (bindings?.has('vfs') && bindings.has('os/build')) return app;
+  await app.close();
+  throw error('The kept builder is not whole.');
+}
+
+async function makeBuilder(tool: Uint8Array, at: { root: string | undefined; workspaceRoot: string | undefined }) {
   const [
     { LogApplicationSession, LogService, createLog, createLogIdentity, MemoryBytesStore, seedStandardModules },
-    { createOs }, { readStarterPackageBytes }, { putBlobDag },
-  ] = await Promise.all([import('@chronolog/peer-session/log-service'), os('os.mjs'), os('packages.mjs'), import('@chronolog/peer-session/kernel')]);
+    { createOs }, { putBlobDag },
+  ] = await Promise.all([import('@chronolog/peer-session/log-service'), importWasmOsModule('os.mjs', at), import('@chronolog/peer-session/kernel')]);
   const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() });
-  const identity = createLogIdentity();
+  const identity = builderIdentity(createLogIdentity), store = new MemoryBytesStore();
   const genesis = await createLog(host, { creator: identity });
-  const app = await LogApplicationSession.open({ genesis, identity, host, store: new MemoryBytesStore(),
-    syncIntervalMs: 0, derive: { policy: { mode: 'execute' } } });
+  const app = await LogApplicationSession.open({ genesis, identity, host, store, syncIntervalMs: 0, derive: DERIVE });
   try {
     await app.sync();
     const imports = await seedStandardModules(app.cas);
@@ -67,11 +100,17 @@ async function startBuilder(root: string | undefined, workspaceRoot: string | un
     const binding = await app.session.bindTopic({ topic: 'vfs', module: vfsModule, imports, config: { takesFrom: ['os/*', 'vm/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
     if (!binding.ok) throw error('Could not bind build VFS.');
     await app.sync();
-    const tool = readStarterPackageBytes('tendril-build');
-    if (!tool) throw error('Missing tendril-build.wasm in the bundled @chronolog/wasm-os runtime.');
     const ref = 'cas:sha256-' + (await putBlobDag(app.cas, tool, 'public')).hash;
     await createOs(app, { name: 'build', packages: { 'tendril-build': ref } });
-    return { app, ref, tool };
+    return {
+      app, ref,
+      /** All of it, with the compiler in the form it runs. A log keeps that form of what runs on itself, not on a branch. */
+      ready: async (): Promise<KeptBuilder> => {
+        await (await app.submit({ updates: [{ topic: 'os/build', command: 'run', input: { command: { argv: ['tendril-build', '--help'] } } }] })).materialized();
+        await app.session.flush();
+        return { genesis, ref, entries: await store.entries() };
+      },
+    };
   } catch (cause) {
     await app.close();
     throw cause;
@@ -286,14 +325,19 @@ export function createWasmPageExecutor(root = process.env.TENDRIL_SANDBOX_ROOT, 
     },
     /** Starts the compiler ahead of its first build: that takes longer than building a small page. */
     async warm(): Promise<void> {
-      const { app } = await open(), branch = await app.branch({ follow: false });
+      const { app, kept } = await open();
+      if (kept) return kept; // which ran it
+      const branch = await app.branch({ follow: false });
       try { await branch.submit({ updates: [{ topic: 'os/build', command: 'run', input: { command: { argv: ['tendril-build', '--help'] } } }] }); }
       finally { await branch.close(); }
     },
     async close() {
       const previous = builder;
       builder = undefined;
-      if (previous) await (await previous).app.close();
+      if (!previous) return;
+      const { app, kept } = await previous;
+      await kept;
+      await app.close();
     },
   };
 }

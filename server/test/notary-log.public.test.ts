@@ -19,10 +19,10 @@ import {
   MemoryBytesStore,
   ContentAddressedStore,
 } from '@chronolog/peer-session/log-service';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import { createAuthorityEntry, deviceSubjectOf, publicNames, signLogSignalFrame } from '@chronolog/peer-session';
 import { anchorDutyDue, runPageAnchorDuty } from '../src/log-service';
-import { computeCasHash, encodeCasNode, QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { computeCasHash, encodeCasNode, createInProcessSandbox } from '@chronolog/peer-session/kernel';
 import { route } from '../src/router';
 import { createPureR2LogStore, invalidateNotaryPage, setNotaryPageState } from '../src/notary-log';
 import type { Env } from '../src/env';
@@ -601,14 +601,13 @@ it('a device\'s writes on a private page the host anchors become final on the de
   const group = 'a'.repeat(64);
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, initialGroups: [groupEpoch(group, generateEpochKey())],
     finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs: 1_500 }) });
-  const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const setup = new LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: sandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: createInProcessSandbox() } });
   await setup.bootFromHost();
   const program = 'export default { reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload] } }, query(state) { return state ?? [] } }';
   const module = `cas:sha256-${await cas.put(new TextEncoder().encode(program), [], 'public')}`;
   expect((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok).toBe(true);
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   try {
     await app.sync();
     const op = await app.write('notes', 'add', 'one');
@@ -627,14 +626,13 @@ it('a page written to without a pause as long as the window settles on its own a
   const { issuerPublicKeyHex } = await host.info();
   const quietMs = 3_000;
   const genesis = await createLog(host, { creator: owner, creatorAccountId: h.account!, finality: notaryPolicy(issuerPublicKeyHex, { intervalMs: 200, quietMs }) });
-  const sandbox = () => new QuickJsSandbox({ wasmModule: quickJsWasm });
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() });
-  const setup = new LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: sandbox() } });
+  const setup = new LogSession({ logId: genesis.logId, genesis, identity: owner, host, modules: { cas, sandbox: createInProcessSandbox() } });
   await setup.bootFromHost();
   const program = 'export default { reduce(state, tx) { return { ok: true, state: [...(state ?? []), tx.payload] } }, query(state) { return state ?? [] } }';
   const module = `cas:sha256-${await cas.put(new TextEncoder().encode(program), [], 'public')}`;
   expect((await setup.bindTopic({ topic: 'notes', module, initialState: [] })).ok).toBe(true);
-  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, sandbox: sandbox() });
+  const app = await LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0 });
   try {
     await app.sync();
     const final = () => app.session.finalCommands('/', { limit: 1000 }).length;

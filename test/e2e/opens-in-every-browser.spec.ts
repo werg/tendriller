@@ -99,6 +99,12 @@ for (const [engine, launch] of Object.entries(ENGINES)) {
         // Nobody signed in: they read it, and wait for nobody to let them in
         await expect(page.locator('#connection-status')).toHaveAttribute('data-ready', 'read', { timeout: 60_000 });
         await expect(page.getByText('waiting for approval')).toHaveCount(0);
+        // The document asked for the log while the page's code was loading, and the Worker took that answer
+        const { asked, taken } = await page.evaluate(() => ({
+          asked: performance.getEntriesByType('resource').filter(e => e.name.includes('/_tendril/log/boot?')).length,
+          taken: (window as unknown as { tendril: { perf(): { entries: { name: string }[] } } }).tendril.perf().entries.filter(e => e.name === 'worker:first-read-from-document').length,
+        }));
+        expect.soft({ asked, taken }, 'the first read of the log').toEqual({ asked: 1, taken: 1 });
       });
       await opens(browser, 'Home', `${SERVICE}/home`, async page => {
         await signIn(page);
