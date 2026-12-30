@@ -11,7 +11,7 @@ const SWITCHES = [
   "follow", "timings", "tty", "stdin", "json", "pretty", "help", "yes", "headed", "headless", "desktop", "show-url", "events",
   "check-network", "all", "ack-all", "check", "clear", "reassign", "swap", "writer", "admin", "inherit", "start-over",
   "open", "public", "latest", "pack", "verify", "skip-dry-run", "wasi", "no-schema", "include-private-programs", "no-dedup",
-  "plan", "force", "keep-local", "no-install", "no-binary", "no-publish", "publish-only", "republish", "no-export", "from-host", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
+  "plan", "force", "keep-local", "no-install", "no-binary", "no-publish", "publish-only", "republish", "no-export", "all-branches", "keep", "dry-run", "std-modules", "eager", "follow-parent", "keep-parent-writers", "announce", "clean",
   "paranoid", "no-paranoid", "browser-first", "bootstrap", "init", "hand-in", "hidden", "restricted", "archived", "apply", "lift",
   // session, hub, tunnel & on-demand daemon
   "on-demand", "no-auto-agent", "passive", "replay-pending", "stay", "leave", "portable", "local", "link-repos", "done", "once", "with-preview", "allow-readers",
@@ -39,7 +39,7 @@ const VALUES = [
   "min-age-days", "min-entries", "name", "network", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
   "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "payload", "peers",
   "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "policy", "port", "prefix", "preset",
-  "preview-branch", "previous-kit", "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
+  "preview-branch", "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
   "read-groups", "read-keys", "read-links", "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
   "role", "room", "rooms", "round", "runs", "say", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
   "set", "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spec", "state", "status", "steps",

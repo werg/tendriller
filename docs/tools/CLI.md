@@ -88,7 +88,7 @@ host, deploy-time changelog entries are excluded from the host broadcast feed.
 
 ```sh
 tendril upgrade [--channel production|staging|dev] [--check]
-tendril workspace upgrade [--kit KIT] [--previous-kit OLD_KIT] [--plan|--dry-run] [--keep-local | --force] [--republish] [--no-export] [--no-binary]
+tendril workspace upgrade [--kit KIT] [--plan|--dry-run] [--keep-local | --force] [--republish] [--no-export] [--no-binary]
 tendril workspace export [OUT_DIR]
 tendril workspace verify
 tendril workspace reenroll (--owner EMAIL | --code CODE | --credential FILE)
@@ -114,7 +114,7 @@ the signed source commit. An explicit `--kit` selects a trusted local input. Use
 an online update. The npm CLI's `workspace upgrade --check` verifies the installed composition locally. In the standalone binary this command checks the binary channel first unless you pass `--no-binary`. A binary-only workspace has no separate npm kit to update.
 See [Release administration](../RELEASE_ADMINISTRATION.md) for channel setup and the deployment checks.
 
-When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json` (or `--previous-kit`, for a workspace from a release without one), prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.
+When `tendril agent run` is active, it also runs a best-effort pre-upgrade data export unless `--no-export` is passed. It replaces only kit files whose bytes still match the installed kit's `kit-files.json`, prunes stale managed `packages/*.tgz` archives, never touches files the kit does not ship, and stops with `workspace_upgrade_conflicts` and a `plan` when a kit file was edited locally. `--keep-local` keeps your versions and saves the kit's under `.tendriller/upgrade/<time>/kit/`; `--force` takes the kit's and saves yours under `.tendriller/upgrade/<time>/local/`; `--plan` / `--dry-run` changes nothing. Pass `--republish` to rebuild and republish every page (including all declared `branchGroups`) and sync template instances after upgrading. In the npm kit it then reinstalls the packages with npm (Node 24+); [Build an app](../BUILD_AN_APP.md#alternative-the-npm-kit-on-node-24) has the npm-route sequence.
 
 `workspace export [OUT_DIR]` (and per-page `tendril page export <slug> [OUT_FILE]`) runs all readable zero-arg queries across initialized pages and writes `0600` JSON snapshots, skipping parameterized or unreadable queries and printing only counts/shapes to stdout. `workspace reenroll` keeps the current ML-DSA-65 signer and mandatory ML-KEM-768 pair when changing the account credential.
 

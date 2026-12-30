@@ -44,13 +44,12 @@ import { contentResourceRoots } from 'tendriller/retained-feed';
 
 const SCHEMA = 'CREATE TABLE IF NOT EXISTS notes (' +
   'id TEXT PRIMARY KEY NOT NULL, text TEXT NOT NULL, author TEXT NOT NULL, op_id TEXT NOT NULL, ' +
-  'operation_id TEXT NOT NULL, author_ts INTEGER NOT NULL, source_json TEXT, captured_revision TEXT)';
+  'operation_id TEXT NOT NULL, author_ts INTEGER NOT NULL, source_json TEXT, captured_revision TEXT); ' +
+  'CREATE TABLE IF NOT EXISTS guest_names (author TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)';
 const COLUMNS = 'id, text, author, op_id, operation_id, author_ts, source_json, captured_revision';
 // The keyset cursor's order (author time, then id), so a page reads only its own rows.
 const INDEX = 'CREATE INDEX IF NOT EXISTS notes_by_time ON notes (author_ts, id)';
 const PAGE = 200, MAX_PAGE = 500;
-// The name a signed-in guest wrote its latest note under (tx.guest.displayName), by key; none: anonymous
-const GUEST_NAMES = 'CREATE TABLE IF NOT EXISTS guest_names (author TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL)';
 
 function noteOf(row) {
   const note = { id: String(row[0]), text: String(row[1]), author: String(row[2]), opId: String(row[3]), operationId: String(row[4]), authorTimestampMs: String(row[5]) };
@@ -79,7 +78,6 @@ const implementation = {
     const write = statements => withDb(cur.dbRoot ?? null, db => {
       if (!cur.dbRoot) db.exec(SCHEMA, [], { mode: 'admin' });
       db.exec(INDEX, [], { mode: 'admin' });
-      if (guestName.length) db.exec(GUEST_NAMES, [], { mode: 'admin' });
       for (const [sql, params] of [...statements, ...guestName]) db.exec(sql, params, { mode: 'admin' });
       return db.commit();
     });
@@ -113,12 +111,9 @@ const implementation = {
     const before = options.before && typeof options.before === 'object' ? options.before : null;
     const where = before ? ' WHERE author_ts < ? OR (author_ts = ? AND id < ?)' : '';
     const params = before ? [Number(before.authorTimestampMs), Number(before.authorTimestampMs), String(before.id)] : [];
-    const rows = withDb(dbRoot, db => {
-      // Guests' names, where a guest ever wrote
-      const named = db.query("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'guest_names'", []).rows[0][0] > 0;
-      const name = named ? ', (SELECT name FROM guest_names WHERE guest_names.author = notes.author)' : ', NULL';
-      return db.query('SELECT ' + COLUMNS + name + ' FROM notes' + where + ' ORDER BY author_ts DESC, id DESC LIMIT ' + limit, params).rows;
-    });
+    const rows = withDb(dbRoot, db =>
+      db.query('SELECT ' + COLUMNS + ', (SELECT name FROM guest_names WHERE guest_names.author = notes.author) FROM notes' + where + ' ORDER BY author_ts DESC, id DESC LIMIT ' + limit, params).rows,
+    );
     return rows.reverse().map(noteOf);
   },
 

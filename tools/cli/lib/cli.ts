@@ -120,7 +120,7 @@ Workspace (one agent credential and signing key for many pages):
   host status | caddyfile               What is running and where its data is | print the reverse proxy configuration
   host set NAME [--value V]             Set a setting; without --value it reads a secret from standard input
                                         (all host commands take --dir DIR; default ~/.local/share/tendriller/host)
-  workspace upgrade [--kit ARCHIVE_OR_DIR] [--previous-kit ARCHIVE_OR_DIR] [--plan|--dry-run] [--keep-local | --force] [--no-install] [--no-binary] [--republish] [--no-export] [--check]
+  workspace upgrade [--kit ARCHIVE_OR_DIR] [--plan|--dry-run] [--keep-local | --force] [--no-install] [--no-binary] [--republish] [--no-export] [--check]
                                         Fetch the pinned channel’s signed kit (or use --kit), replace unmodified kit files,
                                         prune stale archives, regenerate package-lock.json, npm ci --ignore-scripts, verify;
                                         auto-exports readable page snapshots before upgrading when the agent daemon is active.
@@ -380,7 +380,7 @@ const flagsByCommand: Record<string, string[]> = {
   readiness: ['server'], service: ['server'], broadcasts: ['server', 'audience', 'all', 'ack', 'ack-all', 'ack-advisory'], changelog: ['server', 'since', 'since-core', 'category', 'limit'],
   upgrade: ['server', 'channel', 'check'],
   host: ['dir', 'origin', 'pages', 'port', 'email', 'release', 'artifacts', 'server', 'value'],
-  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'previous-kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'from-host', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'hand-in', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref', 'passive', 'no-auto-agent', 'cli'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
+  workspace: ['service', 'owner', 'handle', 'bio', 'code', 'slug', 'kit', 'credential', 'check', 'plan', 'dry-run', 'force', 'keep-local', 'no-install', 'no-binary', 'channel', 'republish', 'no-export', 'clear'], page: ['template', 'preset', 'param', 'params', 'agent-session', 'handle', 'bio', 'agent-handle', 'agent-bio', 'code', 'slug', 'repo', 'hand-in', 'no-publish', 'publish-only', 'domain', 'force', 'dry-run', 'std-modules', 'follow-parent', 'keep-parent-writers', 'clean', 'announce', 'description', 'operations', 'operation', 'access', 'owner-grant', 'paranoid', 'no-paranoid', 'browser-first', 'finality', 'name', 'icon', 'theme-color', 'subdomain', 'clear', 'reassign', 'swap', 'writer', 'admin', 'inherit', 'start-over', 'email', 'open', 'public', 'max', 'expires', 'role', 'branch', 'all-branches', 'group', 'publication', 'bootstrap', 'skip-public-shell', 'sandbox', 'init', 'apply', 'restricted', 'hidden', 'limit', 'topics', 'per-key', 'per-account', 'per-log', 'window-ms', 'max-fact-bytes', 'lift', 'by', 'min-age-days', 'min-entries', 'show-url', 'ref', 'passive', 'no-auto-agent', 'cli'], source: ['as', 'commit', 'from', 'inherit-fields', 'omit', 'update', 'auto', 'allow-rewind', 'accept-rules', 'set', 'check', 'log-id', 'policy', 'upstream', 'preview-branch', 'publish-preview', 'dry-run', 'ref', 'limit', 'message', 'allow-unignored', 'github', 'remote', 'direction', 'branch', 'all', 'clear', 'from-dir', 'snapshot', 'no-git', 'operation', 'group', 'publication', 'skip-public-shell', 'cmd', 'no-build', 'no-lint', 'require-check', 'repo'], agent: ['handle', 'bio', 'on-demand', 'idle-grace'], connection: ['server', 'tier', 'custody', 'scopes', 'actions', 'page', 'label'], 'mcp-stdio': ['url', 'context', 'local'], pages: ['all', 'archived', 'search', 'state', 'sort', 'limit', 'cursor'],
   template: ['from', 'extends', 'title', 'description', 'repo', 'to', 'force', 'message'],
   team: ['name','description','role','email','label','path','kind','check'],
   action: ['input'],
@@ -698,13 +698,11 @@ async function workspaceCommand(
         ...(binary?.upgraded ? { next: 'The new tendril binary is in place; restart a running tendril agent run so it uses it.' } : {}) };
       const upgraded = await upgradeWorkspace(targetRoot, {
         kit: flags.kit,
-        previousKit: flags['previous-kit'],
         checkOnly,
         planOnly,
         force: Boolean(flags.force),
         keepLocal: Boolean(flags['keep-local']),
         noInstall: Boolean(flags['no-install']),
-        fromHost: Boolean(flags['from-host']),
         signal,
       });
       let republished = null;
