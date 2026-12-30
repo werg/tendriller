@@ -76,7 +76,7 @@ import { MAX_LINE, NO_SHELL } from './mcp-commands';
 import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
 import { readBrowserErrors, readPeople, readReleases } from './mcp-page-reads';
 import { checkPageSource, readPageSource } from './shell/page-check';
-import { buildRelease, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack } from './shell/page-publish';
+import { buildRelease, pageHearing, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack } from './shell/page-publish';
 import { publishingHost, readConfiguration, releaseUrl, requirePublishingAllowed } from './publishing-host';
 import { templateFiles } from '../../contract/page-template.ts';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
@@ -995,11 +995,16 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       requirePublishing(app, branch);
       return { source: await readPageSource(hostedSource(app), ref ?? (branch === 'main' ? undefined : branch)), base: releaseBase(app) };
     }));
+    const passive = params.passive === true, first = base.first && branch === 'main';
+    if (first && !passive && !(caps.read && principal.scopes.includes('applications:read'))) {
+      throw new HttpError(409, 'page_listener_unavailable', 'Nothing was published: this connection may not read pages, so it would not hear what people write on this one. Connect it with the right to read, or publish with passive if nobody should answer.');
+    }
+    const hearing = first ? pageHearing(t.tid, passive ? null : (await startOwnerWait(t, {})).after) : null;
     const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), publisher: conn.public_key, linkKey: new URL(t.mainPageUrl()).pathname.split('/')[2] ?? '', identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base)).catch(error => { throw namedError(error); });
     if (!built.release) return json({ value: { ok: false, branch, commitSha: source.commitSha, problems: built.problems } });
     const published = await t.serializeMcp(() => hosted(({ app }) => publishRelease(app, built.release!, branch, host)));
     await serveSettledReleases(t);
-    return json({ value: { ok: true, branch, commitSha: source.commitSha, ...published, url: releaseUrl(t, branch, base.privateApp) } });
+    return json({ value: { ok: true, branch, commitSha: source.commitSha, ...published, url: releaseUrl(t, branch, base.privateApp), ...(hearing ? { listening: hearing } : {}) } });
   }
   if (method === SHELL_METHOD) {
     const keep = params.keep === true;
