@@ -181,7 +181,7 @@ export async function sharedOsImage(
       throw new Error(filling
         ? `OS_IMAGE_UNAVAILABLE: the host is still receiving its OS image after ${Math.round((Date.now() - started) / 1000)} s; run the setup again once it has it`
         : 'OS_IMAGE_UNAVAILABLE: this device has no OS image (@chronolog/wasm-os-nixpkgs) and the host holds none yet; '
-          + 'its operator fills it with `node scripts/fill-shared-images.mjs <service>` from a Tendriller checkout (local hosts do this when they start), '
+          + 'its operator fills it with `node scripts/fill-shared-images.ts <service>` from a Tendriller checkout (local hosts do this when they start), '
           + 'or install @chronolog/wasm-os-nixpkgs in this workspace');
     }
     if (Date.now() - shown >= 15_000 || shown === started) {

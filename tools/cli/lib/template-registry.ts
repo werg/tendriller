@@ -688,9 +688,6 @@ export async function findSessionInstance(root: string, sessionId: string): Prom
   return (await listInstances(root)).find(instance => instance.session?.id === sessionId) ?? null;
 }
 
-export const readPageManifest = (root: string, slug: string): Promise<PageManifest | null> =>
-  readJson(join(root, 'pages', slug, PAGE_MANIFEST_FILE), true) as Promise<PageManifest | null>;
-
 /**
  * Where a page's Node modules (agent, setup, build, publish) and source live:
  * its template's code folder for an instance, otherwise pages/<slug>/ itself (supporting

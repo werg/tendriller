@@ -2084,7 +2084,7 @@ const boot = async () => {
               applicationId: configuration?.applicationId ?? 'private-os',
               content: session?.content,
               query: (topic: Parameters<DesktopBranch['query']>[0], input: Parameters<DesktopBranch['query']>[1]) =>
-                (topic === 'source' || topic === 'source/desktop' || topic === '$publications') && session
+                (topic === 'source' || topic === '$publications') && session
                   ? session.query(topic, input)
                   : branch.query(topic, input),
             }) as unknown as ExplorerSession;

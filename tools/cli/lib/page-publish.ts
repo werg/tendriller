@@ -996,28 +996,6 @@ function publicationTarget(
   return { branch, group: rawGroup, mode: declaredMode, encrypted };
 }
 
-/** Build and publish a workspace page directly as a two-layer encrypted release. */
-export async function publishEncryptedWorkspacePage(
-  workspace: Workspace,
-  slug: string,
-  {
-    context,
-    plan,
-    session,
-    branch,
-    group,
-    skipPublicShell = false,
-    signal,
-  }: { context?: PageContext; plan?: BuildPlan; session?: PublishSession; branch?: string; group?: string; skipPublicShell?: boolean; signal?: AbortSignal } = {},
-) {
-  if (!session) throw failure('encrypted_publish_session_required', `Publishing ${slug} as an encrypted two-layer release requires an open Chronolog session.`);
-  const page = context ?? await workspace.pageContext(slug, { signal });
-  const selected = plan ?? await pageBuildPlan(workspace, slug, page);
-  const target = publicationTarget(selected, { branch, group, mode: 'encrypted' });
-  const privacy = await readSessionPrivacyMeta(session);
-  return publishEncryptedPlan(workspace, page, selected, { session, target, privacy, skipPublicShell });
-}
-
 /**
  * Attempt an ephemeral in-log page build inside the page's own Chronolog (`os/*` topic with
  * `/pkg/tendril-build`). Returns `null` when the session has no OS topic/builder installed

@@ -45,9 +45,9 @@ export function shouldUpdateMountedWindow(
       }
       return false;
     case 'file-explorer':
-      return has('vfs') || has('source') || has('source/desktop') || has('$publications');
+      return has('vfs') || has('source') || has('$publications');
     case 'live-preview':
-      return has('vfs') || has('source') || has('source/desktop');
+      return has('vfs') || has('source');
     case 'shared-browser':
       return has('browser');
     case 'gui':

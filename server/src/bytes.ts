@@ -15,14 +15,6 @@ export function blob(bytes: Uint8Array): ArrayBuffer {
 
 export const isHex32 = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
-/** Lowercase even-length hex to bytes, or null. */
-export function parseHexBytes(value: unknown, maxBytes: number): Uint8Array | null {
-  if (typeof value !== 'string' || value.length > maxBytes * 2 || !/^(?:[0-9a-f]{2})*$/u.test(value)) return null;
-  const out = new Uint8Array(value.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(value.slice(i * 2, i * 2 + 2), 16);
-  return out;
-}
-
 /**
  * The links of a canonical CAS node whose encoding hashes to `hash`, or null when the bytes are
  * not that node (a different hash, or not a node encoding). The shared image store checks every

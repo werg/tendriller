@@ -20,8 +20,6 @@ registerHooks({
     if (!sub) return next(specifier, context);
     const tsSource = sub[1] ? join(ROOT, 'session', sub[1].slice(1) + '.ts') : null;
     if (tsSource !== null && existsSync(tsSource)) return { url: pathToFileURL(tsSource).href, shortCircuit: true };
-    const mjsSource = sub[1] ? join(ROOT, 'session', sub[1].slice(1) + '.mjs') : null;
-    if (mjsSource !== null && existsSync(mjsSource)) return { url: pathToFileURL(mjsSource).href, shortCircuit: true };
     if (!existsSync(join(SDK, 'package.json'))) return next(specifier, context);
     sdkExports ??= (JSON.parse(readFileSync(join(SDK, 'package.json'), 'utf8')) as { exports: Record<string, ExportTarget> }).exports;
     const target = sdkExports['.' + (sub[1] ?? '')];

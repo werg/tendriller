@@ -101,14 +101,6 @@ export async function contextCommand([action = 'list', name]: string[], flags: F
   return { current: config.current, action, name };
 }
 
-export async function listDesktopContexts() {
-  const config = ((await read(contextFile())) as Contexts | undefined) ?? { current: null, targets: {} };
-  return {
-    current: config.current ?? null,
-    targets: Object.entries(config.targets ?? {}).map(([name, target]) => ({ name, ...target })),
-  };
-}
-
 /** Resolve either a direct HTTPS room URL or a saved URL-backed Desktop context name, or null. */
 export async function resolvePublicUrlTarget(ref: unknown) {
   if (typeof ref !== 'string') return null;

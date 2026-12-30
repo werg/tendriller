@@ -197,18 +197,15 @@ function tryWasmOsArtifact(wasmOsDir: string, name: string): string | null {
 
 const require = createRequire(import.meta.url);
 
-/** Resolve a module inside `@chronolog/wasm-os` across `dist/*.js` (0.16+) and `src/*.mjs` (0.15). */
+/** Resolve a module inside `@chronolog/wasm-os` (`dist/*.js`). */
 function wasmOsModulePath(dir: string, file: string): string | null {
   const stem = file.replace(/\.(?:m?js|ts)$/u, '');
-  for (const rel of [`dist/${stem}.js`, `dist/${stem}.mjs`, `src/${stem}.mjs`, `src/${stem}.js`]) {
-    const full = join(dir, rel);
-    if (existsSync(full)) return full;
-  }
-  return null;
+  const full = join(dir, 'dist', `${stem}.js`);
+  return existsSync(full) ? full : null;
 }
 
 /**
- * Locate the `@chronolog/wasm-os` package root (containing `dist/os.js` or `src/os.mjs` and `artifacts/`).
+ * Locate the `@chronolog/wasm-os` package root (containing `dist/os.js` and `artifacts/`).
  * Prefers explicit `TENDRIL_SANDBOX_ROOT`, then installed `@chronolog/wasm-os`, then bundled
  * `@tendriller/kit` / template fallback, then sibling `../chronolog-os/packages/wasm-os`.
  */
@@ -286,17 +283,11 @@ export async function ensureVfsDirs(
   );
   const missing = dirs.filter((_, i) => !stats[i]);
   if (missing.length === 0) return;
-  if (missing.length > 1 && typeof app.submit === 'function') {
-    const op = await app.submit({
-      operationId: `setup.dirs.${globalThis.crypto.randomUUID()}`,
-      updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
-    } as OsSubmission);
-    await op.materialized().catch(() => {});
-    return;
-  }
-  for (const path of missing) {
-    await (await app.write(vfsTopic, 'mkdir', { command: 'mkdir', arguments: { path } })).materialized().catch(() => {});
-  }
+  const op = await app.submit({
+    operationId: `setup.dirs.${globalThis.crypto.randomUUID()}`,
+    updates: missing.map(path => ({ topic: vfsTopic, command: 'mkdir', input: { command: 'mkdir', arguments: { path } } })),
+  } as OsSubmission);
+  await op.materialized().catch(() => {});
 }
 
 /**
@@ -312,21 +303,15 @@ export async function seedVfsFiles(
   );
   const missing = files.filter((_, i) => !stats[i]);
   if (missing.length === 0) return;
-  if (missing.length > 1 && typeof app.submit === 'function') {
-    const op = await app.submit({
-      operationId: `setup.seed.${globalThis.crypto.randomUUID()}`,
-      updates: missing.map(({ path, text, mediaType = 'text/plain' }) => ({
-        topic: vfsTopic,
-        command: 'writeFile',
-        input: { command: 'writeFile', arguments: { path, text, mediaType } },
-      })),
-    } as OsSubmission);
-    await op.materialized();
-    return;
-  }
-  for (const { path, text, mediaType = 'text/plain' } of missing) {
-    await (await app.write(vfsTopic, 'writeFile', { command: 'writeFile', arguments: { path, text, mediaType } })).materialized();
-  }
+  const op = await app.submit({
+    operationId: `setup.seed.${globalThis.crypto.randomUUID()}`,
+    updates: missing.map(({ path, text, mediaType = 'text/plain' }) => ({
+      topic: vfsTopic,
+      command: 'writeFile',
+      input: { command: 'writeFile', arguments: { path, text, mediaType } },
+    })),
+  } as OsSubmission);
+  await op.materialized();
 }
 
 /**
@@ -919,9 +904,8 @@ export async function provisionDeclarativeSandbox(
   const { jobDescriptors, osTopic } = os;
   const dirs = Array.isArray(spec.dirs) ? spec.dirs : ['/shared'];
   const files = Array.isArray(spec.seed) ? spec.seed : [];
-  const batchSeed = dirs.length + files.length > 0 && typeof app.submit === 'function';
-  // The drive can join the OS fact when no seed operation reads it before binding (the seed goes in
-  // with the packages). Preserve a page's configured policy and imports.
+  const hasSeed = dirs.length + files.length > 0;
+  // The drive can join the OS fact (the seed goes in with the packages). Preserve a page's configured policy and imports.
   const topicKey = (t: string | readonly string[]): string => (typeof t === 'string' ? t : (t[0] ?? ''));
   const pending = () => binds.filter(b => !bindings()?.has(topicKey(b.params.topic)));
   const bindRemaining = async (): Promise<void> => {
@@ -933,7 +917,7 @@ export async function provisionDeclarativeSandbox(
       if (bound.ok === false && entry) throw new Error(`${entry.code}:${entry.params.topic}:${bound.code ?? 'refused'}`);
     }
   };
-  const defer = binds.length > 0 && (bindings()?.has(drive) || batchSeed) && !bindings()?.has(osTopic(name));
+  const defer = binds.length > 0 && (bindings()?.has(drive) || hasSeed) && !bindings()?.has(osTopic(name));
   if (!defer) await bindRemaining();
 
   // 3. Seed starter directories and files on the VFS drive.
@@ -946,10 +930,6 @@ export async function provisionDeclarativeSandbox(
     const stats = await Promise.all(entries.map(({ arguments: { path } }) => app.query(drive, { query: 'stat', arguments: { path } })));
     return entries.flatMap((input, i) => stats[i] ? [] : [{ topic: drive, command: input.command, input }]);
   });
-  if (!batchSeed) {
-    await traceSpan('sandbox:dirs', () => ensureVfsDirs(app, dirs, { vfsTopic: drive }));
-    if (files.length) await traceSpan('sandbox:seed-files', () => seedVfsFiles(app, files, { vfsTopic: drive }));
-  }
 
   // Apply optional OS policy (`writes`, `env`, `maxFuel`, `network`) atomically if declared. A request goes out from the
   //    device that started the program; `network` says which sites it may use without a question there.
@@ -959,9 +939,7 @@ export async function provisionDeclarativeSandbox(
   const maxFuelLimit = spec.limits?.maxFuel;
   if (typeof maxFuelLimit === 'number' && Number.isSafeInteger(maxFuelLimit) && maxFuelLimit > 0) policy.maxFuel = maxFuelLimit;
   if (spec.network !== undefined) {
-    const networkModule = wasmOsModulePath(wasmOsDir, 'network');
-    if (!networkModule) throw new Error('SANDBOX_NETWORK_UNSUPPORTED: this version of @chronolog/wasm-os has no network setting');
-    const { networkAccess } = (await import(pathToFileURL(networkModule).href)) as typeof import('@chronolog/wasm-os/network');
+    const { networkAccess } = (await import(pathToFileURL(wasmOsModulePath(wasmOsDir, 'network')!).href)) as typeof import('@chronolog/wasm-os/network');
     policy.network = networkAccess(spec.network);
   }
 
@@ -1044,7 +1022,7 @@ export async function provisionDeclarativeSandbox(
   // Check paths after binding, immediately before submitting. Files,
   // package policy and registrations either all apply or all stay absent.
   const extra = setupUpdates?.(registeredApps);
-  const seed = batchSeed ? await seedUpdates() : [];
+  const seed = hasSeed ? await seedUpdates() : [];
   await commit({ updates: [...seed, ...(extra?.updates ?? [])], content: extra?.content });
 
   // 7. Let guests decide derivations when the spec says so (`derivationDeciders: { guests }`):

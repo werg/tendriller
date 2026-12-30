@@ -28,7 +28,7 @@ import { logBranchState, pageLogId } from "./log-service";
 import { firstLogRead } from "./log-edge";
 import { knownPageBuiltins, pageBuiltins } from "./log-builtins";
 import { sharedStaticOrigin } from "./urls";
-import { adoptableSharedFiles, isServicePrincipal, pageFileKey, releaseSharedFile, sharedFileKey, sharedFilesStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFiles, type FilePrincipal, type SharedFile } from "./shared-files";
+import { adoptableSharedFiles, isServicePrincipal, releaseSharedFile, sharedFileKey, sharedFilesStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFiles, type FilePrincipal, type SharedFile } from "./shared-files";
 
 function scanContent(body: ArrayBuffer): number {
   const text = new TextDecoder().decode(body.slice(0, 1024 * 1024));
@@ -128,10 +128,8 @@ export async function deleteUnreferencedContent(t: Tendril, hash: string, olderT
     if (!file) return 0;
     // On failure the reservation remains. Another upload or a later GC pass can
     // recover it without allowing a publication to refer to uncertain bytes. The host's copy
-    // goes when no other page refers to it; a copy of this page's own from before files were
-    // shared goes now.
+    // goes when no other page refers to it.
     await releaseSharedFile(t.env, t.tid, hash);
-    await t.env.FILES.delete(pageFileKey(t.tid, hash));
     writeStoredFile(t, "DELETE FROM stored_files WHERE hash=? AND status='deleting' RETURNING size, quota_exempt", [hash]);
     if (!file.quota_exempt) await t.releaseGlobalBytes(file.size);
     return file.size;
