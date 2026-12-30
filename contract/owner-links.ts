@@ -28,3 +28,12 @@ export function assertNoOwnerLinks<T>(
   visit(value, '');
   return value;
 }
+
+/** Refuse a release of which any file holds the page's link key, as the starter kit does (`refuseLinkKey`). */
+export function assertNoLinkKey(entries: Iterable<{ readonly path: string; readonly bytes: Uint8Array }>, linkKey: string): void {
+  if (linkKey.length < 8) return;
+  const latin1 = new TextDecoder('latin1');
+  for (const { path, bytes } of entries) {
+    if (latin1.decode(bytes).includes(linkKey)) throw Object.assign(new Error(`${path} contains the page's link key; a published release may name only the page's bare address.`), { code: 'public_owner_link' });
+  }
+}
