@@ -39,7 +39,7 @@ export type Key = string | null | undefined;
 
 export interface Guests {
   who?: string;
-  topics?: string[] | null;
+  topics?: readonly string[] | null;
   limits?: Partial<Record<keyof typeof DEFAULT_LIMITS, number>> | null;
 }
 
@@ -51,6 +51,7 @@ export interface Admission {
   canModerate?: boolean;
   phase?: string;
   access?: string;
+  /** The log's ban subjects: `pid:<key id>` for a device, `acct:<id>` for an account. */
   banned?: string[];
   members?: { self?: boolean; writer?: boolean; publicKey?: string }[];
   guests?: Guests | null;
@@ -109,7 +110,7 @@ export function roleOf({ admission, names }: { admission?: Admission | null; nam
   const banned = new Set(admission?.banned ?? []);
   const account = names?.account ?? null;
   const guests = admission?.guests ?? null;
-  if ((key && (banned.has(key) || banned.has(`pid:${key}`))) || (account && banned.has(`account:${account}`)))
+  if ((key && banned.has(`pid:${key}`)) || (account && banned.has(`acct:${account}`)))
     return { role: 'banned', label: 'Banned', tone: 'danger', why: 'An administrator of this page stopped this device or account from making changes. You can still watch.' };
   if (admission?.administrator)
     return { role: 'admin', label: 'Administrator', tone: 'accent', why: 'You administer this page: you decide who may use it.' };
@@ -172,7 +173,7 @@ export function rightsOf({ admission, names, watchOnly = [] }: { admission?: Adm
  */
 export function guestList({ people = [], admission, wm, procs }: { people?: { device: string; label?: string | null }[]; admission?: Admission | null; wm?: Wm; procs?: Record<string, Proc> | null } = {}) {
   const members = new Set((admission?.members ?? []).map(m => m.publicKey));
-  const banned = new Set(admission?.banned ?? []);
+  const banned = new Set((admission?.banned ?? []).flatMap(subject => (subject.startsWith('pid:') ? [subject.slice('pid:'.length)] : [])));
   const windows = Object.values(wm?.windows ?? {});
   const processes = Object.values(procs ?? {}).filter(p => p && p.status !== 'exited' && p.status !== 'killed');
   const out = new Map<string, Readonly<{
@@ -250,6 +251,14 @@ export function moderationRefusal(code: unknown): string | null {
   if (/\bquota\b/u.test(text)) return 'Too many changes this minute. Wait a moment and try again.';
   if (/AUTHORITY_UNAUTHORIZED|wm:admin_only|wm:kick_admin/u.test(text)) return 'Only an administrator of this page can do that.';
   return null;
+}
+
+/**
+ * The Ban button's `admission.ban` input. Where signed-in visitors are the ones who write (`write`,
+ * whose note below promises it), the ban covers the guest's account too, not only this browser.
+ */
+export function banInput(admission: Pick<Admission, 'access'>, guest: Pick<Guest, 'key'>) {
+  return { subject: guest.key, withAccount: admission.access === 'write' };
 }
 
 const ACCESS = [
@@ -396,7 +405,7 @@ function adminSections(ctx: ModerationContext, { admission, bindings, wm }: { ad
     const actions = g.banned
       ? [!admission.canModerate ? null : button('Unban', { size: 'sm', onClick: act('Unban', async () => { await call('admission.ban', { subject: g.key, banned: false }); return `${g.name} may use the page again.`; }, refresh) })]
       : [button('Kick', { size: 'sm', title: 'Close their windows and stop their programs. They can come back.', onClick: act('Kick', () => kick(ctx, g), refresh) }),
-        admission.canModerate ? button('Ban…', { size: 'sm', variant: 'danger', onClick: () => confirmBan(ctx, g, refresh) }) : null];
+        admission.canModerate ? button('Ban…', { size: 'sm', variant: 'danger', onClick: () => confirmBan(ctx, g, banInput(admission, g), refresh) }) : null];
     list.append(el('li', { class: 'mod-guest' },
       el('span', { class: 'mod-who' }, el('strong', { text: g.name }),
         el('small', { text: `Device ${g.fingerprint}${g.says ? ` · calls itself “${g.says}”` : ''}${facts ? ` · ${facts}` : ''}` })),
@@ -470,7 +479,7 @@ function adminSections(ctx: ModerationContext, { admission, bindings, wm }: { ad
   return sections;
 }
 
-function confirmBan(ctx: ModerationContext, guest: Guest, refresh: Refresh): void {
+function confirmBan(ctx: ModerationContext, guest: Guest, input: ReturnType<typeof banInput>, refresh: Refresh): void {
   const undo = el('select', { 'aria-label': 'Also undo their changes from' },
     el('option', { value: '', text: 'Keep their changes' }), ...UNDO.map(([value = '', text = '']) => el('option', { value, text: `Undo their changes from ${text}` })));
   undo.value = '600000';
@@ -485,13 +494,15 @@ function confirmBan(ctx: ModerationContext, guest: Guest, refresh: Refresh): voi
     if (choice !== 'ban') return;
     const span = undo.value;
     void act('Ban', async () => {
-      await ctx.session.extensions.call('admission.ban', [{ subject: guest.key }]);
+      const { accounts } = (await ctx.session.extensions.call('admission.ban', [input])) as { accounts: string[] };
       await kick(ctx, guest).catch(() => null);
-      if (span === '') return `${guest.name} is banned.`;
+      // A guest who changed nothing yet has told this page no account
+      const browserOnly = input.withAccount && accounts.length === 0 ? ' No signed-in change of theirs is known here, so only this browser is banned.' : '';
+      if (span === '') return `${guest.name} is banned.${browserOnly}`;
       const sinceMs = span === '0' ? 0 : Date.now() - Number(span);
       const undone = (await ctx.session.extensions.call('admission.withdraw', [{ by: guest.key, sinceMs }])) as { refused?: unknown[]; withdrawn?: number } | null | undefined;
       const refused = undone?.refused?.length ? ` ${undone.refused.length} later change${undone.refused.length === 1 ? '' : 's'} by others built on theirs and were refused.` : '';
-      return `${guest.name} is banned and ${undone?.withdrawn ?? 0} of their changes are undone.${refused}`;
+      return `${guest.name} is banned and ${undone?.withdrawn ?? 0} of their changes are undone.${refused}${browserOnly}`;
     }, refresh)();
   });
 }
