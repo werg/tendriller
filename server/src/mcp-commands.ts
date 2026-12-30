@@ -40,8 +40,10 @@ export interface CommandHost {
   schemaOf(tool: string): { readonly properties: object; readonly required?: readonly string[] } | null;
   /** Call a tool of the table; an error it answers is thrown. */
   call(tool: string, args: Record<string, unknown>): Promise<{ readonly value: unknown; readonly text: string | null }>;
-  /** Run a line in the shell of the page. */
-  shell(input: { readonly cmd: string; readonly cwd?: string | undefined; readonly stdin?: string | undefined; readonly keep: boolean }): Promise<ShellRun>;
+  /** Run a line in the shell of the page; null where this server runs none. */
+  readonly shell: ((input: { readonly cmd: string; readonly cwd?: string | undefined; readonly stdin?: string | undefined; readonly keep: boolean }) => Promise<ShellRun>) | null;
+  /** An error that stopped a line partway, in words the assistant may read. */
+  fault(error: unknown): string;
 }
 
 export interface CommandLineResult {
@@ -88,18 +90,31 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
     if (error instanceof ShellLineError) return { exitCode: 2, stdout: '', stderr: `${error.message}\n` };
     throw error;
   }
-  if (steps.length > STEP_LIMIT) return { exitCode: 2, stdout: '', stderr: `The line has ${steps.length} steps, and may have ${STEP_LIMIT}. Send it in parts.\n` };
+  const parts = steps.flatMap(step => step.parts);
+  // A pipe makes one step of any number of commands, so both are counted
+  const length = Math.max(steps.length, parts.filter(part => part.kind === 'tendril').length);
+  if (length > STEP_LIMIT) return { exitCode: 2, stdout: '', stderr: `The line has ${length} commands, and may have ${STEP_LIMIT}. Send it in parts.\n` };
+  const { shell } = host;
+  // Without a shell nothing says how a test before ||, `set -e` or `$x` comes out, so nothing of such a line runs
+  if (shell === null && parts.some(part => part.kind === 'shell' || part.words.some(({ text }) => text === null))) {
+    return { exitCode: 126, stdout: '', stderr: `${NO_SHELL} Nothing of this line was run. (needs_own_device)\n` };
+  }
   const files = new Set<string>(), several = steps.length > 1 || steps[0]!.parts.length > 1;
   let code = 0, stdout = '', stderr = '', folder = cwd, state = '', ended = false, unkept = false;
+  // Calls of the line that went through
+  let done = 0;
 
   const inShell = async (text: string, input: string | null, last: boolean, alone: boolean): Promise<Ran> => {
     const cmd = `${state}${state || code !== 0 ? `(exit ${code})\n` : ''}${several && !last ? tellState(text) : text}`;
     let ran: ShellRun;
-    try { ran = await host.shell({ cmd, cwd: folder, ...(input === null ? {} : { stdin: input }), keep: kind === 'change' }); }
+    try { ran = await shell!({ cmd, cwd: folder, ...(input === null ? {} : { stdin: input }), keep: kind === 'change' }); }
     catch (error) {
       stderr += `${refusal(error)}\n`;
+      // Nothing says how it would have ended, so nothing after it runs, whether for && or for ||
+      ended = true;
       return { code: 126, out: '', stopped: true };
     }
+    done++;
     if (ran.changes && !ran.kept) unkept = true;
     if (ran.kept) for (const file of ran.files) files.add(file);
     folder = ran.cwd;
@@ -126,9 +141,16 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
     let words = part.words.map(({ text }) => text ?? '');
     if (part.words.some(({ text }) => text === null)) {
       let ran: ShellRun;
-      try { ran = await host.shell({ cmd: `${state}printf '%s${RS}' ${part.words.map(({ raw }) => raw).join(' ')}`, cwd: folder, keep: false }); }
-      catch (error) { return { ...said(126, refusal(error)), stopped: true }; }
-      if (ran.exitCode !== 0) return said(ran.exitCode, ran.stderr.trimEnd());
+      try { ran = await shell!({ cmd: `${state}printf '%s${RS}' ${part.words.map(({ raw }) => raw).join(' ')}`, cwd: folder, keep: false }); }
+      catch (error) {
+        ended = true;
+        return { ...said(126, refusal(error)), stopped: true };
+      }
+      // A word the shell cannot say ends a shell's script too
+      if (ran.exitCode !== 0) {
+        ended = true;
+        return { ...said(ran.exitCode, ran.stderr.trimEnd()), stopped: true };
+      }
       stderr += ran.stderr;
       words = ran.stdout.split(RS).slice(0, -1);
     }
@@ -140,6 +162,7 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
         runs: RUNS[kind], schemaOf: tool => host.schemaOf(tool), newId: () => `mcp.${crypto.randomUUID()}`,
       });
       const { value, text } = await host.call(tool, args);
+      done++;
       return { code: 0, out: printed(value, text) };
     } catch (error) {
       if (error instanceof CommandError) return said(2, `tendril: ${error.message}`);
@@ -152,7 +175,19 @@ export async function runCommandLine(kind: CommandKind, { line, cwd, stdin }: { 
     if (when === 'ok' && code !== 0 || when === 'failed' && code === 0) continue;
     let piped: string | null = index === 0 ? stdin ?? null : null, exit = 0;
     for (const [at, part] of parts.entries()) {
-      const step = part.kind === 'tendril' ? await runTendril(part, piped) : await inShell(part.text, piped, index === steps.length - 1 && at === parts.length - 1, parts.length === 1);
+      let step: Ran;
+      try {
+        step = part.kind === 'tendril' ? await runTendril(part, piped) : await inShell(part.text, piped, index === steps.length - 1 && at === parts.length - 1, parts.length === 1);
+      } catch (error) {
+        // A limit of the connection or a fault is the whole answer only while nothing has run: after that the
+        // answer says what did, or a retry would do it all again
+        if (done === 0) throw error;
+        const name = part.kind === 'tendril' ? `tendril ${part.words.slice(0, 3).map(({ raw }) => raw).join(' ')}`.slice(0, 120) : 'a part for the shell';
+        stderr += `tendril: the line stopped at ${name}: ${host.fault(error)}\n${done} of its calls ran before that: do not send those again. The one it stopped at may have run too.\n`;
+        ended = true;
+        exit = 1;
+        break;
+      }
       piped = step.out;
       exit = step.code;
       if (step.stopped) break;
