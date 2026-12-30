@@ -152,8 +152,10 @@ async function batch(page: OpenPage, { commands, stopOnError }: Args) {
     try {
       const result = await write(page, 'call_application_command', command as string, input ?? null, operationId, authorTimeMs);
       const refused = (result.materialized as { outcome?: string } | null)?.outcome === 'rejected';
-      failed ||= refused;
-      results.push({ ok: !refused, operationId: result.operationId, command, result });
+      // One whose outcome is not known yet may be refused still, and the next would be written past it
+      const waits = stopOnError === true && result.materialized === null;
+      failed ||= refused || waits;
+      results.push({ ok: !refused && !waits, ...(waits ? { pending: true } : {}), operationId: result.operationId, command, result });
     } catch (error) {
       failed = true;
       results.push({ ok: false, operationId, command, error: { code: knownCode(error) ?? 'failed', message: (error as Error).message } });
