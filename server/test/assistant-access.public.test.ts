@@ -312,8 +312,19 @@ describe('a public page', () => {
     expect((await publish()).error).toContain('publish_not_ready');
     await openAgain();
 
+    // Whoever may open the page reads every file of it, so none may hold the owner's link
+    const key = await inDO(h.id, t => new URL(t.mainPageUrl()).pathname.split('/')[2]!);
+    await commit('leaks', 'main', { 'page.mjs': `export const mine = "/s/${key}/";` });
+    expect((await publish()).error).toContain('public_owner_link');
+    await commit('one');
+
     const first = await publish();
     expect(first.error).toBeNull();
+    // People may write from now on, so the first release says how to hear them, from before it was there
+    expect(first.value.listening).toMatchObject({ state: 'open', after: expect.any(String) });
+    await write(page, 'hello, shop');
+    const heard = await a.tool('wait_for_messages', { applicationId, after: (first.value.listening as { after: string }).after, timeoutSeconds: 5 });
+    expect(heard.value).toMatchObject({ status: 'activity', pageId: h.id });
     const url = await inDO(h.id, t => t.barePageUrl());
     expect(first.value).toMatchObject({ ok: true, url });
     await page.app.sync();
@@ -324,7 +335,9 @@ describe('a public page', () => {
 
     // The next release keeps what this one says, and visitors never get a branch that is not main
     await commit('two');
-    expect((await publish()).value).toMatchObject({ ok: true });
+    const second = await publish();
+    expect(second.value).toMatchObject({ ok: true });
+    expect(second.value).not.toHaveProperty('listening');
     await page.app.sync();
     expect(await said()).toMatchObject({ color: 'green' });
     const main = page.app.releases().main!.treeRoot;
@@ -457,9 +470,9 @@ describe('a private page that follows its owner’s Home', () => {
     expect((await a.tool('page_publish', { applicationId })).error).toContain('publish_not_ready');
     await home.home['homeAssistants.letIn']!();
 
-    const first = await a.tool('page_publish', { applicationId });
+    const first = await a.tool('page_publish', { applicationId, passive: true });
     expect(first.error).toBeNull();
-    expect(first.value).toMatchObject({ ok: true, branch: 'main', commitSha: one, url: expect.stringContaining(p.id) });
+    expect(first.value).toMatchObject({ ok: true, branch: 'main', commitSha: one, url: expect.stringContaining(p.id), listening: { state: 'opted-out' } });
     await page.app.sync();
     const now = () => readPrivateReleases(page.app).default!.branches.main!.current;
     expect(now().treeRoot).toBe(first.value.treeRoot);

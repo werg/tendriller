@@ -112,6 +112,9 @@ connection's raw read right, or raw write right to keep anything, as `page_vfs_r
   (`server/src/shell/page-publish.ts`), with the right that [an assistant that may change a page has](#security--key-custody-model).
   - `main` comes from the default source branch, so what that branch asks for before a merge holds for what visitors get.
     `tendril page publish preview` publishes the source branch `preview` beside it.
+  A release of which any file holds the page's own link is refused. The first release on `main` answers `listening`: the
+  service keeps what people write from before it, and `wait_for_messages` with its `after` misses none of that. Nothing
+  waits by itself. A connection that may not read pages is refused, unless it says with `--passive` that nobody answers.
   - `tendril page rollback` publishes an earlier release again: the one before the current one, or one that
     `tendril page releases` lists.
   - A changed program of a topic takes effect once the page's owner or an administrator has it open.
