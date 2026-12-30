@@ -9,7 +9,6 @@ import { linkBuiltPackages } from './lib/link-packages.ts';
 import './compile-program-sources.ts';
 // Build the application-neutral engine and its public SDK/runtime artifacts.
 import { build, transformSync, type BuildOptions, type Metafile, type Plugin } from 'esbuild';
-import { buildShellRunner } from './shell-programs.ts';
 import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.ts';
 import { groupChunks } from './lib/group-chunks.ts';
 import { appEntries, pageRoots } from './lib/page-roots.ts';
@@ -1410,6 +1409,8 @@ export async function buildAll(): Promise<void> {
     await buildEngine();
     if (runnerStale) {
       runnerStale = false;
+      // Reads templates with the SDK that this build has just written
+      const { buildShellRunner } = await import('./shell-programs.ts');
       await buildShellRunner(root, join(dist, 'shell')).catch(error => { runnerStale = true; throw error; });
     }
   }
