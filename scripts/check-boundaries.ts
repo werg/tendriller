@@ -79,7 +79,7 @@ const lowerLayers = new Map<string, RegExp>([
 ]);
 const importSpecifier = /(?:\bfrom|\bimport\s*\(|\bimport|\brequire\s*\()\s*["']([^"']+)["']/g;
 const hostedMcpImports = new Set([
-  'server/src/release-log.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-page-reads.ts', 'server/src/mcp-programs.ts',
+  'server/src/release-log.ts', 'server/src/quickjs.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-page-reads.ts', 'server/src/mcp-programs.ts',
   'server/src/mcp-public.ts',
   'server/src/mcp-events.ts',
   'server/src/mcp-log-session.ts',
@@ -104,8 +104,6 @@ const portablePeerSession = new Set([
 ]);
 // workerd compiles no wasm at run time: the Worker installs peer-session's one ML-DSA-65 module.
 const mldsa65Install = new Set(['@chronolog/peer-session/signing', '@chronolog/peer-session/log-service', '@chronolog/peer-session/mldsa65.wasm', '@chronolog/peer-session/rights.wasm', '@chronolog/peer-session/state-tree.wasm']);
-// The same for QuickJS: the Worker gives peer-session its static module.
-const quickJsInstall = new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/quickjs.wasm']);
 // Hosted `page_env`: Chronolog OS's portable planner and its catalogue format, never its Node modules
 // (the Worker bundle may name no `node:` module, checked below).
 const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
@@ -135,8 +133,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) {
         (rel === 'server/src/shell/runner.ts' && spec === '@chronolog/wasm-os-tools/tendril-build.wasm') ||
         // A shell command's answer, read back from the page's content
         (rel === 'server/src/shell/run.ts' && spec === '@chronolog/wasm-os/run-output') ||
-        (rel === 'server/src/mldsa65.ts' && mldsa65Install.has(spec)) ||
-        (rel === 'server/src/quickjs.ts' && quickJsInstall.has(spec));
+        (rel === 'server/src/mldsa65.ts' && mldsa65Install.has(spec));
       assert.ok((allowedChronolog || !application.test(spec)) && !tooling.test(spec), `${rel} imports application/tool implementation ${spec}`);
     }
   }
