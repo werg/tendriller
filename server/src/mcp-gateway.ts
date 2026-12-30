@@ -44,7 +44,7 @@ import { sha256Hex } from './ids';
 import { OWNED_WAIT_SCOPE, ownedPage, ownedWaitResult, requireOwnedPage } from './mcp-owned-wait';
 import { repeatable, toolListed, toolTitle, toolWithheld } from './mcp-tool-list';
 import { validateSchema } from '../../contract/index.ts';
-import { listConnected, MAY_USE, resolveConnection } from './assistant-access';
+import { connectedPage, listConnected, MAY_USE, resolveConnection } from './assistant-access';
 import { APP_ID, REQUEST_LIMIT, REQUEST_READ_MS, mcpOAuth, fields, requireScope, string, type McpPrincipal, type Rpc, UNPORTED_TOOLS } from './mcp-shared';
 import {
   clientOffersTasks, completedText, openWaitTask, pageLabel, signWaitTask, TASKS_EXTENSION, unknownTask,
@@ -61,6 +61,8 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
 import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
+import { COMMAND_TOOLS, MAX_LINE, runCommandLine } from './mcp-commands';
+import type { CommandKind } from '../../contract/tendril-commands.ts';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
 
 const PROTOCOL = '2025-11-25';
@@ -80,7 +82,17 @@ const tool = (name: string, description: string, scope: string | null, propertie
   scope,
 });
 
+const commandTool = (name: CommandKind, description: string) => tool(name, description, name === 'read' ? 'applications:read' : 'applications:write', {
+  command: { type: 'string', minLength: 1, maxLength: MAX_LINE, description: 'A line of shell, for example `rg -n total /src | head` or `tendril data query items | jq length`.' },
+  page: { type: 'string', pattern: '^[a-z2-7]{12}$', description: 'The page, by its id. Optional when one page is connected, or for a tendril command that needs none.' },
+  cwd: { type: 'string', minLength: 1, maxLength: 4096, description: 'The folder to run in: the `cwd` of the last result, to go on there.' },
+  stdin: { type: 'string', description: 'Text for the first command to read.' },
+}, ['command'], name === 'read');
+
 const tools = [
+  commandTool('read', 'Look at the pages of the account with a line of shell. Changes nothing. A page’s own shell has its files: /src (source), /mnt (shared drive), /db (data), /www (what is served); with ls, cat, rg, sed, jq, git, sqlite3 and pipes. `tendril` commands read the rest: pages, queries, SQL, events, chat, history. `tendril help` lists them.'),
+  commandTool('change', 'Change a page with a line of shell, and keep what it writes: edit files in /src or /mnt, commit, run a page command, post in its chat, make a page. `tendril help` lists the commands. Deleting pages and branches, and who gets in, is for the manage tool.'),
+  commandTool('manage', 'Run a tendril command that deletes something or decides who sees it: archive or delete a page, make one that anybody sees, choose, limit or delete a branch, drop a command the page stands at, run an account action. Some wait for the owner’s approval. `tendril help` lists them under manage.'),
   {
     ...tool('tendril_guide', 'Read Tendriller’s documentation on one topic: building a page, connecting one, its capabilities, pricing, security or troubleshooting. Returns the document’s text. Works before sign-in.', null,
       { topic: { type: 'string', enum: Object.keys(assistantGuides), default: 'start' } }, []),
@@ -574,7 +586,7 @@ const tools = [
 ];
 
 /** A tool hosted MCP refuses: it runs a program, or the page log does not offer what it needs yet. */
-function hostedToolUnported(name: string): boolean {
+export function hostedToolUnported(name: string): boolean {
   return Object.hasOwn(UNPORTED_TOOLS, name) || PROGRAM_TOOLS.has(name);
 }
 
@@ -595,6 +607,12 @@ function argumentIssues(name: unknown, args: unknown): string | null {
   if (!schema) return null;
   const issues = validateSchema(schema as Parameters<typeof validateSchema>[0], args ?? {}).slice(0, 5);
   return issues.length ? issues.map(({ path, message }) => `${path.replace(/^\$\.?/u, '') || 'arguments'}: ${message}`).join('; ') : null;
+}
+
+/** `error` of a call, with words where it has only a code. */
+function inWords(error: unknown, name: unknown, args: unknown): unknown {
+  if (error instanceof HttpError && error.message === error.code) error.message = argumentIssues(name, args) ?? REFUSALS[error.code] ?? error.message;
+  return error;
 }
 
 /** The hosted tool table (tests compare its source tools with the stdio server's). */
@@ -633,11 +651,16 @@ function extractQuotaFields(error: unknown): QuotaErrorFields {
   return out;
 }
 
-function failure(id: Rpc['id'], error: unknown, toolCall: boolean, modern: boolean) {
-  const expected = error instanceof HttpError;
-  const message = expected ? error.message : knownCode(error) === null
+/** What may be said of an error; one nobody expected is logged, and told by its reference. */
+function sayable(error: unknown, toolCall: boolean): string {
+  return error instanceof HttpError ? error.message : knownCode(error) === null
     ? `Application connection unavailable (reference ${logFault(error)})`
     : `Application connection unavailable${toolCall ? `: ${(error as Error).message}` : ''}`;
+}
+
+function failure(id: Rpc['id'], error: unknown, toolCall: boolean, modern: boolean) {
+  const expected = error instanceof HttpError;
+  const message = sayable(error, toolCall);
   const reason = expected ? error.code : 'mcp_unavailable';
   const quotaFields = extractQuotaFields(error);
   if (toolCall) return result(id, { ...(modern ? { resultType: 'complete' } : {}), ...toolResult({ code: reason, message, ...quotaFields }), isError: true });
@@ -694,6 +717,17 @@ async function pageMcpRequest(env: Env, pageId: string, req: Request, principal:
     throw new HttpError(response.status, err?.code ?? 'mcp_unavailable', err?.message, restExtra);
   }
   return body;
+}
+
+/** The page of a command tool's call: the one it names, or the only one connected; null where neither says. */
+async function commandPage(env: Env, principal: McpPrincipal, page: unknown): Promise<{ pageId: string; applicationId: string } | null> {
+  if (page === undefined) {
+    const { applications } = await listConnected(env, principal.account, principal.grant, null);
+    return applications.length === 1 ? applications[0]! : null;
+  }
+  const found = await connectedPage(env, principal.account, principal.grant, string(page, 12));
+  if (!found) throw new HttpError(404, 'application_not_connected', 'This assistant may not use that page, or there is no such page. `tendril page connected` lists the ones it may use. The owner connects others on the page itself, under Page options, Agents & MCP, or gives it all their pages at /oauth/connections.');
+  return found;
 }
 
 function parseCommandBatch(value: unknown) {
@@ -1131,8 +1165,8 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     });
     if (method === 'ping') return result(id, {});
     if (method === 'tools/list') {
-      // Tools that need a primitive the page log does not offer yet are not advertised
-      return complete({ tools: tools.filter(item => toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
+      // Tools that need a primitive the page log does not offer yet are not advertised, and the command tools not before this server runs a page's shell
+      return complete({ tools: tools.filter(item => !COMMAND_TOOLS.has(item.name) && toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
         .map(({ scope, ...item }) => item) });
     }
     if (method === 'resources/list') {
@@ -1166,24 +1200,32 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       const guide = await assistantGuide(env, config.issuer, guideTopic);
       return complete({ contents: [{ uri: guide.url, mimeType: 'text/markdown', text: guide.text }] });
     }
-    if (method === 'tools/call' && params.name === 'tendril_guide') {
-      fields(params, ['name', 'arguments'], ['name']);
-      const args = fields(params.arguments ?? {}, ['topic'], []);
-      return complete(toolResult(await assistantGuide(env, config.issuer, args.topic)));
-    }
-    if (method === 'tools/call' && params.name === 'get_broadcasts') {
-      fields(params, ['name', 'arguments'], ['name']);
-      const args = fields(params.arguments ?? {}, ['audience', 'since'], []);
-      const audience = typeof args.audience === 'string' ? args.audience : undefined;
-      if (audience !== undefined && !['agents', 'mcp', 'page_owners', 'page_all', 'dashboard'].includes(audience)) {
-        throw new HttpError(400, 'invalid_arguments', 'Invalid broadcast audience');
+    // The tools that work before sign-in, called by themselves or as a `tendril` command
+    const publicTool = async (params: Record<string, unknown>): Promise<Response | null> => {
+      if (params.name === 'tendril_guide') {
+        fields(params, ['name', 'arguments'], ['name']);
+        const args = fields(params.arguments ?? {}, ['topic'], []);
+        return complete(toolResult(await assistantGuide(env, config.issuer, args.topic)));
       }
-      const since = args.since === undefined ? 0 : Number(args.since);
-      if (!Number.isSafeInteger(since) || since < 0) throw new HttpError(400, 'invalid_arguments', 'since must be a non-negative integer');
-      const feed = await listActiveBroadcasts(env, audience ? { audience: audience as 'agents' | 'mcp' | 'page_owners' | 'page_all' | 'dashboard', since } : { audiences: ['mcp', 'agents'], since });
-      const releaseChannel = await channelNotices(env, audience ? [audience] : ['mcp', 'agents']).catch(() => null);
-      return complete(toolResult({ scope: 'host-local', issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq,
-        broadcasts: feed.broadcasts, ...(releaseChannel ? { releaseChannel } : {}) }));
+      if (params.name === 'get_broadcasts') {
+        fields(params, ['name', 'arguments'], ['name']);
+        const args = fields(params.arguments ?? {}, ['audience', 'since'], []);
+        const audience = typeof args.audience === 'string' ? args.audience : undefined;
+        if (audience !== undefined && !['agents', 'mcp', 'page_owners', 'page_all', 'dashboard'].includes(audience)) {
+          throw new HttpError(400, 'invalid_arguments', 'Invalid broadcast audience');
+        }
+        const since = args.since === undefined ? 0 : Number(args.since);
+        if (!Number.isSafeInteger(since) || since < 0) throw new HttpError(400, 'invalid_arguments', 'since must be a non-negative integer');
+        const feed = await listActiveBroadcasts(env, audience ? { audience: audience as 'agents' | 'mcp' | 'page_owners' | 'page_all' | 'dashboard', since } : { audiences: ['mcp', 'agents'], since });
+        const releaseChannel = await channelNotices(env, audience ? [audience] : ['mcp', 'agents']).catch(() => null);
+        return complete(toolResult({ scope: 'host-local', issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq,
+          broadcasts: feed.broadcasts, ...(releaseChannel ? { releaseChannel } : {}) }));
+      }
+      return null;
+    };
+    if (publicGuideCall) {
+      const answer = await publicTool(params);
+      if (answer) return answer;
     }
     if (!principal) return challenge();
 
@@ -1211,7 +1253,37 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       return result(id, method === 'tasks/get' ? await pollWaitTask(env, req, principal, task) : await cancelWaitTask(env, req, principal, task));
     }
 
-    if (method === 'tools/call') {
+    const who = principal;
+    /** Run a line for one of the command tools. */
+    const commandLine = async (kind: CommandKind, args: Record<string, unknown>): Promise<Response> => {
+      const line = string(args.command, MAX_LINE);
+      const page = await commandPage(env, who, args.page);
+      const ran = await runCommandLine(kind, { line, ...(args.cwd === undefined ? {} : { cwd: string(args.cwd, 4096) }), ...(typeof args.stdin === 'string' ? { stdin: args.stdin } : {}) }, {
+        page,
+        schemaOf: name => {
+          const item = tools.find(at => at.name === name);
+          return item && !hostedToolUnported(name) && !toolWithheld(name, who.client) ? item.inputSchema : null;
+        },
+        call: async (name, given) => {
+          await admitMcpGrant(env, who.grant);
+          let response: Response;
+          try { response = await callTool({ name, arguments: given }); }
+          catch (error) { throw inWords(error, name, given); }
+          const { result: answer } = await response.json<{ result: { structuredContent?: unknown; content: Array<{ text: string }> } }>();
+          const said = answer.content[0]?.text ?? '';
+          if (answer.structuredContent === undefined) return { value: parseJson(said), text: null };
+          return { value: answer.structuredContent, text: said === JSON.stringify(answer.structuredContent) ? null : said };
+        },
+        shell: null,
+        fault: error => error instanceof HttpError ? `${sayable(inWords(error, null, null), true)} (${error.code})` : sayable(error, true),
+      });
+      return complete({ ...toolResult(ran, modern, [ran.stdout, ran.stderr, ran.exitCode === 0 ? '' : `exit ${ran.exitCode}\n`].filter(Boolean).join('') || '(no output)\n'), isError: ran.exitCode !== 0 && ran.stdout === '' && ran.stderr !== '' });
+    };
+
+    /** Answer one tool call: the client's, or one that a line of a command tool makes. */
+    const callTool = async (params: Record<string, unknown>): Promise<Response> => {
+      const open = await publicTool(params);
+      if (open) return open;
       fields(params, ['name', 'arguments'], ['name']);
       const selected = tools.find(candidate => candidate.name === params.name);
       if (!selected) throw new HttpError(404, 'unknown_tool', `There is no tool named ${String(params.name).slice(0, 64)}. tools/list has the current ones.`);
@@ -1219,6 +1291,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       if (withheld) throw new HttpError(404, 'unknown_tool', withheld);
       if (selected.scope) requireScope(principal, selected.scope);
       const args = fields(params.arguments ?? {}, Object.keys(selected.inputSchema.properties), selected.inputSchema.required);
+      if (COMMAND_TOOLS.has(selected.name)) return commandLine(selected.name as CommandKind, args);
       if (selected.name === 'register_agent') {
         return complete(toolResult(await registerAccountAgent(env, principal.account, args.handle, args.publicKey, args.wrapKey, args.bio)));
       }
@@ -1460,14 +1533,12 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         return complete(toolResult(clean, modern, _text));
       }
       return complete(toolResult(value, modern));
-    }
+    };
+    if (method === 'tools/call') return await callTool(params);
 
     throw new HttpError(404, 'method_not_found', 'Unknown MCP method', { rpcCode: -32601 });
   } catch (error) {
-    if (method === 'tools/call' && error instanceof HttpError && error.message === error.code) {
-      const issues = isPlainObject(message.params) ? argumentIssues(message.params.name, message.params.arguments) : null;
-      error.message = issues ?? REFUSALS[error.code] ?? error.message;
-    }
+    if (method === 'tools/call' && isPlainObject(message.params)) inWords(error, message.params.name, message.params.arguments);
     return failure(id, error, method === 'tools/call' && !(error instanceof HttpError && error.extra?.rpcCode === -32602), modern);
   }
 }
