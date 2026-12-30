@@ -17,7 +17,7 @@ import type { LogApplicationSession, LogOperation } from '@chronolog/peer-sessio
 import type { BytesStore } from '@chronolog/peer-session';
 import { readHistoryEvents } from '../../contract/history-events.ts';
 import { activeGrant } from './accounts/oauth-data';
-import { forgetConnection, noteAssistantChoice, pageAssistants, requireAssistantPageRoom } from './assistant-access';
+import { assistantLogAccounts, forgetConnection, noteAssistantChoice, pageAssistants, requireAssistantPageRoom } from './assistant-access';
 import { allows, type PagePrincipal } from './access';
 import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, validAgentBio, validAgentHandle } from './agent-grants';
@@ -26,7 +26,8 @@ import { HttpError, isPlainObject, json, readJson } from './http';
 import { unbase64url } from './mcp-crypto';
 import type { UpstreamContext } from '../../contract/source-upstreams.ts';
 import { withHostedUpstreams } from './source-upstreams';
-import { hostedReducerSandbox, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession } from './mcp-log-session';
+import { startHostedPageLog } from './hosted-page-log';
+import { hostedReducerSandbox, NO_LOG, publishAgentPresence, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
 import { computerRoute, computerRoutes, hostedComputerTools, missingFileApproval, rawAccessAllowed, validComputerInput, writtenFiles } from './mcp-computer';
 import { checkReducerModule, runSourceTool, sourceTool } from '../../contract/source-tools.ts';
 import { allPublic, readersOf } from '../../contract/topic-readers.ts';
@@ -35,6 +36,7 @@ import { createSourceRepo, readSourceTreeText } from '../../contract/source.ts';
 import { putContentBatch, sourceContentOptions, type ContentBatchItem } from '../../contract/content-batch.ts';
 import {
   discoverLogTools,
+  findOsTopic,
 } from '../../contract/sandbox-tools.ts';
 import {
   dispatchSandboxMcpTool,
@@ -43,7 +45,7 @@ import {
 } from '../../contract/sandbox-mcp.ts';
 import { changeEventSubscription } from './mcp-events';
 import { mcpOAuth, REQUEST_LIMIT, requireScope, string, UNPORTED_TOOLS, type McpPrincipal } from './mcp-shared';
-import { pageLogId, pageLogParanoid } from './log-service';
+import { heldSignals, pageLogId, pageLogParanoid, serveSettledReleases } from './log-service';
 import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
@@ -68,7 +70,16 @@ import {
 } from '../../contract/agent-listen.ts';
 import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
+import { exportQueries } from '../../contract/page-export.ts';
 import { parsePresenceArgs, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
+import { MAX_LINE, NO_SHELL } from './mcp-commands';
+import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
+import { readBrowserErrors, readPeople, readReleases } from './mcp-page-reads';
+import { checkPageSource, readPageSource } from './shell/page-check';
+import { buildRelease, pageHearing, publicationBranch, publishRelease, releaseBase, requirePublishing, rollBack } from './shell/page-publish';
+import { publishingHost, readConfiguration, releaseUrl, requirePublishingAllowed } from './publishing-host';
+import { templateFiles } from '../../contract/page-template.ts';
+import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
 import { fault, knownCode } from './mcp-errors';
 import { hostedCallError, namedError, onlyHere, programToolError, readsBehind } from './mcp-programs';
 
@@ -332,10 +343,12 @@ function runSandbox(t: Tendril, app: LogApplicationSession, method: string, args
   return dispatchSandboxMcpTool(app, method, args, { deviceKey, envKit: async () => hostedPageEnvKit(t.env) });
 }
 
+const hostedSource = (app: LogApplicationSession) => createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]);
+
 /** A tool of the page's own source repository; commits carry `author`. */
 async function runSource(t: Tendril, app: LogApplicationSession, method: string, args: Record<string, unknown>, author: { name: string; email: string }, watchdogMs: number) {
   try {
-    const runTool = (upstreams?: UpstreamContext) => runSourceTool(method, createSourceRepo(hostedSourceSession(app) as unknown as Parameters<typeof createSourceRepo>[0]), args, {
+    const runTool = (upstreams?: UpstreamContext) => runSourceTool(method, hostedSource(app), args, {
       ...(upstreams ? { upstreams } : {}),
       author: { ...author, timestampSec: Math.floor(Date.now() / 1000), tzOffset: '+0000' },
       // Loaded as the page log runs programs, in a sandbox over the Worker's static modules
@@ -389,6 +402,12 @@ function notLetIn(t: Tendril, app: LogApplicationSession): string | null {
   const groups = app.session.authority?.latest().registers.groups;
   if (!app.status.awaitingKeys || !groups?.size || [...groups].some(([group, { currentEpoch }]) => app.session.getGroupKey(group, currentEpoch) !== null)) return null;
   return 'The assistant waits for the keys of this page. A device of its owner hands them over while the page is open there; then try again.';
+}
+
+/** The `tendril.json` of a commit's `patch`, if it has one that reads. */
+function committedManifest(patch: unknown): Record<string, unknown> | null {
+  const text = isPlainObject(patch) ? patch['tendril.json'] : null;
+  try { const read: unknown = JSON.parse(String(text)); return isPlainObject(read) ? read : null; } catch { return null; }
 }
 
 async function settleWithin(op: LogOperation, ms: number) {
@@ -596,10 +615,13 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     t.ctx.waitUntil(recordAccountUsage(t.env, principal.account, { mcpCalls: 1 }, t.now(), { mcpComplimentary }));
   };
 
+  /** The files that this call commits as the page's source. */
+  let committed: unknown = params.patch;
   const definition = pageDefinition(t) as ApplicationDefinition | null;
   /** Run `work` with this connection's session on the page log, bound to the page's definition. */
-  const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>): Promise<T> => {
-    if (pageLogId(t) === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
+  const hosted = <T>(work: (ctx: { app: LogApplicationSession; bound: Bound | null; store: BytesStore }) => Promise<T>, programs = false, held: HeldSignals | null = null): Promise<T> => {
+    const starts = pageLogId(t) === null && (method === 'source_commit' || method === 'page_start');
+    if (pageLogId(t) === null && !starts) throw new HttpError(409, 'application_uninitialized', NO_LOG);
     const ensureCurrent = () => {
       const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
         'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', conn.grant_id);
@@ -624,7 +646,8 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       }
       if (outside) throw new HttpError(409, 'page_not_open_yet', outside);
       try { return await work({ app, bound, store }); } catch (error) { throw hostedCallError(app, error); }
-    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs }).catch(error => { throw namedError(error); });
+    }, { ensureCurrent, storeRoom: bytes => requireMcpStoreRoom(t, bytes), watchdogMs: ent.quotas.mcpSandboxTimeoutMs, programs, held,
+      ...(starts ? { start: async (identity, accountId) => startHostedPageLog(t, identity, accountId, { manifest: committedManifest(committed), assistants: await assistantLogAccounts(t) }) } : {}) }).catch(error => { throw namedError(error); });
   };
 
   if (method === 'agents_list') {
@@ -882,6 +905,125 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     return json({ value: { ...posted.value, _listen: { ...preCursor, baselineKey: posted.postFeedKey, sentSummary } } });
   }
 
+  if (method === 'page_people' || method === 'page_releases') {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    requireRawAccess('read');
+    meterCall();
+    const branch = params.branch === undefined ? 'main' : string(params.branch, 128);
+    return json({ value: await t.serializeMcp(() => hosted<unknown>(async ({ app }) => method === 'page_people' ? readPeople(app, conn.public_key, new Map(pageAgents(t).agents.map(({ id, handle }) => [id, `@${handle}`]))) : readReleases(app, branch))) });
+  }
+  if (method === 'page_errors') {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    requireRawAccess('read');
+    meterCall();
+    let listening = (_reports: number): void => {};
+    const reports = new Promise<number>(resolve => { listening = resolve; });
+    return json({ value: await t.serializeMcp(() => hosted(({ app }) => readBrowserErrors(app, t.tid, reports), false, async signerId => {
+      const held = await heldSignals(t, signerId, PAGE_ERROR_SIGNAL_TOPIC);
+      listening(held.signals.length);
+      return held;
+    })) });
+  }
+  if (method === 'page_signal') {
+    await checkGrant('applications:write');
+    if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+    requireRawAccess('write');
+    meterCall();
+    const topic = string(params.topic, 64), ttlMs = params.ttlMs as number | undefined;
+    if (params.message === undefined) throw new HttpError(400, 'invalid_arguments', 'Give the message, as JSON.');
+    await t.serializeMcp(() => hosted(({ app }) => app.signals.send(topic, params.message, ttlMs === undefined ? {} : { ttlMs })));
+    return json({ value: { sent: true, topic, kept: false } });
+  }
+  if (method === 'page_check') {
+    await checkGrant('applications:read');
+    if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+    requireRawAccess('read');
+    const runner = t.env.SHELL_RUNNER;
+    if (!runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+    meterCall();
+    const ref = params.ref === undefined ? undefined : string(params.ref, 256);
+    const source = await t.serializeMcp(() => hosted(({ app }) => readPageSource(hostedSource(app), ref)));
+    return json({ value: await checkPageSource(runner, source) });
+  }
+  if (method === 'page_start') {
+    await checkGrant('applications:write');
+    await requireWritesOpen(t.env);
+    if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+    requireRawAccess('write');
+    if (!t.env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+    meterCall();
+    const name = string(params.template, 64), templates = await t.env.SHELL_RUNNER.templates(), template = templates.find(at => at.name === name);
+    if (!template) throw new HttpError(404, 'template_unknown', `There is no template ${name} here. There are: ${templates.map(at => at.name).join(', ')}. The CLI has more.`);
+    const settings = params.params ?? {};
+    if (!isPlainObject(settings)) throw new HttpError(400, 'bad_request', 'params is an object of the template’s settings.');
+    let patch: Record<string, string>;
+    try { patch = templateFiles(template, settings, t.db.get<string>('name', '') ?? '', new Date(t.now()).toISOString()); }
+    catch (error) { throw new HttpError(400, 'template_param_invalid', error instanceof Error ? error.message : String(error)); }
+    committed = patch;
+    const author = { name: conn.handle || 'Tendriller MCP', email: `${conn.handle || 'mcp'}@tendriller.local` };
+    const value = await t.serializeMcp(() => hosted(async ({ app }) => {
+      const { refs } = await runSource(t, app, 'source_refs', {}, author, ent.quotas.mcpSandboxTimeoutMs) as { readonly refs: readonly unknown[] };
+      if (refs.length > 0) throw new HttpError(409, 'page_has_source', 'This page has a source already, and a template would replace it. Make another page to start from the template.');
+      return runSource(t, app, 'source_commit', { patch, ref: 'refs/heads/main', message: `Start from the ${name} template`, operationId: crypto.randomUUID() }, author, ent.quotas.mcpSandboxTimeoutMs);
+    }));
+    return json({ value: { template: name, files: Object.keys(patch), ...value as object } });
+  }
+  if (method === 'page_publish' || method === 'page_rollback') {
+    await checkGrant('applications:write');
+    await requireWritesOpen(t.env);
+    if (!caps.write) throw new HttpError(403, 'write_not_permitted');
+    requireRawAccess('write');
+    await requirePublishingAllowed(t.env, principal.grant);
+    const runner = t.env.SHELL_RUNNER;
+    if (method === 'page_publish' && !runner) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+    meterCall();
+    const branch = publicationBranch(params.branch === undefined ? 'main' : string(params.branch, 48));
+    const host = publishingHost(t, principal.account);
+    if (method === 'page_rollback') {
+      const revision = params.revision;
+      if (revision !== undefined && (!Number.isSafeInteger(revision) || (revision as number) < 1)) throw new HttpError(400, 'bad_request', 'A release is named by its number: see tendril page releases.');
+      const { back, privateApp } = await t.serializeMcp(() => hosted(async ({ app }) => ({ back: await rollBack(app, branch, revision as number | undefined, host), privateApp: !allPublic(app.genesis) })));
+      await serveSettledReleases(t);
+      return json({ value: { ...back, url: releaseUrl(t, branch, privateApp) } });
+    }
+    const ref = params.ref === undefined ? undefined : string(params.ref, 256);
+    // What people get by the page's own address is what its source branch holds, where that asks for a review too
+    if (ref !== undefined && branch === 'main') throw new HttpError(400, 'publish_ref_invalid', 'main is published from the default source branch: commit or merge there first. To try another commit, publish it on another branch, such as preview.');
+    const { source, base } = await t.serializeMcp(() => hosted(async ({ app }) => {
+      requirePublishing(app, branch);
+      return { source: await readPageSource(hostedSource(app), ref ?? (branch === 'main' ? undefined : branch)), base: releaseBase(app) };
+    }));
+    const passive = params.passive === true, first = base.first && branch === 'main';
+    if (first && !passive && !(caps.read && principal.scopes.includes('applications:read'))) {
+      throw new HttpError(409, 'page_listener_unavailable', 'Nothing was published: this connection may not read pages, so it would not hear what people write on this one. Connect it with the right to read, or publish with passive if nobody should answer.');
+    }
+    const hearing = first ? pageHearing(t.tid, passive ? null : (await startOwnerWait(t, {})).after) : null;
+    const built = await buildRelease(runner!, source, { name: String(t.db.get<string>('name', '') ?? ''), publisher: conn.public_key, linkKey: new URL(t.mainPageUrl()).pathname.split('/')[2] ?? '', identity: { applicationId, page_url: t.barePageUrl(), serviceOrigin: publicBase(t.env), pageId: t.tid } }, base, await readConfiguration(t, base)).catch(error => { throw namedError(error); });
+    if (!built.release) return json({ value: { ok: false, branch, commitSha: source.commitSha, problems: built.problems } });
+    const published = await t.serializeMcp(() => hosted(({ app }) => publishRelease(app, built.release!, branch, host)));
+    await serveSettledReleases(t);
+    return json({ value: { ok: true, branch, commitSha: source.commitSha, ...published, url: releaseUrl(t, branch, base.privateApp), ...(hearing ? { listening: hearing } : {}) } });
+  }
+  if (method === SHELL_METHOD) {
+    const keep = params.keep === true;
+    await checkGrant(keep ? 'applications:write' : 'applications:read');
+    if (keep) await requireWritesOpen(t.env);
+    if (!(keep ? caps.write : caps.read)) throw new HttpError(403, keep ? 'write_not_permitted' : 'read_not_permitted');
+    requireRawAccess(keep ? 'write' : 'read');
+    if (!t.env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+    meterCall();
+    return t.serializeMcp(() => hosted(async ({ app }) => {
+      const topic = await findOsTopic(app as unknown as Parameters<typeof findOsTopic>[0]);
+      if (topic === null) throw new HttpError(409, 'no_shell', NO_SHELL_ON_PAGE);
+      return json({ value: await runPageShell(app, {
+        topic, keep, timeoutMs: SHELL_TIMEOUT_MS, cmd: string(params.cmd, MAX_LINE * 2),
+        ...(params.cwd === undefined ? {} : { cwd: string(params.cwd, 4096) }),
+        ...(typeof params.stdin === 'string' ? { stdin: params.stdin } : {}),
+      }) });
+    }, true));
+  }
   if (PROGRAM_TOOLS.has(method)) {
     await checkGrant('applications:read');
     requireRawAccess('read');
@@ -957,6 +1099,29 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         throw new HttpError(403, 'operation_not_approved');
       }
       return hosted(async ({ bound }) => json({ value: await runQuery(bound, definition, queryName, computer, params) }));
+    }
+
+    if (method === 'page_export') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      const readable = Object.entries(definition?.queries ?? {}).filter(([name]) => !caps.queries || caps.queries.includes(name));
+      return hosted(async ({ bound }) => json({ value: bound ? await exportQueries(bound as never, { queries: Object.fromEntries(readable) }) : { queries: {}, skipped: {} } }));
+    }
+    if (method === 'page_simulate') {
+      await checkGrant('applications:read');
+      if (!caps.read) throw new HttpError(403, 'read_not_permitted');
+      meterCall();
+      const commandName = string(params.command, 128), route = Object.hasOwn(definition?.commands ?? {}, commandName) ? definition!.commands[commandName]! : null;
+      if (caps.commands && !caps.commands.includes(commandName)) throw new HttpError(403, 'operation_not_approved');
+      if (!route) throw new HttpError(404, 'command_not_found', `Unknown command "${commandName}".`);
+      if (params.states === true) requireRawAccess('read');
+      return hosted(async ({ app }) => {
+        try {
+          const { outcomes, states } = await app.simulate({ updates: [applicationCommand(route, params.input ?? null)], ...(params.states === true ? { states: [route.topic] } : {}) });
+          return json({ value: { command: commandName, accepted: outcomes.length > 0 && outcomes.every(item => item.outcome === 'accepted'), outcomes, ...(params.states === true ? { states } : {}) } });
+        } catch (error) { throw mapApplicationError(error, 'command', commandName); }
+      });
     }
 
     if (method === 'call_application_command' || computer?.kind === 'command') {

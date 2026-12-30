@@ -10,7 +10,7 @@
  */
 import { runPageCompiler } from './page-compiler.ts';
 import { preparePublication, publicationType } from './publication.ts';
-import { defaultRuntimeImportmap } from './sandbox-package.ts';
+import { defaultRuntimeImportmap, interpolateHtml, sortJsonKeys } from './sandbox-package.ts';
 import { generatedPageWorker, SANDBOX_BUILD_PROTOCOL } from './sandbox-tools.ts';
 import type { SandboxBuildReport, SandboxBuildResult } from './sandbox-tools-types.d.mts';
 import { kitImportProblem } from './sdk-importmap.ts';
@@ -32,6 +32,14 @@ export interface PageBuild {
   readonly built: SandboxBuildResult | null;
 }
 
+export interface PageBuildOptions {
+  readonly importmap?: ReturnType<typeof defaultRuntimeImportmap>;
+  /** The release's `configuration.json`. */
+  readonly configuration?: Readonly<Record<string, unknown>>;
+  readonly pageName?: string;
+  readonly params?: Record<string, unknown>;
+}
+
 interface SourceImport { readonly source: string; readonly line?: number; readonly typeOnly?: boolean }
 interface AstReport {
   readonly ok?: boolean;
@@ -43,7 +51,7 @@ interface LintFile {
   readonly violations?: readonly { readonly line?: number; readonly column?: number; readonly code?: string; readonly message?: string }[];
 }
 
-const PAGE = '/mnt/page', OUT = '/mnt/dist', IMPORTMAP = '/mnt/importmap.json';
+const PAGE = '/mnt/page', OUT = '/mnt/dist', IMPORTMAP = '/mnt/importmap.json', CONFIG = '/mnt/config.json';
 const SCRIPT = /\.(?:m?[jt]s|[jt]sx)$/u;
 const encoder = new TextEncoder(), decoder = new TextDecoder();
 
@@ -65,12 +73,13 @@ function relativeTo(from: string, spec: string): string | null {
 /**
  * Compile the page whose source is `files` (paths relative to its folder, upstreams already
  * composed) with `compiler`, the `tendril-build` module. `importmap`: where the page finds
- * Tendriller's own modules. Never throws for a page that is wrong.
+ * Tendriller's own modules. `configuration` and the `{{places}}` of its document (`pageName`, `params`) are what a
+ * release says of the page itself; a check needs none. Never throws for a page that is wrong.
  */
 export async function buildPageFiles(
   compiler: WebAssembly.Module,
   files: ReadonlyMap<string, Uint8Array>,
-  { importmap = defaultRuntimeImportmap() }: { readonly importmap?: ReturnType<typeof defaultRuntimeImportmap> } = {},
+  { importmap = defaultRuntimeImportmap(), configuration, pageName = '', params = {} }: PageBuildOptions = {},
 ): Promise<PageBuild> {
   const started = Date.now();
   const failed = (problems: readonly PageBuildProblem[]): PageBuild => ({ ok: false, problems, built: null });
@@ -86,6 +95,7 @@ export async function buildPageFiles(
   const worker = generatedPageWorker(path => files.has(path), manifest?.worker);
   if (worker !== null) staged.set(`${PAGE}/worker.mjs`, encoder.encode(worker));
   staged.set(IMPORTMAP, encoder.encode(JSON.stringify(importmap)));
+  if (configuration) staged.set(CONFIG, encoder.encode(JSON.stringify(sortJsonKeys(configuration))));
 
   // Read every script first: a syntax error is named by file and line
   const problems: PageBuildProblem[] = [];
@@ -100,7 +110,7 @@ export async function buildPageFiles(
 
   const domain = files.has('domain.mjs') ? [`--lint`, `${PAGE}/domain.mjs`] : [];
   const run = await runPageCompiler(compiler, {
-    argv: ['tendril-build', 'page', PAGE, '--out', OUT, '--minify', ...domain, '--importmap', IMPORTMAP],
+    argv: ['tendril-build', 'page', PAGE, '--out', OUT, '--minify', ...domain, ...(configuration ? ['--config', CONFIG] : []), '--importmap', IMPORTMAP],
     files: staged,
   });
   const report = parse<SandboxBuildReport & { readonly lint?: { readonly files?: readonly LintFile[] } }>(run.stdout);
@@ -117,7 +127,7 @@ export async function buildPageFiles(
   const entries: { path: string; bytes: Uint8Array; type: string }[] = [];
   for (const path of Object.keys(report.files).sort()) {
     const bytes = run.files.get(`${OUT}/${path}`);
-    if (bytes) entries.push({ path, bytes, type: publicationType(path) });
+    if (bytes) entries.push({ path, bytes: configuration && path === (report.html ?? 'index.html') ? encoder.encode(interpolateHtml(decoder.decode(bytes), params, pageName)) : bytes, type: publicationType(path) });
     else problems.push({ path, code: 'build_failed', message: 'The compiler reported this file and did not write it.' });
   }
   const written = new Set(entries.map(entry => entry.path));

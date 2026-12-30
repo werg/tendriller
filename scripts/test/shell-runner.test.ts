@@ -1,0 +1,219 @@
+// The page's own shell in the shell runner Worker, asked by a session in another Worker as the
+// engine asks it (server/src/shell). Both run in workerd, which compiles no WebAssembly at run time.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { test } from 'node:test';
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
+import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
+import { templateFiles, type PageTemplate } from '../../contract/page-template.ts';
+import { build } from '../lib/esbuild.ts';
+import { noContinuationCompiler } from '../lib/no-compiler.ts';
+import { packedEngineModules } from '../packed-engine-modules.ts';
+import { buildShellRunner, MAX_MEMORY_BYTES, PROGRAMS } from '../shell-programs.ts';
+import { tempDir } from './helpers/temp-dir.ts';
+
+const root = resolve(import.meta.dirname, '../..');
+
+/** Two pages with an OS each, whose sessions run nothing themselves. */
+const ENGINE = `
+import './server/src/mldsa65.ts';
+import './server/src/quickjs.ts';
+import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
+import { MemoryBytesStore, seedStandardModules } from '@chronolog/peer-session/kernel';
+import { createBuiltinRuntime, createLog, createLogIdentity, LogApplicationSession, LogService, sqliteProvider } from '@chronolog/peer-session/log-service';
+import { createOsFromBytes } from '@chronolog/wasm-os/browser';
+import { putBlobDag } from '@chronolog/peer-session/kernel';
+import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chronolog/wasm-os/dist/wasi-package.js';
+import { checkPageSource } from './server/src/shell/page-check.ts';
+import { runPageShell } from './server/src/shell/run.ts';
+import { shellRunLane } from './server/src/shell/lane.ts';
+
+const bytesOf = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));
+async function page(env, bytes, tools, image, lanes, name) {
+  // Another version of the shell: the same one with an empty custom section
+  const shellWasmBytes = name === 'old' ? Uint8Array.from([...bytes, 0, 1, 0]) : bytes;
+  const lane = shellRunLane(env.SHELL_RUNNER);
+  const host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() }), owner = createLogIdentity();
+  const genesis = await createLog(host, { creator: owner, creatorAccountId: 'owner' });
+  const builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })], prefetch: false });
+  const open = () => LogApplicationSession.open({ genesis, identity: owner, host, store: new MemoryBytesStore(), syncIntervalMs: 0, builtins, prefetch: false,
+    derive: { policy: { mode: 'trust', trustedSigners: '*', threshold: 1 }, runLane: lane } });
+  const app = await open();
+  lanes.push(lane);
+  await app.sync();
+  const std = await seedStandardModules(app.cas);
+  await app.session.bindTopic({ topic: 'vfs', module: std['chronolog/vfs'], imports: std, config: { takesFrom: ['os/*', 'procs', 'procs/*', 'proc-tree/*'], clockBehindMs: 86_400_000 } });
+  const packages = {};
+  for (const text of image.builds) await putBlobDag(app.cas, bytesOf(text), 'public');
+  for (const [tool, text] of Object.entries(tools)) {
+    const wasmBytes = bytesOf(text), limits = { maxMemoryBytes: ${MAX_MEMORY_BYTES} };
+    packages[tool] = (await putWasiToolPackage(app.cas, { name: tool, version: '1', wasmBytes, limits, builds: await pinnedWasiToolBuilds(image.index, wasmBytes, limits) })).ref;
+  }
+  await createOsFromBytes(app, { name: 'dev', drive: 'vfs', shellWasmBytes, packages });
+  return { app, open };
+}
+export default {
+  async fetch(request, env) {
+    const { shell, tools, image, runs, source, release, list } = await request.json();
+    if (list) return Response.json(await env.SHELL_RUNNER.templates());
+    if (release) {
+      const { ok, built } = await env.SHELL_RUNNER.build(new Map(Object.entries(source).map(([path, text]) => [path, new TextEncoder().encode(text)])), release);
+      return Response.json({ ok, files: Object.fromEntries((built?.entries ?? []).map(({ path, bytes }) => [path, new TextDecoder().decode(bytes)])) });
+    }
+    if (source) return Response.json(await checkPageSource(env.SHELL_RUNNER, { commitSha: 'c', files: new Map(Object.entries(source).map(([path, text]) => [path, new TextEncoder().encode(text)])) }));
+    const bytes = bytesOf(shell), pages = {}, lanes = [];
+    const answers = [];
+    for (const together of runs) answers.push(...await Promise.all(together.map(async ([name, cmd, options]) => {
+      const at = await (pages[name] ??= page(env, bytes, tools, image, lanes, name));
+      // As the engine does for each call: a new session, which has only what the log gives it
+      if (options?.anew) { await at.app.close(); at.app = await at.open(); await at.app.sync(); }
+      const app = at.app;
+      try { return await runPageShell(app, { topic: 'os/dev', cmd, keep: true, timeoutMs: 20_000, ...options }); }
+      catch (error) { return { error: String(error?.message ?? error), code: error?.code ?? null, stops: app.session.interruptedFolds.size }; }
+    })));
+    for (const at of Object.values(pages)) await (await at).app.close();
+    for (const lane of lanes) lane.close();
+    return Response.json(answers);
+  },
+};
+`;
+
+interface PageCheck { ok: boolean; problems: { path: string; line?: number; code: string }[]; files?: { path: string }[] }
+interface Answer { exitCode?: number; stdout?: string; stderr?: string; cwd?: string; changes?: boolean; files?: string[]; kept?: boolean; error?: string; code?: string | null; stops?: number }
+
+test('the runner has the programs of the image that a page gets, with their limits', () => {
+  const { packages } = JSON.parse(readFileSync(join(root, 'node_modules/@chronolog/wasm-os-nixpkgs/preinstalled.json'), 'utf8')) as {
+    packages: { commands: { name: string; sha256: string; limits?: { maxMemoryBytes?: number } }[] }[] };
+  const commands = packages.flatMap(at => at.commands);
+  for (const [name, path] of Object.entries(PROGRAMS)) {
+    if (!path.includes('wasm-os-nixpkgs')) continue;
+    const command = commands.find(at => at.name === name);
+    assert.equal(command?.sha256, createHash('sha256').update(readFileSync(join(root, 'node_modules', path))).digest('hex'), name);
+    assert.equal(command?.limits?.maxMemoryBytes ?? MAX_MEMORY_BYTES, MAX_MEMORY_BYTES, name);
+  }
+});
+
+test('a page\'s shell runs in the runner Worker, for each page apart', { timeout: 240_000 }, async t => {
+  const directory = tempDir(t, 'shell-runner-'), runner = join(directory, 'runner'), out = join(directory, 'engine');
+  const assets = await buildShellRunner(root, runner);
+  const entry = join(root, `.workerd-shell-entry-${process.pid}.mjs`), wasm = new Set<string>();
+  await writeFile(entry, ENGINE);
+  try {
+    await build({
+      entryPoints: [entry], outfile: join(out, 'worker.mjs'), bundle: true, platform: 'browser',
+      conditions: ['workerd', 'worker', 'browser', 'import', 'default'], format: 'esm', target: 'es2022', external: ['cloudflare:workers', 'node:*'], logLevel: 'error',
+      plugins: [createWorkerdWasmPlugin({ outDir: out, rootDir: root, onAsset: asset => wasm.add(asset) }), noContinuationCompiler],
+    });
+  } finally { await rm(entry, { force: true }); }
+  await writeFile(join(out, 'wasm-assets.json'), JSON.stringify([...wasm].sort()));
+  const compatibility = { compatibilityDate: '2026-11-01', compatibilityFlags: ['nodejs_compat'] };
+  const host = new Miniflare({ ...convertV4MiniflareOptions({ workers: [
+    { name: 'engine', ...await packedEngineModules(out), ...compatibility, serviceBindings: { SHELL_RUNNER: { name: 'runner', entrypoint: 'ShellRunner' } } },
+    { name: 'runner', modulesRoot: runner, ...compatibility, modules: [
+      { type: 'ESModule', path: join(runner, 'worker.mjs') },
+      ...assets.wasm.map(name => ({ type: 'CompiledWasm' as const, path: join(runner, name) })),
+      ...assets.data.map(name => ({ type: 'Data' as const, path: join(runner, name) })),
+    ] },
+  ] }), resourceTmpPath: join(directory, 'tmp'), enableDevRegistry: false, logRequests: false });
+  t.after(() => host.dispose());
+  const shell = readFileSync(join(root, 'node_modules/@chronolog/wasm-os/artifacts/chronolog-shell.wasm')).toString('base64');
+  // The programs that stand beside the shell in a page's image, as packages of its OS
+  const tools = Object.fromEntries(Object.entries(PROGRAMS).filter(([name]) => name !== 'sh').map(([name, path]) => [name, readFileSync(join(root, 'node_modules', path)).toString('base64')]));
+  // jq, rg and fd come with the build that the image made of them, which is another than the runner's
+  const nix = join(root, 'node_modules/@chronolog/wasm-os-nixpkgs'), index = JSON.parse(readFileSync(join(nix, 'tool-builds.json'), 'utf8')) as { programs: Record<string, { tool: string; root: string }> };
+  const pinned = Object.values(index.programs).filter(({ tool }) => Object.hasOwn(tools, tool));
+  assert.deepEqual(pinned.map(({ tool }) => tool).sort(), ['fd', 'jq', 'rg']);
+  const image = { index, builds: pinned.map(({ root: hash }) => readFileSync(join(nix, 'artifacts/tool-builds', `${hash}.wasm`)).toString('base64')) };
+  const ask = async (...runs: (readonly [page: string, cmd: string, options?: object])[][]): Promise<Answer[]> =>
+    await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ shell, tools, image, runs }) })).json() as Answer[];
+
+  // Pipes, a file that stays, git, a subshell in the background
+  const ran = (stdout: string, rest: Partial<Answer> = {}): Answer => ({ exitCode: 0, stdout, stderr: '', cwd: '/mnt', changes: false, files: [], kept: false, ...rest });
+  const [files, ...others] = await ask(
+    [['a', "printf 'a\\nb\\n' > /mnt/x.txt; grep -n b /mnt/x.txt | sed s/b/c/"]],
+    [['a', 'cat /mnt/x.txt | wc -l']],
+    [['a', 'for i in 1 2 3; do (echo $i &) ; done; wait']],
+    [['a', 'exit 3']],
+    [['a', 'cat', { stdin: 'given' }]],
+    [['a', 'mkdir -p /mnt/r && cd /mnt/r && git init -q . && echo a > a && git add a && git -c user.name=x -c user.email=x@x commit -qm m && git log --oneline | wc -l']],
+    [['a', 'cat a && pwd', { cwd: '/mnt/r' }]],
+    // Only looked at: nothing stays
+    [['a', 'echo no > /mnt/no.txt && cat /mnt/no.txt', { keep: false }]],
+    [['a', 'ls /mnt']],
+    [['a', "echo '{\"a\":[1,2]}' | jq -c .a; rg -c b /mnt/x.txt; fd x.txt /mnt"]],
+    // Each of the image's own programs, found as the page finds it
+    [['a', `cd /tmp; printf 'b\\na\\n' > f; for p in ${Object.keys(PROGRAMS).filter(name => name !== 'sh').join(' ')}; do case $(type $p) in *" is /pkg/$p") ;; *) echo "not /pkg: $p";; esac; done
+      grep -c a f; sed s/a/c/ f; awk 'END { print NR }' f; cp f g; echo c >> g; diff f g | tail -1; cmp f f && echo same; diff -u f g > p; patch -s f p; tail -1 f
+      tree -i --noreport . | head -2 | tail -1; gzip -k f && gzip -dc f.gz | wc -l; zip -q z.zip f && unzip -p z.zip | wc -l; base64 < f; xxd -p f; which awk`]],
+  );
+  assert.deepEqual(files, ran('2:c\n', { changes: true, files: ['/mnt/x.txt'], kept: true }));
+  const [lines, loop, exits, given, git, inside, looked, listed, programs, tour] = others;
+  assert.deepEqual([lines, loop, exits, given], [ran('2\n'), ran('1\n2\n3\n'), ran('', { exitCode: 3 }), ran('given')]);
+  assert.deepEqual([git?.stdout, git?.stderr, git?.kept, git?.cwd], ['1\n', '', true, '/mnt/r']);
+  assert.equal(inside?.stdout, 'a\n/mnt/r\n');
+  assert.deepEqual(looked, ran('no\n', { changes: true, files: ['/mnt/no.txt'] }));
+  assert.equal(listed?.stdout, 'r\nx.txt\n');
+  assert.deepEqual(programs, ran('[1,2]\n1\n/mnt/x.txt\n'));
+
+  assert.deepEqual([tour?.stdout, tour?.stderr], ['1\nb\nc\n2\n> c\nsame\nc\nf\n3\n3\nYgphCmMK\n620a610a630a\n/pkg/awk\n', '']);
+
+  // What a line leaves is there for the next, whose session is a new one: also what is long to fetch
+  const [, small, large] = await ask(
+    [['a', 'echo kept > /mnt/k.txt; git init -q /mnt/r; head -c 3000000 /dev/zero | tr "\\0" x > /mnt/big.txt']],
+    [['a', 'cat /mnt/k.txt; wc -c < /mnt/big.txt; echo more >> /mnt/k.txt', { anew: true }]],
+    [['a', 'cat /mnt/k.txt; ls /mnt', { anew: true }]],
+  );
+  assert.deepEqual([small?.stdout, small?.files], ['kept\n3000000\n', ['/mnt/k.txt']], JSON.stringify(small));
+  assert.equal(large?.stdout, 'kept\nmore\nbig.txt\nk.txt\nr\n', JSON.stringify(large));
+
+  // Another page sees nothing of it, one after the other and at the same time
+  const [, other, first, second] = await ask(
+    [['a', 'echo secret-of-a > /mnt/s.txt; cat /mnt/s.txt; export S=secret-of-a']],
+    [['b', 'cat /mnt/s.txt; ls /mnt /tmp; env']],
+    [['a', 'cat /mnt/s.txt'], ['b', 'ls /mnt | wc -l']],
+  );
+  assert.equal(JSON.stringify(other).includes('secret-of-a'), false, JSON.stringify(other));
+  assert.deepEqual([first?.stdout, second?.stdout], ['secret-of-a\n', '0\n']);
+
+  // What the runner cannot finish says so, nothing of it stays on the page, and others go on: more memory than one
+  // program may have, and a page whose shell is another version than the runner's
+  const [hog, beside, after, old, later] = await ask(
+    [['a', 'awk \'BEGIN { x = "abcdefgh"; for (i = 0; i < 23; i++) x = x x; print length(x) }\' > /mnt/big.txt'], ['b', 'echo beside']],
+    [['a', 'echo after > /mnt/after.txt; ls /mnt']],
+    [['old', 'echo a > /mnt/a']],
+    [['old', 'echo a > /mnt/a']],
+  );
+  assert.deepEqual([hog?.code, hog?.stops], ['needs_own_device', 0], JSON.stringify(hog));
+  assert.match(hog?.error ?? '', /more memory.*tendril os exec.*Nothing was changed/u);
+  assert.equal(beside?.stdout, 'beside\n');
+  assert.equal(after?.stdout, 'after.txt\n', JSON.stringify(after));
+  for (const answer of [old, later]) {
+    assert.deepEqual([answer?.code, answer?.stops], ['needs_own_device', 0], JSON.stringify(answer));
+    assert.match(answer?.error ?? '', /opening the page once in a browser/u);
+  }
+
+  // The same Worker builds a page from its source
+  const check = async (source: Record<string, string>) => await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ source }) })).json() as PageCheck;
+  const source = {
+    'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'demo', entry: 'page.ts', html: 'index.html' }),
+    'index.html': '<!doctype html><title>Demo</title><script type="module" src="./page.mjs"></script>', 'page.ts': 'const said: string = "hi";\ndocument.title = said;\n',
+  };
+  const good = await check(source);
+  assert.deepEqual([good.ok, good.problems, good.files?.map(({ path }) => path).includes('page.mjs')], [true, [], true], JSON.stringify(good));
+  // A release says what the page is
+  const released = await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ source: { ...source, 'index.html': source['index.html'].replace('Demo', '{{title}}') }, release: { configuration: { pageId: 'p1' }, pageName: 'Shop' } }) })).json() as { ok: boolean; files: Record<string, string> };
+  assert.deepEqual([released.ok, released.files['configuration.json'], /<title>Shop<\/title>/u.test(released.files['index.html'] ?? '')], [true, '{"pageId":"p1"}', true], JSON.stringify(released).slice(0, 2000));
+  const bad = await check({ ...source, 'page.ts': 'const said = ;\n' });
+  assert.deepEqual([bad.ok, bad.problems.map(({ path, line, code }) => [path, line, code])], [false, [['page.ts', 1, 'syntax_error']]]);
+
+  // It has the templates that a page can start from, and each builds as it is
+  const templates = await (await host.dispatchFetch('http://engine/', { method: 'POST', body: JSON.stringify({ list: true }) })).json() as PageTemplate[];
+  assert.deepEqual(templates.map(({ name }) => name), ['notes', 'session']);
+  for (const template of templates) {
+    const { ok, problems } = await check(templateFiles(template, {}, 'My page', '2026-12-29T00:00:00.000Z'));
+    assert.deepEqual([ok, problems], [true, []], template.name);
+  }
+});

@@ -11,7 +11,7 @@ import { normalizeSelector } from '@tendriller/core/log-groups';
 import { refusalReport } from '@tendriller/core/refused-writes';
 import type { AttachedSession } from './agent.ts';
 import type { Flags as CommandOptions } from './args.ts';
-import { defaultQueryInput, describeQueries } from './page-export.ts';
+import { defaultQueryInput, describeQueries } from '@tendriller/core/page-export';
 
 export interface KeyGroup {
   id?: string;

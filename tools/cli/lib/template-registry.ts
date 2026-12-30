@@ -19,27 +19,18 @@ import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { PublicBranding } from '@tendriller/core/sandbox-build';
 import type { OpenLogPageOptions } from '@tendriller/core/log-page';
+import { coerceParam, INSTANCE_FORMAT, templateParams } from '@tendriller/core/page-template';
+import type { ParamSpec, TemplateParams } from '@tendriller/core/page-template';
 import { resolveEntryFile } from './page-config.ts';
+
+export { fillPattern, INSTANCE_FORMAT } from '@tendriller/core/page-template';
+export type { ParamSpec, TemplateParams } from '@tendriller/core/page-template';
 
 export const TEMPLATE_FILE = 'template.json';
 export const INSTANCE_FILE = 'instance.json';
 export const PAGE_MANIFEST_FILE = 'tendril.json';
 export const TEMPLATE_FORMAT = 'tendriller-template/v1';
-export const INSTANCE_FORMAT = 'tendriller-page-instance/v1';
 export const PAGE_MANIFEST_FORMAT = 'tendriller-page/v1';
-
-/** One template param as `template.json` declares it. */
-export interface ParamSpec {
-  type: 'string' | 'number' | 'boolean' | 'list';
-  default?: unknown;
-  description?: string;
-  required?: boolean;
-  enum?: unknown[];
-  maxLength?: number;
-}
-
-/** Resolved param values, by name. */
-export type TemplateParams = Record<string, unknown>;
 
 export interface PageDefaults {
   name?: string;
@@ -312,28 +303,6 @@ export function validateManifest(input: unknown, name: string): TemplateManifest
     ...(value.upstream !== undefined ? { upstream: value.upstream } : {}),
   };
   return manifest;
-}
-
-function coerceParam(key: string, spec: ParamSpec, raw: unknown, where = 'param'): unknown {
-  const bad = () => failure('template_param_invalid', `${where}: ${key} must be a ${spec.type}${spec.enum ? ` (${spec.enum.join(', ')})` : ''}.`);
-  let value: unknown = raw;
-  if (spec.type === 'string') {
-    if (typeof value !== 'string') throw bad();
-    if (value.length > (spec.maxLength ?? 2000)) throw failure('template_param_invalid', `${where}: ${key} is longer than ${spec.maxLength ?? 2000} characters.`);
-    if (spec.enum && !spec.enum.includes(value)) throw bad();
-  } else if (spec.type === 'number') {
-    value = typeof value === 'string' && value.trim() ? Number(value) : value;
-    if (typeof value !== 'number' || !Number.isFinite(value)) throw bad();
-  } else if (spec.type === 'boolean') {
-    if (typeof value === 'string') value = /^(1|true|yes|on)$/iu.test(value) ? true : /^(0|false|no|off)$/iu.test(value) ? false : value;
-    if (typeof value !== 'boolean') throw bad();
-  } else {
-    value = typeof value === 'string' ? value.split(',').map(item => item.trim()).filter(Boolean) : value;
-    if (!Array.isArray(value) || value.length > 64 || value.some(item => typeof item !== 'string' || item.length > 200)) throw bad();
-    const allowed = spec.enum;
-    if (allowed && value.some(item => !allowed.includes(item))) throw bad();
-  }
-  return value;
 }
 
 export const REPO_TEMPLATES_SUBDIR = join('.tendriller', 'templates');
@@ -644,18 +613,7 @@ async function filesUnder(base: string, prefix = ''): Promise<string[]> {
 }
 
 /** Defaults, then `raw` (strings from --param k=v or JSON values); unknown and missing required params fail. */
-export function resolveParams(template: Template, raw: Record<string, unknown> = {}): TemplateParams {
-  const specs = template.manifest.params;
-  const unknown = Object.keys(raw).filter(key => !Object.hasOwn(specs, key));
-  if (unknown.length) throw failure('template_param_unknown', `Template ${template.name} has no param ${unknown.join(', ')}. It takes: ${Object.keys(specs).join(', ') || 'none'}.`);
-  const params: TemplateParams = {};
-  for (const [key, spec] of Object.entries(specs)) {
-    if (Object.hasOwn(raw, key)) params[key] = coerceParam(key, spec, raw[key]);
-    else if (spec.default !== undefined) params[key] = structuredClone(spec.default);
-    else if (spec.required) throw failure('template_param_missing', `Template ${template.name} needs --param ${key}=… (${spec.description ?? spec.type}).`);
-  }
-  return params;
-}
+export const resolveParams = (template: Template, raw: Record<string, unknown> = {}): TemplateParams => templateParams(template.name, template.manifest.params, raw);
 
 /** `--param k=v` (repeatable) and `--params JSON` as one raw object. */
 export function rawParams(flags: { params?: string; param?: string | string[] }): Record<string, unknown> {
@@ -673,13 +631,6 @@ export function rawParams(flags: { params?: string; param?: string | string[] })
   }
   return raw;
 }
-
-/** Replace `{{param}}` in a page-name pattern (plain text). */
-export const fillPattern = (pattern: unknown, params: TemplateParams): string =>
-  String(pattern).replace(/\{\{\s*([A-Za-z0-9_]+)\s*\}\}/gu, (_match, key: string) => {
-    const value = params[key];
-    return value === undefined ? '' : Array.isArray(value) ? value.join(', ') : String(value);
-  }).trim();
 
 export const slugify = (text: string): string =>
   String(text).normalize('NFKD').replace(/[̀-ͯ]/gu, '').toLowerCase()

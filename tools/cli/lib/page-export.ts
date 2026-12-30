@@ -5,28 +5,11 @@
 import { randomBytes } from 'node:crypto';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { exportQueries } from '@tendriller/core/page-export';
 import { attachPage } from './agent.ts';
 import type { Workspace } from './workspace.ts';
 
 export const PAGE_EXPORT_FORMAT = 'tendriller-page-export/v1';
-
-/** A query's input schema, as far as choosing its default input reads it. */
-export interface QuerySchema {
-  type?: unknown;
-  required?: unknown;
-}
-
-/** What a query entry of a session's description says. */
-export interface QueryEntry {
-  name?: unknown;
-  inputSchema?: unknown;
-  input?: unknown;
-}
-
-export interface QueryDescriptor {
-  name: string;
-  inputSchema: unknown;
-}
 
 /** The attached page, as far as an export reads it. */
 export interface ExportAttachment {
@@ -45,43 +28,6 @@ export type ExportValueSummary =
   | { kind: 'array'; count: number }
   | { kind: 'object'; keys: number; fields: Record<string, unknown> }
   | { kind: string };
-
-/** Extract normalized query descriptors `{ name, inputSchema }` from `session.describe()`. */
-export function describeQueries(value: unknown): QueryDescriptor[] {
-  const description = value as { queries?: unknown; definition?: { queries?: unknown } } | null | undefined;
-  const raw: unknown = description?.queries ?? description?.definition?.queries ?? [];
-  if (Array.isArray(raw)) {
-    return raw
-      .map((q: string | QueryEntry | null | undefined): QueryDescriptor => (typeof q === 'string'
-        ? { name: q, inputSchema: null }
-        : { name: q?.name as string, inputSchema: q?.inputSchema ?? q?.input ?? null }))
-      .filter(q => typeof q.name === 'string' && q.name.length > 0);
-  }
-  if (raw && typeof raw === 'object') {
-    return Object.entries(raw)
-      .map(([name, spec]) => {
-        const entry = spec as QueryEntry | null | undefined;
-        return { name, inputSchema: entry?.inputSchema ?? entry?.input ?? null };
-      })
-      .filter(q => typeof q.name === 'string' && q.name.length > 0);
-  }
-  return [];
-}
-
-/** Choose the default input (`null` vs `{}`) for a zero-arg query invocation based on its schema. */
-export function defaultQueryInput(value: unknown): null | Record<string, never> | undefined {
-  if (!value || typeof value !== 'object') return null;
-  const inputSchema = value as QuerySchema;
-  const t = inputSchema.type;
-  if (t === 'null') return null;
-  if (Array.isArray(t) && t.includes('null') && !t.includes('object')) return null;
-  if (t === 'object') {
-    const req = Array.isArray(inputSchema.required) ? inputSchema.required : [];
-    if (req.length > 0) return undefined; // requires explicit fields; cannot call zero-arg
-    return {};
-  }
-  return undefined;
-}
 
 /** Produce a non-sensitive shape/count summary of a query result value (never exposing record text). */
 export function summarizeExportValue(value: unknown): ExportValueSummary {
@@ -134,49 +80,11 @@ export async function exportPageData(
       version?: unknown;
       definition?: { id?: unknown; version?: unknown };
     } | null;
-    const queryList = describeQueries(desc);
     const groups = await session.extensions?.call?.('groups.status', []).catch(() => null) ?? null;
     const branches = await session.extensions?.call?.('branches.list', []).catch(() => null) ?? null;
 
-    const queries: Record<string, { revision: unknown; value: unknown }> = {};
-    const summary: Record<string, ExportValueSummary> = {};
-    const skipped: Record<string, { reason: string; code?: string }> = {};
-
-    for (const q of queryList) {
-      signal?.throwIfAborted();
-      const candidate = defaultQueryInput(q.inputSchema);
-      if (candidate === undefined && q.inputSchema) {
-        skipped[q.name] = { reason: 'requires_input' };
-        continue;
-      }
-      const attempts = candidate === null ? [null] : candidate === undefined ? [null, {}] : [candidate, null];
-      let done = false;
-      let lastError: { code?: string; message?: string } | null | undefined = null;
-      for (const arg of attempts) {
-        try {
-          const res = (await session.query(q.name, arg)) as { value?: unknown; revision?: unknown } | null | undefined;
-          const value = res && typeof res === 'object' && Object.hasOwn(res, 'value') ? res.value : res;
-          queries[q.name] = {
-            revision: res?.revision ?? null,
-            value: value ?? null,
-          };
-          summary[q.name] = summarizeExportValue(value);
-          done = true;
-          break;
-        } catch (error) {
-          lastError = error as { code?: string; message?: string } | null | undefined;
-          const msg = String(lastError?.message ?? '');
-          const retryableShape = /APPLICATION_INPUT_INVALID/u.test(msg) || lastError?.code === 'APPLICATION_INPUT_INVALID';
-          if (!retryableShape) break;
-        }
-      }
-      if (!done && lastError) {
-        skipped[q.name] = {
-          code: lastError?.code ?? 'query_failed',
-          reason: /APPLICATION_INPUT_INVALID/u.test(String(lastError?.message ?? '')) ? 'requires_input' : String(lastError?.code ?? lastError?.message ?? 'unavailable').slice(0, 120),
-        };
-      }
-    }
+    const { queries, skipped } = await exportQueries(session, desc, signal);
+    const summary = Object.fromEntries(Object.entries(queries).map(([name, { value }]) => [name, summarizeExportValue(value)]));
 
     const exportedAt = new Date().toISOString();
     const targetPath = outPath

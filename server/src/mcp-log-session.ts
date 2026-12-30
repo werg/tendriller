@@ -9,6 +9,7 @@ import { cachedGenesis } from './log-authority';
 import './quickjs';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import type { BytesStore } from '@chronolog/peer-session';
+import type { LogPrincipalIdentity } from '@chronolog/peer-session/log-service';
 import {
   LogApplicationSession,
   MemoryBytesStore,
@@ -19,12 +20,14 @@ import {
 import { createWorkerReducerHost } from '@chronolog/peer-session';
 import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { centralKeysForJoin } from './central-access';
+import { finishHostedPageLog } from './hosted-page-log';
 import { HttpError } from './http';
 import { asBytes } from './bytes';
 import { bytesToHex, sealHostedKeys, sealHostedRequests, unsealHostedKeys, unsealHostedRequests } from './mcp-crypto';
 import { hexToBytes as parseHex, normalizeSigningSeedHex } from './mcp-crypto';
-import { pageLogId, logServiceHost } from './log-service';
+import { type heldSignals, pageLogId, logServiceHost } from './log-service';
 import type { Tendril } from './tendril';
+import { shellRunLane } from './shell/lane';
 import { withStops } from '../../contract/page-stops.ts';
 
 /**
@@ -42,6 +45,9 @@ export interface HostedConnection {
   readonly public_key: string;
   readonly wrapped_keys: ArrayBuffer | Uint8Array;
 }
+
+/** What an assistant is told of a page that has no log. */
+export const NO_LOG = 'Nothing was put on this page yet. An assistant begins a page that an assistant made with its first commit: tendril source commit, with its tendril.json. Any other page begins when its owner opens it once.';
 
 /** Storage key of the in-flight hosted run marker (`enterHostedRun`). */
 const HOSTED_RUN_KEY = 'hosted_run';
@@ -105,6 +111,9 @@ export interface AgentPresenceState {
   summary?: string;
 }
 
+/** What the page's relay holds for the listener `signerId` (`heldSignals`, log-service.ts). */
+export type HeldSignals = (signerId: string) => ReturnType<typeof heldSignals>;
+
 /**
  * Wrap the in-process LogService so closing a short-lived HTTP MCP session does not immediately
  * broadcast a signed `online: false` presence leave frame (unless `withdrawPresence` is true).
@@ -112,9 +121,20 @@ export interface AgentPresenceState {
 function presenceAwareHost(
   service: ReturnType<typeof logServiceHost>['service'],
   suppressSignals: () => boolean,
+  held: HeldSignals | null = null,
 ): ReturnType<typeof logServiceHost>['service'] {
   return new Proxy(service, {
     get(target, prop, receiver) {
+      // A session here has no socket: it hears what the page's relay still holds, and nothing after
+      if (prop === 'watchSignals' && held !== null) {
+        return async (request: Parameters<typeof target.watchSignals>[0], onSignals: Parameters<typeof target.watchSignals>[1], signal: AbortSignal) => {
+          const { signerHex } = await target.authorizeSignalWatch(request);
+          const batch = await held(signerHex);
+          if (signal.aborted) return;
+          onSignals(batch);
+          await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+        };
+      }
       if (prop === 'relaySignalFrame') {
         return async (logId: string, frame: unknown, to: unknown = null, keys: unknown = undefined) => {
           if (suppressSignals()) return { ring: 'suppressed', seq: 0 };
@@ -219,10 +239,18 @@ export async function withHostedLogSession<T>(
     storeRoom = async (_bytes: number) => {},
     withdrawPresence = false,
     watchdogMs,
-  }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void>; withdrawPresence?: boolean; watchdogMs?: number } = {},
+    programs = false,
+    held = null,
+    start,
+  }: { ensureCurrent?: () => void; storeRoom?: (bytes: number) => Promise<void>; withdrawPresence?: boolean; watchdogMs?: number;
+    /** Whether `work` runs programs of the page, which the shell runner does. */
+    programs?: boolean;
+    /** The signals `work` hears. Without it, none that were sent before it began. */
+    held?: HeldSignals | null;
+    /** Starts the page's log where it has none, as the connection's device (hosted-page-log.ts). */
+    start?: ((identity: LogPrincipalIdentity, accountId: string) => Promise<void>) | undefined } = {},
 ): Promise<T> {
-  const logId = pageLogId(t);
-  if (logId === null) throw new HttpError(409, 'application_uninitialized', 'This page has no log yet: its owner opens it first.');
+  if (pageLogId(t) === null && !start) throw new HttpError(409, 'application_uninitialized', NO_LOG);
   const aad = `${t.tid}:${applicationId}:${row.grant_id}`;
   const material = await unsealHostedKeys(wrapPrivateKey, wrapPublicKey, asBytes(row.wrapped_keys), aad);
   if (material.signingPublicKey !== row.public_key) {
@@ -232,6 +260,9 @@ export async function withHostedLogSession<T>(
   const signingSeed = parseHex(normalizeSigningSeedHex(material.signingSeedHex));
   const identity = createLogIdentity({ signingSeed, wrapSeed: wrapPrivateKey.slice() });
   signingSeed.fill(0);
+  await start?.(identity, accountId);
+  const logId = pageLogId(t);
+  if (logId === null) throw new HttpError(409, 'application_uninitialized', NO_LOG);
   const context = (key: string) => `${t.tid}:${logId}:${row.grant_id}:${row.public_key}:device:${key}`;
 
   // The device's state, unsealed into RAM in parallel
@@ -255,14 +286,15 @@ export async function withHostedLogSession<T>(
   const service = logServiceHost(t).service;
   let closing = false;
   await enterHostedRun(t, `${logId}:${row.grant_id}:${[...saved.values()].sort().join('').length}:${await digestHex(new TextEncoder().encode([...saved].sort().join()))}`);
+  const lane = programs && t.env.SHELL_RUNNER ? shellRunLane(t.env.SHELL_RUNNER) : null;
   const app = await LogApplicationSession.open({
     genesis: await cachedGenesis(service, logId),
     identity,
-    host: presenceAwareHost(service, () => closing && !withdrawPresence),
+    host: presenceAwareHost(service, () => closing && !withdrawPresence, held),
     store,
     builtins: isolateBuiltins(),
     ...hostedReducerHost(watchdogMs),
-    derive: { policy: SIGNED_RESULTS },
+    derive: { policy: SIGNED_RESULTS, ...(lane ? { runLane: lane } : {}) },
     presence: { ttlMs: MCP_PRESENCE_TTL_MS },
     prefetch: false,
     syncIntervalMs: 0,
@@ -271,7 +303,7 @@ export async function withHostedLogSession<T>(
     now: () => t.now(),
     // As the page's devices write: public commands to the page's fork family
     writeTarget: 'family',
-  }).catch(error => { t.db.del(HOSTED_RUN_KEY); throw error; });
+  }).catch(error => { t.db.del(HOSTED_RUN_KEY); lane?.close(); throw error; });
   try {
     await app.sync();
     if (!app.isMember()) {
@@ -285,6 +317,7 @@ export async function withHostedLogSession<T>(
       await keys.store();
       if (keys.lockboxes.length > 0) await app.sync();
     }
+    await finishHostedPageLog(t, app, accountId);
     // A tool reads the page's data: a new device's checkpoint, read in the background, included
     await app.caughtUp();
     const value = await work(withStops(app), store);
@@ -296,6 +329,7 @@ export async function withHostedLogSession<T>(
     closing = true;
     t.db.del(HOSTED_RUN_KEY);
     await app.close().catch(() => {});
+    lane?.close();
     identity.signingSeed.fill(0);
     identity.wrapSecretKey.fill(0);
   }

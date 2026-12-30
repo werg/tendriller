@@ -175,6 +175,11 @@ async function noteRestoredLog(tendril: Tendril, logId: string): Promise<void> {
 
 const signalRooms=new WeakMap<Tendril,NotarySignalRoom>();
 function signalRoom(t:Tendril) { let r=signalRooms.get(t); if(!r)signalRooms.set(t,r=new NotarySignalRoom()); return r; }
+/** The signals on `topic` that the page's relay still holds for `signerId`, for a session inside the page's object. */
+export async function heldSignals(t: Tendril, signerId: string, topic: string): Promise<{ ring: string; cursor: number; signals: readonly RelayedSignal[] }> {
+  const held = await signalRoom(t).read(signerId, null, async () => null);
+  return { ...held, signals: held.signals.filter(signal => signal.topic === topic) };
+}
 const hosts = new WeakMap<Tendril, PageLogHost>();
 const opening = new WeakSet<Tendril>();
 
@@ -912,6 +917,20 @@ async function ownerLogCall(tendril: Tendril, req: Request, method: LogServiceMe
     opening.delete(tendril);
   }
 }
+
+/**
+ * Open the page's log for one of its own hosted connections (hosted-page-log.ts), under every check
+ * the owner's device passes: `params` is what `createLog` hands its host, with the page's Home seal.
+ */
+export async function openLogForConnection(tendril: Tendril, params: object, accountId: string): Promise<{ readonly logId: string }> {
+  const res = await ownerLogCall(tendril, new Request('https://tendril.internal/log/openLog', { method: 'POST', body: encodeLogValue([params]) as BodyInit }), 'openLog', accountId);
+  const answer = decodeLogValue(new Uint8Array(await res.arrayBuffer())) as { readonly result?: { readonly logId: string }; readonly error?: string };
+  if (!res.ok || !answer.result) throw new HttpError(res.ok ? 500 : res.status, 'log_refused', answer.error ?? 'The page log was refused.');
+  return answer.result;
+}
+
+/** What a log made for a page of this host names: its service key, who anchors it, and a test host's windows. */
+export const pageLogTerms = (tendril: Tendril) => ({ ...serviceKeys(tendril), ...settlementWindows(tendril), home: isHome(tendril), restoring: pageLogToRestore(tendril) !== null });
 
 /** The public key of the keyring a 32-byte secret derives on a log (contract/keyring.mjs): Home's recovery code. */
 export async function keyringPublicKey(secret: Uint8Array, logId: string): Promise<string> {

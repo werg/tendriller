@@ -8,13 +8,20 @@ import { assistantHandle, assistantLogAccounts } from '../src/assistant-access';
 import { handlePageMcp } from '../src/mcp-participant';
 import { challengeFor } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
-import { pageLogId } from '../src/log-service';
+import { logServiceHost, pageLogId } from '../src/log-service';
+import { isolateBuiltins } from '../src/mcp-log-session';
+import { storedFileImmutable } from '../src/shared-files';
 import { route } from '../src/router';
 import { publishingRights } from '../../contract/assistant-publishing.ts';
+import { capturePrivateReleases, readPrivateReleases } from '../../contract/private-publication.ts';
+import { preparePublication, publicationType } from '../../contract/publication.ts';
+import { readOrigin, type PageTemplate } from '../../contract/page-template.ts';
+import type { ShellRunnerBinding } from '../src/shell/lane.ts';
+import { pageOwnerExtensions } from '../../session/log-admission.ts';
 import { accountRoleOf, registersOf } from '../../session/log-grants.ts';
 import { centralAccessRoute, setCentralAccess } from '../../session/log-central-access.ts';
 import { create, inDO, type Handle } from './helpers';
-import { close, enter, homeAndPage, open, ownerOf, texts, until, write, type Device, type Person } from './helpers/alone';
+import { close, enter, homeAndPage, homeOf, open, ownerOf, texts, until, write, type Device, type Person } from './helpers/alone';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
 const CLIENTS = { chatgpt: 'https://chatgpt.com/cb', helper: 'https://helper.example/cb' } as const;
@@ -100,6 +107,34 @@ async function stateNotes(device: Device, h: Handle) {
   expect(answer.ok, await answer.clone().text()).toBe(true);
 }
 
+/** A template, as the runner has them (scripts/shell-programs.ts). */
+const LIST: PageTemplate = { name: 'list', version: '1.2.0', digest: 'd'.repeat(64), title: 'List', description: 'A list.', choose: ['a list'],
+  params: { title: { type: 'string', default: 'List' }, rows: { type: 'number', default: 3 } },
+  files: { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'list' }), 'index.html': '<!doctype html><head></head><body>list</body>', 'page.mjs': 'export {};' } };
+/** Builds the page's source: the shell runner, a Worker of its own (scripts/test/shell-runner.test.ts), packing the files as they are. */
+async function buildsIn(id: string) {
+  const build: ShellRunnerBinding['build'] = async (files, release) => {
+    if (new TextDecoder().decode(files.get('index.html')).includes('broken')) return { ok: false, problems: [{ path: 'index.html', line: 1, code: 'syntax_error', message: 'Unexpected end' }], built: null };
+    const said = release?.configuration ? [['configuration.json', new TextEncoder().encode(JSON.stringify(release.configuration))] as const] : [];
+    const entries = [...files, ...said].filter(([path]) => path !== 'tendril.json').map(([path, bytes]) => ({ path, bytes, type: publicationType(path) }));
+    const { files: listed, assets, treeRoot } = await preparePublication(entries);
+    return { ok: true, problems: [], built: { ok: true, protocol: 'test', topic: '', pageDir: '/page', preview: true, buildMs: 1, entry: 'index.html', html: 'index.html', treeRoot, files: listed, assets, entries } };
+  };
+  await inDO(id, t => { t.env.SHELL_RUNNER = { open: async () => { throw new Error('nothing to run'); }, build, templates: async () => [LIST] }; });
+  restore.push(() => inDO(id, t => { delete t.env.SHELL_RUNNER; }));
+}
+/** Commits a page that says `html` as the assistant does, on top of what it committed before. */
+const committer = (a: Assistant, applicationId: string) => {
+  const last = new Map<string, string>();
+  return async (html: string, branch = 'main', more: Record<string, string> = {}): Promise<string> => {
+    const before = last.get(branch), done = await a.tool('source_commit', { applicationId, ref: `refs/heads/${branch}`, message: html, operationId: crypto.randomUUID(), ...(before ? { expectedOldSha: before } : {}),
+      patch: { 'index.html': `<!doctype html><head></head><body>${html}</body>`, 'page.mjs': 'export {};', ...more } });
+    expect(done.error).toBeNull();
+    last.set(branch, done.value.commitSha as string);
+    return done.value.commitSha as string;
+  };
+};
+
 describe('a page an assistant made', () => {
   it('is open to every assistant of its owner, those connected later too, and to nobody else’s', { timeout: 60_000 }, async () => {
     const h = await create(), owner = ownerOf(h);
@@ -121,6 +156,77 @@ describe('a page an assistant made', () => {
     await env.ACCOUNTS.prepare('UPDATE tendrils SET owner_account=? WHERE id=?').bind(nextOwner, made.id).run();
     expect(await pagesOf(next)).toEqual([]);
     expect(await pagesOf(maker)).toEqual([]);
+  });
+
+  it('is begun, published and handed over by it, with nobody opening the page first', { timeout: 120_000 }, async () => {
+    const h = await create(), owner = ownerOf(h), home = await homeOf(h, owner);
+    const maker = await connect(owner, 'picked'), other = await connect(owner, 'picked', { client: 'helper' });
+    const made = (await maker.tool('create_page', { name: 'Shopping' })).value as { id: string; application: { id: string } }, applicationId = made.application.id;
+    await configured(made.id);
+    await buildsIn(made.id);
+    // Nothing is there to read, and it is told how the page begins
+    expect((await maker.tool('source_log', { applicationId })).error).toContain('tendril source commit');
+    const commit = committer(maker, applicationId), manifest = { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shopping' }) };
+    expect((await maker.tool('source_commit', { applicationId, ref: 'refs/heads/main', message: 'x', patch: { 'index.html': 'x' }, operationId: 'o' })).error).toContain('manifest_missing');
+    expect(await inDO(made.id, t => pageLogId(t))).toBeNull();
+    await commit('milk', 'main', manifest);
+    const published = await maker.tool('page_publish', { applicationId });
+    expect(published.error).toBeNull();
+    expect(published.value).toMatchObject({ ok: true });
+
+    // The page is its owner's: their device opens it with nobody else there, and reads what was published
+    const { page_url } = await inDO(made.id, t => ({ page_url: t.mainPageUrl() }));
+    const page = await open(await enter({ ...h, id: made.id, page_url }, owner), { builtins: isolateBuiltins() });
+    expect((await page.background).failures).toEqual([]);
+    expect(await capturePrivateReleases(page.app).then(({ releases }) => releases.flatMap(r => r.files).map(f => new TextDecoder().decode(f.bytes)).join())).toContain('milk');
+    const regs = () => registersOf(page.app)!, assistant = `mcp:${maker.grant}`;
+    expect([accountRoleOf(regs(), owner.account), accountRoleOf(regs(), assistant), page.app.can('admit', page.app.members().find(m => m.accountId === assistant)!.principalHex)]).toEqual(['owner', 'writer', false]);
+    expect(publishingRights(regs(), `acct:${assistant}`).lacking).toEqual([]);
+    // Another assistant of the account was let in as the page began
+    expect((await other.tool('source_log', { applicationId })).value.commits).toHaveLength(1);
+    // Its app's own topics got their programs from the owner's device as it opened, and hold what people write
+    await write(page, 'eggs');
+    expect(texts(page)).toEqual(['eggs']);
+    await stateNotes(page, { ...h, id: made.id });
+    expect(JSON.stringify((await maker.tool('query_application', { applicationId, query: 'notes', input: null })).value)).toContain('eggs');
+    // And its maker goes on
+    await commit('bread');
+    expect((await maker.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
+    await close(page); await close(home);
+  });
+
+  it('starts from a template, with its settings, and only while it has no source', { timeout: 60_000 }, async () => {
+    const h = await create(), owner = ownerOf(h), a = await connect(owner, 'picked');
+    const made = (await a.tool('create_page', { name: 'Shopping' })).value as { id: string; application: { id: string } }, applicationId = made.application.id;
+    await configured(made.id);
+    await buildsIn(made.id);
+    const start = (more: object) => a.tool('page_start', { applicationId, template: 'list', ...more });
+    expect((await start({ template: 'gone' })).error).toContain('template_unknown');
+    expect((await start({ params: { rows: 'many' } })).error).toContain('template_param_invalid');
+    expect(await inDO(made.id, t => pageLogId(t))).toBeNull();
+    const started = await start({ params: { rows: 5 } });
+    expect(started.error).toBeNull();
+    expect(started.value).toMatchObject({ template: 'list', files: expect.arrayContaining(['index.html', 'origin.json']), commitSha: expect.any(String) });
+    const origin = readOrigin((await a.tool('source_read', { applicationId, path: 'origin.json' })).value.content);
+    expect(origin).toEqual({ template: { name: 'list', version: '1.2.0' }, params: { title: 'Shopping', rows: 5 } });
+    expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
+    expect((await start({})).error).toContain('page_has_source');
+  });
+
+  it('is begun by its owner’s device where the account makes pages paranoid, as is one that no assistant made', async () => {
+    const h = await create(), owner = ownerOf(h), a = await connect(owner, 'picked');
+    const made = (await a.tool('create_page', { name: 'Diary' })).value as { id: string; application: { id: string } }, manifest = { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'diary' }) };
+    await configured(made.id);
+    const begin = async () => (await a.tool('source_commit', { applicationId: made.application.id, ref: 'refs/heads/main', message: 'First', patch: manifest, operationId: crypto.randomUUID() })).error;
+    const set = (sql: string) => env.ACCOUNTS.prepare(sql).bind(owner.account).run();
+    await set('UPDATE accounts SET default_paranoid=1 WHERE id=?');
+    expect(await begin()).toContain('paranoid_hosted_mcp');
+    expect(await inDO(made.id, t => pageLogId(t))).toBeNull();
+    // A page nobody made for an assistant is its owner's to begin
+    await set('UPDATE accounts SET default_paranoid=0 WHERE id=?');
+    await env.ACCOUNTS.prepare('UPDATE tendrils SET made_by_assistant=0 WHERE id=?').bind(made.id).run();
+    const picks = await connect(owner, 'all');
+    expect((await picks.tool('source_commit', { applicationId: made.application.id, ref: 'refs/heads/main', message: 'First', patch: manifest, operationId: 'x' })).error).toContain('application_uninitialized');
   });
 
   it('stays closed while it is archived or a team’s, and counts toward the pages of the plan', async () => {
@@ -207,6 +313,76 @@ describe('the choice at sign-in', () => {
     expect(await only()).toEqual([]);
     await set("UPDATE integration_oauth_grants SET revoked_at=1 WHERE id=?", a.grant);
     expect((await a.tool('list_tendrils')).error).not.toBeNull();
+  });
+});
+
+describe('a public page', () => {
+  it('is published from its source for everyone, keeps what its releases say of it, and has a preview beside it', { timeout: 120_000 }, async () => {
+    const h = await create(), owner = ownerOf(h), applicationId = await appId(h);
+    await configured(h.id);
+    await buildsIn(h.id);
+    const as = { privateLog: false, builtins: isolateBuiltins() };
+    let page = await open(await enter(h, owner), as);
+    await page.background;
+    await stateNotes(page, h);
+    await (pageOwnerExtensions(page.app).methods as unknown as Record<string, () => Promise<unknown>>)['source.init']!();
+    await page.app.sync();
+    const a = await connect(owner, 'all'), commit = committer(a, applicationId), publish = (more: object = {}) => a.tool('page_publish', { applicationId, ...more });
+    const openAgain = async () => { const { store } = page; await close(page); page = await open(await enter(h, owner), { ...as, store }); await page.background; };
+    // Opened once, it lets the assistant in; opened again, it confirms the device that came with its first call
+    await openAgain();
+    await commit('one', 'main', { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', configuration: { color: 'green', helper: '$signer.publicKey' } }) });
+    expect((await publish()).error).toContain('publish_not_ready');
+    await openAgain();
+
+    // Whoever may open the page reads every file of it, so none may hold the owner's link
+    const key = await inDO(h.id, t => new URL(t.mainPageUrl()).pathname.split('/')[2]!);
+    await commit('leaks', 'main', { 'page.mjs': `export const mine = "/s/${key}/";` });
+    expect((await publish()).error).toContain('public_owner_link');
+    await commit('one');
+
+    const first = await publish();
+    expect(first.error).toBeNull();
+    // People may write from now on, so the first release says how to hear them, from before it was there
+    expect(first.value.listening).toMatchObject({ state: 'open', after: expect.any(String) });
+    await write(page, 'hello, shop');
+    const heard = await a.tool('wait_for_messages', { applicationId, after: (first.value.listening as { after: string }).after, timeoutSeconds: 5 });
+    expect(heard.value).toMatchObject({ status: 'activity', pageId: h.id });
+    const url = await inDO(h.id, t => t.barePageUrl());
+    expect(first.value).toMatchObject({ ok: true, url });
+    await page.app.sync();
+    const files = (branch = 'main') => page.app.releases()[branch]!.files;
+    expect(Object.keys(files()).sort()).toEqual(['configuration.json', 'index.html', 'page.mjs', 'tendriller-build.json']);
+    const said = () => { const { hash } = files()['configuration.json']!; return inDO(h.id, async t => (await storedFileImmutable(t.env, t.tid, hash, { sha256: hash, context: t.ctx }))!.json()); };
+    expect(await said()).toMatchObject({ color: 'green', helper: await inDO(h.id, t => t.db.one<{ key: string }>('SELECT public_key AS key FROM mcp_connections WHERE grant_id=?', a.grant)!.key), applicationId, page_url: url, pageId: h.id });
+
+    // The next release keeps what this one says, and visitors never get a branch that is not main
+    await commit('two');
+    const second = await publish();
+    expect(second.value).toMatchObject({ ok: true });
+    expect(second.value).not.toHaveProperty('listening');
+    await page.app.sync();
+    expect(await said()).toMatchObject({ color: 'green' });
+    const main = page.app.releases().main!.treeRoot;
+    await commit('draft', 'preview');
+    expect((await publish({ branch: 'preview' })).value).toMatchObject({ ok: true, url: `${url}~preview/` });
+    await page.app.sync();
+    expect([page.app.releases().main!.treeRoot, Object.keys(page.app.releases()).sort()]).toEqual([main, ['main', 'preview']]);
+    expect((await publish({ ref: 'preview' })).error).toContain('publish_ref_invalid');
+    expect((await publish({ branch: 'other', ref: 'preview' })).error).toContain('publish_not_permitted');
+
+    const back = await a.tool('page_rollback', { applicationId, revision: 1 });
+    expect(back.error).toBeNull();
+    await page.app.sync();
+    expect(page.app.releases().main!.treeRoot).toBe(first.value.treeRoot);
+    expect((await a.tool('page_rollback', { applicationId, revision: 99 })).error).toContain('release_unknown');
+    // No release names the page's own link, which lets its holder in as the owner's
+    await commit('leak', 'main', { 'tendril.json': JSON.stringify({ format: 'tendriller-page/v1', name: 'shop', configuration: { back: h.page_url } }) });
+    expect((await publish()).error).toContain('public_owner_link');
+    // A page that is built by a script of its own needs a computer
+    await commit('three', 'main', { 'build.mjs': '' });
+    expect((await publish()).error).toContain('needs_own_device');
+    await close(page);
   });
 });
 
@@ -297,6 +473,88 @@ describe('a private page that follows its owner’s Home', () => {
     expect((await again.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok).toBe(true);
     expect(await grants()).toEqual(expect.arrayContaining([expect.objectContaining({ id: a.grant, publishes: 'no' })]));
     await close(again); await close(home);
+  });
+
+  it('publishes a page from its source, says what is wrong with it, and takes a release back', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page: made } = await homeAndPage(), applicationId = await appId(p);
+    // With SQLite, which the page's source is kept in
+    await close(made);
+    const page = await open(await enter(p, owner), { store: made.store, builtins: isolateBuiltins() });
+    await page.background;
+    await configured(p.id);
+    await buildsIn(p.id);
+    await stateNotes(page, p);
+    await (pageOwnerExtensions(page.app).methods as unknown as Record<string, () => Promise<unknown>>)['source.init']!();
+    const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' });
+    await home.home['homeAssistants.letIn']!();
+    const commit = committer(a, applicationId);
+    const one = await commit('one');
+    // Its first call brought its device, which nobody confirmed yet
+    expect((await a.tool('page_publish', { applicationId })).error).toContain('publish_not_ready');
+    await home.home['homeAssistants.letIn']!();
+
+    const first = await a.tool('page_publish', { applicationId, passive: true });
+    expect(first.error).toBeNull();
+    expect(first.value).toMatchObject({ ok: true, branch: 'main', commitSha: one, url: expect.stringContaining(p.id), listening: { state: 'opted-out' } });
+    await page.app.sync();
+    const now = () => readPrivateReleases(page.app).default!.branches.main!.current;
+    expect(now().treeRoot).toBe(first.value.treeRoot);
+    expect((await capturePrivateReleases(page.app)).releases.flatMap(r => r.files).map(f => new TextDecoder().decode(f.bytes)).join()).toContain('one');
+    // What everyone may read is the page's shell alone
+    expect(Object.keys(page.app.releases().main!.files)).toContain('shell.mjs');
+    const shell = page.app.releases().main!.treeRoot;
+
+    await commit('broken');
+    expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: false, problems: [{ path: 'index.html', line: 1, message: 'Unexpected end' }] });
+    await commit('two');
+    expect((await a.tool('page_publish', { applicationId })).value).toMatchObject({ ok: true });
+    await page.app.sync();
+    expect(now().treeRoot).not.toBe(first.value.treeRoot);
+    expect(page.app.releases().main!.treeRoot).toBe(shell);
+    const listed = await a.tool('page_releases', { applicationId });
+    expect(listed.value).toMatchObject({ serving: 2, releases: [{ revision: 2 }, { revision: 1, treeRoot: first.value.treeRoot }] });
+
+    const back = await a.tool('page_rollback', { applicationId });
+    expect(back.error).toBeNull();
+    expect(back.value).toMatchObject({ from: 1, treeRoot: first.value.treeRoot });
+    await page.app.sync();
+    expect([now().treeRoot, readPrivateReleases(page.app).default!.branches.main!.revision]).toEqual([first.value.treeRoot, 3]);
+
+    // One that only reads never does, nor one whose owner has yet to allow it
+    expect((await reads.tool('page_publish', { applicationId })).error).not.toBeNull();
+    await env.ACCOUNTS.prepare('UPDATE integration_oauth_grants SET may_publish=0 WHERE id=?').bind(a.grant).run();
+    for (const name of ['page_publish', 'page_rollback']) expect((await a.tool(name, { applicationId })).error).toContain('publish_not_allowed');
+    await close(page); await close(home);
+  });
+
+  it('it exports the page’s data, tries a command without running it, and sends the open page a live message', { timeout: 120_000 }, async () => {
+    const { p, owner, home, page } = await homeAndPage();
+    await configured(p.id);
+    await stateNotes(page, p);
+    await write(page, 'tea');
+    const a = await connect(owner, 'all'), reads = await connect(owner, 'all', { client: 'helper', scope: 'applications:read tendrils:list' }), applicationId = await appId(p);
+    await home.home['homeAssistants.letIn']!();
+
+    const exported = async () => (await a.tool('page_export', { applicationId })).value as { queries: Record<string, { value: unknown }>; skipped: object };
+    const before = await exported();
+    expect(before.skipped).toEqual({});
+    expect(JSON.stringify(before.queries.notes!.value)).toContain('tea');
+
+    const tried = await a.tool('page_simulate', { applicationId, command: 'addNote', input: { text: 'jam' }, states: true });
+    expect(tried.error).toBeNull();
+    expect(tried.value).toMatchObject({ command: 'addNote', accepted: true });
+    expect(JSON.stringify(tried.value.states)).toContain('jam');
+    expect((await exported()).queries.notes!.value).toEqual(before.queries.notes!.value);
+    expect((await a.tool('page_simulate', { applicationId, command: 'gone' })).error).toContain('command_not_found');
+
+    // What the page's relay pushes to the sockets open there (log-service.public.test.ts has the sockets)
+    const relayed: string[] = [];
+    await inDO(p.id, t => { const { service } = logServiceHost(t), push = service.signalListener!; service.signalListener = (id, signal) => { relayed.push(signal.topic); push(id, signal); }; });
+    expect((await a.tool('page_signal', { applicationId, topic: 'wave', message: { hello: 'you' } })).error).toBeNull();
+    expect(relayed).toContain('wave');
+    // One that only reads sends nothing
+    expect((await reads.tool('page_signal', { applicationId, topic: 'wave', message: 1 })).error).not.toBeNull();
+    await close(page); await close(home);
   });
 
   it('the owner’s own device lets it in as it opens the page, a reading one as a reader, and one taken off stays off', { timeout: 120_000 }, async () => {

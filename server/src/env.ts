@@ -1,5 +1,6 @@
 // Worker environment shared by the service routes and per-tendril objects.
 import type { WorkersAiBinding } from './cloud-agents/types';
+import type { ShellRunnerBinding } from './shell/lane';
 
 export interface Env {
   TENDRIL: DurableObjectNamespace;
@@ -11,6 +12,8 @@ export interface Env {
   PAGE_RATE: RateLimit;
   ACCOUNT_RATE: RateLimit;
   AI?: WorkersAiBinding;
+  /** Runs a page's shell for hosted connections (src/shell/runner.ts). Without it they are told to run commands on a device. */
+  SHELL_RUNNER?: ShellRunnerBinding;
   /** Exact public page IDs, added by the operator after the current owner's explicit opt-in. */
   CLOUD_AGENT_PAGE_IDS?: string;
   /** Operator-funded test pages within the allowlist. No changes to account entitlements. */

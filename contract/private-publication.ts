@@ -529,8 +529,8 @@ const releasesState = (app: LogApplicationSession, topic: string): PrivateReleas
   app.topic(topic) as PrivateReleasesState | null | undefined;
 
 const givesPublish = (app: LogApplicationSession): boolean => app.session.authority?.latest().registers.capabilities.has(PUBLISH) === true;
-/** Whether this device publishes private releases: an administrator, or one that was given that right alone. */
-const mayPublish = (app: LogApplicationSession): boolean => app.can('bind') || (givesPublish(app) && app.can(PUBLISH));
+/** Whether this device publishes private releases (`publishPrivateRelease`): an administrator, or one that was given that right alone. */
+export const mayPublishPrivately = (app: LogApplicationSession): boolean => app.can('bind') || (givesPublish(app) && app.can(PUBLISH));
 
 /** The binding of a domain's releases topic, or null when the log has it. */
 async function releasesBinding(app: LogApplicationSession, { domain }: { readonly domain: string }): Promise<ReleasesBinding | null> {
@@ -583,7 +583,7 @@ export async function publishPrivateRelease(
   app: LogApplicationSession,
   options: PublishPrivateReleaseOptions = {} as PublishPrivateReleaseOptions,
 ): Promise<PublishedPrivateRelease> {
-  if (!mayPublish(app)) throw fail('private_release_bind_required', 'Publish from the page owner’s device or its agent: publishing needs the bind right.');
+  if (!mayPublishPrivately(app)) throw fail('private_release_bind_required', 'Publish from the page owner’s device or its agent: publishing needs the bind right.');
   return sealPrivateRelease(app, domainFor(app, options.group ?? 'default'), options);
 }
 
@@ -963,12 +963,29 @@ export async function privateReleaseHistory(
   }
 }
 
+/** Make an earlier release of `branch` (`privateReleaseHistory`) its current one again, as a new revision. Needs the right to publish. */
+export async function restorePrivateRelease(
+  app: LogApplicationSession,
+  release: PrivateRelease,
+  { group = 'default', branch = 'main' }: { readonly group?: string; readonly branch?: string } = {},
+): Promise<PublishedPrivateRelease> {
+  if (!mayPublishPrivately(app)) throw fail('private_release_bind_required', 'Publish from the page owner’s device or its agent: publishing needs the bind right.');
+  const target = domainFor(app, group), topic = releasesTopic(target.domain), { entry, css, params, treeRoot, timestampMs, files, buildAttestation } = release;
+  // Its files have to be there still, and be what it says
+  await (await privateReleaseReader(app, release))(entry);
+  await ensureReleasesBound(app, target);
+  const op = await app.write(topic, 'publish', { command: 'publish', branch, release: { entry, css, params, treeRoot, timestampMs, files, ...(buildAttestation ? { buildAttestation } : {}) } });
+  const result = await op.materialized();
+  if (result.outcome !== 'accepted') throw fail(result.rejectionCode ?? 'private_publication_rejected', `Private release rejected (${result.rejectionCode ?? result.outcome})`);
+  return { branch, group: target.key, treeRoot, revision: releasesState(app, topic)?.branches?.[branch]?.revision ?? 0, opId: op.id ?? null, final: false };
+}
+
 /** Withdraw `group`'s private release of `branch` (needs `bind`); false when it has none. */
 export async function unpublishPrivateRelease(
   app: LogApplicationSession,
   { group = 'default', branch }: { readonly group?: string; readonly branch?: string } = {},
 ): Promise<{ readonly unpublished: boolean; readonly branch: string }> {
-  if (!mayPublish(app)) throw fail('private_release_bind_required', 'Withdraw from the page owner’s device or its agent: it needs the bind right.');
+  if (!mayPublishPrivately(app)) throw fail('private_release_bind_required', 'Withdraw from the page owner’s device or its agent: it needs the bind right.');
   if (typeof branch !== 'string' || !BRANCH.test(branch)) throw fail('publication_branch_invalid', 'Use a publication branch of 1–48 lowercase letters, digits, underscores or dashes.');
   const topic = releasesTopic(domainFor(app, group).domain);
   if (!releasesState(app, topic)?.branches?.[branch]) return { unpublished: false, branch };

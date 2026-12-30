@@ -58,10 +58,10 @@ service access to the private topics included in that OAuth grant. The public
   A release runs as the page, in the browser of whoever opens it. In the owner's it has their session there and the
   page's keys, so code that an assistant publishes can do on that page whatever its owner can: connect an assistant
   again that they took off, for one. It reaches no other page. Taking the assistant off does not take its release back:
-  publishing the page again does. The sign-in screen says so in one sentence.
+  `tendril page rollback` does, or publishing an earlier or corrected source. The sign-in screen says so in one sentence.
 
-  It gets no such right when it only reads, when its owner chose the commands it may run, or where several
-  people confirm who owns or administers the page. The sign-in screen says that changing includes publishing. A
+  It gets no such right when it only reads, when its owner chose the commands it may run, where several
+  people confirm who owns or administers the page, or where the page has a role of its own named `publisher` with other rights. The sign-in screen says that changing includes publishing. A
   connection made before it said so (`may_publish = 0`) waits until its owner allows it at `/oauth/connections`.
 - **Keys exist only in RAM during a call:** On each authenticated `/mcp` request,
   the Durable Object unwraps the signing seed with the token's key, opens the
@@ -82,20 +82,58 @@ service access to the private topics included in that OAuth grant. The public
   `mcp_tool_unported` / `source_unported`; run them on a local peer
   (`tendril mcp-stdio`).
 
-## Command tools (not listed yet)
+## Command tools (listed where the shell runs)
 
 `read`, `change` and `manage` take a line of shell with `tendril` as one of its commands
-(`server/src/mcp-commands.ts`): `tendril data query items | jq length`. The commands are one table,
-`contract/tendril-commands.ts`; each belongs to one of the three tools, and calls the tool behind it with that
-tool's own scopes, rights and limits. What the page's shell has to run is cut out of the line at its top level
-(`contract/shell-line.ts`). `/mcp` answers these tools but does not list them until the server runs a page's shell:
-today a line can hold `tendril` commands only. A line with anything the server cannot run (a test before `||`,
-`set -e`, a redirect, `$x`) is refused whole, before any of it runs, and a part that a shell fails to run ends its line.
+(`server/src/mcp-commands.ts`): `rg -l TODO /src | wc -l`, `tendril data query items | jq length`. The `tendril`
+commands are one table, `contract/tendril-commands.ts`; each belongs to one of the three tools, and calls the tool behind
+it with that tool's own scopes, rights and limits. `server/test/mcp-commands.public.test.ts` fails when a listed tool has
+neither a command nor a reason.
 
 `manage` also has the commands that let people in or cannot be undone, where a flag decides it
-(`page new --public-read`, `os take-back --confirmed`). A line may hold 24 commands, piped ones included. A limit or a
-fault that stops a line after something ran comes back with what ran, so that it is not sent again.
-`server/test/mcp-commands.public.test.ts` fails when a listed tool has neither a command nor a reason.
+(`page new --public-read`, `os take-back --confirmed`). A line may hold 24 commands, piped ones included. A part that the
+shell fails to run ends its line. A limit or a fault that stops a line after something ran comes back with what ran, so
+that it is not sent again.
+
+The rest of the line runs in the page's own Chronolog OS shell, cut out at the line's top level
+(`contract/shell-line.ts`). `change` keeps what it writes; `read` and `manage` do not. Such a run needs the
+connection's raw read right, or raw write right to keep anything, as `page_vfs_read` and `page_vfs_write` do.
+
+- **Where it runs:** in a Worker of its own, the `SHELL_RUNNER` binding (`server/src/shell/runner.ts`,
+  `scripts/shell-programs.ts`), because a Worker compiles no WebAssembly at run time and the shell's memory must not be a
+  page's. `/mcp` lists the three tools only where that binding is set. Without it a line can hold `tendril`
+  commands only, and one with anything else is refused before any of it runs.
+- **What it has:** the shell with its own commands (`ls`, `cat`, `find`, `sort`, `git`, `tar` and others) and grep, sed,
+  awk, diff, cmp, patch, jq, rg, fd, tree, gzip, zip, unzip, base64, xxd and which. A page's other programs, Python,
+  Node and compilers among them, and any other version of the shell need a device of the page.
+- **Building:** `tendril page check` builds the page from a commit of its source there, with the pages it builds on, and
+  lists what is wrong by file and line. It publishes nothing.
+- **Publishing:** `tendril page publish` builds it the same way and publishes it on `main`, as the connection's own device
+  (`server/src/shell/page-publish.ts`), with the right that [an assistant that may change a page has](#security--key-custody-model).
+  - `main` comes from the default source branch, so what that branch asks for before a merge holds for what visitors get.
+    `tendril page publish preview` publishes the source branch `preview` beside it.
+  - A release of which any file holds the page's own link is refused.
+  - The first release on `main` answers `listening`: the service keeps what people write from before it, and
+    `wait_for_messages` with its `after` misses none of that. Nothing waits by itself. A connection that may not read pages
+    is refused, unless it says with `--passive` that nobody answers.
+  - `tendril page rollback` publishes an earlier release again: the one before the current one, or one that
+    `tendril page releases` lists.
+  - A changed program of a topic takes effect once the page's owner or an administrator has it open.
+  - It publishes no page with a `build.mjs`, a `publish.mjs`, `modules` or a key group's own release: the CLI does (`needs_own_device`).
+- **Browser errors:** `tendril page errors` lists what went wrong in the browsers that have the page open, from the
+  reports they send its members. The page's relay holds a report for two minutes, sealed as on any other device; nothing
+  is kept after that.
+- **Limits:** 20 seconds a run, and 48 MB for each program. A run that ends without an answer changes nothing: it is
+  tried before it is written to the page's log.
+- **Templates:** `tendril page start notes` commits a template's files as the source of a page that has none yet, with its
+  settings in `origin.json`. `tendril page templates` lists those that need nothing but their own source (`TEMPLATES`,
+  `scripts/shell-programs.ts`). The CLI has the others.
+- **A new page** that an assistant made begins with that or its first `tendril source commit`, which has the page's `tendril.json`
+  (`server/src/hosted-page-log.ts`). The connection's device makes the page's log and hands it to the owner's account in
+  the log's first fact, with the keys sealed for the host's central access and the owner's Home. It gives the source and
+  the releases their programs, and is a writer that publishes from then on. So the page can be published before anybody
+  opened it. Its other topics get their programs, and the page its shell, once its owner has it open.
+  Where an account makes its new pages paranoid, their owner begins them.
 
 ## Guides and conversation delivery
 

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { join } from 'node:path';
 import type { PrincipalId } from '@chronolog/peer-session';
-import { attachPageErrorCollector, clearPageErrors, PAGE_ERROR_SIGNAL_TOPIC, readPageErrors } from '../lib/agent.ts';
+import { PAGE_ERROR_SIGNAL_TOPIC } from '@tendriller/core';
+import { attachPageErrorCollector, clearPageErrors, readPageErrors } from '../lib/agent.ts';
 import { tempDir } from '../../../scripts/test/helpers/temp-dir.ts';
 import { fake } from '../../../scripts/test/helpers/fake.ts';
 

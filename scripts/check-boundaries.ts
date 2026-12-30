@@ -79,10 +79,12 @@ const lowerLayers = new Map<string, RegExp>([
 ]);
 const importSpecifier = /(?:\bfrom|\bimport\s*\(|\bimport|\brequire\s*\()\s*["']([^"']+)["']/g;
 const hostedMcpImports = new Set([
-  'server/src/release-log.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-programs.ts',
+  'server/src/release-log.ts', 'server/src/mcp-participant.ts', 'server/src/mcp-page-reads.ts', 'server/src/mcp-programs.ts',
   'server/src/mcp-public.ts',
   'server/src/mcp-events.ts',
   'server/src/mcp-log-session.ts',
+  'server/src/hosted-page-log.ts',
+  'server/src/shell/lane.ts', 'server/src/shell/page-publish.ts', 'server/src/shell/run.ts', 'server/src/shell/runner.ts', 'server/src/shell/shell-programs.d.ts',
   'server/src/log-definition.ts',
   'server/src/steward.ts',
   'server/src/cloud-agents/keys.ts',
@@ -129,6 +131,10 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) {
         (rel === 'server/src/log-authority.ts' && spec === '@chronolog/peer-session') ||
         (hostedMcpImports.has(rel) && portablePeerSession.has(spec)) ||
         (rel === 'server/src/page-env-kit.ts' && pageEnvKitImports.has(spec)) ||
+        // The page compiler, which the runner Worker has beside the shell
+        (rel === 'server/src/shell/runner.ts' && spec === '@chronolog/wasm-os-tools/tendril-build.wasm') ||
+        // A shell command's answer, read back from the page's content
+        (rel === 'server/src/shell/run.ts' && spec === '@chronolog/wasm-os/run-output') ||
         (rel === 'server/src/mldsa65.ts' && mldsa65Install.has(spec)) ||
         (rel === 'server/src/quickjs.ts' && quickJsInstall.has(spec));
       assert.ok((allowedChronolog || !application.test(spec)) && !tooling.test(spec), `${rel} imports application/tool implementation ${spec}`);

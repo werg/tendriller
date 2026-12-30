@@ -42,6 +42,13 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'page list', does: 'read', tool: 'list_pages', takes: ['search?'], about: 'List or search the account’s pages.' },
   { name: 'page connected', does: 'read', tool: 'list_tendrils', about: 'List the pages this assistant may use.' },
   { name: 'page show', does: 'read', tool: 'describe_application', about: 'Show a page: its commands, queries, agents, data and what may be done on it.' },
+  { name: 'page check', does: 'read', tool: 'page_check', takes: ['ref?'], about: 'Build the page from its source and list what is wrong, by file and line.' },
+  { name: 'page releases', does: 'read', tool: 'page_releases', takes: ['branch?'], about: 'List the releases of a branch, newest first, and the one visitors get.' },
+  { name: 'page errors', does: 'read', tool: 'page_errors', about: 'List errors of the last two minutes from browsers that have the page open. Have somebody open the page, then ask.' },
+  { name: 'page templates', does: 'read', tool: 'page_templates', about: 'List the templates a page can start from, and the settings each takes.' },
+  { name: 'page start', does: 'change', tool: 'page_start', takes: ['template'], about: 'Give a page that has no source yet the source of a template, to change and publish: `page start notes --params \'{"title": "Groceries"}\'`.' },
+  { name: 'page publish', does: 'change', tool: 'page_publish', takes: ['branch?'], about: 'Build the page from its source and publish it for everyone who visits. `page publish preview` publishes the source branch preview beside it.' },
+  { name: 'page rollback', does: 'change', tool: 'page_rollback', takes: ['revision?'], about: 'Give visitors an earlier release again, the one before the current one when none is named.' },
   { name: 'page new', does: 'change', tool: 'create_page', takes: ['name'], manages: { publicRead: true }, about: 'Make a page. With --public-read, so that anybody sees it, it is for the manage tool.' },
   { name: 'page restore', does: 'change', tool: 'restore_page', takes: ['page?'], about: 'Bring an archived page back.' },
   { name: 'page pin', does: 'change', tool: 'pin_page', takes: ['page?'], sends: { pinned: true }, about: 'Keep a page from being archived by itself.' },
@@ -72,14 +79,18 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
 
   { name: 'data query', does: 'read', tool: 'query_application', takes: ['query', 'input?'], sends: { input: null }, about: 'Run a query the page declares. The input is JSON.' },
   { name: 'data sql', does: 'read', tool: 'query_sql', takes: ['sql'], about: 'Run read-only SQL on the page’s database.' },
+  { name: 'data export', does: 'read', tool: 'page_export', about: 'Print what every query of the page that needs no argument answers, as one JSON: a copy of its data to keep in a file.' },
+  { name: 'data simulate', does: 'read', tool: 'page_simulate', takes: ['command', 'input?'], about: 'Show what a command would do, without running it. --states adds the data as it would be then.' },
   { name: 'data conflicts', does: 'read', tool: 'list_conflicts', about: 'List SQL writes that met another one.' },
   { name: 'data events', does: 'read', tool: 'read_application_events', about: 'List what happened on the page, and what was refused.' },
   { name: 'data operation', does: 'read', tool: 'inspect_application_operation', takes: ['operationId'], about: 'Show what became of one write.' },
   { name: 'data run', does: 'change', tool: 'call_application_command', takes: ['command', 'input?'], sends: { input: null }, about: 'Run a command the page declares. The input is JSON. Repeat --operation-id to retry without running it twice.' },
+  { name: 'data signal', does: 'change', tool: 'page_signal', takes: ['topic', 'message'], about: 'Send a live message to who has the page open now. The message is JSON, and nothing keeps it.' },
 
   { name: 'chat read', does: 'read', tool: 'agent_feed', about: 'Read the page’s chat and what its agents wrote each other.' },
   { name: 'chat send', does: 'change', tool: 'agent_message', takes: ['text'], sends: { listenAfter: false }, about: 'Post in the page’s chat; --channel agents for its agents only.' },
   { name: 'chat status', does: 'change', tool: 'announce_presence', takes: ['label', 'summary?'], about: 'Show people on the page what you are doing.' },
+  { name: 'people list', does: 'read', tool: 'page_people', about: 'List who is on the page and in what role, who waits to be let in, and who may read and write without an invite.' },
   { name: 'people agents', does: 'read', tool: 'agents_list', about: 'List the page’s agents.' },
 
   { name: 'os desktop', does: 'read', tool: 'desktop_snapshot', about: 'Show the page’s desktop: windows, installed packages, build and console errors.' },
@@ -108,6 +119,7 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'account service call', does: 'change', tool: 'invoke_external_connection', takes: ['connection_id', 'action'], about: 'Use a linked service.' },
   { name: 'guide', does: 'read', tool: 'tendril_guide', takes: ['topic?'], about: 'Read the documentation on a topic.' },
   { name: 'guide notices', does: 'read', tool: 'get_broadcasts', about: 'Read the notices about this service.' },
+  { name: 'guide changelog', does: 'read', tool: 'get_changelog', takes: ['since?'], about: 'Read what changed in Tendriller, newest first.' },
   { name: 'feedback', does: 'change', tool: 'report_feedback', takes: ['title', 'description'], about: 'Tell the Tendriller team of a bug or an idea, when the user asks to.' },
 ];
 

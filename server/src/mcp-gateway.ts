@@ -14,7 +14,7 @@ import { createOwnerPage } from './owner-pages';
 import { actionCatalog, delegationManagePath, submitAgentAction, type AgentDelegation } from './agent-actions';
 import { registerAccountAgent } from './agents';
 import { getAccountEntitlements } from './billing/entitlements';
-import { listActiveBroadcasts } from './broadcasts';
+import { getChangelog, listActiveBroadcasts } from './broadcasts';
 import type { Env } from './env';
 import { assistantDiscovery, assistantGuide, assistantGuides } from './mcp-guide';
 import { MCP_APP_INBOX_URI, MCP_APP_MIME_TYPE, renderTendrillerMcpAppHtml } from './mcp-app-inbox';
@@ -61,7 +61,8 @@ import {
   type IncomingFeedMessage,
 } from '../../contract/agent-listen.ts';
 import { ANNOUNCE_PRESENCE_PROPERTIES, listenOutcome, PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
-import { COMMAND_TOOLS, MAX_LINE, runCommandLine } from './mcp-commands';
+import { COMMAND_ONLY, COMMAND_TOOLS, MAX_LINE, NO_SHELL, runCommandLine, type ShellRun } from './mcp-commands';
+import { SHELL_METHOD } from './shell/run';
 import type { CommandKind } from '../../contract/tendril-commands.ts';
 import { clientSpeaksFinalEvents, eventError, EVENT_TYPES, EVENTS_EXTENSION, eventsAvailable, parseEventRequest } from './mcp-events';
 
@@ -90,7 +91,7 @@ const commandTool = (name: CommandKind, description: string) => tool(name, descr
 }, ['command'], name === 'read');
 
 const tools = [
-  commandTool('read', 'Look at the pages of the account with a line of shell. Changes nothing. A page’s own shell has its files: /src (source), /mnt (shared drive), /db (data), /www (what is served); with ls, cat, rg, sed, jq, git, sqlite3 and pipes. `tendril` commands read the rest: pages, queries, SQL, events, chat, history. `tendril help` lists them.'),
+  commandTool('read', 'Look at the pages of the account with a line of shell. Changes nothing. A page’s own shell has its files: /src (source), /mnt (shared drive), /db (data), /www (what is served); with ls, cat, rg, sed, jq, git and pipes. `tendril` commands read the rest: pages, queries, SQL, events, chat, history. `tendril help` lists them.'),
   commandTool('change', 'Change a page with a line of shell, and keep what it writes: edit files in /src or /mnt, commit, run a page command, post in its chat, make a page. `tendril help` lists the commands. Deleting pages and branches, and who gets in, is for the manage tool.'),
   commandTool('manage', 'Run a tendril command that deletes something or decides who sees it: archive or delete a page, make one that anybody sees, choose, limit or delete a branch, drop a command the page stands at, run an account action. Some wait for the owner’s approval. `tendril help` lists them under manage.'),
   {
@@ -106,6 +107,11 @@ const tools = [
       }, []),
     securitySchemes: [{ type: 'noauth' }],
   },
+  tool('get_changelog', 'Read what changed in Tendriller: new features, breaking changes, security fixes and what goes away.', null, {
+      since: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'From this day on, YYYY-MM-DD.' },
+      category: { type: 'string', enum: ['feature', 'deprecation', 'breaking', 'security'] },
+      limit: { type: 'integer', minimum: 1, maximum: 200, default: 10 },
+    }, []),
   {
     ...tool('get_profile', 'Show which Tendriller account is linked, its plan and usage, and the address of this service.', null, {}, []),
     _meta: { 'openai/profile': true },
@@ -141,7 +147,7 @@ const tools = [
     }, []),
   tool('archive_page', 'Archive a page to free an active-page slot. Nothing is deleted on any device; the page stays listed and can be restored.',
     'tendrils:create', { page: { type: 'string', pattern: '^[a-z2-7]{12}$' } }, ['page'], false),
-  tool('create_page', 'Create a new Tendriller page owned by the linked account. Returns the new page id and URL. Every assistant connected to the account may use the page, those connected later too.',
+  tool('create_page', 'Create a new Tendriller page owned by the linked account. Returns the new page id and URL. Its first source commit, with its tendril.json, begins the page. Every assistant connected to the account may use the page, those connected later too.',
     'tendrils:create', {
       name: { type: 'string', minLength: 1, maxLength: 100, description: 'Display name for the new page.' },
       publicRead: { type: 'boolean', description: 'When true, allow signed-out visitors to read the page.' },
@@ -473,6 +479,64 @@ const tools = [
       childPid: { type: 'string', minLength: 1, maxLength: 64 },
       maxQuanta: { type: 'integer', minimum: 1, maximum: 16 },
       topic: { type: 'string', minLength: 1, maxLength: 64 },
+    },
+    ['applicationId'], false),
+  tool('page_people', 'List who is on a page and in what role, its agents, who waits to be let in, its open invites, and who may read and write without one.',
+    'applications:read', app, ['applicationId']),
+  tool('page_releases', 'List the releases a branch of a page had, newest first: who published each, and which one visitors get.',
+    'applications:read',
+    { ...app, branch: { type: 'string', minLength: 1, maxLength: 128, description: 'The branch, main when left out.' } },
+    ['applicationId']),
+  tool('page_errors', 'List what went wrong in the browsers that have a page open: message, file, line and stack. A report can be read for two minutes after it happened.',
+    'applications:read', app, ['applicationId']),
+  tool('page_export', 'Read what every query of a page that needs no argument answers, in one JSON. Queries that need one are named under skipped.',
+    'applications:read', app, ['applicationId']),
+  tool('page_simulate', 'Show what a command of a page would do, as this connection: accepted or refused, and what it would write. Nothing is written or sent.',
+    'applications:read',
+    {
+      ...app,
+      command: { type: 'string', minLength: 1, maxLength: 128, description: 'A command the page declares.' },
+      input: { description: 'The command’s input.' },
+      states: { type: 'boolean', description: 'Also answer the data the command writes to, as it would be afterwards.' },
+    },
+    ['applicationId', 'command']),
+  tool('page_signal', 'Send a live message on a topic to the devices that have a page open now. It is not kept: who comes later never sees it.',
+    'applications:write',
+    {
+      ...app,
+      topic: { type: 'string', minLength: 1, maxLength: 64, description: 'What the page’s app listens to.' },
+      message: { description: 'The message, any JSON.' },
+      ttlMs: { type: 'integer', minimum: 1, maximum: 120000, description: 'How long it may take to arrive, in milliseconds.' },
+    },
+    ['applicationId', 'topic', 'message'], false),
+  tool('page_check', 'Build a page from a commit of its source and list what is wrong, by file and line. Publishes nothing.',
+    'applications:read',
+    { ...app, ref: { type: 'string', minLength: 1, maxLength: 256, description: 'A branch, tag or commit. The default branch when left out.' } },
+    ['applicationId']),
+  tool('page_templates', 'List the templates a new page can start from: what each is for, and the settings it takes.', null, {}, []),
+  tool('page_start', 'Start a page that has no source yet as a copy of a template: its files are committed as the page’s source, to change and then publish.',
+    'applications:write',
+    {
+      ...app,
+      template: { type: 'string', minLength: 1, maxLength: 64, description: 'A template, as page_templates names them.' },
+      params: { type: 'object', maxProperties: 64, description: 'Settings of the template. Its title is the page’s name when left out.' },
+    },
+    ['applicationId', 'template'], false),
+  tool('page_publish', 'Build a page from its source and publish it: everyone who may visit the page gets it. What is wrong with the source is listed by file and line, and then nothing is published. A changed program of a topic takes effect when the owner or an administrator next opens the page.',
+    'applications:write',
+    {
+      ...app,
+      branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', description: 'main (when left out) is what visitors get, built from the default source branch. Another one, such as preview, is built from the source branch of that name.' },
+      ref: { type: 'string', minLength: 1, maxLength: 256, description: 'What to build another branch than main from: a source branch, tag or commit.' },
+      passive: { type: 'boolean', description: 'For the first release of a page that nobody answers. Without it, the answer says how to hear what people write there.' },
+    },
+    ['applicationId'], false),
+  tool('page_rollback', 'Give visitors an earlier release of a page again. It is published as a new release, and the source stays as it is.',
+    'applications:write',
+    {
+      ...app,
+      revision: { type: 'integer', minimum: 1, description: 'The release, as page_releases numbers them. The one before the current one when left out.' },
+      branch: { type: 'string', pattern: '^[a-z0-9][a-z0-9_-]{0,47}$', description: 'The branch, main when left out.' },
     },
     ['applicationId'], false),
   tool('page_build', 'Build, lint, AST-inspect, and optionally publish a Tendriller page 100% on-sandbox inside an os/<name> Wasm OS reducer via /pkg/tendril-build (Oxc Wasm) with zero local CLI or downloads. Supports building directly from /src (the mounted Git source repo), /mnt/shared/app, or pageDir: "auto". Defaults to preview: true on an isolated branch; pass publishBranch to store built assets and publish a signed release to $publications.',
@@ -1166,7 +1230,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
     if (method === 'ping') return result(id, {});
     if (method === 'tools/list') {
       // Tools that need a primitive the page log does not offer yet are not advertised, and the command tools not before this server runs a page's shell
-      return complete({ tools: tools.filter(item => !COMMAND_TOOLS.has(item.name) && toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
+      return complete({ tools: tools.filter(item => (!COMMAND_TOOLS.has(item.name) || env.SHELL_RUNNER !== undefined) && !COMMAND_ONLY.has(item.name) && toolListed(item.name, principal?.client ?? null) && (!item.scope || !principal || principal.scopes.includes(item.scope)) && !hostedToolUnported(item.name))
         .map(({ scope, ...item }) => item) });
     }
     if (method === 'resources/list') {
@@ -1221,6 +1285,20 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         return complete(toolResult({ scope: 'host-local', issuer: feed.issuer, keys: feed.keys, latest_seq: feed.latest_seq,
           broadcasts: feed.broadcasts, ...(releaseChannel ? { releaseChannel } : {}) }));
       }
+      if (params.name === 'page_templates') {
+        fields(params, ['name', 'arguments'], ['name']);
+        if (!env.SHELL_RUNNER) throw new HttpError(409, 'needs_own_device', NO_SHELL);
+        return complete(toolResult({ templates: (await env.SHELL_RUNNER.templates()).map(({ files, digest: _digest, ...about }) => ({ ...about, files: Object.keys(files) })) }));
+      }
+      if (params.name === 'get_changelog') {
+        fields(params, ['name', 'arguments'], ['name']);
+        const { since, category, limit } = fields(params.arguments ?? {}, ['since', 'category', 'limit'], []);
+        const entries = limit === undefined ? 10 : Number(limit);
+        if (!Number.isSafeInteger(entries) || entries < 1 || entries > 200) throw new HttpError(400, 'invalid_arguments', 'limit is a number from 1 to 200');
+        return complete(toolResult(getChangelog(env, {
+          since: since === undefined ? null : string(since, 10), category: category === undefined ? null : string(category, 32), limit: entries,
+        })));
+      }
       return null;
     };
     if (publicGuideCall) {
@@ -1274,7 +1352,12 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           if (answer.structuredContent === undefined) return { value: parseJson(said), text: null };
           return { value: answer.structuredContent, text: said === JSON.stringify(answer.structuredContent) ? null : said };
         },
-        shell: null,
+        shell: !env.SHELL_RUNNER ? null : async input => {
+          if (page === null) throw new HttpError(400, 'page_required', 'A shell line runs on a page. Give one as `page`; `tendril page connected` lists them.');
+          await admitMcpGrant(env, who.grant);
+          await resolveConnection(env, who.account, who.grant, page.applicationId);
+          return (await pageMcpRequest(env, page.pageId, req, who, page.applicationId, SHELL_METHOD, input)).value as ShellRun;
+        },
         fault: error => error instanceof HttpError ? `${sayable(inWords(error, null, null), true)} (${error.code})` : sayable(error, true),
       });
       return complete({ ...toolResult(ran, modern, [ran.stdout, ran.stderr, ran.exitCode === 0 ? '' : `exit ${ran.exitCode}\n`].filter(Boolean).join('') || '(no output)\n'), isError: ran.exitCode !== 0 && ran.stdout === '' && ran.stderr !== '' });

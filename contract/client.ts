@@ -16,6 +16,7 @@ import type {
   ServiceReadiness,
 } from './client-types.d.mts';
 
+export { normalizePageErrorPayload, PAGE_ERROR_SIGNAL_TOPIC, type PageError } from './page-errors.ts';
 export { createAgentHub, HUB_PROTOCOL, HUB_LIMITS, HUB_PATHS, HubError, validateHubPath } from './hub.ts';
 export {
   fetchBroadcastKeys,
