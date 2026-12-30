@@ -3,8 +3,7 @@
 // background; a new device syncs before it returns; housekeeping that fails is reported.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { LogApplicationSession, LogSession, MemoryBytesStore, createBuiltinRuntime } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { LogApplicationSession, LogSession, MemoryBytesStore, createBuiltinRuntime, encodeLogWire } from '@chronolog/peer-session/log-service';
 import { onTimeline } from '../../session/timeline.ts';
 import type { PageStepFailure } from '../../session/log-page.ts';
 import { BASE, imports, openLogPage, pageHost, topics, handKeys, type TestPage } from './helpers/log-page-host.ts';
@@ -61,6 +60,75 @@ test('a device that kept the page opens without the log service and catches up i
   assert.deepEqual(await again.background, { failures: [] });
   assert.deepEqual((again.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept', 'later']);
   for (const s of [again, second]) await s.app.close();
+});
+
+test('a returning visitor without an account opens a public page without the log service', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const open = (store: MemoryBytesStore, fetch: typeof globalThis.fetch) =>
+    openLogPage({ base: BASE, store, imports, topics, privateLog: false, fetch, builtins, syncIntervalMs: 0 });
+  const owner = await open(new MemoryBytesStore(), host.fetchAs('acct:owner'));
+  assert.deepEqual(await owner.background, { failures: [] });
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
+
+  // The first visit has nothing to show yet, so it waits for the service
+  const visitorStore = new MemoryBytesStore();
+  const early = gate(host.fetchAs(null));
+  const arriving = open(visitorStore, early.fetch);
+  assert.equal(await settle(arriving, 1_500), 'waiting', 'a first visit waits for the log service');
+  early.open();
+  const visit = await arriving;
+  assert.equal(visit.joined, false);
+  assert.deepEqual(await visit.background, { failures: [] });
+  await visit.app.close();
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'later' } })).finalized();
+
+  const held = gate(host.fetchAs(null));
+  const opening = open(visitorStore, held.fetch);
+  assert.equal(await settle(opening, 10_000), 'opened', 'a visitor who kept the page never waits on the log service');
+  const again = await opening;
+  assert.equal(again.joined, false);
+  assert.deepEqual((again.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept'], 'it shows what it kept at once');
+  held.open();
+  assert.deepEqual(await again.background, { failures: [] });
+  assert.deepEqual((again.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept', 'later']);
+  for (const s of [again, owner]) await s.app.close();
+});
+
+test('a first visitor sees the log as its first answer has it, and what came since follows', { timeout: 120_000 }, async () => {
+  const host = pageHost();
+  const builtins = createBuiltinRuntime();
+  const opened = { base: BASE, imports, topics, privateLog: false, builtins };
+  const owner = await openLogPage({ ...opened, store: new MemoryBytesStore(), fetch: host.fetchAs('acct:owner'), syncIntervalMs: 0 });
+  assert.deepEqual(await owner.background, { failures: [] });
+  await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
+  // Somebody writes while the first answer is on its way, and the service is slow to say more
+  const asVisitor = host.fetchAs(null);
+  let goOn!: () => void;
+  const more = new Promise<void>(resolve => { goOn = resolve; });
+  const slow: typeof globalThis.fetch = async (input, init) => {
+    const path = new URL(input instanceof URL ? input.href : typeof input === 'string' ? input : input.url).pathname;
+    if (/\/(?:newsSince|pullAfter)$/u.test(path)) await more;
+    const answer = await asVisitor(input, init);
+    if (path.endsWith('/boot')) await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'later' } })).finalized();
+    return answer;
+  };
+  // The stream of changes opens with the page: whoever hears it asks at once what it missed before
+  class Stream extends EventTarget {
+    readyState = 0;
+    constructor() { super(); setTimeout(() => { this.readyState = 1; this.dispatchEvent(new Event('open')); }, 0); }
+    send() { this.dispatchEvent(new MessageEvent('message', { data: encodeLogWire({ ring: 'ring', cursor: 0, signals: [] }) })); }
+    close() { this.readyState = 3; }
+  }
+  const opening = openLogPage({ ...opened, store: new MemoryBytesStore(), fetch: slow, signals: Stream as unknown as typeof WebSocket });
+  assert.equal(await settle(opening, 20_000), 'opened', 'the first answer is enough');
+  const visit = await opening;
+  assert.deepEqual((visit.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept']);
+  goOn();
+  assert.deepEqual(await visit.background, { failures: [] });
+  await visit.app.sync();
+  assert.deepEqual((visit.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept', 'later']);
+  for (const s of [visit, owner]) await s.app.close();
 });
 
 test('a new device syncs and joins before the open returns', { timeout: 120_000 }, async () => {
@@ -280,24 +348,23 @@ test('a warm open the host answers for another account opens one session, signed
   assert.equal(owner.app.genesis.creatorAccountId, 'acct:owner', 'the page\'s creator owns it as its account');
   await (await owner.app.write('notes', 'add', { command: 'add', arguments: { text: 'kept' } })).finalized();
   await owner.app.close();
-  const sandbox = new QuickJsSandbox({ builtins });
   const { result: guest, opened } = await countingSessions(() =>
-    openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:guest'), builtins, sandbox, syncIntervalMs: 0 }));
+    openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:guest'), builtins, syncIntervalMs: 0 }));
   try {
     assert.equal(opened(), 1, 'one session per page open');
     assert.equal(guest.accountId, 'acct:guest', 'the page is open as the account the host names');
     assert.equal(guest.app.identity, guest.identity, 'the session holds the device keys the open returns');
     const done = await writeOutcome(guest, 'after sign-in');
-    assert.equal(done.outcome, 'accepted', `the page folds with its sandbox (${done.rejectionCode ?? ''})`);
+    assert.equal(done.outcome, 'accepted', `the page folds (${done.rejectionCode ?? ''})`);
     assert.deepEqual((guest.app.topic('notes') as NoteItem[]).map(n => n.text), ['kept', 'after sign-in']);
   } finally {
     await guest.app.close();
   }
 });
 
-test('a warm open of a log the page replaced opens the page\'s log and keeps its one sandbox alive', { timeout: 120_000 }, async () => {
+test('a warm open of a log the page replaced opens the page\'s log, and goes on folding', { timeout: 120_000 }, async () => {
   // The device kept one log; the page's host now names another (the page was reset). The session
-  // opened from what it kept is closed, and its close must not dispose the sandbox the page goes on using
+  // opened from what it kept is closed, and the page goes on in its own
   const builtins = createBuiltinRuntime();
   const store = new MemoryBytesStore();
   const before = pageHost();
@@ -307,13 +374,12 @@ test('a warm open of a log the page replaced opens the page\'s log and keeps its
   const host = pageHost();
   const other = await openLogPage({ base: BASE, store: new MemoryBytesStore(), imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   await other.app.close();
-  const sandbox = new QuickJsSandbox({ builtins });
-  const page = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, sandbox, syncIntervalMs: 0 });
+  const page = await openLogPage({ base: BASE, store, imports, topics, fetch: host.fetchAs('acct:owner'), builtins, syncIntervalMs: 0 });
   try {
     assert.equal(page.app.logId, host.logId);
     assert.notEqual(page.app.logId, old.app.logId);
     const done = await writeOutcome(page, 'on the new log');
-    assert.equal(done.outcome, 'accepted', `the page folds with its sandbox (${done.rejectionCode ?? ''})`);
+    assert.equal(done.outcome, 'accepted', `the page folds (${done.rejectionCode ?? ''})`);
     assert.deepEqual((page.app.topic('notes') as NoteItem[]).map(n => n.text), ['on the new log']);
   } finally {
     await page.app.close();

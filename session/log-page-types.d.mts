@@ -49,14 +49,16 @@ export interface PageLogInfo {
   readonly room?: { readonly participants?: number; readonly participantCap?: number | null; readonly visibility?: 'open' | 'closed'; readonly transitory?: boolean };
   /** For an admin device: the page's granted agent accounts (`agent:<id>`). */
   readonly agents?: readonly { readonly accountId: string; readonly role: 'admin' | 'courier' | 'writer' }[];
-  /** For an admin device: the page's hosted MCP accounts and their roles. */
-  readonly hosted?: readonly { readonly accountId: string; readonly role: 'writer' | 'reader' }[];
+  /** For an admin device: the page's hosted MCP accounts and their roles, and which may publish the page. */
+  readonly hosted?: readonly { readonly accountId: string; readonly role: 'writer' | 'reader'; readonly publishes?: boolean }[];
   /** The signed-in person's name for the page (server/src/page-names.ts); an agent's is its handle. */
   readonly name?: PageNameInfo | null;
   /** The owner's Home: its inbox key (hex), its log, and the seal the host holds for the page. */
   readonly homeInbox?: string | null;
   readonly homeLogId?: string | null;
   readonly homeSeal?: HomeSealRef | null;
+  /** The owner's Home has no inbox key yet but is being set up: the page asks again while it stays open. */
+  readonly homeComing?: boolean;
   /** The team's roster log, on a team's page or its Home. */
   readonly rosterLogId?: string | null;
   readonly ownerTeamId?: string | null;
@@ -143,7 +145,6 @@ export interface OpenLogPageOptions {
   /** Where Home's delegation and the roster are read from (default: the page origin's routes). */
   readonly homeSource?: LogServiceApi;
   readonly rosterSource?: LogServiceApi;
-  readonly sandbox?: OpenLogApplicationOptions['sandbox'];
   readonly fetch?: typeof fetch;
   readonly signal?: AbortSignal;
   readonly syncIntervalMs?: number;

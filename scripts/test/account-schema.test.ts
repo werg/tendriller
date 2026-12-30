@@ -48,7 +48,7 @@ test('agent handles, keys and grants are constrained, and agent rows cascade wit
   applyMigrations(db);
   for (const table of [
     'integration_oauth_access', 'integration_oauth_codes', 'integration_oauth_refresh',
-    'integration_oauth_grants', 'integration_oauth_intents', 'mcp_connections', 'mcp_page_opt_outs', 'agents', 'agent_grants', 'agent_join_codes', 'agent_access_requests', 'agent_actions',
+    'integration_oauth_grants', 'integration_oauth_intents', 'integration_oauth_clients', 'mcp_connections', 'mcp_page_opt_outs', 'mcp_page_removals', 'agents', 'agent_grants', 'agent_join_codes', 'agent_access_requests', 'agent_actions',
     'system_broadcasts', 'broadcast_keys', 'agent_versions', 'page_versions',
     'subscriptions', 'billing_events', 'usage_periods',
     'premium_grants', 'service_usage_daily', 'service_inventory_daily',

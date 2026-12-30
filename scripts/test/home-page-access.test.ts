@@ -338,7 +338,15 @@ test('a quorum for owners is extended to administrators by setting it again', { 
   const host = pageHost();
   const owner = await openLogPage({ base: PAGE, store: new MemoryBytesStore(), imports, topics, builtins: createBuiltinRuntime(), settlement: { quietMs: 3_000, intervalMs: 20 }, syncIntervalMs: 50, fetch: host.fetchAs('acct:owner') });
   const mine = pageOwnerExtensions(owner.app).methods;
+  // An assistant that publishes does so until several people confirm who owns the page
+  const hosted = [{ accountId: 'mcp:writes', role: 'writer' as const, publishes: true }];
+  const roles = () => [...present(registersOf(owner.app)).grants.values()].filter(g => g.subject === accountSubject('mcp:writes')).map(g => `${g.role} ${g.target}`).sort();
+  await syncAgentRoles(owner.app, [], hosted);
+  await syncAgentRoles(owner.app, [], hosted);
+  assert.deepEqual(roles(), ['admin branch:main', 'admin branch:preview', 'publisher page', 'writer page']);
   assert.equal((await owner.app.session.submitAuthority([{ relation: 'quorum', quorum: { gated: ['govern'], need: 1, approvers: 'holders:govern' } }])).ok, true);
+  await syncAgentRoles(owner.app, [], hosted);
+  assert.deepEqual(roles(), ['writer page']);
   const before = await mine['governance.state']();
   assert.equal(before.coversAdministrators, false);
   assert.deepEqual(present(before.settings), { threshold: 1, roles: ['owner'], accounts: [] });

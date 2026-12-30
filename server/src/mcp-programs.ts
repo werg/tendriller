@@ -4,7 +4,9 @@
 // from the results they signed. A command that landed after one its author had not seen yet has no
 // signed result for the state it met, so there the server's copy of the page ends.
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service';
+import { ContractError } from '../../contract/index.ts';
 import { isStopError, type StoppedCommand } from '../../contract/page-stops.ts';
+import { fault, knownCode } from './mcp-errors';
 import { HttpError } from './http';
 
 /** What V8 says in a Worker about any program a page brings. */
@@ -25,10 +27,26 @@ export function readsBehind(app: LogApplicationSession): string | null {
   return null;
 }
 
+/**
+ * `error` with its own code and words: the caller acts for a member of the page, and "Internal server
+ * error" would leave them nothing to act on. A fault of this service is told only by its reference.
+ */
+export function namedError(error: unknown): unknown {
+  if (!(error instanceof Error) || error instanceof HttpError || error instanceof ContractError) return error;
+  const code = knownCode(error);
+  if (code === null) return fault(error);
+  return new HttpError(code.endsWith('not_found') ? 404 : 409, code, error.message || code);
+}
+
 /** `error` of a call on `app`, in words that hold for an agent connected here. */
 export function hostedCallError(app: LogApplicationSession, error: unknown): unknown {
   const behind = readsBehind(app);
   if (isStopError(error)) {
+    // The write is on the page's log and only the wait for its result ended here (`stopIn`, Chronolog OS)
+    if (behind !== null && (error as { sent?: unknown }).sent === true) {
+      return new HttpError(409, 'needs_own_device',
+        `This change is saved, so do not send it again. This address cannot show its result: the page's programs run on other devices. To see it, ${DEVICE}.`);
+    }
     const causes: string[] = [];
     for (let at: unknown = error; at instanceof Error && causes.length < 8; at = at.cause) causes.push(at.message);
     if (behind !== null || NO_PROGRAMS.test(causes.join('\n'))) {
@@ -37,8 +55,6 @@ export function hostedCallError(app: LogApplicationSession, error: unknown): unk
     }
     return new HttpError(409, error.code, error.message);
   }
-  if (behind === null || !(error instanceof Error)) return error;
-  if (error instanceof HttpError) return new HttpError(error.status, error.code, `${error.message} ${behind}`);
-  const code = (error as { code?: unknown }).code;
-  return Object.assign(new Error(`${error.message} ${behind}`, { cause: error }), typeof code === 'string' ? { code } : {});
+  const named = namedError(error);
+  return behind !== null && named instanceof HttpError ? new HttpError(named.status, named.code, `${named.message} ${behind}`, named.extra, named.headers) : named;
 }

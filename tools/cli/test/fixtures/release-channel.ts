@@ -10,7 +10,6 @@ import {
 } from '@chronolog/peer-session/log-service';
 
 type LogServiceHandler = ReturnType<typeof createLogServiceHandler>;
-type SandboxOption = NonNullable<Parameters<typeof LogApplicationSession.open>[0]['sandbox']>;
 type ConditionalBatchArgs = Parameters<MemoryBytesStore['conditionalBatch']>;
 
 const FIXTURE_RELEASE_REDUCER = `export const releaseChannel = {
@@ -103,10 +102,6 @@ class SnapshotStore extends MemoryBytesStore {
   }
 }
 
-export interface ReleaseChannelFixtureOptions {
-  sandbox?: SandboxOption | (() => SandboxOption);
-}
-
 export interface ReleaseChannelFixture {
   source: { logId: string; logUrl: string; viewName: string };
   publishContent(bytes: Uint8Array): Promise<string>;
@@ -124,9 +119,7 @@ export interface ReleaseChannelFixture {
 
 export async function releaseChannelFixture(
   viewName = 'channel/production',
-  { sandbox }: ReleaseChannelFixtureOptions = {},
 ): Promise<ReleaseChannelFixture> {
-  const makeSandbox = typeof sandbox === 'function' ? sandbox : () => sandbox;
   const signer = createLogIdentity();
   const serviceIdentity = createLogIdentity();
   const logUrl = 'https://releases.example/_tendril/log';
@@ -146,7 +139,6 @@ export async function releaseChannelFixture(
     store: new MemoryBytesStore(),
     syncIntervalMs: 0,
     now: () => clockMs,
-    ...(sandbox ? { sandbox: makeSandbox() } : {}),
   });
   try {
     const modHash = await setup.cas.put(new TextEncoder().encode(FIXTURE_RELEASE_REDUCER), [], 'public');
@@ -182,7 +174,6 @@ export async function releaseChannelFixture(
         store: new MemoryBytesStore(),
         syncIntervalMs: 0,
         now: () => clockMs,
-        ...(sandbox ? { sandbox: makeSandbox() } : {}),
       });
       try {
         const { hash } = await putBlobDag(app.cas, bytes, 'public');
@@ -201,7 +192,6 @@ export async function releaseChannelFixture(
         store: new MemoryBytesStore(),
         syncIntervalMs: 0,
         now: () => clockMs,
-        ...(sandbox ? { sandbox: makeSandbox() } : {}),
       });
       try {
         await app.sync();

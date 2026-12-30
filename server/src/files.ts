@@ -25,6 +25,7 @@ import type { ServerTiming } from "./server-timing";
 import { DEFAULT_VERSION_RETENTION } from "./billing/plans";
 import { DEFAULT_BRANCH, branchesOf, canReadBranch, defaultBranchOf, resolveBranchDelivery, type LogBranchState } from "./branch-delivery";
 import { logBranchState, pageLogId } from "./log-service";
+import { firstLogRead } from "./log-edge";
 import { knownPageBuiltins, pageBuiltins } from "./log-builtins";
 import { sharedStaticOrigin } from "./urls";
 import { adoptableSharedFiles, isServicePrincipal, pageFileKey, releaseSharedFile, sharedFileKey, sharedFilesStored, storedFileImmutable, storedFileObject, takeHeldSharedFiles, takeSharedFiles, type FilePrincipal, type SharedFile } from "./shared-files";
@@ -965,19 +966,24 @@ export async function servePageFile(t: Tendril, req: Request, base: string, rest
   // before it can show anything. Asked for only when the log names it, it arrives last of all; asked
   // for with the document, it shares the line with the program files.
   const sharedRuntimeWasm = [sharedWasm("quickjs-ng"), ...(knownPageBuiltins(t).includes("chronolog:sqlite") ? [sharedWasm("sqlite-cas")] : [])];
+  // A private page's shell is one import into the shared SDK, and so is its Worker
+  const shared = boot?.modules.includes("shell.mjs") && !index!.verified
+    ? { base: `${staticOrigin ?? ""}/_tendril/sdk/`, ...runtimeRelease.pageBoot } : undefined;
   const runtimeBootHints = rawRuntimeBoot
-    ? (rawRuntimeBoot.wasm.length > 0 ? rawRuntimeBoot : { ...rawRuntimeBoot, wasm: sharedRuntimeWasm })
+    ? { ...rawRuntimeBoot, ...(rawRuntimeBoot.wasm.length > 0 ? {} : { wasm: sharedRuntimeWasm }), ...(shared ? { shared } : {}) }
     : undefined;
   const rasterIcon = rasterFavicon(t, base);
   const brand = branding();
   const rasterReq = iconRasterRequest(t, role);
   const features = t.features();
+  const firstLog = t.db.get<boolean>("open_readers", false) ? pageLogId(t) : null;
   const config = {
     id: t.tid, base, version, application, branch: forkInfo, documentPath: path, features, publication: pubManifest,
     broadcastKeys,
     ...(bcSummary.activeCount > 0 ? { broadcastLatestSeq: bcSummary.latestSeq } : {}),
     viewerRole: role,
     signedOut: role === "guest" && !accountId,
+    ...(role === "guest" && !accountId && firstLog !== null ? { firstLogRead: firstLogRead(firstLog) } : {}),
     ...(linkView ? { defaultView: linkView } : {}),
     branding: { ...brand, appleIcon, rasterIcon },
     iconRaster: rasterReq,

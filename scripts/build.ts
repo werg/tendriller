@@ -11,7 +11,8 @@ import './compile-program-sources.ts';
 import { build, transformSync, type BuildOptions, type Metafile, type Plugin } from 'esbuild';
 import { assertNoCompiler, noContinuationCompiler } from './lib/no-compiler.ts';
 import { groupChunks } from './lib/group-chunks.ts';
-import { pageRoots } from './lib/page-roots.ts';
+import { appEntries, pageRoots } from './lib/page-roots.ts';
+import { pageBootFiles, type PageBootFiles } from './lib/page-boot.ts';
 import { precompress } from './lib/precompress.ts';
 import { sdkGraph } from './lib/sdk-graph.ts';
 import { createWorkerdWasmPlugin } from '@chronolog/peer-session/workerd-plugin';
@@ -705,7 +706,7 @@ export async function buildPublicArtifacts() {
   // Pre-bundle the shared browser Tendriller SDK ESM modules once per release into
   // server/public/_tendril/runtime/<id>/sdk/ (also aliased at /_tendril/sdk/*) so on-sandbox
   // `tendril-build.wasm` builds only compile user code (~1–10 KB) with zero local esbuild!
-  await buildSharedSdkBundle(sdk, kit, id);
+  const pageBoot = await buildSharedSdkBundle(sdk, kit, id);
   rmSync(join(out, '_tendril/starters'), { recursive: true, force: true });
   for (const name of ['agent.md', 'AGENTS.md', 'llms.txt']) copyFileSync(join(root, name), join(out, name));
   rmSync(join(out, 'application-inbox.html'), { force: true });
@@ -735,6 +736,7 @@ export async function buildPublicArtifacts() {
     version: CORE_RELEASE,
     features: RUNTIME_FEATURES,
     chronologSession,
+    pageBoot,
     ...sharedRoots,
   });
   return manifest;
@@ -1079,7 +1081,7 @@ export async function buildHomeBundle(sdkDir: string, kitDir: string, runtimeId:
  * `@chronolog/peer-session/*`) once per release into `/_tendril/runtime/<id>/sdk/` with
  * code-splitting and shared `/_tendril/runtime/<id>/wasm/*.wasm` URLs.
  */
-export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runtimeId: string): Promise<void> {
+export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runtimeId: string): Promise<PageBootFiles> {
   const sdkOut = join(out, '_tendril/runtime', runtimeId, 'sdk');
   rmSync(sdkOut, { recursive: true, force: true });
   mkdirSync(sdkOut, { recursive: true });
@@ -1242,13 +1244,12 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
   const workerDeviceActsChunks = allSharedChunks.filter(path =>
     /^chunks\/(?:log-recovery|log-session-member-code|log-session-recovery|log-host-list|device-acts)-/u.test(path),
   );
+  const templateRoots = pageRoots(join(root, 'docs/tutorial/templates')).filter(group => group.length > 0);
   const grouped = await groupChunks({
     directory: sdkOut,
     entries,
     chunks: allSharedChunks,
-    roots: [
-      ...pageRoots(join(root, 'docs/tutorial/templates')),
-    ].filter(group => group.length > 0),
+    roots: templateRoots,
     // Keep QuickJS sandbox glue (`workerSandboxChunks`) apart from `wasm-os-browser.mjs` /
     // `kit-local-sandbox.mjs`, group the Worker's hot cold-boot dynamic chunks, and isolate
     // delegation, Home-only, and device-action chunks into their own lazy buckets without
@@ -1299,6 +1300,12 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
         .map(name => join(release, 'wasm', name)),
     ]);
   }
+  // Besides what the Worker imports: its files above, and what each open asks for next
+  const openedNext = allSharedChunks.filter(path => /^chunks\/(?:tree-wasm|rtc-connections)-/u.test(path)).map(grouped.pathOf);
+  return pageBootFiles(sdkOut, {
+    ahead: [...workerPrewarmGroups, ...openedNext],
+    app: appEntries(join(root, 'docs/tutorial/templates'), 'notes'),
+  });
 }
 
 // The Worker has no Node built-ins. A dependency's guarded dynamic `import("node:…")` (Chronolog's
@@ -1314,6 +1321,20 @@ const noNodeDynamicImports: Plugin = {
     }));
   },
 };
+
+/**
+ * V8 keeps a script that holds any character beyond Latin-1 at two bytes for each of its characters.
+ * esbuild escapes them in code, but copies the licences at the end as they are.
+ */
+function writeOneByteScript(path: string): void {
+  const script = readFileSync(path, 'utf8');
+  const licences = script.lastIndexOf('/*! Bundled license information:');
+  const wide = /[^\0-\xff]/gu;
+  const code = licences < 0 ? script : script.slice(0, licences);
+  const found = code.match(wide);
+  if (found) throw new Error(`${path} holds ${found.length} characters beyond Latin-1 (${found[0]}), which doubles the memory its text takes`);
+  if (licences >= 0) writeFileSync(path, code + script.slice(licences).replace(wide, c => `U+${c.codePointAt(0)!.toString(16)}`));
+}
 
 async function buildEngine(): Promise<void> {
   mkdirSync(join(dist, 'engine'), { recursive: true });
@@ -1361,7 +1382,11 @@ async function buildEngine(): Promise<void> {
     external: ['cloudflare:workers'],
     metafile: true,
     logLevel: 'warning',
+    // The script's own text counts towards a Worker's 128 MB, which its pages share. Names stay, for stack traces
+    minifyWhitespace: true,
+    charset: 'ascii',
   });
+  writeOneByteScript(join(dist, 'engine/worker.mjs'));
   assertNoCompiler([join(dist, 'engine/worker.mjs')], root);
   if (JSON.stringify(sessionSnapshot()) !== JSON.stringify(session)) {
     throw new Error('Session package changed while building the Worker');

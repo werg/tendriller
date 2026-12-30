@@ -14,8 +14,7 @@ import {
   type LogPrincipalIdentity,
 } from '@chronolog/peer-session/log-service';
 import { publicNames } from './log-authority';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import './quickjs';
 import { products, initial, type State, type Candidate } from '../../contract/release-plan.ts';
 import type { Tendril } from './tendril';
 
@@ -112,7 +111,6 @@ export class TeamLogs {
         host: this.host,
         store: new MemoryBytesStore(),
         syncIntervalMs: 0,
-        sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
         now: () => this.t.now(),
       });
       try {
@@ -144,7 +142,6 @@ export class TeamLogs {
           host: this.host,
           store: new MemoryBytesStore(),
           syncIntervalMs: 0,
-          sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
           now: () => this.t.now(),
         });
         try {
@@ -222,7 +219,6 @@ export class TeamLogs {
       host: this.host,
       store: new MemoryBytesStore(),
       syncIntervalMs: 0,
-      sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm }),
       now: () => cutTimeMs,
     });
     try {

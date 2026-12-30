@@ -11,6 +11,10 @@ import { RUNTIME_RETRY_SCRIPT } from "./runtime-retry";
 // Start the page Worker, `_tendril/log/page` fetch, and preloaded WASM compilation as soon as
 // `<head>` parses, overlapping them with `tendril.js` download instead of waiting 1-2 s for
 // `tendril.js` to arrive and execute first. `runtime/src/prestart.ts` adopts `__TENDRIL_PRESTART__`.
+// A visitor's first read of the page's log goes out with them. The device notes that it asked: from
+// then on it keeps the log itself, and asks only for what is new.
+// The SDK files of a private page's Worker are asked for at once, in the way its module imports ask,
+// so that those find them in the browser's cache instead of one import after the other.
 const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `var c=window.__TENDRIL__,b=c&&c.boot,p=c&&c.publication;` +
   `if(!b||!b.worker||!p||typeof Worker!=="function")return;` +
@@ -18,6 +22,7 @@ const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `var enc=function(s){return s.split("/").map(encodeURIComponent).join("/")};` +
   `var base=new URL(p.base,location.href),wh=new URL(enc(b.worker),base).href;` +
   `var ws=(b.wasm||[]).map(function(x){return /^https?:\\/\\//i.test(x)?x:x.charAt(0)==="/"?new URL(x,location.href).href:new URL(enc(x),base).href});` +
+  `var sh=b.shared,files=sh?Promise.all(sh.worker.map(function(f){return fetch(sh.base+f,{mode:"cors",credentials:"same-origin"}).then(function(r){return r.blob()}).catch(function(){})})):Promise.resolve();` +
   `var skipLate=/^#(?:unlock-page|access-setup|connect|signin)(?:[=?/&]|$)/i.test(location.hash||"");` +
   `var late=[],eager=[];ws.forEach(function(u){if(/sqlite-cas\\.wasm$/i.test(u)){if(!skipLate)late.push(u)}else eager.push(u)});` +
   `var planUrls=eager.concat(late);` +
@@ -25,7 +30,11 @@ const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `var buf=[],fail=false,onM=function(e){buf.push(e.data)},onE=function(){fail=true};` +
   `w.addEventListener("message",onM);w.addEventListener("error",onE);` +
   `var pl=null;try{if(c.base)pl=new URL("_tendril/log/page",new URL(c.base,location.href)).href}catch(e){}` +
-  `w.postMessage({protocol:"tendriller/prestart",type:"wasm-plan",urls:planUrls,pageLogUrl:pl});` +
+  `var fr=null;try{if(c.base&&c.firstLogRead&&localStorage.getItem("tendril:first-log-read")!==c.firstLogRead){` +
+    `fr=new URL(c.firstLogRead,new URL(c.base,location.href)).href;localStorage.setItem("tendril:first-log-read",c.firstLogRead)}}catch(e){fr=null}` +
+  `w.postMessage({protocol:"tendriller/prestart",type:"wasm-plan",urls:planUrls,pageLogUrl:pl,firstReadUrl:fr});` +
+  `if(fr)fetch(fr,{credentials:"same-origin",cache:"no-store"}).then(function(r){return r.ok?r.arrayBuffer().then(function(a){return{bytes:a,type:r.headers.get("Content-Type")}}):null}).catch(function(){return null}).then(` +
+    `function(d){try{w.postMessage({protocol:"tendriller/prestart",type:"first-read",url:fr,answer:d},d?[d.bytes]:[])}catch(e){}});` +
   `if(pl)fetch(pl,{credentials:"same-origin",cache:"no-store"}).then(function(r){return r.ok?r.json():null}).then(` +
     `function(d){try{w.postMessage({protocol:"tendriller/prestart",type:"page-log",url:pl,data:d})}catch(e){}},` +
     `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"page-log",url:pl,data:null})}catch(e){}});` +
@@ -37,7 +46,7 @@ const EARLY_PRESTART_SCRIPT = `<script>(function(){try{` +
   `}).then(` +
     `function(m){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:m})}catch(e){}},` +
     `function(){try{w.postMessage({protocol:"tendriller/prestart",type:"wasm",url:u,module:null})}catch(e){}}).finally(function(){if(done)done()})};` +
-  `var startedLate=false,goLate=function(){if(startedLate||!late.length)return;startedLate=true;late.forEach(function(u){startW(u)})};` +
+  `var startedLate=false,goLate=function(){files.then(function(){if(startedLate||!late.length)return;startedLate=true;late.forEach(function(u){startW(u)})})};` +
   `var rem=eager.length;eager.forEach(function(u){startW(u,function(){if(--rem===0)goLate()})});` +
   `if(eager.length===0&&late.length){if(document.readyState==="complete")goLate();else window.addEventListener("load",goLate,{once:true})}` +
   `window.__TENDRIL_PRESTART__={w:w,wh:wh,buf:buf,fail:function(){return fail},off:function(){w.removeEventListener("message",onM);w.removeEventListener("error",onE)}}` +
@@ -83,6 +92,8 @@ export type InjectConfig = {
   viewerRole?: import("../../contract/index.ts").Role;
   /** A visitor without an account, on a page open to anyone (false: the page knows who this is). */
   signedOut?: boolean;
+  /** Such a visitor's first read of the page's log, relative to `base` (log-edge.ts `firstLogRead`). */
+  firstLogRead?: string;
   /** Optional default facet id bound to the share/invite link that opened this page. */
   defaultView?: string;
   /** Server-rendered install branding, not part of the runtime configuration. */
@@ -122,6 +133,7 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     ...(cfg.broadcastLatestSeq ? { broadcastLatestSeq: cfg.broadcastLatestSeq } : {}),
     ...(cfg.viewerRole ? { viewerRole: cfg.viewerRole } : {}),
     ...(cfg.signedOut !== undefined ? { signedOut: cfg.signedOut } : {}),
+    ...(cfg.firstLogRead ? { firstLogRead: cfg.firstLogRead } : {}),
     ...(cfg.defaultView ? { defaultView: cfg.defaultView } : {}),
     ...(cfg.boot ? { boot: cfg.boot } : {}),
     ...(cfg.paranoia ? { paranoia: cfg.paranoia } : {}),
@@ -132,6 +144,8 @@ export function runtimeTags(cfg: InjectConfig, installTags = `<link rel="manifes
     `<base href="${attr(documentBase)}">` +
     installTags +
     `<script>window.__TENDRIL__=${scriptSafeJson(conf)};</script>` +
+    // Not `modulepreload`: it would start modules before the document's import map (boot-hints.ts `bootLinks`)
+    (cfg.boot?.shared?.shell ?? []).map(file => `<link rel="preload" as="script" crossorigin href="${attr(cfg.boot!.shared!.base + file)}">`).join("") +
     // Deferred (non-blocking): it downloads in parallel with the document and runs
     // after parsing, in document order before the page's module scripts, so
     // `window.tendril` exists for every module script and DOMContentLoaded listener.

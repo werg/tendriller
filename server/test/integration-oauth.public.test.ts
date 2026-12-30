@@ -1,18 +1,17 @@
 import { setAgentGrant } from '../src/agents';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.ts';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
 import type { Env } from '../src/env';
 import { route } from '../src/router';
 import { base64url, challengeFor, oauthConfig, signAccessToken } from '../src/accounts/oauth-support';
 import { sha256Hex } from '../src/ids';
-import quickJsWasm from '@chronolog/peer-session/quickjs.wasm';
+import '../src/quickjs';
 import sqliteCasWasm from '@chronolog/peer-session/sqlite-cas.wasm';
 import {
   createSigningIdentity, defineApplication, defineCommand, defineQuery, deviceSubjectOf, exportSigningIdentity, hexToBytes, principalOfSubject,
 } from '@chronolog/peer-session';
 import { MemoryBytesStore as LogMemoryStore, createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session/log-service';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { openLogPage } from '../../session/log-page.ts';
 import { pageOwnerExtensions } from '../../session/log-admission.ts';
 import { branchExtensions } from '../../session/publication.ts';
@@ -21,7 +20,9 @@ import { sealHostedKeys } from '../src/mcp-crypto';
 import { createPremiumGrant } from '../src/billing/premium-grants';
 import { currentUsagePeriod } from '../src/billing/plans';
 import { advance, create, inDO, ownerHeaders, runAlarm } from './helpers';
+import { pageLogId } from '../src/log-service';
 import { startOwnerWait } from '../src/mcp-wait';
+import { lastEntryCursors, logDomains } from '../src/owner-writes';
 import { PLANS } from '../src/billing/plans';
 
 const ISSUER = 'https://tendriller.dev', RESOURCE = ISSUER + '/mcp';
@@ -99,7 +100,6 @@ async function hostedOnLog(f: Awaited<ReturnType<typeof hostFixture>>, issued: {
     topics: options.topics,
     definition: options.definition,
     privateLog: options.privateLog ?? true,
-    sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }),
     builtins,
     fetch: ownerFetch,
     syncIntervalMs: 0,
@@ -767,7 +767,7 @@ it('hosted MCP reads the page source on the page log, pushes as a writer and lea
   const other = await create(), otherOwner = ownerHeaders(other.page_url), builtins = createBuiltinRuntime({ providers: [sqliteProvider({ module: sqliteCasWasm })] });
   const upstream = await openLogPage({
     base: other.page_url, store: new LogMemoryStore(), imports: { 'app/notes': 'export default { reduce(state) { return { ok: true, state }; } };' }, topics: { notes: { module: 'app/notes', initialState: {} } },
-    privateLog: false, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins, syncIntervalMs: 0,
+    privateLog: false, builtins, syncIntervalMs: 0,
     fetch: (input: RequestInfo | URL, init: RequestInit = {}) => request(String(input instanceof Request ? input.url : input), f.settings, { ...init, headers: { ...otherOwner, ...Object.fromEntries(new Headers(init.headers)) } }),
   });
   t.onTestFinished(() => upstream.app.close());
@@ -1254,7 +1254,7 @@ it('wait_for_messages works even before the page owner first opens a new page lo
         input: { type: 'object', properties: { id: { type: 'string' }, text: { type: 'string' } }, required: ['id', 'text'], additionalProperties: false } }) },
       queries: { notes: defineQuery({ description: 'List notes', input: { type: 'null' }, topic: 'notes', query: 'notes' }) },
     }),
-    privateLog: true, sandbox: new QuickJsSandbox({ wasmModule: quickJsWasm, builtins }), builtins, fetch: ownerFetch, syncIntervalMs: 0,
+    privateLog: true, builtins, fetch: ownerFetch, syncIntervalMs: 0,
   });
   t.onTestFinished(() => owner.app.close());
   await owner.background;
@@ -1366,15 +1366,15 @@ async function eventsFixture(t: { onTestFinished(fn: () => unknown): void }) {
   const say = (args: object = {}) => write('agent/message', 'agentMessage', { channel: 'chat', to: [], text: 'secret question', ...args });
   /** Let the page's alarm do what is due `ms` from now. Its events, without the challenges. */
   const events = async (ms = 2_000) => {
-    // The commit tells the page's object of the write after it has answered; wait briefly for any pending due row
-    const deadline = Date.now() + 1_500;
-    let settled = false;
-    while (Date.now() < deadline) {
-      const due = await inDO(f.page.id, d => d.db.one('SELECT 1 AS ok FROM mcp_event_subscriptions WHERE due IS NOT NULL LIMIT 1'));
-      if (due) { settled = true; break; }
-      await new Promise(resolve => setTimeout(resolve, 50));
-    }
-    if (!settled) await new Promise(resolve => setTimeout(resolve, 100));
+    // The commit tells the page's object of a write after it has answered, and the object looks at it a second later:
+    // wait until it has looked at all there is
+    const looked = () => inDO(f.page.id, async d => {
+      const logId = pageLogId(d)!, scan = d.db.get<{ logId: string; cursors: Record<string, string> } | null>('mcp_event_scan', null);
+      if (scan === null || !d.db.one('SELECT 1 FROM mcp_event_subscriptions WHERE expires_at>? LIMIT 1', d.now())) return true;
+      const domains = await logDomains(d, logId), ends = await lastEntryCursors(d, logId, domains);
+      return domains.every((domain, i) => scan.cursors[domain] === ends[i]);
+    });
+    await vi.waitFor(async () => { if (!await looked()) throw new Error('The page has not looked at the last write yet'); }, { timeout: 30_000, interval: 50 });
     await advance(f.page.id, ms);
     await runAlarm(f.page.id);
     return received.filter(hook => hook.body.type !== 'verification');

@@ -32,6 +32,7 @@ import type { AuthorityRegisters, Caught, DomainLogGenesis, LogPrincipalIdentity
 import { gatherWrites } from '../contract/content-batch.ts';
 import { classifyLimitError, goneInAnswer, parseQuotaWarning, QUOTA_WARNING_HEADER, reportPlatformLimit, reportQuotaWarning } from '../contract/limits.ts';
 import { PAGE_CHECKPOINTS } from './log-page-checkpoints.ts';
+import { PAGE_HOST_SETTLEMENT } from '../contract/page-log-defaults.ts';
 import { declaredGroups, groupPolicyAssertions, logGroupPolicy } from './log-groups.ts';
 import type { GroupDeclaration, KeyGroupPolicy } from './log-groups.ts';
 import type { ForkSeed } from './log-forks.ts';
@@ -39,7 +40,8 @@ import { firstHomeKeyring, linkPageToHome } from './log-home-keyring.ts';
 import type { HomeSeal, HomeSealRef, HomeSealRoute } from './log-home-keyring.ts';
 import { followHomeDelegation, followRosterDelegation, homeDelegationSource, rosterDelegationSource } from './log-home-delegation.ts';
 import { answerFirstPresence, firstCentralAccess, syncCentralAccess } from './log-central-access.ts';
-import { AGENTS_GROUP } from './log-assistants.ts';
+import { AGENTS_GROUP, confirmPublishers, publishingGrants } from './log-assistants.ts';
+import { givesPublishing, publishingRights } from '../contract/assistant-publishing.ts';
 import { firstLockboxes } from './log-member-keys.ts';
 import { retireInviteKeyrings } from './log-invite-keyring.ts';
 import { pageNames, pageNameTarget } from './log-names.ts';
@@ -93,7 +95,6 @@ export type {
 /** A topic's binding as the log's authority holds it. */
 type BindRegister = AuthorityRegisters['bindings'] extends ReadonlyMap<string, infer B> ? B : never;
 type DeriveOptions = OpenLogApplicationOptions['derive'];
-type ReducerSandbox = NonNullable<OpenLogApplicationOptions['sandbox']>;
 /** What the last open learned. */
 interface KeptPage {
   readonly page: PageLogInfo;
@@ -156,13 +157,6 @@ const settlementWindows = (given: SettlementTiming | null | undefined, takes: (v
   Object.fromEntries(SETTLEMENT_TIMING.filter(k => takes(given?.[k])).map(k => [k, given?.[k]]));
 
 /**
- * The windows of a page log its host votes on (docs/TIME_AND_FINALITY.md). The host votes
- * at most every 5 s while the log has new entries (nothing while it is idle), and within `quietMs`
- * after the last entry arrives.
- */
-export const PAGE_HOST_SETTLEMENT = Object.freeze({ quietMs: 500, intervalMs: 5_000 });
-
-/**
  * Who anchors a log the page creates, as the host's page setting says (`finality` in `log/page`,
  * server/src/log-anchors.ts): the page's host alone by default (`notaryPolicy` over its service
  * key, windows `PAGE_HOST_SETTLEMENT`), or, on a page whose owners keep the host out (`owners`),
@@ -189,6 +183,16 @@ export function pageSettlement(page: Partial<PageLogInfo>, timing: OpenLogPageOp
 const awaitingRestore = (logId: string | undefined) => Object.assign(
   Error("This page's host lost its log. It is waiting for a device or agent of an administrator that holds the page's history to open it and restore it."),
   { code: 'PAGE_LOG_AWAITING_RESTORE', logId });
+
+/** Settles once the first round with the log service is over and `app` shows what it brought. */
+async function firstAnswerShown(app: Pick<LogApplicationSession, 'onStatus' | 'status' | 'session'>): Promise<void> {
+  await new Promise<void>(resolve => {
+    const stop = app.onStatus(() => look());
+    const look = (): void => { if (app.status.lastSyncAtMs !== null || app.status.phase === 'closed') { stop(); resolve(); } };
+    look();
+  });
+  await app.session.foldsHeld();
+}
 
 /**
  * Take the session off the network once the host says the page or its log was deleted: nothing it
@@ -507,7 +511,8 @@ export async function giveAwayAgentCreation(app: LogApplicationSession, owner: s
  * Keep the page's agents' log roles in step with the host's grants (an admin's device does
  * this). An agent's role follows its scopes: `host:manage` makes it an admin, any other grant a
  * writer and courier (it writes, and its always-on device delivers page keys to new members when
- * no person's device is online); a member's own (sponsored) agent is a writer only. A hosted MCP connection's account is a writer or a reader. Devices
+ * no person's device is online); a member's own (sponsored) agent is a writer only. A hosted MCP connection's account is a writer or a reader,
+ * and a writer publishes the page's branches where the host says so. Devices
  * of an agent or connection that is gone are removed (the host no longer attests them, so they
  * cannot come back) — except the log's creator, which only the creator can remove.
  */
@@ -536,14 +541,24 @@ export async function syncAgentRoles(
   const assertions: AuthorityAssertion[] = [];
   // Under a quorum that covers administrators, an agent's change to or from that role is proposed
   const proposed: AuthorityAssertion[][] = [];
+  const publishing = regs === null || !givesPublishing(regs) ? [] : (hosted ?? []).filter(h => h?.publishes === true && want.get(h.accountId)?.includes('writer')), publishers = new Set(publishing.map(h => accountSubject(h.accountId)));
+  assertions.push(...await publishingGrants(app, publishing));
+  // What it may publish was just seen to
+  const pageRoles = (subject: string): string[] => {
+    const publishes = regs && subject.startsWith(accountSubject('mcp:')) ? publishingRights(regs, subject).held.filter(({ target }) => target === PAGE).map(({ role }) => role) : [];
+    return grantsTo(regs, subject).filter(role => !publishes.includes(role));
+  };
   const change = (changes: AuthorityAssertion[]): void => {
     if (changes.length === 0) return;
     if (app.quorum?.gated.includes('anchor') && changes.some(a => 'role' in a && a.role === 'admin')) proposed.push(changes);
     else assertions.push(...changes);
   };
+  // One that may not publish any more, or is gone, or where several people confirm who administers the page by now
+  const others = new Set(liveGrants(regs).map(g => g.subject).filter(subject => subject.startsWith(accountSubject('mcp:')) && !publishers.has(subject)));
+  if (regs) for (const subject of [...others].sort()) change(publishingRights(regs, subject).held.map(right => ({ relation: 'revoke_grant' as const, subject, ...right })));
   for (const [accountId, roles] of [...want].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     if (owning(accountId)) continue;
-    const subject = accountSubject(accountId), held = grantsTo(regs, subject);
+    const subject = accountSubject(accountId), held = pageRoles(subject);
     change([
       ...roles.filter(role => !held.includes(role)).map(role => ({ relation: 'grant' as const, subject, role, target: PAGE })),
       ...held.filter(role => !roles.includes(role)).map(role => ({ relation: 'revoke_grant' as const, subject, role, target: PAGE })),
@@ -553,7 +568,7 @@ export async function syncAgentRoles(
   const gone = new Set(liveGrants(regs).filter(g => g.target === PAGE && g.subject.startsWith('acct:')).map(g => g.subject.slice('acct:'.length))
     .filter(accountId => (AGENT_ACCOUNT.test(accountId) || HOSTED_ACCOUNT.test(accountId)) && !want.has(accountId) && !owning(accountId)));
   for (const accountId of [...gone].sort()) {
-    change(grantsTo(regs, accountSubject(accountId)).map(role => ({ relation: 'revoke_grant' as const, subject: accountSubject(accountId), role, target: PAGE })));
+    change(pageRoles(accountSubject(accountId)).map(role => ({ relation: 'revoke_grant' as const, subject: accountSubject(accountId), role, target: PAGE })));
   }
   // The page's agents group (`grp:agents`: a key group declared for `agents` reads through it)
   const agentsGroup = new Set([...(regs?.groupMembers.values() ?? [])].filter(m => m.group === AGENTS_GROUP).map(m => m.member));
@@ -585,6 +600,7 @@ export async function syncAgentRoles(
       }
     }
   }
+  await confirmPublishers(app).catch(() => {});
   let removed = 0;
   for (const member of app.members()) {
     if (!member.accountId || want.has(member.accountId) || member.accountId === app.genesis.creatorAccountId) continue;
@@ -612,6 +628,7 @@ export function watchAccountRoles(
   const confirmAgents = async (): Promise<void> => {
     if (stopped || !app.can('admit') || app.quorum?.gated.includes('anchor')) return;
     const regs = registersOf(app);
+    await confirmPublishers(app);
     for (const m of app.members()) {
       if (!m.accountId || !AGENT_ACCOUNT.test(m.accountId) || confirmed.has(m.principalHex)) continue;
       if (regs?.settledJoins.get(m.principalHex) !== false) continue;
@@ -643,22 +660,6 @@ export function watchAccountRoles(
   return () => { stopped = true; if (timer) clearTimeout(timer); stopChange(); stopStatus(); };
 }
 
-
-/**
- * `sandbox` lent to a session that may be thrown away: its `dispose` does nothing until `keep()`,
- * when the session it was lent to becomes the sandbox's owner. Everything else is the sandbox's own.
- */
-export function lendSandbox<T extends ReducerSandbox>(sandbox: T): { readonly sandbox: T; keep(): void } {
-  let kept = false;
-  const lent = new Proxy(sandbox, {
-    get(target, property) {
-      if (property === 'dispose') return () => { if (kept) return target.dispose(); };
-      const value = Reflect.get(target, property, target);
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-  });
-  return { sandbox: lent, keep() { kept = true; } };
-}
 
 /**
  * Open the page's application session.
@@ -723,7 +724,7 @@ export function lendSandbox<T extends ReducerSandbox>(sandbox: T): { readonly sa
  *   (and `restoreError` when its restore failed); one that did not throws `PAGE_LOG_AWAITING_RESTORE`.
  */
 export async function openLogPage({
-  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, sandbox: givenSandbox, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
+  base, store, imports, topics, privateLog = true, builtins, prefetch, idlePrefetch, residentTopics, fetch: doFetch = fetch, signal, syncIntervalMs, settlement, track: _track,
   identity: givenIdentity, pageInfo, attest, openLog, signals, definition, stateDefinition, inviteEmail: givenInviteEmail, departures: givenDepartures, homeSeal: givenHomeSeal,
   homeSource: givenHomeSource, rosterSource: givenRosterSource, groups: givenGroups, forkSeed, fetchName: givenFetchName, derive: givenDerive, builders, compute, checkpoints,
   deferInitialBindings = false, bindLater = false, deferHandover = false, gather = false, beforeOpen, peers = {}, fetchIce, presenceTtlMs, topicAffinity, now, runLane, processProofs, casMaxCacheBytes,
@@ -767,7 +768,7 @@ export async function openLogPage({
   // The page's one ICE policy (`_tendril/peers/ice`, cached under its credentials' lifetime): every
   // link the mesh dials takes its configuration, call media links included
   const ice = createIcePolicy({ fetchIce: fetchIce ?? pageIceFetch(base, pageFetch) });
-  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, sandbox: ReducerSandbox | undefined = givenSandbox, deferSync = false, begins: OpenLogApplicationOptions['begins'] | null = null) => LogApplicationSession.open({
+  const openSessionInstance = (targetGenesis: DomainLogGenesis, targetIdentity: LogPrincipalIdentity, anonCold: boolean, deferSync = false, begins: OpenLogApplicationOptions['begins'] | null = null) => LogApplicationSession.open({
     genesis: targetGenesis, identity: targetIdentity, host, store,
     ...(casMaxCacheBytes !== undefined && Number.isSafeInteger(casMaxCacheBytes) && casMaxCacheBytes > 0 ? { cas: new ContentAddressedStore({ store, maxCacheBytes: casMaxCacheBytes }) } : {}),
     ...(anonCold ? { bootAuthenticated: false } : {}),
@@ -786,7 +787,6 @@ export async function openLogPage({
     ...(prefetch !== undefined ? { prefetch } : {}),
     ...(residentTopics !== undefined && { residentTopics }),
     ...(idlePrefetch !== undefined ? { idlePrefetch } : {}),
-    ...(sandbox ? { sandbox } : {}),
     ...(derive ? { derive } : {}),
     ...(compute === 'audit'
       ? { checkpoints: { trust: 'none' as const, publishEvery: 0 } }
@@ -815,14 +815,11 @@ export async function openLogPage({
   // fold snapshot install) while the host is asked for the page (`GET _tendril/log/page`), so the
   // two overlap. The session depends on nothing else the host says, so it is the page's one session
   // unless the host names another log: the page's log was replaced since this device kept it.
-  let warming: { logId: string; opening: Promise<LogApplicationSession>; keep(): void } | null = null;
+  let warming: { logId: string; opening: Promise<LogApplicationSession> } | null = null;
   if (kept?.genesis?.logId && !forkSeed && !((compute || builders) && !allPublic(kept.genesis))) {
-    // The page has one sandbox and a session's close disposes the one it was given: the warm
-    // session borrows it, and owns it once it is the page's session
-    const lent = givenSandbox ? lendSandbox(givenSandbox) : null;
-    const opening = openSessionInstance(kept.genesis, identity, false, lent?.sandbox);
+    const opening = openSessionInstance(kept.genesis, identity, false);
     opening.catch(() => {});
-    warming = { logId: kept.genesis.logId, opening, keep: () => lent?.keep() };
+    warming = { logId: kept.genesis.logId, opening };
   }
   const dropWarm = async (): Promise<void> => {
     const opening = warming?.opening;
@@ -1085,12 +1082,11 @@ export async function openLogPage({
   let app: LogApplicationSession;
   if (warming?.logId === genesis.logId) {
     app = await warming.opening;
-    warming.keep();
     warming = null;
   } else {
     await dropWarm();
     await programs;
-    app = await openSessionInstance(genesis, identity, anonymousColdBoot, givenSandbox, deferColdPrivateJoin || gathers, begins);
+    app = await openSessionInstance(genesis, identity, anonymousColdBoot, deferColdPrivateJoin || gathers, begins);
     if (gathers) { app.setOnline(false); gathered = gatherWrites(app); }
   }
   stopWhenGone(app);
@@ -1128,10 +1124,12 @@ export async function openLogPage({
       return { app, ice, created, joined, identity, accountId, page, offline: true, ...(restoring ? { awaitingRestore: true, ...(restoreError ? { restoreError } : {}) } : {}),
         bindTopics: noop, bound: Promise.resolve(), refreshRoles: noop, inviteEmail, departures, names, background: Promise.resolve({ failures: [] }) };
     }
-    // A device that kept this very log and is a member opens from its own store, with no round trip
-    // to the log service before the page shows (AGENTS.md rule 8): syncing catches up in the
-    // background. A new device syncs first, since it joins on what the log holds.
-    const warm = !created && !restoring && seed === null && kept?.genesis?.logId === genesis.logId && app.isMember();
+    // A device that kept this very log opens from its own store, with no round trip to the log
+    // service before the page shows (AGENTS.md rule 8): syncing catches up in the background. That
+    // holds for a member, and for a visitor with no account or invitation, who has nothing to join
+    // with. Anyone else syncs first, since they join on what the log holds.
+    const warm = !created && !restoring && seed === null && kept?.genesis?.logId === genesis.logId
+      && (app.isMember() || (!page.accountId && !page.invite));
     const keepOpened = () => store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
     const catchUp = async () => {
       // This device made all there is, and keeps the log once the host has it (`handIn`)
@@ -1161,8 +1159,16 @@ export async function openLogPage({
     // that the new log holds, so it binds the topics beside the first sync, and only that is waited for
     const newHome = bindLater && created && page.home === true && seed === null && app.can('bind');
     let firstSync: Promise<void> | null = null;
+    // Somebody without an account has nothing to join with: they see the page as the log's first
+    // answer has it, and what came in since follows in the background
+    let following: Promise<void> | null = null;
     if (warm) await store.put(PAGE_OPENED_KEY, textEncoder.encode(encodeLogWire({ page, genesis })));
     else if (newHome) firstSync = catchUp();
+    else if (anonymousColdBoot) {
+      following = catchUp();
+      following.catch(() => {}); // told by the `sync` step
+      await Promise.race([following, firstAnswerShown(app)]);
+    }
     else if (!skipPreJoinSync) await catchUp();
     // A visitor without an account stays outside until it redeems an invite (`admission.redeem`)
     // A guest who came through an invite redeems it on the log instead (`admission.redeem`): its role holds
@@ -1305,14 +1311,16 @@ export async function openLogPage({
     const askPage = () => (pageInfo ? pageInfo() : fetchPageLog(base, { fetch: doFetch, signal }));
     /** Link the page to Home and its team's roster. Answers whether that waits for something. */
     const linkWaits = async (info: PageLogInfo): Promise<boolean> => {
-      if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return false;
+      // The owner's Home may be made, or publish its inbox key, only after this page opened
+      const coming = Boolean(info?.homeComing);
+      if (!info?.homeInbox && !info?.homeLogId && !info?.rosterLogId) return coming;
       const home = info.homeLogId ? { logId: info.homeLogId, source: homeSource } : null;
       const roster = info.rosterLogId ? { logId: info.rosterLogId, source: rosterSource, ...(info.ownerTeamId ? { teamId: info.ownerTeamId } : {}) } : null;
       // Home's keyrings are owners: only a device that governs the page links it. The owner's devices
       // wait to govern; an agent links only the page it created, until it gives it to its owner
       const out = await linkPageToHome(app, { homeInbox: info.homeInbox, seal: homeSeal, sealHint: info.homeSeal, home, roster, expectAdmin: info.role === 'owner' });
       // Also while Home (or the team's roster) has not published its list yet, as in the moment after Home is made
-      return [out, out?.delegation, out?.roster].some(part => part?.pending === true);
+      return coming || [out, out?.delegation, out?.roster].some(part => part?.pending === true);
     };
     // What the host offers now. One it keeps only until Home opens the page ends as soon as Home does;
     // answers whether that is a moment away: Home's keyring is on the log, its keys still on their way
@@ -1326,15 +1334,18 @@ export async function openLogPage({
     let linkRetry: Promise<void> | null = null;
     const linkLater = (info: PageLogInfo): void => {
       linkRetry ??= (async () => {
-        let central = info.centralAccess?.untilLinked === true;
+        let latest = info, central = info.centralAccess?.untilLinked === true;
         // Exponential backoff (3 s -> 6 s -> 12 s -> 24 s -> 48 s -> 60 s cap) instead of 200 fixed 3 s polls.
         const maxAttempts = 20;
         for (let tries = 0; tries < maxAttempts && !closed(); tries++) {
-          const delayMs = Math.min(60_000, 3_000 * (2 ** Math.min(tries, 5)));
+          // A Home on its way is one a person is setting up now: look again sooner than for the rest
+          const delayMs = Math.min(latest.homeComing ? 15_000 : 60_000, 3_000 * (2 ** Math.min(tries, 5)));
           await new Promise(resolve => setTimeout(resolve, delayMs));
           if (closed()) break;
-          const waits = await linkWaits(info).catch(() => false);
-          if (central && app.keyrings({ scope: 'home' }).length) await step('central-access', async () => { central = await keepCentral(info); });
+          // What the host said before Home had its inbox key never gets it: ask again
+          if (latest.homeComing) latest = await askPage().catch(() => latest);
+          const waits = await linkWaits(latest).catch(() => false);
+          if (central && app.keyrings({ scope: 'home' }).length) await step('central-access', async () => { central = await keepCentral(latest); });
           else if (!waits) break;
           if (!waits && !central) break;
         }
@@ -1397,7 +1408,7 @@ export async function openLogPage({
       (async () => {
         // (Chronolog's sync never throws: it keeps what failed as `status.syncError` and retries)
         // A write waiting for new access keys (`EPOCH_EXPIRED`, `EPOCH_ROTATION_REQUIRED`) is pending, not a failure
-        if (warm) await step('sync', async () => { await catchUp(); if (app.status.syncError && !KEYS_UPDATING.test(app.status.syncError)) throw Error(app.status.syncError); });
+        if (warm || following) await step('sync', async () => { await (following ?? catchUp()); if (app.status.syncError && !KEYS_UPDATING.test(app.status.syncError)) throw Error(app.status.syncError); });
         // A member whose chosen name changed (here, on another page, in Home) puts it on the log, once per change
         await step('name', () => names.sync());
         await keepInStep(firstSeal ? { ...page, homeSeal: firstSeal } : page);
@@ -1503,4 +1514,4 @@ function bytesHex(bytes: Uint8Array): string {
   return out;
 }
 
-export { PAGE_CHECKPOINTS };
+export { PAGE_CHECKPOINTS, PAGE_HOST_SETTLEMENT };

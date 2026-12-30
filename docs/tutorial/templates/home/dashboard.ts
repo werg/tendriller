@@ -220,7 +220,7 @@ interface DomainsData {
 interface ConnectionsData {
   mcpPages?: { label?: string; page_id: string; handle: string; client_id: string }[];
   external?: { connections?: { id: string; provider?: string; label?: string }[] };
-  oauthClients?: { id: string; clientId: string; scope?: string; delegation?: string; pageAccess?: 'all' | 'picked'; active?: boolean }[];
+  oauthClients?: { id: string; clientId: string; name?: string; scope?: string; delegation?: string; pageAccess?: 'all' | 'picked'; active?: boolean }[];
 }
 
 /** A link as Home's `directory` query answers it (./domain.ts). */
@@ -2655,18 +2655,18 @@ function renderAccountTab() {
         ...oauthClients.map(g => {
           const delSel = delegationSelect(g.delegation || 'scoped', async value => {
             await accountPost(`./_tendril/account/oauth-clients/${encodeURIComponent(g.id)}/delegation`, { delegation: value });
-            toast(`${g.clientId} delegation set to ${value}`);
+            toast(`${g.name ?? g.clientId} delegation set to ${value}`);
             await refreshConnectionsData();
           });
           // Which pages it may use (server/src/assistant-access.ts); one that reads no pages has nothing to choose
           const pagesSel: HTMLSelectElement | null = g.scope?.split(' ').includes('applications:read') ? el('select.ds-input', {
             style: 'width:auto;padding:.2rem .45rem;font-size:.82rem',
-            'aria-label': `Pages ${g.clientId} may use`,
+            'aria-label': `Pages ${g.name ?? g.clientId} may use`,
             onchange: async () => {
               pagesSel!.disabled = true;
               try {
                 await accountPost(`./_tendril/account/oauth-clients/${encodeURIComponent(g.id)}/pages`, { access: pagesSel!.value });
-                toast(pagesSel!.value === 'all' ? `${g.clientId} may use all your pages` : `${g.clientId} may use the pages you pick`);
+                toast(pagesSel!.value === 'all' ? `${g.name ?? g.clientId} may use all your pages` : `${g.name ?? g.clientId} may use the pages you pick`);
                 if (pagesSel!.value === 'all') { assistantsAsked = false; letAssistantsIn(); }
                 await refreshConnectionsData();
               } catch (err) {
@@ -2679,13 +2679,13 @@ function renderAccountTab() {
           const rBtn: HTMLButtonElement = el('button.ds-btn.ghost.sm', {
             type: 'button',
             onclick: async () => {
-              if (!(await confirmInPlace(rBtn, { message: `Revoke ${g.clientId}?`, confirmLabel: 'Revoke', cancelLabel: 'Keep' }))) return;
+              if (!(await confirmInPlace(rBtn, { message: `Revoke ${g.name ?? g.clientId}?`, confirmLabel: 'Revoke', cancelLabel: 'Keep' }))) return;
               await accountPost(`./_tendril/account/oauth-clients/${encodeURIComponent(g.id)}/revoke`, {});
               toast('OAuth client revoked');
               await refreshConnectionsData();
             },
           }, 'Revoke');
-          return el('div.home-code-row', el('strong', { style: 'flex:1' }, `${g.clientId} · ${g.scope || 'account'}`), pagesSel, delSel, rBtn);
+          return el('div.home-code-row', el('strong', { style: 'flex:1' }, `${g.name ?? g.clientId} · ${g.scope || 'account'}`), pagesSel, delSel, rBtn);
         }),
       ));
     }

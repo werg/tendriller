@@ -9,8 +9,8 @@
 // copies belong to one enrollment, the keyring's key hash, so a new code retires them.
 import { bytesToHex, createWrapKeyPair, hexToBytes, pageRoleOf, signHostRequest } from '@chronolog/peer-session';
 import { LogApplicationSession, LogSession, MemoryBytesStore, connectLogService } from '@chronolog/peer-session/log-service';
-import type { OpenLogApplicationOptions } from '@chronolog/peer-session/log-service';
 import type { BytesStore } from '@chronolog/peer-session/kernel';
+import type { BuiltinRuntime } from './log-builtins.ts';
 import { SIGNED_IN, accountRoleOf, accountRoles, registersOf } from './log-grants.ts';
 import { openKeyBytes } from '../contract/key-envelope.ts';
 import type { KeyEnvelope } from '../contract/key-envelope.ts';
@@ -222,8 +222,8 @@ export interface HomeExtensionsOptions {
   roster?: LogServiceApi | null;
   guardians?: HomeGuardianRoutes | null;
   ensureZkSeatWasm?: (() => Promise<void>) | null;
-  /** Makes the sandbox of a page's log that Home opens (closing that log disposes it: never Home's own); default the runtime's own. */
-  sandbox?: () => NonNullable<OpenLogApplicationOptions['sandbox']>;
+  /** For the programs of a page's log that Home opens (SQL among them); default Chronolog's own. */
+  builtins?: BuiltinRuntime;
   /** Settled once Home is open and its housekeeping done: Home's list and a removal left off wait for it. */
   ready?: Promise<unknown>;
   /** What this device keeps for itself: how it left Home's list, and whether it came back with a recovery code. */
@@ -445,7 +445,7 @@ export function homeExtensions(
     roster: rosterSource = null,
     guardians: guardianRoute = null,
     ensureZkSeatWasm = null,
-    sandbox,
+    builtins,
     ready = Promise.resolve(),
     notes = null,
   }: HomeExtensionsOptions,
@@ -771,7 +771,7 @@ export function homeExtensions(
           host,
           store: new MemoryBytesStore(),
           syncIntervalMs: 0,
-          ...(sandbox ? { sandbox: sandbox() } : {}),
+          ...(builtins ? { builtins } : {}),
         });
         // Home holds a page's keys only while it runs: what comes in as this keyring later (a new
         // device, with nobody else there) needs those Home made itself from the service too
@@ -1123,7 +1123,7 @@ export function homeExtensions(
     ready,
     cameBack,
     pages,
-    sandbox,
+    ...(builtins ? { builtins } : {}),
     signOut: pages?.signOut ?? null,
     accessHolder,
     records: removals,
@@ -1137,7 +1137,7 @@ export function homeExtensions(
     renewInbox: async () => { (await inbox({ publish: true, renew: true })).privateKey.fill(0); },
     forget: pageId => { void sessions.get(pageId)?.then(p => p.close()).catch(() => {}); sessions.delete(pageId); },
   });
-  const contacts = homeGuardianExtensions(app, { links, accessHolder, route: guardianRoute, sandbox });
+  const contacts = homeGuardianExtensions(app, { links, accessHolder, route: guardianRoute });
   const facets = homeFacetsExtensions(app, { identity, ensureZkSeatWasm });
 
   /** Take back this person's recovery codes but `except`; returns how many left (each removal rotates the page keys). */

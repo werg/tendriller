@@ -32,9 +32,13 @@ export async function installStopping(w: StoppedWorld, agent: StoppedAgent): Pro
   await agent.stop();
 }
 
-/** No browser of this context loads the proof verifier. */
+/**
+ * No browser of this context loads the proof verifier: it is a chunk of the platform's SDK or of the
+ * page's own publication. The page keeps no Service Worker, which would fetch the chunk past the route.
+ */
 export const withoutVerifier = async (ctx: BrowserContext): Promise<void> => {
-  await ctx.route(/\/_tendril\/.*wasm-native-checker/, route => route.abort());
+  await ctx.addInitScript(() => { (window as Window & { __TENDRIL_NO_SW__?: boolean }).__TENDRIL_NO_SW__ = true; });
+  await ctx.route(/wasm-native-checker/, route => route.abort());
 };
 
 const openNotice = async (tab: Page): Promise<Locator> => {

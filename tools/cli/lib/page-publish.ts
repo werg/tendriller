@@ -666,7 +666,9 @@ async function initializePageSource(
   const openOpts = typeof manifest?.worker === 'object' && manifest.worker?.derive ? { derive: manifest.worker.derive } : {};
   if (browserFirst) await ready?.();
   // The host learns the definition while the log is made on this device
-  const preparing = prepareHost(page, { definition: domain.definition } as Parameters<typeof prepareHost>[1]);
+  // Where the host is out of reach, an agent that can't listen either hears that first: it says what to do
+  const preparing = prepareHost(page, { definition: domain.definition } as Parameters<typeof prepareHost>[1])
+    .catch(async (error: unknown) => { await ready?.(); throw error; });
   const allReady = () => Promise.all([preparing, ready?.()]);
   allReady().catch(() => {}); // `initializePageData` hears of it, or the line after it
   // (A page that anyone reads is published as it is, not sealed)
@@ -1204,7 +1206,7 @@ async function publishEncryptedPlan(
       group,
       branch,
       paranoid,
-      publicShellUpdated: publishPublicShell,
+      publicShellUpdated: publishPublicShell && !published.publicUnchanged,
     },
   };
 }

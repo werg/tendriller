@@ -344,7 +344,7 @@ export function buildAgentMessageInput(
 ): BuiltAgentMessageInput {
   const channel = args?.channel === 'agents' ? 'agents' : 'chat';
   const text = typeof args?.text === 'string' ? args.text.trim() : '';
-  if (requireText && !text) throw new Error('text is required.');
+  if (requireText && !text) throw Object.assign(new Error('text is required.'), { code: 'invalid_arguments' });
   const rawHandle = typeof args?.fromHandle === 'string' ? args.fromHandle.trim().toLowerCase() : '';
   const handle = rawHandle && /^[a-z][a-z0-9_-]{1,31}$/u.test(rawHandle)
     ? rawHandle
