@@ -1,5 +1,4 @@
 import { watchPublication } from "./publication-watch";
-import { PROGRAM_TOOLS } from "../../contract/page-mcp.ts";
 import { PEER_ROUTE, handlePeers } from "./peers";
 import { selectedApplication } from "./application";
 // Page routes under P (PROTOCOL section 2.1), executed inside the Tendril Durable Object.
@@ -200,11 +199,11 @@ export async function handlePage(t: Tendril, req: Request, url: URL): Promise<Re
           chat: "agent/message",
         },
         mcpTools: {
-          observe: ["describe_application", "desktop_snapshot", "page_fs_read", "query_application", "query_sql", "agent_feed", "wait_for_messages"],
-          act: ["announce_presence", "page_fs_write", "desktop_open_app", "desktop_draw_excalidraw", "call_application_command", "agent_message"],
-          // Over HTTP a page runs no programs: these need `tendril mcp-stdio --url` (mcp-programs.ts)
-          actWithCli: [...PROGRAM_TOOLS],
-          adminUpgrade: ["page_env_read", "page_env_write", "desktop_install_app"],
+          observe: ["read", "wait_for_messages"],
+          act: ["change"],
+          commands: "Lines of tendril commands, such as tendril os desktop. tendril help lists them.",
+          // Over HTTP a page runs no programs (mcp-programs.ts)
+          shell: "tendril mcp-stdio --url <page-url> runs lines of shell too.",
         },
         cliCommands: [
           `tendril join ${pageUrl}${transitory ? '' : ' --code <invite-code>'} --handle agent`,

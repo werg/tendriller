@@ -2,7 +2,7 @@ import { setAgentGrant } from '../src/agents';
 import { agentPipe } from '../../docs/tutorial/shared/helpers/agent-pipe.ts';
 import { beforeAll, expect, it, vi } from 'vitest';
 import { env } from 'cloudflare:workers';
-import type { CommandLineResult } from '../src/mcp-commands';
+import type { CommandLineResult } from '../../contract/command-line.ts';
 import type { Env } from '../src/env';
 import { route } from '../src/router';
 import { base64url, challengeFor, oauthConfig, signAccessToken } from '../src/accounts/oauth-support';
@@ -1276,7 +1276,7 @@ it('wait_for_messages live long-polls without MCP tasks, and runs as a task with
   const text = done.result.result.content[0].text as string;
   expect(text).toContain(`(${w.f.page.id})`);
   expect(text).toContain(`applicationId: "${w.applicationId}"`);
-  expect(text).toContain('agent_feed');
+  expect(text).toContain('tendril chat read');
   expect(text).toContain('wait_for_messages');
   expect(text).not.toContain('secret owner text');
   expect(text).not.toContain('from hosted MCP');
@@ -1302,7 +1302,7 @@ it('wait_for_messages live long-polls without MCP tasks, and runs as a task with
   // From the old cursor without tasks, the owner's write is already there
   const old = await w.wait({ after: afterFirst, timeoutSeconds: 0 }, { tasks: false });
   expect(old.result.structuredContent).toMatchObject({ applicationId: w.applicationId, ownerWrote: true });
-  expect(old.result.content[0].text).toContain('agent_feed');
+  expect(old.result.content[0].text).toContain('tendril chat read');
   await w.ownerWrites();
   expect((await w.settle(again.result.taskId)).result.status).toBe('completed');
 

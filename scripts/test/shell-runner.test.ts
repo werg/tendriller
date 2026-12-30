@@ -29,7 +29,7 @@ import { putBlobDag } from '@chronolog/peer-session/kernel';
 import { pinnedWasiToolBuilds, putWasiToolPackage } from './node_modules/@chronolog/wasm-os/dist/wasi-package.js';
 import { checkPageSource } from './server/src/shell/page-check.ts';
 import { runPageShell } from './server/src/shell/run.ts';
-import { runCommandLine } from './server/src/mcp-commands.ts';
+import { runCommandLine } from './contract/command-line.ts';
 import { shellRunLane } from './server/src/shell/lane.ts';
 
 const bytesOf = text => Uint8Array.from(atob(text), c => c.charCodeAt(0));

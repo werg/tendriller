@@ -1,5 +1,5 @@
 // Pure, layer-neutral MCP dispatcher for Chronolog OS / sandbox / Desktop tools (`contract/` layer).
-// Shared by BOTH Hosted MCP (`server/src/mcp-participant.ts`) and local stdio MCP (`tools/cli/lib/mcp-stdio.mjs`)
+// Shared by BOTH Hosted MCP (`server/src/mcp-participant.ts`) and the page's own commands (`contract/page-operations.ts`)
 // so argument normalization, read/write access classification, and invocation semantics never drift.
 import {
   desktopDrawExcalidraw,
@@ -60,7 +60,7 @@ export const isSandboxMcpTool = (name: string): boolean => SANDBOX_MCP_TOOL_NAME
 
 /**
  * Shared JSON schema specifications for the unified Dev Box MCP tools, consumed by BOTH
- * Hosted Cloud MCP (`server/src/mcp-gateway.ts`) and local stdio MCP (`tools/cli/lib/mcp-stdio.mjs`)
+ * Hosted Cloud MCP (`server/src/mcp-gateway.ts`) and the page's own commands (`contract/page-operations.ts`)
  * so tool discovery and validation stay 100% in sync.
  */
 const RAW_DEVBOX_MCP_TOOL_SPECS: readonly DevBoxMcpToolSpec[] = [

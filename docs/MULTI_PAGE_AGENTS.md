@@ -192,7 +192,7 @@ my-pages/
   grant`, `page handle`, `agent profile`, the running program) serialize over a write lock on
   `.tendriller/config.lock.sqlite`, so concurrent sessions never drop each other's page registrations; the
   operating system releases the lock if its holder dies.
-- `tendril mcp-stdio` works with or without a workspace: it serves every enrolled page (auto-starting the on-demand daemon on first attach) as well as public `https://…` room URLs and saved URL contexts; each tool takes `page`.
+- `tendril mcp-stdio` works with or without a workspace: it serves every enrolled page (auto-starting the on-demand daemon on first attach) as well as public `https://…` room URLs and saved URL contexts; each call names its `page`.
 - A workspace moves by copying its stopped `.tendriller/` (the agent keys and
   credential, every page's log store and private records) and `tendriller.json`
   into an empty folder, then deleting the source copy (see

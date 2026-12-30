@@ -411,6 +411,8 @@ export async function buildPublicArtifacts() {
       './os-tendril': { types: './os-tendril.d.mts', default: './os-tendril.mjs' },
       './os-tendril-package': './session/os-tendril-package.mjs',
       './tendril-device': { types: './tendril-device.d.mts', default: './tendril-device.mjs' },
+      './command-line': { types: './command-line.d.mts', default: './command-line.mjs' },
+      './page-shell': { types: './page-shell.d.mts', default: './page-shell.mjs' },
       './page-tools': { types: './page-tools.d.mts', default: './page-tools.mjs' },
       './history-events': { types: './history-events.d.mts', default: './history-events.mjs' },
       './signals': { types: './signals.d.mts', default: './signals.mjs' },

@@ -23,9 +23,10 @@ const VALUES = ['page', 'url', 'context', 'project', 'workspace', 'timeout'] as 
 
 /** Commands of the table that this computer does its own way: it keeps the reports it heard, installs packages from its own files, and a page's folder follows its upstreams. */
 const OWN = /^(?:page_errors|page_env_write|source_upstream.*)$/u;
-const toolOnPage = (tool: string) => OWN.test(tool) ? null : pageTool(tool);
+/** The table's tool of a command that runs where the page's log is. */
+export const toolOnPage = (tool: string) => OWN.test(tool) ? null : pageTool(tool);
 /** The families that only have such commands, so that a word no command has is told by what there is. */
-const FAMILIES = new Set(['data', 'chat', 'people']);
+const FAMILIES = new Set(['data', 'chat', 'people', 'file']);
 
 /** The words of a command for one page, and where that is; null for any other command. */
 export function pageCommand(argv: readonly string[]): { words: string[]; target: PageTarget } | null {
@@ -61,11 +62,16 @@ export async function runPageCommand(words: readonly string[], session: Attached
       runs: ['read', 'change', 'manage'], schemaOf: toolOnPage, newId: () => `cli.${crypto.randomUUID()}`,
     });
   } catch (error) { throw error instanceof CommandError ? invalid(error.message) : error; }
-  const reads = call.command.does === 'read';
+  const value = await callOnPage(session, call.tool, call.args, call.command.does === 'read');
+  return { text: commandOutput(value, json), failed: commandFailed(value) };
+}
+
+/** Have the program that holds the page's log run a tool. A write's answer also tells of earlier writes that were refused since. */
+export async function callOnPage(session: AttachedSession, tool: string, args: Record<string, unknown>, reads: boolean): Promise<unknown> {
   let value: unknown;
-  try { value = await session.extensions.call(reads ? 'tendril.read' : 'tendril.write', [call.tool, call.args]); } catch (error) {
+  try { value = await session.extensions.call(reads ? 'tendril.read' : 'tendril.write', [tool, args]); } catch (error) {
     // The answer can be lost where the write was not: say what became of it here
-    const operationId = call.args.operationId as string | undefined;
+    const operationId = args.operationId as string | undefined;
     if (operationId !== undefined && error instanceof Error && Object.isExtensible(error)) {
       const operation = await session.operations.get(operationId).catch(() => null);
       Object.assign(error, { operation: await operation?.inspect() ?? { operationId, stored: false } });
@@ -73,5 +79,5 @@ export async function runPageCommand(words: readonly string[], session: Attached
     if ((error as { code?: string }).code === 'EXTENSION_UNKNOWN') Object.assign(error as Error, { hint: 'The program that holds this page is from before this command: `tendril workspace upgrade`, then start `tendril agent run` again.' });
     throw error;
   }
-  return { text: commandOutput(reads ? value : await withRefused(session, value as object, commandFailed(value) ? [String(call.args.operationId)] : []), json), failed: commandFailed(value) };
+  return reads ? value : withRefused(session, value as object, commandFailed(value) ? [String(args.operationId)] : []);
 }

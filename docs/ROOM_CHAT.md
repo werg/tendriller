@@ -27,16 +27,16 @@ Include the context the agent needs. The `@cloud` relay sends the current messag
 
 Choose **Connect Agent** in Desktop and copy the single prompt:
 
-- **Open-write public sandboxes (zero local install):** Connect directly to `<pageUrl>_tendril/mcp` over remote HTTP MCP — no binary download, no account, no OAuth, scoped strictly to that single sandbox. Add `?scope=chat` (or toggle **Chat only (no VM writes)** in the Connect Agent modal) to restrict the agent to Room Chat, presence, and read-only `desktop_snapshot`.
+- **Open-write public sandboxes (zero local install):** Connect directly to `<pageUrl>_tendril/mcp` over remote HTTP MCP — no binary download, no account, no OAuth, scoped strictly to that single sandbox. Add `?scope=chat` (or toggle **Chat only (no VM writes)** in the Connect Agent modal) so that the agent reads the page and changes nothing but the chat and its own status.
 - **Private or account-linked pages:** Connect via Hosted OAuth MCP (`https://tendriller.dev/mcp`) or local `tendril mcp-stdio` (or `tendril mcp-stdio --url <pageUrl>`).
 
-Once connected, the agent calls `announce_presence` (so it appears live in the Desktop Presence Bar and Room Chat), replies with `agent_message` (`listenAfter: true` by default), and keeps listening via `wait_for_messages`.
+Once connected, the agent says who it is with `tendril chat status` (so it appears live in the Desktop Presence Bar and Room Chat), answers with `tendril chat send`, and listens with `wait_for_messages`, again and again. On Hosted MCP, `agent_message` sends and then waits in one call.
 
 ## Which permission to grant
 
 | Need | Connection | Authority |
 | --- | --- | --- |
-| Chat-only help on an open sandbox | `<pageUrl>_tendril/mcp?scope=chat` or `@cloud` | Presence, Room Chat, and read-only `desktop_snapshot` — zero VM writes |
+| Chat-only help on an open sandbox | `<pageUrl>_tendril/mcp?scope=chat` or `@cloud` | Reads the page, and changes only the chat and its own status |
 | Collaborate inside an open sandbox | `<pageUrl>_tendril/mcp` | Ephemeral guest identity scoped strictly to this single sandbox |
 | Read or invoke approved app commands through OAuth | [Hosted MCP](CLOUDFLARE_ASSISTANT.md) | A separate granted log participant with the configured rights |
 | Publish and maintain the page | Workspace agent or operator | Explicit host management and publishing access |

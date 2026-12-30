@@ -315,7 +315,6 @@ export function completedText(name: string, pageId: string, applicationId: strin
     targetArg: `applicationId: "${applicationId}"`,
     after: next,
     waitTool: WAIT_TOOL,
-    replyTool: 'agent_message',
     plain: true,
   });
 }

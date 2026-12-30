@@ -28,6 +28,8 @@
       "@tendriller/core/voice": ["./contract/voice.d.mts"],
       "@tendriller/core/limits": ["./contract/limits.ts"],
       "@tendriller/core/application": ["./contract/application.ts"],
+      "@tendriller/core/command-line": ["./contract/command-line.ts"],
+      "@tendriller/core/page-shell": ["./contract/page-shell.ts"],
       "@tendriller/core/tendril-commands": ["./contract/tendril-commands.ts"],
       "@tendriller/core/os-tendril": ["./contract/os-tendril.ts"],
       "@tendriller/core/os-tendril-package": ["./session/os-tendril-package.ts"],

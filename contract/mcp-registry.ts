@@ -42,7 +42,6 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   agent_feed: 'Read a page’s chat',
   wait_for_messages: 'Wait for page messages',
   agent_message: 'Post in a page’s chat',
-  agent_ask: 'Call another page agent',
   query_application: 'Run a page query',
   query_sql: 'Query a page’s database',
   query_as_of: 'Query a page’s past state',
@@ -53,7 +52,6 @@ export const MCP_TOOL_TITLES: Readonly<Record<string, string>> = Object.freeze({
   call_application_commands_batch: 'Run several page commands',
   inspect_application_operation: 'Check a page operation',
   read_application_events: 'Read recent page events',
-  refused_writes: 'List refused writes',
   signal_send: 'Send a live page signal',
   notify_user: 'Notify page visitors',
 

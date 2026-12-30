@@ -39,8 +39,8 @@ export function tendrilOnDevice({ call, ask }: TendrilDevice) {
   };
   return {
     /** For a program that runs on in a terminal: a service of `createOutside` at `TENDRIL_ORIGIN`. */
-    service: async ({ body, program, signal }: { readonly body: Uint8Array | null; readonly program: string; readonly signal: AbortSignal }): Promise<Response> =>
-      new Response(await answer(body, program, signal)),
+    service: async ({ body, program, signal }: { readonly body: Uint8Array | null; readonly program: string; readonly signal: AbortSignal }, line = ''): Promise<Response> =>
+      new Response(await answer(body, program, signal, line)),
     /** For a line that runs at once: `outside` of such a run. What the person typed out themselves needs no question. */
     outside: async ({ url, body }: { readonly url: string; readonly body: Uint8Array | null }, line = ''): Promise<{ status: number; body: Uint8Array } | { error: 'offline' }> =>
       new URL(url).origin === TENDRIL_ORIGIN ? { status: 200, body: new TextEncoder().encode(await answer(body, 'A script in the line you typed', null, line)) } : { error: 'offline' },

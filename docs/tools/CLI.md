@@ -564,7 +564,7 @@ of the catalogue with `pkg add figlet` in the page's terminal. Where the name be
 somebody else's package, that asks the page's members.
 `tendril os pkg scaffold-nix <dir>` starts an own command from a template.
 
-Use `tendril listen <slug>` (or `tendril hub wait` / `tendril session wait`, or MCP `wait_for_messages` / `agent_message({ listenAfter: true })`) to wait push-based for new Room Chat messages (non-daemon `IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code) and re-arm after every reply and every `timeout`.
+Use `tendril listen <slug>` (or `tendril hub wait` / `tendril session wait`, or MCP `wait_for_messages`) to wait push-based for new Room Chat messages (non-daemon `IsDaemon: false` in Antigravity, `run_in_background: true` in Claude Code) and re-arm after every reply and every `timeout`.
 
 ## Run a shared Chronolog OS terminal
 
@@ -924,43 +924,27 @@ remain in charge of their own installation artwork; see [page branding](../BROWS
 
 ## Connect an agent to an open sandbox (zero install or local stdio)
 
-On any open-write public page (`write-anonymous`), agents can connect directly over remote HTTP MCP at `<pageUrl>_tendril/mcp` (or `<pageUrl>_tendril/mcp?scope=chat` for chat-only mode) with zero local install. With the CLI installed, `tendril mcp-stdio --url https://your-page.example/` exposes the same guest session over local stdio without needing a workspace. See [Room Chat](../ROOM_CHAT.md).
+On any open-write public page (`write-anonymous`), agents can connect directly over remote HTTP MCP at `<pageUrl>_tendril/mcp` with zero local install. It has `read`, `change` and `wait_for_messages`, for `tendril` commands and no shell; with `?scope=chat` it changes nothing but the chat. With the CLI installed, `tendril mcp-stdio --url https://your-page.example/` exposes the same guest session over local stdio without needing a workspace. See [Room Chat](../ROOM_CHAT.md).
 
 ## Local MCP and ordered command batches
 
-A local MCP client launches `tendril mcp-stdio`—with **or without** a workspace
-(or `tendril mcp-stdio --url <pageUrl>` for an open public page). When a workspace
-(or global `~/.local/share/tendriller/workspace`) exists, `list_pages` lists
-enrolled pages alongside any saved public URL contexts (or searches account pages
-when filter args are passed); without a workspace,
-`tendril mcp-stdio` still works directly against public `https://…` room URLs and
-saved URL contexts (passing a room URL or context name directly as `page`). For
-enrolled pages, the local daemon starts automatically on demand on first attach.
-The newline-delimited stdio server shares canonical tool names with Hosted `/mcp`:
-`list_pages`, `archive_page`, `restore_page`, `pin_page`, `get_broadcasts`, `get_changelog`,
-`describe_application`, `agents_list`, `announce_presence`, `agent_feed`,
-`wait_for_messages`, `agent_message` (`listenAfter: true` by default, with optional
-`fromHandle` and `inReplyTo`), `agent_ask`, `query_application`,
-`call_application_command`, `call_application_commands_batch`,
-`inspect_application_operation`, `refused_writes`, `signal_send`, `notify_user`,
-and strict read/write Desktop/OS tools (`desktop_snapshot`, `page_os_exec`,
-`page_fs_read`/`page_fs_write`, `page_env_read`/`page_env_write`,
-`page_notebook_read`/`page_notebook_run`, `page_build`, etc.).
-Every tool except the account/workspace global tools takes a `page` (slug, id, context name, or `https://…` URL) and attaches
-to that target only. Tool calls have a fixed 30-second deadline and support
-cancellation; saved work survives a cancelled waiter. This supplies local tools;
-it does not imply that the client supports background conversation wake.
+A local MCP client launches `tendril mcp-stdio`, with or without a workspace, or
+`tendril mcp-stdio --url <pageUrl>` for one open public page. It has the tools of the hosted connector that take a line
+of shell, `read`, `change` and `manage`, and `wait_for_messages`. A line runs in the page's own shell on this computer,
+and the commands of this page work in it, limited to what each tool may do. [Local MCP](../MCP_AGENT_GUIDE.md#local-mcp)
+has the details. A call may take five minutes and can be cancelled; saved work survives that. This supplies local tools;
+it does not say that the client can be woken in the background.
 
 `tendril data load` runs a JSON list of up to 64 commands in order, and stops at the first
-that fails; the MCP batch takes up to 32. Each is a write of its own, not one atomic
+that fails. Each is a write of its own, not one atomic
 transaction. A list with a command that the page does not have is refused before the first
 is run, and an answer that stopped early says where, as `nextIndex`.
 
 ### Writes the page refused
 
 A page can refuse a write that this device already took: access ended, or somebody changed the same
-thing first. The answer to the next `command` or MCP tool call then carries `refusedWrites`, each
-with what it was, why, and what to do. `tendril --page P refusals` (MCP `refused_writes`) lists them
+thing first. The answer to the next command that writes then carries `refusedWrites`, each
+with what it was, why, and what to do. `tendril --page P refusals` lists them
 until they are dismissed: `refusals dismiss ID`, or `refusals send-again ID` to make the same change
 as a new write. `doctor` counts them.
 

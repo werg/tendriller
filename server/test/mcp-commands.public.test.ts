@@ -1,8 +1,9 @@
-// The lines of the command tools `read`, `change` and `manage` (src/mcp-commands.ts), on a page made up here.
+// The lines of the command tools `read`, `change` and `manage` (contract/command-line.ts), on a page made up here.
 import { describe, expect, it } from 'vitest';
+import { refusal } from '../src/mcp-errors';
 import { TENDRIL_COMMANDS, type CommandKind } from '../../contract/tendril-commands.ts';
 import { HttpError } from '../src/http';
-import { COMMAND_TOOLS, runCommandLine, type CommandHost } from '../src/mcp-commands';
+import { COMMAND_TOOLS, runCommandLine, type CommandHost } from '../../contract/command-line.ts';
 import { hostedMcpTools, hostedToolUnported } from '../src/mcp-gateway';
 import { toolListed } from '../src/mcp-tool-list';
 
@@ -30,6 +31,7 @@ async function run(kind: CommandKind, line: string, shell: Shell | (() => never)
       if (args.query === 'broken') throw new TypeError('a private detail');
       return tool === 'source_read' ? { value: { path: args.path, content: 'one\ntwo\n' }, text: null } : { value: { tool }, text: null };
     },
+    refusal,
     fault: error => error instanceof HttpError ? error.code : 'a fault (reference r1)',
     shell: shell && (async ({ cmd, stdin, keep, answers = [], answer }) => {
       if (typeof shell === 'function') return shell();
@@ -150,7 +152,6 @@ describe('the table of tendril commands', () => {
     const LEFT: Record<string, string> = {
       wait_for_messages: 'a tool of its own: a client may hold it open', open_tendriller_inbox: 'a tool of its own: it shows a view',
       query_multiple_applications: 'one line for each page',
-      page_fs_read: 'the shell reads files', page_fs_write: 'the shell writes files',
       page_vfs_read: 'the shell reads files', page_vfs_tree: 'the shell lists files', page_vfs_write: 'the shell writes files',
     };
     expect(hostedMcpTools.filter(({ name }) => !COMMAND_TOOLS.has(name) && !hostedToolUnported(name) && toolListed(name, 'https://claude.ai/x') && !TENDRIL_COMMANDS.some(at => at.tool === name) && !LEFT[name])

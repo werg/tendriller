@@ -8,7 +8,7 @@ export { ASSISTANT_GUIDES as assistantGuides } from '../../contract/onboarding.t
 import { ASSISTANT_GUIDES as assistantGuides, cliInstallCommands } from '../../contract/onboarding.ts';
 export type AssistantGuideTopic = keyof typeof assistantGuides;
 
-/** Said where an assistant's own connection makes, builds and publishes pages (mcp-commands.ts). */
+/** Said where an assistant's own connection makes, builds and publishes pages (contract/command-line.ts). */
 const NO_CLI_NEEDED = 'With the tools `read`, `change` and `manage` you can make, publish and look after a page without installing anything: the steps are under “With this connector alone” in topic "start".\n\n';
 
 // The CLI install commands for this service, ahead of a start or build guide that does not already carry them.

@@ -36,7 +36,7 @@ export function buildAgentPrompt(publicBase: string): string {
     `   Creating the page left an on-demand agent program running, which admits my browser; tendril agent run under a supervisor keeps it up. Browser-first changes who creates the data, not whether the agent listens.`,
     `7. Stay connected & listen on interactive pages (default unless I opt out or the app is static):`,
     `   - Run the listen step tendril page new returned (tendril listen <slug>) before you send me the link.`,
-    `   - Use the unified MCP listen loop (\`tendril mcp-stdio\` or Hosted MCP ${base}/mcp): \`agent_message\` keeps listening automatically by default (\`listenAfter: true\`) and returns the next incoming message; call \`wait_for_messages\` to start listening or after an idle timeout (never end your turn while actively collaborating unless I ask you to stop).`,
+    `   - Over MCP, call \`wait_for_messages\` after each message you send (\`tendril chat send\` with \`tendril mcp-stdio\`; on Hosted MCP ${base}/mcp \`agent_message\` sends and then waits), and again after an idle timeout (never end your turn while actively collaborating unless I ask you to stop).`,
     `   - For optional background/unattended wake across sessions, see ${base}/docs/CONVERSATION_DELIVERY.md.`,
     `   - Send me the ready open_url (or page_url), security choice, and actual listening status. I will sign in with GitHub or Google.`,
     ``,

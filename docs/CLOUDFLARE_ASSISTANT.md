@@ -89,7 +89,7 @@ service access to the private topics included in that OAuth grant. The public
 ## Command tools (listed where the shell runs)
 
 `read`, `change` and `manage` take a line of shell with `tendril` as one of its commands
-(`server/src/mcp-commands.ts`): `rg -l TODO /src | wc -l`, `tendril data query items | jq length`. The `tendril`
+(`contract/command-line.ts`): `rg -l TODO /src | wc -l`, `tendril data query items | jq length`. The `tendril`
 commands are one table, `contract/tendril-commands.ts`; each belongs to one of the three tools, and calls the tool behind
 it with that tool's own scopes, rights and limits. `server/test/mcp-commands.public.test.ts` fails when a listed tool has
 neither a command nor a reason.

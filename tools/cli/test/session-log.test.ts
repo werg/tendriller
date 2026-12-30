@@ -245,12 +245,11 @@ test('a refused write is reported to the agent that made it: once with an answer
   assert.equal(refused.operationId, 'empty-note');
   assert.equal(refused.code, 'BAD_NOTE');
 
-  const pages = { list: async () => [], open: async () => ({ ...owned, detach: async () => {} }) };
-  const call = (name: string, args: Record<string, unknown>) => handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { page: 'notes', ...args } } });
-  const told = async () => (carrying(await call('inspect_application_operation', { operationId: 'another' }), 'result').result as { structuredContent?: { refusedWrites?: { operationId: string }[] } } | undefined)?.structuredContent?.refusedWrites?.map((write: { operationId: string }) => write.operationId);
-  assert.deepEqual(await told(), ['empty-note'], 'the next answer says it');
-  assert.equal(await told(), undefined, 'and later answers do not repeat it');
-  assert.deepEqual((carrying(await call('refused_writes', { dismiss: 'empty-note' }), 'result').result as { structuredContent?: { refusedWrites?: unknown[] } } | undefined)?.structuredContent?.refusedWrites, []);
+  const pages = { open: async () => ({ ...owned, detach: async () => {} }) };
+  const change = async (command: string) => (carrying(await handleStdioMcpMessage(pages, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'change', arguments: { page: 'notes', command } } }), 'result').result as { structuredContent: { stdout: string } }).structuredContent.stdout;
+  assert.match(await change("tendril data run add '{\"text\":\"fine\"}'"), /empty-note/u, 'the next write says it');
+  await run('refusals', ['dismiss', 'empty-note']);
+  assert.doesNotMatch(await change("tendril data run add '{\"text\":\"fine too\"}'"), /empty-note/u);
   assert.deepEqual((await run('refusals')).refusedWrites, []);
 });
 

@@ -11,10 +11,10 @@ import { foregroundArgv, isProcessTreeTopic, processTreeRoot, processTreeTopic }
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.ts';
 import type { DeliveryOperation, Receipt, ReceiptReader } from './terminal-delivery.ts';
 import { commandJob } from './terminal-job.ts';
-import { askInTerminal, networkFlag, runWithNetwork } from './os-network.ts';
+import { askInTerminal, networkFlag, osTopicOf, runWithNetwork } from './os-network.ts';
 import type { DesktopWindow, PendingExit, Process, TerminalSession } from './terminal-job.ts';
 import type { Flags } from './args.ts';
-import { asksForRoot, findOsTopic, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
+import { asksForRoot, ROOT_VOTE_ENV } from '@tendriller/core/tool-discovery';
 import { tendrilOnDevice } from '@tendriller/core/tendril-device';
 import type { OpenLogPageOptions, openLogPage as OpenLogPageFn } from '@tendriller/core/log-page';
 import type { createLocalDispatcher as CreateLocalDispatcherFn } from '../../../scripts/local-desktop-network.ts';
@@ -136,6 +136,9 @@ async function change(session: TerminalSession, command: string, args: unknown):
   if (done.outcome !== 'accepted') throw Error(done.rejectionCode ?? 'Window change refused.');
 }
 
+/** `tendril` in a line runs with this device's rights. Nobody is asked here, so a script can't do what needs a yes. */
+const tendrilHere = (session: TerminalSession) => tendrilOnDevice({ call: (method, args) => session.extensions.call(method, args), ask: () => false });
+
 // Keep the ordinary OS runner and its blob readback. The native attachment
 // scopes receipt IDs. Only interactive lines also belong to a window journal.
 export async function runLine(
@@ -147,8 +150,7 @@ export async function runLine(
 ) {
   const tracker = tracking && deliveryTracker(tracking);
   const operationId = options.operationId ?? (stream || 'exec.') + crypto.randomUUID();
-  // `tendril` in the line runs with this device's rights. Nobody is asked here, so a script can't do what needs a yes
-  const tendril = tendrilOnDevice({ call: (method, args) => session.extensions.call(method, args), ask: () => false });
+  const tendril = tendrilHere(session);
   try {
     const run = await runOnOs(session as unknown as Parameters<typeof runOnOs>[0], {
       name: 'desktop', ...options, operationId, writes: ['mail', 'sudo'],
@@ -214,13 +216,14 @@ export async function terminalCommand(
       stdin = Buffer.concat(chunks);
     }
     // Any page's OS, not a Desktop's alone
-    const name = (await findOsTopic(session as unknown as Parameters<typeof findOsTopic>[0]))?.slice(3) ?? 'desktop';
+    const name = (await osTopicOf(session))?.slice(3) ?? 'desktop';
     // A command that uses the network is a job of its own, fetched for from here; others run as they always do
     const online = flags.wait || flags.timings || flags.operation !== undefined ? null : await runWithNetwork(session, {
       name, cwd, signal, network: networkFlag(flags.network),
       ...(args.length ? { argv: args } : { cmd: flags.command }),
       ...(stdin ? { stdin: stdin.toString('utf8') } : {}),
       ask: input.isTTY && err.isTTY && !flags.json ? askInTerminal(input, err) : null,
+      tendril: request => tendrilHere(session).service(request, flags.command),
       ...(flags.json ? {} : { onOutput: (text: string) => { output(out, text); } }),
     });
     if (online) {

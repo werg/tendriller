@@ -47,7 +47,7 @@ import { extractNewFeedMessages, formatReplyWithoutListen, shouldListenAfter, ty
 import { notifyPageLogWrite } from './mcp-wait-hold';
 import { hostedPageEnvKit } from './page-env-kit';
 import { PROGRAM_TOOLS } from '../../contract/page-mcp.ts';
-import { MAX_LINE, NO_SHELL, type ShellInput } from './mcp-commands';
+import { MAX_LINE, NO_SHELL, type ShellInput } from '../../contract/command-line.ts';
 import { PAGE_ERROR_SIGNAL_TOPIC } from '../../contract/page-errors.ts';
 import { accessOf, declared, isRaw, runPageOperation, type PageHost } from '../../contract/page-operations.ts';
 import { checkPageSource, readPageSource } from './shell/page-check';
@@ -172,7 +172,7 @@ export function hostedSourceSession(app: LogApplicationSession) {
 }
 
 /** The page as the server holds it for `self`, whose commits carry `email`. */
-function hostedPage(t: Tendril, app: LogApplicationSession, self: PageHost['self'], email: string, watchdogMs: number): PageHost {
+export function hostedPage(t: Tendril, app: LogApplicationSession, self: PageHost['self'], email: string, watchdogMs: number): PageHost {
   return {
     app, self, definition: pageDefinition(t) as ApplicationDefinition | null, pageId: t.tid,
     agents: () => pageAgents(t).agents.map(({ id, handle, public_key: publicKey }) => ({ id, handle, publicKey })),
@@ -577,7 +577,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
         value: {
           ...posted.value,
           listened: false,
-          _text: formatReplyWithoutListen({ sentSummary, replyTool: 'agent_message', waitTool: WAIT_TOOL, plain: true }),
+          _text: formatReplyWithoutListen({ sentSummary, waitTool: WAIT_TOOL }),
         },
       });
     }

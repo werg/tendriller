@@ -137,7 +137,7 @@ for (const directory of ['server/src', 'runtime/src', 'contract']) {
         // The page compiler, which the runner Worker has beside the shell
         (rel === 'server/src/shell/runner.ts' && spec === '@chronolog/wasm-os-tools/tendril-build.wasm') ||
         // A shell command's answer, read back from the page's content
-        (rel === 'server/src/shell/run.ts' && spec === '@chronolog/wasm-os/run-output') ||
+        (rel === 'contract/page-shell.ts' && spec === '@chronolog/wasm-os/run-output') ||
         (rel === 'server/src/mldsa65.ts' && mldsa65Install.has(spec)) ||
         (rel === 'server/src/quickjs.ts' && quickJsInstall.has(spec));
       assert.ok((allowedChronolog || !application.test(spec)) && !tooling.test(spec), `${rel} imports application/tool implementation ${spec}`);

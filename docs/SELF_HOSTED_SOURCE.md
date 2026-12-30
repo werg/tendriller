@@ -117,7 +117,7 @@ tendril source publish notes --ref add-tags --branch add-tags --message "Release
 - **Works outside the workspace:** Cloning or running `tendril source checkout` records `tendril.workspace` in the clone's local `.git/config`, so subsequent `git pull`, `git fetch`, and `git push` commands from `/tmp/...` or any other folder find the workspace automatically.
 - **Commit-based publishing:** `tendril source publish <slug>` builds directly from the verified Git commit in `source` (and refuses dirty checkouts unless `--from-dir` is explicitly passed), ensuring the published `treeRoot` matches a committed SHA.
 - **Conflict recovery:** If another device's push to the same branch is ordered first, your commits stay under `refs/conflicts/<branch>/<opId>`. Clones and checkouts automatically configure `+refs/conflicts/*:refs/remotes/origin/conflicts/*`, so `git fetch` brings conflict refs right into `origin/conflicts/<branch>/<opId>` for `git merge` or `git cherry-pick`.
-- **In-VM `/src` mount & parallel CAS uploads:** On pages running Chronolog OS (such as Desktop), the `source` repository is mounted live at `/src` inside the WASI filesystem (`wasi-chronolog-fs`) as well as in File Explorer and Live Preview. Agents and users can edit, search (`rg`), build (`page_build`), and commit `/src` files directly inside the VM without leaving the browser. When pushing multi-file trees via `createSourceRepo(session).commit({ files })` or `tendril source push`, unchanged base subtrees are preloaded and new blobs/trees upload with bounded concurrency (`SOURCE_CAS_CONCURRENCY`) so pushing a full multi-file Desktop UI completes in seconds.
+- **In-VM `/src` mount & parallel CAS uploads:** On pages running Chronolog OS (such as Desktop), the `source` repository is mounted live at `/src` inside the WASI filesystem (`wasi-chronolog-fs`) as well as in File Explorer and Live Preview. Agents and users can edit, search (`rg`), build (`tendril-build`), and commit `/src` files directly inside the VM without leaving the browser. When pushing multi-file trees via `createSourceRepo(session).commit({ files })` or `tendril source push`, unchanged base subtrees are preloaded and new blobs/trees upload with bounded concurrency (`SOURCE_CAS_CONCURRENCY`) so pushing a full multi-file Desktop UI completes in seconds.
 
 ### Release proposals and staging
 
@@ -170,7 +170,7 @@ to fetch the pinned `pkg/tendriller-sdk` package.
 
 ### Portable in-log builds
 
-Every Tendril includes its own lazy Chronolog OS (`os/dev` + `/pkg/tendril-build` + `/pkg/tendriller-sdk`) on its unified `app` domain. For declarative `tendril.json` pages (including all shipped templates, both **public and encrypted private**), `tendril page publish`, `tendril source publish`, and MCP `page_build` build directly inside the page's own Chronolog via Oxc Wasm (`/pkg/tendril-build`) on an ephemeral `preview: true` branch — committing zero extra facts and requiring zero local `esbuild` or `node_modules`. Both the page and its declarative Worker import the host SDK from `/_tendril/sdk/`. On private pages, `packageEncryptedSandboxBuild` wraps the compiled output into a static (~6 KB) zero-esbuild public boot shell plus a group-encrypted release in `tendriller.releases`.
+Every Tendril includes its own lazy Chronolog OS (`os/dev` + `/pkg/tendril-build` + `/pkg/tendriller-sdk`) on its unified `app` domain. For declarative `tendril.json` pages (including all shipped templates, both **public and encrypted private**), `tendril page publish`, and `tendril source publish` build directly inside the page's own Chronolog via Oxc Wasm (`/pkg/tendril-build`) on an ephemeral `preview: true` branch — committing zero extra facts and requiring zero local `esbuild` or `node_modules`. Both the page and its declarative Worker import the host SDK from `/_tendril/sdk/`. On private pages, `packageEncryptedSandboxBuild` wraps the compiled output into a static (~6 KB) zero-esbuild public boot shell plus a group-encrypted release in `tendriller.releases`.
 
 Use `--sandbox=false` for a compatibility `esbuild` build, or MCP `engine: "sdk"` for pages that bundle custom third-party npm dependencies not served under `/_tendril/sdk/`. Configure both `TENDRIL_SDK_DIR` and `TENDRIL_SDK_TREE` to build against a pinned local mirror with MCP. Oxc refuses missing modules instead of retrying a failed build with host tooling.
 
@@ -276,7 +276,7 @@ it on its own: call it from a schedule or an agent. An update changes source; pu
 
 Limits: 16 upstreams in one page and 32 with theirs, 4 deep; 8,192 files and 64 MiB for each version.
 
-Hosted MCP and `tendril mcp-stdio` have the same operations as the `source_upstream*` tools. In a page,
+Hosted MCP has the same operations as the `source_upstream*` tools. In a page,
 call `session.extensions.call('upstreams.list', [{ check: true }])`, `upstreams.files`, `upstreams.add`,
 `upstreams.update` and `upstreams.remove` with the same arguments. A public page's commit objects are
 at `GET <page>/_tendril/log/source-commit?sha=<commit>`; a private page answers 404.
@@ -389,7 +389,7 @@ tendril source delete-branch <slug> old-preview
 
 ## 5. Git-less / remote agent DX (MCP `source_*` tools)
 
-Hosted MCP, `tendril mcp-stdio` and `tendril source` dispatch through one tool table
+Hosted MCP and `tendril source` dispatch through one tool table
 (`SOURCE_TOOLS` in `@tendriller/core/source-tools`), so names, schemas and behaviour match on every
 surface:
 
