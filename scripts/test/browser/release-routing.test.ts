@@ -91,7 +91,7 @@ for (const worker of [false, true]) {
     const page = await browser.newPage();
     t.after(() => page.close());
     const scripts = { ...await loaderScripts() };
-    const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+    const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs","@tendriller/core/private-publication-pure":"./release.mjs"}}</script>
       <main id="app"></main><script type="module">
       import { bootPrivateApp } from './loader.mjs';
       const root = '1'.repeat(64), encode = text => new TextEncoder().encode(text), svg = '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>';
@@ -162,7 +162,7 @@ test('a participant routed to supervisor can explicitly open main and reload it'
   const page = await browser.newPage();
   t.after(() => page.close());
   const scripts = { ...await loaderScripts() };
-  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs","@tendriller/core/private-publication-pure":"./release.mjs"}}</script>
     <main id="app"></main><script type="module">
     import { bootPrivateApp } from './loader.mjs';
     const release = { entry: 'app.mjs', files: [], treeRoot: 'cas:sha256-' + '1'.repeat(64) };
@@ -223,7 +223,7 @@ test('a page opened before its newest private release reached this device runs t
   // ?v=1: release 1 is the newest. ?v=2: release 2 was published while this device was offline,
   // the log names it but its files are not here. The device started from a checkpoint after
   // release 1's publish, so its log history names release 2 only.
-  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs","@tendriller/core/private-publication-pure":"./release.mjs"}}</script>
     <main id="app"></main><script type="module">
     import { bootPrivateApp } from './loader.mjs';
     const file = { path: 'app.mjs', hash: 'a'.repeat(64), size: 1, type: 'text/javascript', content: 'cas:sha256-' + 'a'.repeat(64) };
@@ -290,7 +290,7 @@ test('a private page holds a release switch until its newest private release is 
   const page = await browser.newPage();
   t.after(() => page.close());
   const scripts = { ...await loaderScripts() };
-  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script><main id="app"></main>`;
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs","@tendriller/core/private-publication-pure":"./release.mjs"}}</script><main id="app"></main>`;
   await page.route('https://private-guard.test/**', route => {
     const script = scripts[new URL(route.request().url()).pathname];
     return route.fulfill({ contentType: script ? 'text/javascript' : 'text/html', body: script ?? html });
@@ -348,7 +348,7 @@ test('an open private page switches to a private release published after it, tho
     ...await loaderScripts(),
     '/updates.mjs': await bundle("export { watchPublicationUpdates } from './runtime/src/updates.ts';", 'updates.mjs'),
   };
-  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs","@tendriller/core/private-publication-pure":"./release.mjs"}}</script>
     <input id="note"><main id="app"></main><script type="module">
     import { bootPrivateApp } from './loader.mjs';
     import { watchPublicationUpdates } from './updates.mjs';
@@ -404,7 +404,7 @@ for (const when of ['before the boot', 'while the release opens', 'never'] as co
     const page = await browser.newPage();
     t.after(() => page.close());
     const scripts = { ...await loaderScripts() };
-    const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+    const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs","@tendriller/core/private-publication-pure":"./release.mjs"}}</script>
       <main id="app"></main><script type="module">
       import { bootPrivateApp, waitForEncryptedPublication } from './loader.mjs';
       const when = ${JSON.stringify(when)};
@@ -450,7 +450,7 @@ test('a private page that missed two releases opens the newest, never the one be
     '/updates.mjs': await bundle("export { watchPublicationUpdates } from './runtime/src/updates.ts';", 'updates.mjs'),
   };
   // Real reloads: the tab's session storage stands for the log on this device, and lists what each load ran
-  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs","@tendriller/core/private-publication-pure":"./release.mjs"}}</script>
     <main id="app"></main><script type="module">
     import { bootPrivateApp } from './loader.mjs';
     import { watchPublicationUpdates } from './updates.mjs';
@@ -571,7 +571,7 @@ test('an invitee routed via encrypted tendriller.releases lands on their prepare
   t.after(() => page.close());
   const scripts = { ...await loaderScripts() };
   const inviteId = 'd'.repeat(64);
-  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs"}}</script>
+  const html = `<!doctype html><script type="importmap">{"imports":{"@tendriller/core/private-publication":"./release.mjs","@tendriller/core/private-publication-pure":"./release.mjs"}}</script>
     <main id="app"></main><script type="module">
     import { waitForEncryptedPublication, bootPrivateApp } from './loader.mjs';
     const release = { entry: 'app.mjs', files: [], treeRoot: 'tree:sha256-' + '2'.repeat(64) };

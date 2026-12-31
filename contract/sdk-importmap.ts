@@ -25,6 +25,7 @@ export const SHARED_SDK_ENTRIES: readonly SdkEntry[] = Object.freeze([
   ['core-view-protocol', '@tendriller/core/view-protocol', 'core', 'view-protocol'],
   ['core-publication', '@tendriller/core/publication', 'core', 'publication'],
   ['core-private-publication', '@tendriller/core/private-publication', 'core', 'private-publication'],
+  ['core-private-publication-pure', '@tendriller/core/private-publication-pure', 'core', 'private-publication-pure'],
   ['core-release-url', '@tendriller/core/release-url', 'core', 'release-url'],
   ['core-home-link', '@tendriller/core/home-link', 'core', 'home-link'],
   ['core-home-signin', '@tendriller/core/home-signin', 'core', 'home-signin'],
