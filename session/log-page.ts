@@ -25,7 +25,7 @@ import type {
   OpenLogApplicationOptions,
   SettlementPolicy,
 } from '@chronolog/peer-session/log-service';
-import { createAuthorityEntry, decodeEntry, deviceSubjectOf, principalOfSubject, readEntry, signHostRequest } from '@chronolog/peer-session';
+import { createAuthorityEntry, decodeEntry, deviceSubjectOf, preloadMLDSA65, preloadRights, preloadStateTree, principalOfSubject, readEntry, signHostRequest } from '@chronolog/peer-session';
 import type { BytesStore } from '@chronolog/peer-session';
 import { allPublic, publicParts, ROOT, somePublic } from './log-primitives.ts';
 import type { AuthorityRegisters, Caught, DomainLogGenesis, LogPrincipalIdentity } from './log-primitives.ts';
@@ -977,6 +977,7 @@ export async function openLogPage({
         const home = keys.length ? await firstHomeKeyring(page.homeInbox, logId) : null;
         const keyrings = [keys.length ? firstCentralAccess(page.centralAccess) : null, home].filter(k => k !== null);
         // The keyrings first: whoever hands the page over in this fact names no owner after that
+        await Promise.all([preloadMLDSA65(), preloadStateTree(), preloadRights()]);
         const assertions: AuthorityAssertion[] = [...keyrings.flatMap(k => k.assertions), ...initialAuthority, ...keys.map(k => ({ relation: 'group_epoch' as const, ...groupEpoch(k.group, k.key) }))];
         const first = assertions.length ? createAuthorityEntry({ logId, author: identity, authorTimeMs: createdAtMs, assertions }) : null;
         const authorityEntries = [
