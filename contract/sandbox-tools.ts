@@ -1413,15 +1413,18 @@ function summarizeKernelProc(proc: ProcRecord | null | undefined, pid: string | 
   if (!proc || typeof proc !== 'object') {
     return { state: 'missing', pid: pid ?? null, step: null, checkpointRoot: null, ownerKey: null, canContinue: false, waitingForOtherOwner: false, waiting: null };
   }
-  const ownerKey = typeof proc.ownerKey === 'string' && proc.ownerKey ? proc.ownerKey : null;
+  const exchanges = Array.isArray((proc as { exchanges?: unknown }).exchanges) ? (proc as { exchanges: Array<{ account?: unknown }> }).exchanges : [];
+  const askingAccount = typeof exchanges[0]?.account === 'string' && exchanges[0].account ? exchanges[0].account : null;
+  const ownerKey = typeof proc.ownerKey === 'string' && proc.ownerKey ? proc.ownerKey : askingAccount;
   const isEnded = proc.status === 'exited' || proc.status === 'killed';
-  const isHttp = proc.status === 'waiting' && String(proc.waitReason ?? '').startsWith('http:');
+  const isHttp = proc.status === 'waiting' && (exchanges.length > 0 || String(proc.waitReason ?? '').startsWith('http:'));
   const isPipe = proc.status === 'waiting' && proc.waitReason === 'pipe';
   const waitsFor = awaitedAccounts(proc);
   const isYielded = proc.status === 'yielded' || (account !== null && waitsFor.includes(account));
   const isWriter = proc.status === 'waiting' && String(proc.waitReason) === 'writer';
   const state = isEnded ? 'ended' : isHttp ? 'waiting_http' : isPipe ? 'waiting_pipe' : isYielded ? 'yielded' : isWriter ? 'waiting_writer' : 'idle';
-  const waitingForOtherOwner = Boolean(isHttp && typeof deviceKey === 'string' && deviceKey && ownerKey && ownerKey !== deviceKey);
+  const caller = account ?? deviceKey;
+  const waitingForOtherOwner = Boolean(isHttp && typeof caller === 'string' && caller && ownerKey && ownerKey !== caller);
   let waiting = null;
   if (isHttp) {
     const lastFetch = parseKernelFramesLocal(proc.stdout ?? proc.stdoutDelta)
