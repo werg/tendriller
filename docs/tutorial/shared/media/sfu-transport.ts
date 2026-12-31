@@ -19,6 +19,7 @@
 // session is already closed and the room goes back to the mesh. The bytes this device reports
 // are diagnostics; they never change what the owner is charged.
 import type { CallParticipant } from '../helpers/presence.ts';
+import type { SfuE2eeHooks } from './sfu-e2ee.ts';
 
 export const SFU_HEARTBEAT_MS = 15_000;
 const TRACK_NAME_MAX = 120;
@@ -79,6 +80,8 @@ export interface SfuTransportOptions {
   onAnnounce?: (announcement: SfuAnnouncement | null) => unknown;
   createPeerConnection?: (configuration: RTCConfiguration) => RTCPeerConnection;
   heartbeatEveryMs?: number;
+  /** Optional E2EE media transform hooks (SFrame-style AES-256-GCM over Encoded Streams). */
+  e2ee?: SfuE2eeHooks | null;
 }
 
 export type SfuTransport = ReturnType<typeof createSfuTransport>;
@@ -113,6 +116,7 @@ export function createSfuTransport({
   onUsageLimit, onSessionLost, onAnnounce,
   createPeerConnection = configuration => new globalThis.RTCPeerConnection(configuration),
   heartbeatEveryMs = SFU_HEARTBEAT_MS,
+  e2ee = null,
 }: SfuTransportOptions) {
   if (typeof api !== 'function' || typeof iceConfiguration !== 'function' || typeof selfKey !== 'string') throw TypeError('createSfuTransport needs api, iceConfiguration and selfKey');
   let pc: RTCPeerConnection | null = null;
@@ -135,11 +139,19 @@ export function createSfuTransport({
 
   const open = () => opening ??= (async () => {
     const configuration = await iceConfiguration();
-    pc = createPeerConnection({ ...configuration, bundlePolicy: 'max-bundle' });
+    const rtcConfig: RTCConfiguration & { encodedInsertableStreams?: boolean } = {
+      ...configuration,
+      bundlePolicy: 'max-bundle',
+      ...(e2ee?.useLegacyEncodedStreams ? { encodedInsertableStreams: true } : {}),
+    };
+    pc = createPeerConnection(rtcConfig);
     pc.addEventListener('track', event => {
       const peerId = event.transceiver?.mid ? byMid.get(event.transceiver.mid) : undefined;
       const remote = peerId && remotes.get(peerId);
       if (!remote) return;
+      if (e2ee && event.receiver && (event.track.kind === 'audio' || event.track.kind === 'video')) {
+        e2ee.attachReceiver(event.receiver, peerId, event.track.kind);
+      }
       for (const listener of remote.listeners) { try { listener({ track: event.track, streams: event.streams }); } catch { /* A listener's */ } }
     });
     const created = await api('sessions', { body: { callId, peerId: selfKey } });
@@ -155,6 +167,25 @@ export function createSfuTransport({
     await open();
     const link = pc!;
     const transceiver = link.addTransceiver(track, { direction: 'sendonly' });
+    if (e2ee && track.kind === 'video' && typeof transceiver.setCodecPreferences === 'function') {
+      try {
+        const caps = typeof RTCRtpSender !== 'undefined' ? RTCRtpSender.getCapabilities?.('video')?.codecs ?? [] : [];
+        if (caps.length > 0) {
+          const rank = (mime: string) => {
+            const m = mime.toLowerCase();
+            if (m === 'video/vp8') return 0;
+            if (m === 'video/vp9') return 1;
+            if (m === 'video/av1') return 2;
+            if (m === 'video/h264') return 4;
+            return 3;
+          };
+          transceiver.setCodecPreferences([...caps].sort((a, b) => rank(a.mimeType) - rank(b.mimeType)));
+        }
+      } catch { /* browser rejected codec preference hint */ }
+    }
+    if (e2ee && transceiver.sender && (track.kind === 'audio' || track.kind === 'video')) {
+      e2ee.attachSender(transceiver.sender, track.kind);
+    }
     const name = `${callId}.${selfKey.slice(0, 16)}.${track.kind}.${String(track.id).slice(0, 12)}`.slice(0, TRACK_NAME_MAX);
     published.set(track, { name, transceiver });
     const offer = await link.createOffer();

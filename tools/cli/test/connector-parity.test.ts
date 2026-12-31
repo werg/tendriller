@@ -32,6 +32,7 @@ const NOT_NEEDED: Record<string, readonly string[]> = {
   'a page’s own commands, through data run and data query': ['session *', 'hub *'],
   'sets up, checks or runs software on this computer': [
     'probe', 'readiness', 'handoff *', 'upgrade', 'verify', 'host *', 'bench', 'up', 'up down', 'context *', 'mcp-stdio', 'agent run', 'self', 'self endpoints', 'self doctor', 'self status',
+    'api *', 'skill *', 'config *', 'qr', 'attention', 'os wait',
   ],
   'a workspace is a folder on this computer': ['workspace *', 'template new', 'template install', 'template update', 'page init', 'page handle', 'page eject'],
   'shares a site or port of this computer': ['share', 'share *', 'tunnel *'],

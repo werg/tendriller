@@ -65,6 +65,7 @@ export interface CallParticipant {
   readonly speaking: boolean;
   readonly savingTranscript: boolean;
   readonly sfu: { readonly session: string; readonly tracks: readonly string[] } | null;
+  readonly e2eeKey?: string | null;
   readonly issuedAtMs: number;
 }
 
@@ -120,6 +121,7 @@ const sfuOf = (value: unknown): { readonly session: string; readonly tracks: rea
     : null;
 
 const SESSION_ID = /^[0-9a-f]{32}$/u;
+const E2EE_KEY_RE = /^[0-9a-f]{2368}$/u;
 
 /**
  * The other participants of call `callId` (from `presence.members()`: each names the session in the
@@ -159,6 +161,7 @@ export function callParticipants(entries: readonly LogPresenceMember[], callId: 
       speaking: call.speaking === true,
       savingTranscript: call.saving === true,
       sfu: sfuOf(call.sfu),
+      ...(typeof call.e2eeKey === 'string' && E2EE_KEY_RE.test(call.e2eeKey) ? { e2eeKey: call.e2eeKey } : {}),
       issuedAtMs: entry.issuedAtMs,
     }));
   }

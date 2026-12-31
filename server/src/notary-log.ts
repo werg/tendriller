@@ -413,7 +413,7 @@ async function loadPageIndex(env: Env, tid: string): Promise<PageIndex | null> {
 }
 
 /** Resolve up to 4 active public (`open_readers = 1`) ancestor logs for zero-copy public CAS read-through. */
-async function resolvePublicParents(env: Env, tid: string, firstParentId: string | null): Promise<PublicParentRef[]> {
+export async function resolvePublicParents(env: Env, tid: string, firstParentId: string | null): Promise<PublicParentRef[]> {
   const out: PublicParentRef[] = [];
   const seen = new Set<string>([tid]);
   let cur = firstParentId;

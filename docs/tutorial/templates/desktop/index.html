@@ -662,6 +662,12 @@
     .palette-item .palette-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 560; }
     .palette-item:hover, .palette-item.selected { background: var(--deck-surface-2); border-color: var(--deck-line); }
     .palette-item .palette-cat { font-size: 10px; font-family: var(--mono); color: var(--deck-subtle); text-transform: uppercase; padding: 2px 6px; border-radius: 5px; background: var(--hover); flex: none; }
+    .palette-item .palette-cat[data-tone=blocked], .palette-item .palette-cat[data-tone=approval] { background: var(--os-warn-soft); color: var(--os-warn); }
+    .palette-item .palette-cat[data-tone=error] { background: var(--os-danger-soft); color: var(--os-danger); }
+    .palette-item .palette-cat[data-tone=done] { background: var(--os-ok-soft); color: var(--os-ok); }
+    .palette-item .palette-cat[data-tone=mention] { background: var(--os-info-soft); color: var(--os-info); }
+    .palette-item.palette-attention { border-color: color-mix(in srgb, var(--deck-line-strong) 75%, transparent); }
+    .palette-item.palette-attention .palette-hint { color: var(--deck-muted); max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .palette-item .palette-hint { font-size: 11px; font-family: var(--mono); color: var(--mint); flex: none; }
     .palette-empty { margin: 0; padding: 1.4rem 1rem; text-align: center; font-size: 13px; color: var(--deck-muted); }
     .palette-foot {
@@ -1102,6 +1108,43 @@
     .wm-window:not(.focused) .wm-title { color: var(--deck-muted); }
     .wm-title:has(+ .wm-program-title) { flex: 0 1 auto; }
     .wm-program-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 450 12.5px var(--sans); color: var(--deck-muted); }
+    .wm-prog-status {
+      display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 99px; flex: none;
+      max-width: 152px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      font: 650 11px/1 var(--os-font-sans); border: 1px solid transparent;
+    }
+    .wm-prog-status::before { content: ""; flex: none; }
+    .wm-prog-status[data-state=working] { background: var(--os-info-soft); color: var(--os-info); border-color: color-mix(in srgb, var(--os-info) 38%, transparent); }
+    .wm-prog-status[data-state=working]::before { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent); border-top-color: currentColor; animation: os-progress-spin .75s linear infinite; }
+    .wm-prog-status[data-state=blocked] { background: var(--os-warn-soft); color: var(--os-warn); border-color: color-mix(in srgb, var(--os-warn) 46%, transparent); }
+    .wm-prog-status[data-state=blocked]::before { width: 7px; height: 7px; border-radius: 99px; background: currentColor; animation: sb-p2p-pulse 1.6s ease-in-out infinite; }
+    .wm-prog-status[data-state=done] { background: var(--os-ok-soft); color: var(--os-ok); border-color: color-mix(in srgb, var(--os-ok) 42%, transparent); }
+    .wm-prog-status[data-state=done]::before { content: "✓"; font-size: 11px; font-weight: 800; line-height: 1; }
+    .wm-prog-status[data-state=error] { background: var(--os-danger-soft); color: var(--os-danger); border-color: color-mix(in srgb, var(--os-danger) 46%, transparent); }
+    .wm-prog-status[data-state=error]::before { width: 7px; height: 7px; border-radius: 99px; background: currentColor; }
+    #window-tabs .wtab .wtab-status { display: inline-flex; align-items: center; justify-content: center; flex: none; font-style: normal; font: 700 10px/1 var(--os-font-mono); }
+    #window-tabs .wtab .wtab-status[data-state=working] { width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--os-info) 30%, transparent); border-top-color: var(--os-info); animation: os-progress-spin .75s linear infinite; }
+    #window-tabs .wtab .wtab-status[data-state=working][data-has-text=true] { width: auto; height: 16px; padding: 0 5px; border-radius: 99px; border: 1px solid color-mix(in srgb, var(--os-info) 40%, transparent); background: var(--os-info-soft); color: var(--os-info); animation: none; }
+    #window-tabs .wtab .wtab-status[data-state=blocked] { width: 8px; height: 8px; border-radius: 99px; background: var(--os-warn); box-shadow: 0 0 0 2px color-mix(in srgb, var(--os-warn) 28%, transparent); animation: sb-p2p-pulse 1.6s ease-in-out infinite; }
+    #window-tabs .wtab .wtab-status[data-state=done] { width: 15px; height: 15px; border-radius: 99px; background: var(--os-ok-soft); color: var(--os-ok); font-size: 10px; font-weight: 800; }
+    #window-tabs .wtab .wtab-status[data-state=error] { width: 8px; height: 8px; border-radius: 99px; background: var(--os-danger); box-shadow: 0 0 0 2px color-mix(in srgb, var(--os-danger) 28%, transparent); }
+    #window-tabs .wtab[data-program-status=blocked] { border-color: color-mix(in srgb, var(--os-warn) 48%, transparent); }
+    #window-tabs .wtab[data-program-status=error] { border-color: color-mix(in srgb, var(--os-danger) 48%, transparent); }
+    .shell-resume-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+      padding: 6px 10px; flex: none;
+      background: color-mix(in srgb, var(--os-accent-soft) 72%, var(--os-surface-2));
+      border-bottom: 1px solid color-mix(in srgb, var(--os-accent) 34%, var(--os-line));
+      color: var(--os-ink); font: 560 12px/1.35 var(--os-font-sans);
+    }
+    .shell-resume-bar[hidden] { display: none; }
+    .shell-resume-copy { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 180px; }
+    .shell-resume-copy strong { flex: none; font-size: 12px; color: var(--os-ink); }
+    .shell-resume-cmd { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 6px; border-radius: 5px; background: var(--os-surface); border: 1px solid var(--os-line); font: 550 11.5px/1.3 var(--os-font-mono); color: var(--os-muted); }
+    .shell-resume-actions { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+    @media (prefers-reduced-motion: reduce) {
+      .wm-prog-status::before, #window-tabs .wtab .wtab-status { animation: none !important; }
+    }
     .wm-window[data-attention] .wm-title::before, #window-tabs [data-attention]::after { content: "●"; color: var(--os-accent); font-size: 10px; margin-inline: 2px 4px; }
     .wm-window:not(.focused) .wm-titlebar .app-icon { opacity: .62; }
     .wm-titlebar .app-icon { --s: 20px; margin-right: 4px; }
@@ -1639,6 +1682,7 @@
 /* A narrow window keeps its title and Close: Share (invite) and Fork show only their icon (their words
    stay for screen readers), other buttons shorten, and the badge and viewer count step aside */
 .wm-titlebar { container: wm-bar / inline-size; }
+@container wm-bar (max-width: 340px) { .wm-prog-status { max-width: 92px; padding: 0 5px; font-size: 10.5px; } }
 .wm-titlebar > button:is([data-action=maximize], [data-action=close]) { flex-shrink: 0; }
 @container wm-bar (max-width: 380px) {
   .wm-titlebar .wm-badge, .wm-titlebar .wm-viewers { display: none; }
@@ -1925,6 +1969,18 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 #topbar #sb-agent .app-icon { --s: 16px; border-radius: 5px; box-shadow: none; }
 #sb-agent[data-activity=working] .app-icon { animation: sb-agent-pulse 1.6s ease-in-out infinite; }
 #topbar #sb-agent[data-activity=trouble] { border-color: color-mix(in srgb, var(--os-warn) 65%, transparent); }
+#topbar #sb-attention { flex: none; }
+#topbar #sb-attention .sb-attn-dot { width: 7px; height: 7px; border-radius: 99px; flex: none; background: currentColor; }
+#topbar #sb-attention[data-severity=blocked], #topbar #sb-attention[data-severity=approval] { color: var(--os-warn); background: var(--os-warn-soft); border-color: color-mix(in srgb, var(--os-warn) 48%, transparent); }
+#topbar #sb-attention[data-severity=error] { color: var(--os-danger); background: var(--os-danger-soft); border-color: color-mix(in srgb, var(--os-danger) 48%, transparent); }
+#topbar #sb-attention[data-severity=mention] { color: var(--os-info); background: var(--os-info-soft); border-color: color-mix(in srgb, var(--os-info) 44%, transparent); }
+#topbar #sb-attention[data-severity=done] { color: var(--os-ok); background: var(--os-ok-soft); border-color: color-mix(in srgb, var(--os-ok) 44%, transparent); }
+@media (max-width: 480px) { #topbar #sb-attention { max-width: 118px; padding: 0 7px 0 6px; font-size: 11px; gap: 4px; } }
+/* Room Chat `@` mention autocomplete popover (mounted over <tendril-utility> shadow modal) */
+.tm-pop { z-index: 2147483647; background: var(--os-surface, #121a16); color: var(--os-ink, #eef3ef); border-color: var(--os-line-strong, rgba(255,255,255,.18)); font-family: var(--os-font-sans, system-ui, sans-serif); }
+.tm-row:hover, .tm-row.is-active { background: var(--os-accent-soft, rgba(110,211,159,.16)); }
+.tm-kind { background: var(--os-accent-soft, rgba(110,211,159,.14)); color: var(--os-accent, #6ed39f); }
+.tm-sub { color: var(--os-muted, #9eb0a5); }
 @keyframes sb-agent-pulse { 50% { opacity: .5; } }
 @media (prefers-reduced-motion: reduce) { #sb-agent[data-activity=working] .app-icon { animation: none; } }
 #topbar #sb-desktop-name, #topbar #sb-desktop-name:hover:not(:disabled) { max-width: 100%; padding: 0 6px; font: inherit; color: inherit; }
@@ -2170,6 +2226,10 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
           <button type="button" class="sb-chip" id="sb-agent" popovertarget="agent-pop" hidden aria-label="Agent">
             <span class="app-icon" data-icon="agent"></span>
             <span class="sb-chip-text" id="agent-activity-text">Agent</span>
+          </button>
+          <button type="button" class="sb-chip sb-attention" id="sb-attention" hidden aria-label="Needs attention">
+            <span class="sb-attn-dot" aria-hidden="true"></span>
+            <span class="sb-chip-text" id="sb-attention-text"></span>
           </button>
           <button type="button" class="sb-chip sb-stopped" id="sb-stopped" popovertarget="stopped-pop" hidden title="This page stopped at a command: see which one and what helps">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14M16 5v14"/></svg>

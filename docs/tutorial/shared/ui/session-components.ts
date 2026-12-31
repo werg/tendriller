@@ -3,11 +3,13 @@
 // (shared/helpers/session-companion.ts) and it renders only when its own slice changed, so
 // focus, scroll and unsent drafts survive updates. Actions are injected callbacks; the
 // components never create sessions or sign operations themselves.
-import type { SessionDecision, SessionItemMeta, SessionTodo, SessionView } from '../helpers/session-companion.ts';
+import type { AskPromptSpec, SessionDecision, SessionItemMeta, SessionTodo, SessionView } from '../helpers/session-companion.ts';
 import { formatValue, renderBurndown, renderChart, renderSparkline } from './charts.ts';
 import { useStyle } from './foundation.ts';
+import { promptInput, promptPick } from './palette.ts';
+import type { PaletteItem } from './palette.ts';
 
-export type { SessionView, SessionTodo, SessionDecision, SessionItemMeta };
+export type { SessionView, SessionTodo, SessionDecision, SessionItemMeta, AskPromptSpec };
 
 export interface DecisionOptions {
   onDecide: (input: { ref: SessionDecision['ref']; decision: string; note?: string }) => unknown;
@@ -304,22 +306,33 @@ export function mountControls(
 /**
  * Approvals and questions asked in the conversation (`askItems(feed)` as `view.decisions`). People
  * decide with `agentDecide` (`onDecide({ ref, decision, note })`); agents cannot (the reducer refuses).
+ * Supports rich `data.prompt` specs (`mode: 'input' | 'pick'`, single or multi-select) via `promptInput`/`promptPick`.
  */
 export function mountDecisions(container: Element, { onDecide, hideWhenEmpty = true }: DecisionOptions): SessionComponent {
   ensureStyle();
   const card = section(container, { id: 'decisions', title: 'Needs you' });
   const drafts = new Map<string, string>();
+  const multiSelected = new Map<string, Set<string>>();
   const sending = new Set<string>();
   const list = el('ul', undefined, 'sc-decisions'); card.body.append(list);
   const empty = emptyNote('Nothing is waiting for you.'); card.body.append(empty);
+  const normalizePromptChoices = (raw: readonly (string | PaletteItem)[]): PaletteItem[] =>
+    raw.map(entry => typeof entry === 'string' ? { id: entry, title: humanizeOption(entry) } : { ...entry, title: entry.title || entry.id });
   const decide = async (item: SessionDecision, decision: string, note: string, status: Element) => {
     sending.add(item.id); status.textContent = 'Sending…';
-    try { await onDecide({ ref: item.ref, decision, ...(note ? { note } : {}) }); drafts.delete(item.id); status.textContent = 'Sent. The answer reaches the agent as a reply to its ask.'; }
+    try {
+      await onDecide({ ref: item.ref, decision, ...(note ? { note } : {}) });
+      drafts.delete(item.id);
+      multiSelected.delete(item.id);
+      status.textContent = 'Sent. The answer reaches the agent as a reply to its ask.';
+    }
     catch (error) { status.textContent = `Not sent: ${error instanceof Error ? error.message : String(error)}`; }
     finally { sending.delete(item.id); }
   };
   const render = keyed((view: SessionView) => {
     const open = view.decisions.filter(item => item.decision === null);
+    const openIds = new Set(open.map(item => item.id));
+    for (const id of multiSelected.keys()) if (!openIds.has(id)) multiSelected.delete(id);
     const decided = view.decisions.filter(item => item.decision !== null).slice(-3).reverse();
     card.setHidden(hideWhenEmpty && open.length === 0 && decided.length === 0);
     card.meta.textContent = open.length ? `${open.length} waiting` : '';
@@ -333,8 +346,11 @@ export function mountDecisions(container: Element, { onDecide, hideWhenEmpty = t
         li.append(el('p', `${/^approve$/i.test(item.decision) ? 'Approved' : /^deny$/i.test(item.decision) ? 'Denied' : `Answered: ${humanizeOption(item.decision)}`}${item.note ? ` — ${item.note}` : ''}`, 'sc-outcome'));
         return li;
       }
+      const prompt = item.prompt ?? null;
       const input = el('textarea'); input.id = `decision-input-${item.id}`; input.rows = 2; input.maxLength = 2000;
-      input.value = drafts.get(item.id) ?? ''; input.addEventListener('input', () => drafts.set(item.id, input.value));
+      const initialDraft = drafts.get(item.id) ?? (prompt?.mode === 'input' ? (prompt.defaultValue ?? '') : '');
+      input.value = initialDraft;
+      input.addEventListener('input', () => drafts.set(item.id, input.value));
       const options = item.options.length ? item.options : [];
       const actions = el('div', undefined, 'sc-actions');
       if (item.kind === 'approval') {
@@ -344,24 +360,133 @@ export function mountDecisions(container: Element, { onDecide, hideWhenEmpty = t
           actions.append(button(humanizeOption(option), () => void decide(item, option, input.value.trim(), status),
             `sc-button${primary ? ' sc-primary' : /^deny$/i.test(option) ? ' sc-danger' : ''}`));
         }
+        if (prompt?.mode === 'pick') {
+          const pickChoices = normalizePromptChoices(prompt.items?.length ? prompt.items : options);
+          actions.append(button('Open picker…', async () => {
+            const picked = await promptPick({
+              title: item.title,
+              subtitle: item.detail ?? undefined,
+              placeholder: prompt.placeholder,
+              confirm: prompt.confirm,
+              multiple: false,
+              items: pickChoices,
+            });
+            if (picked !== null && options.includes(picked)) void decide(item, picked, input.value.trim(), status);
+          }, 'sc-button'));
+        }
         const note = el('details', undefined, 'sc-note'); note.open = Boolean(input.value);
         const summary = el('summary', 'Add a note for the agent');
-        input.placeholder = 'For example: “staging first”'; input.setAttribute('aria-label', 'Note for the agent (optional)');
+        input.placeholder = prompt?.placeholder ?? 'For example: “staging first”';
+        input.setAttribute('aria-label', 'Note for the agent (optional)');
         note.append(summary, input);
         li.append(actions, note, status);
         return li;
       }
-      // A question: the agent's suggested answers send in one tap; or write your own.
+      // Interactive promptPick (single or multi-select)
+      if (prompt?.mode === 'pick') {
+        const pickChoices = normalizePromptChoices(prompt.items?.length ? prompt.items : options);
+        if (prompt.multiple) {
+          const existingChosen = multiSelected.get(item.id);
+          const chosen: Set<string> = existingChosen ?? new Set(pickChoices.filter(entry => entry.selected).map(entry => entry.id));
+          if (!existingChosen) multiSelected.set(item.id, chosen);
+          const picks = el('div', undefined, 'sc-actions sc-picks');
+          picks.setAttribute('aria-label', 'Select one or more choices');
+          const confirmBtn = button(`${prompt.confirm ?? 'Confirm selected'} (${chosen.size})`, () => {
+            const ordered = pickChoices.filter(entry => chosen.has(entry.id)).map(entry => entry.id);
+            if (ordered.length > 0) void decide(item, ordered.join(', ').slice(0, 2000), '', status);
+          }, 'sc-button sc-primary');
+          confirmBtn.disabled = chosen.size === 0;
+          const syncMultiUi = () => {
+            confirmBtn.textContent = `${prompt.confirm ?? 'Confirm selected'} (${chosen.size})`;
+            confirmBtn.disabled = chosen.size === 0;
+          };
+          for (const entry of pickChoices.slice(0, 6)) {
+            const chip = button(chosen.has(entry.id) ? `✓ ${entry.title}` : entry.title, () => {
+              if (chosen.has(entry.id)) chosen.delete(entry.id);
+              else chosen.add(entry.id);
+              chip.setAttribute('aria-pressed', String(chosen.has(entry.id)));
+              chip.textContent = chosen.has(entry.id) ? `✓ ${entry.title}` : entry.title;
+              syncMultiUi();
+            }, 'sc-button sc-pick');
+            chip.setAttribute('aria-pressed', String(chosen.has(entry.id)));
+            if (entry.subtitle) chip.title = entry.subtitle;
+            picks.append(chip);
+          }
+          if (pickChoices.length > 0) li.append(picks);
+          if (pickChoices.length > 6) {
+            li.append(el('p', `Showing 6 of ${pickChoices.length} choices — open picker to search all.`, 'sc-pick-hint'));
+          }
+          const openPickerBtn = button('Open picker…', async () => {
+            const picked = await promptPick({
+              title: item.title,
+              subtitle: item.detail ?? undefined,
+              placeholder: prompt.placeholder,
+              confirm: prompt.confirm,
+              multiple: true,
+              items: pickChoices.map(entry => ({ ...entry, selected: chosen.has(entry.id) })),
+            });
+            if (picked && picked.length > 0) void decide(item, picked.join(', ').slice(0, 2000), '', status);
+          }, pickChoices.length > 6 || chosen.size === 0 ? 'sc-button sc-primary' : 'sc-button');
+          actions.append(openPickerBtn, confirmBtn);
+          li.append(actions, status);
+          return li;
+        }
+        // Single-select promptPick
+        if (pickChoices.length > 0) {
+          const picks = el('div', undefined, 'sc-actions sc-picks');
+          picks.setAttribute('aria-label', 'Suggested answers');
+          for (const entry of pickChoices.slice(0, 6)) {
+            const chip = button(entry.title, () => void decide(item, entry.id, '', status), 'sc-button sc-pick');
+            if (entry.subtitle) chip.title = entry.subtitle;
+            picks.append(chip);
+          }
+          li.append(picks);
+          if (pickChoices.length > 6) {
+            li.append(el('p', `Showing 6 of ${pickChoices.length} choices — open picker to search all.`, 'sc-pick-hint'));
+          }
+        }
+        actions.append(button('Open picker…', async () => {
+          const picked = await promptPick({
+            title: item.title,
+            subtitle: item.detail ?? undefined,
+            placeholder: prompt.placeholder,
+            confirm: prompt.confirm,
+            multiple: false,
+            items: pickChoices,
+          });
+          if (picked !== null && picked.trim()) void decide(item, picked.trim().slice(0, 2000), '', status);
+        }, 'sc-button sc-primary'));
+        const label = el('label', 'Or write your own answer'); label.htmlFor = input.id;
+        input.placeholder = prompt.placeholder ?? 'Type an answer…';
+        const sendAnswer = button(prompt.confirm ?? 'Send answer', () => { const value = input.value.trim(); if (value) void decide(item, value, '', status); else input.focus(); }, 'sc-button');
+        input.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); sendAnswer.click(); } });
+        actions.append(sendAnswer);
+        li.append(label, input, actions, status);
+        return li;
+      }
+      // A question: the agent's suggested answers send in one tap; or write your own (with modal input when `prompt.mode === 'input'`).
       if (options.length) {
         const picks = el('div', undefined, 'sc-actions sc-picks'); picks.setAttribute('aria-label', 'Suggested answers');
         for (const option of options) picks.append(button(humanizeOption(option), () => void decide(item, option, '', status), 'sc-button sc-pick'));
         li.append(picks);
       }
       const label = el('label', options.length ? 'Or write your own answer' : 'Your answer'); label.htmlFor = input.id;
-      input.placeholder = 'Type an answer…';
-      const sendAnswer = button('Send answer', () => { const value = input.value.trim(); if (value) void decide(item, value, '', status); else input.focus(); }, 'sc-button sc-primary');
+      input.placeholder = prompt?.placeholder ?? 'Type an answer…';
+      const sendAnswer = button(prompt?.confirm ?? 'Send answer', () => { const value = input.value.trim(); if (value) void decide(item, value, '', status); else input.focus(); }, 'sc-button sc-primary');
       input.addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); sendAnswer.click(); } });
       actions.append(sendAnswer);
+      if (prompt?.mode === 'input') {
+        actions.append(button('Answer…', async () => {
+          const value = await promptInput({
+            title: item.title,
+            subtitle: item.detail ?? undefined,
+            placeholder: prompt.placeholder,
+            value: input.value || prompt.defaultValue || '',
+            confirm: prompt.confirm,
+          });
+          if (value !== null && value.trim()) void decide(item, value.trim().slice(0, 2000), '', status);
+        }, 'sc-button'));
+      }
       li.append(label, input, actions, status);
       return li;
     }));
@@ -598,6 +723,8 @@ const STYLE = String.raw`
 .sc-danger-solid{background:var(--ds-danger)!important;border-color:var(--ds-danger)!important;color:#fff!important}
 .sc-note{margin-top:10px}.sc-note summary{cursor:pointer;font-size:.86rem;font-weight:600;color:var(--ds-muted)}.sc-note summary:hover{color:var(--ds-ink)}.sc-note textarea{margin-top:6px}
 .sc-decision>.sc-actions{margin-top:10px}.sc-picks{margin:10px 0 2px}.sc-button.sc-pick{border-radius:999px;background:var(--ds-accent-soft);color:var(--ds-accent-ink);border-color:transparent}
+.sc-button.sc-pick[aria-pressed="true"]{background:var(--ds-accent);color:var(--ds-on-accent);box-shadow:none}
+.sc-pick-hint{margin:6px 0 0;font-size:.78rem;color:var(--ds-muted)}
 .sc-button{font:inherit;font-size:.88rem;font-weight:560;min-height:var(--ds-tap);padding:.45rem .95rem;border-radius:var(--ds-r-sm);border:0;background:var(--ds-surface);color:var(--ds-ink);box-shadow:inset 0 0 0 1px var(--ds-line-strong),var(--ds-shadow-sm);cursor:pointer;transition:box-shadow .15s,background .15s,transform .1s}
 .sc-button:hover:not(:disabled){background:var(--ds-surface-2)}
 .sc-button:active:not(:disabled){transform:scale(.98)}

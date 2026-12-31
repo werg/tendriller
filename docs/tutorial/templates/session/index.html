@@ -17,6 +17,9 @@ a{color:var(--ds-accent)}:focus-visible{outline:3px solid var(--ds-accent);outli
 .pill::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ds-line-strong)}
 .pill[data-state=online]::before{background:var(--ds-ok)}.pill[data-state=busy]::before{background:var(--ds-accent)}.pill[data-state=offline]::before,.pill[data-state=stopped]::before{background:var(--ds-danger)}
 .pill[data-state=unknown]{opacity:.72}
+.cmd-btn{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:.78rem;font-weight:600;padding:4px 9px;border-radius:999px;background:var(--ds-surface);border:1px solid var(--ds-line-strong);color:var(--ds-muted);cursor:pointer;white-space:nowrap;flex:none;transition:border-color .14s,color .14s,background .14s}
+.cmd-btn:hover{border-color:var(--ds-accent);color:var(--ds-ink);background:var(--ds-surface-2)}
+.cmd-btn kbd{font:650 .7rem/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:2px 5px;border-radius:5px;background:var(--ds-surface-2);border:1px solid var(--ds-line);color:var(--ds-ink)}
 .tabs{max-width:1200px;margin:0 auto;padding:0 14px;display:flex;gap:6px;overflow-x:auto}
 .tabs a{flex:none;padding:8px 12px;color:var(--ds-muted);text-decoration:none;font-weight:600;font-size:.88rem;border-bottom:2.5px solid transparent;transition:color .15s,border-color .15s}
 .tabs a:hover{color:var(--ds-ink)}
@@ -61,12 +64,15 @@ details.devices summary:hover{color:var(--ds-ink)}
  .tabs .count{margin-left:3px;padding:0 5px}
  main{padding:14px 14px calc(var(--tab-bar-height) + 18px + env(safe-area-inset-bottom,0px))}
  .top .pill.connection{display:none}
+ .cmd-btn-label{display:none}
+ .cmd-btn{padding:4px 7px}
 }
 @media(min-width:861px){.column>[data-tab],.chat-column [data-tab]{display:block}}
 </style></head><body>
 <a class="skip" href="#content">Skip to content</a>
 <header class="top"><div class="top-inner">
   <h1><span id="page-title">{{title}}</span><span class="goal" id="page-goal">{{goal}}</span></h1>
+  <button class="cmd-btn" id="cmd-palette-btn" type="button" aria-label="Open command palette (⌘K)" title="Command palette (⌘K)"><span class="cmd-btn-label">Jump…</span><kbd>⌘K</kbd></button>
   <span class="pill" id="agent-presence" data-state="unknown" role="status">Standby</span>
   <span class="pill connection" id="connection" data-state="unknown">Opening…</span>
 </div>

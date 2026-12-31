@@ -19,8 +19,14 @@ import { procWindowKind, unlistedNote, unlistedRunning, windowlessRow, windowles
 import type { RunningEntry } from './window-close.ts';
 import type { DesktopContext, DesktopOs, DesktopWindow, WindowController } from './page.ts';
 import { OS_BROWSER_ENV, parseBrowserLaunchCommand } from './browser-launch.ts';
-import { extractOpenUrls } from '@tendriller/kit/helpers/terminal-osc';
+import { extractOpenUrls, type ProgramResumeHint, type ProgramStatusSummary } from '@tendriller/kit/helpers/terminal-osc';
 import { programs } from '@tendriller/kit/helpers/terminal-who';
+import {
+  EMPTY_PROGRAM_STATUS,
+  acknowledgeTerminalStatus,
+  notifyTerminalProcessExit,
+  programStatusChrome,
+} from './program-chrome.ts';
 
 export type { DesktopContext, DesktopWindow, ProcRecord, DesktopOs };
 /** Who is asking: this device's keys, and how a key is named. */
@@ -182,6 +188,27 @@ export function diagnoseStalledJob(proc: ProcRecord | null | undefined, { pid = 
   return null;
 }
 
+/** POSIX-safe single-quoted shell argument. */
+export function shellQuoteArg(arg: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/u.test(arg)) return arg;
+  return `'${arg.replace(/'/gu, `'\\''`)}'`;
+}
+
+/** Validate an OSC 7577 `cwd` path before offering or running `cd`. */
+export function validResumeCwd(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || !trimmed.startsWith('/')) return null;
+  if (/[\u0000-\u001f\u007f-\u009f]/u.test(trimmed)) return null;
+  if (trimmed.split('/').some(seg => seg === '..')) return null;
+  return trimmed;
+}
+
+/** Format an OSC 7577 resume hint into a safely shell-quoted command line. */
+export function formatResumeCommand(hint: ProgramResumeHint): string {
+  return hint.argv.map(shellQuoteArg).join(' ');
+}
+
 export type ShellWindowContext = Pick<
   DesktopContext,
   | 'OS_TOPIC' | 'activity' | 'admissionCache' | 'allWindows' | 'backgroundError' | 'buildClaims'
@@ -194,7 +221,18 @@ export type ShellWindowContext = Pick<
   | 'aheadTrials' | 'scheduleShellWarm' | 'startProcApp'
   | 'submitLocalProcBatch' | 'submitShared' | 'syncWindows'
   | 'terminalJobUpdates' | 'wheelNames' | 'myAccount' | 'accountName'
->;
+> & Partial<Pick<DesktopContext, 'onProgramStatus'>>;
+
+/** Serialize local-fork `/tmp` read-modify-write runs per `(origin, forkId)` so concurrent commands never clobber `/tmp`. */
+const localTmpChains = new Map<string, Promise<unknown>>();
+function serializeLocalTmp<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const prev = localTmpChains.get(key) ?? Promise.resolve();
+  const next = prev.then(work, work);
+  const cleanup = () => { if (localTmpChains.get(key) === settled) localTmpChains.delete(key); };
+  const settled = next.then(cleanup, cleanup);
+  localTmpChains.set(key, settled);
+  return next;
+}
 
 /**
  * Create the Desktop shell terminal window body mounter (`mountShellBody`).
@@ -250,29 +288,39 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       wheelNames,
       myAccount,
       accountName,
+      onProgramStatus,
     } = ctx;
 
     let cwd = '/mnt/shared';
-    const localTmpKey = win.isLocal ? `chronolog-local-tmp:${location.origin}:${win.forkId ?? 'main'}` : null;
-    const readLocalTmp = (): string | null => {
-      if (!localTmpKey) return null;
-      try {
-        const saved = localStorage.getItem(localTmpKey);
-        return saved && /^cas:sha256-[0-9a-f]{64}$/u.test(saved) ? saved : null;
-      } catch { return null; }
-    };
-    const saveLocalTmp = (next: string | undefined): void => {
-      if (!localTmpKey) return;
-      try {
-        if (next && /^cas:sha256-[0-9a-f]{64}$/u.test(next)) localStorage.setItem(localTmpKey, next);
-        else localStorage.removeItem(localTmpKey);
-      } catch { /* storage unavailable */ }
-    };
-    let localTmpRoot: string | null = readLocalTmp();
     let draftTimer: ReturnType<typeof setTimeout> | undefined;
     const branch = win.isLocal ? ensureLocalSandboxBranch(win.forkId ?? null) : null;
     // The bridge types its branch by the log's submit; the private one takes less
     const osBranch = (branch as unknown) as NonNullable<Parameters<DesktopOs['run']>[1]>['branch'];
+    // Worker-owned `/tmp` root (scoped to logId/fork, verified against branch CAS, cleared on reset/forkClose).
+    const localTmpKey = win.isLocal ? `fork:${win.forkId ?? 'main'}` : null;
+    let cachedLocalTmp: string | null = null;
+    let osPersistTmpUnsupported = false;
+    const jobBaseTmp = new Map<string, string | null>();
+    const readLocalTmp = async (): Promise<string | null> => {
+      if (!win.isLocal || !branch) return null;
+      try {
+        const res = await branch.tmp?.get?.();
+        cachedLocalTmp = typeof res?.tmpRoot === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(res.tmpRoot) ? res.tmpRoot : null;
+      } catch { /* older Worker without sandbox.tmpGet keeps in-memory cachedLocalTmp */ }
+      return cachedLocalTmp;
+    };
+    const saveLocalTmp = async (next: string | null | undefined, baseTmpRoot?: string | null): Promise<void> => {
+      if (!win.isLocal || !branch) return;
+      const valid = typeof next === 'string' && /^cas:sha256-[0-9a-f]{64}$/u.test(next) ? next : null;
+      try {
+        const res = await branch.tmp?.set?.(valid, baseTmpRoot);
+        if (res && typeof res.tmpRoot !== 'undefined') cachedLocalTmp = res.tmpRoot;
+        else cachedLocalTmp = valid;
+      } catch {
+        if (baseTmpRoot === undefined || cachedLocalTmp === baseTmpRoot) cachedLocalTmp = valid;
+      }
+    };
+    if (win.isLocal) void readLocalTmp();
     // Warm chronolog-shell.wasm, the OS image root and the run-lane Worker while the user reads or types.
     scheduleShellWarm(branch);
     // Each run already has a signed operation ID and a bounded result in the
@@ -308,28 +356,49 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     async function runShell(cmd: string, options: NonNullable<Parameters<DesktopOs['run']>[1]>) {
       getShellWarmer()?.abort?.();
       const os = getOs();
-      if (win.isLocal) {
-        const res = await os.run(cmd, {
-          ...options,
-          branch: osBranch,
-          persistTmp: true,
-          ...(localTmpRoot ? { tmpRoot: localTmpRoot } : {}),
-        });
-        if (res.accepted) {
-          localTmpRoot = typeof res.tmpRoot === 'string' ? res.tmpRoot : null;
-          saveLocalTmp(res.tmpRoot);
-        } else if (localTmpRoot && /invalid_tmp_root|invalid_input/u.test(String(res.reason ?? ''))) {
-          // Stale cached /tmp root (e.g. after browser storage clear): drop it and retry once cleanly
-          localTmpRoot = null;
-          saveLocalTmp(undefined);
-          const retry = await os.run(cmd, { ...options, branch: osBranch, persistTmp: true });
-          if (retry.accepted) {
-            localTmpRoot = typeof retry.tmpRoot === 'string' ? retry.tmpRoot : null;
-            saveLocalTmp(retry.tmpRoot);
+      if (win.isLocal && localTmpKey) {
+        return serializeLocalTmp(localTmpKey, async () => {
+          if (osPersistTmpUnsupported) {
+            return os.run(cmd, { ...options, branch: osBranch });
           }
-          return retry;
-        }
-        return res;
+          const baseTmp = await readLocalTmp();
+          let res: Awaited<ReturnType<DesktopOs['run']>>;
+          try {
+            res = await os.run(cmd, {
+              ...options,
+              branch: osBranch,
+              persistTmp: true,
+              ...(baseTmp ? { tmpRoot: baseTmp } : {}),
+            });
+          } catch (error) {
+            if (baseTmp && /MissingDependency|CONTENT_MISSING|BRANCH_EXPORT_MISSING/u.test(String((error as Error)?.message ?? error))) {
+              await saveLocalTmp(null, baseTmp);
+              res = await os.run(cmd, { ...options, branch: osBranch, persistTmp: true });
+            } else {
+              throw error;
+            }
+          }
+          if (res.accepted) {
+            if ('tmpRoot' in res) await saveLocalTmp(typeof res.tmpRoot === 'string' ? res.tmpRoot : null, baseTmp);
+            return res;
+          }
+          const reason = String(res.reason ?? '');
+          if (/os:invalid_exec/u.test(reason)) {
+            // Older pinned os-topic that rejects `persistTmp`/`tmpRoot`: fall back cleanly
+            osPersistTmpUnsupported = true;
+            return os.run(cmd, { ...options, branch: osBranch });
+          }
+          if (baseTmp && /invalid_tmp_root|invalid_input/u.test(reason)) {
+            // Stale /tmp root: drop it and retry once cleanly
+            await saveLocalTmp(null, baseTmp);
+            const retry = await os.run(cmd, { ...options, branch: osBranch, persistTmp: true });
+            if (retry.accepted && 'tmpRoot' in retry) {
+              await saveLocalTmp(typeof retry.tmpRoot === 'string' ? retry.tmpRoot : null, null);
+            }
+            return retry;
+          }
+          return res;
+        });
       }
       const operationId = stream + crypto.randomUUID();
       pending = operationId;
@@ -354,6 +423,82 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     const quickLabel = document.createElement('span');
     quickLabel.textContent = 'Try:';
     quickBar.append(quickLabel);
+
+    // Opt-in trust-gated OSC 7577 Program Resume Banner (never auto-executes).
+    const resumeBar = document.createElement('div');
+    resumeBar.className = 'shell-resume-bar';
+    resumeBar.setAttribute('role', 'region');
+    resumeBar.setAttribute('aria-label', 'Resume exited program');
+    resumeBar.hidden = true;
+    const resumeCopy = document.createElement('span');
+    resumeCopy.className = 'shell-resume-copy';
+    const resumeTitle = document.createElement('strong');
+    const resumeCmdEl = document.createElement('code');
+    resumeCmdEl.className = 'shell-resume-cmd';
+    resumeCopy.append(resumeTitle, resumeCmdEl);
+    const resumeActions = document.createElement('span');
+    resumeActions.className = 'shell-resume-actions';
+    const resumeBtn = document.createElement('button');
+    resumeBtn.type = 'button';
+    resumeBtn.className = 'os-btn sm primary';
+    resumeBtn.textContent = 'Resume';
+    const dismissResumeBtn = document.createElement('button');
+    dismissResumeBtn.type = 'button';
+    dismissResumeBtn.className = 'os-btn sm ghost';
+    dismissResumeBtn.textContent = 'Dismiss';
+    resumeActions.append(resumeBtn, dismissResumeBtn);
+    resumeBar.append(resumeCopy, resumeActions);
+
+    let termRef: ReturnType<typeof createTerminalWidget> | null = null;
+    let activeResumeHint: ProgramResumeHint | null = null;
+    let inlineResumeHint: ProgramResumeHint | null = null;
+    let resumingProgram = false;
+    const jobResumeHints = new Map<string, ProgramResumeHint>();
+    const clearResumeBanner = (): void => {
+      activeResumeHint = null;
+      resumeBar.hidden = true;
+      resumeBtn.disabled = false;
+    };
+    const showResumeBanner = (hint: ProgramResumeHint): void => {
+      if (!hint.argv.length) return;
+      if (!win.isLocal && !canWrite()) return;
+      const prog = (hint.argv[0]?.split('/').pop() || 'program').slice(0, 32);
+      const formatted = formatResumeCommand(hint);
+      const targetCwd = validResumeCwd(hint.cwd);
+      activeResumeHint = hint;
+      resumeTitle.textContent = `Resume ${prog}`;
+      resumeCmdEl.textContent = targetCwd && targetCwd !== cwd ? `${formatted}  (in ${targetCwd})` : formatted;
+      resumeCmdEl.title = resumeCmdEl.textContent;
+      resumeBtn.textContent = `Resume ${prog}`;
+      resumeBtn.disabled = false;
+      resumeBar.hidden = false;
+    };
+    dismissResumeBtn.onclick = () => {
+      clearResumeBanner();
+      termRef?.focus();
+    };
+    resumeBtn.onclick = () => {
+      const hint = activeResumeHint;
+      if (!hint || resumingProgram || !termRef) return;
+      if (!win.isLocal && !canWrite()) { clearResumeBanner(); return; }
+      resumingProgram = true;
+      clearResumeBanner();
+      const activeTerm = termRef;
+      void (async () => {
+        try {
+          const targetCwd = validResumeCwd(hint.cwd);
+          if (targetCwd && targetCwd !== cwd) {
+            await activeTerm.runCommand(`cd ${shellQuoteArg(targetCwd)}`);
+            const matchedCwd = cwd === targetCwd || cwd === `/mnt${targetCwd}` || `/mnt${cwd}` === targetCwd;
+            if (!matchedCwd) return;
+          }
+          await activeTerm.runCommand(formatResumeCommand(hint));
+        } finally {
+          resumingProgram = false;
+        }
+      })();
+    };
+
     const termHost = document.createElement('div');
     termHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
     // A terminal program (nano, sqlite3, bc) runs as a foreground job: a process on this
@@ -361,7 +506,24 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     const jobHost = document.createElement('div');
     jobHost.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column';
     jobHost.hidden = true;
-    body.replaceChildren(quickBar, termHost, jobHost);
+    body.replaceChildren(quickBar, resumeBar, termHost, jobHost);
+
+    // Unified OSC 7501 Program Status Chrome for this terminal window (both inline commands & foreground jobs).
+    let destroyed = false;
+    const statusChrome = programStatusChrome(body, {
+      onAcknowledge: () => {
+        if (destroyed) return;
+        acknowledgeTerminalStatus(termRef);
+        job?.view.acknowledgeStatus?.();
+        onProgramStatus?.(win.id, EMPTY_PROGRAM_STATUS);
+      },
+    });
+    const handleProgramStatus = (summary: ProgramStatusSummary): void => {
+      if (destroyed) return;
+      statusChrome.update(summary);
+      onProgramStatus?.(win.id, summary);
+    };
+
     // The latest result's badge and "Who ran what", read only while shown (trust-ui.mjs)
     const trustStrip = win.isLocal ? null : desktopTrust.shellStrip(body, {
       windowId: win.id,
@@ -373,6 +535,13 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     let running: AbortController | null = null;
     const term = createTerminalWidget(termHost, {
       mode: 'shell',
+      program: {
+        memory: programs.of(`shell:${win.id}`),
+        speaks: () => false,
+        send: () => {},
+        status: handleProgramStatus,
+        resume: (hint: ProgramResumeHint) => { if (!destroyed) inlineResumeHint = hint; },
+      },
       onInterrupt: () => running?.abort(),
       historyKey: `desktop-shell:${configuration.pageId}:${win.isLocal ? 'local' : 'shared'}`,
       prompt: () => `${win.isLocal ? 'local' : 'shared'}:${cwd}$`,
@@ -433,6 +602,9 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       },
       onSubmit: (raw: string) => progress('Terminal', async report => {
         clearTimeout(draftTimer);
+        clearResumeBanner();
+        inlineResumeHint = null;
+        statusChrome.acknowledge();
         const snapshot = getSnapshot();
         const os = getOs();
         const live = getLive();
@@ -741,9 +913,21 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           return say('^C Stopped. Nothing was recorded.');
         } finally {
           if (running === stop) running = null;
+          if (!job && !destroyed) {
+            term.terminal.write('', () => {
+              if (destroyed || job) return;
+              notifyTerminalProcessExit(term);
+              if (inlineResumeHint) {
+                const nextHint = inlineResumeHint;
+                inlineResumeHint = null;
+                showResumeBanner(nextHint);
+              }
+            });
+          }
         }
       }),
     });
+    termRef = term;
     registerTerminal(term); // the touch key bar (key-bar.mjs)
     // Failures in plain words, with real suggestions (friendly-failures.mjs).
     const appendPlain = term.appendBlock;
@@ -922,13 +1106,18 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       jobHost.replaceChildren(bar, stallBanner, inner);
       const transfer = shouldFocusJob(focusJobPid, pid, termHost.contains(document.activeElement));
       if (focusJobPid === pid) focusJobPid = null;
+      clearResumeBanner();
       quickBar.hidden = termHost.hidden = true;
       jobHost.hidden = false;
       const proc = jobProc(pid);
       const view = mountTuiBody({
         id: win.id, isLocal: win.isLocal, forkId: win.forkId, pid, procTopic: procTopic as string, kind: 'tui', job: true, // a running job has its tree
         appName: proc?.argv?.[0] ?? null, title: win.title,
-      }, inner, { onSyncStatus });
+      }, inner, {
+        onSyncStatus,
+        onProgramStatus: handleProgramStatus,
+        onProgramResume: (hint: ProgramResumeHint) => { jobResumeHints.set(pid, hint); },
+      });
       const stallTimer = setInterval(() => {
         if (job?.pid !== pid) return;
         checkJobHealth(jobProc(pid));
@@ -964,9 +1153,23 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       if (job) {
         const proc = jobProc(job.pid);
         const ended = job.pid;
+        const resumeHint = jobResumeHints.get(ended) ?? null;
+        jobResumeHints.delete(ended);
+        // Clear stale working/blocked states while allowing sticky done/error statuses to survive until seen.
+        job.view.onProcessExit?.();
         closeJobView();
         if (proc && !jobRunning(ended)) {
           reportedExited.add(ended);
+          if (win.isLocal && proc.status === 'exited') {
+            const baseTmp = jobBaseTmp.get(ended);
+            jobBaseTmp.delete(ended);
+            // Only update `/tmp` when the proc-tree reducer actually reports `tmpRoot` (release >= 25)
+            if ('tmpRoot' in (proc as object)) {
+              const rawTmp = (proc as { tmpRoot?: unknown }).tmpRoot;
+              const nextTmp = typeof rawTmp === 'string' ? rawTmp : null;
+              void saveLocalTmp(nextTmp, baseTmp);
+            }
+          }
           // Its view goes, and with it what it printed, its last words with the end itself
           const out = printedText(proc);
           if (out) term.appendBlock({ text: out, error: Boolean(proc.exitCode), meta: 'job' });
@@ -976,6 +1179,9 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           });
           const built = pipNote(proc.argv, proc); // the wheels pip built from source, with their sha256
           if (built) term.appendBlock({ text: built, meta: 'build' });
+          if (resumeHint) showResumeBanner(resumeHint);
+        } else if (resumeHint && !detached.has(ended)) {
+          showResumeBanner(resumeHint);
         }
         return;
       }
@@ -983,6 +1189,15 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       const proc = jobProc(pid);
       if (!proc || jobRunning(pid)) return;
       reportedExited.add(pid);
+      if (win.isLocal && proc.status === 'exited') {
+        const baseTmp = jobBaseTmp.get(pid);
+        jobBaseTmp.delete(pid);
+        if ('tmpRoot' in (proc as object)) {
+          const rawTmp = (proc as { tmpRoot?: unknown }).tmpRoot;
+          const nextTmp = typeof rawTmp === 'string' ? rawTmp : null;
+          void saveLocalTmp(nextTmp, baseTmp);
+        }
+      }
       // A foreground job that exited in its initial step (e.g. `python -c ...`) never mounted an xterm view:
       // surface its stdout and non-zero exit status directly in the shell transcript on every peer.
       const rawOut = printedText(proc);
@@ -1025,7 +1240,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     function aheadKey(argv: readonly string[], tty: { cols: number; rows: number }) {
       const program = argv[0] ?? '';
       const snapshot = getSnapshot();
-      return JSON.stringify([win.isLocal ? ['private', win.forkId ?? null] : ['shared'], argv, tty, cwd,
+      return JSON.stringify([win.isLocal ? ['private', win.forkId ?? null, cachedLocalTmp] : ['shared'], argv, tty, cwd,
         snapshot.jobDescriptors?.[program] ?? snapshot.os?.packages?.[program]?.job ?? null]);
     }
 
@@ -1035,6 +1250,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       const effect = sqliteOnce(classifyEffectCommand(line.trim(), getSnapshot().jobs ?? []));
       if (effect.mode !== 'job' || effect.argv?.length !== 1 || !effect.effects.includes('tty')) return;
       const argv = [...effect.argv], tty = jobTty(), dir = cwd;
+      const aheadTmp = win.isLocal && !osPersistTmpUnsupported ? await readLocalTmp() : null;
       await aheadTrials(aheadKey(argv, tty), async () => {
         const pid = `ahead-${crypto.randomUUID()}`;
         const procTopic = processTreeTopic(pid);
@@ -1043,6 +1259,7 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
           : roomProcessPermissions(await (admissionCache as NonNullable<typeof admissionCache>).guests());
         // The launch, tried and never sent: it finds what this computed
         await previewLaunch(win, launchUpdates({ name: OS_TOPIC.slice('os/'.length), argv, pid, tty, cwd: dir, procs: procTopic,
+          ...(win.isLocal && !osPersistTmpUnsupported ? { persistTmp: true, ...(aheadTmp ? { tmpRoot: aheadTmp } : {}) } : {}),
           ...(permissions && { permissions }) }), { topic: procTopic, pid });
       });
     }
@@ -1066,12 +1283,48 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       term.appendBlock({ command: raw, text: '', meta: 'job', promptLabel });
       const starting = performance.now();
       if (win.isLocal) {
-        try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }, win.forkId ?? null); }
-        catch (error) {
-          const failed = error as Error & { outcome?: string };
-          if (failed?.outcome === 'rejected') throw jobFailure(failed.message);
-          throw error;
-        }
+        const launchLocal = async () => {
+          if (osPersistTmpUnsupported) {
+            try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }, win.forkId ?? null); return; }
+            catch (error) {
+              const failed = error as Error & { outcome?: string };
+              if (failed?.outcome === 'rejected') throw jobFailure(failed.message);
+              throw error;
+            }
+          }
+          const baseTmp = await readLocalTmp();
+          jobBaseTmp.set(pid, baseTmp);
+          const localSpec = { ...jobSpec, persistTmp: true, ...(baseTmp ? { tmpRoot: baseTmp } : {}) };
+          try { await submitLocalProcBatch(terminalJobUpdates(localSpec), { signal }, win.forkId ?? null); }
+          catch (error) {
+            const failed = error as Error & { outcome?: string };
+            const msg = String(failed?.message ?? error ?? '');
+            if (/os:invalid_exec|proc:invalid_staged_write/u.test(msg)) {
+              osPersistTmpUnsupported = true;
+              jobBaseTmp.delete(pid);
+              try { await submitLocalProcBatch(terminalJobUpdates(jobSpec), { signal }, win.forkId ?? null); return; }
+              catch (retryErr) {
+                const rf = retryErr as Error & { outcome?: string };
+                if (rf?.outcome === 'rejected') throw jobFailure(rf.message);
+                throw retryErr;
+              }
+            }
+            if (baseTmp && /invalid_tmp_root|invalid_input|invalid_initial_root|MissingDependency|CONTENT_MISSING|BRANCH_EXPORT_MISSING/u.test(msg)) {
+              await saveLocalTmp(null, baseTmp);
+              jobBaseTmp.set(pid, null);
+              try { await submitLocalProcBatch(terminalJobUpdates({ ...jobSpec, persistTmp: true }), { signal }, win.forkId ?? null); return; }
+              catch (retryErr) {
+                const rf = retryErr as Error & { outcome?: string };
+                if (rf?.outcome === 'rejected') throw jobFailure(rf.message);
+                throw retryErr;
+              }
+            }
+            jobBaseTmp.delete(pid);
+            if (failed?.outcome === 'rejected') throw jobFailure(failed.message);
+            throw error;
+          }
+        };
+        await (localTmpKey ? serializeLocalTmp(localTmpKey, launchLocal) : launchLocal());
         jobPidHere = pid;
         procTopic = jobSpec.procTopic;
         const local = localWindows.get(win.id);
@@ -1114,9 +1367,15 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       focus: () => (job ? null : term.focus()),
       runCommand: (cmd: string) => void term.runCommand(cmd),
       note: (text: string) => term.appendBlock({ text: `\x1b[36m${text}\x1b[0m` }),
+      acknowledgeStatus: () => {
+        statusChrome.acknowledge();
+        acknowledgeTerminalStatus(term);
+        job?.view.acknowledgeStatus?.();
+      },
       update(next: DesktopWindow | undefined) {
         if (next && (next.pid !== jobPidHere || next.procTopic !== procTopic)) {
           const hadLive = Boolean(job && jobPidHere && jobRunning(jobPidHere));
+          job?.view.onProcessExit?.();
           closeJobView();
           jobPidHere = next.pid ?? null;
           procTopic = next.procTopic;
@@ -1130,7 +1389,10 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
       fit: () => job?.view.fit?.(),
       flush: (options: Parameters<NonNullable<WindowController['flush']>>[0]) => job?.view.flush(options) ?? Promise.resolve(),
       destroy() {
+        destroyed = true;
         clearTimeout(draftTimer);
+        statusChrome.destroy();
+        onProgramStatus?.(win.id, EMPTY_PROGRAM_STATUS);
         job?.view.destroy();
         term.destroy();
       },

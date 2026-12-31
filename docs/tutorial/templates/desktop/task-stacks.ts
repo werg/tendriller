@@ -3,8 +3,10 @@
 // each other app's windows. A button with several windows (`data-stack`) opens a menu of them.
 // Re-rendering updates the buttons in place and moves only what changed place, so a button with
 // focus keeps it while windows come and go.
+import type { ProgramStatusSummary } from '@tendriller/kit/helpers/terminal-osc';
 import { createIcon, displayTitle, iconKey, paintIcon } from './desktop-icons.ts';
 import { rovingTarget } from './desktop-a11y.ts';
+import { applyTabProgramStatus, highestProgramStatus, programStatusDescriptor } from './program-chrome.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 
 /** A window as the taskbar sees it: a private app window carries its catalog entry. */
@@ -69,6 +71,7 @@ export interface RenderTasksOptions {
   sharedScope: () => boolean;
   createTerminal: (shared: boolean) => unknown;
   welcomeState?: 'open' | 'minimized' | 'closed';
+  statusOf?: (win: TaskWindow) => ProgramStatusSummary | null | undefined;
 }
 
 export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWindow[], {
@@ -82,6 +85,7 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
   sharedScope,
   createTerminal,
   welcomeState = 'closed',
+  statusOf = () => null,
 }: RenderTasksOptions): void {
   if (!tabBar) return;
   // The strip scrolls sideways and shows no scrollbar: a mouse wheel moves it too
@@ -128,9 +132,12 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
       const label = displayTitle(win) + (terminal ? ' ' + ordinal : '');
       text.textContent = label;
       const detail = document.createElement('small');
+      const statusDesc = programStatusDescriptor(statusOf(win));
       const state = win.id === focused ? 'Current' : minimized.has(win.id) ? 'Minimized' : visibleIds.has(win.id) ? 'On screen' : '';
       detail.textContent = reconnecting ? 'Focus when connected' : [win.isLocal ? 'Local' : 'Shared',
-        terminal ? running(win) ? win.appName || 'Running' : 'Shell' : '', state].filter(Boolean).join(' · ');
+        terminal ? running(win) ? win.appName || 'Running' : 'Shell' : '', statusDesc?.label || '', state].filter(Boolean).join(' · ');
+      if (statusDesc) row.dataset.programStatus = statusDesc.state;
+      else delete row.dataset.programStatus;
       text.append(detail);
       row.replaceChildren(createIcon(iconKey(win), label), text);
       if (win.id === focused) row.setAttribute('aria-current', 'true'); else row.removeAttribute('aria-current');
@@ -250,6 +257,7 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
       ...task, title: task.base + (multi ? ' · Shift+click or middle-click opens another' : ''),
       ariaLabel: task.base + (task.minimized ? ' · minimized' : ''),
     });
+    applyTabProgramStatus(pin, highestProgramStatus(group.map(w => statusOf(w))));
     for (const w of group) tabs.set(w.id, pin);
     if (reconnecting) unbindDrag(pin); else bindDrag(pin, win);
     // Another window of a multi-window app: its launcher (the stack's "+ New …" row does the same)
@@ -288,6 +296,7 @@ export function renderTasks(tabBar: HTMLElement | null | undefined, all: TaskWin
       glyph.dataset.painted = icon + '\n' + task.label;
     }
     paintTask(tab, { ...task, title: task.base, ariaLabel: task.base + (task.minimized ? ' · minimized' : '') });
+    applyTabProgramStatus(tab, highestProgramStatus(group.map(w => statusOf(w))));
     for (const w of group) tabs.set(w.id, tab);
     if (reconnecting) unbindDrag(tab); else bindDrag(tab, win);
     const openStack = task.count ? stack('tab:' + key, tab, group) : null;
@@ -407,6 +416,7 @@ function idlePin(pin: HTMLButtonElement): void {
   pin.removeAttribute('aria-expanded');
   pin.querySelector('.wtab-count')?.remove();
   pin.querySelector('.wtab-label')?.remove();
+  applyTabProgramStatus(pin, null);
   pin.title = pin.dataset.pinTitle ?? pin.title;
   pin.setAttribute('aria-label', pin.dataset.pinLabel ?? pin.title);
   pin.onclick = null;

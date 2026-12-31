@@ -826,10 +826,10 @@ async function routeInner(
   }
 
 
-  if (path.startsWith('/v1/apps/')) return routeMcpHttpGateway(req, env, url);
+  if (path.startsWith('/v1/apps/')) return routeMcpHttpGateway(req, env, url, context);
   if (path === '/mcp' || path === '/connections' || path.startsWith('/connections/') ||
     path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp')
-    return routeMcp(req, env, url);
+    return routeMcp(req, env, url, context);
   if (path === '/.well-known/oauth-authorization-server' || path.startsWith('/oauth/')) return routeIntegrationOAuth(req, env, url);
   if (path === "/auth/page") return routePageAuth(req, env, url);
   if (path === "/report") return reportPage(req, env, url);

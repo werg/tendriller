@@ -405,7 +405,7 @@ const workerRunLane = () => (runLane ??= createBrowserWasiRunLane({ idleMs: 300_
 const LAZY_SANDBOX_METHODS = Object.freeze([
   'sandbox.warm', 'sandbox.abort', 'sandbox.submit', 'sandbox.simulate',
   'sandbox.query', 'sandbox.topics',
-  'sandbox.topicState', 'sandbox.content', 'sandbox.info', 'sandbox.reset', 'sandbox.shareDesktopProcess',
+  'sandbox.topicState', 'sandbox.content', 'sandbox.info', 'sandbox.tmpGet', 'sandbox.tmpSet', 'sandbox.reset', 'sandbox.shareDesktopProcess',
   'sandbox.fork', 'sandbox.forkClose',
 ]);
 
@@ -443,7 +443,7 @@ async function importOptionalHelper<M>(sdkFile: string, fallbackSpec: string): P
 }
 
 /** Lazy local-sandbox wrapper: loads `./local-sandbox.ts` only when a `sandbox.*` method is called. */
-function lazyLocalSandbox({ app, names }: Pick<Parameters<typeof import('./local-sandbox.ts').localSandboxExtensions>[0], 'app' | 'names'>) {
+function lazyLocalSandbox({ app, names, store }: Pick<Parameters<typeof import('./local-sandbox.ts').localSandboxExtensions>[0], 'app' | 'names' | 'store'>) {
   type Sandbox = ReturnType<typeof import('./local-sandbox.ts').localSandboxExtensions>;
   let instance: Sandbox | null = null;
   let pending: Promise<Sandbox> | null = null;
@@ -451,7 +451,7 @@ function lazyLocalSandbox({ app, names }: Pick<Parameters<typeof import('./local
     if (instance) return Promise.resolve(instance);
     pending ??= importOptionalHelper<typeof import('./local-sandbox.ts')>('kit-local-sandbox.mjs', './local-sandbox.ts').then(({ localSandboxExtensions }) => {
       // Each private run on the session's timeline, with the work Chronolog did for it
-      instance = localSandboxExtensions({ app, names, trace: { now, measure, counters: perfCounters } });
+      instance = localSandboxExtensions({ app, names, store, trace: { now, measure, counters: perfCounters } });
       return instance;
     });
     return pending;
@@ -730,7 +730,7 @@ export function servePageWorker({
             const local = typeof effLocalSandbox === 'function'
               ? effLocalSandbox({ app: opened.app, names: opened.names })
               : effLocalSandbox === true
-                ? lazyLocalSandbox({ app: opened.app, names: opened.names })
+                ? lazyLocalSandbox({ app: opened.app, names: opened.names, store })
                 : null;
             const osExt = lazyOsTools(opened.app, effOsTools && typeof effOsTools === 'object' ? effOsTools : null);
             const exportPrivateTopics = local?.exportTopicToApp

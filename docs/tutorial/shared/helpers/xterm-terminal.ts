@@ -23,7 +23,7 @@ import { createOutputAnnouncer, createScreenAnnouncer } from './terminal-announc
 import { createPredictiveEcho, predictTerminalInput, type EchoTty } from './predictive-echo.ts';
 import { followsLink, refocusAfterCommand } from './terminal-focus.ts';
 import { kittyKey } from './terminal-kitty.ts';
-import { createNoteLimiter, extractOpenUrls, isIdleMotion, linkVerdict, plainText, sanitizePaste, synchronizedFrame, unscaled, type ProgramNote } from './terminal-osc.ts';
+import { createNoteLimiter, extractOpenUrls, isIdleMotion, linkVerdict, plainText, sanitizePaste, synchronizedFrame, unscaled, type ProgramNote, type ProgramStatusSummary } from './terminal-osc.ts';
 export { extractOpenUrls };
 import { attachProgramProtocols, type ProgramHooks } from './terminal-program.ts';
 import { freshChars, leaveProgram, type ProgramMemory } from './terminal-who.ts';
@@ -185,6 +185,9 @@ export interface TerminalWidget {
   fit(): void;
   getSize(): TerminalSize;
   getPlainText(): string;
+  getProgramStatus(): ProgramStatusSummary;
+  acknowledgeStatus(): void;
+  onProcessExit(): void;
   destroy(): void;
 }
 
@@ -395,6 +398,8 @@ export function createXtermTerminal(
     send: data => program.send(data),
     title: title => program.title?.(title),
     progress: percent => program.progress?.(percent),
+    status: summary => program.status?.(summary),
+    resume: hint => program.resume?.(hint),
     notify: note => notes(note),
     bell: () => program.bell?.(),
     clipboard,
@@ -1347,6 +1352,9 @@ export function createXtermTerminal(
     fit: doFit,
     getSize: () => ({ cols: term.cols, rows: term.rows }),
     getPlainText: () => plainMirror,
+    getProgramStatus: () => protocols.statusSummary(),
+    acknowledgeStatus: () => protocols.acknowledgeStatus(),
+    onProcessExit: () => protocols.onProcessExit(),
     destroy() {
       if (program) leaveProgram(program.memory);
       clearRunningLine();

@@ -29,6 +29,8 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `AGENT_PIPE_REDUCER_SOURCE`, `AGENT_REACTIONS`, `DELIVERY_LABELS`, `agentBusCommands`, `agentBusQueries`, `agentBusTopics`, `agentEventTopics`, `agentProgramQueries`, `agentRequestCommands`, `agentRequestQueries`, `agentRequestTopics`, `announceAgentPresence`, `askItems`, `askPeople`, `deliveryPromise`, `evaluateFailover`, `messageDelivery`, `normalizeAuthorHex`, `normalizePublicKeyHex`, `openAsks`, `parseAddressing`, `readAgentFeed`, `roomHushed`, `sameAuthor`, `shouldAgentRespond`, `streamAgentReply`, `unconfirmedChatDelivery`, `verifiedAgentHandle`, `watchAgentStreams`, `watchAgentsPresence`
 - **`@tendriller/kit/helpers/ai`** Browser-side client helper for opt-in stateless Page AI Compute (`/_tendril/ai/*`).
   `createPageAi`
+- **`@tendriller/kit/helpers/attention`** @tendriller/kit/helpers/attention — Unified Priority Attention Queue & Read Marks.
+  `attentionBadgeText`, `createReadMarks`, `rankAttentionItems`, `summarizeAttention`
 - **`@tendriller/kit/helpers/boot-fetch`** Boot downloads that must survive a flaky first visit.
   `bootRetryDelay`, `createBootNotice`, `fetchBootJson`, `fetchBootJsonOnce`, `fetchBootResponse`, `loadPublicConfiguration`, `pageRequestCache`, `pageRequestUrl`, `startPageLookup`, `transientBootError`
 - **`@tendriller/kit/helpers/branch-diff`** Interactive SQL + UI Time-Travel & Branch Diffing helper (`@tendriller/kit/helpers/branch-diff`).
@@ -207,6 +209,8 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `createRtpAudioPublisher`, `createRtpAudioReceiver`, `encodeWavPcm16`, `floatToInt16`, `loadWasmOpusDecoder`, `resampleInt16`
 - **`@tendriller/kit/media/panel`**
   `mountReviewedMedia`
+- **`@tendriller/kit/media/sfu-e2ee`** End-to-end media encryption for Cloudflare Realtime SFU calls (`media/sfu-transport.ts`).
+  `ReplayWindow`, `SFU_E2EE_ALGORITHM`, `SFU_E2EE_KEY_DOMAIN`, `createSfuKeyManager`, `decryptSfuFrame`, `deriveSfuEpochMaterial`, `detectVideoCodec`, `encryptSfuFrame`, `escapeAnnexB`, `supportsSfuE2ee`, `unencryptedHeaderLength`, `unescapeAnnexB`
 - **`@tendriller/kit/media/sfu-transport`** The call room's SFU transport.
   `SFU_HEARTBEAT_MS`, `createSfuTransport`, `pageSfuApi`
 - **`@tendriller/kit/media/voice`** Optional core voice, with authored controls and an editable transcript draft.
@@ -237,6 +241,10 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
   `FINALITY`, `confirmTransaction`, `finalityOf`, `listUnresolvedConflicts`, `mountFinality`, `resolveConflictEntry`
 - **`@tendriller/kit/ui/foundation`** @tendriller/kit/ui/foundation — the one token system every kit module and template styles itself with.
   `DEFAULT_ACCENT`, `SURFACES`, `TOKENS_STYLE`, `accentPalette`, `adoptTokens`, `contrastRatio`, `el`, `useStyle`
+- **`@tendriller/kit/ui/mention-composer`** @tendriller/kit/ui/mention-composer — Unified `@` & `#` Entity Mention Autocomplete Composer (inspired by Pi Roam's `@` entity references in chat composers).
+  `attachMentionPicker`, `detectMentionTrigger`, `extractMentionRefs`
+- **`@tendriller/kit/ui/palette`** @tendriller/kit/ui/palette — Universal Command Palette (⌘K / Ctrl+K) + Interactive Agent Prompts (`promptInput` and `promptPick`, inspired by Rex's `rex.ui.input` & `rex.ui.pick` and Pi Roam's Command Menu).
+  `createCommandPalette`, `promptInput`, `promptPick`, `scorePaletteMatch`
 - **`@tendriller/kit/ui/patterns`** Application-owned presentation helpers.
   `mountComparison`, `mountInlineReview`, `mountInspector`, `mountListDetail`, `mountViewState`
 - **`@tendriller/kit/ui/proposal-card`** Calm, zero-jargon review card for AI Agent "Data PRs" (SQL branch proposals).

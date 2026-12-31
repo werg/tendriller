@@ -21,10 +21,12 @@ import { addActivity } from './activity';
 import { notifyRosterChanged, pageAgents, validAgentBio, validAgentHandle } from './agent-grants';
 import { selectedApplication } from './application';
 import { HttpError, isPlainObject, json, readJson } from './http';
+import { base64url } from './accounts/oauth-support';
+import { asBytes } from './bytes';
 import { unbase64url } from './mcp-crypto';
 import { withHostedUpstreams } from './source-upstreams';
 import { startHostedPageLog } from './hosted-page-log';
-import { hostedReducerSandbox, NO_LOG, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
+import { DEVICE_PREFIX, HOSTED_EXHAUSTED_RETRY_MS, HOSTED_RUN_KEY, hostedReducerSandbox, NO_LOG, withCloudAgentLogSession, withHostedLogSession, type HeldSignals } from './mcp-log-session';
 import { computerRoutes, rawAccessAllowed } from '../../contract/page-computer.ts';
 import { checkReducerModule } from '../../contract/source-tools.ts';
 import { allPublic, readersOf } from '../../contract/topic-readers.ts';
@@ -39,6 +41,7 @@ import { pageDefinition } from './log-definition';
 import { requireWritesOpen } from './service-state';
 import { publicBase } from './urls';
 import { notifySetupChanged } from './setup-watch';
+import { archivedError, isArchived } from './page-archive';
 import type { Tendril } from './tendril';
 import { canConsumeMcpCall, getAccountEntitlements, quotaError, recordAccountUsage } from './billing/entitlements';
 import { cancelOwnerWait, checkOwnerWait, pageLabel, startOwnerWait, WAIT_CANCEL_METHOD, WAIT_CHECK_METHOD, WAIT_TOOL } from './mcp-wait';
@@ -57,7 +60,7 @@ import { templateFiles } from '../../contract/page-template.ts';
 import { NO_SHELL_ON_PAGE, runPageShell, SHELL_METHOD, SHELL_TIMEOUT_MS } from './shell/run';
 import { hostedCallError, namedError, onlyHere, readsBehind } from './mcp-programs';
 
-interface McpConnectionRow {
+export interface McpConnectionRow {
   grant_id: string;
   handle: string;
   bio: string;
@@ -69,7 +72,7 @@ interface McpConnectionRow {
   updated_at: number;
 }
 
-interface McpCapabilities {
+export interface McpCapabilities {
   read: boolean;
   write: boolean;
   queries: string[] | null;
@@ -98,7 +101,7 @@ function parseCapabilities(raw: unknown): McpCapabilities {
   };
 }
 
-function readStoredCapabilities(row: McpConnectionRow): McpCapabilities {
+export function readStoredCapabilities(row: Pick<McpConnectionRow, 'capabilities'>): McpCapabilities {
   try { return parseCapabilities(JSON.parse(row.capabilities)); }
   catch { return { ...DEFAULT_CAPABILITIES }; }
 }
@@ -194,11 +197,11 @@ export function hostedPage(t: Tendril, app: LogApplicationSession, self: PageHos
 }
 
 /** How long a call waits for the page's keys before it says that they are missing. */
-const KEYS_WAIT_MS = 4_000;
+export const KEYS_WAIT_MS = 4_000;
 /** Why an assistant that may use the page can't read it yet, or null: nobody who governs the page has let it in, or handed it the keys. */
-function notLetIn(t: Tendril, app: LogApplicationSession): string | null {
+export function notLetIn(env: Tendril['env'], app: LogApplicationSession): string | null {
   if (!app.can('read')) {
-    return `This page has not let the assistant in yet. It does as soon as the owner opens their Home (${publicBase(t.env)}/home), or this page if it is not linked to Home; then try again.`;
+    return `This page has not let the assistant in yet. It does as soon as the owner opens their Home (${publicBase(env)}/home), or this page if it is not linked to Home; then try again.`;
   }
   const groups = app.session.authority?.latest().registers.groups;
   if (!app.status.awaitingKeys || !groups?.size || [...groups].some(([group, { currentEpoch }]) => app.session.getGroupKey(group, currentEpoch) !== null)) return null;
@@ -212,7 +215,7 @@ function committedManifest(patch: unknown): Record<string, unknown> | null {
 }
 
 
-const commandsFor = (tools: readonly string[]): string[] => TENDRIL_COMMANDS.filter(({ tool }) => tools.includes(tool)).map(({ name }) => name);
+export const commandsFor = (tools: readonly string[]): string[] => TENDRIL_COMMANDS.filter(({ tool }) => tools.includes(tool)).map(({ name }) => name);
 
 export async function handlePageMcp(t: Tendril, req: Request, sub: string, principal: PagePrincipal): Promise<Response> {
   const m = req.method;
@@ -457,9 +460,9 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
     const starts = pageLogId(t) === null && (method === 'source_commit' || method === 'page_start');
     if (pageLogId(t) === null && !starts) throw new HttpError(409, 'application_uninitialized', NO_LOG);
     return withHostedLogSession(t, conn, principal.wrapPublicKey, principal.wrapPrivateKey!, applicationId, async (app, store) => {
-      let outside = method === 'describe_application' ? null : notLetIn(t, app);
+      let outside = method === 'describe_application' ? null : notLetIn(t.env, app);
       // A device of the owner that has the page open hands over the keys in a moment
-      for (const until = Date.now() + KEYS_WAIT_MS; outside && app.can('read') && Date.now() < until; outside = notLetIn(t, app)) {
+      for (const until = Date.now() + KEYS_WAIT_MS; outside && app.can('read') && Date.now() < until; outside = notLetIn(t.env, app)) {
         await new Promise(resolve => setTimeout(resolve, 250));
         await app.sync();
       }
@@ -489,7 +492,7 @@ export async function mcpRequest(t: Tendril, req: Request): Promise<Response> {
       return {
         // Only some pages have a moderate right, and `can` refuses a name its page doesn't know
         mayTakeBack: registers !== undefined && capable(page.app.genesis, registers, page.app.publicKeyHex, 'moderate'),
-        behind: readsBehind(page.app) ?? notLetIn(t, page.app),
+        behind: readsBehind(page.app) ?? notLetIn(t.env, page.app),
         described: await runPageOperation(page, method, {}) as Described,
       };
     })).catch((error: { code?: unknown }) => {
@@ -793,4 +796,145 @@ export async function cloudAgentToolRequest(t: Tendril, req: Request): Promise<R
   const value = await t.serializeMcp(() => runLog(page => runPageOperation(page, method, rawParams)));
   if (writes) notifyPageLogWrite(t);
   return json({ value: { pageId: t.tid, ...value } });
+}
+
+export interface StatelessMcpContextPayload {
+  readonly account: string;
+  readonly grant: string;
+  readonly applicationId: string;
+  readonly needStore?: boolean;
+  readonly wantAfter?: boolean;
+}
+
+export interface StatelessMcpContextResponse {
+  readonly fallbackToDo?: boolean;
+  readonly reason?: string;
+  readonly pageId: string;
+  readonly logId: string | null;
+  readonly now: number;
+  readonly conn: {
+    readonly grant_id: string;
+    readonly handle: string;
+    readonly bio: string;
+    readonly public_key: string;
+    readonly wrappedKeysBase64: string;
+    readonly label: string;
+    readonly capabilities: string;
+    readonly updated_at: number;
+  };
+  readonly definition: ApplicationDefinition | null;
+  readonly roster: ReturnType<typeof pageAgents>;
+  readonly storeBytes: number;
+  readonly storeRev: number;
+  readonly parentId: string | null;
+  readonly openReaders: boolean;
+  readonly storeRows?: readonly { readonly k: string; readonly vBase64: string }[];
+  readonly waitCursorAfter?: string | null;
+}
+
+/**
+ * Tiny DO RPC (`POST /mcp/stateless-context`) returning connection metadata and encrypted device
+ * state rows so heavy MCP execution (QuickJS folds, SQLite-CAS queries, source reads, R2 CAS)
+ * runs in a stateless outer Worker isolate instead of blocking the page's Durable Object.
+ */
+export async function mcpStatelessContext(t: Tendril, req: Request): Promise<Response> {
+  if (isArchived(t)) throw archivedError(t);
+  const payload = await readJson<StatelessMcpContextPayload>(req, 16 * 1024);
+  if (t.db.get('disabled', false) || t.db.get<string | null>('owner_account', null) !== payload.account ||
+      selectedApplication(t).id !== payload.applicationId) {
+    throw new HttpError(404, 'application_not_connected');
+  }
+  const conn = t.db.one<McpConnectionRow>('SELECT * FROM mcp_connections WHERE grant_id=?', payload.grant);
+  if (!conn) throw new HttpError(404, 'application_not_connected', 'This page is not connected to this OAuth grant.');
+  await refuseParanoidPage(t);
+  const now = t.now();
+  const marker = t.db.get<{ inputs: string; startedAt: number; exhaustedAt?: number } | null>(HOSTED_RUN_KEY, null);
+  if (marker?.exhaustedAt !== undefined && now - marker.exhaustedAt < HOSTED_EXHAUSTED_RETRY_MS) {
+    throw new HttpError(503, 'hosted_cpu_budget',
+      'Materializing this page exceeded the hosted CPU budget. Hosted MCP stops for this page until it changes (or an hour passes); run it on a local peer (tendril mcp-stdio).');
+  }
+  const logId = pageLogId(t);
+  if (t.db.get<unknown>('hosted_log_start', null) !== null) {
+    return json({ fallbackToDo: true, reason: 'unfinished_hosted_log_start' });
+  }
+  const prefix = DEVICE_PREFIX(conn.grant_id);
+  const storeRows = payload.needStore
+    ? t.db.all<{ k: string; v: ArrayBuffer | Uint8Array }>('SELECT k, v FROM mcp_store WHERE k >= ? AND k < ?', prefix, prefixUpperBound(prefix))
+      .map(row => ({ k: row.k.slice(prefix.length), vBase64: base64url(asBytes(row.v)) }))
+    : undefined;
+  const waitCursorAfter = payload.wantAfter ? (await startOwnerWait(t, {})).after : undefined;
+  const body: StatelessMcpContextResponse = {
+    pageId: t.tid,
+    logId,
+    now,
+    conn: {
+      grant_id: conn.grant_id,
+      handle: conn.handle,
+      bio: conn.bio,
+      public_key: conn.public_key,
+      wrappedKeysBase64: base64url(asBytes(conn.wrapped_keys)),
+      label: conn.label,
+      capabilities: conn.capabilities,
+      updated_at: conn.updated_at,
+    },
+    definition: pageDefinition(t) as ApplicationDefinition | null,
+    roster: pageAgents(t),
+    storeBytes: mcpStoreBytes(t),
+    storeRev: t.db.get<number>(`mcp_store_rev:${conn.grant_id}`, 0),
+    parentId: t.db.get<string | null>('parent_id', null),
+    openReaders: Boolean(t.db.get('open_readers', false)),
+    ...(storeRows !== undefined ? { storeRows } : {}),
+    ...(waitCursorAfter !== undefined ? { waitCursorAfter } : {}),
+  };
+  return json(body);
+}
+
+export interface StatelessMcpCommitPayload {
+  readonly grantId: string;
+  readonly expectedPublicKey: string;
+  readonly expectedCapabilities: string;
+  readonly expectedUpdatedAt: number;
+  readonly expectedStoreRev?: number;
+  readonly writes: readonly { readonly key: string; readonly vBase64: string }[];
+  readonly removals: readonly string[];
+  readonly wroteLog?: boolean;
+  readonly checkOnly?: boolean;
+}
+
+/**
+ * Tiny DO RPC (`POST /mcp/stateless-commit`) verifying the connection was not revoked/changed
+ * mid-flight, enforcing `mcp_store` quota, persisting changed encrypted device-state rows, and
+ * waking wait listeners if the stateless Worker committed to the page log.
+ */
+export async function mcpStatelessCommit(t: Tendril, req: Request): Promise<Response> {
+  if (isArchived(t)) throw archivedError(t);
+  const payload = await readJson<StatelessMcpCommitPayload>(req, 8 * 1024 * 1024);
+  const current = t.db.one<Pick<McpConnectionRow, 'public_key' | 'capabilities' | 'updated_at'>>(
+    'SELECT public_key, capabilities, updated_at FROM mcp_connections WHERE grant_id = ?', payload.grantId);
+  if (!current || current.public_key !== payload.expectedPublicKey ||
+      current.capabilities !== payload.expectedCapabilities || current.updated_at !== payload.expectedUpdatedAt) {
+    throw new HttpError(403, 'authorization_revoked');
+  }
+  const decoded = (payload.writes ?? []).map(w => ({ key: w.key, bytes: unbase64url(w.vBase64) }));
+  let added = 0;
+  for (const w of decoded) added += w.bytes.byteLength;
+  let storeConflict = false;
+  if (decoded.length > 0 || (payload.removals?.length ?? 0) > 0) {
+    const revKey = `mcp_store_rev:${payload.grantId}`;
+    const currentRev = t.db.get<number>(revKey, 0);
+    if (payload.expectedStoreRev !== undefined && currentRev !== payload.expectedStoreRev) {
+      // A concurrent stateless call committed fresher device-store rows: keep the fresher cache.
+      storeConflict = true;
+    } else {
+      await requireMcpStoreRoom(t, added);
+      const prefix = DEVICE_PREFIX(payload.grantId);
+      t.transaction(() => {
+        for (const w of decoded) t.db.run('INSERT OR REPLACE INTO mcp_store(k, v) VALUES(?, ?)', prefix + w.key, w.bytes.slice().buffer);
+        for (const key of payload.removals ?? []) t.db.run('DELETE FROM mcp_store WHERE k = ?', prefix + key);
+        t.db.set(revKey, currentRev + 1);
+      });
+    }
+  }
+  if (payload.wroteLog) notifyPageLogWrite(t);
+  return json({ ok: true, ...(storeConflict ? { storeConflict: true } : {}) });
 }

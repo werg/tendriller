@@ -5,9 +5,14 @@ import type { Interface as ReadlineInterface } from 'node:readline';
 import { recoveryStore } from './terminal-pending.ts';
 import { stripVTControlCharacters } from 'node:util';
 import { runOnOs } from '@chronolog/wasm-os/browser';
-import { followOutput } from '@chronolog/wasm-os/run-output';
+import { followOutput, readStepOutput } from '@chronolog/wasm-os/run-output';
 import type { FollowedOutput } from '@chronolog/wasm-os/run-output';
+import { processLiveStatus } from '@chronolog/wasm-os/proc-coprocessor';
 import { foregroundArgv, isProcessTreeTopic, processTreeRoot, processTreeTopic } from '@chronolog/wasm-os/jobs';
+import { actUpdates } from '@chronolog/wasm-os/process-input';
+import type { ProcessAct } from '@chronolog/wasm-os/process-input';
+import { scanLatestOsc7501, type ParsedOsc7501 } from './osc-status.ts';
+import type { LogSubmission } from '@chronolog/peer-session';
 import { deliveryTracker, observeReceipt, receiptState, topicWake } from './terminal-delivery.ts';
 import type { DeliveryOperation, Receipt, ReceiptReader } from './terminal-delivery.ts';
 import { commandJob } from './terminal-job.ts';
@@ -482,5 +487,424 @@ export async function terminalCommand(
   } finally {
     rl?.close();
     if (!keep && !signal?.aborted) await change(session, 'closeWindow', { id, order: win.order });
+  }
+}
+
+// ---- Programmatic Terminal Capture, Send & Wait (`tendril os capture | send | wait`) ----
+
+export interface ResolvedTerminalTarget {
+  readonly win: DesktopWindow | null;
+  readonly proc: Process | null;
+  readonly procTopic: string | null;
+  readonly pid: string | null;
+}
+
+export interface TerminalCaptureResult {
+  readonly target: string;
+  readonly windowId: string | null;
+  readonly title: string | null;
+  readonly pid: string | null;
+  readonly procTopic: string | null;
+  readonly status: string;
+  readonly exitCode: number | null;
+  readonly waitReason: string | null;
+  readonly liveState: string | null;
+  readonly cwd: string | null;
+  readonly renderedWithXterm: boolean;
+  readonly programStatus: ParsedOsc7501 | null;
+  readonly lines: readonly string[];
+  readonly text: string;
+  readonly lineCount: number;
+  readonly truncated: boolean;
+}
+
+export interface TerminalSendResult {
+  readonly ok: boolean;
+  readonly mode: 'process' | 'shell' | 'idle';
+  readonly target: string;
+  readonly windowId: string | null;
+  readonly pid: string | null;
+  readonly procTopic: string | null;
+  readonly operationId?: string;
+  readonly sentBytes?: number;
+  readonly ctrlC?: boolean;
+  readonly cwd?: string;
+  readonly command?: string;
+  readonly exitCode?: number | null;
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly note?: string;
+}
+
+export type TerminalWaitUntil = 'exit' | 'blocked' | 'done' | 'error' | 'idle' | 'any-attention';
+
+export interface TerminalWaitResult {
+  readonly matched: boolean;
+  readonly timedOut: boolean;
+  readonly reason: string | null;
+  readonly target: string;
+  readonly windowId: string | null;
+  readonly pid: string | null;
+  readonly status: string;
+  readonly exitCode: number | null;
+  readonly waitReason: string | null;
+  readonly liveState: string | null;
+  readonly programStatus: ParsedOsc7501 | null;
+  readonly matchedLine?: string;
+  readonly elapsedMs: number;
+  readonly tail: readonly string[];
+}
+
+interface JournalRow {
+  command?: { cmd?: string; cwd?: string };
+  result?: { stdout?: string; stderr?: string; cwd?: string; exitCode?: number | null };
+}
+
+async function resolveTarget(session: TerminalSession, target?: string): Promise<ResolvedTerminalTarget> {
+  const allTerminals = await windows(session).catch(() => [] as DesktopWindow[]);
+  let win: DesktopWindow | null = null;
+  let procTopic: string | null = null;
+  let pid: string | null = null;
+
+  if (!target) {
+    win = allTerminals[0] ?? null;
+    if (!win) throw Object.assign(Error('No open terminal window found on this Desktop.'), { code: 'terminal_not_found', exit: 1 });
+    if (win.pid) {
+      pid = win.pid;
+      procTopic = win.procTopic ?? processTreeTopic(win.pid);
+    }
+  } else {
+    win = allTerminals.find(w => w.id === target) ?? null;
+    if (win) {
+      if (win.pid) {
+        pid = win.pid;
+        procTopic = win.procTopic ?? processTreeTopic(win.pid);
+      }
+    } else {
+      const address = processAddress(target);
+      procTopic = address.topic;
+      pid = address.pid;
+      win = allTerminals.find(w => w.pid === pid && (!w.procTopic || w.procTopic === procTopic)) ?? null;
+    }
+  }
+
+  let proc: Process | null = null;
+  if (pid && procTopic) {
+    proc = await session.query(procTopic, { query: 'get', arguments: { pid } }).catch(() => null) as Process | null;
+    if (!proc && procTopic !== 'procs') {
+      const fallback = await session.query('procs', { query: 'get', arguments: { pid } }).catch(() => null) as Process | null;
+      if (fallback) { proc = fallback; procTopic = 'procs'; }
+    }
+  }
+  if (!win && !proc) {
+    throw Object.assign(Error(`Unknown terminal window or process "${target}". Run tendril ps --all to list windows and jobs.`), { code: 'terminal_not_found', exit: 1 });
+  }
+  return { win, proc, procTopic: proc ? procTopic : null, pid: proc ? pid : null };
+}
+
+async function renderGridWithXterm(raw: string, cols = 120, rows = 40): Promise<string[]> {
+  const { default: { Terminal } } = await import('@xterm/headless');
+  const term = new Terminal({
+    cols: Math.max(20, Math.min(512, cols)),
+    rows: Math.max(5, Math.min(256, rows)),
+    scrollback: 2000,
+    allowProposedApi: true,
+  });
+  try {
+    await new Promise<void>(resolveWrite => term.write(raw, () => resolveWrite()));
+    const buf = term.buffer.active;
+    const out: string[] = [];
+    for (let y = 0; y < buf.length; y++) {
+      const line = buf.getLine(y);
+      if (line) out.push(line.translateToString(true));
+    }
+    while (out.length > 0 && out[out.length - 1] === '') out.pop();
+    return out;
+  } finally {
+    term.dispose();
+  }
+}
+
+async function readWindowJournal(session: TerminalSession, win: DesktopWindow | null): Promise<{ rows: JournalRow[]; cwd: string | null }> {
+  if (!win) return { rows: [], cwd: null };
+  const stream = `sh:${win.order}:${win.id}:`;
+  const queried = await session.query('os/journals', { stream }).catch(() => null);
+  const rows = Array.isArray(queried) ? (queried as JournalRow[]) : [];
+  let cwd: string | null = null;
+  for (const row of rows) {
+    if (typeof row?.result?.cwd === 'string' && row.result.cwd) cwd = row.result.cwd;
+  }
+  return { rows, cwd };
+}
+
+async function readRawTerminalOutput(
+  session: TerminalSession,
+  resolved: ResolvedTerminalTarget,
+  journalRows: readonly JournalRow[],
+): Promise<string> {
+  const { proc, procTopic } = resolved;
+  const active = Boolean(proc && !['exited', 'killed'].includes(proc.status));
+  if (proc && (active || journalRows.length === 0)) {
+    const followed = followOutput(null, proc);
+    let outText = followed.text;
+    if (!outText && procTopic && session.content) {
+      const stepOut = await readStepOutput({ content: session.content } as Parameters<typeof readStepOutput>[0], procTopic, proc).catch(() => '');
+      if (stepOut) outText = stepOut;
+    }
+    const errText = typeof proc.stderr === 'string' ? proc.stderr : '';
+    return errText && !outText.endsWith(errText) ? `${outText}${errText}` : outText;
+  }
+  return journalRows
+    .map(row => `$ ${row.command?.cmd ?? ''}\n${row.result?.stdout ?? ''}${row.result?.stderr ?? ''}`)
+    .join('');
+}
+
+/** `tendril os capture <window-or-pid> [--lines N] [--ansi] [--json]` */
+export async function captureDesktopTerminal(
+  session: TerminalSession,
+  target: string | undefined,
+  { lines = 100, ansi = false }: { lines?: number; ansi?: boolean } = {},
+): Promise<TerminalCaptureResult> {
+  const maxLines = Math.max(1, Math.min(2000, Math.floor(lines) || 100));
+  const resolved = await resolveTarget(session, target);
+  const { rows: journalRows, cwd } = await readWindowJournal(session, resolved.win);
+  const rawOutput = await readRawTerminalOutput(session, resolved, journalRows);
+  const programStatus = scanLatestOsc7501(rawOutput);
+  const live = resolved.proc ? processLiveStatus(resolved.proc) : null;
+
+  let renderedLines: string[];
+  let renderedWithXterm = false;
+  if (!ansi && resolved.proc?.tty && rawOutput.includes('\x1b')) {
+    try {
+      renderedLines = await renderGridWithXterm(rawOutput, resolved.proc.tty.cols ?? 120, resolved.proc.tty.rows ?? 40);
+      renderedWithXterm = true;
+    } catch {
+      renderedLines = clean(rawOutput.replaceAll('\r\n', '\n')).split('\n');
+    }
+  } else {
+    const normalized = ansi ? rawOutput.replaceAll('\r\n', '\n') : clean(rawOutput.replaceAll('\r\n', '\n'));
+    renderedLines = normalized.length === 0 ? [] : normalized.split('\n');
+    if (renderedLines.length > 0 && renderedLines[renderedLines.length - 1] === '') renderedLines.pop();
+  }
+
+  const truncated = renderedLines.length > maxLines;
+  const tail = truncated ? renderedLines.slice(-maxLines) : renderedLines;
+
+  return {
+    target: target ?? resolved.win?.id ?? resolved.pid ?? 'terminal',
+    windowId: resolved.win?.id ?? null,
+    title: resolved.win?.title ?? null,
+    pid: resolved.pid,
+    procTopic: resolved.procTopic,
+    status: resolved.proc?.status ?? (resolved.win ? 'idle' : 'unknown'),
+    exitCode: resolved.proc?.exitCode ?? null,
+    waitReason: resolved.proc?.waitReason ?? null,
+    liveState: live?.state ?? null,
+    cwd,
+    renderedWithXterm,
+    programStatus,
+    lines: tail,
+    text: tail.join('\n'),
+    lineCount: tail.length,
+    truncated,
+  };
+}
+
+/** `tendril os send <window-or-pid> [text] [--enter] [--ctrl-c]` */
+export async function sendDesktopTerminal(
+  session: TerminalSession,
+  target: string,
+  { text, enter = false, ctrlC = false, cwd }: { text?: string; enter?: boolean; ctrlC?: boolean; cwd?: string } = {},
+): Promise<TerminalSendResult> {
+  if (text === undefined && !enter && !ctrlC) {
+    throw Object.assign(Error('Provide input text, --enter, or --ctrl-c.'), { code: 'invalid_arguments', exit: 64 });
+  }
+  const resolved = await resolveTarget(session, target);
+  const { win, proc, procTopic, pid } = resolved;
+  const active = Boolean(proc && procTopic && pid && !['exited', 'killed'].includes(proc.status));
+
+  if (active && proc && procTopic && pid) {
+    const acts: ProcessAct[] = [];
+    if (ctrlC) acts.push({ kind: 'signal', signal: 'SIGINT' });
+    const payload = `${text ?? ''}${enter ? '\n' : ''}`;
+    if (payload.length > 0) acts.push({ kind: 'text', data: payload });
+    const updates = actUpdates(pid, acts, procTopic, proc.lastInput);
+    const operationId = `term-send.${crypto.randomUUID()}`;
+    const op = await session.submit({ operationId, updates: updates as LogSubmission['updates'] });
+    const done = await op.materialized();
+    if (done.outcome !== 'accepted') {
+      throw Object.assign(Error(`Terminal input refused (${done.rejectionCode ?? done.outcome}).`), { code: done.rejectionCode ?? 'send_refused', exit: 1 });
+    }
+    return {
+      ok: true,
+      mode: 'process',
+      target,
+      windowId: win?.id ?? null,
+      pid,
+      procTopic,
+      operationId,
+      sentBytes: Buffer.byteLength(payload, 'utf8'),
+      ctrlC,
+    };
+  }
+
+  if (win) {
+    if (ctrlC && !text) {
+      return { ok: true, mode: 'idle', target, windowId: win.id, pid: null, procTopic: null, ctrlC: true, note: 'No active foreground process is running in this terminal.' };
+    }
+    const cmdLine = (text ?? '').trim();
+    if (!cmdLine) {
+      return { ok: true, mode: 'idle', target, windowId: win.id, pid: null, procTopic: null, note: 'Empty input ignored for idle terminal window.' };
+    }
+    const journal = await readWindowJournal(session, win);
+    const resolvedCwd = cwd ?? journal.cwd ?? '/mnt/shared';
+    const stream = `sh:${win.order}:${win.id}:`;
+    const run = await runLine(session, { cmd: cmdLine, cwd: resolvedCwd }, stream);
+    return {
+      ok: (run.exitCode ?? 0) === 0,
+      mode: 'shell',
+      target,
+      windowId: win.id,
+      pid: null,
+      procTopic: null,
+      operationId: run.operationId,
+      cwd: run.cwd ?? resolvedCwd,
+      command: cmdLine,
+      exitCode: run.exitCode ?? null,
+      stdout: run.stdout ?? '',
+      stderr: run.stderr ?? '',
+    };
+  }
+
+  throw Object.assign(Error(`Process "${pid ?? target}" is no longer running (${proc?.status ?? 'exited'}).`), { code: 'process_exited', exit: 1 });
+}
+
+const VALID_WAIT_UNTIL = new Set<TerminalWaitUntil>(['exit', 'blocked', 'done', 'error', 'idle', 'any-attention']);
+
+/** `tendril os wait <window-or-pid> [--until exit|blocked|done|error|idle|any-attention] [--pattern RE] [--timeout S]` */
+export async function waitDesktopTerminal(
+  session: TerminalSession,
+  target: string,
+  {
+    until = 'any-attention',
+    pattern,
+    timeoutSec = 60,
+    signal,
+  }: { until?: string; pattern?: string; timeoutSec?: number; signal?: AbortSignal } = {},
+): Promise<TerminalWaitResult> {
+  const condition = until.trim().toLowerCase() as TerminalWaitUntil;
+  if (!VALID_WAIT_UNTIL.has(condition)) {
+    throw Object.assign(Error(`Unknown --until "${until}". Use exit, blocked, done, error, idle, or any-attention.`), { code: 'invalid_arguments', exit: 64 });
+  }
+  let regex: RegExp | null = null;
+  if (pattern !== undefined) {
+    try { regex = new RegExp(pattern, 'u'); }
+    catch (error) {
+      throw Object.assign(Error(`Invalid --pattern regular expression: ${error instanceof Error ? error.message : String(error)}`), { code: 'invalid_arguments', exit: 64 });
+    }
+  }
+
+  const startedAt = Date.now();
+  const timeoutMs = Math.max(1, Math.min(86_400, timeoutSec)) * 1000;
+  const deadline = startedAt + timeoutMs;
+  const initial = await resolveTarget(session, target);
+  const watchTopic = initial.procTopic ?? 'os/journals';
+  const leaveInterest = await session.interests?.join?.(watchTopic);
+  const wake = topicWake(session, watchTopic, signal);
+
+  try {
+    for (;;) {
+      signal?.throwIfAborted();
+      const cap = await captureDesktopTerminal(session, target, { lines: 120, ansi: false });
+      const status = cap.status;
+      const exited = status === 'exited' || status === 'killed';
+      const oscState = cap.programStatus?.state ?? null;
+      const isBlocked = oscState === 'blocked'
+        || Boolean(cap.waitReason && /stdin|input|writer|approval|permission/iu.test(cap.waitReason))
+        || cap.liveState === 'waiting-writer'
+        || cap.liveState === 'waiting-stdin';
+      const isError = oscState === 'error' || status === 'killed' || (exited && cap.exitCode !== null && cap.exitCode !== 0);
+      const isDone = oscState === 'done' || (exited && (cap.exitCode === 0 || cap.exitCode === null));
+      const isIdle = oscState === 'idle' || status === 'idle';
+
+      let matchedLine: string | undefined;
+      if (regex) {
+        matchedLine = cap.lines.find(line => regex.test(line));
+        if (matchedLine !== undefined) {
+          return {
+            matched: true,
+            timedOut: false,
+            reason: 'pattern',
+            target: cap.target,
+            windowId: cap.windowId,
+            pid: cap.pid,
+            status: cap.status,
+            exitCode: cap.exitCode,
+            waitReason: cap.waitReason,
+            liveState: cap.liveState,
+            programStatus: cap.programStatus,
+            matchedLine,
+            elapsedMs: Date.now() - startedAt,
+            tail: cap.lines.slice(-20),
+          };
+        }
+      }
+
+      let reason: string | null = null;
+      if (!regex) {
+        if (condition === 'exit' && exited) reason = 'exit';
+        else if (condition === 'blocked' && isBlocked) reason = oscState === 'blocked' ? `blocked:${cap.programStatus?.kind ?? 'input'}` : 'blocked:stdin';
+        else if (condition === 'done' && isDone) reason = oscState === 'done' ? 'osc:done' : 'exit:0';
+        else if (condition === 'error' && isError) reason = oscState === 'error' ? 'osc:error' : `exit:${cap.exitCode ?? 'killed'}`;
+        else if (condition === 'idle' && isIdle) reason = 'idle';
+        else if (condition === 'any-attention') {
+          if (isBlocked) reason = oscState === 'blocked' ? `blocked:${cap.programStatus?.kind ?? 'input'}` : 'blocked:stdin';
+          else if (isError) reason = oscState === 'error' ? 'osc:error' : `exit:${cap.exitCode ?? 'killed'}`;
+          else if (isDone) reason = oscState === 'done' ? 'osc:done' : 'exit:0';
+          else if (exited) reason = 'exit';
+        }
+      }
+
+      if (reason !== null) {
+        return {
+          matched: true,
+          timedOut: false,
+          reason,
+          target: cap.target,
+          windowId: cap.windowId,
+          pid: cap.pid,
+          status: cap.status,
+          exitCode: cap.exitCode,
+          waitReason: cap.waitReason,
+          liveState: cap.liveState,
+          programStatus: cap.programStatus,
+          elapsedMs: Date.now() - startedAt,
+          tail: cap.lines.slice(-20),
+        };
+      }
+
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        return {
+          matched: false,
+          timedOut: true,
+          reason: null,
+          target: cap.target,
+          windowId: cap.windowId,
+          pid: cap.pid,
+          status: cap.status,
+          exitCode: cap.exitCode,
+          waitReason: cap.waitReason,
+          liveState: cap.liveState,
+          programStatus: cap.programStatus,
+          elapsedMs: Date.now() - startedAt,
+          tail: cap.lines.slice(-20),
+        };
+      }
+      await wake.wait(Math.min(500, remaining));
+    }
+  } finally {
+    wake.close();
+    leaveInterest?.();
   }
 }

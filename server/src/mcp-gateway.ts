@@ -1,3 +1,4 @@
+import type { CacheContext } from './immutable-cache';
 import { branded } from './brand';
 import { isJsonRecord, parseJson } from '../../contract/json.ts';
 import { channelNotices } from "./channel-notices";
@@ -33,6 +34,7 @@ import {
   renderExternalConnectionsSectionHtml,
   type ExternalConnectionsView,
 } from './oauth-outbound/routes';
+import { executeStatelessMcpRequest, isStatelessMcpMethod } from './mcp-stateless';
 import { knownCode, logFault, refusal } from './mcp-errors';
 import { HttpError, isPlainObject, json, readBody } from './http';
 import { PAGE_TOOLS } from '../../contract/page-tools.ts';
@@ -366,7 +368,11 @@ interface PageMcpResponse {
   value?: unknown;
 }
 
-async function pageMcpRequest(env: Env, pageId: string, req: Request, principal: McpPrincipal, applicationId: string, method: string, params: PageMcpParams) {
+async function pageMcpRequest(env: Env, pageId: string, req: Request, principal: McpPrincipal, applicationId: string, method: string, params: PageMcpParams, ctx?: CacheContext) {
+  if (isStatelessMcpMethod(method)) {
+    const stateless = await executeStatelessMcpRequest(env, ctx, pageId, req, principal, applicationId, method, params);
+    if (stateless.handled) return { value: stateless.value };
+  }
   const { wrapPrivateKey, ...rest } = principal;
   const response = await stub(env, pageId).fetch(new Request('https://tendril.internal/mcp', {
     method: 'POST',
@@ -640,7 +646,7 @@ async function admitMcpGrant(env: Env, grant: string): Promise<void> {
   if (env.AGENT_RATE && !(await env.AGENT_RATE.limit({ key: 'mcp-grant:' + grant })).success) throw new HttpError(429, 'rate_limited');
 }
 
-export async function routeMcp(req: Request, env: Env, url: URL): Promise<Response> {
+export async function routeMcp(req: Request, env: Env, url: URL, ctx?: CacheContext): Promise<Response> {
   const path = url.pathname;
   const config = await mcpOAuth(env);
 
@@ -904,7 +910,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
           if (page === null) throw new HttpError(400, 'page_required', 'A shell line runs on a page. Give one as `page`; `tendril page connected` lists them.');
           await admitMcpGrant(env, who.grant);
           await resolveConnection(env, who.account, who.grant, page.applicationId);
-          return (await pageMcpRequest(env, page.pageId, req, who, page.applicationId, SHELL_METHOD, { ...input })).value as ShellRun | ShellAsks;
+          return (await pageMcpRequest(env, page.pageId, req, who, page.applicationId, SHELL_METHOD, { ...input }, ctx)).value as ShellRun | ShellAsks;
         },
         refusal,
         fault: error => error instanceof HttpError ? `${sayable(inWords(error, null, null), true)} (${error.code})` : sayable(error, true),
@@ -1058,7 +1064,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
         let feed: unknown = null;
         if (selected && principal.scopes.includes('applications:read')) {
           try {
-            const res = await pageMcpRequest(env, selected.pageId, req, principal, selected.applicationId, 'agent_feed', {});
+            const res = await pageMcpRequest(env, selected.pageId, req, principal, selected.applicationId, 'agent_feed', {}, ctx);
             feed = res.value;
           } catch { /* Plain-text inbox summary still lists connected apps cleanly */ }
         }
@@ -1085,7 +1091,7 @@ export async function routeMcp(req: Request, env: Env, url: URL): Promise<Respon
       }
       const applicationId = string(args.applicationId, 64, APP_ID);
       const connected = await resolveConnection(env, principal.account, principal.grant, applicationId);
-      const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args);
+      const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, selected.name, args, ctx);
       return complete(toolResult(value, modern));
     };
     if (method === 'tools/call') {
@@ -1106,7 +1112,7 @@ function parseQueryJson(value: string): unknown {
 }
 
 /** Outbound HTTPS-only Command/Query/Events Gateway for environments without WebSockets/WebRTC. */
-export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Promise<Response> {
+export async function routeMcpHttpGateway(req: Request, env: Env, url: URL, ctx?: CacheContext): Promise<Response> {
   const config = await mcpOAuth(env);
   if (!config || config.issuer !== url.origin) throw new HttpError(404, 'not_found');
   if (req.headers.has('Origin') && req.headers.get('Origin') !== config.issuer) throw new HttpError(403, 'invalid_origin');
@@ -1160,13 +1166,13 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
   if (action === 'commands' || action === 'commands/batch') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     requireScope(principal, 'applications:write');
-    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, action === 'commands' ? 'call_application_command' : 'call_application_commands_batch', await readJsonBody());
+    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, action === 'commands' ? 'call_application_command' : 'call_application_commands_batch', await readJsonBody(), ctx);
     return json(value);
   }
   if (opIdParam !== undefined) {
     if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
     requireScope(principal, 'applications:read');
-    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'inspect_application_operation', { operationId: opIdParam });
+    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'inspect_application_operation', { operationId: opIdParam }, ctx);
     return json(value);
   }
   if (action === 'query') {
@@ -1175,19 +1181,19 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
     const params = req.method === 'POST'
       ? await readJsonBody()
       : { query: url.searchParams.get('query') ?? '', input: parseQueryJson(url.searchParams.get('input') ?? 'null') };
-    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'query_application', params);
+    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'query_application', params, ctx);
     return json(value);
   }
   if (action === 'sql') {
     if (req.method !== 'POST') throw new HttpError(405, 'method_not_allowed');
     requireScope(principal, 'applications:read');
-    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'query_sql', await readJsonBody());
+    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'query_sql', await readJsonBody(), ctx);
     return json(value);
   }
   if (action === 'agents') {
     if (req.method !== 'GET') throw new HttpError(405, 'method_not_allowed');
     requireScope(principal, 'applications:read');
-    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'agents_list', {});
+    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'agents_list', {}, ctx);
     return json(value);
   }
   if (action === 'events') {
@@ -1201,7 +1207,7 @@ export async function routeMcpHttpGateway(req: Request, env: Env, url: URL): Pro
       if (!/^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-6])$/.test(limit)) throw new HttpError(400, 'invalid_arguments');
       params.limit = Number(limit);
     }
-    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'read_application_events', params);
+    const { value } = await pageMcpRequest(env, connected.pageId, req, principal, applicationId, 'read_application_events', params, ctx);
     return json(value);
   }
   throw new HttpError(404, 'not_found');

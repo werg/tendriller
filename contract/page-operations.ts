@@ -305,9 +305,338 @@ async function describe({ app, definition, limits = NO_LIMITS, pageId }: OpenPag
   };
 }
 
+const PROCESS_TREE_PREFIX = 'proc-tree/';
+const TERMINAL_PID_RE = /^[A-Za-z0-9._-]{1,64}$/u;
+const ANSI_STRIP_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/gu;
+const OSC_CTRL_RE = /[\u0000-\u001f\u007f-\u009f]/u;
+
+interface DesktopWinLike {
+  readonly id: string;
+  readonly order?: number;
+  readonly kind?: string;
+  readonly title?: string;
+  readonly pid?: string;
+  readonly procTopic?: string;
+}
+
+interface DesktopProcLike {
+  readonly pid: string;
+  readonly status?: string;
+  readonly step?: number;
+  readonly exitCode?: number | null;
+  readonly waitReason?: string | null;
+  readonly stdout?: string;
+  readonly stderr?: string;
+  readonly lastInput?: string | null;
+  readonly tty?: { readonly cols?: number; readonly rows?: number; readonly raw?: boolean } | null;
+}
+
+interface DesktopJournalRowLike {
+  readonly command?: { readonly cmd?: string; readonly cwd?: string };
+  readonly result?: { readonly stdout?: string; readonly stderr?: string; readonly cwd?: string; readonly exitCode?: number | null };
+}
+
+function decodeOsc7501Base64(encoded: string, maxBytes = 512): string | undefined {
+  if (!encoded || encoded.length > Math.ceil(maxBytes / 3) * 4 + 4) return undefined;
+  const norm = encoded.replace(/-/gu, '+').replace(/_/gu, '/');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(norm)) return undefined;
+  const padded = norm + '='.repeat((4 - (norm.length % 4)) % 4);
+  try {
+    const bin = atob(padded);
+    if (bin.length > maxBytes) return undefined;
+    const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return OSC_CTRL_RE.test(decoded) ? undefined : decoded;
+  } catch {
+    return undefined;
+  }
+}
+
+function scanTerminalOsc7501(raw: string): Record<string, unknown> | null {
+  if (!raw || !raw.includes('\x1b]')) return null;
+  const validStates = new Set(['idle', 'working', 'done', 'blocked', 'error', 'clear']);
+  const validKinds = new Set(['permission', 'question', 'auth']);
+  const active = new Map<string, Record<string, unknown>>();
+  for (const match of raw.matchAll(/\x1b\](7501|133);([^\x07\x1b]*)(?:\x07|\x1b\\)/gu)) {
+    const code = match[1];
+    const body = (match[2] ?? '').trim();
+    if (code === '133') {
+      if (body.split(';')[0]?.trim() === 'A') {
+        for (const [k, rec] of active.entries()) {
+          if (rec.state === 'working' || rec.state === 'blocked') active.delete(k);
+        }
+      }
+      continue;
+    }
+    if (!body || body === '?' || body.length > 4096) continue;
+    const pairs = new Map<string, string>();
+    for (const part of body.split(':')) {
+      const eq = part.indexOf('=');
+      if (eq > 0) pairs.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+    }
+    const state = pairs.get('state');
+    if (!state || !validStates.has(state)) continue;
+    const id = pairs.get('id') ?? '';
+    if (state === 'clear') {
+      if (!id) active.clear();
+      else {
+        const prefix = `${id}/`;
+        for (const k of [...active.keys()]) if (k === id || k.startsWith(prefix)) active.delete(k);
+      }
+      continue;
+    }
+    const kind = state === 'blocked' && validKinds.has(pairs.get('kind') ?? '') ? pairs.get('kind') : undefined;
+    const rawProgress = pairs.get('progress');
+    const progress = (state === 'working' || state === 'blocked') && rawProgress && /^\d{1,3}$/u.test(rawProgress)
+      ? Math.min(100, Number(rawProgress))
+      : undefined;
+    const title = pairs.has('title') ? decodeOsc7501Base64(pairs.get('title') ?? '', 256) : undefined;
+    const msg = pairs.has('msg') ? decodeOsc7501Base64(pairs.get('msg') ?? '', 512) : undefined;
+    const appName = pairs.get('app');
+    active.set(id, {
+      id,
+      state,
+      ...(kind ? { kind } : {}),
+      ...(progress !== undefined ? { progress } : {}),
+      ...(appName && /^[A-Za-z0-9_./+-]{1,64}$/u.test(appName) ? { app: appName } : {}),
+      ...(title !== undefined ? { title } : {}),
+      ...(msg !== undefined ? { msg } : {}),
+    });
+  }
+  if (active.size === 0) return null;
+  const weight: Record<string, number> = { blocked: 5, error: 4, working: 3, done: 2, idle: 1 };
+  let best: Record<string, unknown> | null = null;
+  let bestWeight = -1;
+  for (const rec of active.values()) {
+    const w = weight[String(rec.state)] ?? 0;
+    if (w >= bestWeight) { bestWeight = w; best = rec; }
+  }
+  return best;
+}
+
+function stripTerminalAnsi(raw: string): string {
+  return raw
+    .replaceAll('\r\n', '\n')
+    .replace(ANSI_STRIP_RE, '')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/gu, '');
+}
+
+async function resolveDesktopTerminalTarget(
+  app: LogApplicationSession,
+  target: string | undefined,
+  wmTopic: string,
+): Promise<{ win: DesktopWinLike | null; proc: DesktopProcLike | null; procTopic: string | null; pid: string | null }> {
+  const wmRaw = await app.query(wmTopic, { query: 'wm', arguments: {} }).catch(() => null) as { list?: DesktopWinLike[]; value?: { list?: DesktopWinLike[] } } | null;
+  const list = (wmRaw?.value ?? wmRaw)?.list ?? [];
+  const terminals = Array.isArray(list) ? list.filter(w => w && w.kind === 'terminal') : [];
+
+  let win: DesktopWinLike | null = null;
+  let procTopic: string | null = null;
+  let pid: string | null = null;
+
+  if (!target) {
+    win = terminals[0] ?? null;
+    if (!win) throw new Refusal(404, 'terminal_not_found', 'No open terminal window found on this Desktop.');
+    if (win.pid) {
+      pid = win.pid;
+      procTopic = win.procTopic ?? `${PROCESS_TREE_PREFIX}${win.pid}`;
+    }
+  } else {
+    win = terminals.find(w => w.id === target) ?? null;
+    if (win) {
+      if (win.pid) {
+        pid = win.pid;
+        procTopic = win.procTopic ?? `${PROCESS_TREE_PREFIX}${win.pid}`;
+      }
+    } else if (target.includes('/')) {
+      const parts = target.split('/');
+      if (parts.length !== 2 || !parts[0] || !parts[1] || !TERMINAL_PID_RE.test(parts[0]) || !TERMINAL_PID_RE.test(parts[1])) {
+        throw new Refusal(400, 'invalid_arguments', 'Expected a terminal window ID, PID, or ROOT/PID.');
+      }
+      procTopic = `${PROCESS_TREE_PREFIX}${parts[0]}`;
+      pid = parts[1];
+      win = terminals.find(w => w.pid === pid && (w.procTopic === procTopic || !w.procTopic)) ?? null;
+    } else if (TERMINAL_PID_RE.test(target)) {
+      pid = target;
+      win = terminals.find(w => w.pid === target) ?? null;
+      procTopic = win?.procTopic ?? `${PROCESS_TREE_PREFIX}${target}`;
+    } else {
+      throw new Refusal(400, 'invalid_arguments', 'Invalid terminal window ID or PID.');
+    }
+  }
+
+  let proc: DesktopProcLike | null = null;
+  if (pid && procTopic) {
+    proc = await app.query(procTopic, { query: 'get', arguments: { pid } }).catch(() => null) as DesktopProcLike | null;
+    if (!proc && procTopic !== 'procs') {
+      const fallback = await app.query('procs', { query: 'get', arguments: { pid } }).catch(() => null) as DesktopProcLike | null;
+      if (fallback) { proc = fallback; procTopic = 'procs'; }
+    }
+  }
+  if (!win && !proc) {
+    throw new Refusal(404, 'terminal_not_found', `No terminal window or process matching "${target}".`);
+  }
+  return { win, proc, procTopic: proc ? procTopic : null, pid: proc ? pid : null };
+}
+
+async function desktopTerminalCapture({ app }: OpenPage, args: Args): Promise<object> {
+  const target = args.target === undefined ? undefined : text(args.target, 'target', 128);
+  const wmTopic = args.wmTopic === undefined ? 'wm' : text(args.wmTopic, 'wmTopic', 64);
+  const journalTopic = args.journalTopic === undefined ? 'os/journals' : text(args.journalTopic, 'journalTopic', 64);
+  const maxLines = args.lines === undefined ? 100 : Math.min(2000, Math.max(1, Math.floor(Number(args.lines)) || 100));
+  const keepAnsi = args.ansi === true;
+
+  const { win, proc, procTopic, pid } = await resolveDesktopTerminalTarget(app, target, wmTopic);
+  let journalRows: DesktopJournalRowLike[] = [];
+  let cwd: string | null = null;
+  if (win && win.order !== undefined) {
+    const stream = `sh:${win.order}:${win.id}:`;
+    const queried = await app.query(journalTopic, { stream }).catch(() => null);
+    if (Array.isArray(queried)) {
+      journalRows = queried as DesktopJournalRowLike[];
+      for (const row of journalRows) {
+        if (typeof row?.result?.cwd === 'string' && row.result.cwd) cwd = row.result.cwd;
+      }
+    }
+  }
+
+  let rawOutput = '';
+  const activeProc = Boolean(proc && !['exited', 'killed'].includes(String(proc.status ?? '')));
+  if (proc && (activeProc || journalRows.length === 0)) {
+    rawOutput = `${proc.stdout ?? ''}${proc.stderr ?? ''}`;
+  } else if (journalRows.length > 0) {
+    rawOutput = journalRows
+      .map(row => `$ ${row.command?.cmd ?? ''}\n${row.result?.stdout ?? ''}${row.result?.stderr ?? ''}`)
+      .join('');
+  }
+
+  const programStatus = scanTerminalOsc7501(rawOutput);
+  const formatted = keepAnsi ? rawOutput.replaceAll('\r\n', '\n') : stripTerminalAnsi(rawOutput);
+  const allLines = formatted.length === 0 ? [] : formatted.split('\n');
+  if (allLines.length > 0 && allLines[allLines.length - 1] === '') allLines.pop();
+  const truncated = allLines.length > maxLines;
+  const tailLines = truncated ? allLines.slice(-maxLines) : allLines;
+
+  return {
+    target: target ?? win?.id ?? pid,
+    windowId: win?.id ?? null,
+    title: win?.title ?? null,
+    pid,
+    procTopic,
+    status: proc?.status ?? (win ? 'idle' : null),
+    exitCode: proc?.exitCode ?? null,
+    waitReason: proc?.waitReason ?? null,
+    cwd,
+    programStatus,
+    lines: tailLines,
+    text: tailLines.join('\n'),
+    lineCount: tailLines.length,
+    truncated,
+  };
+}
+
+async function desktopTerminalSend({ app }: OpenPage, args: Args): Promise<object> {
+  const target = text(args.target, 'target', 128);
+  const wmTopic = args.wmTopic === undefined ? 'wm' : text(args.wmTopic, 'wmTopic', 64);
+  const inputText = args.text === undefined ? undefined : (typeof args.text === 'string' && args.text.length <= 8192 ? args.text : (() => { throw new Refusal(400, 'invalid_arguments', 'text must be a string of at most 8192 characters.'); })());
+  const enter = args.enter === true;
+  const ctrlC = args.ctrlC === true;
+  if (inputText === undefined && !enter && !ctrlC) {
+    throw new Refusal(400, 'invalid_arguments', 'Provide text, enter: true, or ctrlC: true.');
+  }
+  const operationId = args.operationId === undefined ? `term-send.${crypto.randomUUID()}` : text(args.operationId, 'operationId', 128);
+  const { win, proc, procTopic, pid } = await resolveDesktopTerminalTarget(app, target, wmTopic);
+  const activeProc = Boolean(proc && procTopic && pid && !['exited', 'killed'].includes(String(proc.status ?? '')));
+
+  if (activeProc && proc && procTopic && pid) {
+    const updates: { topic: string; command: string; input: object }[] = [];
+    if (ctrlC) {
+      updates.push({ topic: procTopic, command: 'signal', input: { command: 'signal', arguments: { pid, signal: 'SIGINT', step: inputText === undefined && !enter } } });
+    }
+    const payload = `${inputText ?? ''}${enter ? '\n' : ''}`;
+    if (payload.length > 0) {
+      updates.push({
+        topic: procTopic,
+        command: 'deliver',
+        input: {
+          command: 'deliver',
+          arguments: {
+            pid,
+            kind: 'stdin',
+            data: payload,
+            step: true,
+            ...(proc.lastInput !== undefined ? { inputAfter: proc.lastInput } : {}),
+          },
+        },
+      });
+    }
+    const op = await app.submit({ operationId, updates });
+    const materialized = await settled(op);
+    return {
+      ok: (materialized as { outcome?: string } | null)?.outcome !== 'rejected',
+      mode: 'process',
+      operationId,
+      windowId: win?.id ?? null,
+      pid,
+      procTopic,
+      sentBytes: new TextEncoder().encode(payload).length,
+      ctrlC,
+      materialized,
+    };
+  }
+
+  if (win) {
+    if (ctrlC && !inputText) {
+      return { ok: true, mode: 'idle', windowId: win.id, ctrlC: true, note: 'No active foreground process is running in this terminal.' };
+    }
+    const cmdLine = (inputText ?? '').trim();
+    if (!cmdLine) {
+      return { ok: true, mode: 'idle', windowId: win.id, note: 'Empty input ignored for idle terminal window.' };
+    }
+    const topics = Object.keys(boundTopics(app));
+    const osTopic = topics.includes('os/desktop') ? 'os/desktop' : (topics.find(t => t.startsWith('os/')) ?? 'os/desktop');
+    let cwd = typeof args.cwd === 'string' && args.cwd.startsWith('/') ? args.cwd : '/mnt/shared';
+    if (args.cwd === undefined && win.order !== undefined) {
+      const stream = `sh:${win.order}:${win.id}:`;
+      const rows = await app.query('os/journals', { stream }).catch(() => null);
+      if (Array.isArray(rows)) {
+        for (const row of rows as DesktopJournalRowLike[]) {
+          if (typeof row?.result?.cwd === 'string' && row.result.cwd) cwd = row.result.cwd;
+        }
+      }
+    }
+    const updates: { topic: string; command: string; input: object }[] = [
+      { topic: osTopic, command: 'run', input: { command: { cmd: cmdLine, cwd } } },
+    ];
+    if (win.order !== undefined && topics.includes('os/journals')) {
+      updates.push({
+        topic: 'os/journals',
+        command: 'record',
+        input: { command: 'record', arguments: { stream: `sh:${win.order}:${win.id}:` } },
+      });
+    }
+    const op = await app.submit({ operationId, updates });
+    const materialized = await settled(op);
+    return {
+      ok: (materialized as { outcome?: string } | null)?.outcome !== 'rejected',
+      mode: 'shell',
+      operationId,
+      windowId: win.id,
+      osTopic,
+      cwd,
+      command: cmdLine,
+      materialized,
+    };
+  }
+
+  throw new Refusal(409, 'process_exited', `Process "${pid ?? target}" is no longer running (${proc?.status ?? 'exited'}).`);
+}
+
 const OPERATIONS: Readonly<Record<string, PageOperation>> = {
   describe_application: { access: 'read', run: describe },
   agents_list: { access: 'read', run: async page => ({ agents: (await page.agents()).map(({ id, handle, publicKey }) => ({ id, handle, publicKey })) }) },
+  desktop_terminal_capture: { access: 'read', raw: true, run: desktopTerminalCapture },
+  desktop_terminal_send: { access: 'write', raw: true, run: desktopTerminalSend },
   page_people: {
     access: 'read', raw: true,
     run: async page => readPeople(page.app, page.self.key, new Map((await page.agents()).map(({ id, handle }) => [id, `@${handle}`]))),

@@ -68,7 +68,7 @@ const defaultModules = [
   '@tendriller/core/tool-discovery', '@tendriller/core/publication',
   '@tendriller/kit', '@tendriller/kit/connection',
   ...[
-    'access-feedback', 'agent-pipe', 'agent-requests', 'boot-fetch', 'branch-view', 'browser-profile',
+    'access-feedback', 'agent-pipe', 'agent-requests', 'attention', 'boot-fetch', 'branch-view', 'browser-profile',
     'demand', 'dev-telemetry', 'devices-view', 'diagnostics-panel', 'forks-view', 'hosted-mcp', 'hub-tools',
     'lazy-media', 'markdown', 'member-names', 'name-line', 'operation-view', 'page-api', 'page-element',
     'page-storage', 'page-view', 'page-worker', 'persisted-view', 'pinned-interface', 'presence', 'project-hub',
@@ -77,6 +77,7 @@ const defaultModules = [
   ].map(name => '@tendriller/kit/helpers/' + name),
   '@tendriller/kit/media/panel', '@tendriller/kit/ui/charts', '@tendriller/kit/ui/foundation',
   '@tendriller/kit/ui/design', '@tendriller/kit/ui/session-components',
+  '@tendriller/kit/ui/palette', '@tendriller/kit/ui/mention-composer',
 ];
 
 // Export the public tree for air-gapped builders. Refuse to overwrite any existing directory.
