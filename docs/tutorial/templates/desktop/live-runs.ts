@@ -281,21 +281,29 @@ export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
           run.free = free;
         }
         gone();
-        if (!place.isPrivate) await bring([proc.checkpointRoot, ...contentOf(proc)], run);
-        else await bring(contentOf(proc), run);
-        gone();
+        // Start spawning the game Worker in parallel with bringing its CAS nodes so Worker script
+        // loading and Wasm startup overlap with network/store hydration.
         const worker = new Worker(workerUrl, { type: 'module' });
+        let workerOwned = true;
         // A worker that ended answers nothing: whoever waits for the run to open hears of it here
         const ended = new Promise<never>((_, failed) => {
           worker.onerror = event => { run.fault = event.message || 'The game stopped.'; run.live?.close(); failed(new Error(run.fault)); };
           run.stop.signal.addEventListener('abort', () => { worker.terminate(); failed(new Error('LIVE_CLOSED')); }, { once: true });
         });
-        const args: LiveProcessArgs = { self: app.id, partition };
-        // As `openLiveSession` of the OS, whose module would bring the whole engine into this file
-        run.live = await Promise.race([ended, openLiveTopic<LivePicture>(session, {
-          topic: place.topic, ...pace, neutral: '-', named: true, worker, program: { name: 'process', args },
-          signal: run.stop.signal, onFault: error => { run.fault = error.message; },
-        })]);
+        try {
+          if (!place.isPrivate) await bring([proc.checkpointRoot, ...contentOf(proc)], run);
+          else await bring(contentOf(proc), run);
+          gone();
+          const args: LiveProcessArgs = { self: app.id, partition };
+          // As `openLiveSession` of the OS, whose module would bring the whole engine into this file
+          run.live = await Promise.race([ended, openLiveTopic<LivePicture>(session, {
+            topic: place.topic, ...pace, neutral: '-', named: true, worker, program: { name: 'process', args },
+            signal: run.stop.signal, onFault: error => { run.fault = error.message; },
+          })]);
+          workerOwned = false;
+        } finally {
+          if (workerOwned) worker.terminate();
+        }
         gone();
         return stateOf(run.live);
       } catch (error) {

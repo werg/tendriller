@@ -722,7 +722,7 @@ export function createOsBridge(
   /** Run a command: one that changed nothing is answered here (`stored: false`), any other is one write of the log. */
   const run = async (
     cmd: string,
-    { cwd = '/mnt/shared', env = null, preview = false, branch = null, json = false, operationId, writes, also, signal = null, terminal = null }: OsRunOptions = {},
+    { cwd = '/mnt/shared', env = null, preview = false, branch = null, json = false, operationId, writes, also, signal = null, terminal = null, tmpRoot = null, persistTmp = false }: OsRunOptions = {},
   ): Promise<OsRunResult> => {
     const { runOnOs } = await import('../contract/os-run.ts');
     // The app may have a query of its own under the OS topic's name: the run's receipt is read from the topic
@@ -741,9 +741,11 @@ export function createOsBridge(
       ...(writes ? { writes } : {}),
       ...(also ? { also } : {}),
       ...(signal ? { signal } : {}),
+      ...(tmpRoot ? { tmpRoot } : {}),
+      ...(persistTmp ? { persistTmp: true } : {}),
       // What a private branch or a preview does stays there, and a command of the page would not
       ...(outside && !branch && !preview ? { outside: request => outside(request, String(cmd)) } : {}),
-    });
+    } as Parameters<typeof runOnOs>[1]);
     const result = (done.result ?? null) as OsCommandResult | null;
     const stdout = result?.stdout ?? '';
     let parsed: unknown = null;
@@ -758,6 +760,7 @@ export function createOsBridge(
       stdout,
       stderr: result?.stderr ?? '',
       cwd: result?.cwd ?? cwd,
+      ...(typeof result?.tmpRoot === 'string' ? { tmpRoot: result.tmpRoot } : {}),
       reason: done.code ?? null,
       stored: done.stored,
       operationId: done.operationId,

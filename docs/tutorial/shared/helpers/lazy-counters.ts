@@ -37,8 +37,8 @@ export interface Received {
 
 /** What `countingFetch` counted, by kind of payload. */
 export interface FetchTally {
-  content: { calls: number; bytes: number };
-  checkpoint: { calls: number; bytes: number };
+  content: { calls: number; bytes: number; ms: number; cacheHits: number };
+  checkpoint: { calls: number; bytes: number; ms: number; cacheHits: number };
 }
 
 export type CountedFetch = typeof fetch & { tally: FetchTally; settled: () => Promise<unknown> };
@@ -79,27 +79,35 @@ const HASH = /^(?:cas:sha256-)?([a-f0-9]{64})$/u;
 /** Log service answers that carry payloads: content (blobs and CAS nodes) and checkpoint bundles. */
 const PAYLOAD_METHODS = new Map<string, keyof FetchTally>([
   ['getContent', 'content'],
+  ['getBlob', 'content'],
   ['getLatestCheckpoint', 'checkpoint'],
   ['boot', 'checkpoint'],
 ]);
 
 /**
  * Wrap the `fetch` a page log uses so `lazyCounters` can tell what it fetched from the log service:
- * `{ content: { calls, bytes }, checkpoint: { calls, bytes } }`. Sizes come from `Content-Length`,
- * else from a copy of the answer read beside it.
+ * `{ content: { calls, bytes, ms, cacheHits }, checkpoint: { calls, bytes, ms, cacheHits } }`.
+ * Sizes come from `Content-Length`, else from a copy of the answer read beside it.
  */
 export function countingFetch(
   fetch: (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => Promise<Response>,
 ): CountedFetch {
-  const tally: FetchTally = { content: { calls: 0, bytes: 0 }, checkpoint: { calls: 0, bytes: 0 } };
+  const tally: FetchTally = {
+    content: { calls: 0, bytes: 0, ms: 0, cacheHits: 0 },
+    checkpoint: { calls: 0, bytes: 0, ms: 0, cacheHits: 0 },
+  };
   const pending = new Set<Promise<void>>();
   const counted = async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit): Promise<Response> => {
+    const started = performance.now();
     const response = await fetch(input, init);
+    const elapsed = Math.max(0, Math.round(performance.now() - started));
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url;
     const kind = PAYLOAD_METHODS.get((String(url ?? '').split(/[?#]/u)[0] ?? '').split('/').at(-1) ?? '');
     if (kind && response?.ok) {
       const entry = tally[kind];
       entry.calls++;
+      entry.ms += elapsed;
+      if (response.headers?.get?.('cf-cache-status')?.toUpperCase() === 'HIT') entry.cacheHits++;
       const length = Number(response.headers?.get?.('content-length'));
       if (Number.isSafeInteger(length) && length > 0) entry.bytes += length;
       else {

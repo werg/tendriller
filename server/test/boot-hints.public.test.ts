@@ -170,10 +170,10 @@ describe('the builtins a page\'s programs use (log-builtins.ts)', () => {
   const put = (source: string) => { const r = ref(source); modules.set(r.slice('cas:sha256-'.length), source); return r; };
   const reads: string[] = [];
   const read = async (hash: string) => { reads.push(hash); const s = modules.get(hash); return s === undefined ? null : new TextEncoder().encode(s); };
-  const binding = (topic: string, module: string, imports: Record<string, string> = {}, config?: unknown): BindingLike =>
-    ({ topic, module, imports, config, programHash: module.slice(-8) });
+  const binding = (topic: string, module: string, imports: Record<string, string> = {}, config?: unknown, builtins?: Record<string, string>): BindingLike =>
+    ({ topic, module, imports, config, builtins, programHash: module.slice(-8) });
 
-  it('finds SQL through the module graph: a direct import, a standard SQL module, a helper module or a dynamic import', async () => {
+  it('finds SQL through the module graph, declared builtins, or derivations', async () => {
     const sqlStd = put('export const sql = 1;');
     const direct = put("import { open } from 'chronolog:sqlite';\nexport function reduce() {}");
     const viaStd = put("import { sql } from 'chronolog/sql';\nexport const reduce = () => sql;");
@@ -182,7 +182,13 @@ describe('the builtins a page\'s programs use (log-builtins.ts)', () => {
     const dynamic = put("export async function reduce() { await import('chronolog:sqlite'); }");
     const plain = put("import { crdt } from 'chronolog/crdt';\nexport const reduce = () => crdt;");
     const crdt = put('export const crdt = 1;');
-    for (const b of [binding('a', direct), binding('a', viaStd, { 'chronolog/sql': sqlStd }), binding('a', viaHelper, { './helper.mjs': helper }), binding('a', dynamic)]) {
+    for (const b of [
+      binding('a', direct),
+      binding('a', viaStd, { 'chronolog/sql': sqlStd }),
+      binding('a', viaHelper, { './helper.mjs': helper }),
+      binding('a', dynamic),
+      binding('a', `cas:sha256-${'e'.repeat(64)}`, {}, undefined, { 'chronolog:sqlite': `cas:sha256-${'a'.repeat(64)}` }),
+    ]) {
       expect(await bindingsBuiltins([b], read)).toEqual(['chronolog:sqlite']);
     }
     expect(await bindingsBuiltins([binding('notes', plain, { 'chronolog/crdt': crdt })], read)).toEqual([]);

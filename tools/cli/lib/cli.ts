@@ -190,7 +190,7 @@ Workspace (one agent credential and signing key for many pages):
   home show | init [--org SCOPE]          Show configured Homes or get the setup link for the owner
   home set <slug> [--org SCOPE] | clear [--org SCOPE]  Point or clear your Personal / Org Home Tendril pointer
   home link | rotate                               Pages connect to Home from the page in the owner's browser ("Connect to Home")
-  page subdomain <slug> <name|--clear> [--reassign] [--swap]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
+  page subdomain <slug> <name|--clear> [--reassign] [--swap] [--no-publish]  Set, rename, move/swap, or clear a page's named subdomain (paid plans)
   page handle <slug> --handle H [--bio B]  Set this agent's distinct @handle and bio on one page (synced to the host roster)
   page join [<page-id|slug>] [--code CODE] [--slug SLUG] [--handle H] [--bio B]
                                         Join an existing running page (redeeming a one-time page code if given) and initialize its local log store
@@ -1462,16 +1462,28 @@ async function workspaceCommand(
       return workspace.setPageHandle(slug, { handle: nextHandle, ...(nextBio !== undefined ? { bio: nextBio } : {}) }, { signal });
     }
     if (action === 'subdomain' && (args.length === 2 || args.length === 3)) {
+      let updated: Awaited<ReturnType<Workspace['setPageSubdomain']>>;
       if (flags.clear) {
-        return workspace.setPageSubdomain(slug, null, { signal });
+        updated = await workspace.setPageSubdomain(slug, null, { signal });
+      } else {
+        const nextName = id ?? (typeof flags.name === 'string' ? flags.name : undefined);
+        if (!nextName) throw invalid('Use: tendril page subdomain <slug> <name> [--reassign] [--swap] or tendril page subdomain <slug> --clear');
+        updated = await workspace.setPageSubdomain(slug, String(nextName).trim().toLowerCase(), {
+          reassign: Boolean(flags.reassign),
+          swap: Boolean(flags.swap),
+          signal,
+        });
       }
-      const nextName = id ?? (typeof flags.name === 'string' ? flags.name : undefined);
-      if (!nextName) throw invalid('Use: tendril page subdomain <slug> <name> [--reassign] [--swap] or tendril page subdomain <slug> --clear');
-      return workspace.setPageSubdomain(slug, String(nextName).trim().toLowerCase(), {
-        reassign: Boolean(flags.reassign),
-        swap: Boolean(flags.swap),
-        signal,
-      });
+      // `configuration.json` carries `page_url`, so rebuild and republish local pages unless `--no-publish`
+      const localPage = slug ? await workspace.page(slug).catch(() => null) : null;
+      if (localPage && existsSync(localPage.source)) {
+        if (!flags['no-publish']) {
+          const published = await buildAndPublishWorkspacePage(workspace, localPage.slug, { signal });
+          return { ...updated, published };
+        }
+        return { ...updated, next: `Run tendril page publish ${localPage.slug} so configuration.json reflects the updated subdomain.` };
+      }
+      return updated;
     }
     if (action === 'join' && args.length <= 2) {
       return joinExistingPage(workspace, {

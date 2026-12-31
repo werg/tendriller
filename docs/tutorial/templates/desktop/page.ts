@@ -3009,12 +3009,14 @@ const boot = async () => {
     if (document.visibilityState === 'hidden') {
       flushAllProvisional();
       clearTimeout(hideTrimTimer ?? undefined);
+      // Keep warm WASI run-lane Workers (cc/llvm/node) across brief tab switches when a terminal is open
+      const hasTerminal = allWindows().some(w => w.kind === 'terminal' || w.kind === 'tui');
       hideTrimTimer = setTimeout(() => {
         hideTrimTimer = null;
         if (document.visibilityState === 'hidden' && session?.extensions?.call) {
           void session.extensions.call('worker.trimIdle', []).catch(() => {});
         }
-      }, 15_000);
+      }, hasTerminal ? 180_000 : 15_000);
     } else if (hideTrimTimer !== null) {
       clearTimeout(hideTrimTimer ?? undefined);
       hideTrimTimer = null;
@@ -3792,6 +3794,15 @@ const boot = async () => {
             scheduleIdle(() => {
               void session.extensions.call('sandbox.warm', []).catch(warnOn('Sandbox warm-up'));
               shellWarmer?.(null, { prefetchOnly: false });
+              // Idle-prefetch Node.js (bin/node.wasm + hot bootstrap libs) after shell warm-up when online on a non-2G link
+              const conn = (navigator as { connection?: { effectiveType?: string } }).connection;
+              if (!document.hidden && conn?.effectiveType !== '2g' && conn?.effectiveType !== 'slow-2g') {
+                scheduleIdle(() => {
+                  if (!savesData() && !document.hidden) {
+                    void session.extensions.call('os.prefetchNode', [{ priority: 'idle' }]).catch(() => {});
+                  }
+                });
+              }
             });
           }
           if (!localWindows.size && restoreFocus && snapshot.wm?.list?.some(w=>w.id===restoreFocus))

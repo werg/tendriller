@@ -449,7 +449,10 @@ export function localVfsAdapter(
 // over the call: content faults and read-ahead, bytes hashed and decoded, and Wasm compiles.
 const TRACED_WORK = Object.freeze([
   'cas.fault', 'cas.prefetch.nodes', 'sha256Sync.bytes', 'sha256Many.bytes',
-  'cbor.decode.bytes', 'wasm.compile.async', 'wasm.compile.sync', 'wasi-proc-v3.compile-restart',
+  'cbor.decode.bytes', 'wasm.compile.async', 'wasm.compile.sync',
+  'wasi-proc-v3.compile-restart', 'wasi-proc-v3.fault-restart', 'wasi-proc-v3.form-restart',
+  'wasi-proc-v3.workers-lost', 'wasi-proc-v3.build-taken', 'wasi-proc-v3.memo-hit', 'wasi-proc-v3.run',
+  'wasi-run-lane.spawn', 'wasi-run-lane.idle-evict', 'wasi-run-lane.trim-idle', 'wasi-run-lane.abort-evict',
 ]);
 
 const commandsOf = (updates: readonly { topic?: string; command?: string; input?: unknown }[] | null | undefined) =>

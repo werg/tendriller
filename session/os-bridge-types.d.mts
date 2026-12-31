@@ -130,10 +130,15 @@ export interface OsRunOptions {
   readonly signal?: AbortSignal | null;
   /** The command by its words, started in a terminal: refused as `os:needs_terminal` once it asks for input. */
   readonly terminal?: readonly string[] | null;
+  /** Optional persisted `/tmp` snapshot (`chronolog-proc-tmp/v4`) from an earlier run. */
+  readonly tmpRoot?: string | null;
+  /** Persist `/tmp` across one-shot runs (returns `result.tmpRoot` when `/tmp` is non-empty). */
+  readonly persistTmp?: boolean;
 }
 /** A program's result as the OS keeps it. */
 export interface OsCommandResult extends SandboxCommandResult {
   readonly cwd?: string;
+  readonly tmpRoot?: string;
   readonly reads?: OsRunResult['reads'];
   readonly readsOver?: number | true;
   readonly usage?: unknown;
@@ -146,6 +151,7 @@ export interface OsRunResult {
   readonly stdout: string;
   readonly stderr: string;
   readonly cwd: string;
+  readonly tmpRoot?: string;
   /**
    * What the run read: each drive path it looked up (`/mnt/…`) by content, null where nothing was;
    * `readsOver` instead when it read more than the OS keeps: how many, or true when not even that is known.

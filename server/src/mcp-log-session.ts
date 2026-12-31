@@ -17,8 +17,7 @@ import {
   createLogIdentity,
   sqliteProvider,
 } from '@chronolog/peer-session/log-service';
-import { createWorkerReducerHost } from '@chronolog/peer-session';
-import { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import { QuickJsSandbox, createWorkerReducerHost } from '@chronolog/peer-session/sandbox';
 import { centralKeysForJoin } from './central-access';
 import { finishHostedPageLog } from './hosted-page-log';
 import { HttpError } from './http';

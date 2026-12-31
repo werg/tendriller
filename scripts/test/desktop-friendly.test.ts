@@ -19,7 +19,7 @@ const context = {
 
 test('an OS refusal code is replaced by plain words, with the code kept on a dim line', async () => {
   const out = await friendlyBlock({ text: 'os:write_denied', error: true, meta: 'refused' }, context);
-  assert.equal(plain(out.text ?? ''), 'You cannot change files here. Open a private terminal to work on your own copy, or ask the owner or an admin of this page.\nos:write_denied');
+  assert.equal(plain(out.text ?? ''), 'You cannot change files here. Open a local terminal to work on your own copy, or ask the owner or an admin of this page.\nos:write_denied');
   // A program that prints a code-like word among its own output keeps its output.
   const own = { text: 'error: could not open file\nos:write_denied', error: true };
   assert.equal(await friendlyBlock(own, context), own, 'a program’s own output is kept');
