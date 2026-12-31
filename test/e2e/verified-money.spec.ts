@@ -105,21 +105,19 @@ test('the owner begins a currency, and people pay one another by passkey', async
   await ada.press('OK');
   await ada.press('Set a daily limit');
   await ada.page.getByLabel('A day').fill('20');
-  await ada.page.getByLabel('Put in').fill('50');
+  await ada.page.getByLabel('In all').fill('50');
   await ada.press('Go on');
   await expect(ada.page.getByText('This device can pay each day')).toBeVisible();
-  await ada.approve(() => ada.press('Allow it'), /^(Sign|Allow)/u);
+  await ada.approve(() => ada.press('Allow it'), /^Change the account$/u);
   await expect(ada.page.getByText('Done', { exact: true })).toBeVisible({ timeout: 60_000 }).catch(async error => { throw new Error(`${error.message}\nThe page said: ${ada.said.join('\n')}\nIt shows: ${await ada.page.locator('body').innerText()}`); });
   await ada.press('OK');
-  await expect(ada.page.getByText('Without your passkey: 50.00 points')).toBeVisible({ timeout: 60_000 });
-  await expect(ada.page.getByText('20.00 points left today', { exact: false })).toBeVisible();
+  await expect(ada.page.getByText('20.00 points left today, 50.00 points in all', { exact: false })).toBeVisible({ timeout: 60_000 });
   await ada.press('Bea');
   await ada.page.getByLabel('Amount').fill('5');
   await expect(ada.page.getByText('This goes out at once.')).toBeVisible();
   await ada.press('Pay 5.00 points to Bea (directory)');
   await ada.press('OK');
-  await expect(ada.page.getByText('Without your passkey: 45.00 points')).toBeVisible({ timeout: 60_000 });
-  await expect(ada.page.getByText('15.00 points left today', { exact: false })).toBeVisible();
+  await expect(ada.page.getByText('15.00 points left today, 45.00 points in all', { exact: false })).toBeVisible({ timeout: 60_000 });
   await expect(bea.page.getByText('17.50 points').first()).toBeVisible({ timeout: 60_000 });
 
   // Whoever is removed is out at once
@@ -164,5 +162,5 @@ test('the owner begins a currency, and people pay one another by passkey', async
 
   // It is on the log, and the page knows the passkey again
   await ada.page.reload();
-  await expect(ada.page.getByText('937.50 points').first()).toBeVisible({ timeout: 90_000 });
+  await expect(ada.page.getByText('982.50 points').first()).toBeVisible({ timeout: 90_000 });
 });

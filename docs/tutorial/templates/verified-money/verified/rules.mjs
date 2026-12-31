@@ -1,5 +1,6 @@
 // @ts-nocheck Made of the app (ui page Money). Its log runs it.
 
+
 class Later { constructor(f) { this.f = f; this.v = undefined; } }
 const now = x => {
   if (!(x instanceof Later)) return x;

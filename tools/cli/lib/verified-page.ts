@@ -172,10 +172,28 @@ export async function releaseVerifiedApp(
   const app = session as unknown as ReleaseAppSession;
   const now = await app.query(told.release.topic, null);
   if (now?.release === release) return { released: false };
-  const shown = await call('log.showLaw', [{ topic: told.release.topic, release }]) as { readonly program: string } | null;
+  let shown: { readonly program: string } | null;
+  try {
+    shown = await call('log.release', [{ topic: told.release.topic, release }]) as { readonly program: string } | null;
+  } catch (error) {
+    const err = error as { readonly code?: string; readonly message?: string };
+    const code = String(err.code ?? '');
+    const msg = String(err.message ?? '');
+    const shownCode = /^(?:app:not_proved|app:nothing_released|app:not_yours_to_release)/u.test(code)
+      ? code
+      : /(app:(?:not_proved|nothing_released|not_yours_to_release)[^\n]*)/u.exec(msg)?.[1] ?? '';
+    if (shownCode) {
+      const why = shownCode.startsWith('app:not_proved')
+        ? `its proof doesn't hold for what this log asks of a release (${shownCode})`
+        : shownCode.startsWith('app:nothing_released')
+          ? 'an owner has to publish the page once before'
+          : shownCode;
+      throw failure('release_refused', `The page's log refused this release: ${why}.`);
+    }
+    throw error;
+  }
   if (typeof shown?.program !== 'string') {
     throw failure('release_refused', 'The page\'s log refused this release: no checked program was shown for it.');
   }
-  await tellReleases(session, told.release, [release, shown.program]);
   return { released: true };
 }

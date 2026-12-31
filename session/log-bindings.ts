@@ -4,7 +4,7 @@
 // attached terminal (`tendril reducers`) calls them through the owner port's
 // extensions; the log checks `can(bind)` on every binding, whoever asks.
 import { lawId, type Law } from '@chronolog/peer-session';
-import { casRef, parseCasRef } from '@chronolog/peer-session/kernel';
+import { casRef, parseCasRef, putBlobDag, readBlobDag } from '@chronolog/peer-session/kernel';
 import { domainLabel, topicsIn, type LogApplicationSession, type OwnerAccess } from './log-primitives.ts';
 import { bindPageTopics, contentImports, type PageTopicBinding } from './log-page.ts';
 
@@ -138,11 +138,7 @@ export async function showReleaseLaw(
   if (existing !== null && existing.output !== null) return { program: casRef(existing.output) };
   const visibility = app.content.visibilityFor(app.session.domainOf(topic));
   const descriptors = (asks.derive?.descriptors ?? []).map(parseCasRef);
-  await app.session.publishContent([
-    ...(visibility === 'public' ? [hash] : []),
-    asks.checkerSpec,
-    ...descriptors,
-  ]).catch(() => undefined);
+  await app.session.publishContent([hash, asks.checkerSpec, ...descriptors]);
   let shown: Awaited<ReturnType<typeof app.session.showLaw>>;
   try {
     shown = await app.session.showLaw({
@@ -171,6 +167,48 @@ export async function showReleaseLaw(
 }
 
 /**
+ * Show a verified app release under its topic's bound law and submit the `release` command on the
+ * owner session so the checked program bytes (stored in the owner's private CAS on private pages)
+ * are sealed and published to the relay alongside the release.
+ */
+export async function releaseVerifiedTopic(
+  app: LogApplicationSession,
+  { topic, release }: { readonly topic: string; readonly release: string },
+): Promise<{ readonly program: string }> {
+  const shown = await showReleaseLaw(app, { topic, release });
+  const hash = parseCasRef(release);
+  const programHash = parseCasRef(shown.program);
+  const domain = app.session.domainOf(topic);
+  if (app.content.visibilityFor(domain) === 'private') {
+    // On private pages, chronolog's release loader reads the checked program from the 'private'
+    // partition, while runLawProofCheck writes it under the release's partition ('public', since
+    // bindLogTopics stores verified/app publicly so the relay can fold law_show). Mirror it into
+    // 'private' so submit/publishCheckpoint seals and delivers it to page readers.
+    if (await readBlobDag(app.cas, programHash, 'private') === null) {
+      const programBytes = await readBlobDag(app.cas, programHash, 'public');
+      if (programBytes !== null) await putBlobDag(app.cas, programBytes, 'private');
+    }
+  }
+  const operationId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+  const op = await app.submit({
+    operationId,
+    updates: [{ topic, command: 'release', input: { release } }],
+    content: [hash, programHash],
+  });
+  const done = await op.materialized();
+  if (done.outcome === 'rejected') {
+    await app.acknowledgeRefusal(operationId).catch(() => {});
+    const code = String(done.rejectionCode ?? 'RELEASE_REFUSED');
+    throw refused(code, `The log refused this release: ${code}`);
+  }
+  await app.sync().catch(() => {});
+  if (app.content.visibilityFor(domain) === 'private') {
+    await app.publishCheckpoint(domain);
+  }
+  return shown;
+}
+
+/**
  * The `log.*` owner extensions.
  */
 export function bindingExtensions(app: LogApplicationSession) {
@@ -179,7 +217,8 @@ export function bindingExtensions(app: LogApplicationSession) {
       'log.bindings': () => logBindings(app),
       'log.bind': (params: BindLogTopicsInput) => bindLogTopics(app, params),
       'log.showLaw': (params: { readonly topic: string; readonly release: string }) => showReleaseLaw(app, params),
+      'log.release': (params: { readonly topic: string; readonly release: string }) => releaseVerifiedTopic(app, params),
     },
-    access: { 'log.bindings': 'read', 'log.bind': 'write', 'log.showLaw': 'write' } as OwnerAccess,
+    access: { 'log.bindings': 'read', 'log.bind': 'write', 'log.showLaw': 'write', 'log.release': 'write' } as OwnerAccess,
   };
 }
