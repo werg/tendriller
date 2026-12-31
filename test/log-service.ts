@@ -16,7 +16,7 @@ import {
   LOG_STORAGE_SCHEMA_SQL,
   openLogServiceHost,
 } from '@chronolog/peer-session/log-service';
-import { installMLDSA65Module } from '@chronolog/peer-session';
+import { installMLDSA65Module, installRights, installStateTree } from '@chronolog/peer-session';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -80,7 +80,10 @@ const builtin = (name: string): unknown => proc.getBuiltinModule(name);
 // that embeds this service), the package compiled the same bytes from its embedded copy.
 try {
   const fs = builtin('node:fs') as typeof import('node:fs');
-  installMLDSA65Module(new WebAssembly.Module(fs.readFileSync(new URL(import.meta.resolve('@chronolog/peer-session/mldsa65.wasm')))));
+  const load = (spec: string) => new WebAssembly.Module(fs.readFileSync(new URL(import.meta.resolve(spec))));
+  installStateTree(load('@chronolog/peer-session/state-tree.wasm'));
+  installRights(load('@chronolog/peer-session/rights.wasm'));
+  installMLDSA65Module(load('@chronolog/peer-session/mldsa65.wasm'));
 } catch (error) {
   if (!String((error as { message?: unknown } | undefined)?.message).startsWith('MLDSA65_ALREADY_LOADED')) throw error;
 }

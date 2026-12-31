@@ -2,7 +2,7 @@
 // host for a hosted MCP connection): the host's central access and the owner's Home. They are on
 // the log from its first fact and get the page's keys in the request that makes it, so the page never
 // exists without a way in for the owner's other devices.
-import { admitKeyringAs, principalOfSubject } from '@chronolog/peer-session';
+import { admitKeyringAs, preloadMLDSA65, preloadRights, preloadStateTree, principalOfSubject } from '@chronolog/peer-session';
 import { deviceSubjectOf, evaluateLogAuthority, groupAdmits, sealGroupLockbox } from '@chronolog/peer-session/log-service';
 import type { AuthorityAssertion, LogPrincipalIdentity, LogServiceApi } from '@chronolog/peer-session/log-service';
 import type { LogEntry } from '@chronolog/peer-session';
@@ -26,12 +26,13 @@ export interface FirstKeyring {
  * from its first entry, of each group whose policy admits it. The page then never exists without a
  * way in for the owner's other devices, whatever becomes of the one that made it.
  */
-export function firstLockboxes(
+export async function firstLockboxes(
   { genesis, entries }: { readonly genesis: OpenLogParams['genesis']; readonly entries?: readonly LogEntry[] },
   keyrings: readonly FirstKeyring[],
   keys: readonly { readonly group: string; readonly key: Uint8Array }[],
 ) {
-  if (!keyrings.length) return Promise.all([]);
+  if (!keyrings.length) return [];
+  await Promise.all([preloadMLDSA65(), preloadStateTree(), preloadRights()]);
   const { registers } = evaluateLogAuthority(genesis, entries ?? []);
   return Promise.all(keyrings.flatMap(({ keyring, wrapKey }) => {
     const id = principalOfSubject(deviceSubjectOf(keyring));
