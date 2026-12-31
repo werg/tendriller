@@ -600,38 +600,57 @@ it('meters hosted MCP calls in the execution month while preserving admission-ti
     const usage = async () => (await env.ACCOUNTS.prepare(`SELECT period, mcp_calls AS calls, complimentary_mcp_calls AS complimentary
       FROM usage_periods WHERE account_id = ? ORDER BY period`).bind(f.subject).all()).results;
 
-    // Advance the trusted DO clock across UTC month-end and expiry after admission. Exercise
-    // metadata, roster, and actual serialized QuickJS execution through OAuth.
-    for (const name of ['agents_list', 'describe_application', 'query_application']) {
-      // The clock passes the boundary when the call's coverage has been looked up. (A count of clock
-      // reads would not do: the page's own background work reads the clock too.)
-      await inDO(f.page.id, t => {
-        let admitted = false;
-        t.now = () => admitted ? meteredAt : admittedAt;
-        t.env.ACCOUNTS = new Proxy(accounts, { get(db, key) {
+    // Advance the trusted clock across UTC month-end and expiry after admission. Exercise
+    // metadata, roster, and actual serialized QuickJS execution through OAuth (both outer Worker and DO).
+    const outerAccounts = f.settings.ACCOUNTS;
+    const settingsClock = f.settings as Env & { mcpClock?: () => number };
+    try {
+      for (const name of ['agents_list', 'describe_application', 'query_application']) {
+        // The clock passes the boundary when the call's coverage has been looked up. (A count of clock
+        // reads would not do: the page's own background work reads the clock too.)
+        let outerAdmitted = false;
+        settingsClock.mcpClock = () => outerAdmitted ? meteredAt : admittedAt;
+        f.settings.ACCOUNTS = new Proxy(outerAccounts, { get(db, key) {
           const value = Reflect.get(db, key, db);
           if (key !== 'prepare') return typeof value === 'function' ? value.bind(db) : value;
           return (sql: string) => {
-            // The call's own lookup: the page's background work (version retention) looks grants up too
-            if (sql.includes('FROM premium_grants g') && new Error().stack!.includes('at mcpRequest ')) admitted = true;
+            if (sql.includes('FROM premium_grants g') && (new Error().stack ?? '').includes('executeStatelessMcpRequest')) outerAdmitted = true;
             return db.prepare(sql);
           };
         } });
-      });
-      const result = await mcpCall(f.settings, issued.access_token, name, {
-        applicationId: f.page.application.id,
-        ...(name === 'query_application' ? { query: 'sample', input: null } : {}),
-      });
-      expect(result.result.isError, JSON.stringify(result.result)).not.toBe(true);
-      if (name === 'query_application') expect(result.value.value).toEqual({ ready: true });
-    }
-    await expect.poll(usage).toEqual([{ period: executionPeriod, calls: 3, complimentary: 3 }]);
+        await inDO(f.page.id, t => {
+          let admitted = false;
+          t.now = () => admitted ? meteredAt : admittedAt;
+          t.env.ACCOUNTS = new Proxy(accounts, { get(db, key) {
+            const value = Reflect.get(db, key, db);
+            if (key !== 'prepare') return typeof value === 'function' ? value.bind(db) : value;
+            return (sql: string) => {
+              // The call's own lookup: the page's background work (version retention) looks grants up too
+              if (sql.includes('FROM premium_grants g') && new Error().stack!.includes('at mcpRequest ')) admitted = true;
+              return db.prepare(sql);
+            };
+          } });
+        });
+        const result = await mcpCall(f.settings, issued.access_token, name, {
+          applicationId: f.page.application.id,
+          ...(name === 'query_application' ? { query: 'sample', input: null } : {}),
+        });
+        expect(result.result.isError, JSON.stringify(result.result)).not.toBe(true);
+        if (name === 'query_application') expect(result.value.value).toEqual({ ready: true });
+      }
+      await expect.poll(usage).toEqual([{ period: executionPeriod, calls: 3, complimentary: 3 }]);
 
-    // Requests first admitted after expiry resume ordinary usage accounting.
-    await inDO(f.page.id, t => { t.now = () => meteredAt; });
-    const afterExpiry = await mcpCall(f.settings, issued.access_token, 'agents_list', { applicationId: f.page.application.id });
-    expect(afterExpiry.result.isError).not.toBe(true);
-    await expect.poll(usage).toEqual([{ period: executionPeriod, calls: 4, complimentary: 3 }]);
+      // Requests first admitted after expiry resume ordinary usage accounting.
+      settingsClock.mcpClock = () => meteredAt;
+      f.settings.ACCOUNTS = outerAccounts;
+      await inDO(f.page.id, t => { t.now = () => meteredAt; });
+      const afterExpiry = await mcpCall(f.settings, issued.access_token, 'agents_list', { applicationId: f.page.application.id });
+      expect(afterExpiry.result.isError).not.toBe(true);
+      await expect.poll(usage).toEqual([{ period: executionPeriod, calls: 4, complimentary: 3 }]);
+    } finally {
+      delete settingsClock.mcpClock;
+      f.settings.ACCOUNTS = outerAccounts;
+    }
   } finally {
     await inDO(f.page.id, t => { Reflect.deleteProperty(t, 'now'); Object.assign(t.env, restore, { ACCOUNTS: accounts }); });
   }

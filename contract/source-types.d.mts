@@ -114,8 +114,6 @@ export interface PageManifest {
   readonly groups?: object;
   readonly sandbox?: false | object;
   readonly configuration?: Readonly<Record<string, unknown>>;
-  /** Optional page-level voice settings (ASR engine, TinyASR language packs, LiveKit WakeWord 2 models). */
-  readonly voice?: Readonly<Record<string, unknown>>;
   readonly icon?: string;
   readonly themeColor?: string;
   readonly kit?: string;

@@ -150,7 +150,8 @@ export async function executeStatelessMcpRequest(
 
   const { conn, definition, roster, logId } = pageCtx;
   const caps = readStoredCapabilities(conn);
-  const authorizedAt = Date.now();
+  const clockNow = (): number => (env as Env & { mcpClock?: () => number }).mcpClock?.() ?? Date.now();
+  const authorizedAt = (env as Env & { mcpClock?: () => number }).mcpClock ? clockNow() : pageCtx.now;
   const oauth = await mcpOAuth(env);
   const asked = new Set<string>();
   const checkGrant = async (scope: string) => {
@@ -192,7 +193,7 @@ export async function executeStatelessMcpRequest(
     else void promise.catch(() => {});
   };
   const meterCall = () => {
-    waitUntil(recordAccountUsage(env, principal.account, { mcpCalls: 1 }, Date.now(), { mcpComplimentary }));
+    waitUntil(recordAccountUsage(env, principal.account, { mcpCalls: 1 }, clockNow(), { mcpComplimentary }));
   };
   const requireStoreRoom = () => {
     if (ent.quotas.mcpStoreBytes === null || pageCtx.storeBytes < ent.quotas.mcpStoreBytes) return;
