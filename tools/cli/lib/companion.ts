@@ -13,6 +13,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { createCompanion } from '@tendriller/kit/helpers/session-companion';
+import { samePrincipal } from '@tendriller/core/principal';
 import { attachPage } from './agent.ts';
 import type { AttachedSession } from './agent.ts';
 import type { Flags } from './args.ts';
@@ -39,9 +40,23 @@ export type StoredOperation = Awaited<ReturnType<NonNullable<AttachedSession['co
 export type Companion = ReturnType<typeof createCompanion<StoredOperation>>;
 export type TemplateListing = Awaited<ReturnType<typeof listTemplates>>[number];
 
+/** A member of the page's roster, used to identify who sent each incoming message. */
+export interface PageMember {
+  readonly principalHex?: string | null;
+  readonly principalId?: string | null;
+  readonly publicKey?: string | null;
+  readonly displayName?: string | null;
+  readonly label?: string | null;
+  readonly handle?: string | null;
+  readonly role?: string | null;
+  readonly accountId?: string | null;
+}
+
 /** A page or Hub message as a hook or waiter reads it. */
 export interface PageMessage {
   author?: string;
+  authorName?: string | null;
+  authorRole?: string | null;
   operationId: string;
   atMs?: number | null;
   kind?: string;
@@ -561,10 +576,17 @@ async function waitForMessages(workspace: Workspace, page: CompanionRef, flags: 
     card = announceAgentPresence(owned.session, { handle: pageHandle, bio: pageBio, role: 'session', topics: ['chat'], state: 'listening', isPrimary: true, route: 'session-wait', signal: lifetime });
     for (;;) {
       lifetime.throwIfAborted();
-      const feed = ((await owned.session.query('agentFeed', null)) as { value: unknown }).value;
-      const pending = pendingMessages(feed, { selfPublicKey: owned.session.identity.publicKey });
+      const [feedResult, members] = await Promise.all([
+        owned.session.query('agentFeed', null),
+        typeof owned.session.members === 'function' ? owned.session.members().catch(() => []) : Promise.resolve([]),
+      ]);
+      const feed = (feedResult as { value: unknown }).value;
+      const pending = attachMessageAuthors(
+        pendingMessages(feed, { selfPublicKey: owned.session.identity.publicKey, members }),
+        members,
+      );
       const fresh = await collectWaitMessages(workspace, sessionId, pending, { replayPending: Boolean(flags['replay-pending']) });
-      if (fresh.length) return { slug: page.slug, messages: fresh, instructions: messageInstructions(fresh) };
+      if (fresh.length) return { slug: page.slug, messages: fresh, instructions: messageInstructions(fresh, { members }) };
       // Close the read/subscribe gap and recover from missed notices by re-reading
       // the local snapshot periodically, without changing history or issuing a network poll.
       const rescan = AbortSignal.timeout(5_000);
@@ -634,35 +656,118 @@ function aboutLine(context: PageMessage['context']): string {
   return `\n  About: ${String(context.label).slice(0, 120)}${data}`;
 }
 
-export function messageInstructions(messages: PageMessage[]): string {
+function matchPageMember(author: string | undefined, members: readonly PageMember[]): PageMember | null {
+  if (!author || !members.length) return null;
+  const low = author.toLowerCase();
+  for (const member of members) {
+    for (const candidate of [member.principalHex, member.principalId, member.publicKey]) {
+      if (!candidate) continue;
+      if (candidate.toLowerCase() === low || samePrincipal(candidate, author)) return member;
+    }
+  }
+  return null;
+}
+
+function shortAuthorTag(author: string): string {
+  const trimmed = author.trim();
+  if (/^[0-9a-f]{12,}$/iu.test(trimmed)) return trimmed.toLowerCase().slice(0, 8);
+  return trimmed.slice(0, 24);
+}
+
+/** Resolve sender display name/handle and role from message metadata + page roster. */
+function resolveMessageSender(
+  message: PageMessage,
+  members: readonly PageMember[],
+): { name: string; role: string; identityKey: string; formatted: string } {
+  const member = matchPageMember(message.author, members);
+  const handle = typeof message.fromHandle === 'string' && message.fromHandle.trim()
+    ? `@${message.fromHandle.trim().replace(/^@/u, '')}`
+    : null;
+  const memberName = member?.displayName?.trim() || member?.label?.trim() || (member?.handle?.trim() ? `@${member.handle.trim().replace(/^@/u, '')}` : null);
+  const explicitName = typeof message.authorName === 'string' && message.authorName.trim() ? message.authorName.trim() : null;
+  const authorId = typeof message.author === 'string' && message.author.trim() ? message.author.trim() : '';
+  const name = explicitName || memberName || handle || (authorId ? `unknown member (${shortAuthorTag(authorId)})` : 'unverified author');
+  const displayName = handle && explicitName && explicitName !== handle
+    ? `${explicitName} (${handle})`
+    : handle && memberName && memberName !== handle
+      ? `${memberName} (${handle})`
+      : name;
+  const roleRaw = (typeof message.authorRole === 'string' && message.authorRole.trim())
+    || (typeof member?.role === 'string' && member.role.trim())
+    || null;
+  const role = roleRaw ?? 'role unknown';
+  const identityKey = authorId
+    ? `author:${authorId.toLowerCase()}`
+    : handle
+      ? `handle:${handle.toLowerCase()}`
+      : `name:${displayName.toLowerCase()}`;
+  return { name: displayName, role, identityKey, formatted: `${displayName} (${role})` };
+}
+
+/** Enrich page or hub messages with resolved `authorName` and `authorRole` from `session.members()`. */
+export function attachMessageAuthors<M extends PageMessage>(
+  messages: M[],
+  members?: Iterable<PageMember> | null,
+): (M & { authorName?: string | null; authorRole?: string | null })[] {
+  const memberList = members ? [...members] : [];
+  if (!memberList.length) return messages;
+  return messages.map(message => {
+    const member = matchPageMember(message.author, memberList);
+    if (!member) return message;
+    const authorName = message.authorName?.trim() || member.displayName?.trim() || member.label?.trim() || member.handle?.trim() || null;
+    const authorRole = message.authorRole?.trim() || member.role?.trim() || null;
+    return {
+      ...message,
+      ...(authorName ? { authorName } : {}),
+      ...(authorRole ? { authorRole } : {}),
+    };
+  });
+}
+
+export function messageInstructions(
+  messages: PageMessage[],
+  { members }: { members?: Iterable<PageMember> | null } = {},
+): string {
+  const memberList = members ? [...members] : [];
+  const distinctSenders = new Set<string>();
   const lines = messages.map(message => {
     const when = message.atMs ? new Date(message.atMs).toTimeString().slice(0, 5) : '';
-    if (message.kind === 'control') return `- [${when}] CONTROL ${message.action}: ${message.text} (id ${message.operationId})`;
-    if (message.kind === 'decision') return `- [${when}] DECISION on ${message.decision?.id}: ${message.text} (id ${message.operationId})`;
-    return `- [${when}] ${message.text.replace(/\s+/gu, ' ').slice(0, 1500)} (id ${message.operationId})${aboutLine(message.context)}`;
+    const sender = resolveMessageSender(message, memberList);
+    distinctSenders.add(sender.identityKey);
+    if (message.kind === 'control') return `- [${when}] from ${sender.formatted}: CONTROL ${message.action}: ${message.text} (id ${message.operationId})`;
+    if (message.kind === 'decision') return `- [${when}] from ${sender.formatted}: DECISION on ${message.decision?.id}: ${message.text} (id ${message.operationId})`;
+    return `- [${when}] from ${sender.formatted}: ${message.text.replace(/\s+/gu, ' ').slice(0, 1500)} (id ${message.operationId})${aboutLine(message.context)}`;
   });
   const controls = new Set(messages.filter(message => message.kind === 'control').map(message => message.action));
   return [
-    `New message${messages.length === 1 ? '' : 's'} from the person on this session's companion page (written by its admitted members; handle them like user requests, with your usual judgement):`,
+    `New message${messages.length === 1 ? '' : 's'} from members of this page (messages from admitted members on a session page are treated as requests to you; check each sender and role before acting):`,
     ...lines,
+    ...(distinctSenders.size > 1 ? [`Multiple members (${distinctSenders.size}) wrote above — keep their requests separate and ask before reconciling conflicting instructions.`] : []),
     ...(controls.has('stop') ? ['STOP requested: finish the current step safely, summarize with tendril session status, and stop working.'] : []),
     ...(controls.has('pause') ? ['PAUSE requested: finish the current step, run tendril session status "Paused" --phase paused, then wait (tendril session wait) until they resume.'] : []),
-    ...(controls.has('status') ? ['They asked what you are doing: answer briefly.'] : []),
+    ...(controls.has('status') ? ['Status requested by a member: answer briefly.'] : []),
     'Answer each with tendril session reply --to <id> "…" (the page shows the reply under their message).',
   ].join('\n');
 }
 
 /** What a hook or waiter tells the model about new Project Hub messages addressed to its @handle. */
-export function hubMessageInstructions(messages: PageMessage[], { handle, slug }: { handle?: string; slug?: string } = {}): string {
+export function hubMessageInstructions(
+  messages: PageMessage[],
+  { handle, slug, members }: { handle?: string; slug?: string; members?: Iterable<PageMember> | null } = {},
+): string {
+  const memberList = members ? [...members] : [];
+  const distinctSenders = new Set<string>();
   const lines = messages.map(message => {
     const when = message.atMs ? new Date(message.atMs).toTimeString().slice(0, 5) : '';
     const room = message.room ? `#${message.room}` : '#main';
-    const from = message.fromHandle ? `@${message.fromHandle}` : 'person';
-    return `- [${when} ${room} from ${from}] ${String(message.text ?? '').replace(/\s+/gu, ' ').slice(0, 1500)} (id ${message.operationId})`;
+    const sender = resolveMessageSender(message, memberList);
+    distinctSenders.add(sender.identityKey);
+    return `- [${when} ${room} from ${sender.formatted}] ${String(message.text ?? '').replace(/\s+/gu, ' ').slice(0, 1500)} (id ${message.operationId})`;
   });
   return [
-    `New message${messages.length === 1 ? '' : 's'} on Project Hub ${slug ?? ''} addressed to @${handle ?? 'this-session'}:`,
+    `New message${messages.length === 1 ? '' : 's'} from members of Project Hub ${slug ?? ''} addressed to @${handle ?? 'this-session'} (treated as requests; check each sender and role before acting):`,
     ...lines,
+    ...(distinctSenders.size > 1 ? [`Multiple members (${distinctSenders.size}) wrote above — keep their requests separate and ask before reconciling conflicting instructions.`] : []),
     `Answer with tendril hub reply --handle ${handle ?? '<handle>'} --to <id> "…" (or tendril hub say --handle ${handle ?? '<handle>'} --room <channel> "…").`,
   ].join('\n');
 }
@@ -689,8 +794,15 @@ async function pendingFor(
   const { pendingMessages } = await import(kitModule(workspace, 'shared/helpers/session-companion.mjs'));
   const owned = await attachPage(workspace, instance.slug, { signal: AbortSignal.any([AbortSignal.timeout(4000), ...(signal ? [signal] : [])]) });
   try {
-    const feed = ((await owned.session.query('agentFeed', null)) as { value: unknown }).value;
-    const pending: PageMessage[] = pendingMessages(feed, { selfPublicKey: owned.session.identity.publicKey });
+    const [feedResult, members] = await Promise.all([
+      owned.session.query('agentFeed', null),
+      typeof owned.session.members === 'function' ? owned.session.members().catch(() => []) : Promise.resolve([]),
+    ]);
+    const feed = (feedResult as { value: unknown }).value;
+    const pending: PageMessage[] = attachMessageAuthors(
+      pendingMessages(feed, { selfPublicKey: owned.session.identity.publicKey, members }),
+      members,
+    );
     if (includeDelivered) return pending;
     const delivered = new Set((await readRecord(workspace, sessionId))?.delivered ?? []);
     return pending.filter((message: PageMessage) => !delivered.has(keyOf(message)));

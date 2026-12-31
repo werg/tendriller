@@ -559,13 +559,45 @@ export const sessionTopics = Object.freeze({
   [SESSION_TOPIC]: Object.freeze({ module: 'app/session', config: Object.freeze({ agentTopic: SESSION_TOPIC }) }),
 });
 
+/** A member entry from `session.members()` used to label incoming message authors. */
+export interface PendingMessageMember {
+  readonly principalHex?: string | null;
+  readonly principalId?: string | null;
+  readonly publicKey?: string | null;
+  readonly displayName?: string | null;
+  readonly label?: string | null;
+  readonly handle?: string | null;
+  readonly role?: string | null;
+  readonly accountId?: string | null;
+}
+
+function matchPendingMember(
+  author: string | undefined,
+  members: readonly PendingMessageMember[],
+): PendingMessageMember | null {
+  if (!author || !members.length) return null;
+  const low = author.toLowerCase();
+  for (const member of members) {
+    for (const candidate of [member.principalHex, member.principalId, member.publicKey]) {
+      if (!candidate) continue;
+      if (candidate.toLowerCase() === low || sameAuthor(candidate, author)) return member;
+    }
+  }
+  return null;
+}
+
 /**
  * Messages from people the agent has not answered yet, oldest first: chat messages that
  * name no other agent and carry no reply from `selfPublicKey`. Each keeps its full
- * `{ author, operationId }` reference for receipts and replies, and the `context`
- * (`{ label, data }`: the card or selection it was asked about) when the page attached one.
+ * `{ author, operationId }` reference for receipts and replies, resolved `authorName` /
+ * `authorRole` when `members` is supplied, and the `context` (`{ label, data }`: the card
+ * or selection it was asked about) when the page attached one.
  */
-export function pendingMessages(feed: Partial<AgentFeed>, { selfPublicKey }: { selfPublicKey: string }) {
+export function pendingMessages(
+  feed: Partial<AgentFeed>,
+  { selfPublicKey, members }: { selfPublicKey: string; members?: Iterable<PendingMessageMember> | null },
+) {
+  const memberList = members ? [...members] : [];
   const answered = new Set<string>();
   for (const message of feed.messages ?? []) {
     if (sameAuthor(message.author, selfPublicKey) && message.inReplyTo) answered.add(`${message.inReplyTo.author}:${message.inReplyTo.operationId}`);
@@ -580,7 +612,22 @@ export function pendingMessages(feed: Partial<AgentFeed>, { selfPublicKey }: { s
     .map(message => {
       let data: { kind?: string; context?: { label?: unknown; [key: string]: unknown }; action?: unknown; askId?: unknown; decision?: unknown } | null;
       try { data = message.data ? JSON.parse(message.data) as { kind?: string; context?: { label?: unknown; [key: string]: unknown }; action?: unknown; askId?: unknown; decision?: unknown } : null; } catch { data = null; }
-      return { author: message.author, operationId: message.operationId, atMs: message.atMs, text: message.text, kind: data?.kind ?? 'chat', ...(data?.context?.label ? { context: data.context } : {}), ...(data?.action ? { action: data.action } : {}), ...(data?.kind === 'decision' ? { decision: { id: data.askId ?? null, decision: data.decision } } : {}) };
+      const member = matchPendingMember(message.author, memberList);
+      const authorName = member?.displayName?.trim() || member?.label?.trim() || member?.handle?.trim() || null;
+      const authorRole = typeof member?.role === 'string' && member.role.trim() ? member.role.trim() : null;
+      return {
+        author: message.author,
+        operationId: message.operationId,
+        atMs: message.atMs,
+        text: message.text,
+        kind: data?.kind ?? 'chat',
+        ...(message.fromHandle ? { fromHandle: message.fromHandle } : {}),
+        ...(authorName ? { authorName } : {}),
+        ...(authorRole ? { authorRole } : {}),
+        ...(data?.context?.label ? { context: data.context } : {}),
+        ...(data?.action ? { action: data.action } : {}),
+        ...(data?.kind === 'decision' ? { decision: { id: data.askId ?? null, decision: data.decision } } : {}),
+      };
     });
 }
 
@@ -612,6 +659,7 @@ export function createCompanion<Op = unknown>(
   session: {
     command(name: string, input: unknown, options: { operationId: string }): Promise<Op>;
     query(name: string, input: null): PromiseLike<unknown> | unknown;
+    members?(): PromiseLike<readonly PendingMessageMember[]> | readonly PendingMessageMember[];
     readonly identity: { readonly publicKey: string };
   },
   { flushMs = 5_000, now = () => Date.now() }: { flushMs?: number; now?: () => number } = {},
@@ -683,8 +731,12 @@ export function createCompanion<Op = unknown>(
     approval: (title: string, options: Parameters<typeof askPeople>[3] = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),
     async view() { return ((await session.query('sessionView', null)) as { value: Omit<SessionView, 'decisions'> }).value; },
     async inbox() {
-      const feed = ((await session.query('agentFeed', null)) as { value: AgentFeed }).value;
-      return pendingMessages(feed, { selfPublicKey: session.identity.publicKey });
+      const [feedResult, members] = await Promise.all([
+        session.query('agentFeed', null),
+        typeof session.members === 'function' ? Promise.resolve().then(() => session.members?.()).catch(() => []) : Promise.resolve([]),
+      ]);
+      const feed = (feedResult as { value: AgentFeed }).value;
+      return pendingMessages(feed, { selfPublicKey: session.identity.publicKey, members });
     },
     /** Answer one page message: a durable reply whose `inReplyTo` names the whole original reference. */
     reply: (message: MessageRef, text: string) => submit('agentMessage', { channel: 'chat', to: [], text, inReplyTo: { author: message.author, operationId: message.operationId } }),
