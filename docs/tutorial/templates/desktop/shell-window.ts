@@ -253,6 +253,22 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     } = ctx;
 
     let cwd = '/mnt/shared';
+    const localTmpKey = win.isLocal ? `chronolog-local-tmp:${location.origin}:${win.forkId ?? 'main'}` : null;
+    const readLocalTmp = (): string | null => {
+      if (!localTmpKey) return null;
+      try {
+        const saved = localStorage.getItem(localTmpKey);
+        return saved && /^cas:sha256-[0-9a-f]{64}$/u.test(saved) ? saved : null;
+      } catch { return null; }
+    };
+    const saveLocalTmp = (next: string | undefined): void => {
+      if (!localTmpKey) return;
+      try {
+        if (next && /^cas:sha256-[0-9a-f]{64}$/u.test(next)) localStorage.setItem(localTmpKey, next);
+        else localStorage.removeItem(localTmpKey);
+      } catch { /* storage unavailable */ }
+    };
+    let localTmpRoot: string | null = readLocalTmp();
     let draftTimer: ReturnType<typeof setTimeout> | undefined;
     const branch = win.isLocal ? ensureLocalSandboxBranch(win.forkId ?? null) : null;
     // The bridge types its branch by the log's submit; the private one takes less
@@ -292,7 +308,29 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
     async function runShell(cmd: string, options: NonNullable<Parameters<DesktopOs['run']>[1]>) {
       getShellWarmer()?.abort?.();
       const os = getOs();
-      if (win.isLocal) return os.run(cmd, { ...options, branch: osBranch });
+      if (win.isLocal) {
+        const res = await os.run(cmd, {
+          ...options,
+          branch: osBranch,
+          persistTmp: true,
+          ...(localTmpRoot ? { tmpRoot: localTmpRoot } : {}),
+        });
+        if (res.accepted) {
+          localTmpRoot = typeof res.tmpRoot === 'string' ? res.tmpRoot : null;
+          saveLocalTmp(res.tmpRoot);
+        } else if (localTmpRoot && /invalid_tmp_root|invalid_input/u.test(String(res.reason ?? ''))) {
+          // Stale cached /tmp root (e.g. after browser storage clear): drop it and retry once cleanly
+          localTmpRoot = null;
+          saveLocalTmp(undefined);
+          const retry = await os.run(cmd, { ...options, branch: osBranch, persistTmp: true });
+          if (retry.accepted) {
+            localTmpRoot = typeof retry.tmpRoot === 'string' ? retry.tmpRoot : null;
+            saveLocalTmp(retry.tmpRoot);
+          }
+          return retry;
+        }
+        return res;
+      }
       const operationId = stream + crypto.randomUUID();
       pending = operationId;
       desktopTrust.submitted(operationId);

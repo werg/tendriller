@@ -34,16 +34,30 @@ function kitchen(t: TestContext, { chat = true } = {}) {
         ? new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(signal.reason), { once: true }); })
         : Promise.resolve({ outcome: chat ? 'accepted' : 'rejected' }) } as never;
     },
-    async *changes({ signal }: { signal?: AbortSignal } = {}) { await new Promise<void>((resolve, reject) => { waiting.add(resolve); signal?.addEventListener('abort', () => reject(signal.reason), { once: true }); }); yield {} as never; } });
+    async *changes({ signal }: { signal?: AbortSignal } = {}) {
+      await new Promise<void>((resolve, reject) => {
+        const done = () => { waiting.delete(resolve); resolve(); };
+        waiting.add(done);
+        signal?.addEventListener('abort', () => { waiting.delete(done); reject(signal.reason); }, { once: true });
+      });
+      yield {} as never;
+    } });
+  const waitUntil = async (ready: () => boolean | Promise<boolean>, timeoutMs = 10_000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (!(await ready())) {
+      if (Date.now() >= deadline) throw Error('timed out waiting for stay listener readiness');
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  };
   // The first look at the clock after a message was read: there the command ends
   const now = () => {
     if (cutOff && (JSON.parse(readFileSync(join(ws.paths.agent, 'listening', `${page.id}.stay.json`), 'utf8')) as { heard: boolean }).heard) { cutOff = false; throw Error('cut off'); }
     return clock;
   };
-  return { ws, posts, cut: () => { cutOff = true; }, broke: (error: Error | null) => { broken = error; }, slow: (value: boolean) => { hang = value; }, later: (ms: number) => { clock += ms; },
-    person: (text: string) => { log.push(write('b', text)); for (const wake of waiting) wake(); },
+  return { ws, posts, waiting, waitUntil, cut: () => { cutOff = true; }, broke: (error: Error | null) => { broken = error; }, slow: (value: boolean) => { hang = value; }, later: (ms: number) => { clock += ms; },
+    person: (text: string) => { log.push(write('b', text)); for (const wake of [...waiting]) wake(); },
     stay: (flags: Flags = {}, { me = 'conversation-1' as string | null, say, env = {} }: { me?: string | null; say?: string; env?: Record<string, string> } = {}) =>
-      stayOnPage(ws, page, { timeout: '1', stay: true, ...flags }, { sessionId: me, handle: 'cook', now, env: { TENDRIL_NO_AUTO_AGENT: '1', ...env }, ...(say === undefined ? {} : { say }),
+      stayOnPage(ws, page, { timeout: '1', stay: true, ...flags }, { sessionId: me, handle: 'cook', now, rescanMs: 50, env: { TENDRIL_NO_AUTO_AGENT: '1', ...env }, ...(say === undefined ? {} : { say }),
         attach: async () => { if (broken) throw broken; return { session, detach: async () => {} }; } }) };
 }
 const texts = (result: { heard?: { changes: { input: unknown }[] }[] }) => (result.heard ?? []).flatMap(event => event.changes.map(change => (change.input as { text: string }).text));
@@ -117,13 +131,13 @@ test('a stay ends when nobody wrote for its quiet limit, not before', async t =>
 });
 
 test('one conversation stays at a time: the later one takes over and the earlier one is told, once', async t => {
-  const { stay } = kitchen(t);
+  const { stay, waiting, waitUntil } = kitchen(t);
   await stay();
   // The first one is waiting when the second takes over
-  const waiting = stay({ round: '2', timeout: '20' });
-  await new Promise(resolve => setTimeout(resolve, 200));
+  const round = stay({ round: '2', timeout: '20' });
+  await waitUntil(() => waiting.size === 1);
   assert.equal((await stay({}, { me: 'conversation-2' })).stay.state, 'on');
-  const told = await waiting;
+  const told = await round;
   assert.deepEqual(told.stay, { state: 'ended', reason: 'taken-over' });
   assert.match(told.next, /Do not listen again/u);
   // Between two rounds it learns it at its next one
@@ -134,15 +148,15 @@ test('one conversation stays at a time: the later one takes over and the earlier
 });
 
 test('what a person writes while a stay changes hands reaches the conversation that stays', async t => {
-  const { stay, person } = kitchen(t);
+  const { stay, person, waiting, waitUntil, ws } = kitchen(t);
   await stay();
-  const waiting = stay({ round: '2', timeout: '20' });
-  await new Promise(resolve => setTimeout(resolve, 200));
+  const round = stay({ round: '2', timeout: '20' });
+  await waitUntil(() => waiting.size === 1);
   const taking = stay({}, { me: 'conversation-2' });
-  // The earlier round is still waiting, and may read the message first
-  await new Promise(resolve => setTimeout(resolve, 100));
+  // Wait until the new holder has recorded takeover on disk before the message arrives
+  await waitUntil(async () => (await readStay(ws, page.id))?.holder === 'conversation-2');
   person('who is there?');
-  const [told, stays] = await Promise.all([waiting, taking]);
+  const [told, stays] = await Promise.all([round, taking]);
   assert.deepEqual([texts(told), told.stay.reason], [[], 'taken-over']);
   assert.deepEqual([texts(stays), stays.stay.state], [['who is there?'], 'on']);
 });
@@ -194,7 +208,7 @@ test('the command each host is told to run fits what it allows', async t => {
 });
 
 test('the Stop hook sends the staying conversation back, twice in a row at most, and no other', async t => {
-  const { stay, ws, later } = kitchen(t);
+  const { stay, ws, later, waiting, waitUntil } = kitchen(t);
   const stop = (id: string, input: Record<string, unknown> = {}, harness = 'claude') => harnessHook(ws, 'stop', { harness }, { input: { session_id: id, ...input } }) as Promise<{ decision: string; reason: string } | undefined>;
   assert.equal(await stop('conversation-1'), undefined);
   await stay({ for: 'always' });
@@ -208,11 +222,11 @@ test('the Stop hook sends the staying conversation back, twice in a row at most,
   assert.equal((await stop('conversation-1'))?.decision, 'block', 'a round in between starts the count again');
   // A round waiting in the background is enough only where its exit wakes the conversation
   const record = await readStay(ws, page.id);
-  const waiting = stay({ round: '3', timeout: '2' });
-  await new Promise(resolve => setTimeout(resolve, 200));
+  const round = stay({ round: '3', timeout: '2' });
+  await waitUntil(() => waiting.size === 1);
   assert.equal(await holdTurn(ws, 'conversation-1', { host: 'claude-code' }), null);
   assert.match(await holdTurn(ws, 'conversation-1', { host: 'codex' }) ?? '', /still staying/u);
-  await waiting;
+  await round;
   assert.ok(record);
   await harnessHook(ws, 'session-end', { harness: 'claude' }, { input: { session_id: 'conversation-1' } });
   assert.equal(await readStay(ws, page.id), null, 'a conversation that ended stays nowhere');

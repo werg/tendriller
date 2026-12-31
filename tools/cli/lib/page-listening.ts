@@ -478,7 +478,7 @@ export async function listenToPage(
   workspace: Workspace,
   page: ListenPage,
   flags: Flags,
-  { signal, env = process.env, attach, ensure = ensureAgentRunning, sessionId = null, announce, ready, ended, keep: keepPlace = async write => { await write(); return true; } }: {
+  { signal, env = process.env, attach, ensure = ensureAgentRunning, sessionId = null, announce, ready, ended, rescanMs = 5_000, keep: keepPlace = async write => { await write(); return true; } }: {
     signal?: AbortSignal;
     env?: Record<string, string | undefined>;
     attach: ListenAttach;
@@ -489,6 +489,8 @@ export async function listenToPage(
     ready?: ((session: AttachedSession, options: { signal: AbortSignal }) => Promise<void>) | undefined;
     /** Asked after every read: whether nobody waits for this result any more. */
     ended?: (() => Promise<boolean>) | undefined;
+    /** Max ms between rescans while waiting on `session.changes` (default 5000 ms). */
+    rescanMs?: number | undefined;
     /** Keeps the place read up to, or answers false when somebody else listens now: then nothing counts as heard. */
     keep?: ((write: () => Promise<void>) => Promise<boolean>) | undefined;
   },
@@ -559,8 +561,8 @@ export async function listenToPage(
         ...(synced ? {} : { synced }),
         next: `${!synced ? 'The page\'s log did not answer just now, so this is only what had arrived here before. Check again.' : 'earlier' in before ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
       if (await ended?.()) return gone();
-      // Close the read/subscribe gap: read again after each change, and at least every five seconds
-      const rescan = AbortSignal.timeout(5_000);
+      // Close the read/subscribe gap: read again after each change, and at least every `rescanMs`
+      const rescan = AbortSignal.timeout(rescanMs);
       try { for await (const _ of session.changes({ signal: AbortSignal.any([lifetime, rescan]) })) break; }
       catch (error) { if (lifetime.aborted) lifetime.throwIfAborted(); if (!rescan.aborted) throw error; }
     }

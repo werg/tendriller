@@ -16,6 +16,7 @@
       "@tendriller/core/publication": ["./session/publication.ts"],
       "@tendriller/core/release-url": ["./session/release-url.ts"],
       "@tendriller/core/private-publication": ["./session/private-publication.ts"],
+      "@tendriller/core/private-publication-pure": ["./session/private-publication-pure.ts"],
       "@tendriller/core/broadcasts": ["./contract/broadcasts.ts"],
       "@tendriller/core/key-envelope": ["./contract/key-envelope.ts"],
       "@tendriller/core/page-export": ["./contract/page-export.ts"],

@@ -32,6 +32,7 @@ export interface BindingLike {
   readonly topic: string;
   readonly module: string;
   readonly imports: Readonly<Record<string, string>>;
+  readonly builtins?: Readonly<Record<string, string>>;
   readonly config?: unknown;
   readonly programHash: string;
 }
@@ -53,7 +54,7 @@ export async function bindingsBuiltins(bindings: Iterable<BindingLike>, read: (h
   let scanned = 0;
   for (const binding of bindings) {
     if (binding.topic.startsWith('$') || SKIPPED_TOPICS.has(binding.topic)) continue;
-    if (derives(binding)) found.add('chronolog:sqlite');
+    if (derives(binding) || (binding.builtins && Object.hasOwn(binding.builtins, 'chronolog:sqlite'))) found.add('chronolog:sqlite');
     if (found.has('chronolog:sqlite')) continue;
     const resolve = (spec: string) => CAS_REF_RE.test(spec) ? spec : Object.hasOwn(binding.imports, spec) ? binding.imports[spec]! : undefined;
     const queue = [binding.module], seen = new Set<string>();

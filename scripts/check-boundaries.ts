@@ -100,6 +100,7 @@ const portableAuthority = new Set([
 const portablePeerSession = new Set([
   '@chronolog/peer-session',
   '@chronolog/peer-session/kernel',
+  '@chronolog/peer-session/sandbox',
   '@chronolog/peer-session/log-service',
   '@chronolog/peer-session/mirror',
   '@chronolog/peer-session/sqlite-cas.wasm',
@@ -113,7 +114,7 @@ const quickJsInstall = new Set(['@chronolog/peer-session/kernel', '@chronolog/pe
 // (the Worker bundle may name no `node:` module, checked below).
 const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
 const isPortableOsModule = (input: string): boolean => /^node_modules\/@chronolog\/wasm-os\/(?:src|dist)\/(?:[^/]+\/)*[^/]+\.m?js$/.test(input);
-const isPortablePeerSessionArtifact = (input: string): boolean => /^node_modules\/@chronolog\/peer-session\/(?:(?:canonical|index|kernel|log-service|mirror|rules|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|quickjs|mldsa65|rights|state-tree)\.wasm)$/.test(input);
+const isPortablePeerSessionArtifact = (input: string): boolean => /^node_modules\/@chronolog\/peer-session\/(?:(?:canonical|index|kernel|log-service|mirror|rules|sandbox|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|quickjs|mldsa65|rights|state-tree)\.wasm)$/.test(input);
 // Anthropic's official JS SDK places its client-side tool-runner helpers under `lib/tools/` and `tools/`.
 const isAnthropicSdkTools = (input: string): boolean => /^node_modules\/@anthropic-ai\/sdk\/(?:lib\/)?tools\//.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) {

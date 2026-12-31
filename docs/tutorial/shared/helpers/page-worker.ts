@@ -17,7 +17,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import type { SettlementPolicy } from '@chronolog/peer-session/log-service';
 import type { ApplicationDefinition, LogBranch } from '@chronolog/peer-session';
-import type { QuickJsSandbox } from '@chronolog/peer-session/kernel';
+import type { QuickJsSandbox } from '@chronolog/peer-session/sandbox';
 import { serveBrowserOwner, TAB_OWNER_PROTOCOL } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import type { OpenedLogPage, OpenLogPageOptions, PageLogInfo } from '@tendriller/core/log-page';
@@ -316,7 +316,7 @@ provideQuickJsWasm(quickJsWasm);
 // Precompile ML-DSA-65 WASM eagerly alongside QuickJS so log open never stalls on crypto init.
 let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
 // Lazily load QuickJsSandbox only when a page Worker extension actually requests `ctx.sandbox`.
-const sandboxModule = loadedOnce(() => import('@chronolog/peer-session/kernel'));
+const sandboxModule = loadedOnce(() => import('@chronolog/peer-session/sandbox'));
 // A failure here is met again, and tried again, by the first reducer call
 if (!REDUCER_WORKER && IN_WORKER_SCOPE) {
   void quickJsWasm().catch(() => {});
@@ -339,6 +339,20 @@ const SQLITE_HINT_KEY = 'tendriller/uses-sqlite';
 let prewarmedSqliteWasm: Promise<WebAssembly.Module> | null = null;
 let sqliteHintStore: { put?: (key: string, value: Uint8Array) => Promise<void> } | null = null;
 
+let sqliteWasmBytes: Uint8Array | null = null;
+async function loadSqliteWasmBytes(): Promise<Uint8Array | null> {
+  if (sqliteWasmBytes !== null) return sqliteWasmBytes;
+  const href = resolveRuntimeUrl(sqliteWasmUrl as unknown as string);
+  try {
+    const res = await fetch(href);
+    if (!res.ok) return null;
+    sqliteWasmBytes = new Uint8Array(await res.arrayBuffer());
+    return sqliteWasmBytes;
+  } catch {
+    return null;
+  }
+}
+
 async function loadSqliteWasm(context: Parameters<typeof fetchWasmModule>[1]): Promise<WebAssembly.Module> {
   if (prewarmedSqliteWasm) {
     try { return await prewarmedSqliteWasm; } catch { prewarmedSqliteWasm = null; }
@@ -351,7 +365,7 @@ async function loadSqliteWasm(context: Parameters<typeof fetchWasmModule>[1]): P
     void sqliteHintStore?.put?.(SQLITE_HINT_KEY, new Uint8Array([1])).catch(() => {});
     return cached;
   }
-  const mod = await span('worker:sqlite-fetch', () => fetchWasmModule(href, context));
+  const mod = await span('worker:sqlite-fetch', () => fetchWasmModule(href, context, fetch, bytes => { sqliteWasmBytes = bytes; }));
   void sqliteHintStore?.put?.(SQLITE_HINT_KEY, new Uint8Array([1])).catch(() => {});
   return mod;
 }
@@ -374,7 +388,7 @@ function prewarmSqliteIfHinted(): void {
  */
 let builtinRuntime: ReturnType<typeof createBuiltinRuntime> | null = null;
 const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
-  providers: [sqliteProvider({ load: loadSqliteWasm })],
+  providers: [sqliteProvider({ load: loadSqliteWasm, bytes: loadSqliteWasmBytes })],
   // No prefetch under data saver or on a 2G link (Chronolog's default reads only `saveData`)
   saveData: () => savesData(),
 }));
@@ -383,9 +397,10 @@ const workerBuiltins = () => (builtinRuntime ??= createBuiltinRuntime({
  * The Worker's run lane, shared by every session it opens: a one-shot run that a write or preview
  * prepares with an AbortSignal (Interrupt, closing a window) runs on a nested Worker of this script
  * (`chronolog-reducer:run`), which an abort terminates at once. It starts no Worker until such a run.
+ * Keep the idle Worker warm for 5 minutes so repeated `cc`/`node`/`python3` runs keep compiled modules.
  */
 let runLane: ReturnType<typeof createBrowserWasiRunLane> | null = null;
-const workerRunLane = () => (runLane ??= createBrowserWasiRunLane());
+const workerRunLane = () => (runLane ??= createBrowserWasiRunLane({ idleMs: 300_000 }));
 
 const LAZY_SANDBOX_METHODS = Object.freeze([
   'sandbox.warm', 'sandbox.abort', 'sandbox.submit', 'sandbox.simulate',
@@ -495,6 +510,14 @@ function lazyOsTools(app: App, cfg: OsToolsConfig | null = null) {
         const { prefetchOsProcess } = await loadOs();
         return prefetchOsProcess(app, request);
       },
+      async 'os.prefetchNode'(request: { osTopic?: string; priority?: string } = {}) {
+        const mod = await loadOs() as OsBrowser & { prefetchOsNode?: (a: typeof app, opts?: { osTopic?: string; priority?: string }) => Promise<{ queued: number }> };
+        if (typeof mod.prefetchOsNode !== 'function') return { queued: 0 };
+        return mod.prefetchOsNode(app, {
+          osTopic: request.osTopic ?? discoverOsTopic(),
+          priority: request.priority ?? 'idle',
+        });
+      },
       async 'os.installWasiTool'(request: Partial<Parameters<OsBrowser['installWasiToolPackage']>[1]> & { osTopic?: string } = {}) {
         const { installWasiToolPackage } = await loadOs();
         const osTopic = request.osTopic ?? discoverOsTopic();
@@ -505,6 +528,7 @@ function lazyOsTools(app: App, cfg: OsToolsConfig | null = null) {
     access: {
       'os.prefetchShell': 'read' as const,
       'os.prefetchProcess': 'read' as const,
+      'os.prefetchNode': 'read' as const,
       'os.installWasiTool': 'admin' as const,
     },
   };
@@ -608,7 +632,6 @@ export function servePageWorker({
           });
           void quickJsWasm().catch(() => {});
           mldsaWasmPromise ??= span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
-          void sandboxModule().catch(() => {});
           // Do NOT block `openLogPage` (`pageInfo`, `attest`, `selfAdmit`, `boot`) on QuickJS
           // module/WASM downloads: only await IndexedDB + ML-DSA while QuickJS streams & compiles
           // in the background behind `createLazySandbox`.

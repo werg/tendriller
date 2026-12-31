@@ -390,6 +390,7 @@ export async function buildPublicArtifacts() {
       './publication': { types: './session/publication.d.mts', default: './session/publication.mjs' },
       './release-url': './session/release-url.mjs',
       './private-publication': { types: './session/private-publication.d.mts', default: './session/private-publication.mjs' },
+      './private-publication-pure': { types: './session/private-publication-pure.d.mts', default: './session/private-publication-pure.mjs' },
       './broadcasts': { types: './broadcasts.d.mts', default: './broadcasts.mjs' },
       './key-envelope': { types: './key-envelope.d.mts', default: './key-envelope.mjs' },
       './page-template': { types: './page-template.d.mts', default: './page-template.mjs' },
@@ -1301,10 +1302,10 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
         .map(name => join(release, 'wasm', name)),
     ]);
   }
-  // Besides what the Worker imports: its files above, and what each open asks for next
-  const openedNext = allSharedChunks.filter(path => /^chunks\/(?:tree-wasm|rtc-connections)-/u.test(path)).map(grouped.pathOf);
+  // Besides what the Worker imports: its prewarm groups alone (defer tree-wasm and rtc-connections
+  // to on-demand dynamic loads so initial Worker boot stays slim).
   return pageBootFiles(sdkOut, {
-    ahead: [...workerPrewarmGroups, ...openedNext],
+    ahead: [...workerPrewarmGroups],
     app: appEntries(join(root, 'docs/tutorial/templates'), 'notes'),
   });
 }
@@ -1338,7 +1339,12 @@ function writeOneByteScript(path: string): void {
 }
 
 async function buildEngine(): Promise<void> {
-  mkdirSync(join(dist, 'engine'), { recursive: true });
+  const engineDir = join(dist, 'engine');
+  mkdirSync(engineDir, { recursive: true });
+  // Remove stale hashed .wasm files from earlier builds so dist/engine stays clean and single-copy
+  for (const name of readdirSync(engineDir)) {
+    if (name.endsWith('.wasm')) rmSync(join(engineDir, name), { force: true });
+  }
   // The engine binds the exact Chronolog session package its Worker is compiled from.
   const sessionRoot = join(root, 'node_modules/@chronolog/peer-session');
   const sessionSnapshot = () => {
@@ -1366,6 +1372,7 @@ async function buildEngine(): Promise<void> {
   const wasmBundlePlugin = createWorkerdWasmPlugin({
     outDir: join(dist, 'engine'),
     rootDir: root,
+    omitEmbeddedWasm: ['wasm-native', 'tree', 'rights'],
     onAsset: (name: string, source: string) => {
       wasmAssets.add(name);
       wasmSources.set(name, source);

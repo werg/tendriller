@@ -7,7 +7,7 @@
 // file's SHA-256 (epoch keys never leave the Worker); this loader mounts
 // them in the Service Worker at `/_tendril/private/<treeRoot>/*` (a Blob URL fallback on a cold
 // first visit), hydrates the private HTML, CSS and params, and runs the private application.
-import { isReleasesTopic, resolveEncryptedBranch } from '@tendriller/core/private-publication';
+import { isReleasesTopic, resolveEncryptedBranch } from '@tendriller/core/private-publication-pure';
 import { browserProfileId } from './browser-profile.ts';
 import { openPageStorage } from './page-storage.ts';
 import { waitingApprovalWords } from './approval-words.ts';
