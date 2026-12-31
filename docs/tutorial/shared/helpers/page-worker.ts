@@ -17,7 +17,7 @@ import {
 } from '@chronolog/peer-session/log-service';
 import type { SettlementPolicy } from '@chronolog/peer-session/log-service';
 import type { ApplicationDefinition, LogBranch } from '@chronolog/peer-session';
-import type { QuickJsSandbox } from '@chronolog/peer-session/sandbox';
+import type { QuickJsSandbox } from '@chronolog/peer-session/kernel';
 import { serveBrowserOwner, TAB_OWNER_PROTOCOL } from '@tendriller/core/worker-owner';
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import type { OpenedLogPage, OpenLogPageOptions, PageLogInfo } from '@tendriller/core/log-page';
@@ -315,12 +315,11 @@ const quickJsWasm = loadedOnce(() => span('worker:quickjs-compile', () => compil
 provideQuickJsWasm(quickJsWasm);
 // Precompile ML-DSA-65 WASM eagerly alongside QuickJS so log open never stalls on crypto init.
 let mldsaWasmPromise = (REDUCER_WORKER || !IN_WORKER_SCOPE) ? null : span('worker:mldsa-compile', () => preloadMLDSA65().catch(() => {}));
-// Eagerly start loading QuickJsSandbox in the background without blocking openLogPage/boot.
-const sandboxModule = loadedOnce(() => import('@chronolog/peer-session/sandbox'));
+// Lazily load QuickJsSandbox only when a page Worker extension actually requests `ctx.sandbox`.
+const sandboxModule = loadedOnce(() => import('@chronolog/peer-session/kernel'));
 // A failure here is met again, and tried again, by the first reducer call
 if (!REDUCER_WORKER && IN_WORKER_SCOPE) {
   void quickJsWasm().catch(() => {});
-  void sandboxModule().catch(() => {});
 }
 
 const LAZY_FORK_ACCESS = Object.freeze({

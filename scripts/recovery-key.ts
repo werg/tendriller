@@ -43,7 +43,7 @@ export function recoveryKey(file: string, create: boolean = false): RecoveryKeyH
           typeof body.topic !== 'string' || !/^(source|repo\.[a-z][a-z0-9-]{0,47})$/u.test(body.topic) ||
           ![body.log, body.revision, body.owner, body.server, body.recovery].every(digest) ||
           body.previous !== fingerprint(publicKey) || new Set([body.previous, body.owner, body.server, body.recovery]).size !== 4 ||
-          message !== 'chronolog/source/recover/v1:' + fingerprint(canonicalJson(body))) {
+          message !== 'chronolog/source/recover/v1:' + fingerprint(canonicalJson({ ...body }))) {
         throw Error('Invalid recovery request or wrong offline key.');
       }
       return message;

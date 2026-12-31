@@ -343,7 +343,7 @@ test('desktop HTTP listeners match device-key processes when signed in with an a
   egress.setOwner('acc_signed_in_user');
   egress.setTrees({
     'proc-tree/npm-1': {
-      'npm-1': { pid: 'npm-1', owner: deviceKey, ownerKey: deviceKey, exchanges: [{ id: 1, url: 'https://registry.npmjs.org/lodash' }], status: 'waiting' },
+      'npm-1': { pid: 'npm-1', owner: deviceKey, ownerKey: deviceKey, exchanges: [{ id: 1, digest: '0'.repeat(64), method: 'GET', url: 'https://registry.npmjs.org/lodash', headers: [], body: null, n: 0, got: 0, taken: 0 }], status: 'waiting' },
     },
   });
   egress.stop();
