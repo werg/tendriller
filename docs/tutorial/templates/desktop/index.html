@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-os-mode="private">
+<html lang="en" data-os-mode="private" data-engine-gate="pending">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
@@ -69,6 +69,8 @@
 
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
+    :root[data-engine-gate="pending"] #computer-section,
+    :root[data-engine-gate="blocked"] #computer-section { display: none !important; }
     html, body {
       margin: 0; min-height: 100%;
       background: var(--paper); color: var(--ink);
@@ -2145,7 +2147,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
 }
   </style>
 <style>
-</style></head>
+</style><noscript><style>:root[data-engine-gate="pending"] #computer-section{display:block!important}</style></noscript></head>
 <body>
   <div id="computer-section" aria-label="Chronolog OS">
     <div id="computer-chassis">
