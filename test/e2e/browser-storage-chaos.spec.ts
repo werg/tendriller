@@ -10,7 +10,7 @@ let cachedLogBundle: string | null = null;
 async function buildLogBundle(): Promise<string> {
   cachedLogBundle ??= (await build({
     stdin: {
-      contents: `import * as log from '@chronolog/peer-session/log-service'; window.__log = log; window.__logReady = true;`,
+      contents: `import * as log from '@chronolog/peer-session/log-service'; import { preloadMLDSA65, preloadRights, preloadStateTree } from '@chronolog/peer-session'; window.__log = log; Promise.all([preloadMLDSA65(), preloadStateTree(), preloadRights()]).then(() => { window.__logReady = true; });`,
       resolveDir: process.cwd(),
       loader: 'js',
     },
