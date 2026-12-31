@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
+import { tempDir } from './helpers/temp-dir.ts';
 
 import {
   createProgramStatusStore,
@@ -150,9 +150,9 @@ describe('CLI & MCP Agentic DX: QR, Config Cascade, Skills, API Introspect, OSC 
     assert.ok(rendered.includes('▀') || rendered.includes('▄') || rendered.includes('█'));
   });
 
-  it('resolves hierarchical config cascade with override, disable (null), and provenance', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tendril-cfg-'));
-    try {
+  it('resolves hierarchical config cascade with override, disable (null), and provenance', async (t) => {
+    const dir = tempDir(t, 'tendril-cfg-');
+    {
       const xdg = join(dir, 'xdg');
       const repo = join(dir, 'repo');
       mkdirSync(repo, { recursive: true });
@@ -174,14 +174,12 @@ describe('CLI & MCP Agentic DX: QR, Config Cascade, Skills, API Introspect, OSC 
       await unsetConfigValue('defaultTemplate', { scope: 'local', cwd: repo, env });
       const afterUnset = resolveConfigCascade({ cwd: repo, env });
       assert.equal(afterUnset.effective.defaultTemplate, 'code-review');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  it('manages multi-harness skills safely (setup, status, foreign guard, remove, show)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tendril-skill-'));
-    try {
+  it('manages multi-harness skills safely (setup, status, foreign guard, remove, show)', async (t) => {
+    const dir = tempDir(t, 'tendril-skill-');
+    {
       const home = join(dir, 'home');
       const repo = join(dir, 'repo');
       mkdirSync(join(home, '.claude'), { recursive: true });
@@ -213,8 +211,6 @@ describe('CLI & MCP Agentic DX: QR, Config Cascade, Skills, API Introspect, OSC 
       const afterRemove = await getSkillStatuses({ agent: 'codex' }, { cwd: repo, env, homeDir: home });
       assert.equal(afterRemove.harnesses.find(h => h.id === 'codex')?.hooksStatus, 'missing');
       assert.ok(renderSkillGuide('api').includes('tendril api'));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -245,9 +241,9 @@ describe('CLI & MCP Agentic DX: QR, Config Cascade, Skills, API Introspect, OSC 
     );
   });
 
-  it('scaffolds, documents, and validates composable repo tools (catching syntax errors before apply)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tendril-tool-'));
-    try {
+  it('scaffolds, documents, and validates composable repo tools (catching syntax errors before apply)', async (t) => {
+    const dir = tempDir(t, 'tendril-tool-');
+    {
       const scaffolded = await scaffoldRepoTool(dir, 'bench-view', {
         title: 'Benchmark Viewer',
         withReducer: true,
@@ -271,8 +267,6 @@ describe('CLI & MCP Agentic DX: QR, Config Cascade, Skills, API Introspect, OSC 
       const badCheck = await validateRepoTools(dir, ['bench-view']);
       assert.equal(badCheck.ok, false);
       assert.ok(badCheck.errors.some(e => e.file.includes('view.mjs')));
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
     }
   });
 
