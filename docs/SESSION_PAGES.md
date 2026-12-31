@@ -265,6 +265,14 @@ member that is **not an agent** may decide an approval or question: the reducer 
 The first decision in canonical order wins; a later one is rejected, not merged. A decision
 and the chat message that tells the agent about it are one operation.
 
+**Trust boundary for session page members:** Session hooks (`tendril session hook`) and
+`tendril session wait` pass messages from **members of this page** into the running agent
+session as requests, labelled with each sender's name (or handle / key alias) and page role
+(`owner`, `admin`, `writer`, etc.). Because any admitted writer on a session page can issue
+requests to the agent, **invite only trusted people** to a session page (or give observers
+read-only access). When multiple members send conflicting requests, the agent sees who asked
+for what and should clarify before acting.
+
 High-frequency numbers are not heartbeats: `metrics.push` batches, and presence ("Agent
 listening") is an ephemeral signal sent only by an actual waiter, never a durable record.
 

@@ -194,8 +194,8 @@ host capabilities and permissions, not the product name alone:
 | Codex | [Codex App Server bridge](#codex-mechanisms-and-the-supplied-conversation-bridge) for a supported existing-thread API; otherwise [portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) where the installed harness supports them. |
 | Claude Code | [Portable hooks and waiter](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session); re-arm the waiter only while the intended session is open. |
 | Antigravity | [Antigravity integration](ANTIGRAVITY_INTEGRATION.md) for `agentapi` or the supported non-daemon wait path. |
-| Claude Duet and other Claude cloud sessions | [Claude Duet](#claude-duet): `tendril session start <slug>` sets the page up, and `tendril listen <slug>` takes it up again in a new container. For the wait between turns, the hosted MCP connector, added once, with `wait_for_messages({ "page": "<page id>" })` on any page the account owns. It returns a long-lived MCP task where the session offers tasks and long-polls everywhere else. |
-| ChatGPT Dot | [Bounded scheduled listener](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) when authorized and no qualified native wake exists; otherwise on-demand catch-up if background delivery is unavailable. |
+| Claude Duet and other Claude cloud sessions | [Claude Duet](#claude-duet): cloud containers pause and are reclaimed between turns (no persistent background process). Use `tendril session start <slug>` / `tendril listen <slug>` (uses the service-host fallback when `*.tendriller.site` is refused by the egress proxy) or the hosted MCP connector (`https://tendriller.dev/mcp`, pull-only catch-up or `wait_for_messages({ "page": "<page id>" })` without `timeoutSeconds`). Optional bounded scheduled routine (at most hourly while scheduled tasks are enabled). Single idle wake observed once (2026-12-29); **not yet qualified** (no two-request rehearsal recorded). |
+| ChatGPT Dot | [Bounded scheduled listener](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) when authorized and no qualified native wake exists; otherwise on-demand catch-up if background delivery is unavailable. Keep connect/read distinct from unattended delivery and [gate unattended Dot delivery](#gating-unattended-chatgpt-dot-delivery) on a fresh-setup two-request and restart rehearsal. |
 | Pull-only ChatGPT or other MCP hosts | [MCP agent guide](MCP_AGENT_GUIDE.md): use authorized `tendril data events`, `tendril chat read`, or **Handle in this chat** where available during a host- or user-started turn. |
 | Standalone or unlisted harnesses (such as OpenClaw, Hermes, or Meta Muse) | Check the installed harness's own integration guide. Use a [supervised request worker](AGENT_REQUESTS.md#6-run-a-supervised-worker-with-a-handled-checkpoint) if it can run one, and an existing-thread bridge only if it exposes a supported, verifiable host API. Otherwise use authorized on-demand reads. Do not install another harness's hooks. |
 
@@ -208,12 +208,13 @@ response's `conversationGuide` points here on the selected service origin.
 
 | Actual host capability | Route | Same-conversation claim |
 | --- | --- | --- |
-| A ChatGPT Dot has an authorized scheduler and retained Linux workspace, but no qualified native wake | Use the [scheduled listener fallback](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) for the approved private conversation and app | The schedule starts the turn; the listener may return early within it. No push between turns |
+| Claude Duet / Claude cloud session (ephemeral container reclaimed after inactivity; allowlist egress proxy that may refuse `*.tendriller.site`; optional hosted MCP connector at `/mcp` and/or at-most-hourly scheduled routine) | On-demand catch-up (`tendril listen <slug> --timeout 0` with CLI egress to the service host, or Hosted MCP `tendril data events` / `tendril chat read` inside the Durable Object without needing `*.tendriller.site`); optional `tendril listen <slug> --stay` while the turn remains open; optional bounded scheduled routine (at most hourly, only while scheduled tasks are enabled); or Hosted MCP `wait_for_messages({ "page": "<page id>" })` (without `timeoutSeconds`) where the host offers MCP tasks | **Unqualified for live idle wake:** one single-request MCP-task wake was observed on 2026-12-29 (after 85 quiet minutes, within 34 s), but a [two-request same-conversation rehearsal](#two-request-same-conversation-rehearsal) has not been recorded. Without a connector task, receipt is live only while staying in an active turn, bounded-scheduled (at most hourly), or on-demand; see [Claude Duet](#claude-duet) |
+| A ChatGPT Dot has an authorized scheduler and retained Linux workspace, but no qualified native wake | Use the [scheduled listener fallback](CHATGPT_INTEGRATION.md#scheduled-listener-for-dots) for the approved private conversation and app | The schedule starts the turn; the listener may return early within it. No push between turns; connect/read does not qualify unattended delivery until the [Dot rehearsal gate](#gating-unattended-chatgpt-dot-delivery) passes |
 | ChatGPT or another MCP host with the Tendriller connection | Call `tendril data events` and `tendril chat read` during a turn the user or host starts, retaining each page's cursor; `open_tendriller_inbox` offers a **Handle in this chat** button where MCP Apps are supported. Where the service offers MCP Events, a client with webhook support (ChatGPT) can also [subscribe to page messages](CHATGPT_INTEGRATION.md#wake-chatgpt-when-someone-writes) | No unattended wake established until two messages have started two turns in the subscribed chat |
 | Codex exposes App Server steering, the documented `codex queue` command and the intended thread on its daemon | Use the bundled multi-page bridge with the exact thread UUID and explicit remote endpoint | Steer an observed active turn; queue idle work; qualify both active injection and repeated same-thread execution as below |
 | Antigravity (`agy` CLI or Antigravity App) exposes `agentapi` (`get-conversation-metadata` / `send-message`) and the intended conversation UUID | Use `consumers/antigravity-bridge.mjs --mode agentapi` (or an Antigravity App Sidecar for restart persistence) with exact conversation UUID and workspace verification | Delivers `MESSAGE_PRIORITY_HIGH` messages to active and idle turns while the Antigravity Language Server stays alive; qualify repeated same-thread execution as below |
 | Antigravity exposes reactive background-task wakeup (`run_command`, `IsDaemon: false`) without `agentapi` | Use `consumers/antigravity-bridge.mjs --mode wait` as a non-daemon task and re-arm after each handled wake | Wakes the calling conversation once per armed run while the session remains open; not restart-persistent |
-| Claude Code, Codex (0.172+), or Antigravity (1.5+) with portable repo hooks (`tendril session install --harness all --portable`) | `UserPromptSubmit`/`PostToolUse` (Claude & Codex) or `PreInvocation` (Antigravity) add new page messages to the turn context, `Stop` continues the turn once for messages that arrived during it, and a non-daemon background `tendril session wait` wakes an idle session (re-arm after each message); see [Session pages](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session) | Active-turn, turn-end, and on-demand daemon lifecycle verified live across installed Claude Code, Codex, and Antigravity; idle wake holds only while the session is open and a waiter is armed |
+| Claude Code, Codex (0.172+), or Antigravity (1.5+) with portable repo hooks (`tendril session install --harness all --portable`) | `UserPromptSubmit`/`PostToolUse` (Claude & Codex) or `PreInvocation` (Antigravity) add new page messages to the turn context (with each sender's name and role), `Stop` continues the turn once for messages that arrived during it, and a non-daemon background `tendril session wait` wakes an idle session (re-arm after each message); see [Session pages](SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session). Messages from admitted members of a session page are treated as requests to the agent, so invite only trusted people | Active-turn, turn-end, and on-demand daemon lifecycle verified live across installed Claude Code, Codex, and Antigravity; idle wake holds only while the session is open and a waiter is armed |
 | A host exposes another existing-thread execution API | A supervised receiver admits work to that exact thread and waits for the resulting turn/outcome | Qualify thread identity, concurrent-turn policy and restart handling before selecting this route |
 | Only `tendril watch`, `events`, or a one-shot terminal waiter is running | Observe or replay retained application events for a real worker | No conversation admission mechanism established |
 | An independently published Workspace Agent or another worker owns its execution loop | Route work to that separately identified worker with the owner's chosen policy | Does not establish continuation of an existing Codex/ChatGPT thread |
@@ -316,16 +317,17 @@ the agent program refuses to keep its keys and socket there, and page creation s
 
 | Route | Needs | What it gives |
 | --- | --- | --- |
-| Connector, a page the account owns and this connection does not take part in | The connector's grant with `tendrils:list` and `applications:read` | `wait_for_messages({ page })` reports that a person wrote, never what. The workspace that made the page reads and answers it |
-| Connector, page connected by its owner | Also the owner's one-time connect at `/connections`, and a page with the agent pipe (`agentFeed`, `agentMessage`) | The wait and the full conversation, read and answered through the connection without a workspace. The service then holds a key for that page |
-| CLI in the container | The service host in the environment's network settings | Creating, publishing, reading, answering and hearing the page while the thread is active. With `--stay` it stays active |
-| A scheduled task | The person's agreement to the schedule | A new or resumed turn at most hourly, which can catch up on demand |
+| Connector, a page the account owns and this connection does not take part in | The connector's grant with `tendrils:list` and `applications:read` (no `*.tendriller.site` egress needed) | `wait_for_messages({ page })` reports that a person wrote, never what (returns an MCP task when offered; pull-only long-poll otherwise). The workspace that made the page reads and answers it |
+| Connector, page connected by its owner | Also the owner's one-time connect at `/connections`, and an existing page log with the agent pipe (`agentFeed`, `agentMessage`) — runs inside the Durable Object with no `*.tendriller.site` egress | Pull-only catch-up (`tendril data events`, `tendril chat read`), `wait_for_messages`, and full replies through the connection without a workspace. The service then holds a key for that page |
+| CLI in the container (`tendril session start`, `tendril listen`, `tendril hub`) | Egress to the service host (`tendriller.dev`; when `*.tendriller.site` is refused by the egress proxy, the CLI uses the [service route](#when-the-page-host-is-out-of-reach) automatically) | Creating, publishing, reading, answering and hearing the page while the thread is active. With `--stay` it stays active while the turn stays open |
+| A scheduled task / routine | The person's agreement and scheduled tasks enabled in Duet | A bounded new or resumed turn at most hourly, which can catch up on demand (`tendril listen <slug> --timeout 0` or Hosted MCP) |
 
 ### What was observed in Claude Duet
 
-Tests in this repository cover the command, a page taken up in a second container, the
-listener, the route through the service and the connector's wait. Whether a finished wait starts
-an idle thread depends on the host. It did in one live test, on December 29, 2026:
+**Qualification status: observed once, not yet qualified.** Tests in this repository cover the
+command, a page taken up in a second container, the listener, the route through the service
+and the connector's wait. Whether a finished wait starts an idle thread depends on the host.
+It did in one live test, on December 29, 2026:
 
 | | |
 | --- | --- |
@@ -334,11 +336,14 @@ an idle thread depends on the host. It did in one live test, on December 29, 202
 | The message | The page's owner wrote in the page's chat at 16:01:03 UTC |
 | The wake | The task's result started a new turn in the same thread, whose first command ran at 16:01:37 UTC, so at most 34 seconds later |
 
-**Not tested:** a second wake in the same thread, which
-[the rehearsal](#two-request-same-conversation-rehearsal) also asks for, and a longer quiet spell. Anthropic
-documents the behavior for its cloud sessions with claude.ai connectors, with a tracking limit of seven days,
-and its changelog names places where tasks do not work. So tell the person that they can also write to you in
-the chat. Without the connector or a task, report receipt as live while you stay on the page and on demand after that.
+**Not tested (remains unqualified):** a second wake in the same thread (re-arming after the first
+wake), which [the rehearsal](#two-request-same-conversation-rehearsal) requires before calling idle
+wake qualified, and a longer quiet spell. Anthropic documents the behavior for its cloud sessions
+with claude.ai connectors, with a tracking limit of seven days, and its changelog names places
+where tasks do not work. So keep Claude Duet idle wake reported as **unqualified (observed once)**,
+tell the person that they can also write to you in the chat, and without the connector or a task
+report receipt as live while you stay on the page, bounded-scheduled (at most hourly), or on-demand
+catch-up after that.
 
 ## Codex mechanisms and the supplied conversation bridge
 
@@ -789,6 +794,45 @@ If step 2, 3 or 4 cannot run in the actual host, report **same-conversation wake
 qualified**, with the exact missing mechanism or observed refusal. The page,
 on-demand tools and runnable worker can still be verified independently. Do not
 record a simulated turn or an accepted steer/queue as a successful conversation test.
+
+### Gating unattended ChatGPT Dot delivery
+
+An authenticated read, a pending message returned during an active turn, or a
+process exit is **not** evidence that ChatGPT Dot can start a new turn in the
+intended conversation. CLI status, setup diagnostics, and docs therefore keep
+**connect/read** separate from **unattended delivery**, and never report
+unattended Dot delivery as qualified until a fresh-setup rehearsal has passed:
+
+1. **Separate the four setup stages in status and errors.** Track
+   `browserAuthorization`, `accountAccess`, `pageGrant`, and
+   `conversationDelivery` independently (`assessDotDeliveryStages` in
+   `tools/cli/lib/conversation-delivery.ts`). When one stage fails, emit only
+   that stage's concrete `nextAction` instead of asking to re-authorize an
+   already-completed stage (for example, a missing page grant must never ask
+   for browser sign-in or account linking again).
+2. **Pass the two-request same-conversation rehearsal.** Complete one Dot turn,
+   send request A from the page while idle, verify it opens the intended
+   conversation without a manual ChatGPT message, re-arm, and repeat with
+   request B in the same conversation without replaying A.
+3. **Pass crash/restart recovery and transient-fault checks.** Interrupt the
+   receiver **after** reading a request and **before** recording its handled
+   checkpoint, restart it with the same page identity and checkpoint, and
+   confirm the exact same request identity is recovered with **zero duplicate
+   replies**. Also exercise an unavailable page owner
+   (`INBOX_IDENTITY_UNAVAILABLE`), an ordinary idle timeout (empty window with
+   no invented acknowledgement), and the subsequent successful reconnect.
+4. **Record structured stage timings and enforce private-payload isolation.**
+   Capture `pageStorageMs`, `receiverReadMs`, `hostAdmissionMs`, and
+   `responseMs` for both requests. On private pages, message text stays inside
+   the authorized participant and must never be printed to receiver stdout,
+   stderr, checkpoints, admission notices, or unrelated service logs.
+
+See [Release rehearsal for unattended Dot delivery](CHATGPT_INTEGRATION.md#release-rehearsal-for-unattended-dot-delivery)
+for the live operator checklist. The repository process gate
+(`scripts/test/dot-scheduled-rehearsal.test.ts`) exercises the real scheduled
+wrapper, crash recovery, unavailable owner, idle timeout, timings, privacy
+boundary, and two-request accounting against local fixtures; live Dot
+qualification still requires passing the rehearsal in the actual target host.
 
 ## Show delivery failures where they matter
 

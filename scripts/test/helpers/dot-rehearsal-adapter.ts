@@ -4,9 +4,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { acknowledge, readOwnerInbox } from '../../../docs/tutorial/consumers/owner-chat-inbox.ts';
 import { fake } from './fake.ts';
 
+interface ProjectionMessage {
+  operationId: string;
+  channel: string;
+  author: string;
+  text: string;
+  storedAtMs?: number;
+}
+
 interface Projection {
-  messages: unknown;
+  messages: ProjectionMessage[];
   ownerAvailable?: boolean;
+  pageId?: string;
 }
 
 type InboxParams = Parameters<typeof readOwnerInbox>[0];
@@ -18,11 +27,13 @@ type InboxMode = InboxParams['mode'];
 const [mode, arg] = process.argv.slice(2);
 const checkpoint = join(process.cwd(), 'checkpoint');
 const projection = (): Promise<Projection> => readFile('projection.json', 'utf8').then(text => JSON.parse(text) as Projection);
+const includeTimings = process.env.TENDRIL_REHEARSAL_TIMINGS === '1';
+const waitCapMs = Number(process.env.TENDRIL_REHEARSAL_WAIT_MS ?? 100);
 
 const session = {
   async sync(): Promise<void> {},
   async caughtUp(): Promise<void> {},
-  async query(topic: string): Promise<{ value: { messages: unknown } }> {
+  async query(topic: string): Promise<{ value: { messages: ProjectionMessage[] } }> {
     if (topic !== 'agentFeed') throw Error('Unexpected query');
     return { value: { messages: (await projection()).messages } };
   },
@@ -39,14 +50,16 @@ const session = {
 
 const workspace = fake<InboxWorkspace>({
   async pageContext() {
+    const current = await projection();
+    const pageId = current.pageId ?? 'page';
     return {
-      page: { id: 'page', applicationId: 'app', slug: 'test-page' },
+      page: { id: pageId, applicationId: 'app', slug: 'test-page' },
       host: {
         async request() {
           if (!(await projection()).ownerAvailable) {
             throw Object.assign(Error('owner unavailable'), { code: 'INBOX_IDENTITY_UNAVAILABLE' });
           }
-          return { id: 'page', owner_account_id: 'owner' };
+          return { id: pageId, owner_account_id: 'owner' };
         },
       },
     };
@@ -59,16 +72,33 @@ try {
     acknowledge(checkpoint, arg);
   } else {
     const limit = Number(process.env.TENDRIL_LISTENER_DEADLINE_EPOCH) * 1000;
+    const readStartedAtMs = Date.now();
     const value = await readOwnerInbox({
       workspace,
       page: 'page',
       checkpoint,
       mode: (mode === 'crash-after-read' ? 'check' : mode) as InboxMode,
-      waitMs: mode === 'wait' ? Math.min(Number(arg) * 1000, 100) : 0,
+      waitMs: mode === 'wait' ? Math.min(Number(arg) * 1000, waitCapMs) : 0,
       ...(limit > 0 ? { deadline: limit } : {}),
       trace: (phase: string) => console.error(phase),
     });
-    console.log(JSON.stringify(value));
+    const readCompletedAtMs = Date.now();
+    if (includeTimings && 'new' in value) {
+      const current = await projection();
+      const latestStoredAtMs = current.messages.reduce(
+        (max, item) => (typeof item.storedAtMs === 'number' && item.storedAtMs > max ? item.storedAtMs : max),
+        readStartedAtMs,
+      );
+      console.log(JSON.stringify({
+        ...value,
+        timings: {
+          pageStorageMs: Math.max(0, latestStoredAtMs - readStartedAtMs),
+          receiverReadMs: Math.max(0, readCompletedAtMs - readStartedAtMs),
+        },
+      }));
+    } else {
+      console.log(JSON.stringify(value));
+    }
     if (mode === 'crash-after-read') await delay(30_000);
   }
 } catch (error) {

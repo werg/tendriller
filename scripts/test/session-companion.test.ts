@@ -219,3 +219,53 @@ test('burn-down follows created, done and removed tasks', () => {
     { at: 40, remaining: 1, scope: 3 },
   ]);
 });
+
+test('pendingMessages attaches sender name, role, and fromHandle from page members (#222)', () => {
+  const selfKey = 'a'.repeat(64);
+  const aliceKey = 'b'.repeat(64);
+  const bobKey = 'c'.repeat(64);
+  const inbox = pendingMessages({
+    messages: [
+      {
+        author: aliceKey,
+        operationId: 'm1',
+        eventId: 'e1',
+        atMs: 1000,
+        channel: 'chat',
+        room: 'chat',
+        to: [],
+        text: 'Ship v1',
+        hopCount: 0,
+        expectReply: true,
+        replyToUser: false,
+      },
+      {
+        author: bobKey,
+        operationId: 'm2',
+        eventId: 'e2',
+        atMs: 2000,
+        channel: 'chat',
+        room: 'chat',
+        fromHandle: 'bob-ops',
+        to: [],
+        text: 'Hold v1',
+        hopCount: 0,
+        expectReply: true,
+        replyToUser: false,
+      },
+    ],
+    receipts: {},
+  }, {
+    selfPublicKey: selfKey,
+    members: [
+      { principalHex: aliceKey, displayName: 'Alice', role: 'owner' },
+      { principalHex: bobKey, role: 'writer' },
+    ],
+  });
+  assert.equal(inbox.length, 2);
+  assert.equal(inbox[0].authorName, 'Alice');
+  assert.equal(inbox[0].authorRole, 'owner');
+  assert.equal(inbox[1].fromHandle, 'bob-ops');
+  assert.equal(inbox[1].authorRole, 'writer');
+  assert.equal('authorName' in inbox[1], false);
+});
