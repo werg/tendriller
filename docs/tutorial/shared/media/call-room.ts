@@ -18,6 +18,7 @@ import { callSignalTopics, mergeUtterances } from '../helpers/call-domain.ts';
 import { anonymousLabel, memberLabel } from '../helpers/member-names.ts';
 import { callParticipants, presenceOf, type CallParticipant } from '../helpers/presence.ts';
 import { createSfuTransport, pageSfuApi, type SfuTransport } from './sfu-transport.ts';
+import { createSfuKeyManager, SFU_E2EE_ALGORITHM, supportsSfuE2ee, type SfuE2eeHooks, type SfuE2eeStatus, type SfuKeyManager } from './sfu-e2ee.ts';
 import { devicePrincipalId } from './inference-protocol.ts';
 
 /**
@@ -76,6 +77,7 @@ export interface MediaTransport {
 export interface SfuRoomOptions {
   callId: string;
   selfKey: string;
+  e2ee?: SfuE2eeHooks | null;
   onAnnounce(): void;
   onUsageLimit(): void;
   onSessionLost(): void;
@@ -152,7 +154,8 @@ export interface MediaRoomSnapshot {
   screenStream: MediaStream | null;
   transportKind: 'sfu' | 'direct';
   sfuAvailable: boolean;
-  sfuStopped: 'usage' | 'failed' | null;
+  sfuStopped: 'usage' | 'failed' | 'e2ee_unsupported' | null;
+  e2ee: SfuE2eeStatus;
   notice: { code: 'mesh_full'; message: string } | null;
   participants: RoomParticipant[];
   agents: RoomParticipant[];
@@ -174,6 +177,8 @@ export interface CreateMediaRoomOptions {
   language?: string;
   persistTranscript?: boolean;
   agentAudio?: 'ask' | 'allow' | 'deny';
+  /** End-to-end encryption policy for SFU media (`required` fails closed on private pages; `optional` encrypts when supported; `off` disables). */
+  e2ee?: 'required' | 'optional' | 'off';
   allowSyntheticGesture?: boolean;
   resendAfterMs?: number;
   loadVoice?: () => Promise<VoiceModule>;
@@ -281,6 +286,7 @@ export function createMediaRoom({
   language,
   persistTranscript = false,
   agentAudio = 'ask',
+  e2ee,
   allowSyntheticGesture = false,
   resendAfterMs = RESEND_AFTER_MS,
   loadVoice = () => (typeof runtime?.loadVoice === 'function' ? runtime.loadVoice() : import(runtime!.assetUrl('voice.mjs'))),
@@ -330,11 +336,23 @@ export function createMediaRoom({
   direct?.useSessions?.(peerId => infoOf(peerId)?.session ?? null);
   // The SFU, once the call moved to it; `sfuStatus` is the page host's ICE policy status
   let sfu: SfuTransport | null = null;
+  let sfuE2ee: SfuKeyManager | null = null;
+  let enteringSfu = false;
   let sfuStatus: IceStatus = null;
-  let sfuStopped: 'usage' | 'failed' | null = null;
+  let sfuStopped: 'usage' | 'failed' | 'e2ee_unsupported' | null = null;
+  const sessionDomains = (session as { domains?: readonly { privacy?: { content?: string } }[]; session?: { domains?: readonly { privacy?: { content?: string } }[] } }).domains
+    ?? (session as { session?: { domains?: readonly { privacy?: { content?: string } }[] } }).session?.domains;
+  const isPrivatePage = Boolean(runtime?.privateApp)
+    || Boolean((runtime?.identity as { private?: unknown } | undefined)?.private)
+    || Boolean((session as { private?: unknown }).private)
+    || (Array.isArray(sessionDomains) && sessionDomains.some(d => Boolean(d?.privacy?.content) && d.privacy?.content !== 'public'));
+  const e2eeMode: 'required' | 'optional' | 'off' = e2ee ?? (isPrivatePage ? 'required' : 'optional');
+  const e2eeRequired = e2eeMode === 'required';
+  const e2eeCaps = supportsSfuE2ee();
+  const e2eeWanted = e2eeMode !== 'off' && (e2eeRequired || e2eeCaps.supported);
   // Why this device sends audio only, when it does: the mesh was full and the page has no SFU
   let notice: { code: 'mesh_full'; message: string } | null = null;
-  const sfuAvailable = () => sfuStatus?.sfuAvailable === true && sfuStopped === null && typeof createSfu === 'function';
+  const sfuAvailable = () => sfuStatus?.sfuAvailable === true && sfuStopped === null && typeof createSfu === 'function' && (!e2eeRequired || e2eeCaps.supported);
   /** The transport that carries media between this device and `peerId`: the SFU once both are on it. */
   const routeOf = (peerId: string) => (sfu && infoOf(peerId)?.sfu ? sfu : direct);
   const getPeer = (peerId: string): RoomPeer | undefined => routeOf(peerId)?.getPeer(peerId);
@@ -634,6 +652,7 @@ export function createMediaRoom({
   const publishPresence = () => {
     if (lifetime.aborted || !presence) return Promise.resolve();
     const announcement = sfu?.announcement() ?? null;
+    const e2eeKey = sfuE2ee?.publicKeyHex() ?? null;
     return presence.set('call', joined ? {
       id: callId,
       mode: localStream?.getVideoTracks().length ? 'av' : 'audio',
@@ -643,6 +662,7 @@ export function createMediaRoom({
       speaking: speakingLevel > 0.08,
       saving: savingTranscript,
       ...(announcement ? { sfu: announcement } : {}),
+      ...(e2eeKey ? { e2eeKey } : {}),
     } : null).catch(() => { /* Offline: Chronolog republishes when it can */ });
   };
   const publishSpeaking = () => {
@@ -659,27 +679,67 @@ export function createMediaRoom({
   const wantsSfu = () => joined && sfuAvailable()
     && (videoSenders() > meshVideoSenders || directFailed.size > 0 || [...participants.values()].some(info => info.sfu));
   const enterSfu = () => {
-    if (sfu || !wantsSfu()) return;
-    sfu = createSfu!({ // `sfuAvailable` checked it
-      callId, selfKey: myKey,
-      onAnnounce: () => { void publishPresence(); },
-      onUsageLimit: () => { void leaveSfu('usage'); },
-      onSessionLost: () => { void leaveSfu('failed'); },
-    });
-    offSfu = sfu.onPeer(onLink(sfu));
-    void sfu.start().catch(() => leaveSfu('failed'));
-    sfu.follow([...participants.values()]);
-    emitChange();
+    if (sfu || enteringSfu) return;
+    if (e2eeRequired && !e2eeCaps.supported && sfuStatus?.sfuAvailable === true) {
+      if (sfuStopped !== 'e2ee_unsupported') {
+        sfuStopped = 'e2ee_unsupported';
+        emitChange();
+      }
+      return;
+    }
+    if (!wantsSfu()) return;
+    enteringSfu = true;
+    const startTransport = () => {
+      enteringSfu = false;
+      if (lifetime.aborted || !joined || sfu || !wantsSfu()) return;
+      sfu = createSfu!({ // `sfuAvailable` checked it
+        callId, selfKey: myKey,
+        ...(sfuE2ee ? { e2ee: sfuE2ee.hooks } : {}),
+        onAnnounce: () => { void publishPresence(); },
+        onUsageLimit: () => { void leaveSfu('usage'); },
+        onSessionLost: () => { void leaveSfu('failed'); },
+      });
+      offSfu = sfu.onPeer(onLink(sfu));
+      void sfu.start().catch(() => leaveSfu('failed'));
+      sfu.follow([...participants.values()]);
+      emitChange();
+    };
+    if (e2eeWanted && !sfuE2ee) {
+      const manager = createSfuKeyManager({
+        callId,
+        selfKey: myKey,
+        required: e2eeRequired,
+        sendKeySignal: payload => session.signals?.send(callSignalTopics.sfuE2eeKey, payload as unknown as SignalPayload, { ttlMs: 30_000, signal: lifetime }) ?? Promise.resolve(),
+        sendWantSignal: payload => session.signals?.send(callSignalTopics.sfuE2eeWant, payload as unknown as SignalPayload, { ttlMs: 15_000, signal: lifetime }) ?? Promise.resolve(),
+        onEpochChange: () => emitChange(),
+      });
+      sfuE2ee = manager;
+      void manager.init().then(async () => {
+        if (lifetime.aborted || sfuE2ee !== manager) { enteringSfu = false; return; }
+        await publishPresence();
+        await manager.syncParticipants([...participants.values()]);
+        startTransport();
+      }).catch(() => {
+        enteringSfu = false;
+        if (e2eeRequired) void leaveSfu('failed');
+        else { sfuE2ee?.dispose(); sfuE2ee = null; startTransport(); }
+      });
+      return;
+    }
+    startTransport();
   };
-  async function leaveSfu(reason: 'usage' | 'failed' | null) {
-    if (!sfu) return;
+  async function leaveSfu(reason: 'usage' | 'failed' | 'e2ee_unsupported' | null) {
+    enteringSfu = false;
+    if (!sfu && !sfuE2ee) return;
     const old = sfu;
     sfu = null;
+    sfuE2ee?.dispose();
+    sfuE2ee = null;
     if (reason) sfuStopped = reason;
     offSfu?.(); offSfu = null;
     for (const [peerId, entry] of peerSenders) if (entry.peer.transportKind === 'sfu') peerSenders.delete(peerId);
     for (const [peerId, media] of remoteMedia) if (media.peer.transportKind === 'sfu') remoteMedia.delete(peerId);
-    await old.dispose().catch(() => {});
+    await old?.dispose().catch(() => {});
     if (joined) { await publishPresence(); connectDirect(); syncAllPeers(); }
     emitChange();
   }
@@ -757,6 +817,7 @@ export function createMediaRoom({
     // media and streams never reach this device
     for (const peer of direct?.peers() ?? []) attachIncomingPeer(peer);
     sfu?.follow([...participants.values()]);
+    if (sfuE2ee) void sfuE2ee.syncParticipants([...participants.values()]).catch(() => {});
     enterSfu();
     connectDirect();
     syncAllPeers();
@@ -773,11 +834,21 @@ export function createMediaRoom({
     if (!session.signals) return;
     try {
       for await (const frame of session.signals.subscribe({
-        topics: [callSignalTopics.final, callSignalTopics.mediaResend],
+        topics: [callSignalTopics.final, callSignalTopics.mediaResend, callSignalTopics.sfuE2eeKey, callSignalTopics.sfuE2eeWant],
         mode: 'all',
         signal: lifetime,
       })) {
         if (!frame.payload || typeof frame.payload !== 'object') continue;
+        if (frame.topic === callSignalTopics.sfuE2eeKey) {
+          const mgr = sfuE2ee as SfuKeyManager | null;
+          if (!isSelf(frame.authorId) && mgr) void mgr.handleKeySignal(frame.authorId, frame.payload).catch(() => {});
+          continue;
+        }
+        if (frame.topic === callSignalTopics.sfuE2eeWant) {
+          const mgr = sfuE2ee as SfuKeyManager | null;
+          if (!isSelf(frame.authorId) && mgr) void mgr.handleKeyWant(frame.authorId, frame.payload).catch(() => {});
+          continue;
+        }
         // Another participant's signal: each field is checked or coerced where it is used.
         const payload = frame.payload as {
           callId?: unknown; to?: unknown; utteranceId?: unknown; seq?: unknown; text?: unknown;
@@ -1164,8 +1235,15 @@ export function createMediaRoom({
       // `sfu` once the call runs through the page host's SFU, `direct` (the mesh) otherwise
       transportKind: sfu ? 'sfu' : 'direct',
       sfuAvailable: sfuAvailable(),
-      // Why the SFU stopped (`usage`: the owner's media allowance is used up; `failed`), or null
+      // Why the SFU stopped (`usage`: the owner's media allowance is used up; `failed`; `e2ee_unsupported`), or null
       sfuStopped,
+      e2ee: Object.freeze({
+        enabled: Boolean(sfu && sfuE2ee),
+        required: e2eeRequired,
+        supported: e2eeCaps.supported,
+        algorithm: SFU_E2EE_ALGORITHM,
+        epoch: sfuE2ee?.epoch() ?? 0,
+      }),
       // Why this device sends audio only, when it does (`{ code: 'mesh_full', message }`)
       notice,
       participants: list,

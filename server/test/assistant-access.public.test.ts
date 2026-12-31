@@ -647,12 +647,11 @@ describe('a private page that follows its owner’s Home', () => {
       expect((await released())[1]).toBe((before[1] as number) + 1);
     }
 
-    // Any tool that writes: revoked just after the call was let in
+    // Any tool that writes: revoked just after the call was let in (both outer Worker and DO env)
     const add = (text: string) => a.tool('call_application_command', { applicationId, command: 'addNote', input: { text }, operationId: crypto.randomUUID() });
     expect((await add('before')).error).toBeNull();
     let revoked = false;
-    const database = await inDO(p.id, t => {
-      const at = t.env.ACCOUNTS;
+    const wrapAccounts = (at: D1Database): D1Database => {
       const then = (statement: D1PreparedStatement): D1PreparedStatement => ({
         bind: (...values: unknown[]) => then(statement.bind(...values)),
         first: async (...given: []) => {
@@ -661,12 +660,19 @@ describe('a private page that follows its owner’s Home', () => {
           return row;
         },
       }) as D1PreparedStatement;
-      t.env.ACCOUNTS = new Proxy(at, { get: (db, key) => key === 'prepare'
+      return new Proxy(at, { get: (db, key) => key === 'prepare'
         ? (sql: string) => sql.includes('FROM integration_oauth_grants g JOIN accounts') ? then(db.prepare(sql)) : db.prepare(sql)
         : typeof Reflect.get(db, key) === 'function' ? (Reflect.get(db, key) as (...given: unknown[]) => unknown).bind(db) : Reflect.get(db, key) });
+    };
+    const outerAccounts = settings.ACCOUNTS;
+    settings.ACCOUNTS = wrapAccounts(outerAccounts);
+    const database = await inDO(p.id, t => {
+      const at = t.env.ACCOUNTS;
+      t.env.ACCOUNTS = wrapAccounts(at);
       return at;
     });
     expect((await add('after')).error).toContain('authorization_revoked');
+    settings.ACCOUNTS = outerAccounts;
     await inDO(p.id, t => { t.env.ACCOUNTS = database; });
     await restoreGrant();
     await page.app.sync();

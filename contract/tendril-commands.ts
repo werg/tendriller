@@ -106,6 +106,8 @@ export const TENDRIL_COMMANDS: readonly TendrilCommand[] = [
   { name: 'file edit', does: 'change', tool: 'page_fs_write', takes: ['path', 'oldText', 'newText'], sends: { op: 'edit' }, about: 'Replace a text in a file with another.' },
   { name: 'file remove', does: 'change', tool: 'page_fs_write', takes: ['path'], sends: { op: 'rm' }, about: 'Delete a file.' },
   { name: 'os desktop', does: 'read', tool: 'desktop_snapshot', about: 'Show the page’s desktop: windows, installed packages, build and console errors.' },
+  { name: 'os capture', does: 'read', tool: 'desktop_terminal_capture', takes: ['target?'], about: 'Capture clean rendered text and OSC 7501 status from a Desktop terminal window or process.' },
+  { name: 'os send', does: 'change', tool: 'desktop_terminal_send', takes: ['target', 'text?'], about: 'Send keystrokes, a command line, or Ctrl+C to a Desktop terminal window or process.' },
   { name: 'os open', does: 'change', tool: 'desktop_open_app', takes: ['app'], about: 'Open an app on the desktop for everybody on the page.' },
   { name: 'os draw', does: 'change', tool: 'desktop_draw_excalidraw', takes: ['shapes'], about: 'Draw in the open Excalidraw window. The shapes are a JSON list.' },
   { name: 'os install', does: 'change', tool: 'desktop_install_app', takes: ['name'], about: 'Install an app package on the desktop, or --remove one.' },

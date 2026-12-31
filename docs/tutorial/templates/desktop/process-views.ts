@@ -8,6 +8,7 @@ import { processWake, writerWait } from '@tendriller/kit/helpers/process-schedul
 import { createSilenceWatch, silenceKey, type SilenceWatch } from '@tendriller/kit/helpers/silent-steps';
 import { createChronologView } from '@tendriller/kit/helpers/view-renderer';
 import { createTerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
+import type { ProgramResumeHint, ProgramStatusSummary } from '@tendriller/kit/helpers/terminal-osc';
 import { createLocalLlmServer, llmSummary, type LlmStatus } from '@tendriller/kit/helpers/local-llm-server';
 import { createVirtualHttpEffects, matchesVirtualHttpEffect, virtualHttpEffect } from '@tendriller/kit/helpers/virtual-http-effects';
 import type { WindowGroup } from '@tendriller/kit/helpers/window-group';
@@ -18,7 +19,15 @@ import { nanoExit, editorExit } from './nano-exit.ts';
 import { editorGrid, terminalInputPolicy, viewInputPolicy } from './interaction-policy.ts';
 import { processManifestOf } from './app-manifest.ts';
 import { silenceNotice } from './silent-program.ts';
-import { programNotice, programTitle, wantAttention } from './program-chrome.ts';
+import {
+  EMPTY_PROGRAM_STATUS,
+  acknowledgeTerminalStatus,
+  notifyTerminalProcessExit,
+  programNotice,
+  programStatusChrome,
+  programTitle,
+  wantAttention,
+} from './program-chrome.ts';
 import { programs, speaksFor, utf8Bytes } from '@tendriller/kit/helpers/terminal-who';
 import { registerTerminal } from './key-bar.ts';
 import type { DesktopWindow } from './desktop-store.ts';
@@ -33,6 +42,8 @@ export type ProcessGroup = Pick<WindowGroup, 'viewers'> & { signals?: WindowGrou
 export interface BodyOptions {
   onSyncStatus?: ((status: WindowStatus) => unknown) | null;
   group?: ProcessGroup | null;
+  onProgramStatus?: ((summary: ProgramStatusSummary) => unknown) | null;
+  onProgramResume?: ((hint: ProgramResumeHint) => unknown) | null;
 }
 export type ProcessSession = DesktopSession & { applicationId: string; publicKeyHex: string };
 export type Scrubber = ReturnType<typeof mountProcessScrubber>;
@@ -65,6 +76,8 @@ export interface DesktopProcessViewsOptions {
   account?: () => string | null | undefined;
   /** How an account is shown to people. */
   accountName?: (account: string) => string;
+  /** Live OSC 7501 program status updates for standalone TUI windows. */
+  onProgramStatus?: (winId: string, summary: ProgramStatusSummary) => unknown;
 }
 
 interface WindowDraftOptions {
@@ -94,6 +107,7 @@ export function desktopProcessViews({
   openBrowserUrl = undefined,
   account = () => null,
   accountName,
+  onProgramStatus: onDesktopProgramStatus = undefined,
 }: DesktopProcessViewsOptions) {
   // A private window's input is nobody else's to see, so there is nothing to hold back
   const stagedFor = (win: ProcWindow) => Boolean(!win.isLocal && previewUntilDone());
@@ -143,7 +157,12 @@ export function desktopProcessViews({
     };
   };
 
-  function mountTuiBody(win: ProcWindow, body: HTMLElement, { onSyncStatus = null, group = null }: BodyOptions = {}) {
+  function mountTuiBody(win: ProcWindow, body: HTMLElement, {
+    onSyncStatus = null,
+    group = null,
+    onProgramStatus: onBodyProgramStatus = null,
+    onProgramResume = null,
+  }: BodyOptions = {}) {
     let destroyed = false;
     let scrubber: Scrubber | undefined;
     // Mounted before any input can arrive
@@ -451,6 +470,17 @@ export function desktopProcessViews({
     // What the program does outside its terminal. Its name is its command, which it does not choose.
     const programName = () => (procOf(win)?.argv?.[0] ?? win.appName ?? 'program').split('/').pop() || 'program';
     const showTitle = programTitle(termMount);
+    const delegatesStatus = Boolean(isJob && onBodyProgramStatus);
+    let ownStatusChrome: ReturnType<typeof programStatusChrome> | null = null;
+    const handleProgramStatus = (summary: ProgramStatusSummary): void => {
+      if (destroyed) return;
+      if (delegatesStatus) {
+        onBodyProgramStatus?.(summary);
+        return;
+      }
+      ownStatusChrome?.update(summary);
+      onDesktopProgramStatus?.(win.id, summary);
+    };
     let shownTitle: string | null = null;
     let shownPercent: number | null = null;
     const retitle = () => {
@@ -471,6 +501,8 @@ export function desktopProcessViews({
       },
       title: (title: string | null) => { shownTitle = title; retitle(); },
       progress: (percent: number | null) => { shownPercent = percent; retitle(); },
+      status: (summary: ProgramStatusSummary) => handleProgramStatus(summary),
+      resume: (hint: ProgramResumeHint) => { if (!destroyed) onProgramResume?.(hint); },
       notify: (note: { title: string; body: string }, others: number) => programNotice(programName(), note, others, () => revealWindow(win.id)),
       bell: () => wantAttention(termMount),
     } : null;
@@ -513,6 +545,14 @@ export function desktopProcessViews({
         return true;
       });
     }
+    if (!delegatesStatus) {
+      ownStatusChrome = programStatusChrome(termMount, {
+        onAcknowledge: () => {
+          const next = acknowledgeTerminalStatus(term);
+          if (!next) onDesktopProgramStatus?.(win.id, EMPTY_PROGRAM_STATUS);
+        },
+      });
+    }
     registerTerminal(term); // the touch key bar (key-bar.mjs)
     if (isRawTui) {
       term.el.addEventListener('pointerdown', () => {
@@ -523,6 +563,7 @@ export function desktopProcessViews({
 
     let lastProcSig = '';
     let wasHistorical = false;
+    let processExited = false;
     scrubber = scrubberFor(win, body, proc => {
       if (scrubbed().historical) {
         exitChoice?.reset();
@@ -664,6 +705,11 @@ export function desktopProcessViews({
       dismissRefusal: () => draft.dismiss(),
       /** Takes back what isn't sent. */
       discard: () => draft.discard(),
+      acknowledgeStatus: () => {
+        ownStatusChrome?.acknowledge();
+        return acknowledgeTerminalStatus(term);
+      },
+      onProcessExit: () => notifyTerminalProcessExit(term),
       update() {
         const proc = procOf(win);
         if (!proc) return;
@@ -676,12 +722,21 @@ export function desktopProcessViews({
         lastProcSig = sig;
         retitle();
         scrubbed().update(proc);
+        if ((proc.status === 'exited' || proc.status === 'killed') && !processExited) {
+          processExited = true;
+          // Queue after xterm parses the final output so OSC 7501 done/error survives while working/blocked clears.
+          term.terminal.write('', () => { if (!destroyed) notifyTerminalProcessExit(term); });
+        }
         draft.changed();
         ensureCoprocessor(proc);
       },
       destroy() {
         destroyed = true;
         retitle();
+        if (!delegatesStatus) {
+          ownStatusChrome?.destroy();
+          onDesktopProgramStatus?.(win.id, EMPTY_PROGRAM_STATUS);
+        }
         endCoprocessor();
         silent.destroy();
         exitChoice?.destroy();

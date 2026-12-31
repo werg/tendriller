@@ -428,7 +428,7 @@ const PUSH_RECHECKS = 3;
 export async function pushSignal(tendril: Tendril, logId: string, signal: RelayedSignal): Promise<void> {
   if (signal.topic === '$log') { notifyPageLogWrite(tendril); noteEventWrite(tendril); }
   const room = signalRoom(tendril);
-  const item = signal.topic === '$log' ? room.append(signal) : signal;
+  const item = signal.topic === '$log' || typeof (signal as { seq?: unknown }).seq !== 'number' ? room.append(signal) : signal;
   let listeners: { ws: WebSocket; key: string }[] = [];
   let views: Awaited<ReturnType<typeof signalViews>> | null = null;
   // The authority changed while checking this push: check again under the new authority (a
@@ -1658,6 +1658,16 @@ export function logServiceHost(tendril: Tendril): PageLogHost {
     hosts.set(tendril, host);
   }
   return host;
+}
+
+/** Deliver an externally pushed signal (e.g. from stateless outer-Worker MCP) through any open DO host listener or directly to signal sockets. */
+export async function deliverPushedSignal(tendril: Tendril, logId: string, signal: RelayedSignal): Promise<void> {
+  const host = hosts.get(tendril);
+  if (host?.service.signalListener) {
+    await Promise.resolve(host.service.signalListener(logId, signal));
+    return;
+  }
+  await pushSignal(tendril, logId, signal);
 }
 
 export const HOME_SEAL_KEY = 'home_seal';

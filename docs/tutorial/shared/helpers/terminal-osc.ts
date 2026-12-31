@@ -197,3 +197,268 @@ export function createNoteLimiter(
     }
   };
 }
+
+// ---- Program Status Protocol (OSC 7501), Program Resume Protocol (OSC 7577), Shell Prompt (OSC 133) ----
+
+export type ProgramStatusState = 'idle' | 'working' | 'done' | 'blocked' | 'error' | 'clear';
+export type ProgramBlockedKind = 'permission' | 'question' | 'auth';
+
+export interface ProgramStatusRecord {
+  readonly id: string;
+  readonly state: Exclude<ProgramStatusState, 'clear'>;
+  readonly kind?: ProgramBlockedKind;
+  readonly progress?: number;
+  readonly app?: string;
+  readonly title?: string;
+  readonly msg?: string;
+}
+
+export interface ProgramStatusReport {
+  readonly kind: 'report' | 'probe';
+  readonly id: string;
+  readonly state?: ProgramStatusState;
+  readonly blockedKind?: ProgramBlockedKind;
+  readonly progress?: number;
+  readonly app?: string;
+  readonly title?: string;
+  readonly msg?: string;
+}
+
+export interface ProgramStatusSummary {
+  readonly state: Exclude<ProgramStatusState, 'clear'> | null;
+  readonly primary: ProgramStatusRecord | null;
+  readonly records: readonly ProgramStatusRecord[];
+}
+
+export interface ProgramResumeHint {
+  readonly argv: readonly string[];
+  readonly cwd?: string;
+  readonly pid?: number;
+  readonly time?: number;
+  readonly token?: string;
+}
+
+const OSC_STATUS_STATES = new Set<ProgramStatusState>(['idle', 'working', 'done', 'blocked', 'error', 'clear']);
+const OSC_BLOCKED_KINDS = new Set<ProgramBlockedKind>(['permission', 'question', 'auth']);
+const OSC_STATUS_PRIORITY: Readonly<Record<Exclude<ProgramStatusState, 'clear'>, number>> = {
+  blocked: 5,
+  error: 4,
+  working: 3,
+  done: 2,
+  idle: 1,
+};
+const OSC_ID_SEGMENT_RE = /^[A-Za-z0-9_.+-]{1,32}$/u;
+const OSC_CTRL_RE = /[\u0000-\u001f\u007f-\u009f]/u;
+
+function decodeOscBase64(encoded: string, maxBytes = 1024): string | null {
+  if (!encoded || encoded.length > Math.ceil(maxBytes / 3) * 4 + 4) return null;
+  const norm = encoded.replace(/-/gu, '+').replace(/_/gu, '/');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/u.test(norm)) return null;
+  const padded = norm + '='.repeat((4 - (norm.length % 4)) % 4);
+  try {
+    const bin = atob(padded);
+    if (bin.length > maxBytes) return null;
+    const bytes = Uint8Array.from(bin, ch => ch.charCodeAt(0));
+    const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return OSC_CTRL_RE.test(decoded) ? null : decoded;
+  } catch {
+    return null;
+  }
+}
+
+function encodeOscBase64(text: string): string {
+  const clean = text.replace(OSC_CTRL_RE, ' ').replace(/\s+/gu, ' ').trim();
+  const bytes = new TextEncoder().encode(clean);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+  return btoa(bin).replace(/=+$/u, '');
+}
+
+const validStatusId = (id: string): boolean => !id || (id.split('/').length <= 8 && id.split('/').every(s => s !== '.' && s !== '..' && OSC_ID_SEGMENT_RE.test(s)));
+
+/** Parse an `OSC 7501` Program Status Protocol payload (`pairs` or `?` feature probe). */
+export function parseProgramStatus(data: string): ProgramStatusReport | null {
+  if (typeof data !== 'string' || data.length === 0 || data.length > 4096) return null;
+  const trimmed = data.trim();
+  if (trimmed === '?') return { kind: 'probe', id: '' };
+  const pairs = new Map<string, string>();
+  for (const raw of trimmed.split(':')) {
+    const eq = raw.indexOf('=');
+    if (eq <= 0) continue;
+    const k = raw.slice(0, eq).trim();
+    const v = raw.slice(eq + 1).trim();
+    if (!/^[a-z]+$/u.test(k)) continue;
+    if (!/^[A-Za-z0-9_.,+/=-]*$/u.test(v)) {
+      if (k === 'msg' || k === 'title' || k === 'id' || k === 'state') return null;
+      continue;
+    }
+    pairs.set(k, v);
+  }
+  const rawState = pairs.get('state');
+  if (!rawState || !OSC_STATUS_STATES.has(rawState as ProgramStatusState)) return null;
+  const state = rawState as ProgramStatusState;
+  const id = pairs.get('id') ?? '';
+  if (!validStatusId(id)) return null;
+  let title: string | undefined;
+  if (pairs.has('title')) {
+    const d = decodeOscBase64(pairs.get('title') ?? '', 256);
+    if (d === null) return null;
+    title = d;
+  }
+  let msg: string | undefined;
+  if (pairs.has('msg')) {
+    const d = decodeOscBase64(pairs.get('msg') ?? '', 512);
+    if (d === null) return null;
+    msg = d;
+  }
+  const rawKind = state === 'blocked' ? pairs.get('kind') : undefined;
+  const blockedKind = rawKind && OSC_BLOCKED_KINDS.has(rawKind as ProgramBlockedKind) ? rawKind as ProgramBlockedKind : undefined;
+  let progress: number | undefined;
+  if (state === 'working' || state === 'blocked') {
+    const rawProgress = pairs.get('progress');
+    if (rawProgress !== undefined && /^\d{1,3}$/u.test(rawProgress)) {
+      const n = Number(rawProgress);
+      if (n >= 0 && n <= 100) progress = n;
+    }
+  }
+  const rawApp = pairs.get('app');
+  const app = rawApp && /^[A-Za-z0-9_./+-]{1,64}$/u.test(rawApp) ? rawApp : undefined;
+  return {
+    kind: 'report',
+    id,
+    state,
+    ...(blockedKind ? { blockedKind } : {}),
+    ...(progress !== undefined ? { progress } : {}),
+    ...(app ? { app } : {}),
+    ...(title !== undefined ? { title } : {}),
+    ...(msg !== undefined ? { msg } : {}),
+  };
+}
+
+/** Format an `OSC 7501` escape sequence suitable for writing to a terminal. */
+export function formatProgramStatus(options: {
+  readonly state: ProgramStatusState;
+  readonly id?: string;
+  readonly kind?: ProgramBlockedKind;
+  readonly progress?: number;
+  readonly app?: string;
+  readonly title?: string;
+  readonly msg?: string;
+}): string {
+  const parts = [`state=${options.state}`];
+  if (options.id && validStatusId(options.id)) parts.push(`id=${options.id}`);
+  if (options.state === 'blocked' && options.kind && OSC_BLOCKED_KINDS.has(options.kind)) parts.push(`kind=${options.kind}`);
+  if ((options.state === 'working' || options.state === 'blocked') && typeof options.progress === 'number' && Number.isFinite(options.progress)) {
+    parts.push(`progress=${Math.max(0, Math.min(100, Math.round(options.progress)))}`);
+  }
+  if (options.app && /^[A-Za-z0-9_./+-]{1,64}$/u.test(options.app)) parts.push(`app=${options.app}`);
+  if (options.title) parts.push(`title=${encodeOscBase64(options.title.slice(0, 120))}`);
+  if (options.msg) parts.push(`msg=${encodeOscBase64(options.msg.slice(0, 240))}`);
+  return `\x1b]7501;${parts.join(':')}\x1b\\`;
+}
+
+/** Parse an `OSC 7577` Program Resume Protocol payload (`argv`, optional `cwd`, `pid`, `time`, `token`). */
+export function parseProgramResume(data: string): ProgramResumeHint | null {
+  if (typeof data !== 'string' || data.length === 0 || data.length > 4096) return null;
+  const pairs = new Map<string, string>();
+  for (const raw of data.trim().split(':')) {
+    const eq = raw.indexOf('=');
+    if (eq <= 0) continue;
+    const k = raw.slice(0, eq).trim();
+    const v = raw.slice(eq + 1).trim();
+    if (!/^[a-z]+$/u.test(k) || !/^[A-Za-z0-9_.,+/=-]*$/u.test(v)) continue;
+    pairs.set(k, v);
+  }
+  const rawArgv = pairs.get('argv');
+  if (!rawArgv) return null;
+  const pieces = rawArgv.split(',').filter(Boolean);
+  if (pieces.length === 0 || pieces.length > 64) return null;
+  const argv: string[] = [];
+  for (const piece of pieces) {
+    const decoded = decodeOscBase64(piece, 1024);
+    if (!decoded) return null;
+    argv.push(decoded);
+  }
+  let cwd: string | undefined;
+  if (pairs.has('cwd')) {
+    const decoded = decodeOscBase64(pairs.get('cwd') ?? '', 1024);
+    if (decoded === null) return null;
+    cwd = decoded;
+  }
+  const pid = pairs.get('pid') && /^\d{1,10}$/u.test(pairs.get('pid')!) ? Number(pairs.get('pid')) : undefined;
+  const time = pairs.get('time') && /^\d{1,16}$/u.test(pairs.get('time')!) ? Number(pairs.get('time')) : undefined;
+  const token = pairs.get('token');
+  return { argv, ...(cwd !== undefined ? { cwd } : {}), ...(pid !== undefined ? { pid } : {}), ...(time !== undefined ? { time } : {}), ...(token ? { token } : {}) };
+}
+
+/** Whether an `OSC 133` payload marks the start of a new shell prompt (`A`). */
+export const isPromptStart133 = (data: string): boolean => typeof data === 'string' && data.split(';')[0]?.trim() === 'A';
+
+/** Stateful per-terminal `OSC 7501` status store with hierarchical clear, `app` inheritance, and prompt-start cleanup. */
+export function createProgramStatusStore() {
+  const records = new Map<string, ProgramStatusRecord>();
+
+  const inheritApp = (id: string): string | undefined => {
+    const parts = id ? id.split('/') : [];
+    for (let len = parts.length - 1; len >= 0; len--) {
+      const parent = records.get(parts.slice(0, len).join('/'));
+      if (parent?.app) return parent.app;
+    }
+    return undefined;
+  };
+
+  const summary = (): ProgramStatusSummary => {
+    const list = [...records.values()].sort((a, b) => (a.id === '' ? -1 : b.id === '' ? 1 : a.id.localeCompare(b.id)));
+    let primary: ProgramStatusRecord | null = null;
+    for (const rec of list) {
+      if (!primary || OSC_STATUS_PRIORITY[rec.state] > OSC_STATUS_PRIORITY[primary.state]) primary = rec;
+    }
+    return { state: primary?.state ?? null, primary, records: list };
+  };
+
+  return {
+    apply(report: ProgramStatusReport): ProgramStatusSummary {
+      if (report.kind !== 'report' || !report.state) return summary();
+      if (report.state === 'clear') {
+        if (!report.id) records.clear();
+        else {
+          const prefix = `${report.id}/`;
+          for (const key of [...records.keys()]) if (key === report.id || key.startsWith(prefix)) records.delete(key);
+        }
+        return summary();
+      }
+      if (!records.has(report.id) && records.size >= 64) {
+        const oldest = records.keys().next().value;
+        if (oldest !== undefined) records.delete(oldest);
+      }
+      const app = report.app ?? inheritApp(report.id);
+      records.set(report.id, {
+        id: report.id,
+        state: report.state,
+        ...(report.blockedKind ? { kind: report.blockedKind } : {}),
+        ...(report.progress !== undefined ? { progress: report.progress } : {}),
+        ...(app ? { app } : {}),
+        ...(report.title !== undefined ? { title: report.title } : {}),
+        ...(report.msg !== undefined ? { msg: report.msg } : {}),
+      });
+      return summary();
+    },
+    onPromptOrExit(): ProgramStatusSummary {
+      for (const [id, rec] of [...records.entries()]) {
+        if (rec.state === 'working' || rec.state === 'blocked') records.delete(id);
+      }
+      return summary();
+    },
+    acknowledge(): ProgramStatusSummary {
+      for (const [id, rec] of [...records.entries()]) {
+        if (rec.state === 'done' || rec.state === 'error') records.delete(id);
+      }
+      return summary();
+    },
+    reset(): ProgramStatusSummary {
+      records.clear();
+      return summary();
+    },
+    summary,
+  };
+}

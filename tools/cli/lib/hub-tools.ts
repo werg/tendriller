@@ -2,7 +2,7 @@
 // host-action execution, and managed source watchers (`.tendriller/tools/<id>/tool.json`).
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, watch, type FSWatcher } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -62,7 +62,7 @@ interface ToolActionContext {
 type ToolActionFn = (context: ToolActionContext) => Promise<unknown> | unknown;
 
 const TOOL_ID = /^[a-z][a-z0-9_-]{1,63}$/u;
-const TOOL_KINDS = new Set(['editor', 'inspector', 'preview', 'dashboard', 'custom']);
+const TOOL_KINDS = new Set(['interactive', 'editor', 'inspector', 'preview', 'dashboard', 'custom']);
 const fail = (code: string, message: string, exit = 64): Error & { code: string; exit: number } =>
   Object.assign(Error(message), { code, exit });
 const sha256 = (bytes: Uint8Array): string => createHash('sha256').update(bytes).digest('hex');
@@ -426,4 +426,421 @@ export async function startRepoToolWatchers(
   }
 
   return { toolCount: tools.length, close: stopAll };
+}
+
+// ---- Self-Building Repo Tools (`tendril hub tool new | docs | apply`) ----
+
+export interface ScaffoldRepoToolOptions {
+  readonly title?: string;
+  readonly description?: string;
+  readonly kind?: string;
+  readonly withReducer?: boolean;
+  readonly withActions?: boolean;
+  readonly force?: boolean;
+}
+
+export interface ScaffoldedRepoTool {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: string;
+  readonly topic: string;
+  readonly dir: string;
+  readonly files: readonly string[];
+  readonly next: string;
+}
+
+/** Scaffold a clean working `.tendriller/tools/<id>/` directory (`tendril hub tool new`). */
+export async function scaffoldRepoTool(
+  repoRoot: string,
+  rawId: string,
+  options: ScaffoldRepoToolOptions = {},
+): Promise<ScaffoldedRepoTool> {
+  const id = rawId.trim().toLowerCase();
+  if (!TOOL_ID.test(id)) {
+    throw fail('tool_id_invalid', `Invalid tool id "${rawId}". Use lowercase letters, digits, hyphens, or underscores (2–64 chars, starting with a letter).`);
+  }
+  const kind = (options.kind ?? 'interactive').trim().toLowerCase();
+  if (!TOOL_KINDS.has(kind)) {
+    throw fail('tool_kind_invalid', `Invalid --kind "${kind}". Use interactive, preview, dashboard, editor, inspector, or custom.`);
+  }
+  const title = (options.title?.trim() || id.split(/[-_]+/u).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' '));
+  const description = options.description?.trim() || `${title} composable repo tool.`;
+  const topic = `tool/${id}`;
+  const dir = join(resolve(repoRoot), '.tendriller', 'tools', id);
+  const manifestPath = join(dir, 'tool.json');
+  if (existsSync(manifestPath) && !options.force) {
+    throw fail('tool_already_exists', `Tool "${id}" already exists at ${dir}. Pass --force to overwrite.`);
+  }
+
+  await mkdir(dir, { recursive: true });
+  const files: string[] = [];
+
+  const manifest: Record<string, unknown> = {
+    id,
+    title,
+    description,
+    kind,
+    topic,
+    view: 'view.mjs',
+    ...(options.withReducer ? { reducer: 'reducer.mjs' } : {}),
+    ...(options.withActions ? { actions: 'actions.mjs' } : {}),
+  };
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  files.push(manifestPath);
+
+  const viewPath = join(dir, 'view.mjs');
+  const viewSource = options.withReducer
+    ? [
+        `// Composable browser view for "${title}" (${topic})`,
+        'export async function mount({ root, session, topic, tool }) {',
+        '  const wrap = document.createElement(\'section\');',
+        '  wrap.style.cssText = \'padding:16px;font:14px/1.5 system-ui,sans-serif;display:grid;gap:12px;\';',
+        '  const header = document.createElement(\'header\');',
+        '  header.innerHTML = `<h2 style="margin:0">${tool?.title ?? ' + JSON.stringify(title) + '}</h2><p style="margin:4px 0 0;opacity:.75">${tool?.description ?? ' + JSON.stringify(description) + '}</p>`;',
+        '  const pre = document.createElement(\'pre\');',
+        '  pre.style.cssText = \'margin:0;padding:12px;border-radius:8px;background:rgba(127,127,127,.12);overflow:auto;\';',
+        '  const form = document.createElement(\'form\');',
+        '  form.style.cssText = \'display:flex;gap:8px;\';',
+        '  const input = document.createElement(\'input\');',
+        '  input.placeholder = \'Add a note…\';',
+        '  input.style.cssText = \'flex:1;padding:8px 10px;border-radius:6px;border:1px solid rgba(127,127,127,.35);\';',
+        '  const btn = document.createElement(\'button\');',
+        '  btn.type = \'submit\';',
+        '  btn.textContent = \'Save\';',
+        '  form.append(input, btn);',
+        '  wrap.append(header, form, pre);',
+        '  root.replaceChildren(wrap);',
+        '',
+        '  async function refresh() {',
+        '    const view = await session.readView();',
+        '    try {',
+        '      const state = await view.query(topic, null).catch(() => ({ entries: [] }));',
+        '      pre.textContent = JSON.stringify(state, null, 2);',
+        '    } finally { view.release?.(); }',
+        '  }',
+        '  form.addEventListener(\'submit\', async ev => {',
+        '    ev.preventDefault();',
+        '    const text = input.value.trim();',
+        '    if (!text) return;',
+        '    input.value = \'\';',
+        '    await session.submit({ updates: [{ topic, input: { action: \'note\', text } }] });',
+        '    await refresh();',
+        '  });',
+        '  const off = session.onChange?.(() => { void refresh(); });',
+        '  await refresh();',
+        '  return () => { off?.(); };',
+        '}',
+        '',
+      ].join('\n')
+    : [
+        `// Composable browser view for "${title}" (${kind})`,
+        'export async function mount({ root, tool }) {',
+        '  const wrap = document.createElement(\'section\');',
+        '  wrap.style.cssText = \'padding:16px;font:14px/1.5 system-ui,sans-serif;display:grid;gap:10px;\';',
+        '  const h2 = document.createElement(\'h2\');',
+        '  h2.style.margin = \'0\';',
+        '  h2.textContent = tool?.title ?? ' + JSON.stringify(title) + ';',
+        '  const p = document.createElement(\'p\');',
+        '  p.style.cssText = \'margin:0;opacity:.8;\';',
+        '  p.textContent = tool?.description ?? ' + JSON.stringify(description) + ';',
+        '  wrap.append(h2, p);',
+        '  root.replaceChildren(wrap);',
+        '  return () => {};',
+        '}',
+        '',
+      ].join('\n');
+  await writeFile(viewPath, viewSource, 'utf8');
+  files.push(viewPath);
+
+  if (options.withReducer) {
+    const reducerPath = join(dir, 'reducer.mjs');
+    const reducerSource = [
+      `// Deterministic Chronolog reducer for topic "${topic}"`,
+      'export default {',
+      '  reduce(state, tx, ctx) {',
+      '    if (!ctx.can(\'writer\')) return { ok: false, code: \'writer_required\' };',
+      '    const cur = state && typeof state === \'object\' ? state : { entries: [], kv: {} };',
+      '    const input = tx.payload;',
+      '    if (!input || typeof input !== \'object\') return { ok: false, code: \'invalid_input\' };',
+      '    if (input.action === \'note\') {',
+      '      const text = String(input.text ?? \'\').trim().slice(0, 2000);',
+      '      if (!text) return { ok: false, code: \'text_required\' };',
+      '      const entries = [...(cur.entries ?? []), { id: tx.opId, text, author: tx.author, at: Number(tx.authorTimestampMs) }].slice(-200);',
+      '      return { ok: true, state: { ...cur, entries } };',
+      '    }',
+      '    if (input.action === \'set\') {',
+      '      const key = String(input.key ?? \'\').trim().slice(0, 64);',
+      '      if (!key) return { ok: false, code: \'key_required\' };',
+      '      return { ok: true, state: { ...cur, kv: { ...(cur.kv ?? {}), [key]: input.value ?? null } } };',
+      '    }',
+      '    return { ok: false, code: \'unknown_action\' };',
+      '  },',
+      '  query(state) {',
+      '    return state && typeof state === \'object\' ? state : { entries: [], kv: {} };',
+      '  },',
+      '  describe() {',
+      '    return {',
+      `      id: ${JSON.stringify(id)},`,
+      '      version: \'1\',',
+      '      commands: [',
+      '        { name: \'note\', description: \'Append a note entry ({ action: "note", text })\' },',
+      '        { name: \'set\', description: \'Set a key/value entry ({ action: "set", key, value })\' },',
+      '      ],',
+      '      queries: [{ name: \'state\', description: \'Read current tool state\' }],',
+      '    };',
+      '  },',
+      '};',
+      '',
+    ].join('\n');
+    await writeFile(reducerPath, reducerSource, 'utf8');
+    files.push(reducerPath);
+  }
+
+  if (options.withActions) {
+    const actionsPath = join(dir, 'actions.mjs');
+    const actionsSource = [
+      `// Host-side actions for "${title}" — invoked via \`tendril hub tool run ${id} <action>\``,
+      'export const actions = {',
+      '  async status({ tool, queryTopic }) {',
+      '    const state = await queryTopic().catch(() => null);',
+      '    return { ok: true, id: tool.id, topic: tool.topic, state };',
+      '  },',
+      '  async refresh({ tool, payload, submitTopic }) {',
+      '    const text = typeof payload?.text === \'string\' ? payload.text : `Refreshed ${tool.id} at ${new Date().toISOString()}`;',
+      '    if (tool.reducerPath) {',
+      '      await submitTopic({ action: \'note\', text });',
+      '    }',
+      '    return { ok: true, refreshed: true, text };',
+      '  },',
+      '};',
+      '',
+    ].join('\n');
+    await writeFile(actionsPath, actionsSource, 'utf8');
+    files.push(actionsPath);
+  }
+
+  const readmePath = join(dir, 'README.md');
+  const readmeSource = [
+    `# ${title}`,
+    '',
+    description,
+    '',
+    `- **ID:** \`${id}\``,
+    `- **Kind:** \`${kind}\``,
+    `- **Topic:** \`${topic}\``,
+    `- **Deep link:** \`#/tools/${id}\``,
+    '',
+    '## Commands',
+    '',
+    '```sh',
+    `tendril hub tool apply ${id}        # Validate manifest + ESM syntax and sync to Project Hub`,
+    `tendril hub tool docs ${id}         # Show manifest, README, and declared host actions`,
+    ...(options.withReducer ? [`tendril hub tool query ${id}        # Read current ${topic} state`, `tendril hub tool submit ${id} '{"action":"note","text":"Hello"}'`] : []),
+    ...(options.withActions ? [`tendril hub tool run ${id} status   # Run host action`] : []),
+    '```',
+    '',
+  ].join('\n');
+  await writeFile(readmePath, readmeSource, 'utf8');
+  files.push(readmePath);
+
+  return {
+    id,
+    title,
+    kind,
+    topic,
+    dir,
+    files,
+    next: `Edit ${dir}, then validate and publish with \`tendril hub tool apply ${id}\`.`,
+  };
+}
+
+export interface RepoToolDocEntry {
+  readonly id: string;
+  readonly title: string;
+  readonly description: string;
+  readonly kind: string;
+  readonly topic: string;
+  readonly dir: string;
+  readonly manifestPath: string;
+  readonly hasView: boolean;
+  readonly hasReducer: boolean;
+  readonly hasActions: boolean;
+  readonly hasReadme: boolean;
+  readonly actions: readonly string[];
+  readonly watchPaths: readonly string[];
+  readonly tunnel: RepoToolTunnel | null;
+  readonly readme?: string;
+  readonly manifest?: Record<string, unknown>;
+}
+
+/** Inspect repo tools documentation (`tendril hub tool docs [id]`). */
+export async function docsRepoTools(
+  repoRoot: string,
+  toolId?: string,
+): Promise<{ tools: RepoToolDocEntry[]; selected: RepoToolDocEntry | null; text: string }> {
+  const discovered = await discoverRepoTools(repoRoot);
+  const selectedList = toolId ? discovered.filter(t => t.id === toolId) : discovered;
+  if (toolId && selectedList.length === 0) {
+    throw fail('tool_not_found', `No repo tool "${toolId}" found in ${join(resolve(repoRoot), '.tendriller', 'tools')}.`);
+  }
+
+  const entries: RepoToolDocEntry[] = [];
+  for (const tool of selectedList) {
+    const readmePath = join(tool.dir, 'README.md');
+    const hasReadme = existsSync(readmePath);
+    let actionNames: string[] = [];
+    if (tool.actionsPath && existsSync(tool.actionsPath)) {
+      try {
+        const actionsObj = await loadToolActions(tool);
+        actionNames = Object.keys(actionsObj).filter(k => typeof actionsObj[k] === 'function').sort();
+      } catch {
+        actionNames = [];
+      }
+    }
+    const entry: RepoToolDocEntry = {
+      id: tool.id,
+      title: tool.title,
+      description: tool.description,
+      kind: tool.kind,
+      topic: tool.topic,
+      dir: tool.dir,
+      manifestPath: tool.manifestPath,
+      hasView: Boolean(tool.viewPath && existsSync(tool.viewPath)),
+      hasReducer: Boolean(tool.reducerPath && existsSync(tool.reducerPath)),
+      hasActions: Boolean(tool.actionsPath && existsSync(tool.actionsPath)),
+      hasReadme,
+      actions: actionNames,
+      watchPaths: tool.watchPaths,
+      tunnel: tool.tunnel,
+      ...(toolId && hasReadme ? { readme: await readFile(readmePath, 'utf8') } : {}),
+      ...(toolId ? { manifest: JSON.parse(await readFile(tool.manifestPath, 'utf8')) as Record<string, unknown> } : {}),
+    };
+    entries.push(entry);
+  }
+
+  if (toolId) {
+    const doc = entries[0]!;
+    const sections = [
+      doc.readme ? doc.readme.trimEnd() : `# ${doc.title}\n\n${doc.description || '(no README.md)'}`,
+      '',
+      '---',
+      'Manifest (`tool.json`):',
+      JSON.stringify(doc.manifest ?? {}, null, 2),
+      '',
+      `Declared host actions: ${doc.actions.length ? doc.actions.join(', ') : '(none)'}`,
+    ];
+    return { tools: entries, selected: doc, text: sections.join('\n') };
+  }
+
+  if (entries.length === 0) {
+    return {
+      tools: [],
+      selected: null,
+      text: 'No repo tools found in .tendriller/tools/. Scaffold one with `tendril hub tool new <id> --title "..."`.',
+    };
+  }
+
+  const width = Math.max(12, ...entries.map(e => e.id.length));
+  const lines = [
+    `Repo Tools (${entries.length}):`,
+    ...entries.map(e => {
+      const caps = [e.hasView ? 'view' : null, e.hasReducer ? 'reducer' : null, e.hasActions ? `actions(${e.actions.join(',') || '0'})` : null]
+        .filter(Boolean)
+        .join(', ');
+      return `  ${e.id.padEnd(width)}  [${e.kind.padEnd(11)}]  ${e.title} — ${e.description || e.topic}${caps ? ` (${caps})` : ''}`;
+    }),
+  ];
+  return { tools: entries, selected: null, text: lines.join('\n') };
+}
+
+export interface ToolValidationError {
+  readonly toolId: string;
+  readonly file: string;
+  readonly message: string;
+}
+
+async function checkJsSyntax(filePath: string): Promise<string | null> {
+  const raw = await readFile(filePath, 'utf8');
+  let jsSource = raw;
+  if (/\.(?:ts|mts)$/u.test(filePath)) {
+    try {
+      jsSource = stripTypeScriptTypes(raw, { mode: 'strip' });
+    } catch (error) {
+      return `TypeScript syntax error: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
+  try {
+    const acorn = await import('acorn');
+    acorn.parse(jsSource, { ecmaVersion: 'latest', sourceType: 'module' });
+    return null;
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code === 'ERR_MODULE_NOT_FOUND') {
+      // Fall back to esbuild transform if acorn is unavailable (e.g. standalone SEA binary)
+      try {
+        const esbuild = await import('esbuild') as { transform?(src: string, opts: Record<string, unknown>): Promise<unknown> };
+        if (typeof esbuild.transform === 'function') {
+          await esbuild.transform(jsSource, { loader: 'js', format: 'esm' });
+        }
+        return null;
+      } catch (esErr) {
+        return esErr instanceof Error ? esErr.message : String(esErr);
+      }
+    }
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+/**
+ * Pre-flight validate one or all repo tools (`tool.json`, referenced files exist, valid ESM/TS syntax,
+ * and expected exports) before syncing to the live Project Hub.
+ */
+export async function validateRepoTools(
+  repoRoot: string,
+  toolIds?: string[] | null,
+): Promise<{ ok: boolean; checked: string[]; errors: ToolValidationError[] }> {
+  const discovered = await discoverRepoTools(repoRoot);
+  const selected = Array.isArray(toolIds) && toolIds.length > 0
+    ? discovered.filter(t => toolIds.includes(t.id))
+    : discovered;
+  if (Array.isArray(toolIds) && toolIds.length > 0 && selected.length === 0) {
+    throw fail('tool_not_found', `No repo tool matching ${toolIds.join(', ')} in ${join(resolve(repoRoot), '.tendriller', 'tools')}.`);
+  }
+
+  const errors: ToolValidationError[] = [];
+  const checked: string[] = [];
+
+  for (const tool of selected) {
+    checked.push(tool.id);
+    const filesToCheck: { label: string; path: string | null }[] = [
+      { label: 'view', path: tool.viewPath },
+      { label: 'reducer', path: tool.reducerPath },
+      { label: 'actions', path: tool.actionsPath },
+    ];
+    for (const item of filesToCheck) {
+      if (!item.path) continue;
+      if (!existsSync(item.path)) {
+        errors.push({ toolId: tool.id, file: item.path, message: `Declared ${item.label} file does not exist.` });
+        continue;
+      }
+      const syntaxError = await checkJsSyntax(item.path);
+      if (syntaxError) {
+        errors.push({ toolId: tool.id, file: item.path, message: syntaxError });
+      }
+    }
+    if (tool.viewPath && existsSync(tool.viewPath) && !errors.some(e => e.file === tool.viewPath)) {
+      const src = await readFile(tool.viewPath, 'utf8');
+      if (!/\bexport\s+(?:async\s+)?function\s+mount\b|\bexport\s+(?:const|let|var)\s+mount\b|\bexport\s+default\b|\bexport\s*\{[^}]*\bmount\b/u.test(src)) {
+        errors.push({ toolId: tool.id, file: tool.viewPath, message: 'View module must export `mount` or a default export.' });
+      }
+    }
+    if (tool.reducerPath && existsSync(tool.reducerPath) && !errors.some(e => e.file === tool.reducerPath)) {
+      const src = await readFile(tool.reducerPath, 'utf8');
+      if (!/\bexport\s+default\b|\bexport\s+(?:const|function)\s+reduce\b/u.test(src)) {
+        errors.push({ toolId: tool.id, file: tool.reducerPath, message: 'Reducer module must export `default` or `reduce`.' });
+      }
+    }
+  }
+
+  return { ok: errors.length === 0, checked, errors };
 }

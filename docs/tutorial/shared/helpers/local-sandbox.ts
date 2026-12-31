@@ -115,10 +115,18 @@ export interface SharedWindow {
   title?: string;
 }
 
+export interface SandboxBytesStore {
+  get(key: string): Promise<Uint8Array | null>;
+  put(key: string, value: Uint8Array): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
 export interface LocalSandboxExtensionsOptions {
   app: App;
   /** The page's name helper (`member-names.mjs`). */
   names?: { state: () => Promise<{ signedIn?: unknown } | null | undefined> } | null;
+  /** Profile store for persisting per-log local workspace `/tmp` roots across reloads. */
+  store?: SandboxBytesStore | null;
   persistId?: string;
   trace?: SandboxTrace | null;
 }
@@ -287,6 +295,16 @@ export function localProcessBranch(session: SandboxClient, { fork = null }: { fo
         writes.then(() => call('sandbox.content', { hash, maxBytes }) as Promise<Uint8Array | null>),
     },
     info: () => writes.then(() => call('sandbox.info', {})),
+    /** Verified persisted/fork `/tmp` root managed by the Worker (cleared on reset/close). */
+    tmp: {
+      get: () => writes.then(() => call('sandbox.tmpGet', {}) as Promise<{ tmpRoot: string | null }>),
+      set: (tmpRoot: string | null, baseTmpRoot?: string | null) => {
+        const result = writes.then(() =>
+          call('sandbox.tmpSet', { tmpRoot, ...(baseTmpRoot !== undefined ? { baseTmpRoot } : {}) }) as Promise<{ updated: boolean; tmpRoot: string | null }>);
+        writes = result.then(() => {}, () => {});
+        return result;
+      },
+    },
     reset: () => {
       const result = writes.then(() => {
         baseline = null;
@@ -502,7 +520,55 @@ async function traced<T>(
  * A browser's private persisted workspace branches (stored locally in IndexedDB, never synced).
  * `trace` (optional) times each branch open, submit and simulation on the session's timeline.
  */
-export function localSandboxExtensions({ app, names, persistId = 'private-os', trace = null }: LocalSandboxExtensionsOptions) {
+export function localSandboxExtensions({ app, names, store = null, persistId = 'private-os', trace = null }: LocalSandboxExtensionsOptions) {
+  const CAS_REF_RE = /^cas:sha256-([0-9a-f]{64})$/u;
+  const utf8Enc = new TextEncoder();
+  const utf8Dec = new TextDecoder();
+  const tmpStoreKey = `sandbox-tmp:${app.logId}:${persistId}`;
+  let ownTmpLoaded = false;
+  let ownTmpRoot: string | null = null;
+  const forkTmpRoots = new Map<string, string | null>();
+  const readTmpRaw = async (fork: string | null): Promise<string | null> => {
+    if (fork !== null) return forkTmpRoots.get(fork) ?? null;
+    if (!ownTmpLoaded) {
+      ownTmpLoaded = true;
+      try {
+        const raw = store ? await store.get(tmpStoreKey) : null;
+        const text = raw ? utf8Dec.decode(raw).trim() : '';
+        ownTmpRoot = CAS_REF_RE.test(text) ? text : null;
+      } catch { ownTmpRoot = null; }
+    }
+    return ownTmpRoot;
+  };
+  const writeTmpRaw = async (fork: string | null, next: string | null): Promise<string | null> => {
+    const valid = typeof next === 'string' && CAS_REF_RE.test(next) ? next : null;
+    if (fork !== null) {
+      if (valid) forkTmpRoots.set(fork, valid);
+      else forkTmpRoots.delete(fork);
+      return valid;
+    }
+    ownTmpLoaded = true;
+    ownTmpRoot = valid;
+    if (store) {
+      try {
+        if (valid) await store.put(tmpStoreKey, utf8Enc.encode(valid));
+        else await store.delete(tmpStoreKey);
+      } catch { /* ignore storage failure */ }
+    }
+    return valid;
+  };
+  const hasTmpNode = async (branch: LogBranch, ref: string): Promise<boolean> => {
+    const match = CAS_REF_RE.exec(ref);
+    if (!match?.[1]) return false;
+    if (typeof branch.exportCas !== 'function') return true;
+    try {
+      await branch.exportCas([match[1]], { maxNodes: 1, maxBytes: 1024 * 1024, allowPrivate: true });
+      return true;
+    } catch (error) {
+      if (/^(?:BRANCH_EXPORT|CONTENT)_MISSING:/u.test(String((error as Error | undefined)?.message))) return false;
+      return true;
+    }
+  };
   const processBases = new WeakMap<LogBranch, { token: string; procs: ProcMap }>();
   const aborts = new Map<string, AbortController>();
   const withAbort = async <T>(abortToken: string | undefined, run: (signal: AbortSignal | undefined) => Promise<T>): Promise<T> => {
@@ -569,6 +635,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     'sandbox.forkClose': async ({ fork = '' }: { fork?: string } = {}) => {
       const pending = forks.get(fork);
       forks.delete(fork);
+      forkTmpRoots.delete(fork);
       const branch = await pending;
       if (branch) { processBases.delete(branch); await branch.close(); }
       return { ok: true };
@@ -713,10 +780,29 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
         pending: Array.isArray(branch.pending) ? branch.pending.length : 0,
       };
     },
+    'sandbox.tmpGet': async ({ fork = null }: { fork?: string | null } = {}) => {
+      const branch = await get(fork);
+      const current = await readTmpRaw(fork);
+      if (!current) return { tmpRoot: null };
+      if (!(await hasTmpNode(branch, current))) {
+        await writeTmpRaw(fork, null);
+        return { tmpRoot: null };
+      }
+      return { tmpRoot: current };
+    },
+    'sandbox.tmpSet': async ({ fork = null, tmpRoot = null, baseTmpRoot }: { fork?: string | null; tmpRoot?: string | null; baseTmpRoot?: string | null } = {}) => {
+      const current = await readTmpRaw(fork);
+      if (baseTmpRoot !== undefined && current !== baseTmpRoot) {
+        return { updated: false, tmpRoot: current };
+      }
+      const next = await writeTmpRaw(fork, tmpRoot);
+      return { updated: true, tmpRoot: next };
+    },
     'sandbox.reset': () => resetting ??= (async () => {
       // A reopened worker can have a durable workspace before its first query.
       const branch = await get();
       processBases.delete(branch);
+      await writeTmpRaw(null, null);
       await branch.destroy();
       return { ok: true };
     })().finally(() => { own = null; resetting = null; }),
@@ -804,6 +890,7 @@ export function localSandboxExtensions({ app, names, persistId = 'private-os', t
     async close() {
       for (const controller of aborts.values()) controller.abort();
       await resetting;
+      forkTmpRoots.clear();
       await Promise.all([...forks.values()].map(pending => pending.then(branch => branch.close(), () => {})));
       forks.clear();
       await (await own)?.close();

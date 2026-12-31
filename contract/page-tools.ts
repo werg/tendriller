@@ -223,6 +223,27 @@ export const PAGE_TOOLS: readonly PageTool[] = [
       operationId: { type: 'string', minLength: 1, maxLength: 128 },
     },
     ['shapes']),
+  tool('desktop_terminal_capture', 'Capture visible screen lines or recent journal output of a Chronolog Desktop terminal window or running process (by windowId or pid), including stripped text, optional ANSI, and parsed OSC 7501 program status.',
+    'read',
+    {
+      target: { type: 'string', minLength: 1, maxLength: 128, description: 'Terminal window ID (from desktop_snapshot) or process ID (PID or ROOT/PID). Omit to capture the first open terminal window.' },
+      lines: { type: 'integer', minimum: 1, maximum: 2000, description: 'Maximum trailing lines to return (default 100).' },
+      ansi: { type: 'boolean', description: 'Preserve ANSI escape sequences instead of stripping control characters.' },
+      wmTopic: { type: 'string', minLength: 1, maxLength: 64 },
+      journalTopic: { type: 'string', minLength: 1, maxLength: 64 },
+    }),
+  tool('desktop_terminal_send', 'Send input text, Enter, or Ctrl-C (SIGINT) directly to a Chronolog Desktop terminal window or running process. Delivers stdin to a live foreground process, or executes a shell line in the window journal when idle.',
+    'write',
+    {
+      target: { type: 'string', minLength: 1, maxLength: 128, description: 'Terminal window ID or process ID (PID or ROOT/PID).' },
+      text: { type: 'string', maxLength: 8192, description: 'Input text to send to the terminal or foreground process.' },
+      enter: { type: 'boolean', description: 'Append a newline/Enter after text.' },
+      ctrlC: { type: 'boolean', description: 'Send Ctrl-C (SIGINT) to interrupt a running foreground process.' },
+      cwd: { type: 'string', maxLength: 512, description: 'Working directory when executing an idle shell line (defaults to last journal cwd or /mnt/shared).' },
+      operationId: { type: 'string', minLength: 1, maxLength: 128 },
+      wmTopic: { type: 'string', minLength: 1, maxLength: 64 },
+    },
+    ['target']),
   ...hostedComputerTools.map(({ name, description, kind }) => {
     const properties = { topic: schemaString, route: { type: 'string', description: 'Approved route, as page show lists it. Required if ambiguous.' } };
     if (kind === 'command') {

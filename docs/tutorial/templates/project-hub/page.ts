@@ -14,8 +14,13 @@ import { memberLabel } from '@tendriller/kit/helpers/member-names';
 import { rejectionFeedback } from '@tendriller/kit/helpers/access-feedback';
 import { createPageRouter } from '@tendriller/kit/helpers/router';
 import { renderMarkdown } from '@tendriller/kit/helpers/markdown';
+import { attentionBadgeText, createReadMarks, rankAttentionItems, summarizeAttention } from '@tendriller/kit/helpers/attention';
+import type { AttentionItem } from '@tendriller/kit/helpers/attention';
 import { askItems, messageDelivery, parseAddressing, verifiedAgentHandle } from '@tendriller/kit/helpers/agent-requests';
-import type { AgentFeed } from '@tendriller/kit/helpers/agent-requests';
+import type { AgentFeed, AgentMessage } from '@tendriller/kit/helpers/agent-requests';
+import type { CommandPaletteHandle, PaletteItem } from '@tendriller/kit/ui/palette';
+import type { MentionCandidate, MentionPickerHandle } from '@tendriller/kit/ui/mention-composer';
+import type { AskPromptSpec } from '@tendriller/kit/helpers/session-companion';
 import { deriveHubView, hubAgentAliases } from './domain.ts';
 import type { HubView as CanonicalHubView, MachineMetrics } from '@tendriller/kit/helpers/project-hub';
 import type { LoadedToolModule, ToolMounted } from '@tendriller/kit/helpers/hub-tools';
@@ -53,6 +58,8 @@ const loadTunnelHelper = makeLazy(() => import('@tendriller/kit/helpers/tunnel')
 const loadUpstreamUpgrade = makeLazy(() => import('@tendriller/kit/helpers/upstream-upgrade'));
 const loadCharts = makeLazy(() => import('@tendriller/kit/ui/charts'));
 const loadLazyMedia = makeLazy(() => import('@tendriller/kit/helpers/lazy-media'));
+const loadPalette = makeLazy(() => import('@tendriller/kit/ui/palette'));
+const loadMentionComposer = makeLazy(() => import('@tendriller/kit/ui/mention-composer'));
 
 type HubSession = CanonicalHubView['activeSessions'][number];
 type Worktree = CanonicalHubView['worktrees'][number];
@@ -148,6 +155,7 @@ interface ChatDom {
   headTitle: HTMLElement;
   headDesc: HTMLElement;
   updateComposer: () => void;
+  mentionPicker: MentionPickerHandle | null;
   /** What each part last rendered. */
   railSig: string;
   msgSig: string;
@@ -209,8 +217,11 @@ if (params.description) $('#project-desc').textContent = params.description;
 
 const profileId = browserProfileId(configuration.applicationId);
 const { storage, viewId } = openPageStorage({ profileId });
+const readMarks = createReadMarks(`hub:${viewId}`, storage);
 
 let shutDown = false;
+let commandPalette: CommandPaletteHandle | null = null;
+let openingPalette = false;
 let hostedMcp: ReturnType<typeof import('@tendriller/kit/helpers/hosted-mcp').enableHostedMcp> | undefined;
 let session: Awaited<ReturnType<typeof openBrowserOwner>>['session'] | undefined;
 let attachment: Awaited<ReturnType<typeof openBrowserOwner>> | undefined;
@@ -245,6 +256,7 @@ let toolSplitChatOpen = false;
 let mediaUrls: ReturnType<typeof import('@tendriller/kit/helpers/lazy-media').createMediaUrlCache> | null = null;
 const chatDrafts = new Map<string, ChatDraft>();
 const decisionDrafts = new Map<string, string>();
+const decisionMultiSelected = new Map<string, Set<string>>();
 const deciding = new Set<string>();
 const planContentCache = new Map<string, string>();
 const planContentInflight = new Map<string, Promise<unknown>>();
@@ -441,9 +453,469 @@ async function refreshFeed() {
   finally { feedInflight = false; }
 }
 
+const channelScope = (room: string) => `channel:${room}`;
+
+function roomMessages(room: string): AgentMessage[] {
+  if (room === 'agents') return feed.activity ?? [];
+  if (Object.hasOwn(feed.rooms ?? {}, room)) return feed.rooms[room] ?? [];
+  return (feed.messages ?? []).filter(m => (m.room ?? 'main') === room);
+}
+
+function isMyMessage(m: AgentMessage): boolean {
+  const authorKey = String(m.author ?? '').toLowerCase();
+  const myKey = session?.identity?.publicKey?.toLowerCase();
+  if (!authorKey) return false;
+  const member = admittedMembers.get(authorKey) ?? null;
+  const roster = window.tendril?.agents?.snapshot?.()?.agents ?? [];
+  const aliases = hubAgentAliases(hub);
+  const senderHandle = verifiedAgentHandle(m, roster, aliases);
+  const isAgent = Boolean(senderHandle || member?.subject === 'agent');
+  if (isAgent) return false;
+  return authorKey === myKey || (myAccountId !== null && member?.subject === 'device' && member?.accountId === myAccountId);
+}
+
+function unreadCountForRoom(room: string): number {
+  const timestamps: (number | null | undefined)[] = [];
+  for (const m of roomMessages(room)) {
+    if (!isMyMessage(m)) timestamps.push(m.atMs);
+  }
+  return readMarks.unreadCount(channelScope(room), timestamps);
+}
+
+function allPrimaryRoomIds(): string[] {
+  const ids = new Set<string>(['main']);
+  for (const ch of hub?.channels ?? []) {
+    if (ch.kind !== 'agents' && !ch.archived) ids.add(ch.id);
+  }
+  for (const room of Object.keys(feed.rooms ?? {})) {
+    if (room && room !== 'agents') ids.add(room);
+  }
+  return [...ids];
+}
+
+function markRoomRead(room: string): boolean {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return false;
+  const msgs = roomMessages(room);
+  const latestMs = msgs.reduce((max, m) => (typeof m.atMs === 'number' && m.atMs > max ? m.atMs : max), 0);
+  const prev = readMarks.get(channelScope(room));
+  const target = Math.max(Date.now(), latestMs);
+  if (target <= prev && unreadCountForRoom(room) === 0) return false;
+  readMarks.markRead(channelScope(room), target);
+  return true;
+}
+
+function markAllChannelsRead() {
+  const now = Date.now();
+  for (const room of [...allPrimaryRoomIds(), 'agents']) {
+    const msgs = roomMessages(room);
+    const latestMs = msgs.reduce((max, m) => (typeof m.atMs === 'number' && m.atMs > max ? m.atMs : max), 0);
+    readMarks.markRead(channelScope(room), Math.max(now, latestMs));
+  }
+  updateNavBadges();
+  if ((router.current.segments[0] || 'overview') === 'chat') renderCurrentRoute();
+}
+
+function clearChatDom() {
+  if (!chatDom) return;
+  try { chatDom.mentionPicker?.destroy(); } catch {}
+  chatDom = null;
+}
+
+const PROMPT_TONES = new Set(['default', 'accent', 'warn', 'danger', 'ok']);
+
+function parseAskPrompt(rawData: unknown): AskPromptSpec | null {
+  if (typeof rawData !== 'string' || !rawData.trim().startsWith('{')) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawData); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const prompt = (parsed as { prompt?: unknown }).prompt;
+  if (!prompt || typeof prompt !== 'object' || Array.isArray(prompt)) return null;
+  const p = prompt as Record<string, unknown>;
+  if (p.mode !== 'input' && p.mode !== 'pick') return null;
+  let items: (string | PaletteItem)[] | undefined;
+  if (Array.isArray(p.items)) {
+    items = [];
+    for (const entry of p.items.slice(0, 200)) {
+      if (typeof entry === 'string' && entry.trim()) {
+        items.push(entry.trim().slice(0, 200));
+      } else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const obj = entry as Record<string, unknown>;
+        const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 128) : '';
+        if (!id) continue;
+        const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim().slice(0, 200) : id;
+        const tone = typeof obj.tone === 'string' && PROMPT_TONES.has(obj.tone)
+          ? (obj.tone as PaletteItem['tone'])
+          : undefined;
+        items.push({
+          id,
+          title,
+          ...(typeof obj.subtitle === 'string' && obj.subtitle ? { subtitle: obj.subtitle.slice(0, 240) } : {}),
+          ...(typeof obj.section === 'string' && obj.section ? { section: obj.section.slice(0, 80) } : {}),
+          ...(typeof obj.detail === 'string' && obj.detail ? { detail: obj.detail.slice(0, 80) } : {}),
+          ...(typeof obj.icon === 'string' && obj.icon ? { icon: obj.icon.slice(0, 32) } : {}),
+          ...(tone ? { tone } : {}),
+          ...(typeof obj.keywords === 'string' && obj.keywords ? { keywords: obj.keywords.slice(0, 200) } : {}),
+          ...(typeof obj.selected === 'boolean' ? { selected: obj.selected } : {}),
+        });
+      }
+    }
+  }
+  return {
+    mode: p.mode,
+    ...(typeof p.multiple === 'boolean' ? { multiple: p.multiple } : {}),
+    ...(typeof p.placeholder === 'string' ? { placeholder: p.placeholder.slice(0, 200) } : {}),
+    ...(typeof p.defaultValue === 'string' ? { defaultValue: p.defaultValue.slice(0, 1000) } : {}),
+    ...(typeof p.confirm === 'string' ? { confirm: p.confirm.slice(0, 80) } : {}),
+    ...(items ? { items } : {}),
+  };
+}
+
+function buildAttentionItems(): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  if (hub) {
+    for (const s of hub.activeSessions) {
+      if (s.phase === 'blocked' || s.phase === 'waiting' || s.phase === 'error') {
+        items.push({
+          id: `session:${s.id}`,
+          severity: s.phase === 'error' ? 'error' : 'blocked',
+          kind: s.phase === 'waiting' ? 'question' : 'status',
+          source: `@${s.handle}`,
+          title: `@${s.handle} is ${s.phase}`,
+          summary: s.statusText || s.title,
+          href: `/chat/${encodeURIComponent(s.channel || 'main')}`,
+          timestampMs: s.updatedAt,
+          unread: true,
+          ...(s.progress !== null ? { progress: s.progress } : {}),
+        });
+      } else if (s.phase === 'done') {
+        items.push({
+          id: `done:${s.id}`,
+          severity: 'done',
+          kind: 'review',
+          source: `@${s.handle}`,
+          title: `@${s.handle} finished · ${s.title}`,
+          summary: s.statusText ?? undefined,
+          href: `/chat/${encodeURIComponent(s.channel || 'main')}`,
+          timestampMs: s.updatedAt,
+        });
+      }
+    }
+    for (const w of hub.orphanedWorktrees) {
+      if (!w.dirty) continue;
+      items.push({
+        id: `worktree:${w.id}`,
+        severity: 'orphan',
+        kind: 'worktree',
+        source: w.repoId,
+        title: `Orphaned dirty worktree: ${w.branch || shortPath(w.path)}`,
+        summary: `${w.repoId} · ${shortPath(w.path)}`,
+        href: w.branch ? `/worktrees?branch=${encodeURIComponent(w.branch)}` : '/worktrees',
+        timestampMs: w.scannedAt,
+      });
+    }
+  }
+  for (const d of askItems(feed)) {
+    if (d.decision !== null) continue;
+    items.push({
+      id: `ask:${d.id}`,
+      severity: 'approval',
+      kind: d.kind === 'approval' ? 'permission' : 'question',
+      source: d.fromHandle ? `@${d.fromHandle}` : 'Agent',
+      title: d.title,
+      summary: d.detail ?? (d.kind === 'approval' ? 'Approval waiting' : 'Question waiting'),
+      href: '/overview',
+      timestampMs: d.requestedAt ?? undefined,
+      unread: true,
+    });
+  }
+  for (const room of allPrimaryRoomIds()) {
+    const unreadMsgs = roomMessages(room).filter(m => !isMyMessage(m) && readMarks.isUnread(channelScope(room), m.atMs));
+    if (unreadMsgs.length > 0) {
+      const latest = unreadMsgs[unreadMsgs.length - 1];
+      items.push({
+        id: `unread:${room}`,
+        severity: 'mention',
+        kind: 'message',
+        source: `#${room}`,
+        title: `${unreadMsgs.length} unread in #${room}`,
+        summary: latest?.text ? latest.text.slice(0, 120) : undefined,
+        href: `/chat/${encodeURIComponent(room)}`,
+        timestampMs: latest?.atMs ?? undefined,
+        unread: true,
+      });
+    }
+  }
+  return items;
+}
+
+function updateAttentionPill() {
+  const pill = $('#attention-pill');
+  if (!pill) return;
+  const ranked = rankAttentionItems(buildAttentionItems());
+  const summary = summarizeAttention(ranked);
+  const label = attentionBadgeText(summary);
+  pill.hidden = !label;
+  if (!label) return;
+  pill.textContent = label;
+  pill.dataset.urgent = String(summary.urgent > 0);
+  pill.title = summary.top ? `${summary.top.title} — click to open Priority Attention (⌘K)` : 'Open Priority Attention (⌘K)';
+}
+
+function navigateHref(raw: string) {
+  const qIdx = raw.indexOf('?');
+  const path = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+  const query = qIdx >= 0 ? Object.fromEntries(new URLSearchParams(raw.slice(qIdx + 1))) : undefined;
+  router.navigate(path, query ? { query } : {});
+}
+
+function buildHubPaletteItems(): PaletteItem[] {
+  const items: PaletteItem[] = [];
+  const rankedAttention = rankAttentionItems(buildAttentionItems());
+  for (const item of rankedAttention) {
+    const icon: PaletteItem['icon'] = item.severity === 'error' ? 'error'
+      : item.severity === 'blocked' || item.severity === 'approval' ? 'warning'
+      : item.severity === 'mention' ? 'chat'
+      : item.severity === 'orphan' ? 'branch' : 'check';
+    const tone: PaletteItem['tone'] = item.severity === 'error' ? 'danger'
+      : item.severity === 'blocked' || item.severity === 'approval' || item.severity === 'orphan' ? 'warn'
+      : item.severity === 'mention' ? 'accent' : 'ok';
+    items.push({
+      id: `attn:${item.id}`,
+      section: 'Priority Attention',
+      icon,
+      tone,
+      title: item.title,
+      subtitle: item.summary,
+      detail: item.source,
+      keywords: `${item.severity} ${item.kind} ${item.source}`,
+      run: () => { if (item.href) navigateHref(item.href); },
+    });
+  }
+  if (hub) {
+    for (const s of hub.activeSessions) {
+      items.push({
+        id: `agent:${s.id}`,
+        section: 'Coding Agents',
+        icon: 'agent',
+        tone: s.phase === 'blocked' || s.phase === 'waiting' ? 'warn' : 'accent',
+        title: `@${s.handle} · ${s.title}`,
+        subtitle: [s.statusText || s.goal, s.repoId, s.gitBranch].filter(Boolean).join(' · '),
+        detail: s.phase,
+        keywords: `${s.handle} ${s.harness} ${s.repoId ?? ''} ${s.gitBranch ?? ''}`,
+        run: () => startConversationWith({ handle: s.handle, room: s.channel }),
+      });
+    }
+    const knownChannels: (Pick<Channel, 'id' | 'title' | 'kind' | 'description'> & { archived?: boolean })[] = hub.channels.length ? hub.channels : [
+      { id: 'main', title: 'Main', kind: 'main', description: 'Primary project room' },
+      { id: 'agents', title: 'Agent backchannel', kind: 'agents', description: 'Agent-to-agent handoffs' },
+    ];
+    for (const ch of knownChannels) {
+      if (ch.archived) continue;
+      const unread = unreadCountForRoom(ch.id);
+      const total = roomMessages(ch.id).length;
+      items.push({
+        id: `channel:${ch.id}`,
+        section: 'Channels',
+        icon: 'chat',
+        tone: unread > 0 ? 'accent' : 'default',
+        title: `#${ch.id} · ${ch.title}`,
+        subtitle: ch.description ?? undefined,
+        detail: unread > 0 ? `${unread} unread` : `${total} msg${total === 1 ? '' : 's'}`,
+        keywords: `${ch.id} ${ch.title} ${ch.kind}`,
+        run: () => router.navigate(`/chat/${encodeURIComponent(ch.id)}`),
+      });
+    }
+    for (const p of hub.plans) {
+      items.push({
+        id: `plan:${p.slug}`,
+        section: 'Plans',
+        icon: 'document',
+        tone: p.status === 'approved' ? 'ok' : 'default',
+        title: p.title,
+        subtitle: [p.repoId, p.filePath || p.slug, p.authorHandle ? `@${p.authorHandle}` : ''].filter(Boolean).join(' · '),
+        detail: p.status,
+        keywords: `@plan:${p.slug} ${p.slug} ${p.filePath ?? ''}`,
+        run: () => router.navigate(`/plans/${encodeURIComponent(p.slug)}`),
+      });
+    }
+    for (const t of effectiveTools()) {
+      items.push({
+        id: `tool:${t.id}`,
+        section: 'Tools',
+        icon: t.icon || 'code',
+        tone: t.kind === 'preview' ? 'ok' : 'accent',
+        title: t.title,
+        subtitle: t.description ?? undefined,
+        detail: t.kind,
+        keywords: `@tool:${t.id} ${t.id} ${t.kind}`,
+        run: () => router.navigate(`/tools/${encodeURIComponent(t.id)}`),
+      });
+    }
+    for (const w of hub.widgets) {
+      items.push({
+        id: `widget:${w.id}`,
+        section: 'Widgets',
+        icon: 'star',
+        title: w.title,
+        subtitle: `${w.kind} widget · ${ago(w.updatedAt)}`,
+        detail: w.kind,
+        keywords: `@widget:${w.id} ${w.id} ${w.kind}`,
+        run: () => router.navigate(`/widgets/${encodeURIComponent(w.id)}`),
+      });
+    }
+    for (const w of hub.worktrees) {
+      items.push({
+        id: `wt:${w.id}`,
+        section: 'Worktrees',
+        icon: 'branch',
+        tone: w.orphaned && w.dirty ? 'danger' : w.orphaned ? 'warn' : 'default',
+        title: `${w.repoId} · ${w.branch || 'detached'}`,
+        subtitle: shortPath(w.path),
+        detail: [w.orphaned ? 'orphaned' : '', w.dirty ? 'dirty' : 'clean'].filter(Boolean).join(' · '),
+        keywords: `@worktree:${w.branch ?? ''} ${w.path} ${w.ownerHandle ?? ''}`,
+        run: () => router.navigate('/worktrees', w.branch ? { query: { branch: w.branch } } : {}),
+      });
+    }
+  }
+  items.push(
+    { id: 'act:spawn', section: 'Actions', icon: 'plus', tone: 'accent', title: 'Start coding session', subtitle: 'Queue a new agent on a connected runner', run: () => openActionDialog('spawn') },
+    { id: 'act:review', section: 'Actions', icon: 'code', title: 'Kick off code review', subtitle: 'Launch a review agent against a branch or checkout', run: () => openActionDialog('review') },
+    { id: 'act:goal', section: 'Actions', icon: 'plus', title: 'Create project goal', subtitle: 'Track milestones across agents and repos', run: () => openActionDialog('goal') },
+    { id: 'act:mark-read', section: 'Actions', icon: 'check', title: 'Mark all channels read', subtitle: 'Clear local unread counters (zero log writes)', run: () => markAllChannelsRead() },
+    { id: 'nav:overview', section: 'Navigate', icon: 'globe', title: 'Overview', detail: '#/overview', run: () => router.navigate('/overview') },
+    { id: 'nav:goals', section: 'Navigate', icon: 'star', title: 'Goals & Milestones', detail: '#/goals', run: () => router.navigate('/goals') },
+    { id: 'nav:machines', section: 'Navigate', icon: 'server', title: 'Connected Machines', detail: '#/machines', run: () => router.navigate('/machines') },
+    { id: 'nav:history', section: 'Navigate', icon: 'clock', title: 'History & Search', detail: '#/history', run: () => router.navigate('/history') },
+  );
+  return items;
+}
+
+async function openCommandPalette(initialQuery = '') {
+  if (commandPalette) {
+    commandPalette.open(initialQuery);
+    return;
+  }
+  if (openingPalette || shutDown) return;
+  openingPalette = true;
+  try {
+    const { createCommandPalette } = await loadPalette();
+    if (shutDown) return;
+    commandPalette = createCommandPalette({
+      placeholder: 'Jump to attention, agent, channel, plan, tool, widget, worktree…',
+      shortcut: false,
+      items: buildHubPaletteItems,
+    });
+    commandPalette.open(initialQuery);
+  } catch { /* ignore */ }
+  finally { openingPalette = false; }
+}
+
+const onGlobalPaletteKey = (ev: KeyboardEvent) => {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'k' && !ev.altKey) {
+    ev.preventDefault();
+    if (commandPalette?.isOpen()) commandPalette.close();
+    else void openCommandPalette();
+  }
+};
+document.addEventListener('keydown', onGlobalPaletteKey);
+$('#cmd-palette-btn')?.addEventListener('click', () => { void openCommandPalette(); });
+$('#attention-pill')?.addEventListener('click', () => { void openCommandPalette(); });
+
+const onVisibilityChange = () => {
+  if (document.visibilityState !== 'visible') return;
+  const sec = router.current.segments[0] || 'overview';
+  if (sec === 'chat') {
+    if (markRoomRead(router.current.segments[1] || 'main')) {
+      updateNavBadges();
+      renderCurrentRoute();
+    }
+  } else if (sec === 'tools' && toolSplitChatOpen && chatDom) {
+    if (markRoomRead(chatDom.room)) updateNavBadges();
+  }
+};
+document.addEventListener('visibilitychange', onVisibilityChange);
+
+function buildHubMentionCandidates(): MentionCandidate[] {
+  const out: MentionCandidate[] = [];
+  const seen = new Set<string>();
+  const push = (candidate: MentionCandidate) => {
+    if (!candidate.token || seen.has(candidate.token)) return;
+    seen.add(candidate.token);
+    out.push(candidate);
+  };
+  for (const s of hub?.activeSessions ?? []) {
+    push({
+      kind: 'agent',
+      id: s.handle,
+      label: s.title,
+      token: `@${s.handle}`,
+      subtitle: `${s.harness} · ${s.phase}`,
+      href: router.href(`/chat/${encodeURIComponent(s.channel || 'main')}`),
+    });
+  }
+  for (const p of hub?.plans ?? []) {
+    push({
+      kind: 'plan',
+      id: p.slug,
+      label: p.title,
+      token: `@plan:${p.slug}`,
+      subtitle: p.status,
+      href: router.href(`/plans/${encodeURIComponent(p.slug)}`),
+    });
+  }
+  for (const t of effectiveTools()) {
+    push({
+      kind: 'tool',
+      id: t.id,
+      label: t.title,
+      token: `@tool:${t.id}`,
+      subtitle: t.description ?? t.kind,
+      href: router.href(`/tools/${encodeURIComponent(t.id)}`),
+    });
+  }
+  for (const w of hub?.widgets ?? []) {
+    push({
+      kind: 'widget',
+      id: w.id,
+      label: w.title,
+      token: `@widget:${w.id}`,
+      subtitle: w.kind,
+      href: router.href(`/widgets/${encodeURIComponent(w.id)}`),
+    });
+  }
+  for (const w of hub?.worktrees ?? []) {
+    const id = w.branch || w.id;
+    push({
+      kind: 'worktree',
+      id,
+      label: `${w.repoId} · ${w.branch || shortPath(w.path)}`,
+      token: `@worktree:${id}`,
+      subtitle: w.orphaned ? 'orphaned' : (w.dirty ? 'dirty' : 'clean'),
+      href: router.href('/worktrees', w.branch ? { query: { branch: w.branch } } : {}),
+    });
+  }
+  const knownChannels: (Pick<Channel, 'id' | 'title' | 'kind' | 'description'> & { archived?: boolean })[] = hub?.channels.length ? hub.channels : [
+    { id: 'main', title: 'Main', kind: 'main', description: 'Primary project room' },
+    { id: 'agents', title: 'Agent backchannel', kind: 'agents', description: 'Agent-to-agent handoffs' },
+  ];
+  for (const ch of knownChannels) {
+    if (ch.archived) continue;
+    push({
+      kind: 'channel',
+      id: ch.id,
+      label: ch.title,
+      token: `#${ch.id}`,
+      subtitle: ch.description ?? ch.kind,
+      href: router.href(`/chat/${encodeURIComponent(ch.id)}`),
+    });
+  }
+  return out;
+}
+
 function updateNavBadges() {
   if (!hub) return;
   const openDecisions = askItems(feed).filter(d => d.decision === null).length;
+  const totalUnread = allPrimaryRoomIds().reduce((sum, room) => sum + unreadCountForRoom(room), 0);
   const setBadge = (id: string, count: number, tone = '') => {
     const node = $(id);
     if (!node) return;
@@ -453,13 +925,14 @@ function updateNavBadges() {
     else delete node.dataset.tone;
   };
   setBadge('#badge-overview', openDecisions || hub.activeSessions.length, openDecisions ? 'warn' : 'ok');
-  setBadge('#badge-chat', (feed.messages?.length ?? 0) > 0 ? feed.messages.length : 0);
+  setBadge('#badge-chat', totalUnread > 0 ? totalUnread : ((feed.messages?.length ?? 0) > 0 ? feed.messages.length : 0), totalUnread > 0 ? 'accent' : '');
   setBadge('#badge-worktrees', hub.orphanedWorktrees.length || hub.worktrees.length, hub.orphanedWorktrees.length ? 'warn' : '');
   setBadge('#badge-plans', hub.plans.length);
   setBadge('#badge-goals', hub.goals.filter(g => g.status === 'active' || g.status === 'at_risk').length);
   setBadge('#badge-machines', mergedMachines().filter(m => m.runnerOnline).length, 'ok');
   setBadge('#badge-tools', effectiveTools().length, liveTunnels.length ? 'ok' : '');
   setBadge('#badge-widgets', hub.widgets.length);
+  updateAttentionPill();
 }
 
 const mdOptions = () => ({
@@ -479,7 +952,16 @@ function renderDecisionsCard(container: HTMLElement) {
   const open = askItems(feed).filter(d => d.decision === null);
   const openIds = new Set(open.map(item => item.id));
   for (const id of decisionDrafts.keys()) if (!openIds.has(id)) decisionDrafts.delete(id);
+  for (const id of decisionMultiSelected.keys()) if (!openIds.has(id)) decisionMultiSelected.delete(id);
   if (!open.length) return;
+  const askDataByRef = new Map<string, string>();
+  for (const rawAsk of feed.asks ?? []) {
+    if (typeof rawAsk.data === 'string') askDataByRef.set(`${rawAsk.author}:${rawAsk.operationId}`, rawAsk.data);
+  }
+  const normalizeChoices = (raw: readonly (string | PaletteItem)[]): PaletteItem[] =>
+    raw.map(entry => typeof entry === 'string'
+      ? { id: entry, title: entry === 'approve' ? 'Approve' : entry === 'deny' ? 'Deny' : entry }
+      : { ...entry, title: entry.title || entry.id });
   const card = el('section', 'card');
   card.style.borderColor = 'var(--ds-warn-line)';
   card.style.background = 'color-mix(in srgb,var(--ds-warn) 5%,var(--ds-surface))';
@@ -487,6 +969,7 @@ function renderDecisionsCard(container: HTMLElement) {
   card.innerHTML = `<header class="card-head"><h3>Needs your decision</h3><p class="card-meta">${open.length} waiting</p></header>`;
   const stack = el('div', 'stack');
   for (const item of open) {
+    const prompt = parseAskPrompt(askDataByRef.get(`${item.ref.messageAuthor}:${item.ref.messageOperationId}`));
     const box = el('div');
     box.style.cssText = 'display:grid;gap:8px;padding:12px;border-radius:var(--ds-r);background:var(--ds-surface);border:1px solid var(--ds-line)';
     const titleRow = el('div', 'agent-meta');
@@ -498,17 +981,18 @@ function renderDecisionsCard(container: HTMLElement) {
     const input = el('input');
     input.dataset.decisionDraft = item.id;
     input.setAttribute('aria-label', item.kind === 'approval' ? `Note for ${item.title}` : `Answer to ${item.title}`);
-    input.placeholder = item.kind === 'approval' ? 'Optional note…' : 'Your answer…';
-    input.value = decisionDrafts.get(item.id) ?? '';
+    input.placeholder = prompt?.placeholder ?? (item.kind === 'approval' ? 'Optional note…' : 'Your answer…');
+    input.value = decisionDrafts.get(item.id) ?? (prompt?.mode === 'input' ? (prompt.defaultValue ?? '') : '');
     input.addEventListener('input', () => decisionDrafts.set(item.id, input.value));
     input.style.cssText = 'font:inherit;padding:8px 10px;border-radius:8px;border:1px solid var(--ds-line-strong);background:var(--ds-paper);color:var(--ds-ink)';
     const actions = el('div', 'agent-meta');
     const decide = async (decision: string) => {
       if (deciding.has(item.id)) return;
       deciding.add(item.id);
-      for (const button of actions.querySelectorAll('button')) button.disabled = true;
+      for (const button of box.querySelectorAll('button')) button.disabled = true;
       try {
         await submitHostCommand('agentDecide', { ...item.ref, decision, ...(item.kind === 'approval' && input.value.trim() ? { note: input.value.trim() } : {}) });
+        decisionMultiSelected.delete(item.id);
         showActionStatus(item.kind === 'approval' ? (decision === 'approve' && launch ? 'Approved and queued. Follow the review in Launch requests.' : 'Decision saved.') : 'Answer saved.');
       } catch (error) {
         showActionStatus(errorText(error));
@@ -518,6 +1002,102 @@ function renderDecisionsCard(container: HTMLElement) {
         for (const button of current?.parentElement?.querySelectorAll('button') ?? []) button.disabled = false;
       }
     };
+    if (prompt?.mode === 'pick' && item.kind !== 'approval') {
+      const choices = normalizeChoices(prompt.items?.length ? prompt.items : (item.options ?? []));
+      if (prompt.multiple) {
+        const existingChosen = decisionMultiSelected.get(item.id);
+        const chosen: Set<string> = existingChosen ?? new Set(choices.filter(entry => entry.selected).map(entry => entry.id));
+        if (!existingChosen) decisionMultiSelected.set(item.id, chosen);
+        const confirmBtn = el('button', 'btn btn-primary btn-sm', `${prompt.confirm ?? 'Confirm selected'} (${chosen.size})`);
+        confirmBtn.type = 'button';
+        confirmBtn.disabled = deciding.has(item.id) || chosen.size === 0;
+        const syncMulti = () => {
+          confirmBtn.textContent = `${prompt.confirm ?? 'Confirm selected'} (${chosen.size})`;
+          confirmBtn.disabled = deciding.has(item.id) || chosen.size === 0;
+        };
+        confirmBtn.addEventListener('click', () => {
+          const ordered = choices.filter(entry => chosen.has(entry.id)).map(entry => entry.id);
+          if (ordered.length > 0) void decide(ordered.join(', ').slice(0, 2000));
+        });
+        if (choices.length > 0) {
+          const picks = el('div', 'agent-meta');
+          for (const entry of choices.slice(0, 6)) {
+            const pill = el('button', 'target-pill', chosen.has(entry.id) ? `✓ ${entry.title}` : entry.title);
+            pill.type = 'button';
+            pill.setAttribute('aria-pressed', String(chosen.has(entry.id)));
+            if (entry.subtitle) pill.title = entry.subtitle;
+            pill.addEventListener('click', () => {
+              if (chosen.has(entry.id)) chosen.delete(entry.id);
+              else chosen.add(entry.id);
+              pill.setAttribute('aria-pressed', String(chosen.has(entry.id)));
+              pill.textContent = chosen.has(entry.id) ? `✓ ${entry.title}` : entry.title;
+              syncMulti();
+            });
+            picks.append(pill);
+          }
+          box.append(picks);
+          if (choices.length > 6) {
+            box.append(el('p', 'decision-pick-hint', `Showing 6 of ${choices.length} choices — open picker to search all.`));
+          }
+        }
+        const openPicker = el('button', `btn btn-sm ${choices.length > 6 || chosen.size === 0 ? 'btn-primary' : ''}`, 'Open picker…');
+        openPicker.type = 'button';
+        openPicker.disabled = deciding.has(item.id);
+        openPicker.addEventListener('click', () => {
+          void loadPalette().then(({ promptPick }) => promptPick({
+            title: item.title,
+            subtitle: item.detail ?? undefined,
+            placeholder: prompt.placeholder,
+            confirm: prompt.confirm,
+            multiple: true,
+            items: choices.map(entry => ({ ...entry, selected: chosen.has(entry.id) })),
+          })).then(picked => {
+            if (picked && picked.length > 0) void decide(picked.join(', ').slice(0, 2000));
+          }).catch(() => {});
+        });
+        actions.append(openPicker, confirmBtn);
+        box.append(input, actions);
+      } else {
+        if (choices.length > 0) {
+          const picks = el('div', 'agent-meta');
+          for (const entry of choices.slice(0, 6)) {
+            const b = el('button', 'btn btn-sm', entry.title);
+            b.type = 'button';
+            b.disabled = deciding.has(item.id);
+            if (entry.subtitle) b.title = entry.subtitle;
+            b.addEventListener('click', () => void decide(entry.id));
+            picks.append(b);
+          }
+          box.append(picks);
+          if (choices.length > 6) {
+            box.append(el('p', 'decision-pick-hint', `Showing 6 of ${choices.length} choices — open picker to search all.`));
+          }
+        }
+        const openPicker = el('button', 'btn btn-primary btn-sm', 'Open picker…');
+        openPicker.type = 'button';
+        openPicker.disabled = deciding.has(item.id);
+        openPicker.addEventListener('click', () => {
+          void loadPalette().then(({ promptPick }) => promptPick({
+            title: item.title,
+            subtitle: item.detail ?? undefined,
+            placeholder: prompt.placeholder,
+            confirm: prompt.confirm,
+            multiple: false,
+            items: choices,
+          })).then(picked => {
+            if (picked !== null && picked.trim()) void decide(picked.trim().slice(0, 2000));
+          }).catch(() => {});
+        });
+        const send = el('button', 'btn btn-sm', prompt.confirm ?? 'Send answer');
+        send.type = 'button';
+        send.disabled = deciding.has(item.id);
+        send.addEventListener('click', () => { if (input.value.trim()) void decide(input.value.trim()); });
+        actions.append(openPicker, send);
+        box.append(input, actions);
+      }
+      stack.append(box);
+      continue;
+    }
     for (const opt of item.options ?? []) {
       const b = el('button', `btn btn-sm ${/^approve$/i.test(opt) ? 'btn-primary' : /^deny$/i.test(opt) ? 'btn-danger' : ''}`, opt === 'approve' ? 'Approve' : opt === 'deny' ? 'Deny' : opt);
       b.type = 'button';
@@ -525,12 +1105,48 @@ function renderDecisionsCard(container: HTMLElement) {
       b.addEventListener('click', () => void decide(opt));
       actions.append(b);
     }
+    if (item.kind === 'approval' && prompt?.mode === 'pick') {
+      const choices = normalizeChoices(prompt.items?.length ? prompt.items : (item.options ?? []));
+      const openPicker = el('button', 'btn btn-sm', 'Open picker…');
+      openPicker.type = 'button';
+      openPicker.disabled = deciding.has(item.id);
+      openPicker.addEventListener('click', () => {
+        void loadPalette().then(({ promptPick }) => promptPick({
+          title: item.title,
+          subtitle: item.detail ?? undefined,
+          placeholder: prompt.placeholder,
+          confirm: prompt.confirm,
+          multiple: false,
+          items: choices,
+        })).then(picked => {
+          if (picked !== null && (item.options ?? []).includes(picked)) void decide(picked);
+        }).catch(() => {});
+      });
+      actions.append(openPicker);
+    }
     if (item.kind === 'question') {
-      const send = el('button', 'btn btn-primary btn-sm', 'Send answer');
+      const send = el('button', 'btn btn-primary btn-sm', prompt?.confirm ?? 'Send answer');
       send.type = 'button';
       send.disabled = deciding.has(item.id);
       send.addEventListener('click', () => { if (input.value.trim()) void decide(input.value.trim()); });
       actions.append(send);
+      if (prompt?.mode === 'input') {
+        const answerModal = el('button', 'btn btn-sm', 'Answer…');
+        answerModal.type = 'button';
+        answerModal.disabled = deciding.has(item.id);
+        answerModal.addEventListener('click', () => {
+          void loadPalette().then(({ promptInput }) => promptInput({
+            title: item.title,
+            subtitle: item.detail ?? undefined,
+            placeholder: prompt.placeholder,
+            value: input.value || prompt.defaultValue || '',
+            confirm: prompt.confirm,
+          })).then(val => {
+            if (val !== null && val.trim()) void decide(val.trim().slice(0, 2000));
+          }).catch(() => {});
+        });
+        actions.append(answerModal);
+      }
     }
     box.append(input, actions);
     stack.append(box);
@@ -938,6 +1554,8 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
   }
 
   const reuse = chatDom && chatDom.room === activeRoom && root.contains(chatDom.shell);
+  if (!reuse) clearChatDom();
+  if (markRoomRead(activeRoom)) updateNavBadges();
   let shell: HTMLElement;
   let rail: HTMLElement;
   let feedEl: HTMLElement;
@@ -1001,15 +1619,19 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
       const body = textarea.value.trim();
       if (!body) return;
       const extraAgents = (hub?.activeSessions ?? []).map(s => ({ handle: s.handle, publicKey: '' }));
-      const parsed = parseAddressing(body, { agents: extraAgents }, { allowUnknownHandles: true });
+      // Strip typed entity mentions (@plan:…, @tool:…, @widget:…, @worktree:…) before handle parsing so they don't become agent handles.
+      const addressingBody = body.replace(/(^|[\s([{"'])@(?:plan|tool|widget|worktree):[A-Za-z0-9._:/-]+/gu, '$1');
+      const parsed = parseAddressing(addressingBody, { agents: extraAgents }, { allowUnknownHandles: true });
       let toHandles = [...parsed.toHandles];
       if (!toHandles.length && selectedTargetHandle) toHandles = [selectedTargetHandle];
+      const mentions = chatDom?.mentionPicker?.extract(body) ?? [];
       const payload = {
         channel: activeRoom === 'agents' ? 'agents' : 'chat',
         ...(activeRoom !== 'main' ? { room: activeRoom } : {}),
         to: toHandles.includes('*') ? ['*'] : [],
         ...(toHandles.length ? { toHandles } : {}),
         text: body.slice(0, 8000),
+        ...(mentions.length ? { data: JSON.stringify({ mentions }) } : {}),
       };
       void submitChat(activeRoom, payload);
     });
@@ -1017,18 +1639,25 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
     pane.append(compose);
     shell.append(rail, pane);
     root.replaceChildren(shell);
-    chatDom = { room: activeRoom, shell, rail, feedEl, targetBar, textarea, headTitle, headDesc, updateComposer, railSig: '', msgSig: '', targetSig: '' };
+    const createdDom: ChatDom = { room: activeRoom, shell, rail, feedEl, targetBar, textarea, headTitle, headDesc, updateComposer, mentionPicker: null, railSig: '', msgSig: '', targetSig: '' };
+    chatDom = createdDom;
+    void loadMentionComposer().then(({ attachMentionPicker }) => {
+      if (shutDown || !textarea.isConnected || chatDom !== createdDom) return;
+      createdDom.mentionPicker = attachMentionPicker(textarea, { candidates: buildHubMentionCandidates });
+    }).catch(() => {});
     updateComposer();
   }
 
-  // Update channel rail only when channels, counts, or active sessions change.
+  // Update channel rail only when channels, counts, unread marks, or active sessions change.
   if (!chatDom) return;
   const backCount = (feed.activity ?? []).length;
+  const backUnread = unreadCountForRoom('agents');
   const railSig = JSON.stringify([
     activeRoom,
-    primaryChannels.map(c => [c.id, c.title, (feed.rooms?.[c.id] ?? []).length]),
+    primaryChannels.map(c => [c.id, c.title, roomMessages(c.id).length, unreadCountForRoom(c.id)]),
     backChannels.map(c => c.id),
     backCount,
+    backUnread,
     hub.activeSessions.map(s => [s.handle, s.harness]),
   ]);
   if (chatDom.railSig !== railSig) {
@@ -1037,11 +1666,20 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
     rail.replaceChildren();
     rail.append(el('p', 'chan-group-title', 'Channels'));
     for (const ch of primaryChannels) {
-      const count = (feed.rooms?.[ch.id] ?? []).length;
+      const count = roomMessages(ch.id).length;
+      const unread = ch.id === activeRoom ? 0 : unreadCountForRoom(ch.id);
       const btn = el('button', 'chan-btn');
       btn.type = 'button';
       btn.setAttribute('aria-current', String(ch.id === activeRoom));
-      btn.append(el('span', '', `# ${ch.title}`), ...(count ? [el('span', 'rail-badge', String(count))] : []));
+      const badges = el('span', 'chan-badges');
+      if (unread > 0) {
+        const uBadge = el('span', 'rail-badge chan-unread', String(unread));
+        uBadge.setAttribute('aria-label', `${unread} unread`);
+        badges.append(uBadge);
+      } else if (count > 0) {
+        badges.append(el('span', 'rail-badge', String(count)));
+      }
+      btn.append(el('span', '', `# ${ch.title}`), ...(badges.children.length ? [badges] : []));
       btn.addEventListener('click', () => router.navigate(`/chat/${encodeURIComponent(ch.id)}`));
       rail.append(btn);
     }
@@ -1090,7 +1728,7 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
     }
     textarea.placeholder = selectedTargetHandle && selectedTargetHandle !== '*'
       ? `Message @${selectedTargetHandle} in #${activeRoom} (only @${selectedTargetHandle} wakes)…`
-      : `Message #${activeRoom}… Use @handle or [Plan](#/plans/…)`;
+      : `Message #${activeRoom}… Type @ for agents/plans/tools/worktrees or # for channels`;
   }
 
   // Update message feed only when messages or delivery status actually changed; preserve scroll if scrolled up.
@@ -1162,8 +1800,9 @@ function renderChat(root: HTMLElement, roomParam?: string, { embedded = false }:
   }
 }
 
-function renderWorktrees(root: HTMLElement) {
+function renderWorktrees(root: HTMLElement, queryObj?: Record<string, string>) {
   if (!hub) return;
+  const highlightBranch = queryObj?.branch?.trim() ?? '';
   $('#view-title').textContent = 'Worktrees & Repositories';
   $('#view-sub').textContent = `${hub.repos.length} repos · ${hub.worktrees.length} worktrees (${hub.orphanedWorktrees.length} orphaned)`;
   const wrap = el('div', 'stack');
@@ -1222,6 +1861,7 @@ function renderWorktrees(root: HTMLElement) {
     for (const w of list) {
       const tr = el('tr');
       tr.dataset.orphaned = String(w.orphaned);
+      if (highlightBranch && w.branch === highlightBranch) tr.dataset.highlight = 'true';
       const c1 = el('td');
       c1.append(el('strong', '', w.repoId), document.createElement('br'), branchChip(w.branch, { repoId: w.repoId, handle: w.ownerHandle, path: w.path }));
       if (w.headSha) c1.append(document.createTextNode(' '), el('span', 'card-meta', w.headSha.slice(0, 7)));
@@ -1946,11 +2586,11 @@ function renderCurrentRoute() {
   const root = $('#view-root');
   const stageEl = $('#stage');
   if (stageEl) stageEl.dataset.wide = section === 'tools' ? 'true' : 'false';
-  if (section !== 'chat' && !(section === 'tools' && toolSplitChatOpen)) chatDom = null;
+  if (section !== 'chat' && !(section === 'tools' && toolSplitChatOpen)) clearChatDom();
   if (section !== 'tools') unmountActiveTool();
   if (section !== 'history') { historyDom = null; historyRouteQuery = null; }
   if (section === 'chat') renderChat(root, segs[1]);
-  else if (section === 'worktrees') renderWorktrees(root);
+  else if (section === 'worktrees') renderWorktrees(root, router.current.query);
   else if (section === 'plans') renderPlans(root, segs[1]);
   else if (section === 'goals') renderGoals(root);
   else if (section === 'machines') renderMachines(root);
@@ -2389,6 +3029,10 @@ const launchHintTimer = setInterval(updateLaunchHints, 10_000);
 function shutdown() {
   if (shutDown) return;
   shutDown = true;
+  document.removeEventListener('keydown', onGlobalPaletteKey);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  commandPalette?.destroy();
+  clearChatDom();
   hostedMcp?.close();
   clearInterval(launchHintTimer);
   if (machineExpiryTimer) { clearTimeout(machineExpiryTimer); machineExpiryTimer = null; }

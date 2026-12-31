@@ -65,6 +65,13 @@ tendril feedback --title "..." --description "..." [--kind bug|ux|dx|performance
 tendril feedback list [--limit N] [--kind K] [--severity S]  # list stashed local feedback reports (~/.tendriller/feedback/reports.jsonl)
 tendril probe --server https://YOUR_HOST --check-network
 tendril verify https://YOUR_HOST [--channel production|staging] [--channel-log-id HEX --channel-url URL] [--manifest FILE_OR_DIR] [--compare-build DIR]
+tendril api list [--page SLUG] [--access read|write] [-q]  # self-documenting tool & page command/query catalog
+tendril api describe <name> [--page SLUG]                  # JSON Schema and concrete request example
+tendril api call <name> [json|@file|-] [--page SLUG]       # direct invocation from inline JSON, file, or stdin
+tendril skill setup|status|remove|show [--project]         # dynamic skill & fail-open hooks for Claude, Codex, Antigravity, OpenCode, Pi, Cursor
+tendril config show|set|unset [--scope user|workspace|repo|local]  # hierarchical defaults with provenance & --disable
+tendril attention [--page SLUG] [--json]                   # priority triage across blocked agents, asks, and worktrees
+tendril qr <url-or-slug>                                   # Unicode terminal QR code for instant phone handoff
 ```
 
 Use the selected connector service origin for every step. Before package acquisition or creation, verify same-origin open readiness; pause, unavailable or unsupported responses stop new setup. Use the immutable kit's SDK/kit/tools/session composition and exact hashes/source identity. Creation never

@@ -27,10 +27,21 @@ import { untilLocalOpen } from '@tendriller/kit/helpers/page-element';
 import { presencePeople } from '@tendriller/kit/helpers/presence';
 import { isProcessTreeTopic, processGroupRoot, processTreeTopic as resolveProcessTreeTopic } from '@chronolog/wasm-os/jobs';
 import { stepOutputReader } from '@chronolog/wasm-os/run-output';
-import { closeDesktopDock, mountDesktopDock } from './dock.ts';
+import { closeDesktopDock, mountDesktopDock, type PaletteItem } from './dock.ts';
 import { minimizeWelcome, mountDesktopShell, openWelcome, welcomeTabState } from './desktop-shell.ts';
 import { renderTasks } from './task-stacks.ts';
 import { programs } from '@tendriller/kit/helpers/terminal-who';
+import {
+  attentionBadgeText,
+  createReadMarks,
+  rankAttentionItems,
+  summarizeAttention,
+  type AttentionItem,
+  type AttentionSeverity,
+  type ReadMarks,
+} from '@tendriller/kit/helpers/attention';
+import type { ProgramStatusSummary } from '@tendriller/kit/helpers/terminal-osc';
+import { blockedKindLabel, isStickyProgramStatus } from './program-chrome.ts';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.ts';
 import { formatRouteHash, parseRouteHash } from '@tendriller/kit/helpers/router';
 import { arrivalPlan, desktopLink, desktopLinkPath } from './desktop-links.ts';
@@ -75,6 +86,7 @@ import type { foregroundArgv as ForegroundArgv, processTreeTopic as ProcessTreeT
 import type { OsSubmission, ProcMap, ProcRecord, ProcStep, Tty } from '@chronolog/wasm-os/shapes';
 import type { BrowserForkConfiguration } from '@tendriller/core/browser-forks';
 import type { BrowserOwnerAttachment, BrowserPageSession } from '@tendriller/core/browser-owner';
+import type { RuntimeChatSnapshot } from '@tendriller/core/contract';
 import type { createOsBridge } from '@tendriller/core/os-bridge';
 import type { PageConfiguration as BootPageConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import type { DeepLinkResult } from '@tendriller/kit/helpers/deep-link';
@@ -100,9 +112,11 @@ import type { runOutput } from './trust-ui.ts';
 import type { RoomMeta } from './vm-hub-controller.ts';
 import type { RunningEntry } from './window-close.ts';
 import type { ExplorerSession } from './workspace-apps.ts';
+import type { DesktopChatMentionsHandle } from './chat-mentions.ts';
 
 // Lazy-loaded heavy desktop modules (kept off the initial boot bundle until opened).
 const loadPkgRegistry = lazyModule(() => import('@tendriller/kit/helpers/pkg-registry'));
+const loadChatMentions = lazyModule(() => import('./chat-mentions.ts'));
 const loadWorkspaceApps = lazyModule(() => import('./workspace-apps.ts'));
 const loadLivePreview = lazyModule(() => import('./live-preview.ts'));
 const loadSharedRooms = lazyModule(() => import('./shared-rooms.ts'));
@@ -247,6 +261,8 @@ export interface WindowController {
   runCommand?: (command: string) => unknown;
   /** Terminals. */
   note?: (text: string) => unknown;
+  /** Acknowledge sticky OSC 7501 `done`/`error` statuses once seen. */
+  acknowledgeStatus?: () => unknown;
 }
 
 /** Starts and ends processes on this device's private branch. */
@@ -307,6 +323,7 @@ export interface DesktopContext {
   normalizeMountPath: (base: string, path: string) => string;
   openBrowserUrl: (url?: string, options?: { newTab?: boolean }) => unknown;
   openFileInWorkspace: (path: string) => unknown;
+  onProgramStatus?: (winId: string, summary: ProgramStatusSummary) => unknown;
   procOf: (win: Pick<DesktopWindow, 'isLocal' | 'pid' | 'procTopic' | 'forkId'>) => ProcRecord | null | undefined;
   progress: <T>(title: string, task: (...args: Parameters<Parameters<ReturnType<typeof createActivityTracker>['track']>[1]>) => T | Promise<T>) => Promise<T>;
   reportError: (error: unknown) => void;
@@ -1390,6 +1407,13 @@ const boot = async () => {
     const existing = demand.get(win.id);
     return existing ? existing.update({ pid: win.pid, target }) : demand.view(win.id, { pid: win.pid, target });
   };
+  // Unified OSC 7501 program status registry & Priority Attention Queue (@tendriller/kit/helpers/attention)
+  const windowProgramStatuses = new Map<string, { summary: ProgramStatusSummary; updatedAt: number }>();
+  let readMarks: ReadMarks = createReadMarks('desktop');
+  let watchRootRequestsRef: (() => Promise<void>) | null = null;
+  let chatMentions: DesktopChatMentionsHandle | null = null;
+  let chatMentionsLoading = false;
+
   function focusAnyWindow(win: PageWindow) {
     if (win.kind === 'gui') openedHere.add(win.id);
     minimized.delete(win.id);
@@ -1397,6 +1421,299 @@ const boot = async () => {
     announceSelf('focused', { path: win.id, summary: win.title });
     syncWindows();
     revealWindow(win.id, { focusInput: win.kind === 'terminal' });
+    const tracked = windowProgramStatuses.get(win.id)?.summary;
+    if (isStickyProgramStatus(tracked)) {
+      mounted.get(win.id)?.controller.acknowledgeStatus?.();
+    }
+  }
+
+  const ensureChatMentions = () => {
+    const chat = window.tendril?.chat;
+    if (!chat) return;
+    if (chatMentions) { chatMentions.attachNow(); return; }
+    if (chatMentionsLoading) return;
+    chatMentionsLoading = true;
+    void loadChatMentions()
+      .then(({ mountDesktopChatMentions }) => {
+        if (chatMentions) return;
+        chatMentions = mountDesktopChatMentions({
+          chat,
+          getPeople: () => {
+            const chatPeople = (chat.snapshot().people ?? []).map(p => ({
+              kind: 'human' as const,
+              handle: p.handle,
+              label: p.handle,
+              bio: null,
+            }));
+            const presenceList = people.map(p => ({
+              kind: p.kind,
+              handle: p.label,
+              label: p.label,
+              bio: p.summary,
+            }));
+            return [...chatPeople, ...presenceList];
+          },
+          getAgents: () => window.tendril?.agents?.snapshot?.()?.agents ?? [],
+          getRelays: () => roomAgent?.relays?.() ?? null,
+          getWindows: () => allWindows(),
+          listSharedFiles: async () => {
+            if (!os) return [];
+            const entries = await os.tree('/shared').walk(3);
+            return entries.filter(e => e.kind === 'file').map(e => ({ path: e.path, size: e.size }));
+          },
+        });
+      })
+      .catch(warnOn('Loading chat mention autocomplete'))
+      .finally(() => { chatMentionsLoading = false; });
+  };
+
+  const markChatRead = (atMs?: number) => {
+    const chat = window.tendril?.chat;
+    if (!chat) return;
+    const snap = chat.snapshot();
+    const room = snap.room || 'main';
+    let latest = atMs ?? 0;
+    for (const msg of snap.messages ?? []) {
+      if (typeof msg.at === 'number' && msg.at > latest) latest = msg.at;
+    }
+    readMarks.markRead(`chat:${room}`, latest || Date.now());
+  };
+
+  const ATTENTION_CAT: Readonly<Record<AttentionSeverity, string>> = {
+    blocked: 'Blocked',
+    error: 'Error',
+    approval: 'Approval',
+    mention: 'Mention',
+    orphan: 'Update',
+    done: 'Done',
+  };
+
+  const handleWindowProgramStatus = (winId: string, summary: ProgramStatusSummary): void => {
+    const prev = windowProgramStatuses.get(winId);
+    const prevState = prev?.summary.state ?? null;
+    const prevProgress = prev?.summary.primary?.progress;
+    const nextState = summary?.state && summary.state !== 'idle' ? summary.state : null;
+    if (!nextState) {
+      if (!prev) return;
+      windowProgramStatuses.delete(winId);
+    } else {
+      const sameSignal = prev
+        && prev.summary.state === nextState
+        && prev.summary.primary?.msg === summary.primary?.msg
+        && prev.summary.primary?.kind === summary.primary?.kind;
+      windowProgramStatuses.set(winId, { summary, updatedAt: sameSignal ? prev.updatedAt : Date.now() });
+    }
+    renderAttentionPill();
+    if (prevState !== nextState || prevProgress !== summary?.primary?.progress) {
+      syncWindows();
+    }
+  };
+
+  interface DesktopAttentionEntry {
+    readonly item: AttentionItem;
+    readonly icon: string;
+    readonly run: () => unknown;
+  }
+
+  function collectAttentionEntries(): DesktopAttentionEntry[] {
+    const entries: DesktopAttentionEntry[] = [];
+    const wins = allWindows();
+
+    // 1. Live OSC 7501 window statuses (`blocked`, `error`, `done`)
+    for (const win of wins) {
+      const tracked = windowProgramStatuses.get(win.id);
+      const state = tracked?.summary.state;
+      if (!tracked || (state !== 'blocked' && state !== 'error' && state !== 'done')) continue;
+      const primary = tracked.summary.primary;
+      const winName = displayTitle(win);
+      const progName = primary?.app || winName;
+      const title = state === 'blocked'
+        ? `${progName} · ${blockedKindLabel(primary?.kind)}`
+        : state === 'error'
+          ? `${progName} · Error`
+          : `${progName} · Done`;
+      const summaryText = primary?.msg || primary?.title || (state === 'blocked' ? 'Waiting for input' : state === 'error' ? 'Program reported an error' : 'Completed');
+      entries.push({
+        icon: iconKey(win),
+        item: {
+          id: `win:${win.id}:${state}`,
+          severity: state,
+          kind: state === 'blocked' ? (primary?.kind ?? 'question') : 'status',
+          source: winName,
+          title,
+          summary: summaryText,
+          timestampMs: tracked.updatedAt,
+          unread: true,
+          ...(primary?.progress !== undefined ? { progress: primary.progress } : {}),
+        },
+        run: () => { minimizeWelcome(); focusAnyWindow(win); },
+      });
+    }
+
+    // 2. Pending `/dev/http` network egress prompts on waiting shared processes
+    if (!herePlace()) {
+      for (const proc of sharedProcesses()) {
+        if (proc.status !== 'waiting') continue;
+        const exchanges = (proc as { exchanges?: readonly { url?: string; n?: number }[] }).exchanges;
+        const pendingExchange = Array.isArray(exchanges) ? exchanges.find(ex => ex.n === 0 && typeof ex.url === 'string') : undefined;
+        const reqUrl = pendingExchange?.url ?? (proc as { frame?: { request?: { url?: string } } }).frame?.request?.url ?? null;
+        if (!reqUrl) continue;
+        let host = 'network';
+        try { host = new URL(reqUrl).host || 'network'; } catch { host = 'network'; }
+        const prog = String(proc.argv?.[0] ?? proc.pid ?? 'program').split('/').pop() || 'program';
+        const procWin = wins.find(w => !w.isLocal && w.pid === proc.pid);
+        entries.push({
+          icon: procWin ? iconKey(procWin) : 'globe',
+          item: {
+            id: `net:${proc.pid}:${host}`,
+            severity: 'approval',
+            kind: 'network',
+            source: prog,
+            title: `Allow network access (${host})`,
+            summary: `${prog} is waiting on /dev/http`,
+            unread: true,
+          },
+          run: () => {
+            minimizeWelcome();
+            if (procWin) focusAnyWindow(procWin);
+            const nudged = egress?.nudge?.();
+            if (!nudged?.activeCount) void egress?.showApprovals?.();
+          },
+        });
+      }
+    }
+
+    // 3. Pending `sudo` / package root votes
+    const myPrincipals = [names?.account, myDeviceId()].filter(Boolean) as string[];
+    const nowMs = Date.now();
+    for (const req of snapshot.sudo ?? []) {
+      if (!req || req.status !== 'voting' || req.executed) continue;
+      if (typeof req.deadlineMs === 'number' && req.deadlineMs <= nowMs) continue;
+      const ballots = req.ballots ?? {};
+      if (myPrincipals.some(p => Object.hasOwn(ballots, p))) continue;
+      const cmdPreview = Array.isArray(req.argv) ? req.argv.slice(0, 3).join(' ') : 'root command';
+      const who = req.requestedBy?.user || 'A member';
+      entries.push({
+        icon: 'shield',
+        item: {
+          id: `sudo:${req.id}`,
+          severity: 'approval',
+          kind: 'permission',
+          source: who,
+          title: `Approve root request · ${cmdPreview}`,
+          summary: `${who} asked for approval`,
+          unread: true,
+        },
+        run: () => { void watchRootRequestsRef?.().catch(reportError); },
+      });
+    }
+
+    // 4. Unread Room Chat mentions, replies & open asks tracked with `createReadMarks`
+    if (sharedScope() && window.tendril?.chat) {
+      const snap = window.tendril.chat.snapshot();
+      const room = snap.room || 'main';
+      const scope = `chat:${room}`;
+      const pingSet = new Set(snap.pingIds ?? []);
+      const selfHandle = (snap.userHandle || '').trim().toLowerCase();
+      let chatItemsAdded = 0;
+      for (const msg of snap.messages ?? []) {
+        if (msg.isSelf) continue;
+        const isPing = pingSet.has(msg.id);
+        const isUnread = readMarks.isUnread(scope, msg.at);
+        const hasOpenAsk = Boolean(msg.ask && !msg.ask.decision && msg.ask.forMe !== false);
+        const mentionsMe = Boolean(
+          selfHandle && (
+            msg.toHandles?.some(h => h.toLowerCase() === selfHandle || h.toLowerCase() === 'all')
+            || new RegExp(`(?:^|\\s)@${selfHandle.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}\\b`, 'iu').test(msg.text)
+          ),
+        );
+        if (hasOpenAsk && (isPing || isUnread)) {
+          chatItemsAdded++;
+          entries.push({
+            icon: 'chat',
+            item: {
+              id: `chat:ask:${msg.id}`,
+              severity: 'approval',
+              kind: msg.ask?.kind === 'question' ? 'question' : 'review',
+              source: msg.senderHandle ? `@${msg.senderHandle}` : 'Chat',
+              title: msg.ask?.title || 'Question in Room Chat',
+              summary: msg.senderHandle ? `From @${msg.senderHandle}` : 'Room Chat',
+              ...(typeof msg.at === 'number' ? { timestampMs: msg.at } : {}),
+              unread: true,
+            },
+            run: () => { markChatRead(msg.at); renderAttentionPill(); openChat(); },
+          });
+        } else if (isPing || (isUnread && mentionsMe)) {
+          chatItemsAdded++;
+          entries.push({
+            icon: 'chat',
+            item: {
+              id: `chat:mention:${msg.id}`,
+              severity: 'mention',
+              kind: 'message',
+              source: msg.senderHandle ? `@${msg.senderHandle}` : 'Chat',
+              title: msg.senderHandle ? `@${msg.senderHandle} in Chat` : 'Mention in Chat',
+              summary: msg.text.replace(/\s+/gu, ' ').trim().slice(0, 96),
+              ...(typeof msg.at === 'number' ? { timestampMs: msg.at } : {}),
+              unread: true,
+            },
+            run: () => { markChatRead(msg.at); renderAttentionPill(); openChat(); },
+          });
+        }
+      }
+      if (chatItemsAdded === 0 && pingSet.size > 0) {
+        entries.push({
+          icon: 'chat',
+          item: {
+            id: `chat:pings:${room}`,
+            severity: 'mention',
+            kind: 'message',
+            source: 'Chat',
+            title: `${pingSet.size} unread mention${pingSet.size === 1 ? '' : 's'} in Chat`,
+            summary: 'Open Room Chat',
+            unread: true,
+          },
+          run: () => { markChatRead(); renderAttentionPill(); openChat(); },
+        });
+      }
+    }
+
+    const byId = new Map(entries.map(e => [e.item.id, e]));
+    return rankAttentionItems(entries.map(e => e.item))
+      .map(item => byId.get(item.id))
+      .filter((entry): entry is DesktopAttentionEntry => Boolean(entry));
+  }
+
+  function renderAttentionPill(): void {
+    const btn = $('sb-attention');
+    const textEl = $('sb-attention-text');
+    if (!btn || !textEl) return;
+    const ranked = collectAttentionEntries();
+    const summary = summarizeAttention(ranked.map(e => e.item));
+    if (summary.total === 0) {
+      btn.hidden = true;
+      delete btn.dataset.severity;
+      return;
+    }
+    const label = attentionBadgeText(summary);
+    textEl.textContent = label;
+    btn.dataset.severity = summary.top?.severity ?? 'done';
+    btn.title = summary.top
+      ? `${summary.top.title}${summary.top.summary ? ` — ${summary.top.summary}` : ''} · Click to open attention queue`
+      : 'Needs attention';
+    btn.setAttribute('aria-label', `${label}${summary.top ? `: ${summary.top.title}` : ''}`);
+    btn.hidden = false;
+  }
+
+  function paletteAttentionItems(): PaletteItem[] {
+    return collectAttentionEntries().map(({ item, icon, run }) => ({
+      cat: ATTENTION_CAT[item.severity],
+      icon,
+      label: item.title,
+      hint: item.summary || item.source,
+      tone: item.severity,
+      run,
+    }));
   }
 
   const scheduleShellWarm: DesktopContext['scheduleShellWarm'] = (branch = null, options = undefined) => {
@@ -1453,6 +1770,7 @@ const boot = async () => {
     },
     openBrowserUrl: (url, options) => openBrowserUrl(url, options),
     openFileInWorkspace: path => openFileInWorkspace(path),
+    onProgramStatus: handleWindowProgramStatus,
     procOf: (...args) => procOf(...args),
     get processTreeTopic() { return processTreeTopic; },
     progress,
@@ -1727,7 +2045,10 @@ const boot = async () => {
     if ($('close-tour')) $('close-tour').hidden = true;
     if ($('workspace-inspector').open) renderInspector(all.find(w => w.id === focused));
 
-    const navSig = `${welcomeState}:${workspaceReady}:${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}:${w.appName}:${w.pid}:${minimized.has(w.id)}`).join('\n')}`;
+    const navSig = `${welcomeState}:${workspaceReady}:${focused ?? ''}|${stageOrder.join(',')}|${all.map(w => {
+      const st = windowProgramStatuses.get(w.id)?.summary;
+      return `${w.id}:${w.isLocal ? 'L' : 'S'}:${w.title}:${w.appName}:${w.pid}:${minimized.has(w.id)}:${st?.state ?? ''}:${st?.primary?.progress ?? ''}`;
+    }).join('\n')}`;
     if (navSig !== lastNavSig) {
       lastNavSig = navSig;
       const bindDrag = (tab: HTMLElement, win: PageWindow) => {
@@ -1754,6 +2075,7 @@ const boot = async () => {
         reconnecting, focused: reconnecting ? restoreFocus : focused, visibleIds, minimized,
         running: win => procRunning(procOf(win)), bindDrag: bindDrag as Parameters<typeof renderTasks>[2]['bindDrag'],
         welcomeState,
+        statusOf: win => windowProgramStatuses.get(win.id)?.summary ?? null,
         select(id) {
           minimizeWelcome();
           if (reconnecting) { restoreFocus = id; return; }
@@ -1778,9 +2100,11 @@ const boot = async () => {
         entry.group?.close();
         removeWindowAnimated(entry.el);
         processHistories.delete(id);
+        windowProgramStatuses.delete(id);
         mounted.delete(id);
       }
     }
+    renderAttentionPill();
 
     for (const win of all) {
       // Made below when this is a new window
@@ -3031,6 +3355,9 @@ const boot = async () => {
   function openChat() {
     closeDesktopDock();
     if (!sharedScope() || !window.tendril?.chat) { toast('Chat is available inside Shared VMs.', { tone: 'info' }); return; }
+    markChatRead();
+    renderAttentionPill();
+    ensureChatMentions();
     window.tendril.chat.open();
   }
   function toggleFollowAgent() {
@@ -3183,6 +3510,7 @@ const boot = async () => {
     openNixPackages,
     openSharedRooms: () => openSharedVms(),
     commands: paletteCommands,
+    attention: paletteAttentionItems,
     toggleTheme: () => {
       const next = appearance.toggleTheme();
       toast(`Switched to ${next} theme`, { tone: 'ok' });
@@ -3194,6 +3522,7 @@ const boot = async () => {
     toggleLayout: () => { localLayout = localLayout === 'focus' ? 'grid' : 'focus'; syncWindows(); fitVisibleWindows(); },
     toggleFollow: () => { followPeers = !followPeers; syncWindows(); },
   });
+  if ($('sb-attention')) $('sb-attention').onclick = () => dock.openPalette({ focusAttention: true });
 
   // Standby card quick actions & desktop right-click context menu
   // The desktop name opens its details (name, description, look)
@@ -3335,6 +3664,7 @@ const boot = async () => {
     } = runtime);
     await untilLocalOpen();
     configuration = openedConfiguration;
+    if (configuration.pageId) readMarks = createReadMarks(`desktop:${configuration.pageId}`);
     // Before the workspace opens the chip says only what the configuration settles; else it stays "Connecting…"
     if (isSharedRoom() || isPrivateFirstDemo()) {
       syncScopeButtons();
@@ -3414,6 +3744,7 @@ const boot = async () => {
       revealWindow: id => { const win = allWindows().find(w => w.id === id); if (win) focusAnyWindow(win); },
       openBrowserUrl: (url, options) => openBrowserUrl(url, options),
       activity, onStepping, silence, account: myAccount, accountName,
+      onProgramStatus: handleWindowProgramStatus,
     }));
     const kernelTopics = new Map();
     makeKernels = place => {
@@ -3597,10 +3928,22 @@ const boot = async () => {
       if ($('session-chat-tag')) $('session-chat-tag').textContent = count ? String(count) : '';
     };
     if (window.tendril?.chat) {
-      showRoomPings(window.tendril.chat.snapshot());
-      window.tendril.chat.onChange(showRoomPings);
+      const onChatSnapshot = (snap: RuntimeChatSnapshot) => {
+        showRoomPings(snap);
+        if ((snap.unreadCount ?? 0) === 0 && (snap.pingIds?.length ?? 0) === 0) markChatRead();
+        renderAttentionPill();
+      };
+      onChatSnapshot(window.tendril.chat.snapshot());
+      window.tendril.chat.onChange(onChatSnapshot);
+      window.tendril.chat.onOpenRequest(open => {
+        if (open) {
+          markChatRead();
+          renderAttentionPill();
+          ensureChatMentions();
+        }
+      });
     }
-    $('open-room-chat').onclick = () => { if (!sharedScope()) return; closeDesktopDock(); window.tendril?.chat?.open(); };
+    $('open-room-chat').onclick = () => { if (!sharedScope()) return; openChat(); };
 
     // --- Instance Customization (Private Persisted & Shared Rooms) + Shared Rooms Hub ---
     vmHub = createVmHubController({
@@ -3674,6 +4017,7 @@ const boot = async () => {
         me: () => ({ principals: [names?.account, myDeviceId()], administrator }) });
       await rootRuns.update(snapshot.sudo ?? [], snapshot.os?.packages ?? {});
     };
+    watchRootRequestsRef = watchRootRequests;
     let lastSnapshotError = '';
     live = createLiveView({
       onChange: listener => session.onChange(listener),
@@ -3775,6 +4119,7 @@ const boot = async () => {
         if (changedAuthority) void refreshAccess().catch(warnOn('Refreshing workspace access'));
         egress?.setTrees(snapshot.trees);
         if (snapshot.sudo?.length) void watchRootRequests().catch(warnOn('Following root requests'));
+        renderAttentionPill();
         index.record(snapshot.wm?.list);
         together?.changed();
         notebookKernel?.notifyProcessChange?.();

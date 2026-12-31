@@ -111,3 +111,10 @@ export async function openKeyEnvelope(
   try { return JSON.parse(decode(plaintext)); }
   finally { plaintext.fill(0); }
 }
+
+/** Generate an ephemeral ML-KEM-768 wrap keypair (lazy-loads PQ KEM only on call). */
+export async function createEphemeralWrapKeyPair(): Promise<{ readonly publicKeyHex: string; readonly secretKey: Uint8Array }> {
+  const { createWrapKeyPair } = await import('./chronolog-keys.ts');
+  const pair = await createWrapKeyPair();
+  return { publicKeyHex: pair.publicKey, secretKey: pair.privateKey };
+}

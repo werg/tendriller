@@ -19,6 +19,10 @@ export const callSignalTopics = Object.freeze({
   frameReply: 'call/frame.reply',
   // "Send me your tracks again": a receiver whose tracks from that sender never started.
   mediaResend: 'call/media.resend',
+  // Post-quantum ML-KEM-768 sealed SFU E2EE media epoch keys (media/sfu-e2ee.ts).
+  sfuE2eeKey: 'call/sfu.e2ee.key',
+  // Request a sender to re-seal its current SFU E2EE epoch key after a late join or missed signal.
+  sfuE2eeWant: 'call/sfu.e2ee.want',
 });
 
 const callTranscriptAppendInput = {

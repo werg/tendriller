@@ -22,6 +22,8 @@ const SWITCHES = [
   "no-write-approval", "allow-private-net", "readable", "fast",
   // platform verification (`tendril verify`)
   "include-aliases", "require-verified-page",
+  // agentic DX (`tendril api|skill|config|qr|os|hub tool|session ask`)
+  "quiet", "qr", "invert", "disable", "ansi", "enter", "ctrl-c", "multiple", "with-reducer", "with-actions", "hooks-only", "no-hooks",
 ] as const;
 export const BOOLEAN: Set<string> = new Set(SWITCHES);
 /** Flags that may repeat; their values collect into an array (`--param a=1 --param b=2`). */
@@ -29,23 +31,23 @@ export const REPEATABLE = new Set(["param"]);
 
 // The flags that take a value: a string (the parser refuses one given without), except the repeatable `param`.
 const VALUES = [
-  "access", "ack", "ack-advisory", "actions", "after", "agent-bio", "agent-handle", "agent-session", "allow-creds", "app", "arg", "artifacts", "as",
+  "access", "ack", "ack-advisory", "actions", "after", "agent", "agent-bio", "agent-handle", "agent-session", "allow-creds", "app", "arg", "artifacts", "as",
   "attach", "audience", "author-time", "badge", "base", "bind", "bio", "body", "branch", "browser", "budget", "by", "caption",
   "category", "cdp", "cell", "channel", "channel-log-id", "channel-url", "cli", "close", "cmd", "code", "command", "commit", "compare-build", "context", "credential", "cursor",
-  "custody", "cwd", "data", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
+  "custody", "cwd", "data", "default", "description", "detail", "dir", "direction", "domain", "durable-interval", "email",
   "error-code", "estimate", "every", "expires", "extends", "file", "finality", "flake", "folder", "for", "from", "github",
   "goal", "group", "handle", "harness", "head", "history", "hold", "host", "icon", "id", "idle-grace", "inherit-fields", "input",
-  "kind", "kit", "label", "limit", "lock", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
+  "kind", "kit", "label", "limit", "lines", "lock", "machine", "manifest", "max", "max-fact-bytes", "message", "meta",
   "min-age-days", "min-entries", "name", "network", "note", "notes", "omit", "operation", "operation-id", "operations", "options", "org", "origin",
-  "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "payload", "peers",
-  "per-account", "per-key", "per-log", "phase", "pid", "playwright-path", "policies", "port", "prefix", "preset",
-  "profile", "progress", "project", "prompt", "publication", "push", "read", "read-accounts",
+  "out", "owner", "owner-account", "owner-grant", "owner-key", "page", "pages", "params", "path", "pattern", "payload", "peers",
+  "per-account", "per-key", "per-log", "phase", "pick", "pid", "placeholder", "playwright-path", "policies", "port", "prefix", "preset",
+  "profile", "progress", "project", "prompt", "publication", "push", "quiet-zone", "read", "read-accounts",
   "read-groups", "read-keys", "read-links", "ref", "release", "remote", "reply-to", "repo", "repos", "repro", "resolution",
-  "role", "room", "rooms", "round", "runs", "say", "scan-interval", "scenario", "scopes", "search", "seed", "server", "service",
+  "role", "room", "rooms", "round", "runs", "say", "scan-interval", "scenario", "scope", "scopes", "search", "seed", "server", "service",
   "severity", "shapes", "since", "since-core", "slug", "sort", "source", "spec", "state", "status", "steps",
   "subdomain", "summary", "table", "tag", "target-date", "template", "text", "theme-color", "tier", "timeout",
-  "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "update", "url", "value",
-  "vfs-path", "visibility", "wait", "window", "window-ms", "workers", "workspace",
+  "title", "to", "tool", "topic", "topics", "transport", "ttl", "type", "ui-branch", "unit", "until", "update", "url", "value",
+  "vfs-path", "visibility", "wait", "window", "window-id", "window-ms", "workers", "workspace",
 ] as const;
 
 export type ValueFlag = typeof VALUES[number];
@@ -58,7 +60,7 @@ export interface CommandLine {
   flags: Flags;
 }
 
-const SHORT: Record<string, string> = { f: "file", h: "help", p: "pretty" };
+const SHORT: Record<string, string> = { f: "file", h: "help", p: "pretty", q: "quiet" };
 
 export function parseArgs(argv: string[]): CommandLine {
   const pos: string[] = [];
@@ -85,6 +87,10 @@ export function parseArgs(argv: string[]): CommandLine {
       if (eq >= 0) { value = name.slice(eq + 1); name = name.slice(0, eq); }
       if (BOOLEAN.has(name)) {
         flags[name] = value === undefined ? true : !/^(0|false|no)$/i.test(value);
+      } else if (pos[0] === 'skill' && name === 'project') {
+        flags[name] = value === undefined ? '.' : value;
+      } else if ((pos[0] === 'session' || pos[0] === 'hub') && pos[1] === 'ask' && name === 'input' && value === undefined) {
+        flags[name] = 'true';
       } else {
         if (value === undefined) {
           const next = argv[i + 1];

@@ -20,7 +20,7 @@ import runtimeRelease from './runtime-release.json';
 import { DurableObject } from 'cloudflare:workers';
 import type { Env } from './env';
 import { accountSuspendedNotice, ownerNotice, reporterAcknowledgement } from './abuse/notices';
-import { cloudAgentToolRequest, mcpRequest } from './mcp-participant';
+import { cloudAgentToolRequest, mcpRequest, mcpStatelessCommit, mcpStatelessContext } from './mcp-participant';
 import { assistantRequest, assistantsWaiting, forgetConnection, noteAssistantChoice } from './assistant-access';
 import { nextEventDeadline, runPageEvents } from './mcp-events';
 import { acceptWaitSocket, isWaitSocket, WAIT_HEADER } from './mcp-wait-hold';
@@ -54,7 +54,7 @@ import { endSignInKey, settleSignInLink } from './central-access';
 import { pageHostKey } from './host-keys';
 import { handleHomeDelegationInternal, homeAllowsAccount, nextFollowerDeadline, retryBehindFollowers } from "./home-delegation";
 import { handleGuardianInternal } from "./home-guardians";
-import { logWire, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
+import { logWire, deliverPushedSignal, pushSignal, noteAuthorityMark, holdSignalLease, signalLeaseRenewAt, handleNotaryControl, refreshNotaryProjection, checkLogInvite, logBranchState, pageLogId, pageLogParanoid, closeLogSignalSocket, evictLogServiceHost, handleLogService, handleLogSignalMessage, handleOwnerLogProxy, isLogSignalSocket, anchorDutyDue, runPageAnchorDuty, logServicePerfCounters as perfCounters } from './log-service';
 import { serveIconBlob } from './page-icon';
 import { isEmojiIcon } from './pwa';
 import { endOrgVisit, endedVisit, endedVisitError, accountVerifiedGroups, invitedAccounts, matchingPageGroupRule, namedOrgGroups, noteLetIn } from './groups/org-groups';
@@ -306,7 +306,7 @@ export class Tendril extends DurableObject<Env> {
     noteAuthorityMark(this, req.headers.get('x-tendril-authority'));
     if (new URL(req.url).pathname === '/log/push-signal' && req.method === 'POST') {
       const {logId,signal} = logWire.decode(await req.text()) as {logId:string;signal:Parameters<typeof pushSignal>[2]};
-      await pushSignal(this,logId,signal);
+      await deliverPushedSignal(this,logId,signal);
       return new Response(null,{status:204});
     }
     const timing = requestTiming(req);
@@ -400,6 +400,9 @@ export class Tendril extends DurableObject<Env> {
       // Internal / asset routes that never depend on projected notary state skip the R2 manifest read
       // (`sync-authority` reads it itself, after the answer to a join).
       if (['/log/check-link', '/log/anchor-due', '/log/guest-upload', '/log/sync-authority'].includes(url.pathname)) return await handleNotaryControl(this, req, url.pathname);
+      // Stateless outer-Worker MCP context/commit RPCs only touch DO SQLite (skip R2 manifest projection).
+      if (kind === 'mcp' && req.method === 'POST' && url.pathname === '/mcp/stateless-context') return await mcpStatelessContext(this, req);
+      if (kind === 'mcp' && req.method === 'POST' && url.pathname === '/mcp/stateless-commit') { const response = await mcpStatelessCommit(this, req); noteActivity(this); return response; }
       if (kind === "upstream" && url.pathname === "/upstream/notify" && req.method === "POST") {
         return await handleUpstreamNotify(this, req);
       }

@@ -1,3 +1,4 @@
+import type { AttentionSeverity } from '@tendriller/kit/helpers/attention';
 import { openWelcome, minimizeWelcome } from './desktop-shell.ts';
 import { createIcon, displayTitle, iconKey } from './desktop-icons.ts';
 import { keyLabel } from './desktop-keys.ts';
@@ -15,6 +16,7 @@ export interface PaletteItem {
   hint: string;
   run(): unknown;
   keepWelcome?: boolean;
+  tone?: AttentionSeverity;
 }
 
 const $ = (id: string): PageElement => document.getElementById(id) as PageElement;
@@ -43,6 +45,7 @@ export function mountDesktopDock({
   toggleTheme = null,
   showDesktop = null,
   commands = () => [],
+  attention = () => [],
   setTour,
   getWindows,
   onFullscreenToggle = () => {},
@@ -67,6 +70,7 @@ export function mountDesktopDock({
   toggleTheme?: (() => unknown) | null;
   showDesktop?: (() => unknown) | null;
   commands?(): (PaletteItem | null | undefined)[];
+  attention?(): readonly (PaletteItem | null | undefined)[];
   setTour(on: boolean): unknown;
   getWindows(): DesktopWindow[];
   onFullscreenToggle?(on: boolean): unknown;
@@ -178,6 +182,12 @@ export function mountDesktopDock({
   let paletteSeq = 0;
 
   function buildStaticPaletteItems(): PaletteItem[] {
+    const priorityItems: PaletteItem[] = [];
+    try {
+      for (const entry of attention()) {
+        if (entry) priorityItems.push(entry);
+      }
+    } catch (error) { reportError(error); }
     const launchers = [...document.querySelectorAll('#sidebar .dock-grid > button[id^="open-"]')]
       .filter(button => !button.hidden && !button.disabled);
     const appItem = (button: PageElement): PaletteItem => ({
@@ -187,7 +197,7 @@ export function mountDesktopDock({
       hint: button.closest('.drawer-cat')?.querySelector('h3')?.textContent?.replace(/\s*\d+$/u, '').trim() || '',
       run: () => button.click(),
     });
-    const items = launchers.map(appItem);
+    const items: PaletteItem[] = [...priorityItems, ...launchers.map(appItem)];
     // In a Shared VM an app opens shared; its "· local" row opens it in this browser only
     for (const button of launchers) {
       const run = openPrivately(button);
@@ -246,7 +256,8 @@ export function mountDesktopDock({
     paletteList.replaceChildren(...filtered.slice(0, 24).map((item, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `palette-item${idx === paletteIdx ? ' selected' : ''}`;
+      btn.className = `palette-item${idx === paletteIdx ? ' selected' : ''}${item.tone ? ' palette-attention' : ''}`;
+      if (item.tone) btn.dataset.tone = item.tone;
       // An option of the search field's listbox: focus stays in the field (desktop-a11y.mjs)
       btn.id = `palette-option-${idx}`;
       btn.tabIndex = -1;
@@ -255,6 +266,7 @@ export function mountDesktopDock({
       const ico = createIcon(item.icon || 'app', item.label);
       const cat = document.createElement('span');
       cat.className = 'palette-cat';
+      if (item.tone) cat.dataset.tone = item.tone;
       cat.textContent = item.cat;
       const lbl = document.createElement('span');
       lbl.className = 'palette-label';
@@ -280,7 +292,7 @@ export function mountDesktopDock({
   let paletteReturn: Element | null = null;
   const shown = (node: Element | null) => Boolean(node?.isConnected && node !== document.body && node.getClientRects().length > 0 && !node.closest('[inert], [hidden]'));
 
-  function openPalette(): void {
+  function openPalette({ focusAttention = false }: { focusAttention?: boolean } = {}): void {
     const seq = ++paletteSeq;
     if (paletteEl.hidden) paletteReturn = document.activeElement;
     // A status bar popover would lie over the palette, and over what is opened from it
@@ -291,6 +303,10 @@ export function mountDesktopDock({
     paletteInput.value = '';
     paletteIdx = 0;
     paletteItems = buildStaticPaletteItems();
+    if (focusAttention) {
+      const firstAttn = paletteItems.findIndex(item => Boolean(item.tone));
+      if (firstAttn >= 0) paletteIdx = firstAttn;
+    }
     renderPalette();
     paletteInput.focus();
     const os = getOs();
@@ -340,5 +356,5 @@ export function mountDesktopDock({
   // Ctrl/⌘+K and Alt+1…9 are registered with the other Desktop keys (desktop-a11y.mjs).
   const togglePalette = () => { if (paletteEl.hidden) void openPalette(); else closePalette(); };
 
-  return { updateConfiguration, togglePalette };
+  return { updateConfiguration, togglePalette, openPalette };
 }

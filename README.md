@@ -60,8 +60,9 @@ Open **Page options** on any published page to add it to your Home Screen (nativ
 - [Self-hosted source & Published Branch Views](docs/SELF_HOSTED_SOURCE.md) — `chronolog/source` Git DX, `git-remote-tendril`, participant branch routing, and two-way GitHub mirroring
 - [Verified pages & platform verification](docs/VERIFIED_PAGES.md) — Lean/Spec 19 proved pages with Guard isolation and `tendril verify`
 - [Wasm OS & Chronolog Desktop](docs/WASM_OS_INTEGRATION.md) — in-page POSIX shell, Python, Clang, resumable Wasm apps, and `tendril os`
-- [Project Command Center](docs/PROJECT_HUB.md) — central multi-agent hub (`tendril hub`) across Claude Code, Codex, Antigravity, and multiple machines
-- [Session pages](docs/SESSION_PAGES.md) — companion pages per coding session (`tendril session`) and portable fail-open hooks
+- [Project Command Center](docs/PROJECT_HUB.md) — central multi-agent hub (`tendril hub`) across Claude Code, Codex, Antigravity, and multiple machines, with `⌘K` navigation, `@` entity mentions, and priority attention
+- [Session pages](docs/SESSION_PAGES.md) — companion pages per coding session (`tendril session`), interactive pickers, and portable fail-open hooks
+- [Seamless agentic DX & UX](docs/AGENTIC_DX.md) — `OSC 7501/7577` status & opt-in resume, `⌘K` palettes & pickers, `@` mentions, `tendril api|skill|config|qr|attention`, and programmatic `os capture|send|wait`
 - [Live local webapp tunnels](docs/LIVE_TUNNELS.md) — E2EE loopback HTTP/WebSocket tunnels (`tendril tunnel`) into isolated preview sandboxes
 - [Page forks & selective merges](docs/PAGE_FORKS.md) — `tendril page fork|follow|merge` and Named Forks Gallery
 - [Verified information sharing](docs/INFORMATION_SHARING.md) — signed rows that another page checks for itself, and data between domains and logs

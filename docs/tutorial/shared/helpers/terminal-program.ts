@@ -3,7 +3,21 @@
 // xterm answers queries by itself and acts while it parses, which a replay of a shared program's
 // output must not repeat. Every write here says which part of it is new.
 
-import { createNote99, clipboardWrite, noteOf, openUrlOf, plainText, progressOf, type ProgramNote } from './terminal-osc.ts';
+import {
+  createNote99,
+  createProgramStatusStore,
+  clipboardWrite,
+  isPromptStart133,
+  noteOf,
+  openUrlOf,
+  parseProgramResume,
+  parseProgramStatus,
+  plainText,
+  progressOf,
+  type ProgramNote,
+  type ProgramResumeHint,
+  type ProgramStatusSummary,
+} from './terminal-osc.ts';
 import { createKittyFlags, type Screen } from './terminal-kitty.ts';
 
 /** What a program's view does for it. */
@@ -16,6 +30,10 @@ export interface ProgramHooks {
   title?(title: string | null): void;
   /** Its progress in percent (OSC 9;4), null: none. */
   progress?(percent: number | null): void;
+  /** Structured Program Status Protocol (OSC 7501) state summary across root & child records. */
+  status?(summary: ProgramStatusSummary): void;
+  /** Opt-in Program Resume Protocol (OSC 7577) hint for restarting the program after disconnect. */
+  resume?(hint: ProgramResumeHint): void;
   notify?(note: ProgramNote): void;
   bell?(): void;
   /** It writes `text` to the clipboard. Only where `speaks`. */
@@ -50,7 +68,11 @@ export function attachProgramProtocols(term: ProgramTerminal, hooks: ProgramHook
   let expected: 'answer' | 'drop' | null = null;
   const kitty = createKittyFlags();
   const note99 = createNote99();
+  const statusStore = createProgramStatusStore();
   const screen = (): Screen => term.buffer.active.type;
+  const emitStatus = (summary: ProgramStatusSummary): void => {
+    if (phase !== 'past') hooks?.status?.(summary);
+  };
   const answers = (): boolean => phase === 'live' && Boolean(hooks?.speaks());
   const expect = (answer: boolean): void => {
     expected = answer ? 'answer' : 'drop';
@@ -89,7 +111,7 @@ export function attachProgramProtocols(term: ProgramTerminal, hooks: ProgramHook
       if (answers()) hooks?.send(`\x1b[?${kitty.flags(screen())}u`);
       return true;
     }),
-    term.parser.registerEscHandler({ final: 'c' }, () => { kitty.reset(); return false; }),
+    term.parser.registerEscHandler({ final: 'c' }, () => { kitty.reset(); emitStatus(statusStore.reset()); return false; }),
     osc(9, data => {
       const progress = progressOf(data);
       if (progress === undefined) notify(noteOf(9, data));
@@ -97,6 +119,10 @@ export function attachProgramProtocols(term: ProgramTerminal, hooks: ProgramHook
       return true;
     }),
     osc(99, data => { notify(note99(data)); return true; }),
+    osc(133, data => {
+      if (isPromptStart133(data)) emitStatus(statusStore.onPromptOrExit());
+      return true;
+    }),
     osc(777, data => {
       const url = openUrlOf(777, data);
       if (url !== null) {
@@ -104,6 +130,21 @@ export function attachProgramProtocols(term: ProgramTerminal, hooks: ProgramHook
         return true;
       }
       notify(noteOf(777, data));
+      return true;
+    }),
+    osc(7501, data => {
+      const parsed = parseProgramStatus(data);
+      if (!parsed) return true;
+      if (parsed.kind === 'probe') {
+        if (answers()) hooks?.send('\x1b]7501;state=idle\x1b\\');
+        return true;
+      }
+      emitStatus(statusStore.apply(parsed));
+      return true;
+    }),
+    osc(7577, data => {
+      const hint = parseProgramResume(data);
+      if (hint && phase !== 'past') hooks?.resume?.(hint);
       return true;
     }),
     osc(52, data => {
@@ -117,7 +158,18 @@ export function attachProgramProtocols(term: ProgramTerminal, hooks: ProgramHook
 
   return {
     kittyFlags: (): number => kitty.flags(screen()),
-    reset: (): void => kitty.reset(),
+    statusSummary: (): ProgramStatusSummary => statusStore.summary(),
+    acknowledgeStatus: (): ProgramStatusSummary => {
+      const next = statusStore.acknowledge();
+      hooks?.status?.(next);
+      return next;
+    },
+    onProcessExit: (): ProgramStatusSummary => {
+      const next = statusStore.onPromptOrExit();
+      hooks?.status?.(next);
+      return next;
+    },
+    reset: (): void => { kitty.reset(); emitStatus(statusStore.reset()); },
     /**
      * Write `data`, whose last `fresh` characters are new output. `past`: it shows an earlier step.
      */

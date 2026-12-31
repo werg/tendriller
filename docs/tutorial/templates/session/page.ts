@@ -17,9 +17,13 @@ import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { bindSessionIdentity } from '@tendriller/kit/helpers/member-names';
 import { messageDelivery, watchAgentsPresence } from '@tendriller/kit/helpers/agent-requests';
-import type { AgentFeed } from '@tendriller/kit/helpers/agent-requests';
+import type { AgentFeed, AgentLiveState } from '@tendriller/kit/helpers/agent-requests';
 import { COMPONENTS, mountArtifacts, mountBurndown, mountCharts, mountControls, mountData, mountDecisions, mountMetrics, mountNow, mountPoints, mountTimeline, mountTodos, markZeroRecords, tickRelativeTimes } from '@tendriller/kit/ui/session-components';
 import type { SessionComponent } from '@tendriller/kit/ui/session-components';
+import { createCommandPalette } from '@tendriller/kit/ui/palette';
+import type { CommandPaletteHandle, PaletteItem } from '@tendriller/kit/ui/palette';
+import { attachMentionPicker } from '@tendriller/kit/ui/mention-composer';
+import type { MentionCandidate, MentionPickerHandle } from '@tendriller/kit/ui/mention-composer';
 import type { SessionView } from '@tendriller/kit/helpers/session-companion';
 import type { PageStatus } from '@tendriller/core/page-session';
 import { createSessionReader } from './domain.ts';
@@ -60,6 +64,8 @@ let pageForks: ReturnType<typeof mountPageForks> | undefined = undefined;
 let chat: Chat | undefined = undefined;
 let presence: ReturnType<typeof watchAgentsPresence> | undefined = undefined;
 let closeTicker: ReturnType<typeof tickRelativeTimes> | undefined = undefined;
+let palette: CommandPaletteHandle | undefined = undefined;
+let liveAgents: Record<string, AgentLiveState> = {};
 let current: SessionView | null = null;
 let sending: Promise<unknown> = Promise.resolve();
 // The latest session status and live snapshot: the first result renders at once (on a first visit,
@@ -143,6 +149,129 @@ function route({ focus = false } = {}) {
 }
 window.addEventListener('hashchange', () => route({ focus: true }));
 
+function jumpToHash(hash: string, { focus = false } = {}) {
+  const normalized = hash.startsWith('#') ? hash : `#${hash}`;
+  if (location.hash !== normalized) location.hash = normalized;
+  else route({ focus });
+}
+
+function buildSessionPaletteItems(): PaletteItem[] {
+  const items: PaletteItem[] = [];
+  const view = current;
+  const openDecisions = (view?.decisions ?? []).filter(d => d.decision === null);
+  for (const d of openDecisions) {
+    items.push({
+      id: `ask:${d.id}`,
+      section: 'Needs you',
+      icon: d.kind === 'approval' ? 'warning' : 'chat',
+      tone: 'warn',
+      title: d.title,
+      subtitle: d.detail ?? (d.kind === 'approval' ? 'Approval waiting' : 'Question waiting'),
+      detail: d.prompt ? (d.prompt.mode === 'pick' ? (d.prompt.multiple ? 'Multi-pick' : 'Picker') : 'Input') : d.kind,
+      keywords: `${d.kind} ${d.options.join(' ')}`,
+      run: () => jumpToHash(`#decision-${d.id}`),
+    });
+  }
+  const todos = [...(view?.todos ?? [])].sort((a, b) => {
+    const rank = (s: string) => s === 'active' ? 0 : s === 'blocked' ? 1 : s === 'pending' ? 2 : 3;
+    return rank(a.state) - rank(b.state);
+  });
+  for (const t of todos) {
+    items.push({
+      id: `todo:${t.id}`,
+      section: 'Tasks',
+      icon: t.state === 'done' ? 'check' : t.state === 'blocked' ? 'warning' : 'clock',
+      tone: t.state === 'blocked' ? 'warn' : t.state === 'done' ? 'ok' : t.state === 'active' ? 'accent' : 'default',
+      title: t.title,
+      subtitle: t.note ?? undefined,
+      detail: t.state,
+      run: () => jumpToHash(`#todo-${t.id}`),
+    });
+  }
+  for (const p of view?.points ?? []) {
+    items.push({
+      id: `point:${p.id}`,
+      section: 'Key points',
+      icon: p.kind === 'risk' ? 'warning' : p.kind === 'decision' ? 'star' : 'document',
+      tone: p.kind === 'risk' ? 'danger' : p.kind === 'question' ? 'warn' : 'default',
+      title: p.text,
+      subtitle: p.meta?.file ? String(p.meta.file) : undefined,
+      detail: p.kind,
+      run: () => jumpToHash('#points'),
+    });
+  }
+  for (const a of view?.artifacts ?? []) {
+    items.push({
+      id: `artifact:${a.id}`,
+      section: 'Artifacts',
+      icon: 'link',
+      title: a.title,
+      subtitle: a.note ?? a.url ?? undefined,
+      detail: a.kind,
+      run: () => jumpToHash('#artifacts'),
+    });
+  }
+  if (view?.session?.state !== 'ended' && session) {
+    const paused = view?.status?.phase === 'paused' || view?.session?.state === 'paused';
+    items.push(
+      {
+        id: 'action:status',
+        section: 'Steer agent',
+        icon: 'agent',
+        tone: 'accent',
+        title: 'Ask: What are you doing?',
+        subtitle: 'Requests a live progress check-in',
+        run: () => { void command('sessionControl', { action: 'status' }).catch(() => {}); },
+      },
+      {
+        id: 'action:pause-resume',
+        section: 'Steer agent',
+        icon: 'gear',
+        title: paused ? 'Resume agent' : 'Pause agent',
+        subtitle: paused ? 'Ask the agent to continue working' : 'Pause after the current step',
+        run: () => { void command('sessionControl', { action: paused ? 'resume' : 'pause' }).catch(() => {}); },
+      },
+    );
+  }
+  if (layout.includes('chat')) {
+    items.push({
+      id: 'nav:chat',
+      section: 'Jump to section',
+      icon: 'chat',
+      tone: 'accent',
+      title: 'Jump to Chat',
+      subtitle: 'Message or steer the running agent',
+      detail: '#chat',
+      run: () => jumpToHash('#chat', { focus: true }),
+    });
+  }
+  items.push(
+    { id: 'nav:now', section: 'Jump to section', icon: 'agent', title: 'Now', detail: '#now', run: () => jumpToHash('#now') },
+    { id: 'nav:tasks', section: 'Jump to section', icon: 'check', title: 'Tasks & Burn-down', detail: '#tasks', run: () => jumpToHash('#tasks') },
+    { id: 'nav:activity', section: 'Jump to section', icon: 'clock', title: 'Activity & Metrics', detail: '#activity', run: () => jumpToHash('#activity') },
+  );
+  return items;
+}
+
+palette = createCommandPalette({
+  placeholder: 'Jump to ask, task, key point, artifact, or action…',
+  items: buildSessionPaletteItems,
+});
+$('#cmd-palette-btn').addEventListener('click', () => palette?.open());
+
+function buildSessionMentionCandidates(): MentionCandidate[] {
+  const out: MentionCandidate[] = [];
+  const seen = new Set<string>();
+  for (const agent of Object.values(liveAgents)) {
+    const h = agent.handle?.trim().toLowerCase();
+    if (!h || seen.has(`@${h}`)) continue;
+    seen.add(`@${h}`);
+    out.push({ kind: 'agent', id: h, label: agent.bio || agent.state, token: `@${h}`, subtitle: agent.state });
+  }
+  out.push({ kind: 'channel', id: 'chat', label: 'Session chat', token: '#chat', href: '#chat' });
+  return out;
+}
+
 async function mountChat() {
   if (!layout.includes('chat')) return;
   const column = $('#chat-column');
@@ -180,10 +309,17 @@ function mountFallbackChat(container: Element, cause: unknown): Chat {
   const draftKey = 'chat-draft';
   try { text.value = storage.getItem(draftKey) ?? ''; } catch { /* drafts are optional */ }
   text.addEventListener('input', () => { try { storage.setItem(draftKey, text.value); } catch { /* optional */ } });
+  const mentionPicker: MentionPickerHandle = attachMentionPicker(text, { candidates: buildSessionMentionCandidates });
   form.addEventListener('submit', event => {
     event.preventDefault();
     const value = text.value.trim(); if (!value) return;
-    void command('agentMessage', { channel: 'chat', to: [], text: value }).then(() => { text.value = ''; try { storage.removeItem(draftKey); } catch { /* optional */ } void refresh(); })
+    const mentions = mentionPicker.extract(value);
+    void command('agentMessage', {
+      channel: 'chat',
+      to: [],
+      text: value,
+      ...(mentions.length ? { data: JSON.stringify({ mentions }) } : {}),
+    }).then(() => { text.value = ''; try { storage.removeItem(draftKey); } catch { /* optional */ } void refresh(); })
       .catch(error => { status.textContent = `Not sent: ${error.message}`; });
   });
   text.addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); } });
@@ -204,13 +340,14 @@ function mountFallbackChat(container: Element, cause: unknown): Chat {
   };
   const stop = new AbortController();
   void (async () => { try { await refresh(); for await (const _ of session?.changes?.({ signal: stop.signal }) ?? []) await refresh(); } catch { /* closed */ } })();
-  return { focus: () => text.focus(), close: () => stop.abort() };
+  return { focus: () => text.focus(), close: () => { mentionPicker.destroy(); stop.abort(); } };
 }
 
 const PRESENCE_TEXT: Record<string, string> = { online: 'Agent live', busy: 'Agent working', offline: 'Agent offline', stopped: 'Agent paused', unknown: 'Standby' };
 function watchPresence(session: Attachment['session']) {
   const mine = bindSessionIdentity(session);
   presence = watchAgentsPresence(session, { onChange(map) {
+    liveAgents = map;
     // The runtime chat shows each agent's live state and delivery promise from this map
     window.tendril?.agents?.reportLiveStatus?.(map);
     const states = Object.entries(map).filter(([key]) => !mine.isMe(key)).map(([, value]) => value.state);
@@ -276,7 +413,7 @@ const pageView = createPageView(profileId, createSessionReader() as unknown as (
 live = pageView.live;
 let hostedMcp: ReturnType<typeof import('@tendriller/kit/helpers/hosted-mcp').enableHostedMcp> | undefined;
 let shutDown = false;
-function shutdown() { if (shutDown) return; shutDown = true; hostedMcp?.close(); closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }
+function shutdown() { if (shutDown) return; shutDown = true; hostedMcp?.close(); palette?.destroy(); closeTicker?.(); chat?.close?.(); presence?.close?.(); live?.close(); devices?.close(); pageForks?.close(); void attachment?.detach().catch(() => {}); }
 window.addEventListener('pagehide', event => { if (event.persisted) void attachment?.suspend().catch(() => {}); else shutdown(); });
 window.addEventListener('pageshow', event => { if (event.persisted) void attachment?.resume().catch(() => {}); });
 window.tendril?.local?.onClose?.(shutdown);

@@ -255,6 +255,9 @@ How a Repo Tool integrates end-to-end:
 
 
 ```sh
+tendril hub tool new my-tool --title "My tool" --with-reducer # scaffold .tendriller/tools/<id>/ + README.md
+tendril hub tool docs [id]                                    # inspect manifests, declared actions & READMEs
+tendril hub tool apply [id]                                   # pre-flight validate JS/TS & manifest, then sync
 tendril hub tool list                                         # discover .tendriller/tools/*
 tendril hub tool sync [id] [--with-preview]                   # bind reducer, bundle view to CAS, register tool
 tendril hub tool pin copy-editor --handle copy-pilot          # surface a launch button on the agent's Overview card
@@ -262,6 +265,13 @@ tendril hub tool run copy-editor rebuild_preview              # compile live pre
 tendril hub tool query copy-editor                            # read tool/<id> state from CLI or agents
 tendril hub tool submit copy-editor '{"action":"markApplied","batchId":"..."}'
 ```
+
+Inside the browser, press **`⌘K`** (`Ctrl+K`) to jump straight to any active agent, plan, tool,
+widget, worktree, channel, or priority attention item — or type **`@`** / **`#`** in the chat
+composer to autocomplete `@handle`, `@plan:<slug>`, `@tool:<id>`, `@widget:<id>`,
+`@worktree:<branch>`, and `#<channel>` with clickable pills. Local read marks track unread channel
+activity without writing to the log, and `--qr` on `tendril hub init` or `join` prints a terminal
+QR code for instant phone handoff. See [Seamless agentic DX & UX](AGENTIC_DX.md).
 
 This repository ships a flagship working example in
 `.tendriller/tools/copy-editor/`: a live inline

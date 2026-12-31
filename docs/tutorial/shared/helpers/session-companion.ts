@@ -20,6 +20,7 @@ import { createTopicReader, defineCommand, defineQuery } from '@chronolog/peer-s
 import type { ApplicationInputSchema, TopicReaderView } from '@chronolog/peer-session/browser';
 import { readAgentFeed as readPipeAgentFeed, agentRequestCommands, askItems, askPeople, sameAuthor } from './agent-requests.ts';
 import type { AgentFeed, MessageRef } from './agent-requests.ts';
+import type { PaletteItem } from '../ui/palette.ts';
 import { agentPipe } from './agent-pipe.ts';
 
 export const SESSION_TOPIC = 'session';
@@ -478,6 +479,16 @@ export interface SessionArtifact {
   meta?: SessionItemMeta;
 }
 
+/** Interactive prompt metadata carried in `agentMessage.data` under `{ prompt }`. */
+export interface AskPromptSpec {
+  readonly mode: 'input' | 'pick';
+  readonly multiple?: boolean;
+  readonly placeholder?: string;
+  readonly defaultValue?: string;
+  readonly confirm?: string;
+  readonly items?: readonly (string | PaletteItem)[];
+}
+
 export interface SessionDecision {
   id: string;
   ref: { readonly messageAuthor: string; readonly messageOperationId: string };
@@ -487,6 +498,7 @@ export interface SessionDecision {
   options: readonly string[];
   decision: string | null;
   note: string | null;
+  prompt?: AskPromptSpec | null;
 }
 
 export interface SessionStatus {
@@ -513,10 +525,85 @@ export interface SessionView {
   dataMeta: Record<string, { author: string; at: number }>;
 }
 
-const dashboard = (result: unknown, feed: unknown): SessionView => ({
-  ...((result ?? shapeSessionView({})) as Omit<SessionView, 'decisions'>),
-  decisions: askItems(feed as Parameters<typeof askItems>[0]),
-});
+const PROMPT_TONES = new Set(['default', 'accent', 'warn', 'danger', 'ok']);
+
+function sanitizePromptItems(items: readonly (string | PaletteItem)[]): (string | PaletteItem)[] {
+  const out: (string | PaletteItem)[] = [];
+  for (const entry of items.slice(0, 200)) {
+    if (typeof entry === 'string') {
+      const trimmed = entry.trim();
+      if (trimmed) out.push(trimmed.slice(0, 200));
+    } else if (entry && typeof entry === 'object' && typeof entry.id === 'string' && entry.id.trim()) {
+      const id = entry.id.trim().slice(0, 128);
+      const title = typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim().slice(0, 200) : id;
+      const tone = typeof entry.tone === 'string' && PROMPT_TONES.has(entry.tone)
+        ? (entry.tone as PaletteItem['tone'])
+        : undefined;
+      out.push({
+        id,
+        title,
+        ...(typeof entry.subtitle === 'string' && entry.subtitle ? { subtitle: entry.subtitle.slice(0, 240) } : {}),
+        ...(typeof entry.section === 'string' && entry.section ? { section: entry.section.slice(0, 80) } : {}),
+        ...(typeof entry.detail === 'string' && entry.detail ? { detail: entry.detail.slice(0, 80) } : {}),
+        ...(typeof entry.icon === 'string' && entry.icon ? { icon: entry.icon.slice(0, 32) } : {}),
+        ...(tone ? { tone } : {}),
+        ...(typeof entry.keywords === 'string' && entry.keywords ? { keywords: entry.keywords.slice(0, 200) } : {}),
+        ...(typeof entry.selected === 'boolean' ? { selected: entry.selected } : {}),
+      });
+    }
+  }
+  return out;
+}
+
+function fallbackOptionsFromItems(items: readonly (string | PaletteItem)[]): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of items) {
+    const raw = typeof entry === 'string' ? entry : entry.id;
+    const trimmed = raw.trim().slice(0, 80);
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+function parseAskPrompt(rawData: unknown): AskPromptSpec | null {
+  if (typeof rawData !== 'string' || !rawData.trim().startsWith('{')) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(rawData); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const prompt = (parsed as { prompt?: unknown }).prompt;
+  if (!prompt || typeof prompt !== 'object' || Array.isArray(prompt)) return null;
+  const p = prompt as Record<string, unknown>;
+  if (p.mode !== 'input' && p.mode !== 'pick') return null;
+  const items = Array.isArray(p.items) ? sanitizePromptItems(p.items as readonly (string | PaletteItem)[]) : undefined;
+  return {
+    mode: p.mode,
+    ...(typeof p.multiple === 'boolean' ? { multiple: p.multiple } : {}),
+    ...(typeof p.placeholder === 'string' ? { placeholder: p.placeholder.slice(0, 200) } : {}),
+    ...(typeof p.defaultValue === 'string' ? { defaultValue: p.defaultValue.slice(0, 1000) } : {}),
+    ...(typeof p.confirm === 'string' ? { confirm: p.confirm.slice(0, 80) } : {}),
+    ...(items ? { items } : {}),
+  };
+}
+
+const dashboard = (result: unknown, feed: unknown): SessionView => {
+  const feedObj = feed as Partial<AgentFeed> | null | undefined;
+  const dataByRef = new Map<string, string>();
+  for (const rawAsk of feedObj?.asks ?? []) {
+    if (typeof rawAsk.data === 'string') dataByRef.set(`${rawAsk.author}:${rawAsk.operationId}`, rawAsk.data);
+  }
+  const decisions: SessionDecision[] = askItems(feedObj).map(item => {
+    const prompt = parseAskPrompt(dataByRef.get(`${item.ref.messageAuthor}:${item.ref.messageOperationId}`));
+    return prompt ? { ...item, prompt } : item;
+  });
+  return {
+    ...((result ?? shapeSessionView({})) as Omit<SessionView, 'decisions'>),
+    decisions,
+  };
+};
 
 /** A captured view or a session, asked by topic. */
 export interface SessionQueryView {
@@ -679,7 +766,91 @@ export function createCompanion<Op = unknown>(
       remove: (chart: string) => submit('removeChart', { chart }),
     }),
     artifact: (title: string, { url, kind = 'link', note, id = slugId('a'), meta }: { url?: string; kind?: string; note?: string; id?: string; meta?: unknown } = {}) => submit('addArtifact', { id, title, kind, ...(url ? { url } : {}), ...(note ? { note } : {}), ...(meta !== undefined ? { meta: encodeMeta(meta) } : {}) }),
-    ask: (title: string, options: Parameters<typeof askPeople>[3] = {}) => askPeople(submit, 'question', title, { id: slugId('q'), ...options }),
+    ask: (title: string, options: Parameters<typeof askPeople>[3] & { prompt?: AskPromptSpec } = {}) => {
+      if (!options.prompt) return askPeople(submit, 'question', title, { id: slugId('q'), ...options });
+      const id = options.id ?? slugId('q');
+      const prompt: AskPromptSpec = options.prompt.items
+        ? { ...options.prompt, items: sanitizePromptItems(options.prompt.items) }
+        : options.prompt;
+      const data = JSON.stringify({ prompt });
+      if (data.length > 16_384) throw Error('Ask prompt payload exceeds 16384 bytes.');
+      const fallbackOptions = options.options?.length ? [...options.options] : (prompt.items ? fallbackOptionsFromItems(prompt.items) : undefined);
+      return submit('agentMessage', {
+        channel: 'chat',
+        to: [],
+        text: String(options.detail || title).slice(0, 8000),
+        ask: { kind: 'question', id, title: String(title).slice(0, 300), ...(fallbackOptions?.length ? { options: fallbackOptions } : {}) },
+        data,
+        ...(options.room && options.room !== 'main' ? { room: options.room } : {}),
+        ...(options.fromHandle ? { fromHandle: options.fromHandle } : {}),
+      }).then(op => ({ id, op }));
+    },
+    askInput: (
+      title: string,
+      options: {
+        id?: string;
+        detail?: string;
+        placeholder?: string;
+        defaultValue?: string;
+        confirm?: string;
+        room?: string;
+        fromHandle?: string;
+      } = {},
+    ) => {
+      const id = options.id ?? slugId('q');
+      const prompt: AskPromptSpec = {
+        mode: 'input',
+        ...(options.placeholder !== undefined ? { placeholder: options.placeholder } : {}),
+        ...(options.defaultValue !== undefined ? { defaultValue: options.defaultValue } : {}),
+        ...(options.confirm !== undefined ? { confirm: options.confirm } : {}),
+      };
+      const data = JSON.stringify({ prompt });
+      if (data.length > 16_384) throw Error('Ask prompt payload exceeds 16384 bytes.');
+      return submit('agentMessage', {
+        channel: 'chat',
+        to: [],
+        text: String(options.detail || title).slice(0, 8000),
+        ask: { kind: 'question', id, title: String(title).slice(0, 300) },
+        data,
+        ...(options.room && options.room !== 'main' ? { room: options.room } : {}),
+        ...(options.fromHandle ? { fromHandle: options.fromHandle } : {}),
+      }).then(op => ({ id, op }));
+    },
+    askPick: (
+      title: string,
+      items: readonly (string | PaletteItem)[],
+      options: {
+        id?: string;
+        detail?: string;
+        multiple?: boolean;
+        placeholder?: string;
+        confirm?: string;
+        room?: string;
+        fromHandle?: string;
+      } = {},
+    ) => {
+      const id = options.id ?? slugId('q');
+      const cleanItems = sanitizePromptItems(items);
+      const fallbackOptions = fallbackOptionsFromItems(cleanItems);
+      const prompt: AskPromptSpec = {
+        mode: 'pick',
+        ...(options.multiple ? { multiple: true } : {}),
+        ...(options.placeholder !== undefined ? { placeholder: options.placeholder } : {}),
+        ...(options.confirm !== undefined ? { confirm: options.confirm } : {}),
+        items: cleanItems,
+      };
+      const data = JSON.stringify({ prompt });
+      if (data.length > 16_384) throw Error('Ask prompt payload exceeds 16384 bytes.');
+      return submit('agentMessage', {
+        channel: 'chat',
+        to: [],
+        text: String(options.detail || title).slice(0, 8000),
+        ask: { kind: 'question', id, title: String(title).slice(0, 300), ...(fallbackOptions.length ? { options: fallbackOptions } : {}) },
+        data,
+        ...(options.room && options.room !== 'main' ? { room: options.room } : {}),
+        ...(options.fromHandle ? { fromHandle: options.fromHandle } : {}),
+      }).then(op => ({ id, op }));
+    },
     approval: (title: string, options: Parameters<typeof askPeople>[3] = {}) => askPeople(submit, 'approval', title, { id: slugId('d'), ...options }),
     async view() { return ((await session.query('sessionView', null)) as { value: Omit<SessionView, 'decisions'> }).value; },
     async inbox() {

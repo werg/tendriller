@@ -26,6 +26,7 @@ a{color:var(--ds-accent)}:focus-visible{outline:3px solid var(--ds-accent);outli
 .rail-badge{font-size:.7rem;font-weight:750;padding:1px 7px;border-radius:999px;background:var(--ds-surface-2);color:var(--ds-muted);font-variant-numeric:tabular-nums}
 .rail-badge[data-tone=warn]{background:var(--ds-warn-soft);color:var(--ds-warn)}
 .rail-badge[data-tone=ok]{background:var(--ds-ok-soft);color:var(--ds-ok)}
+.rail-badge[data-tone=accent]{background:var(--ds-accent-soft);color:var(--ds-accent-ink)}
 .rail-foot{margin-top:auto;padding-top:12px;border-top:1px solid var(--ds-line);display:grid;gap:8px}
 .sync-pill{display:inline-flex;align-items:center;gap:6px;font-size:.76rem;font-weight:650;color:var(--ds-muted);padding:4px 8px;border-radius:8px;background:var(--ds-surface);border:1px solid var(--ds-line)}
 .sync-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ds-line-strong)}
@@ -43,6 +44,15 @@ a{color:var(--ds-accent)}:focus-visible{outline:3px solid var(--ds-accent);outli
 .topbar-title h2{margin:0;font-size:1.18rem;font-weight:750;letter-spacing:-.022em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .topbar-sub{font-size:.82rem;color:var(--ds-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .topbar-actions{display:flex;align-items:center;gap:8px;flex:none}
+.attn-pill{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:.76rem;font-weight:700;min-height:30px;padding:3px 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--ds-accent) 32%,var(--ds-line));background:var(--ds-accent-soft);color:var(--ds-accent-ink);cursor:pointer;white-space:nowrap;transition:border-color .14s,background .14s,transform .12s}
+.attn-pill::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--ds-accent);flex:none}
+.attn-pill[data-urgent=true]{border-color:var(--ds-warn-line);background:var(--ds-warn-soft);color:var(--ds-warn)}
+.attn-pill[data-urgent=true]::before{background:var(--ds-warn)}
+.attn-pill:hover{transform:translateY(-1px)}
+.cmd-trigger kbd{font:650 .7rem/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:2px 5px;border-radius:5px;background:var(--ds-surface-2);border:1px solid var(--ds-line);color:var(--ds-muted)}
+.chan-badges{display:inline-flex;align-items:center;gap:5px;flex:none}
+.chan-unread{background:var(--ds-accent);color:var(--ds-on-accent);font-weight:750}
+.decision-pick-hint{margin:2px 0 0;font-size:.76rem;color:var(--ds-muted)}
 .mobile-project-bar,.mobile-branch-bar,.show-sm{display:none}
 .tendril-branch-switcher select{font:inherit;font-size:.8rem;padding:4px 8px;border-radius:8px;border:1px solid var(--ds-line-strong)!important;background:var(--ds-surface)!important;color:var(--ds-ink)!important;max-width:100%}
 .stage{flex:1;padding:22px 26px calc(36px + var(--tendril-utility-height,54px) + env(safe-area-inset-bottom,0px));max-width:1320px;width:100%;margin:0 auto}
@@ -169,6 +179,7 @@ table.ph-table{width:100%;border-collapse:collapse;font-size:.87rem}
 table.ph-table th{text-align:left;font-size:.8rem;font-weight:600;color:var(--ds-muted);padding:9px 10px;border-bottom:1px solid var(--ds-line)}
 table.ph-table td{padding:11px 10px;border-bottom:1px solid var(--ds-line);vertical-align:middle}
 table.ph-table tr[data-orphaned=true]{background:var(--ds-warn-soft)}
+table.ph-table tr[data-highlight=true]{background:var(--ds-accent-soft)}
 table.ph-table tr:last-child td{border-bottom:0}
 
 /* Plans master-detail */
@@ -262,8 +273,10 @@ dialog.ph-dialog::backdrop{background:rgba(9,10,13,.62);backdrop-filter:blur(6px
   .mobile-branch-bar{display:flex;align-items:center;gap:8px;padding-top:2px}
   .mobile-branch-bar:empty{display:none}
   .topbar-title h2{font-size:1.05rem}
-  .topbar-actions{gap:6px}
-  .topbar-actions .btn-sm{padding:3px 9px;font-size:.76rem}
+  .topbar-actions{gap:5px;flex-wrap:wrap;justify-content:flex-end}
+  .topbar-actions .btn-sm{padding:3px 8px;font-size:.76rem}
+  .attn-pill{padding:3px 8px;font-size:.72rem}
+  .cmd-trigger{padding:3px 7px}
   .stage{padding:14px 14px calc(var(--mobile-bar-height) + 22px + env(safe-area-inset-bottom,0px))}
   .kpi-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
   .grid-2,.chat-shell,.plans-layout{grid-template-columns:minmax(0,1fr)}
@@ -275,6 +288,9 @@ dialog.ph-dialog::backdrop{background:rgba(9,10,13,.62);backdrop-filter:blur(6px
   .mobile-nav::-webkit-scrollbar{display:none}
   .mobile-nav a{flex:none;padding:8px 10px;border-radius:9px;text-decoration:none;font-size:.78rem;font-weight:650;color:var(--ds-muted);white-space:nowrap}
   .mobile-nav a[aria-current=page]{background:var(--ds-accent-soft);color:var(--ds-accent-ink)}
+}
+@media(max-width:480px){
+  .topbar-main{flex-wrap:wrap;row-gap:6px}
 }
 </style></head><body>
 <a class="skip" id="skip-to-content" href="#stage">Skip to content</a>
@@ -324,6 +340,8 @@ dialog.ph-dialog::backdrop{background:rgba(9,10,13,.62);backdrop-filter:blur(6px
           <span class="topbar-sub" id="view-sub"></span>
         </div>
         <div class="topbar-actions">
+          <button class="attn-pill" id="attention-pill" type="button" hidden aria-label="Priority attention"></button>
+          <button class="btn btn-sm cmd-trigger" id="cmd-palette-btn" type="button" aria-label="Open command palette (⌘K)" title="Command palette (⌘K)"><span class="hide-sm">Jump…</span><kbd>⌘K</kbd></button>
           <button class="btn btn-sm" id="top-review-btn" type="button"><span class="hide-sm">Kick off </span>Review</button>
           <button class="btn btn-primary btn-sm" id="top-spawn-btn" type="button"><span class="hide-sm">+ New session</span><span class="show-sm">+ Session</span></button>
         </div>

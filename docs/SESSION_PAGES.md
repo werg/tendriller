@@ -222,6 +222,18 @@ tendril session chart tests passed '[[1,40],[2,52]]' --title "Tests" --kind bar
 tendril session artifact "PR #128" --url https://github.com/acme/app/pull/128 --kind pr
 tendril session approval "Run the migration on staging?" --detail "Adds one nullable column"
 tendril session ask "Keep the old endpoint for a week?" --options yes,no
+tendril session ask "Checks to run?" --pick '[{"id":"unit","title":"Unit","selected":true},{"id":"e2e","title":"Browser E2E"}]' --multiple
+tendril session ask "Release tag?" --input --placeholder "v0.4.0" --default "v0.4.0"
+```
+
+Pass `--qr` to `tendril session start` for an instant terminal QR code to open the page on your
+phone. Lifecycle commands (`status`, `ask`, `approval`, `end`) also emit `OSC 7501` status updates
+to TTY host terminals such as Rex, Ghostty, and Chronolog Desktop (disable with
+`tendril config set oscStatus false`), and `tendril skill setup | status | remove | show` manages
+the dynamic agent skill and fail-open hooks across Claude Code, Codex, Antigravity, OpenCode, Pi,
+and Cursor. See [Seamless agentic DX & UX](AGENTIC_DX.md).
+
+```sh
 
 tendril session inbox                       # page messages you have not answered
 tendril session reply --to <id> "Done: the redirect keeps the cookie now."

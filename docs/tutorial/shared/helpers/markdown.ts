@@ -1,7 +1,8 @@
 // Safe, zero-dependency DOM Markdown renderer for Tendriller chat, plans, and widgets.
 // Builds DOM nodes directly (never innerHTML), supports GitHub-style formatting,
-// task lists, tables, fenced code blocks, @handle mention chips, and branch-aware
-// Tendriller deep links (`#/plans/…`, `#/widgets/…`, `#~branch/…`, `~branch/…`).
+// task lists, tables, fenced code blocks, @handle & typed entity mention chips
+// (`@plan:<slug>`, `@tool:<id>`, `@widget:<id>`, `@worktree:<branch>`, `#<channel>`),
+// and branch-aware Tendriller deep links (`#/plans/…`, `#/widgets/…`, `#~branch/…`, `~branch/…`).
 
 import { useStyle } from '../ui/foundation.ts';
 
@@ -11,15 +12,35 @@ export interface MarkdownLink {
   href: string;
 }
 
+/** A clickable entity or channel mention rendered inside Markdown. */
+export interface MarkdownEntityMention {
+  kind: 'plan' | 'tool' | 'widget' | 'worktree' | 'channel';
+  id: string;
+  token: string;
+  href: string;
+}
+
 export interface MarkdownOptions<Link extends MarkdownLink = MarkdownLink> {
   /** The page's own reading of a link, tried first. */
   resolveLink?: (raw: string) => Link | null | undefined;
   onMentionClick?: (handle: string) => unknown;
+  /** Optional custom handler for typed entity/channel mentions (`@plan:…`, `#room`). */
+  onEntityClick?: (entity: MarkdownEntityMention) => unknown;
   /** Follows a `spa` link instead of the browser. */
   onNavigate?: (resolved: Link) => unknown;
   /** Headings two levels smaller. */
   compact?: boolean;
 }
+
+const entityMentionHref = (kind: MarkdownEntityMention['kind'], id: string): string => {
+  switch (kind) {
+    case 'plan': return `#/plans/${encodeURIComponent(id)}`;
+    case 'tool': return `#/tools/${encodeURIComponent(id)}`;
+    case 'widget': return `#/widgets/${encodeURIComponent(id)}`;
+    case 'worktree': return `#/worktrees?branch=${encodeURIComponent(id)}`;
+    case 'channel': return `#/chat/${encodeURIComponent(id)}`;
+  }
+};
 
 const safeUrl = (
   raw: unknown,
@@ -45,16 +66,40 @@ const safeUrl = (
 };
 
 /**
- * Render inline markdown tokens (code, bold, italic, strike, links, @mentions) into a DocumentFragment.
+ * Render inline markdown tokens (code, bold, italic, strike, links, entity/channel pills, @mentions)
+ * into a DocumentFragment.
  */
 export function renderInlineMarkdown<Link extends MarkdownLink = MarkdownLink>(
   text: unknown,
-  { resolveLink, onMentionClick, onNavigate }: MarkdownOptions<Link> = {},
+  { resolveLink, onMentionClick, onEntityClick, onNavigate }: MarkdownOptions<Link> = {},
 ): DocumentFragment {
   const frag = document.createDocumentFragment();
   const src = String(text ?? '');
-  // Ordered token regex: inline code, markdown link, bare URL, bold, strike, italic, @handle mention.
-  const tokenRe = /`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(?<=^|[\s([{"'])@([a-z][a-z0-9_-]{1,31})\b/gu;
+  const appendEntityPill = (kind: MarkdownEntityMention['kind'], id: string, token: string): void => {
+    const rawHref = entityMentionHref(kind, id);
+    const resolved = safeUrl(rawHref, resolveLink);
+    const href = resolved?.href ?? rawHref;
+    const a = document.createElement('a');
+    a.href = href;
+    a.className = `md-mention md-mention-entity md-mention-${kind}`;
+    a.dataset.entityKind = kind;
+    a.dataset.entityId = id;
+    a.textContent = token;
+    a.addEventListener('click', ev => {
+      if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      if (typeof onEntityClick === 'function') {
+        ev.preventDefault();
+        onEntityClick({ kind, id, token, href });
+      } else if (typeof onNavigate === 'function' && resolved && resolved.kind === 'spa') {
+        ev.preventDefault();
+        onNavigate(resolved as Link);
+      }
+    });
+    frag.append(a);
+  };
+  // Ordered token regex: inline code, markdown link, bare URL, bold, strike, italic,
+  // typed entity mention (@plan:slug, @tool:id, @widget:id, @worktree:branch), @handle, #channel.
+  const tokenRe = /`([^`\n]+)`|\[([^\]]+)\]\(([^)\s]+)\)|(https?:\/\/[^\s<>()]+)|\*\*([^*\n]+)\*\*|~~([^~\n]+)~~|\*([^*\n]+)\*|(?<=^|[\s([{"'])@(plan|tool|widget|worktree):([A-Za-z0-9_-](?:[A-Za-z0-9._/-]{0,126}[A-Za-z0-9_-])?)|(?<=^|[\s([{"'])@([a-z][a-z0-9_-]{1,31})\b(?!:)|(?<=^|[\s([{"'])#([a-z][a-z0-9_-]{1,63})\b(?![:/])/gu;
   let last = 0;
   for (const m of src.matchAll(tokenRe)) {
     const index = m.index ?? 0;
@@ -100,7 +145,7 @@ export function renderInlineMarkdown<Link extends MarkdownLink = MarkdownLink>(
       }
     } else if (m[5] !== undefined) {
       const strong = document.createElement('strong');
-      strong.append(renderInlineMarkdown(m[5], { resolveLink, onMentionClick, onNavigate }));
+      strong.append(renderInlineMarkdown(m[5], { resolveLink, onMentionClick, onEntityClick, onNavigate }));
       frag.append(strong);
     } else if (m[6] !== undefined) {
       const del = document.createElement('del');
@@ -110,8 +155,11 @@ export function renderInlineMarkdown<Link extends MarkdownLink = MarkdownLink>(
       const em = document.createElement('em');
       em.textContent = m[7];
       frag.append(em);
-    } else if (m[8] !== undefined) {
-      const handle = m[8].toLowerCase();
+    } else if (m[8] !== undefined && m[9] !== undefined) {
+      const kind = m[8] as 'plan' | 'tool' | 'widget' | 'worktree';
+      appendEntityPill(kind, m[9], `@${kind}:${m[9]}`);
+    } else if (m[10] !== undefined) {
+      const handle = m[10].toLowerCase();
       const pill = onMentionClick ? document.createElement('button') : document.createElement('span');
       if (pill instanceof HTMLButtonElement) pill.type = 'button';
       pill.className = 'md-mention';
@@ -119,6 +167,9 @@ export function renderInlineMarkdown<Link extends MarkdownLink = MarkdownLink>(
       pill.textContent = `@${handle}`;
       if (onMentionClick) pill.addEventListener('click', () => onMentionClick(handle));
       frag.append(pill);
+    } else if (m[11] !== undefined) {
+      const channel = m[11].toLowerCase();
+      appendEntityPill('channel', channel, `#${channel}`);
     }
     last = index + m[0].length;
   }
@@ -339,4 +390,6 @@ export const MARKDOWN_STYLE = String.raw`
 .md-link-deep{font-weight:600;padding:1px 6px;border-radius:6px;background:color-mix(in srgb,var(--ds-accent) 11%,transparent);text-decoration:none}
 .md-link-deep:hover{background:color-mix(in srgb,var(--ds-accent) 20%,transparent)}
 .md-mention{display:inline-flex;align-items:center;font:inherit;font-size:.88em;font-weight:700;padding:0 6px;border-radius:6px;background:color-mix(in srgb,var(--ds-accent) 14%,transparent);color:var(--ds-accent);border:0;cursor:pointer}
+.md-mention-entity{text-decoration:none;transition:background .14s}
+.md-mention-entity:hover{background:color-mix(in srgb,var(--ds-accent) 24%,transparent)}
 `;

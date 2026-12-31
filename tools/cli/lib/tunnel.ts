@@ -9,6 +9,7 @@ import { assertLoopbackTarget, normalizeTunnelId, sanitizeTunnelPath, serveLocal
 import { attachPage } from './agent.ts';
 import type { Flags } from './args.ts';
 import { acquireLease, ensureAgentRunning, releaseLease, touchLease } from './session-leases.ts';
+import { maybePrintTerminalQr } from './terminal-qr.ts';
 import type { Workspace } from './workspace.ts';
 
 const fail = (code: string, message: string, exit = 64) => Object.assign(Error(message), { code, exit });
@@ -65,6 +66,7 @@ export interface StartLocalTunnelOptions {
   sessionId?: string | null;
   machineId?: string | null;
   noAutoAgent?: boolean;
+  qr?: boolean;
   signal?: AbortSignal;
   onEvent?: (event: Record<string, unknown>) => void;
 }
@@ -89,6 +91,7 @@ export async function startLocalTunnelForPage(
     sessionId = null,
     machineId = null,
     noAutoAgent = false,
+    qr = false,
     signal,
     onEvent,
   }: StartLocalTunnelOptions = {},
@@ -144,6 +147,11 @@ export async function startLocalTunnelForPage(
       basePath: cleanPath,
       allowReaders: Boolean(allowReaders),
       ...(managed?.child?.pid ? { cmdPid: managed.child.pid } : {}),
+    });
+    maybePrintTerminalQr(page.open_url ?? page.page_url, {
+      explicit: Boolean(qr),
+      label: `Tunnel ${id} (${target.httpOrigin})`,
+      workspaceDir: workspace.root,
     });
     await served.done;
     return { tunnel: 'stopped', page: slug, tunnelId: id };
@@ -204,6 +212,7 @@ export async function tunnelCommand(
       cmd: flags.cmd ?? null,
       handle: flags.handle ?? null,
       noAutoAgent: Boolean(flags['no-auto-agent']),
+      qr: Boolean(flags.qr),
       signal,
       onEvent: ev => { void (emit?.(ev) as Promise<unknown> | undefined)?.catch?.(() => {}); },
     });

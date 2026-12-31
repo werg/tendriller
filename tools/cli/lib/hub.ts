@@ -16,11 +16,13 @@ import { pathToFileURL } from 'node:url';
 import { attachPage } from './agent.ts';
 import type { AttachedSession } from './agent.ts';
 import type { Flags } from './args.ts';
-import { detectHost, readSessionRecord, sessionIdFrom, tellPeople, writeSessionRecord } from './companion.ts';
+import { buildStructuredAskPayload, detectHost, readSessionRecord, sessionIdFrom, tellPeople, writeSessionRecord } from './companion.ts';
 import type { PageMessage } from './companion.ts';
 import { launchHubHarness, localHubRunner, reserveHostAction, resolveHubCheckout, waitForHubCheckIn } from './hub-launch.ts';
 import type { LaunchedHarness, LaunchRequest } from './hub-launch.ts';
-import { discoverRepoTools, runToolAction, startRepoToolWatchers, syncRepoTools } from './hub-tools.ts';
+import { discoverRepoTools, docsRepoTools, runToolAction, scaffoldRepoTool, startRepoToolWatchers, syncRepoTools, validateRepoTools } from './hub-tools.ts';
+import { emitOscStatus, phaseToOscState } from './osc-status.ts';
+import { maybePrintTerminalQr } from './terminal-qr.ts';
 import { listTunnelsForPage, startLocalTunnelForPage } from './tunnel.ts';
 import { firstFound } from './session.ts';
 import { acquireLease, ensureAgentRunning, releaseLease, touchLease } from './session-leases.ts';
@@ -610,6 +612,11 @@ async function initHub(workspace: Workspace, flags: Flags, signal?: AbortSignal)
     }
     const daemon = await prepareHubClient(workspace, page.slug, flags, signal);
     const preferredUrl = page.bare_url ?? page.open_url ?? page.page_url;
+    maybePrintTerminalQr(page.open_url ?? page.page_url ?? page.bare_url, {
+      explicit: Boolean(flags.qr),
+      label: `Project Hub ${page.slug}`,
+      workspaceDir: workspace.root,
+    });
     return {
       id: page.id, slug: page.slug, url: preferredUrl, page_url: page.page_url, open_url: page.open_url ?? page.page_url,
       ...(page.bare_url ? { bare_url: page.bare_url } : {}),
@@ -682,6 +689,11 @@ async function initHub(workspace: Workspace, flags: Flags, signal?: AbortSignal)
       : `Project details could not be saved yet: ${errorMessage(error)}`;
   }
   const linkedSiblings = flags['link-repos'] ? await linkConfiguredSiblingRepos(repoDir, hubConfig) : null;
+  maybePrintTerminalQr(created.open_url ?? created.page_url ?? created.bare_url, {
+    explicit: Boolean(flags.qr),
+    label: `Project Hub ${created.slug}`,
+    workspaceDir: workspace.root,
+  });
 
   return {
     ...created,
@@ -918,6 +930,12 @@ async function joinHub(workspace: Workspace, flags: Flags, signal?: AbortSignal)
   await releaseLease(workspace, hubSetupLease(slug)).catch(() => {});
 
   const upgradeAdvisories = await collectUpgradeAdvisories(workspace).catch(() => null);
+  const joinUrl = page.open_url ?? page.page_url;
+  maybePrintTerminalQr(joinUrl ? `${joinUrl}#/chat/${channel}` : null, {
+    explicit: Boolean(flags.qr),
+    label: `Project Hub ${slug} (#${channel})`,
+    workspaceDir: workspace.root,
+  });
   return {
     slug,
     page_url: page.page_url,
@@ -1221,6 +1239,23 @@ export async function hubCommand(
   if (action === 'init') return initHub(workspace, flags, signal);
   if (action === 'connect') return connectHub(workspace, rest[0], flags, signal);
   if (action === 'join') return joinHub(workspace, flags, signal);
+  if (action === 'tool' && (rest[0] === 'new' || rest[0] === 'docs')) {
+    const [sub, toolId] = rest;
+    const found = await findHubConfig(flags.repo ? resolve(flags.repo) : process.cwd());
+    const repoRoot = found?.root ?? resolve(flags.repo ?? currentGitInfo().root ?? process.cwd());
+    if (sub === 'new') {
+      if (!toolId) throw fail('tool_id_required', 'Use: tendril hub tool new <id> [--title T] [--kind interactive|preview|dashboard] [--with-reducer] [--with-actions]');
+      return scaffoldRepoTool(repoRoot, toolId, {
+        title: flags.title,
+        description: flags.description,
+        kind: flags.kind,
+        withReducer: Boolean(flags['with-reducer']),
+        withActions: Boolean(flags['with-actions']),
+        force: Boolean(flags.force),
+      });
+    }
+    return docsRepoTools(repoRoot, toolId);
+  }
   const slug = await resolveHubSlug(workspace, flags);
   if (action === 'runner') {
     const leaseId = `hub-runner:${process.pid}:${slug}`;
@@ -1257,32 +1292,88 @@ export async function hubCommand(
       const sid = sessionIdFrom(flags);
       const h = flags.handle ?? process.env.TENDRIL_HUB_HANDLE;
       if (!sid && !h) throw fail('session_or_handle_required', 'Pass --handle H or run inside an identified session.');
+      const statusText = text(0, 'status text');
+      const progressVal = flags.progress !== undefined ? Number(flags.progress) : undefined;
       return run(async hub => {
         const view = await hub.view();
         const target = h ? view.activeSessions.find(s => s.handle === String(h).toLowerCase()) : view.activeSessions.find(s => s.id === sid);
         if (!target) throw fail('hub_session_not_joined', 'No active session matches. Run tendril hub join --handle <name> and use that handle to update it.');
         const operation = await hub.sessions.upsert(target.id, {
-          statusText: text(0, 'status text'),
+          statusText,
           ...(flags.phase ? { phase: flags.phase } : {}),
           ...(flags.detail ? { detail: flags.detail } : {}),
-          ...(flags.progress !== undefined ? { progress: Number(flags.progress) } : {}),
+          ...(progressVal !== undefined ? { progress: progressVal } : {}),
           ...(flags['ui-branch'] ? { uiBranch: flags['ui-branch'] } : {}),
         });
         await requireAccepted(operation, 'Could not update the Hub session', signal);
+        emitOscStatus({
+          ...phaseToOscState(flags.phase ?? 'working'),
+          app: 'tendril',
+          id: target.handle || slug,
+          msg: statusText,
+          ...(progressVal !== undefined ? { progress: progressVal } : {}),
+        }, { json: Boolean(flags.json), workspaceDir: workspace.root });
         return stored(operation);
+      });
+    }
+    case 'ask': {
+      const question = text(0, 'question text');
+      const room = flags.room ?? flags.channel ?? 'main';
+      const fromHandle = flags.handle ?? process.env.TENDRIL_HUB_HANDLE;
+      const structured = buildStructuredAskPayload(question, flags, 'q');
+      const page = await workspace.page(slug);
+      return run(async (_hub, session) => {
+        if (typeof session.command !== 'function') throw fail('command_unavailable', 'Hub session cannot submit agentMessage.');
+        const op = await session.command('agentMessage', {
+          channel: 'chat',
+          to: [],
+          text: String(flags.detail || question).slice(0, 8000),
+          ask: structured.ask,
+          ...(structured.data ? { data: structured.data } : {}),
+          ...(room && room !== 'main' ? { room } : {}),
+          ...(fromHandle ? { fromHandle } : {}),
+        }, { operationId: `agentMessage-${randomBytes(8).toString('hex')}` });
+        const out = { id: structured.ask.id, ...(await stored(op)), ...(structured.prompt ? { prompt: structured.prompt } : {}) };
+        const told = await tellPeople(workspace, page, 'ask', { signal });
+        emitOscStatus({ state: 'blocked', kind: 'question', app: 'tendril', id: fromHandle || slug, msg: question }, { json: Boolean(flags.json), workspaceDir: workspace.root });
+        return { ...out, ...told, next: 'The answer arrives as a Hub message (tendril hub inbox / wait).' };
+      });
+    }
+    case 'approval': {
+      const title = text(0, 'approval title');
+      const room = flags.room ?? flags.channel ?? 'main';
+      const fromHandle = flags.handle ?? process.env.TENDRIL_HUB_HANDLE;
+      const page = await workspace.page(slug);
+      return run(async (_hub, session) => {
+        if (typeof session.command !== 'function') throw fail('command_unavailable', 'Hub session cannot submit agentMessage.');
+        const id = `a-${randomBytes(6).toString('hex')}`;
+        const op = await session.command('agentMessage', {
+          channel: 'chat',
+          to: [],
+          text: String(flags.detail || title).slice(0, 8000),
+          ask: { kind: 'approval', id, title: title.slice(0, 300), options: ['Approve', 'Deny'] },
+          ...(room && room !== 'main' ? { room } : {}),
+          ...(fromHandle ? { fromHandle } : {}),
+        }, { operationId: `agentMessage-${randomBytes(8).toString('hex')}` });
+        const told = await tellPeople(workspace, page, 'ask', { signal });
+        emitOscStatus({ state: 'blocked', kind: 'permission', app: 'tendril', id: fromHandle || slug, msg: title }, { json: Boolean(flags.json), workspaceDir: workspace.root });
+        return { id, ...(await stored(op)), ...told, next: 'Wait for the decision (tendril hub wait) before the step it guards.' };
       });
     }
     case 'end': {
       const sid = sessionIdFrom(flags);
       const h = flags.handle ?? process.env.TENDRIL_HUB_HANDLE;
-      return endHubSessionRecord(workspace, {
+      const summary = flags.summary ?? 'Session ended';
+      const ended = await endHubSessionRecord(workspace, {
         slug,
         sessionId: sid,
         handle: h,
         recordId: sid,
-        summary: flags.summary ?? 'Session ended',
+        summary,
         signal,
       });
+      emitOscStatus({ state: 'done', app: 'tendril', id: h || slug, msg: summary }, { json: Boolean(flags.json), workspaceDir: workspace.root });
+      return ended;
     }
     case 'repos': {
       const [sub, id] = rest;
@@ -1527,6 +1618,26 @@ export async function hubCommand(
           hubTools: (await hub.view()).tools ?? [],
         }));
       }
+      if (sub === 'apply') {
+        const validation = await validateRepoTools(repoRoot, toolId ? [toolId] : null);
+        if (!validation.ok) {
+          const detail = validation.errors.map(e => `${e.toolId} (${e.file}): ${e.message}`).join('; ');
+          throw Object.assign(fail('tool_validation_failed', `Pre-flight tool validation failed: ${detail}`, 1), { errors: validation.errors });
+        }
+        const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
+        return run(async (hub, session) => ({
+          validated: true,
+          checked: validation.checked,
+          slug,
+          synced: await syncRepoTools(workspace, hub, session, {
+            repoRoot,
+            ...(toolId ? { toolIds: [toolId] } : {}),
+            withPreview: Boolean(flags['with-preview']),
+            publishAssetTree,
+            signal,
+          }),
+        }));
+      }
       if (sub === 'sync') {
         const { publishAssetTree } = await import(kitModule(workspace, 'shared/helpers/hub-tools.mjs'));
         return run(async (hub, session) => ({
@@ -1609,7 +1720,7 @@ export async function hubCommand(
           }),
         }));
       }
-      throw fail('tool_action_unknown', 'Use tendril hub tool list | sync [id] [--with-preview] | pin <id> | query <id> | submit <id> JSON | run <id> <action>.');
+      throw fail('tool_action_unknown', 'Use tendril hub tool new <id> | docs [id] | apply [id] | list | sync [id] [--with-preview] | pin <id> | query <id> | submit <id> JSON | run <id> <action>.');
     }
     case 'tunnel': {
       const [nameOrList] = rest;

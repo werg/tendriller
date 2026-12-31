@@ -51,6 +51,10 @@ export type TerminalJobUpdatesInput = Omit<LaunchOptions, 'name' | 'procs'> & {
   procTopic?: string;
   win?: JobWindow | null;
   expectedPid?: string;
+  /** Optional `/tmp` snapshot (`chronolog-proc-tmp/v4`) to hydrate before the first quantum. */
+  tmpRoot?: string | null;
+  /** Persist `/tmp` on exit into `proc.tmpRoot`. */
+  persistTmp?: boolean;
 };
 
 /**
@@ -58,7 +62,7 @@ export type TerminalJobUpdatesInput = Omit<LaunchOptions, 'name' | 'procs'> & {
  * with an optional `wm openWindow`.
  */
 export function terminalJobUpdates({ topic, procTopic, win, expectedPid, ...launch }: TerminalJobUpdatesInput) {
-  const updates = launchUpdates({ ...launch, name: topic.replace(/^os\//u, ''), ...(procTopic !== undefined && { procs: procTopic }) });
+  const updates = launchUpdates({ ...launch, name: topic.replace(/^os\//u, ''), ...(procTopic !== undefined && { procs: procTopic }) } as LaunchOptions);
   return win
     ? [...updates, { topic: 'wm', command: 'openWindow', input: { command: 'openWindow', arguments: {
       id: win.id, title: win.title, kind: 'terminal', pid: launch.pid, appName: (launch.argv[0] ?? '').slice(0, 64),

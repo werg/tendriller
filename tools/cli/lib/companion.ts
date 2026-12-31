@@ -31,6 +31,9 @@ import {
   writeCliLaunchers,
 } from './session-leases.ts';
 import { collectUpgradeAdvisories, formatUpgradeAdvisoriesNotice } from './upgrade-advisories.ts';
+import { readEffectiveConfigSync } from './config-cascade.ts';
+import { emitOscStatus, phaseToOscState } from './osc-status.ts';
+import { maybePrintTerminalQr } from './terminal-qr.ts';
 import { agentBio, agentHandle } from './workspace.ts';
 import type { Workspace } from './workspace.ts';
 
@@ -279,6 +282,110 @@ const number = (value: string | undefined, name: string): number | undefined => 
   return n;
 };
 
+export interface StructuredPickItem {
+  readonly id: string;
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly detail?: string;
+  readonly icon?: string;
+  readonly selected?: boolean;
+}
+
+export interface StructuredAskPayload {
+  readonly ask: {
+    readonly kind: 'question';
+    readonly id: string;
+    readonly title: string;
+    readonly options?: readonly string[];
+  };
+  readonly data?: string;
+  readonly prompt?: Record<string, unknown>;
+}
+
+/** Parse `--pick`, `--multiple`, `--input`, `--placeholder`, `--default`, and `--options` into backward-compatible `ask` + rich `data.prompt` metadata. */
+export function buildStructuredAskPayload(title: string, flags: Flags = {}, idPrefix = 'q'): StructuredAskPayload {
+  const askId = `${idPrefix}-${randomBytes(6).toString('hex')}`;
+  const explicitOptions = list(flags.options);
+  const cleanTitle = String(title).slice(0, 300);
+  const wantsPick = flags.pick !== undefined;
+  const wantsInput = flags.input !== undefined && !/^(0|false|no)$/iu.test(String(flags.input));
+
+  if (wantsPick && wantsInput) {
+    throw fail('ask_prompt_conflict', 'Use either --pick or --input on one ask, not both.');
+  }
+
+  let prompt: Record<string, unknown> | undefined;
+  let fallbackOptions: string[] | undefined = explicitOptions;
+
+  if (wantsPick) {
+    const rawPick = String(flags.pick).trim();
+    let items: StructuredPickItem[] = [];
+    if (rawPick.startsWith('[')) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(rawPick); }
+      catch { throw fail('pick_invalid', '--pick must be a JSON array of items or a comma-separated list.'); }
+      if (!Array.isArray(parsed) || parsed.length === 0) {
+        throw fail('pick_invalid', '--pick must contain at least one choice.');
+      }
+      items = parsed.map((entry, idx): StructuredPickItem => {
+        if (typeof entry === 'string') {
+          const t = entry.trim();
+          return { id: t || `opt-${idx + 1}`, title: t || `Option ${idx + 1}` };
+        }
+        if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+          const rec = entry as Record<string, unknown>;
+          const itemTitle = String(rec.title ?? rec.label ?? rec.id ?? `Option ${idx + 1}`).trim().slice(0, 120);
+          const itemId = String(rec.id ?? itemTitle).trim().slice(0, 80) || `opt-${idx + 1}`;
+          return {
+            id: itemId,
+            title: itemTitle,
+            ...(typeof rec.subtitle === 'string' && rec.subtitle.trim() ? { subtitle: rec.subtitle.trim().slice(0, 160) } : {}),
+            ...(typeof rec.detail === 'string' && rec.detail.trim() ? { detail: rec.detail.trim().slice(0, 80) } : {}),
+            ...(typeof rec.icon === 'string' && rec.icon.trim() ? { icon: rec.icon.trim().slice(0, 32) } : {}),
+            ...(rec.selected === true ? { selected: true } : {}),
+          };
+        }
+        throw fail('pick_invalid', '--pick entries must be strings or objects with { id, title }.');
+      });
+    } else {
+      const parts = rawPick.split(',').map(s => s.trim()).filter(Boolean);
+      if (parts.length === 0) throw fail('pick_invalid', '--pick must contain at least one choice.');
+      items = parts.map((label, idx) => ({ id: label.slice(0, 80) || `opt-${idx + 1}`, title: label.slice(0, 120) }));
+    }
+    prompt = {
+      kind: 'pick',
+      title: cleanTitle,
+      multiple: Boolean(flags.multiple),
+      ...(flags.detail ? { subtitle: String(flags.detail).slice(0, 240) } : {}),
+      ...(flags.placeholder ? { placeholder: String(flags.placeholder).slice(0, 160) } : {}),
+      items,
+    };
+    if (!fallbackOptions) {
+      fallbackOptions = items.slice(0, 8).map(item => item.title.slice(0, 80));
+    }
+  } else if (wantsInput) {
+    prompt = {
+      kind: 'input',
+      title: cleanTitle,
+      ...(flags.detail ? { subtitle: String(flags.detail).slice(0, 240) } : {}),
+      ...(flags.placeholder ? { placeholder: String(flags.placeholder).slice(0, 160) } : {}),
+      ...(flags.default !== undefined ? { value: String(flags.default).slice(0, 500) } : {}),
+    };
+  }
+
+  const data = prompt ? JSON.stringify({ prompt }) : undefined;
+  return {
+    ask: {
+      kind: 'question',
+      id: askId,
+      title: cleanTitle,
+      ...(fallbackOptions && fallbackOptions.length > 0 ? { options: fallbackOptions.slice(0, 8).map(o => o.slice(0, 80)) } : {}),
+    },
+    ...(data ? { data } : {}),
+    ...(prompt ? { prompt } : {}),
+  };
+}
+
 /** Start (or resume) this session's companion page, auto-starting an on-demand shared client if needed. */
 async function startSession(workspace: Workspace, flags: Flags, signal?: AbortSignal) {
   const id = sessionIdFrom(flags) ?? `local-${randomBytes(8).toString('hex')}`;
@@ -298,8 +405,10 @@ async function startSession(workspace: Workspace, flags: Flags, signal?: AbortSi
   }
   const cleanHandle = requestedHandle !== undefined ? agentHandle(requestedHandle) : undefined;
   const cleanBio = requestedBio !== undefined ? agentBio(requestedBio) : undefined;
+  const effectiveCfg = readEffectiveConfigSync({ cwd, workspaceDir: workspace.root });
+  const resolvedTemplate = flags.template ?? (effectiveCfg.defaultTemplate || 'session');
   const created = await createPageFromTemplate(workspace, {
-    template: flags.template ?? 'session',
+    template: resolvedTemplate,
     ...(flags.preset ? { preset: flags.preset } : {}),
     params: raw, signal,
     ...(repo ? { repoRoot: repo } : {}),
@@ -321,9 +430,12 @@ async function startSession(workspace: Workspace, flags: Flags, signal?: AbortSi
   await acquireLease(workspace, { sessionId: id, host, slug: created.slug }).catch(() => {});
   let daemon: Awaited<ReturnType<typeof ensureAgentRunning>> | null = null;
   if (!flags['no-auto-agent']) {
+    const idleGraceSec = flags['idle-grace'] !== undefined
+      ? number(flags['idle-grace'], 'idle-grace')
+      : (typeof effectiveCfg.idleGraceSeconds === 'number' ? effectiveCfg.idleGraceSeconds : undefined);
     daemon = await ensureAgentRunning(workspace, {
       ...(flags.cli ? { cli: flags.cli } : {}),
-      ...(flags['idle-grace'] !== undefined ? { idleGraceSec: number(flags['idle-grace'], 'idle-grace') } : {}),
+      ...(idleGraceSec !== undefined ? { idleGraceSec } : {}),
       signal,
     }).catch(() => null);
   }
@@ -346,6 +458,11 @@ async function startSession(workspace: Workspace, flags: Flags, signal?: AbortSi
     }
   }
   const upgradeAdvisories = await collectUpgradeAdvisories(workspace).catch(() => null);
+  maybePrintTerminalQr(created.open_url ?? created.page_url, {
+    explicit: Boolean(flags.qr),
+    label: `Session ${created.slug}`,
+    workspaceDir: workspace.root,
+  });
   return {
     ...created, session: id, initial, ...(daemon ? { daemon } : {}),
     ...(upgradeAdvisories?.hasUpdates ? { upgradeAdvisories } : {}),
@@ -411,7 +528,19 @@ export async function sessionCommand(
   const text = (index = 0, label = 'text') => { const value = rest.slice(index).join(' ').trim(); if (!value) throw fail('text_required', `Supply the ${label}.`); return value; };
   const meta = parseMetaFlags(flags);
   switch (action) {
-    case 'status': return run(async c => stored(await c.status(text(), { ...(flags.phase ? { phase: flags.phase } : {}), ...(flags.detail ? { detail: flags.detail } : {}), ...(flags.progress !== undefined ? { progress: number(flags.progress, 'progress') } : {}) })));
+    case 'status': {
+      const statusText = text();
+      const progressVal = flags.progress !== undefined ? number(flags.progress, 'progress') : undefined;
+      const result = await run(async c => stored(await c.status(statusText, { ...(flags.phase ? { phase: flags.phase } : {}), ...(flags.detail ? { detail: flags.detail } : {}), ...(progressVal !== undefined ? { progress: progressVal } : {}) })));
+      emitOscStatus({
+        ...phaseToOscState(flags.phase ?? 'working'),
+        app: 'tendril',
+        id: page.slug,
+        msg: statusText,
+        ...(progressVal !== undefined ? { progress: progressVal } : {}),
+      }, { json: Boolean(flags.json), workspaceDir: workspace.root });
+      return result;
+    }
     case 'todo': return todo(run, rest, flags, meta);
     case 'point': return run(async c => stored(await c.notes.keyPoint(text(), { kind: flags.kind ?? 'note', ...(flags.id ? { id: flags.id } : {}), ...(meta ? { meta } : {}) })));
     case 'event': return run(async c => stored(await c.log.event(text(), { kind: flags.kind ?? 'info', ...(flags.detail ? { detail: flags.detail } : {}), ...(flags.url ? { url: flags.url } : {}), ...(meta ? { meta } : {}) })));
@@ -430,8 +559,38 @@ export async function sessionCommand(
       return run(async c => stored(await c.chart.series(chart, series, parsed as readonly (readonly [number, number])[], { ...(flags.title ? { title: flags.title } : {}), ...(flags.kind ? { kind: flags.kind } : {}), ...(flags.unit !== undefined ? { unit: flags.unit } : {}) })));
     }
     case 'artifact': return run(async c => stored(await c.artifact(text(), { kind: flags.kind ?? 'link', ...(flags.url ? { url: flags.url } : {}), ...(flags.note ? { note: flags.note } : {}), ...(meta ? { meta } : {}) })));
-    case 'ask': return run(async c => { const asked = await c.ask(text(), { ...(flags.options ? { options: list(flags.options) } : {}), ...(flags.detail ? { detail: flags.detail } : {}) }); return { id: asked.id, ...(await stored(asked.op)), ...(await tellPeople(workspace, page, 'ask', { signal })), next: 'The answer arrives as a page message (tendril session inbox / wait).' }; });
-    case 'approval': return run(async c => { const asked = await c.approval(text(), { ...(flags.detail ? { detail: flags.detail } : {}) }); return { id: asked.id, ...(await stored(asked.op)), ...(await tellPeople(workspace, page, 'ask', { signal })), next: 'Wait for the decision (tendril session wait) before the step it guards.' }; });
+    case 'ask': {
+      const question = text();
+      const structured = buildStructuredAskPayload(question, flags, 'q');
+      const result = await withCompanion(workspace, page.slug, async (c, session) => {
+        if (structured.data && typeof session.command === 'function') {
+          const op = await session.command('agentMessage', {
+            channel: 'chat',
+            to: [],
+            text: String(flags.detail || question).slice(0, 8000),
+            ask: structured.ask,
+            data: structured.data,
+          }, { operationId: `agentMessage-${randomBytes(8).toString('hex')}` });
+          return {
+            id: structured.ask.id,
+            ...(await stored(op)),
+            prompt: structured.prompt,
+            ...(await tellPeople(workspace, page, 'ask', { signal })),
+            next: 'The answer arrives as a page message (tendril session inbox / wait).',
+          };
+        }
+        const asked = await c.ask(question, { ...(flags.options ? { options: list(flags.options) } : {}), ...(flags.detail ? { detail: flags.detail } : {}) });
+        return { id: asked.id, ...(await stored(asked.op)), ...(await tellPeople(workspace, page, 'ask', { signal })), next: 'The answer arrives as a page message (tendril session inbox / wait).' };
+      }, { signal, sessionId: currentSessionId });
+      emitOscStatus({ state: 'blocked', kind: 'question', app: 'tendril', id: page.slug, msg: question }, { json: Boolean(flags.json), workspaceDir: workspace.root });
+      return result;
+    }
+    case 'approval': {
+      const title = text();
+      const result = await run(async c => { const asked = await c.approval(title, { ...(flags.detail ? { detail: flags.detail } : {}) }); return { id: asked.id, ...(await stored(asked.op)), ...(await tellPeople(workspace, page, 'ask', { signal })), next: 'Wait for the decision (tendril session wait) before the step it guards.' }; });
+      emitOscStatus({ state: 'blocked', kind: 'permission', app: 'tendril', id: page.slug, msg: title }, { json: Boolean(flags.json), workspaceDir: workspace.root });
+      return result;
+    }
     case 'say': return run(async c => stored(await c.say(text())));
     case 'inbox': return run(async c => ({ pending: await c.inbox() }));
     case 'reply': return run(async c => {
@@ -609,6 +768,7 @@ async function endSession(
     await writeRecord(workspace, resolvedId, { ...prev, slug: page.slug, endedAt: new Date().toISOString() }).catch(() => {});
   }
   const leaseReleased = resolvedId ? await releaseLease(workspace, resolvedId).catch(() => false) : false;
+  emitOscStatus({ state: 'done', app: 'tendril', id: page.slug, msg: summary }, { json: Boolean(flags.json), workspaceDir: workspace.root });
   return { slug: page.slug, finalStatus: written === true ? 'written' : written, leaseReleased, ...archived };
 }
 

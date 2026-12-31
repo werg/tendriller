@@ -25,7 +25,7 @@ A page is paranoid when its log's `admission_mode` is `approval` (and `approval_
 | Attested auto-admission of signed-in devices, agents and invitees | every device waits for an administrator's approval (`session/log-admission.mjs`) |
 | Passkey, Home, invite and central-access keyrings | none: setup is refused and existing keyrings are removed, so every key holder was approved by an administrator or by the owner's own recovery code or contacts (`session/log-central-access.mjs`, `server/src/central-access.ts`, `session/log-home-keyring.mjs`) |
 | Home managing the page | Home cannot act on it (`HOME_PAGE_PARANOID`) |
-| Hosted MCP (host-trusted) | `connect` refused with `paranoid_hosted_mcp` (`server/src/mcp-participant.ts`) |
+| Hosted MCP (host-trusted) | `connect` and stateless/DO calls refused with `paranoid_hosted_mcp` (`server/src/mcp-participant.ts`, `server/src/mcp-stateless.ts`) |
 | Verified checkpoints | none published and none accepted; every reader replays (`docs/VERIFIED_CHECKPOINTS.md`) |
 | Host-held recovery storage | passkey and hosted recovery refused (`private_recovery_only`, `server/src/home-recovery.ts`) |
 | Public branding and third-party public dependencies in two-layer private builds | forced off: only the generic Tendriller shell, Worker/WASM and `@tendriller/kit` stay in the public layer (`contract/sandbox-package.mjs`) |
@@ -41,8 +41,8 @@ Kept in every mode: computation verification.
 ## 4. Flagging pages a paranoid user takes part in
 
 - **In the page:** when the host serves a navigation document to a signed-in viewer whose account prefers paranoid pages and the page is not paranoid, it adds `paranoia: { notice: [...trades] }` to that document's `__TENDRIL__` config (`viewerParanoiaNotice`, `server/src/files.ts`). The trades are read from the page log (`auto-admits-devices`, `keyrings`, `hosted-mcp`). Such a document is served `no-store`; the runtime takes `paranoia` out of the configuration at start. The preference exists only in D1 `accounts` and reaches only that viewer's own documents and the account's agents. Nothing goes on any log.
-- **Dashboard and `tendril pages` / `tendril status`:** read `tendrils.paranoid` and `page_participants`. **Open:** nothing writes either now, so `paranoid` reads null (no badge, no `not paranoid` flag) and "Shared with you" is empty. Wire them to the page log's `admission_mode` and member accounts, or compute the flag per request.
+- **Dashboard and `tendril pages` / `tendril status`:** read `tendrils.paranoid` and `page_participants`, which are kept up to date from the page log's authority registers on every authority change (`authorityStatement`, `memberStatements`, and `mirrorObjectAuthority` in `server/src/notary-log.ts`).
 
-## Open questions
+## Resolved design notes
 
-- Should paranoid also require `minSuite: 'mlkem'` for new epochs? It is a confidentiality floor, not a speed trade, so it is left out.
+- Pure post-quantum ML-KEM-768 key wrapping is the sole key-group suite across all pages, so no separate paranoid-only suite floor is needed.

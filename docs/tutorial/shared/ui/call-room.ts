@@ -610,7 +610,9 @@ export async function mountCallRoom({
           ? ['audio', `${agentName(agent)} · ${agent.audioApproved ? 'Listening to audio' : 'Audio requested'}`, 'This agent can hear the call only after someone allows it.']
           : ['', `${agentName(agent)} · Transcript only`, 'This agent reads captions; it can’t hear audio or see video.'])),
         ...(snap.savingTranscript ? [['saving', 'Saving transcript', 'Captions are being saved to this page for everyone on it.']] : []),
-        ...(snap.transportKind === 'sfu' ? [['live', 'Through the SFU', 'This call is larger than direct connections carry, or a network needed it: video goes through the page’s SFU.']] : []),
+        ...(snap.transportKind === 'sfu' ? [['live', snap.e2ee?.enabled ? 'SFU · E2E encrypted' : 'Through the SFU', snap.e2ee?.enabled
+          ? `Video and audio are end-to-end encrypted (${snap.e2ee.algorithm}) before leaving this device; the SFU only forwards ciphertext.`
+          : 'This call is larger than direct connections carry, or a network needed it: video goes through the page’s SFU.']] : []),
         ...(failedCount > 0 ? [['warn', `${failedCount} without video · captions still work`, 'A direct connection to them could not be made, even through TURN. Captions, notes and chat still reach them.']] : []),
         ...(updateNotice?.kind === 'hot-swapped' ? [['live', `Shared view updated (v${updateNotice.version})`, 'A new version of this page’s views arrived without interrupting the call.']] : []),
       ];
@@ -635,7 +637,9 @@ export async function mountCallRoom({
           ...(snap.sfuStopped ? [el('div.tr-toast', { role: 'status', dataset: { tone: 'warn' } },
             el('span', icon('cloud'), el('span', snap.sfuStopped === 'usage'
               ? 'This page’s SFU allowance is used up for this month, so the call went back to direct connections.'
-              : 'The page’s SFU stopped answering, so the call went back to direct connections.')))] : []),
+              : snap.sfuStopped === 'e2ee_unsupported'
+                ? 'This browser does not support end-to-end encrypted SFU media, so this private call stayed on direct connections.'
+                : 'The page’s SFU stopped answering, so the call went back to direct connections.')))] : []),
           ...(showLinkTip ? [el('div.tr-toast', { role: 'status', dataset: { tone: 'warn' } },
             el('span', icon('cloud'), el('span', `${failedCount === 1 ? 'A direct connection to someone' : 'Direct connections to some people'} could not be made, even through TURN. Captions, notes and chat still reach everyone.`)),
             el('div.tr-acts', dismiss(() => { dismissedConnectivityTip = true; noticeSig = ''; update(room.snapshot()); })))] : []),

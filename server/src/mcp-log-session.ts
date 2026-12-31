@@ -33,11 +33,11 @@ import { withStops } from '../../contract/page-stops.ts';
  * A command's result as the device that sent it signed it, as every device of a page takes it
  * (`pageDerive('submitters')`): a Worker cannot run a page's programs to find out (mcp-programs.ts).
  */
-const SIGNED_RESULTS = { mode: 'trust', trustedSigners: '*', threshold: 1 } as const;
+export const SIGNED_RESULTS = { mode: 'trust', trustedSigners: '*', threshold: 1 } as const;
 
 /** The account a hosted MCP connection's device joins the page log as. */
 export const MCP_ACCOUNT_PREFIX = 'mcp:';
-const DEVICE_PREFIX = (grant: string) => `device/${grant}/`;
+export const DEVICE_PREFIX = (grant: string) => `device/${grant}/`;
 
 export interface HostedConnection {
   readonly grant_id: string;
@@ -49,11 +49,11 @@ export interface HostedConnection {
 export const NO_LOG = 'Nothing was put on this page yet. An assistant begins a page that an assistant made with its first commit: tendril source commit, with its tendril.json. Any other page begins when its owner opens it once.';
 
 /** Storage key of the in-flight hosted run marker (`enterHostedRun`). */
-const HOSTED_RUN_KEY = 'hosted_run';
+export const HOSTED_RUN_KEY = 'hosted_run';
 /** A run marker older than this, still present, means its isolate was ended (CPU limit) mid-run. */
-const HOSTED_RUN_STALE_MS = 60_000;
+export const HOSTED_RUN_STALE_MS = 60_000;
 /** An exhausted page is tried again after this (a run may also have ended for an eviction or a deploy). */
-const HOSTED_EXHAUSTED_RETRY_MS = 60 * 60_000;
+export const HOSTED_EXHAUSTED_RETRY_MS = 60 * 60_000;
 
 /**
  * Mark a hosted run on `inputs` (the log and the device state it starts from) durably before it
@@ -86,7 +86,7 @@ export const isolateBuiltins = () => (hostedBuiltins ??= createBuiltinRuntime({
 }));
 
 /** A hosted session's own reducer host where its programs have a time limit, and Chronolog's default otherwise. */
-const hostedReducerHost = (watchdogMs?: number) => watchdogMs === undefined ? {} : { reducerHost: createWorkerReducerHost({ engine: { watchdogMs } }) };
+export const hostedReducerHost = (watchdogMs?: number) => watchdogMs === undefined ? {} : { reducerHost: createWorkerReducerHost({ engine: { watchdogMs } }) };
 
 /** Runs a program outside a session, with the builtins that hosted sessions give theirs. */
 export function hostedReducerSandbox(watchdogMs?: number): QuickJsSandbox {
@@ -96,12 +96,12 @@ export function hostedReducerSandbox(watchdogMs?: number): QuickJsSandbox {
   });
 }
 
-function prefixUpperBound(prefix: string): string {
+export function prefixUpperBound(prefix: string): string {
   return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
 }
 
 /** Keep HTTP MCP presence frames alive for 2 minutes across stateless requests (Chronolog max TTL). */
-const MCP_PRESENCE_TTL_MS = 120_000;
+export const MCP_PRESENCE_TTL_MS = 120_000;
 
 export interface AgentPresenceState {
   label: string;
@@ -118,7 +118,7 @@ export type HeldSignals = (signerId: string) => ReturnType<typeof heldSignals>;
  * broadcast a signed `online: false` presence leave frame (unless `withdrawPresence` is true).
  * `admit` is asked before each thing the session states on the log or sends to the page.
  */
-function presenceAwareHost(
+export function presenceAwareHost(
   service: ReturnType<typeof logServiceHost>['service'],
   suppressSignals: () => boolean,
   held: HeldSignals | null = null,
@@ -523,7 +523,7 @@ export async function withPublicGuestLogSession<T>(
   }
 }
 
-async function digestHex(bytes: Uint8Array): Promise<string> {
+export async function digestHex(bytes: Uint8Array): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
   let out = '';
   for (const b of d) out += b.toString(16).padStart(2, '0');
