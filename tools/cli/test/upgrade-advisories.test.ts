@@ -165,3 +165,42 @@ test('online advisory discovery writes the verified cut for offline status and a
   assert.deepEqual((await online()).advisories, []);
   assert.deepEqual((await collectUpgradeAdvisories(workspace)).advisories, []);
 });
+
+test('collectUpgradeAdvisories surfaces chronolog/release-channel v7 yank/rollback/security-advisory/deprecation kinds, actionHint, and filters superseded advisories', async t => {
+  const { root, workspace } = await makeWorkspaceFixture('tendriller-adv-v7-');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const logId = 'c'.repeat(64);
+  workspace.config.releaseChannel = { logId, logUrl: 'https://releases.example/_tendril/log' };
+  await writeFile(
+    join(workspace.paths.agent, 'channel-advisories.json'),
+    JSON.stringify({
+      source: { logId, viewName: 'channel/production', authPolicy: 'quorum' },
+      advisories: [
+        { id: 'adv-old', kind: 'security-advisory', severity: 'security', title: 'Old advisory', actionHint: 'tendril upgrade --old' },
+        {
+          id: 'adv-yank',
+          kind: 'yank',
+          severity: 'recommended',
+          title: 'Yank v1.1.0 -> roll back to 1.0.0',
+          actionHint: 'tendril upgrade --rollback 1.0.0',
+          targetVersion: '1.0.0',
+          rollbackTo: '1.0.0',
+          requiresMigration: true,
+          supersedes: ['adv-old'],
+        },
+        { id: 'adv-depr', kind: 'deprecation', severity: 'info', title: 'Legacy API deprecated', actionHint: 'tendril page sync-template --std-modules' },
+      ],
+    }),
+    'utf8',
+  );
+
+  const res = await collectUpgradeAdvisories(workspace, { checkTemplates: false });
+  assert.equal(res.hasUpdates, true);
+  assert.deepEqual(res.advisories.map(a => a.id), ['adv-yank', 'adv-depr']);
+  assert.equal(res.advisories[0]?.action, 'tendril upgrade --rollback 1.0.0');
+  assert.equal(res.advisories[0]?.rollbackTo, '1.0.0');
+  assert.equal(res.advisories[0]?.requiresMigration, true);
+  assert.ok(res.nextActions.includes('tendril upgrade --rollback 1.0.0'));
+  assert.ok(res.nextActions.includes('tendril page sync-template --std-modules'));
+  assert.ok(!res.nextActions.includes('tendril upgrade --old'));
+});

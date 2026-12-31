@@ -33,6 +33,11 @@ export interface ChannelItem {
   body?: unknown;
   docsPath?: unknown;
   action?: unknown;
+  actionHint?: unknown;
+  targetVersion?: unknown;
+  rollbackTo?: unknown;
+  requiresMigration?: unknown;
+  supersedes?: unknown;
   channel?: string;
   revoked?: unknown;
 }
@@ -82,13 +87,27 @@ export async function workspaceReleaseAdvisories(
   const acknowledgedIds = new Set(Array.isArray(cache?.acknowledged) ? cache.acknowledged : []);
   const authKind = cache?.cut?.authKind;
   const provenance = authKind === 'quorum' ? 'channel-quorum' : authKind === 'observation' ? 'channel-observation' : 'release-channel';
+  const rawItems = (Array.isArray(cache?.advisories) ? cache.advisories : []) as ChannelItem[];
+  const supersededIds = new Set<string>();
+  for (const item of rawItems) {
+    if (typeof item?.id !== 'string' || item.revoked === true) continue;
+    if (Number.isFinite(item.expiresAtMs) && (item.expiresAtMs as number) <= now) continue;
+    if (Array.isArray(item.supersedes)) {
+      for (const s of item.supersedes) {
+        if (typeof s === 'string' && s.trim()) supersededIds.add(s.trim());
+      }
+    }
+  }
   const all = [];
-  for (const item of (Array.isArray(cache?.advisories) ? cache.advisories : []) as ChannelItem[]) {
+  for (const item of rawItems) {
     if (typeof item?.id !== 'string' || Number.isFinite(item.expiresAtMs) && (item.expiresAtMs as number) <= now) continue;
     const match = evaluateBroadcastMatch(
       ({ ...item, audiences: item.audiences ?? ['agents', 'mcp'] } as unknown) as Parameters<typeof evaluateBroadcastMatch>[0],
       { audiences, versions, now },
     );
+    const rawAction = typeof item.action === 'string' && item.action.trim()
+      ? item.action.trim()
+      : (typeof item.actionHint === 'string' && item.actionHint.trim() ? item.actionHint.trim() : null);
     all.push({
       id: item.id,
       provenance,
@@ -99,7 +118,11 @@ export async function workspaceReleaseAdvisories(
       summary: typeof item.summary === 'string' ? item.summary : '',
       body: typeof item.body === 'string' ? item.body : '',
       docsPath: typeof item.docsPath === 'string' ? item.docsPath : null,
-      action: typeof item.action === 'string' && item.action.trim() ? item.action.trim() : null,
+      action: rawAction,
+      targetVersion: typeof item.targetVersion === 'string' && item.targetVersion.trim() ? item.targetVersion.trim() : null,
+      rollbackTo: typeof item.rollbackTo === 'string' && item.rollbackTo.trim() ? item.rollbackTo.trim() : null,
+      requiresMigration: item.requiresMigration === true,
+      superseded: supersededIds.has(item.id),
       channel: cache?.source?.viewName ?? item.channel ?? 'channel/production',
       expiresAtMs: item.expiresAtMs ?? null,
       matched: match.matched,
@@ -121,7 +144,7 @@ export async function workspaceReleaseAdvisories(
     cut: cache?.cut ?? null,
     all,
     stale: staleChannels.length > 0,
-    active: all.filter(item => item.matched && !item.acknowledged && !item.revoked),
+    active: all.filter(item => item.matched && !item.acknowledged && !item.revoked && !item.superseded),
     staleChannels,
   };
 }
@@ -192,9 +215,21 @@ export async function collectUpgradeAdvisories(
     checkTemplates ? detectTemplatesBehind(workspace) : Promise.resolve([]),
   ]);
 
+  const ACTIONABLE_KINDS = new Set(['upgrade', 'security', 'security-advisory', 'yank', 'rollback', 'deprecation']);
+  const ACTIONABLE_SEVERITIES = new Set(['critical', 'security', 'warning', 'recommended']);
   const advisories = (channelCache?.active ?? [])
-    .filter(item => item.kind === 'upgrade' || item.kind === 'security' || item.severity === 'critical' || item.severity === 'warning')
-    .map(({ id, kind, severity, title, action, channel }) => ({ id, kind, severity, title, action, channel }));
+    .filter(item => ACTIONABLE_KINDS.has(item.kind) || ACTIONABLE_SEVERITIES.has(item.severity))
+    .map(({ id, kind, severity, title, action, targetVersion, rollbackTo, requiresMigration, channel }) => ({
+      id,
+      kind,
+      severity,
+      title,
+      action,
+      ...(targetVersion ? { targetVersion } : {}),
+      ...(rollbackTo ? { rollbackTo } : {}),
+      ...(requiresMigration ? { requiresMigration } : {}),
+      channel,
+    }));
   const staleChannels = channelCache?.staleChannels ?? [];
 
   const workspaceUpgrade = catchup?.stale
