@@ -669,7 +669,8 @@ export function desktopProcessViews({
         if (!proc) return;
         showWriterWait();
         const reqId = proc.frame?.request?.id ?? '';
-        const sig = `${account() ?? ''}:${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${outputLength(proc)}:${proc.stepHistory?.length ?? 0}:${proc.tty?.cols ?? 0}x${proc.tty?.rows ?? 0}:${reqId}:${proc.httpRequest ? '1' : '0'}`;
+        const exchangesSig = Array.isArray(proc.exchanges) ? proc.exchanges.map((e: { id?: number; n?: number; got?: number }) => `${e.id ?? ''}:${e.n ?? 0}:${e.got ?? 0}`).join(',') : '';
+        const sig = `${account() ?? ''}:${proc.step}:${proc.checkpointRoot ?? ''}:${proc.status ?? ''}:${outputLength(proc)}:${proc.stepHistory?.length ?? 0}:${proc.tty?.cols ?? 0}x${proc.tty?.rows ?? 0}:${reqId}:${exchangesSig}`;
         // A child may read what is typed here: its steps leave this process as it was
         if (sig === lastProcSig) return draft.changed();
         lastProcSig = sig;

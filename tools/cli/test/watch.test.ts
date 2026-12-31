@@ -19,7 +19,7 @@ const change = { kind: 'materialized' as const, revision, changedTopics: [] };
 interface LogEntry { t: number; factId: string; final: boolean }
 interface HistoryParams { final?: boolean; cursor?: string; limit?: number; topics?: readonly string[] }
 
-const page = (commands: { domain?: string; factId?: string; final?: boolean; parts?: { topic: string; command: string; outcome?: 'accepted' | 'rejected' | 'fuel_exhausted' | 'yielded' }[] }[], next: string, more = false) => ({ commands, next, more });
+const page = (commands: { domain?: string; factId?: string; final?: boolean; parts?: { topic: string; command: string; outcome?: 'accepted' | 'rejected' | 'fuel_exhausted' }[] }[], next: string, more = false) => ({ commands, next, more });
 const quiet = (given: AbortSignal | undefined) => {
   const signal = present(given);
   return new Promise<void>(resolve => {

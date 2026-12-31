@@ -1027,7 +1027,8 @@ const boot = async () => {
   const canShareCopy = (win: PageWindow | null | undefined) => {
     if (!win?.isLocal || win.forkId || !win.pid || liveGame(win.appName) || !publicWorkspace || !canWrite()) return false;
     const proc = procOf(win);
-    return Boolean(proc?.checkpointRoot) && !(proc?.httpRequest || (proc?.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
+    const openExchanges = Array.isArray(proc?.exchanges) && proc.exchanges.length > 0;
+    return Boolean(proc?.checkpointRoot) && !(openExchanges || (proc?.frame?.format === 'chronolog-virtual-http/v1' && proc.frame.request));
   };
   addWindowMenuItem(win => canShareCopy(win)
     // Only a window with a process is offered this.

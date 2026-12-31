@@ -5,7 +5,7 @@
  * Portable across browsers (Desktop UI scrubber), CLI, and MCP (no `node:*` import, and of Chronolog OS only the portable reader of output).
  *
  * Every Chronolog OS `procs` quantum records deterministic `(step, checkpointRoot, ramRoot,
- * stdout, stderr, fuelUsed, status, exitCode, httpRequest, driveOutput)` snapshots. This module:
+ * stdout, stderr, fuelUsed, status, exitCode, exchanges, driveOutput)` snapshots. This module:
  * - Builds an indexed step-by-step execution timeline with per-step stdout/stderr/VFS diffs,
  * - Provides `stepBack()`, `stepForward()`, `seek(step)`, and `findFirstFailure()`,
  * - Supports `patchAndReplay({ step, patchFiles, stdin })`: O(1) CoW-forks the process and VFS
@@ -31,7 +31,7 @@ export interface ProcSnapshot {
   checkpointRoot?: string | null;
   pendingContinuation?: { checkpointRoot?: string | null } | null;
   ramRoot?: string | null;
-  httpRequest?: { id?: string; method?: string; url?: string } | null;
+  exchanges?: readonly { id?: number; method?: string; url?: string; n?: number }[] | null;
   stdout?: string;
   stderr?: string;
   /** The whole length, where `stdout` holds only the end of it. */
@@ -117,7 +117,7 @@ export function buildProcExecutionTimeline(rawSnapshots: readonly ProcSnapshot[]
       fuelUsed: String(s.fuelUsed ?? '0'),
       checkpointRoot: s.checkpointRoot ?? s.pendingContinuation?.checkpointRoot ?? null,
       ramRoot: s.ramRoot ?? null,
-      httpRequest: s.httpRequest ? { id: s.httpRequest.id, method: s.httpRequest.method, url: s.httpRequest.url } : null,
+      exchanges: Array.isArray(s.exchanges) ? s.exchanges.map(e => ({ id: e.id, method: e.method, url: e.url, n: e.n })) : [],
       stdout,
       stderr,
       stdoutDelta,

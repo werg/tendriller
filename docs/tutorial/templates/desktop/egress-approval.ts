@@ -322,7 +322,6 @@ export function mountEgress({
           if (!isMine(proc)) continue;
           // One of them matched
           const effectiveOwner = (proc.owner || owner || deviceKey) as string;
-          if (proc.httpRequest && proc.status === 'waiting') want('gateway', topic, effectiveOwner);
           if (proc.watching || (servers.has(`watch\0${topic}\0${effectiveOwner}`) && !ENDED.has(proc.status ?? ''))) want('watch', topic, effectiveOwner);
         }
       }

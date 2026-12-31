@@ -37,11 +37,17 @@ export const answerBlock = (res: { accepted?: boolean; stdout?: string; stderr?:
 
 /** The site that a waiting program has asked and that has not answered yet: '' where it has a request and the site is not to be read, null for none. */
 function siteWaitedFor(proc: ProcRecord | null | undefined): string | null {
-  const live = processLiveStatus(proc);
-  // Node and npm have several requests out at a time, and hear of keys too while they wait
-  const streamed = proc?.status === 'waiting' ? (proc as { exchanges?: readonly { url: string; n: number }[] }).exchanges?.find(exchange => exchange.n === 0) : undefined;
-  if (live.state !== 'waiting-http' && !streamed) return null;
-  try { return new URL(live.httpRequest?.url ?? streamed?.url ?? '').host; } catch { return ''; }
+  if (proc?.status !== 'waiting') return null;
+  // Programs open one or more `/dev/http` exchanges while waiting for answers (`n === 0` = unanswered).
+  const streamed = (proc as { exchanges?: readonly { url: string; n: number }[] }).exchanges?.find(exchange => exchange.n === 0);
+  if (streamed) {
+    try { return new URL(streamed.url).host; } catch { return ''; }
+  }
+  const req = (proc as { frame?: { request?: { url?: string } } }).frame?.request;
+  if (req) {
+    try { return new URL(req.url ?? '').host; } catch { return ''; }
+  }
+  return null;
 }
 
 /** Whether the network is another person's to allow. */
@@ -809,7 +815,11 @@ export function createShellWindowMounter(ctx: ShellWindowContext) {
         return [(activeSession?.identity as { id?: string } | undefined)?.id, activeSession?.publicKeyHex].filter(Boolean) as string[];
       };
       const asAccount = () => ({ account: myAccount(), accountName, local: Boolean(win.isLocal) });
-      const progressSigOf = (proc: ProcRecord | null | undefined) => `${proc?.step ?? -1}:${proc?.status ?? ''}:${proc?.waitReason ?? ''}:${outputLength(proc)}:${proc?.httpRequest?.id ?? ''}`;
+      const progressSigOf = (proc: ProcRecord | null | undefined) => {
+        const exchanges = (proc as { exchanges?: readonly { id?: number; n?: number; got?: number }[] } | null | undefined)?.exchanges;
+        const exSig = Array.isArray(exchanges) ? exchanges.map(e => `${e.id ?? ''}:${e.n ?? 0}:${e.got ?? 0}`).join(',') : '';
+        return `${proc?.step ?? -1}:${proc?.status ?? ''}:${proc?.waitReason ?? ''}:${outputLength(proc)}:${exSig}`;
+      };
       const checkJobHealth = (proc: ProcRecord | null | undefined) => {
         const sig = progressSigOf(proc);
         if (sig !== lastProgressSig) {

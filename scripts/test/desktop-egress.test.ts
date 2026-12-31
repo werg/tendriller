@@ -44,7 +44,13 @@ interface FakeSubmission {
     input: {
       arguments: {
         pid: string;
-        data: { approval: string; status?: number; error?: string };
+        answers?: Array<{
+          id: number;
+          approval?: string;
+          via?: string;
+          signer?: string | null;
+          parts: Array<{ head?: { status: number; headers?: [string, string][]; url?: string }; data?: string; end?: boolean; error?: string; message?: string }>;
+        }>;
       };
     };
   }>;
@@ -56,10 +62,9 @@ interface WaitingProc {
   status: string;
   incarnation: number;
   argv: string[];
-  httpRequest: { format: string; id: string; url: string; method: string };
   waitReason: string;
   pendingContinuation: { stepId: string; incarnation: number; checkpointRoot: string };
-  exchanges?: readonly unknown[];
+  exchanges?: readonly { id: number; digest: string; method: string; url: string; headers: [string, string][]; body: null; n: number; got: number; taken: number }[];
 }
 
 test('Allow once asks again; Always allow remembers the site; Don’t allow refuses', async () => {
@@ -185,6 +190,10 @@ function fakeSession(procs: Record<string, WaitingProc>) {
     },
     async submit(submission: FakeSubmission) {
       submitted.push(submission);
+      for (const u of submission.updates) {
+        const p = procs[u.input.arguments.pid];
+        if (p) p.exchanges = [];
+      }
       return { materialized: async () => ({ outcome: 'accepted' as const }) };
     },
     onChange(cb: (event: { changedTopics: string[] }) => void) { listener = cb; return () => { listener = null; }; },
@@ -193,11 +202,12 @@ function fakeSession(procs: Record<string, WaitingProc>) {
 }
 const waiting = (pid: string, owner: string, url: string): WaitingProc => ({
   pid, owner, status: 'waiting', incarnation: 1, argv: ['/pkg/python3/bin/python3.wasm', '-m', 'pip', 'install', 'x'],
-  httpRequest: { format: 'chronolog-http/v2', id: 'r-' + pid, url, method: 'GET' }, waitReason: 'http:r-' + pid,
+  waitReason: 'input',
+  exchanges: [{ id: 1, digest: '1'.repeat(64), method: 'GET', url, headers: [], body: null, n: 0, got: 0, taken: 0 }],
   pendingContinuation: { stepId: 's-' + pid, incarnation: 1, checkpointRoot: 'cas:sha256-' + '1'.repeat(64) },
 });
 
-test('a real gateway releases this owner’s approved request once, never another person’s', async () => {
+test('a real /dev/http server releases this owner’s approved request once, never another person’s', async () => {
   const procs: Record<string, WaitingProc> = {
     mine: waiting('mine', 'acct-me', 'https://pypi.org/simple/x/'),
     theirs: waiting('theirs', 'acct-them', 'https://pypi.org/simple/y/'),
@@ -222,8 +232,9 @@ test('a real gateway releases this owner’s approved request once, never anothe
   assert.equal(session.submitted.length, 1);
   const [delivery] = session.submitted[0].updates;
   assert.equal(delivery.input.arguments.pid, 'mine');
-  assert.equal(delivery.input.arguments.data.approval, 'origin');
-  assert.equal(delivery.input.arguments.data.status, 200);
+  const [ans] = delivery.input.arguments.answers ?? [];
+  assert.equal(ans?.approval, 'origin');
+  assert.equal(ans?.parts[0]?.head?.status, 200);
   assert.equal(egress.memory.remembered('https://pypi.org'), true);
 });
 
@@ -258,8 +269,9 @@ test('nearest refused case: a denied request is delivered as a refusal and nothi
   for (let i = 0; i < 50 && !session.submitted.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
   egress.stop();
   assert.deepEqual(fetched, []);
-  assert.equal(session.submitted[0].updates[0].input.arguments.data.approval, 'denied');
-  assert.equal(session.submitted[0].updates[0].input.arguments.data.error, 'denied');
+  const [ans] = session.submitted[0].updates[0].input.arguments.answers ?? [];
+  assert.equal(ans?.approval, 'denied');
+  assert.equal(ans?.parts[0]?.error, 'denied');
 });
 
 test('desktop HTTP listeners follow this owner’s waiting trees independently of duplicate child PIDs', () => {
@@ -268,7 +280,7 @@ test('desktop HTTP listeners follow this owner’s waiting trees independently o
     session: {}, storage: memoryStorage(), procTopic: 'proc-tree', ...recorded((event, topic) => { events.push(`${event} ${topic}`); }),
   }));
   const makeWaiting = (owner: string): NonNullable<Parameters<typeof egress.setTrees>[0]>[string] =>
-    fake({ child: { pid: 'child', owner, httpRequest: { id: 'r' }, status: 'waiting' } });
+    fake({ child: { pid: 'child', owner, exchanges: [{ id: 1 }], status: 'waiting' } });
   const trees = { 'proc-tree/a': makeWaiting('me'), 'proc-tree/b': makeWaiting('other') };
   egress.setTrees(trees);
   egress.setOwner('me');
@@ -276,7 +288,7 @@ test('desktop HTTP listeners follow this owner’s waiting trees independently o
   egress.setOwner('other');
   egress.setTrees({});
   egress.stop();
-  assert.deepEqual(events, ['+gateway proc-tree/a', '-gateway proc-tree/a', '+gateway proc-tree/b', '-gateway proc-tree/b']);
+  assert.deepEqual(events, ['+outside proc-tree/a', '-outside proc-tree/a', '+outside proc-tree/b', '-outside proc-tree/b']);
 });
 
 test('tendril asks one question at a time, and none for a program that gave up', async () => {
@@ -326,16 +338,16 @@ test('desktop HTTP listeners match device-key processes when signed in with an a
   const deviceKey = 'ab'.repeat(32);
   const egress = mountEgress(fake({
     session: {}, storage: memoryStorage(), procTopic: 'proc-tree', deviceKey,
-    ...recorded((event, topic, owner) => { if (event === '+gateway') started.push({ topic, owner }); }),
+    ...recorded((event, topic, owner) => { if (event === '+outside') started.push({ topic, owner }); }),
   }));
   egress.setOwner('acc_signed_in_user');
   egress.setTrees({
     'proc-tree/npm-1': {
-      'npm-1': { pid: 'npm-1', owner: deviceKey, ownerKey: deviceKey, httpRequest: { id: 'req1', url: 'https://registry.npmjs.org/lodash' }, status: 'waiting' },
+      'npm-1': { pid: 'npm-1', owner: deviceKey, ownerKey: deviceKey, exchanges: [{ id: 1, digest: '0'.repeat(64), method: 'GET', url: 'https://registry.npmjs.org/lodash', headers: [], body: null, n: 0, got: 0, taken: 0 }], status: 'waiting' },
     },
   });
   egress.stop();
-  assert.deepEqual(started, [{ topic: 'proc-tree/npm-1', owner: deviceKey }]);
+  assert.deepEqual(started, [{ topic: 'proc-tree/npm-1', owner: 'acc_signed_in_user' }]);
 });
 
 test('what Node asks through /dev/http is asked here, and the key goes only where the person let it', async () => {

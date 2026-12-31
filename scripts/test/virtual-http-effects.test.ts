@@ -27,5 +27,5 @@ test('a receipt for a response over 32 KiB is refused, one within it is digested
   assert.ok(effect);
   const small = await virtualReceipt(effect, { type: 'http_response', id: 'req-1', status: 200, body: 'ok' }, 'claim-1');
   assert.match(small.receiptDigest, /^[0-9a-f]{64}$/u);
-  await assert.rejects(virtualReceipt(effect, { type: 'http_response', id: 'req-1', status: 200, body: 'x'.repeat(40 * 1024) }, 'claim-1'), /PAYLOAD_TOO_LARGE/u);
+  await assert.rejects(virtualReceipt(effect, { type: 'http_response', id: 'req-1', status: 200, body: 'x'.repeat(40 * 1024) }, 'claim-1'), /too large/iu);
 });

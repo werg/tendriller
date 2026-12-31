@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-import { canonicalJson } from '@chronolog/peer-session/browser';
+import { canonicalJson } from '@chronolog/peer-session';
 import type { ProcView, ProcHttpRequest } from '@chronolog/wasm-os/shapes';
 
-// The most canonical JSON a virtual request, a response or a receipt may take (`canonicalJson`'s byte cap).
+// The most canonical JSON a virtual request, a response or a receipt may take (`canonicalJson`'s limits).
 const MAX_BYTES = 32 * 1024;
+const LIMITS = { maxBytes: MAX_BYTES, maxNodes: 65_536, maxDepth: 32 } as const;
 const idPattern = /^[A-Za-z0-9._-]{1,80}$/u;
 const hex = (data: ArrayBuffer | Uint8Array<ArrayBuffer>): string => Array.from(new Uint8Array(data), n => n.toString(16).padStart(2, '0')).join('');
 async function hash(text: string): Promise<string> {
@@ -54,9 +55,9 @@ export async function virtualHttpEffect(proc: ProcView | null | undefined): Prom
   if (typeof request?.id !== 'string' || !idPattern.test(request.id) || request.method !== 'POST'
     || request.url !== 'http://llm.local/v1/chat/completions') return null;
   try {
-    const text = canonicalJson(request, MAX_BYTES);
+    const text = canonicalJson(request as Parameters<typeof canonicalJson>[0], LIMITS);
     const digest = await hash(text);
-    const id = await hash(canonicalJson([proc.pid, proc.incarnation, digest]));
+    const id = await hash(canonicalJson([proc.pid ?? null, proc.incarnation, digest]));
     return { id, pid: proc.pid, incarnation: proc.incarnation, text, request: JSON.parse(text) as ProcHttpRequest };
   } catch { return null; }
 }
@@ -64,7 +65,7 @@ export async function virtualHttpEffect(proc: ProcView | null | undefined): Prom
 export function matchesVirtualHttpEffect(proc: ProcView | null | undefined, effect: VirtualHttpEffect): boolean {
   if (!proc || proc.incarnation !== effect.incarnation || proc.status === 'killed' || proc.status === 'exited'
     || proc.frame?.format !== 'chronolog-virtual-http/v1' || proc.frame.request?.id !== effect.request.id) return false;
-  try { return canonicalJson(proc.frame.request, MAX_BYTES) === effect.text; } catch { return false; }
+  try { return canonicalJson(proc.frame.request as Parameters<typeof canonicalJson>[0], LIMITS) === effect.text; } catch { return false; }
 }
 
 let opened: Promise<IDBDatabase> | null | undefined;
@@ -111,7 +112,7 @@ function observedResponse(effect: VirtualHttpEffect, response: ModelResponse | n
     body: response.body,
     ...(response.error ? { error: failure.error } : {}),
   };
-  try { return JSON.parse(canonicalJson(clean, MAX_BYTES)) as ObservedResponse; }
+  try { return JSON.parse(canonicalJson(clean, LIMITS)) as ObservedResponse; }
   catch { return { ...failure, error: 'The model response exceeded the process receipt limit.' }; }
 }
 
@@ -123,7 +124,7 @@ export async function virtualReceipt(effect: VirtualHttpEffect, response: Observ
     incarnation: effect.incarnation,
     claimToken,
     requestId: effect.request.id,
-    receiptDigest: await hash(canonicalJson(response, MAX_BYTES)),
+    receiptDigest: await hash(canonicalJson((response ?? null) as Parameters<typeof canonicalJson>[0], LIMITS)),
   };
 }
 
@@ -157,7 +158,7 @@ export function createVirtualHttpEffects({
 }: CreateVirtualHttpEffectsOptions) {
   const running = new Map<string, Promise<void>>();
   async function attempt(effect: VirtualHttpEffect, allowDispatch: boolean): Promise<void> {
-    const key = canonicalJson([scope, author, effect.id]);
+    const key = canonicalJson([scope, author ?? null, effect.id]);
     const get = () => journal.edit(key, row => ({ result: row }));
     const now = Date.now();
     let row = await journal.edit(key, current => {

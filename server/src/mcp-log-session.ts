@@ -177,39 +177,25 @@ export async function publishAgentPresence(
 }
 
 /**
- * Persist only keys mutated since `startSeq` (covering put, putMany, delete, deleteMany,
- * compareAndSwap, conditionalBatch, putAllIfEmpty, and putStreamIfEmpty via MemoryBytesStore's
- * changelog, falling back to a full prefix scan if the changelog was reset).
+ * Persist only keys whose bytes changed or were removed relative to `saved`.
  */
 async function persistChangedStoreEntries(
   t: Tendril,
   store: MemoryBytesStore,
-  startSeq: number,
   saved: ReadonlyMap<string, string>,
   prefix: string,
   signingSeedHex: string,
   context: (key: string) => string,
   storeRoom: (bytes: number) => Promise<void>,
 ): Promise<void> {
-  const delta = await store.readChangesSince(startSeq);
+  const seen = new Set<string>();
   const mutated: { key: string; value: Uint8Array }[] = [];
   const removals: string[] = [];
-  if (delta.reset) {
-    const seen = new Set<string>();
-    for await (const entry of store.iteratePrefix('')) {
-      seen.add(entry.key);
-      mutated.push(entry);
-    }
-    for (const key of saved.keys()) if (!seen.has(key)) removals.push(key);
-  } else {
-    const touched = new Set<string>();
-    for (const change of delta.changes) touched.add(change.key);
-    for (const key of touched) {
-      const val = await store.get(key);
-      if (val !== null) mutated.push({ key, value: val });
-      else if (saved.has(key)) removals.push(key);
-    }
+  for await (const entry of store.iteratePrefix('')) {
+    seen.add(entry.key);
+    mutated.push(entry);
   }
+  for (const key of saved.keys()) if (!seen.has(key)) removals.push(key);
   const sealedEntries = await Promise.all(mutated.map(async ({ key, value }) => {
     const digest = await digestHex(value);
     if (saved.get(key) === digest) return null;
@@ -296,7 +282,6 @@ export async function withHostedLogSession<T>(
     await store.put(item.key, item.plain);
     saved.set(item.key, item.digest);
   }
-  const startSeq = await store.latestChangeSeq();
 
   const service = logServiceHost(t).service;
   let closing = false;
@@ -347,7 +332,7 @@ export async function withHostedLogSession<T>(
     await app.sync();
     if (refused !== undefined) throw refused;
     ensureCurrent();
-    await persistChangedStoreEntries(t, store, startSeq, saved, prefix, material.signingSeedHex, context, storeRoom);
+    await persistChangedStoreEntries(t, store, saved, prefix, material.signingSeedHex, context, storeRoom);
     return value;
   } catch (error) {
     throw refused ?? error;
@@ -440,7 +425,6 @@ export async function withCloudAgentLogSession<T>(
       saved.set(item.key, item.digest);
     }
   }
-  const startSeq = await store.latestChangeSeq();
 
   const service = logServiceHost(t).service;
   let closing = false;
@@ -471,7 +455,7 @@ export async function withCloudAgentLogSession<T>(
     const value = await work(withStops(app), store);
     await app.sync();
     if (!agent.ephemeralGuest) {
-      await persistChangedStoreEntries(t, store, startSeq, saved, prefix, agent.signingSeedHex, context, storeRoom);
+      await persistChangedStoreEntries(t, store, saved, prefix, agent.signingSeedHex, context, storeRoom);
     }
     return value;
   } finally {
