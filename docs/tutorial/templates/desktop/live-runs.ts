@@ -290,6 +290,7 @@ export function liveRuns({ app, privateBranch }: LiveRunsOptions) {
           worker.onerror = event => { run.fault = event.message || 'The game stopped.'; run.live?.close(); failed(new Error(run.fault)); };
           run.stop.signal.addEventListener('abort', () => { worker.terminate(); failed(new Error('LIVE_CLOSED')); }, { once: true });
         });
+        ended.catch(() => {});
         try {
           if (!place.isPrivate) await bring([proc.checkpointRoot, ...contentOf(proc)], run);
           else await bring(contentOf(proc), run);

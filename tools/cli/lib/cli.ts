@@ -1478,8 +1478,16 @@ async function workspaceCommand(
       const localPage = slug ? await workspace.page(slug).catch(() => null) : null;
       if (localPage && existsSync(localPage.source)) {
         if (!flags['no-publish']) {
-          const published = await buildAndPublishWorkspacePage(workspace, localPage.slug, { signal });
-          return { ...updated, published };
+          try {
+            const published = await buildAndPublishWorkspacePage(workspace, localPage.slug, { signal });
+            return { ...updated, published };
+          } catch (error) {
+            return {
+              ...updated,
+              publish_error: error instanceof Error ? error.message : String(error),
+              next: `Subdomain updated, but auto-publish failed. Run tendril page publish ${localPage.slug} so configuration.json reflects the updated subdomain.`,
+            };
+          }
         }
         return { ...updated, next: `Run tendril page publish ${localPage.slug} so configuration.json reflects the updated subdomain.` };
       }
