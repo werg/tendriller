@@ -54,7 +54,7 @@ test('whoever may not release hands a version in, with what it is held to, and o
     query: async () => state,
     content: { put: async (bytes: Uint8Array, { visibility }: { visibility: string }) => ({ visibility, hash: stored[new TextDecoder().decode(bytes)].repeat(64) }) },
     submit: async (it: Record<string, unknown>) => { said.push(it); return { materialized: async () => (refuses ? { outcome: 'rejected', rejectionCode: refuses } : { outcome: 'accepted' }) }; },
-    extensions: { call: async (name: string) => { said.push(name); } },
+    extensions: { call: async (name: string) => { said.push(name); return name === 'log.showLaw' ? { program: ref('c') } : undefined; } },
   } as unknown as Parameters<typeof handInVerifiedApp>[0];
   const kit = {
     tellVerified: async () => ({
@@ -75,6 +75,7 @@ test('whoever may not release hands a version in, with what it is held to, and o
   refuses = 'app:not_proved: missing:Board.keeps';
   await assert.rejects(releaseVerifiedApp(session, folder, app, kit), { code: 'release_refused', message: /its proof doesn't hold .*missing:Board\.keeps/u });
   assert.equal(said[1], 'log.bind');
+  assert.equal(said[2], 'log.showLaw');
 });
 
 test('the money of a verified page begins in a log whose ledger is ordered as the page is, and keeps its limit', { timeout: 60_000 }, async t => {

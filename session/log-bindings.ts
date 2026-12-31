@@ -3,6 +3,8 @@
 // docs/PROTECTED_MERGES.md, and an effects program), and binding topics to new modules. An
 // attached terminal (`tendril reducers`) calls them through the owner port's
 // extensions; the log checks `can(bind)` on every binding, whoever asks.
+import { lawId, type Law } from '@chronolog/peer-session';
+import { casRef, parseCasRef } from '@chronolog/peer-session/kernel';
 import { domainLabel, topicsIn, type LogApplicationSession, type OwnerAccess } from './log-primitives.ts';
 import { bindPageTopics, contentImports, type PageTopicBinding } from './log-page.ts';
 
@@ -109,6 +111,66 @@ export async function bindLogTopics(
 }
 
 /**
+ * Show a verified app release under its topic's bound law (`showLaw`, Spec 28 §4.2 part 1) before
+ * submitting the `release` command.
+ */
+export async function showReleaseLaw(
+  app: LogApplicationSession,
+  { topic, release }: { readonly topic: string; readonly release: string },
+): Promise<{ readonly program: string }> {
+  if (typeof topic !== 'string' || !CAS_REF.test(release)) {
+    throw refused('LOG_SHOW_LAW_INVALID', 'log.showLaw needs a topic name and a cas:sha256 release reference');
+  }
+  const bound = app.session.bindings().find((b) => b.topics.includes(topic));
+  const asks = bound?.config as {
+    readonly checkerSpec?: string;
+    readonly spec?: string;
+    readonly law?: string;
+    readonly derive?: { readonly descriptors?: readonly string[] };
+  } | null | undefined;
+  if (!asks || typeof asks.checkerSpec !== 'string' || typeof asks.spec !== 'string') {
+    throw refused('LOG_SHOW_LAW_MISSING', `Topic ${topic} is not bound with a release law specification`);
+  }
+  const lawSpec: Law = { checker: asks.checkerSpec, asks: [asks.spec, ''], shell: null, of: 'whole' };
+  const law = asks.law ?? lawId(lawSpec);
+  const hash = parseCasRef(release);
+  const existing = app.session.isLawShown(hash, law) ? app.session.shownLaw(hash, law) : null;
+  if (existing !== null && existing.output !== null) return { program: casRef(existing.output) };
+  const visibility = app.content.visibilityFor(app.session.domainOf(topic));
+  const descriptors = (asks.derive?.descriptors ?? []).map(parseCasRef);
+  await app.session.publishContent([
+    ...(visibility === 'public' ? [hash] : []),
+    asks.checkerSpec,
+    ...descriptors,
+  ]).catch(() => undefined);
+  let shown: Awaited<ReturnType<typeof app.session.showLaw>>;
+  try {
+    shown = await app.session.showLaw({
+      program: hash,
+      law,
+      lawSpec,
+      by: 'proof',
+      from: hash,
+      partition: visibility === 'public' ? 'public' : 'private',
+    });
+  } catch (error) {
+    const err = error as { readonly code?: string; readonly detail?: string; readonly message?: string };
+    if (err.code === 'AUTHORITY_UNAUTHORIZED') {
+      throw refused('app:not_yours_to_release', 'The log refused this release: app:not_yours_to_release');
+    }
+    if (err.code === 'AUTHORITY_LAW_PROOF_INVALID') {
+      throw refused('app:not_proved', `The log refused this release: app:not_proved: ${err.detail ?? err.message ?? ''}`);
+    }
+    throw error;
+  }
+  if (shown.output === null) {
+    throw refused('app:not_proved', 'The log refused this release: app:not_proved: checker produced no program');
+  }
+  await app.sync().catch(() => {});
+  return { program: casRef(shown.output) };
+}
+
+/**
  * The `log.*` owner extensions.
  */
 export function bindingExtensions(app: LogApplicationSession) {
@@ -116,7 +178,8 @@ export function bindingExtensions(app: LogApplicationSession) {
     methods: {
       'log.bindings': () => logBindings(app),
       'log.bind': (params: BindLogTopicsInput) => bindLogTopics(app, params),
+      'log.showLaw': (params: { readonly topic: string; readonly release: string }) => showReleaseLaw(app, params),
     },
-    access: { 'log.bindings': 'read', 'log.bind': 'write' } as OwnerAccess,
+    access: { 'log.bindings': 'read', 'log.bind': 'write', 'log.showLaw': 'write' } as OwnerAccess,
   };
 }

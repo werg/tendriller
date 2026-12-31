@@ -172,6 +172,10 @@ export async function releaseVerifiedApp(
   const app = session as unknown as ReleaseAppSession;
   const now = await app.query(told.release.topic, null);
   if (now?.release === release) return { released: false };
-  await tellReleases(session, told.release, [release]);
+  const shown = await call('log.showLaw', [{ topic: told.release.topic, release }]) as { readonly program: string } | null;
+  if (typeof shown?.program !== 'string') {
+    throw failure('release_refused', 'The page\'s log refused this release: no checked program was shown for it.');
+  }
+  await tellReleases(session, told.release, [release, shown.program]);
   return { released: true };
 }

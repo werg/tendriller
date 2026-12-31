@@ -1,6 +1,6 @@
 import type { UiTheme } from './tab.js'
 import type { Verified } from './worker.js'
-export interface Files { readonly rules: string; readonly spec: Uint8Array; readonly release: Uint8Array; /** lean-program.wasm */ readonly checker: Uint8Array; /** lean-second.wasm */ readonly second: Uint8Array; /** For an app with money: ledger.wasm, and account.wasm for paying up to so much a day without a passkey. */ readonly ledger?: { readonly program: Uint8Array; readonly accounts: Uint8Array } }
+export interface Files { readonly rules: string; readonly spec: Uint8Array; readonly release: Uint8Array; /** lean-program.wasm */ readonly checker: Uint8Array; /** lean-second.wasm */ readonly second: Uint8Array; /** For an app with money: rules.wasm, book.wasm, and account.wasm for paying up to so much a day without a passkey. */ readonly ledger?: { readonly rules: Uint8Array; readonly book: Uint8Array; readonly accounts: Uint8Array } }
 export interface Told {
   /** For `log.bind`. */
   readonly bind: { readonly sources: Readonly<Record<string, string>>; readonly packages: readonly { readonly specifier: string; readonly ref: string; readonly nodes: readonly { readonly hash: string; readonly bytes: Uint8Array }[] }[]; readonly topics: Readonly<Record<string, { readonly module: string; readonly config: unknown }>> }

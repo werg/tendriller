@@ -25,7 +25,7 @@ export const tellVerified = async (
   ...files,
   checker: await ours('lean-program.wasm'),
   second: await ours('lean-second.wasm'),
-  ...(verified.currency === undefined ? {} : { ledger: { program: await ours('ledger.wasm'), accounts: await ours('account.wasm') } }),
+  ...(verified.currency === undefined ? {} : { ledger: { rules: await ours('rules.wasm'), book: await ours('book.wasm'), accounts: await ours('account.wasm') } }),
 });
 
 // The ledger's topic, ordered as the rest of the page's log. The root allows as much work as it needs without saying so
