@@ -520,8 +520,6 @@ export interface RuntimeChatOptions {
    * sent once in the message's `data` as `{ context: { label, data } }` (16 KiB at most), then cleared.
    */
   readonly context?: { readonly label: string; readonly data?: unknown } | null;
-  /** Optional page-level voice configuration (ASR engine, TinyASR language packs, LiveKit WakeWord 2 models, context biasing). */
-  readonly voice?: import("./voice.mjs").PageVoiceConfig | null;
 }
 export interface RuntimeChatMountOptions {
   readonly title?: string;
