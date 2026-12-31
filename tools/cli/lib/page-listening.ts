@@ -561,6 +561,8 @@ export async function listenToPage(
         ...(synced ? {} : { synced }),
         next: `${!synced ? 'The page\'s log did not answer just now, so this is only what had arrived here before. Check again.' : 'earlier' in before ? 'This workspace had not listened to this page before: `earlier` holds the last things people did on it.' : 'Nothing new.'} ${steps.now}` };
       if (await ended?.()) return gone();
+      // Re-check after async `readHeard`/`ended` so we never hand an already-aborted signal to `changes()`.
+      lifetime.throwIfAborted();
       // Close the read/subscribe gap: read again after each change, and at least every `rescanMs`
       const rescan = AbortSignal.timeout(rescanMs);
       try { for await (const _ of session.changes({ signal: AbortSignal.any([lifetime, rescan]) })) break; }

@@ -35,8 +35,9 @@ function kitchen(t: TestContext, { chat = true } = {}) {
         : Promise.resolve({ outcome: chat ? 'accepted' : 'rejected' }) } as never;
     },
     async *changes({ signal }: { signal?: AbortSignal } = {}) {
+      if (signal?.aborted) throw signal.reason;
       await new Promise<void>((resolve, reject) => {
-        const done = () => { waiting.delete(resolve); resolve(); };
+        const done = () => { waiting.delete(done); resolve(); };
         waiting.add(done);
         signal?.addEventListener('abort', () => { waiting.delete(done); reject(signal.reason); }, { once: true });
       });
