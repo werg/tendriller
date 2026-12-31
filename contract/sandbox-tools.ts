@@ -1423,8 +1423,9 @@ function summarizeKernelProc(proc: ProcRecord | null | undefined, pid: string | 
   const isYielded = proc.status === 'yielded' || (account !== null && waitsFor.includes(account));
   const isWriter = proc.status === 'waiting' && String(proc.waitReason) === 'writer';
   const state = isEnded ? 'ended' : isHttp ? 'waiting_http' : isPipe ? 'waiting_pipe' : isYielded ? 'yielded' : isWriter ? 'waiting_writer' : 'idle';
-  const caller = account ?? deviceKey;
-  const waitingForOtherOwner = Boolean(isHttp && typeof caller === 'string' && caller && ownerKey && ownerKey !== caller);
+  const isMine = (who: string | null) => Boolean(who && ((typeof account === 'string' && account && who === account) || (typeof deviceKey === 'string' && deviceKey && who === deviceKey)));
+  const hasCaller = Boolean((typeof account === 'string' && account) || (typeof deviceKey === 'string' && deviceKey));
+  const waitingForOtherOwner = Boolean(isHttp && hasCaller && (askingAccount || ownerKey) && !isMine(askingAccount) && !isMine(ownerKey));
   let waiting = null;
   if (isHttp) {
     const lastFetch = parseKernelFramesLocal(proc.stdout ?? proc.stdoutDelta)
