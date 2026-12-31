@@ -6,8 +6,9 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  collectWaitMessages, harnessHook, installSessionHooks, readSessionRecord, sessionIdFrom,
-  type PageMessage,
+  attachMessageAuthors, collectWaitMessages, harnessHook, hubMessageInstructions, installSessionHooks,
+  messageInstructions, readSessionRecord, sessionIdFrom,
+  type PageMember, type PageMessage,
 } from '../lib/companion.ts';
 import { acquireLease, sweepLeases } from '../lib/session-leases.ts';
 import { clearDefaultWorkspace, findSessionWorkspace, readDefaultWorkspace, writeDefaultWorkspace, type Workspace } from '../lib/workspace.ts';
@@ -217,4 +218,74 @@ test('ended session hooks do not re-acquire leases on subsequent Stop or PreInvo
   assert.equal(preOut, undefined);
   const { active } = await sweepLeases(ws);
   assert.equal(active.length, 0, 'ended session must not re-acquire a lease');
+});
+
+test('messageInstructions shows each sender name and role and says members of this page (#222)', () => {
+  const aliceKey = 'a'.repeat(64);
+  const bobKey = 'b'.repeat(64);
+  const members: PageMember[] = [
+    { principalHex: aliceKey, displayName: 'Alice Chen', role: 'owner' },
+    { principalHex: bobKey, displayName: 'Bob Rivera', role: 'writer' },
+  ];
+
+  // Single member with role
+  const single = messageInstructions([
+    { author: aliceKey, operationId: 'op-1', atMs: 1735689600000, text: 'Run the auth suite next.' },
+  ], { members });
+  assert.match(single, /New message from members of this page/);
+  assert.doesNotMatch(single, /\bthe person\b/i);
+  assert.match(single, /from Alice Chen \(owner\): Run the auth suite next\. \(id op-1\)/);
+  assert.doesNotMatch(single, /Multiple members/);
+
+  // Multiple distinct members sending conflicting requests (including control & decision)
+  const enriched = attachMessageAuthors([
+    { author: aliceKey, operationId: 'op-2', atMs: 1735689660000, text: 'Deploy to staging now.' },
+    { author: bobKey, operationId: 'op-3', atMs: 1735689720000, kind: 'control', action: 'pause', text: 'Hold the deploy until review.' },
+    { author: aliceKey, operationId: 'op-4', atMs: 1735689780000, kind: 'decision', decision: { id: 'd-1', decision: 'approve' }, text: 'Approved' },
+  ], members);
+  assert.equal(enriched[0].authorName, 'Alice Chen');
+  assert.equal(enriched[0].authorRole, 'owner');
+  assert.equal(enriched[1].authorName, 'Bob Rivera');
+  assert.equal(enriched[1].authorRole, 'writer');
+
+  const multi = messageInstructions(enriched);
+  assert.match(multi, /New messages from members of this page/);
+  assert.doesNotMatch(multi, /\bthe person\b/i);
+  assert.match(multi, /from Alice Chen \(owner\): Deploy to staging now\. \(id op-2\)/);
+  assert.match(multi, /from Bob Rivera \(writer\): CONTROL pause: Hold the deploy until review\. \(id op-3\)/);
+  assert.match(multi, /from Alice Chen \(owner\): DECISION on d-1: Approved \(id op-4\)/);
+  assert.match(multi, /Multiple members \(2\) wrote above/);
+  assert.match(multi, /PAUSE requested:/);
+});
+
+test('messageInstructions never collapses missing or fallback authors and keeps hub parity (#222)', () => {
+  const unnamedA = '11112222' + '0'.repeat(56);
+  const unnamedB = '33334444' + '0'.repeat(56);
+  const out = messageInstructions([
+    { author: unnamedA, operationId: 'op-a', atMs: 1735689600000, text: 'Keep feature flag on.' },
+    { author: unnamedB, operationId: 'op-b', atMs: 1735689660000, text: 'Turn feature flag off.' },
+    { operationId: 'op-c', atMs: 1735689720000, text: 'Missing author metadata.' },
+  ]);
+  assert.doesNotMatch(out, /\bthe person\b/i);
+  assert.match(out, /from unknown member \(11112222\) \(role unknown\): Keep feature flag on\./);
+  assert.match(out, /from unknown member \(33334444\) \(role unknown\): Turn feature flag off\./);
+  assert.match(out, /from unverified author \(role unknown\): Missing author metadata\./);
+  assert.match(out, /Multiple members \(3\) wrote above/);
+
+  // Hub parity: resolves handle, display name, role, and distinct unnamed fallbacks
+  const hubOut = hubMessageInstructions([
+    { author: unnamedA, fromHandle: 'alice', operationId: 'hub-1', room: 'review', atMs: 1735689600000, text: 'Check PR #42' },
+    { author: unnamedB, operationId: 'hub-2', room: 'main', atMs: 1735689660000, text: 'Pause deploys' },
+  ], {
+    handle: 'review-pilot',
+    slug: 'core-hub',
+    members: [
+      { principalHex: unnamedA, displayName: 'Alice', role: 'owner' },
+      { principalHex: unnamedB, role: 'writer' },
+    ],
+  });
+  assert.match(hubOut, /from members of Project Hub core-hub addressed to @review-pilot/);
+  assert.match(hubOut, /#review from Alice \(@alice\) \(owner\)\] Check PR #42 \(id hub-1\)/);
+  assert.match(hubOut, /#main from unknown member \(33334444\) \(writer\)\] Pause deploys \(id hub-2\)/);
+  assert.match(hubOut, /Multiple members \(2\) wrote above/);
 });

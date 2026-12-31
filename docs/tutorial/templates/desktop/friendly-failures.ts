@@ -13,6 +13,7 @@
 
 import { explainFailure, explainLimit, explainMissingCommand, explainMissingModule, wheelhouseNames, MISSING_COMMAND_FALLBACK } from '@chronolog/wasm-os/friendly-errors';
 import type { TerminalWidget } from '@tendriller/kit/helpers/xterm-terminal';
+import { ELECTRON_EXNREF_FLAG, engineSupport } from './engine-support.ts';
 
 export { MISSING_COMMAND_FALLBACK };
 
@@ -79,6 +80,20 @@ const PAGE_CODES: [RegExp, (match: RegExpExecArray) => string][] = [
 
 const strip = (text: unknown): string => String(text ?? '').replace(/\x1b\[[0-9;?]*[A-Za-z]/gu, '');
 const MISSING_RE = /(?:^|\n)sh: ([^\n:]+): command not found/u;
+const EXNREF_COMPILE_RE = /\b(?:exnref|try_table|throw_ref|wasm-eh)\b|invalid opcode 0x1f|unknown value type 0x69|exception handling/iu;
+const WASM_COMPILE_RE = /WebAssembly\.CompileError|\bCompileError\b|wasi:compile/iu;
+
+function isExnrefCompileError(text: string): boolean {
+  if (EXNREF_COMPILE_RE.test(text)) return true;
+  return !engineSupport.hasExnref && WASM_COMPILE_RE.test(text);
+}
+
+const EXNREF_FRIENDLY_ERROR: FriendlyError = Object.freeze({
+  title: 'This program needs WebAssembly exception handling (exnref).',
+  next: `Running in compatibility mode without exnref (used by Python, Lua, less and diff). Open in Chrome 137+, Electron 37+, Safari 18.4+ or Firefox 131+, or launch Electron with: ${ELECTRON_EXNREF_FLAG}`,
+  code: 'wasm_exnref_unsupported',
+  kind: 'unsupported',
+});
 
 /**
  * Whether a session's `syncError` is a transient pending state, not a failure: the page is updating
@@ -110,6 +125,7 @@ export function friendlyError(error: unknown): FriendlyError | null {
   if (explained) return { title: explained.title, next: explained.next, code: explained.details ?? undefined, kind: explained.kind };
   // Extract known authority/host/session codes even inside multi-word error messages.
   const fullText = [text, typeof error === 'object' && failure?.message ? failure.message : ''].filter(Boolean).join(' ');
+  if (isExnrefCompileError(fullText)) return EXNREF_FRIENDLY_ERROR;
   if (/handle_cross_request_promise_resolution|promise was created by a request that has since ended/iu.test(fullText)) {
     return {
       title: 'Workspace sync hiccuped.',
@@ -179,7 +195,8 @@ export async function friendlyBlock(block: TerminalBlock, context: SuggestionCon
   const limit = explainLimit({ status: Number.isFinite(status) ? status : undefined, stderr: text });
   const missing = MISSING_RE.test(text);
   const moduleMissing = /ModuleNotFoundError: No module named/u.test(text);
-  if (limit) lines.push(`${RED}${limit.title}${RESET} ${limit.next}`);
+  if (isExnrefCompileError(text)) lines.push(`${RED}${EXNREF_FRIENDLY_ERROR.title}${RESET} ${EXNREF_FRIENDLY_ERROR.next}`);
+  else if (limit) lines.push(`${RED}${limit.title}${RESET} ${limit.next}`);
   else if (missing) {
     const sync = syncMissingSuggestions(text, context);
     if (sync?.suggestions.length) {
@@ -231,6 +248,7 @@ const withHint = (block: TerminalBlock, extra: string): TerminalBlock => (typeof
 /** Whether a terminal block may need words added (a cheap check before the async work). */
 export const needsFriendly = (block: TerminalBlock | null | undefined): block is TerminalBlock & { text: string } =>
   (typeof block?.text === 'string' || typeof block?.errorText === 'string') && (Boolean(block.error) ||
+    isExnrefCompileError(blockText(block)) ||
     /command not found|ModuleNotFoundError|CPU time limit exceeded|exited with status 152/u.test(blockText(block)));
 
 /**
@@ -244,6 +262,9 @@ export const needsFriendly = (block: TerminalBlock | null | undefined): block is
 export function friendlyTerminal(block: TerminalBlock, append: (block: TerminalBlock) => unknown, context?: SuggestionContext) {
   if (!needsFriendly(block)) return append(block);
   const text = blockText(block);
+  if (isExnrefCompileError(text)) {
+    return append(withHint(block, `${RED}${EXNREF_FRIENDLY_ERROR.title}${RESET} ${EXNREF_FRIENDLY_ERROR.next}`));
+  }
   const status = Number(/exited with status (\d+)/u.exec(text)?.[1] ?? NaN);
   const limit = explainLimit({ status: Number.isFinite(status) ? status : undefined, stderr: text });
   if (limit) {

@@ -16,7 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { attachPage } from './agent.ts';
 import type { AttachedSession } from './agent.ts';
 import type { Flags } from './args.ts';
-import { buildStructuredAskPayload, detectHost, readSessionRecord, sessionIdFrom, tellPeople, writeSessionRecord } from './companion.ts';
+import { attachMessageAuthors, buildStructuredAskPayload, detectHost, readSessionRecord, sessionIdFrom, tellPeople, writeSessionRecord } from './companion.ts';
 import type { PageMessage } from './companion.ts';
 import { launchHubHarness, localHubRunner, reserveHostAction, resolveHubCheckout, waitForHubCheckIn } from './hub-launch.ts';
 import type { LaunchedHarness, LaunchRequest } from './hub-launch.ts';
@@ -956,7 +956,13 @@ export async function pendingHubMessages(
   { slug, handle, channel, signal }: { slug?: string; handle?: string; channel?: string; signal?: AbortSignal } = {},
 ): Promise<PageMessage[]> {
   const rooms = ['main', 'agents', ...(channel && channel !== 'main' && channel !== 'agents' ? [channel] : [])];
-  return withHub(workspace, slug as string, hub => hub.chat.inbox({ ...(handle ? { selfHandle: handle } : {}), rooms }), { signal, timeoutMs: 4000 });
+  return withHub(workspace, slug as string, async (hub, session) => {
+    const [messages, members] = await Promise.all([
+      hub.chat.inbox({ ...(handle ? { selfHandle: handle } : {}), rooms }),
+      typeof session.members === 'function' ? session.members().catch(() => []) : Promise.resolve([]),
+    ]);
+    return attachMessageAuthors(messages, members);
+  }, { signal, timeoutMs: 4000 });
 }
 
 /** Mark a hub-only session ended, mark its local session record ended, and release leases. */

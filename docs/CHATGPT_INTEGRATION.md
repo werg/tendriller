@@ -183,12 +183,15 @@ unverified step and give only its next action:
    delivery latency with the budget; do not claim low latency from a synthetic
    test or from clocking only the reader.
 
-The repository process rehearsal (`scripts/test/dot-scheduled-rehearsal.test.mjs`)
-runs the actual scheduled wrapper and inbox logic across a reader crash, an
-unavailable owner, a normal empty window, and reconnect with the saved
-checkpoint. Its page and owner are fixtures. It does **not** certify browser
+The repository process rehearsal (`scripts/test/dot-scheduled-rehearsal.test.ts`)
+runs the actual scheduled wrapper and inbox logic across two idle turns, a reader
+crash before acknowledgement (with zero duplicate replies), an unavailable owner,
+a normal empty timeout window, reconnect with the saved checkpoint, stage timings
+(`pageStorageMs`, `receiverReadMs`, `hostAdmissionMs`, `responseMs`), and private
+payload isolation. Its page and owner are fixtures. It does **not** certify browser
 authorization, scheduler admission, turn identity, or a reply in a live Dot;
-keep those unqualified until the live evidence above exists.
+keep those unqualified until the live evidence above exists. See also
+[Gating unattended ChatGPT Dot delivery](CONVERSATION_DELIVERY.md#gating-unattended-chatgpt-dot-delivery).
 
 ## Choose how to install Tendriller
 

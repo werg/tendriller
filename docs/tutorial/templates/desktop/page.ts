@@ -1,5 +1,5 @@
-// First: a browser without what the OS needs gets a card that says so, and the Desktop does not boot.
-import { engineSupport } from './engine-support.ts';
+// First: a browser without what the OS needs gets a card that says so, and the Desktop chrome does not mount or boot.
+import { engineSupport, whenEngineReady } from './engine-support.ts';
 import { agentActivityWord, renderAgentPresenceBar, renderPresenceListEl } from './desktop-agent-presence.ts';
 import { desktopIndex, initialDesktopSnapshot, readDesktopProcess } from './startup.ts';
 import { createAheadTrials } from './start-ahead.ts';
@@ -435,25 +435,25 @@ const bytesToBase64 = (bytes: Uint8Array) => {
   return btoa(text);
 };
 
-// Tokens and accent for the kit parts inside the desktop; the desktop keeps its own chrome.
-adoptTokens(document, { page: false });
-// The name question lives in the session popover (name-prompt.ts). Tendriller's own dock appears
-// once the page knows its visitor is signed in (page-options.ts, `renderStatus`).
-/** What the host puts on the page. */
-const host: { tendril?: Window['tendril']; __TENDRIL__?: { id?: string; application?: { id?: string } } } = window;
-host.tendril?.hostUi?.configure({ nameNotice: 'page' });
-const showHostDock = hostDock({ hostUi: host.tendril?.hostUi, chat: host.tendril?.chat, root: document.documentElement,
-  options: { row: $('page-options-row'), button: $('settings-page-options'), dot: $('page-options-dot'), gear: $('sb-settings'), gearDot: $('sb-settings-dot'),
-    closeSettings: () => { try { $('settings-pop').hidePopover(); } catch { /* Not open */ } } } });
-showHostDock(false);
-const appearance = mountAppearance();
-mountDesktopShell();
-// A first visitor chooses a scene in Welcome. Don't start a second scene
-// behind it, even if an empty room arrives after they dismiss the guide.
-const welcomeOnArrival = !$('welcome').hidden;
-requestAnimationFrame(() => requestAnimationFrame(() => performance.mark('desktop.shell-visible')));
 const boot = async () => {
-  if (!engineSupport.ok) return; // engine-support.ts shows what this browser lacks
+  if (!engineSupport.ok && !engineSupport.degraded) return; // engine-support.ts shows what this browser lacks
+  // Tokens and accent for the kit parts inside the desktop; the desktop keeps its own chrome.
+  adoptTokens(document, { page: false });
+  // The name question lives in the session popover (name-prompt.ts). Tendriller's own dock appears
+  // once the page knows its visitor is signed in (page-options.ts, `renderStatus`).
+  /** What the host puts on the page. */
+  const host: { tendril?: Window['tendril']; __TENDRIL__?: { id?: string; application?: { id?: string } } } = window;
+  host.tendril?.hostUi?.configure({ nameNotice: 'page' });
+  const showHostDock = hostDock({ hostUi: host.tendril?.hostUi, chat: host.tendril?.chat, root: document.documentElement,
+    options: { row: $('page-options-row'), button: $('settings-page-options'), dot: $('page-options-dot'), gear: $('sb-settings'), gearDot: $('sb-settings-dot'),
+      closeSettings: () => { try { $('settings-pop').hidePopover(); } catch { /* Not open */ } } } });
+  showHostDock(false);
+  const appearance = mountAppearance();
+  mountDesktopShell();
+  // A first visitor chooses a scene in Welcome. Don't start a second scene
+  // behind it, even if an empty room arrives after they dismiss the guide.
+  const welcomeOnArrival = !$('welcome').hidden;
+  requestAnimationFrame(() => requestAnimationFrame(() => performance.mark('desktop.shell-visible')));
   await untilLocalOpen();
   const status = $('status');
   const activity = createActivityTracker({ delayMs: 1000 });
@@ -4336,7 +4336,9 @@ const boot = async () => {
   }
 };
 
-void boot().catch(err => {
-  const el = $('status');
-  if (el) el.textContent = `Boot failed: ${err?.message ?? err}`;
+whenEngineReady(() => {
+  void boot().catch(err => {
+    const el = $('status');
+    if (el) el.textContent = `Boot failed: ${err?.message ?? err}`;
+  });
 });

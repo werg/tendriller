@@ -14,7 +14,7 @@ const recipes = Object.freeze({
   codex: 'Bind the existing Codex thread, then supervise consumers/codex-queue.mjs; see docs/CONVERSATION_DELIVERY.md#codex-mechanisms-and-the-supplied-conversation-bridge.',
   'claude-code': 'Run tendril session install --harness claude --portable and arm a waiter for the intended conversation; see docs/SESSION_PAGES.md#harness-integration--pushing-page-messages-into-the-session.',
   antigravity: 'Supervise consumers/antigravity-bridge.mjs in the matching same-conversation or host-ingress mode; see docs/CONVERSATION_DELIVERY.md#antigravity-mechanisms-and-the-supplied-bridge.',
-  dot: 'Set up the scheduled receiver and qualify the two-request same-conversation rehearsal; see docs/CHATGPT_INTEGRATION.md.',
+  dot: 'Keep browser authorization, account access, page grant, and conversation delivery separate; distinguish connect/read from unattended delivery, and gate unattended Dot delivery on a fresh-setup two-request same-conversation and crash/restart rehearsal (docs/CONVERSATION_DELIVERY.md#gating-unattended-chatgpt-dot-delivery).',
   mcp: 'Verify the MCP inbox read path and use a scheduled or native receiver if unattended wake is required; see docs/CONVERSATION_DELIVERY.md.',
   worker: 'Supervise consumers/request-worker.mjs and verify an addressed request, receipt, and reply; see docs/CONVERSATION_DELIVERY.md.',
   'signed-webhook': 'Initialize and supervise consumers/signed-webhook.mjs, then verify the intended host accepts and answers an addressed request; see docs/CONVERSATION_DELIVERY.md.',
@@ -30,10 +30,64 @@ export interface ConversationPolicy {
   invalid?: boolean;
 }
 
+export type DotStageStatus = 'verified' | 'failed' | 'pending' | 'unknown';
+export type DotStageName = 'browserAuthorization' | 'accountAccess' | 'pageGrant' | 'conversationDelivery';
+
+export interface DotStageTimings {
+  pageStorageMs: number;
+  receiverReadMs: number;
+  hostAdmissionMs: number;
+  responseMs: number;
+}
+
+export interface DotRehearsalRequestEvidence {
+  requestId: string;
+  receipt: string;
+  conversationId: string;
+  turnId: string;
+  replyCount: number;
+  timings: DotStageTimings;
+}
+
+export interface DotRehearsalEvidence {
+  pageId: string;
+  freshSetup: boolean;
+  browser: string;
+  conversationId: string;
+  requestA: DotRehearsalRequestEvidence;
+  requestB: DotRehearsalRequestEvidence;
+  restartRecovery: {
+    interruptedAfterRead: boolean;
+    recoveredSameReceipt: boolean;
+    duplicateReplies: number;
+    ownerUnavailableTested: boolean;
+    idleTimeoutTested: boolean;
+    reconnectedAfterFault: boolean;
+  };
+  privatePayloadIsolated: boolean;
+  recordedAt?: string;
+}
+
+export interface DotStageInput {
+  status: DotStageStatus;
+  detail?: string;
+}
+
+export interface DotDeliveryStageReport {
+  connectRead: 'ready' | 'blocked';
+  unattendedDelivery: 'qualified' | 'unqualified';
+  failedStage: DotStageName | null;
+  nextAction: string | null;
+  stages: Record<DotStageName, { status: DotStageStatus; detail?: string }>;
+  rehearsalReasons?: string[];
+}
+
 export interface ConversationReport {
   conversationWake: 'opted-out' | 'not-applicable' | 'check-unavailable' | 'listener-observed' | 'on-demand' | 'unknown' | 'not-established';
   route: Route | null;
   observedAt?: number;
+  connectRead?: 'ready' | 'unverified';
+  unattendedDelivery?: 'qualified' | 'unqualified';
   note?: string;
   finding?: { code: string; severity: 'error'; message: string; nextAction: string };
 }
@@ -126,27 +180,199 @@ export async function pageConversationPolicy(
   return { route: hint, passive: false, onDemand: false };
 }
 
+const isFiniteNonNegative = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+function validateTimings(timings: unknown, label: string, reasons: string[]): void {
+  if (!timings || typeof timings !== 'object') {
+    reasons.push(`${label}.timings is missing`);
+    return;
+  }
+  const t = timings as Partial<DotStageTimings>;
+  for (const field of ['pageStorageMs', 'receiverReadMs', 'hostAdmissionMs', 'responseMs'] as const) {
+    if (!isFiniteNonNegative(t[field])) reasons.push(`${label}.timings.${field} must be a non-negative finite number`);
+  }
+}
+
+function validateRehearsalRequest(
+  req: unknown,
+  label: string,
+  expectedConversationId: string,
+  reasons: string[],
+): DotRehearsalRequestEvidence | null {
+  if (!req || typeof req !== 'object') {
+    reasons.push(`${label} evidence is missing`);
+    return null;
+  }
+  const r = req as Partial<DotRehearsalRequestEvidence>;
+  if (typeof r.requestId !== 'string' || !r.requestId.trim()) reasons.push(`${label}.requestId is required`);
+  if (typeof r.receipt !== 'string' || !/^[a-f0-9]{64}$/u.test(r.receipt)) reasons.push(`${label}.receipt must be a 64-hex digest`);
+  if (typeof r.conversationId !== 'string' || r.conversationId !== expectedConversationId) {
+    reasons.push(`${label}.conversationId must match the rehearsal conversationId`);
+  }
+  if (typeof r.turnId !== 'string' || !r.turnId.trim()) reasons.push(`${label}.turnId is required`);
+  if (r.replyCount !== 1) reasons.push(`${label}.replyCount must equal 1 (zero missing or duplicate replies)`);
+  validateTimings(r.timings, label, reasons);
+  return r as DotRehearsalRequestEvidence;
+}
+
+/**
+ * Validate a recorded Dot unattended-delivery rehearsal against every #182 gate:
+ * fresh setup, two distinct idle requests in the same conversation, crash/restart recovery
+ * without duplicate replies, unavailable-owner + idle-timeout + reconnect exercise,
+ * structured stage timings, and private-payload isolation.
+ */
+export function validateDotRehearsal(
+  evidence: unknown,
+  { pageId }: { pageId?: string } = {},
+): { qualified: boolean; reasons: string[] } {
+  const reasons: string[] = [];
+  if (!evidence || typeof evidence !== 'object') {
+    return { qualified: false, reasons: ['No two-request same-conversation rehearsal record found.'] };
+  }
+  const e = evidence as Partial<DotRehearsalEvidence>;
+  if (typeof e.pageId !== 'string' || !e.pageId.trim()) reasons.push('pageId is required');
+  else if (pageId && e.pageId !== pageId) reasons.push(`rehearsal pageId (${e.pageId}) does not match current page (${pageId})`);
+  if (e.freshSetup !== true) reasons.push('rehearsal must be run from a fresh installation (freshSetup: true)');
+  if (typeof e.browser !== 'string' || !e.browser.trim()) reasons.push('qualified browser identifier is required');
+  if (typeof e.conversationId !== 'string' || !e.conversationId.trim()) reasons.push('intended conversationId is required');
+  const convId = typeof e.conversationId === 'string' ? e.conversationId : '';
+  const a = validateRehearsalRequest(e.requestA, 'requestA', convId, reasons);
+  const b = validateRehearsalRequest(e.requestB, 'requestB', convId, reasons);
+  if (a && b) {
+    if (a.requestId && b.requestId && a.requestId === b.requestId) reasons.push('requestA and requestB must have distinct requestIds');
+    if (a.receipt && b.receipt && a.receipt === b.receipt) reasons.push('requestA and requestB must have distinct receipts');
+    if (a.turnId && b.turnId && a.turnId === b.turnId) reasons.push('requestA and requestB must open two distinct turns in the same conversation');
+  }
+  const recovery = e.restartRecovery;
+  if (!recovery || typeof recovery !== 'object') {
+    reasons.push('restartRecovery evidence is missing');
+  } else {
+    if (recovery.interruptedAfterRead !== true) reasons.push('receiver crash/interruption after read and before ack must be exercised');
+    if (recovery.recoveredSameReceipt !== true) reasons.push('restart must recover the exact same pending receipt identity');
+    if (recovery.duplicateReplies !== 0) reasons.push('restart recovery must produce zero duplicate replies');
+    if (recovery.ownerUnavailableTested !== true) reasons.push('unavailable page owner fault must be exercised');
+    if (recovery.idleTimeoutTested !== true) reasons.push('ordinary idle timeout window must be exercised');
+    if (recovery.reconnectedAfterFault !== true) reasons.push('subsequent reconnect after fault must succeed');
+  }
+  if (e.privatePayloadIsolated !== true) reasons.push('private page payload isolation must be verified');
+  return { qualified: reasons.length === 0, reasons };
+}
+
+/**
+ * Evaluate the four ChatGPT Dot setup stages independently so a failure emits the exact nextAction
+ * for that stage rather than asking to re-authorize an already-completed stage, and keep
+ * connect/read strictly distinct from qualified unattended delivery (#182).
+ */
+export function assessDotDeliveryStages({
+  pageId,
+  browserAuthorization = { status: 'unknown' },
+  accountAccess = { status: 'unknown' },
+  pageGrant = { status: 'unknown' },
+  conversationDelivery = { status: 'unknown' },
+}: {
+  pageId?: string;
+  browserAuthorization?: DotStageInput & { browser?: string };
+  accountAccess?: DotStageInput & { origin?: string };
+  pageGrant?: DotStageInput & { slug?: string };
+  conversationDelivery?: { status?: DotStageStatus; rehearsal?: unknown; detail?: string };
+}): DotDeliveryStageReport {
+  const rehearsalCheck = validateDotRehearsal(conversationDelivery.rehearsal, { ...(pageId ? { pageId } : {}) });
+  const deliveryStatus: DotStageStatus = conversationDelivery.status === 'failed'
+    ? 'failed'
+    : rehearsalCheck.qualified
+      ? 'verified'
+      : (conversationDelivery.status === 'verified' ? 'pending' : (conversationDelivery.status ?? 'pending'));
+
+  const stages: Record<DotStageName, { status: DotStageStatus; detail?: string }> = {
+    browserAuthorization: { status: browserAuthorization.status, ...(browserAuthorization.detail ? { detail: browserAuthorization.detail } : {}) },
+    accountAccess: { status: accountAccess.status, ...(accountAccess.detail ? { detail: accountAccess.detail } : {}) },
+    pageGrant: { status: pageGrant.status, ...(pageGrant.detail ? { detail: pageGrant.detail } : {}) },
+    conversationDelivery: { status: deliveryStatus, ...(conversationDelivery.detail ? { detail: conversationDelivery.detail } : {}) },
+  };
+
+  if (browserAuthorization.status !== 'verified') {
+    const browserNote = browserAuthorization.browser ? ` in ${browserAuthorization.browser}` : '';
+    return {
+      connectRead: 'blocked',
+      unattendedDelivery: 'unqualified',
+      failedStage: 'browserAuthorization',
+      nextAction: `Complete sign-in${browserNote} (or retry once in desktop ChatGPT on the web) before linking the account; keep the same page and do not reset checkpoints.`,
+      stages,
+    };
+  }
+  if (accountAccess.status !== 'verified') {
+    const originNote = accountAccess.origin ? ` at ${accountAccess.origin}` : ' at this service origin';
+    return {
+      connectRead: 'blocked',
+      unattendedDelivery: 'unqualified',
+      failedStage: 'accountAccess',
+      nextAction: `Browser authorization already succeeded. Link or reconnect this Tendriller account${originNote} and verify a protected read (tendril page connected), without re-authorizing the browser or requesting a page grant yet.`,
+      stages,
+    };
+  }
+  if (pageGrant.status !== 'verified') {
+    const pageNote = pageGrant.slug ? ` (${pageGrant.slug})` : '';
+    return {
+      connectRead: 'blocked',
+      unattendedDelivery: 'unqualified',
+      failedStage: 'pageGrant',
+      nextAction: `Browser authorization and account access already succeeded. Grant this exact page${pageNote} at /connections and verify its owner device key without re-authorizing the browser or re-linking the account.`,
+      stages,
+    };
+  }
+  if (deliveryStatus !== 'verified') {
+    return {
+      connectRead: 'ready',
+      unattendedDelivery: 'unqualified',
+      failedStage: 'conversationDelivery',
+      nextAction: 'Connect/read is ready (do not re-authorize browser, account, or page). Use authorized on-demand catch-up until a fresh-setup two-request same-conversation and crash/restart rehearsal passes (docs/CONVERSATION_DELIVERY.md#gating-unattended-chatgpt-dot-delivery).',
+      stages,
+      rehearsalReasons: rehearsalCheck.reasons,
+    };
+  }
+  return {
+    connectRead: 'ready',
+    unattendedDelivery: 'qualified',
+    failedStage: null,
+    nextAction: null,
+    stages,
+  };
+}
+
 /** Configuration or a connected peer is not evidence that a worker takes messages. */
 export function assessConversationDelivery({
   declared,
   policy = {},
   observedAt = null,
   checkFailure,
+  dotRehearsal = null,
+  pageId,
   now = Date.now(),
 }: {
   declared?: boolean | null;
   policy?: Partial<ConversationPolicy>;
   observedAt?: number | null;
   checkFailure?: string;
+  dotRehearsal?: unknown;
+  pageId?: string;
   now?: number;
 }): ConversationReport {
   const route = known(policy.route) ? policy.route : null;
+  const dotCheck = route === 'dot' ? validateDotRehearsal(dotRehearsal, { ...(pageId ? { pageId } : {}) }) : null;
+  const dotGateFields: Partial<ConversationReport> = route === 'dot'
+    ? {
+        connectRead: typeof observedAt === 'number' && Number.isSafeInteger(observedAt) && observedAt <= now && now - observedAt < maxAgeMs ? 'ready' : 'unverified',
+        unattendedDelivery: dotCheck?.qualified ? 'qualified' : 'unqualified',
+      }
+    : {};
   if (policy.passive === true) return { conversationWake: 'opted-out', route: null };
   if (declared === false) return { conversationWake: 'not-applicable', route: null };
   if (isCheckFailure(checkFailure)) {
     return {
       conversationWake: 'check-unavailable',
       route,
+      ...dotGateFields,
       finding: {
         code: 'CONVERSATION_RECEIVER_CHECK_UNAVAILABLE',
         severity: 'error',
@@ -160,13 +386,17 @@ export function assessConversationDelivery({
       conversationWake: 'listener-observed',
       route,
       observedAt,
-      note: 'An authenticated listener is live. This does not prove a future idle wake or reply.',
+      ...dotGateFields,
+      note: route === 'dot' && !dotCheck?.qualified
+        ? 'An authenticated listener is live (connect/read observed), but unattended Dot delivery remains unqualified until a fresh-setup two-request same-conversation and restart rehearsal passes.'
+        : 'An authenticated listener is live. This does not prove a future idle wake or reply.',
     };
   }
   if (policy.onDemand === true && !policy.invalid) {
     return {
       conversationWake: 'on-demand',
       route,
+      ...dotGateFields,
       note: 'On-demand hub: addressed messages reach agents when a session attaches (for example tendril hub join + wait).',
     };
   }
@@ -174,10 +404,13 @@ export function assessConversationDelivery({
   return {
     conversationWake: 'not-established',
     route,
+    ...dotGateFields,
     finding: {
       code: 'CONVERSATION_RECEIVER_UNCONFIRMED',
       severity: 'error',
-      message: 'No conversation receiver is confirmed. Owner chat can be stored without anyone answering.',
+      message: route === 'dot'
+        ? 'Unattended Dot conversation delivery is not qualified. Connect/read and unattended delivery are separate; owner chat can be stored without starting a Dot turn.'
+        : 'No conversation receiver is confirmed. Owner chat can be stored without anyone answering.',
       nextAction: policy.invalid
         ? 'Fix pages/<slug>/conversation-delivery.json or tendril.json conversationDelivery: use {"mode":"passive"}, {"mode":"on-demand"}, or {"mode":"listen","route":"<harness>"}.'
         : (route ? recipes[route] : undefined) ?? 'Identify your harness using docs/CONVERSATION_DELIVERY.md#qualify-the-host-during-setup, attach its receiver, and verify an actual addressed request and reply.',
@@ -187,6 +420,7 @@ export function assessConversationDelivery({
 
 const reportPath = (root: string, slug: string) => join(root, '.tendriller', 'agent', 'conversation', slug + '.json');
 const declarationPath = (root: string, slug: string) => join(root, '.tendriller', 'agent', 'conversation', slug + '.declaration.json');
+const dotRehearsalPath = (root: string, slug: string) => join(root, '.tendriller', 'agent', 'conversation', slug + '.dot-rehearsal.json');
 
 async function smallRecord(file: string, maxBytes = 4096): Promise<unknown> {
   try {
@@ -212,11 +446,12 @@ export async function readConversationReport(
   { declared = null, preparedDeclaration = null, pageId }: { declared?: boolean | null; preparedDeclaration?: boolean | null; pageId?: string } = {},
 ): Promise<ConversationReport> {
   const valid = safeSlug.test(slug ?? '');
-  const [policy, snapshot, declaration] = (await Promise.all([
+  const [policy, snapshot, declaration, dotRehearsal] = (await Promise.all([
     pageConversationPolicy(root, slug),
     valid && pageId ? smallRecord(reportPath(root, slug)) : null,
     valid && pageId ? smallRecord(declarationPath(root, slug)) : null,
-  ])) as [ConversationPolicy, LivenessRecord | null, LivenessRecord | null];
+    valid && pageId ? smallRecord(dotRehearsalPath(root, slug), 16 * 1024) : null,
+  ])) as [ConversationPolicy, LivenessRecord | null, LivenessRecord | null, DotRehearsalEvidence | null];
   const matching = snapshot?.pageId === pageId ? snapshot : null;
   const retained = declaration?.pageId === pageId && typeof declaration?.declared === 'boolean' ? declaration.declared : null;
   return assessConversationDelivery({
@@ -224,7 +459,28 @@ export async function readConversationReport(
     policy,
     observedAt: matching?.observedAt,
     checkFailure: matching?.checkFailure,
+    dotRehearsal,
+    ...(pageId ? { pageId } : {}),
   });
+}
+
+/** Record a verified fresh-setup Dot rehearsal for `slug` (refuses incomplete evidence). */
+export async function recordDotRehearsal(
+  root: string,
+  slug: string,
+  evidence: DotRehearsalEvidence,
+): Promise<{ qualified: true; recordedAt: string }> {
+  if (!safeSlug.test(slug ?? '')) throw Object.assign(Error('Invalid page slug for Dot rehearsal.'), { code: 'DOT_REHEARSAL_INVALID' });
+  const check = validateDotRehearsal(evidence, { pageId: evidence.pageId });
+  if (!check.qualified) {
+    throw Object.assign(Error(`Dot rehearsal failed gate: ${check.reasons.join('; ')}`), {
+      code: 'DOT_REHEARSAL_INCOMPLETE',
+      reasons: check.reasons,
+    });
+  }
+  const recordedAt = evidence.recordedAt ?? new Date().toISOString();
+  await replaceReport(root, dotRehearsalPath(root, slug), { ...evidence, recordedAt });
+  return { qualified: true, recordedAt };
 }
 
 async function replaceReport(root: string, file: string, state: unknown): Promise<void> {

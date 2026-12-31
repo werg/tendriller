@@ -4,12 +4,16 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import {
+  assessDotDeliveryStages,
   pageConversationPolicy,
   readConversationReport,
   recordConversationReport,
   recordConversationDeclaration,
+  recordDotRehearsal,
   readPreparedConversationDeclaration,
   monitorConversationDelivery,
+  validateDotRehearsal,
+  type DotRehearsalEvidence,
   type WatchPresence,
 } from '../lib/conversation-delivery.ts';
 import type { LogSession } from '../../../session/page-session.ts';
@@ -312,4 +316,122 @@ test('real IPC owner + attached client propagates agent presence into monitorCon
   assert.deepEqual(ownerSession.presence.section('who'), { label: 'OwnerHost', kind: 'agent' }, 'Attached consumer must not clobber owner who section');
   assert.equal((ownerSession.presence.section('agent') as { handle?: string } | undefined)?.handle, 'chronos', 'Owner observes attached consumer agent section');
   assert.deepEqual(attachedSession.presence.section('who'), { label: 'OwnerHost', kind: 'agent' }, 'Attached consumer observes owner who section');
+});
+
+test('Dot delivery stages stay separate and gate unattended delivery on a fresh two-request rehearsal (#182)', async (t) => {
+  const root = await workspace(t);
+  const pageId = 'dotpage00001';
+  const slug = 'dot-inbox';
+  await mkdir(join(root, 'pages', slug), { recursive: true });
+  await writeFile(join(root, 'pages', slug, 'conversation-delivery.json'), JSON.stringify({ mode: 'listen', route: 'dot' }));
+
+  // 1. Failing browserAuthorization emits browser sign-in nextAction only
+  const browserBlocked = assessDotDeliveryStages({
+    pageId,
+    browserAuthorization: { status: 'failed', browser: 'Android WebView' },
+    accountAccess: { status: 'pending' },
+    pageGrant: { status: 'pending' },
+    conversationDelivery: { status: 'pending' },
+  });
+  assert.equal(browserBlocked.connectRead, 'blocked');
+  assert.equal(browserBlocked.unattendedDelivery, 'unqualified');
+  assert.equal(browserBlocked.failedStage, 'browserAuthorization');
+  assert.match(browserBlocked.nextAction ?? '', /Android WebView/);
+
+  // 2. Passing browserAuthorization + failing accountAccess does not ask to re-authorize browser
+  const accountBlocked = assessDotDeliveryStages({
+    pageId,
+    browserAuthorization: { status: 'verified' },
+    accountAccess: { status: 'failed', origin: 'https://tendriller.dev' },
+    pageGrant: { status: 'pending' },
+    conversationDelivery: { status: 'pending' },
+  });
+  assert.equal(accountBlocked.connectRead, 'blocked');
+  assert.equal(accountBlocked.failedStage, 'accountAccess');
+  assert.match(accountBlocked.nextAction ?? '', /Browser authorization already succeeded/);
+  assert.match(accountBlocked.nextAction ?? '', /Link or reconnect/);
+
+  // 3. Passing browser + account + failing pageGrant does not ask to re-link account
+  const grantBlocked = assessDotDeliveryStages({
+    pageId,
+    browserAuthorization: { status: 'verified' },
+    accountAccess: { status: 'verified' },
+    pageGrant: { status: 'failed', slug },
+    conversationDelivery: { status: 'pending' },
+  });
+  assert.equal(grantBlocked.connectRead, 'blocked');
+  assert.equal(grantBlocked.failedStage, 'pageGrant');
+  assert.match(grantBlocked.nextAction ?? '', /Browser authorization and account access already succeeded/);
+  assert.match(grantBlocked.nextAction ?? '', /Grant this exact page/);
+
+  // 4. Passing connect/read without rehearsal reports connectRead=ready, unattendedDelivery=unqualified
+  const deliveryUnqualified = assessDotDeliveryStages({
+    pageId,
+    browserAuthorization: { status: 'verified' },
+    accountAccess: { status: 'verified' },
+    pageGrant: { status: 'verified', slug },
+    conversationDelivery: { status: 'verified' }, // even claiming verified without rehearsal evidence must fail gate
+  });
+  assert.equal(deliveryUnqualified.connectRead, 'ready');
+  assert.equal(deliveryUnqualified.unattendedDelivery, 'unqualified');
+  assert.equal(deliveryUnqualified.failedStage, 'conversationDelivery');
+  assert.match(deliveryUnqualified.nextAction ?? '', /Connect\/read is ready/);
+  assert.ok((deliveryUnqualified.rehearsalReasons ?? []).length > 0);
+
+  // 5. CLI report distinguishes live listener (connect/read) from qualified unattended Dot delivery
+  await recordConversationDeclaration(root, slug, { pageId, declared: true });
+  await recordConversationReport(root, slug, { pageId, observedAt: Date.now() });
+  const beforeRehearsal = await readConversationReport(root, slug, { pageId });
+  assert.equal(beforeRehearsal.conversationWake, 'listener-observed');
+  assert.equal(beforeRehearsal.connectRead, 'ready');
+  assert.equal(beforeRehearsal.unattendedDelivery, 'unqualified');
+  assert.match(beforeRehearsal.note ?? '', /unqualified/);
+
+  const passingRehearsal: DotRehearsalEvidence = {
+    pageId,
+    freshSetup: true,
+    browser: 'Chrome 137',
+    conversationId: 'conv-dot-1',
+    requestA: {
+      requestId: 'a',
+      receipt: 'a'.repeat(64),
+      conversationId: 'conv-dot-1',
+      turnId: 'turn-1',
+      replyCount: 1,
+      timings: { pageStorageMs: 12, receiverReadMs: 45, hostAdmissionMs: 120, responseMs: 900 },
+    },
+    requestB: {
+      requestId: 'b',
+      receipt: 'b'.repeat(64),
+      conversationId: 'conv-dot-1',
+      turnId: 'turn-2',
+      replyCount: 1,
+      timings: { pageStorageMs: 15, receiverReadMs: 50, hostAdmissionMs: 110, responseMs: 850 },
+    },
+    restartRecovery: {
+      interruptedAfterRead: true,
+      recoveredSameReceipt: true,
+      duplicateReplies: 0,
+      ownerUnavailableTested: true,
+      idleTimeoutTested: true,
+      reconnectedAfterFault: true,
+    },
+    privatePayloadIsolated: true,
+  };
+
+  // Incomplete rehearsal cannot be persisted
+  await assert.rejects(
+    () => recordDotRehearsal(root, slug, { ...passingRehearsal, freshSetup: false }),
+    { code: 'DOT_REHEARSAL_INCOMPLETE' },
+  );
+  assert.equal(validateDotRehearsal(passingRehearsal, { pageId: 'otherpage999' }).qualified, false);
+
+  await recordDotRehearsal(root, slug, passingRehearsal);
+  const afterRehearsal = await readConversationReport(root, slug, { pageId });
+  assert.equal(afterRehearsal.connectRead, 'ready');
+  assert.equal(afterRehearsal.unattendedDelivery, 'qualified');
+
+  // Rehearsal for pageId must not qualify a different page
+  const otherPage = await readConversationReport(root, slug, { pageId: 'otherpage999' });
+  assert.equal(otherPage.unattendedDelivery, 'unqualified');
 });
