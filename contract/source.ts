@@ -253,6 +253,7 @@ function checkedPageManifest(manifest: unknown): PageManifest {
     ...(value.groups && typeof value.groups === 'object' && !Array.isArray(value.groups) ? { groups: value.groups } : {}),
     ...(value.sandbox === false || (value.sandbox && typeof value.sandbox === 'object' && !Array.isArray(value.sandbox)) ? { sandbox: value.sandbox } : {}),
     ...(value.configuration && typeof value.configuration === 'object' && !Array.isArray(value.configuration) ? { configuration: Object.freeze({ ...(value.configuration as Record<string, unknown>) }) } : {}),
+    ...(value.voice && typeof value.voice === 'object' && !Array.isArray(value.voice) ? { voice: Object.freeze({ ...(value.voice as Record<string, unknown>) }) } : {}),
     ...(value.icon ? { icon: String(value.icon) } : {}),
     ...(value.themeColor ? { themeColor: String(value.themeColor) } : {}),
     ...(value.kit ? { kit: String(value.kit) } : {}),
