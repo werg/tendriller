@@ -1,0 +1,10 @@
+atlas-tts
+
+The voice was trained to copy tiny-voca-english by oddadmix (Apache-2.0), https://huggingface.co/oddadmix/tiny-voca-english,
+which is based on tiny-voca by Muhammed Nazeem (Apache-2.0), https://github.com/n4ze3m/tiny-voca.
+
+The text reader in engine/front is a port to Blood of dizione by Muhammed Nazeem (Apache-2.0), https://github.com/n4ze3m/dizione.
+Its data file, atlas_tts/data/front.bin, is built from dizione's tables, its homograph data (Apache-2.0), and the
+CMU Pronouncing Dictionary (licenses/CMUdict.txt).
+
+The engine is compiled with Blood; its runtime's licences are in licenses/.

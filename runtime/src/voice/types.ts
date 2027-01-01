@@ -1,6 +1,7 @@
 /** Optional voice & on-device ASR contract. Application presentation remains page-owned. */
 import type { RuntimeApi } from "../../../contract/index.ts";
 export type BargeInMode = "off" | "wake" | "speech" | "auto";
+export type VoiceOutputEngine = "browser" | "fast" | "neural";
 
 export interface VoiceInterruptEvent {
   readonly reason: "user_speech" | "wake" | "user_stop";
@@ -24,7 +25,7 @@ export interface SpeechOutputStream {
 
 export interface VoicePreferences {
   /** Session permission, never persisted or synchronized between tabs. */
-  audio: boolean; language: string | null; voice: "browser" | "neural";
+  audio: boolean; language: string | null; voice: VoiceOutputEngine;
   /** Selection only; listening never resumes automatically. */
   wakePhrase: string; wakeMode: WakeMode;
   /** Selected LiveKit WakeWord 2 model id (e.g. "hey_jarvis", "hey_livekit", or custom model id), or null for custom ASR phrase. */
@@ -38,7 +39,7 @@ export interface VoicePreferencesApi {
   get(): VoicePreferences; update(patch: Partial<VoicePreferences>): void;
   on(listener: (preferences: VoicePreferences) => void): () => void; dispose(): void;
 }
-export interface SpeechStatus { enabled: boolean; state: "idle" | "loading" | "ready" | "error"; message: string }
+export interface SpeechStatus { enabled: boolean; engine?: VoiceOutputEngine; state: "idle" | "loading" | "ready" | "error"; message: string }
 export interface SpeechOutput {
   readonly status: SpeechStatus; readonly speaking: boolean;
   /** Normalized 0..1 instantaneous playback level (used by barge-in echo guard). */
@@ -50,7 +51,7 @@ export interface SpeechOutput {
   interrupt(): void;
   /** Soft-duck output gain while verifying potential user speech onset (true = ducked, false = full volume). */
   setDucking(ducked: boolean): void;
-  enable(): Promise<void>; disable(): void;
+  enable(engine?: Exclude<VoiceOutputEngine, "browser">): Promise<void>; disable(): void;
   speak(text: string): void;
   /** Open a streaming speech session that speaks incoming text deltas progressively with gapless audio scheduling. */
   beginStream(): SpeechOutputStream;
@@ -227,7 +228,7 @@ export interface StartWakeSettings {
 /** What `createVoice` returns: one page's voice input and spoken output. */
 export interface VoiceAdapter {
   readonly consentMode: VoiceConsentMode;
-  readonly outputStatus: { engine: "neural" | "browser"; state: SpeechStatus["state"]; message: string };
+  readonly outputStatus: { engine: VoiceOutputEngine; state: SpeechStatus["state"]; message: string };
   readonly muted: boolean;
   readonly speaking: boolean;
   readonly listening: boolean;
@@ -235,7 +236,7 @@ export interface VoiceAdapter {
   readonly wakeStatus: { state: WakeState; message: string; phrase: string; mode: WakeMode; modelId?: string | null };
   readonly captureStatus: { state: string; message: string };
   readonly settings: { language: string; wakePhrase: string; wakeMode: WakeMode; wakeModel: string | null; asrEngine: AsrEngineId };
-  enableOutput(engine?: "browser" | "neural"): Promise<boolean>;
+  enableOutput(engine?: VoiceOutputEngine): Promise<boolean>;
   mute(): void;
   speak(text: string): void;
   /** Open a progressive speech stream for live streaming chat replies (uses PhononTTS streaming when neural is active). */
@@ -307,8 +308,8 @@ export interface VoiceOptions {
   status?(status: VoiceStatus): void;
   /** Normalized 0..1 live microphone RMS level while recording. */
   level?(level: number): void;
-  /** Automatically enable spoken output ("browser" | "neural" | true for "browser") when consent allows. */
-  autoOutput?: boolean | "browser" | "neural";
+  /** Automatically enable spoken output ("browser" | "fast" | "neural" | true for "browser") when consent allows. */
+  autoOutput?: boolean | VoiceOutputEngine;
   /**
    * Barge-in mode during spoken output:
    * - "off" (default on raw createVoice): stop microphone before speaking.
@@ -423,10 +424,10 @@ export interface VoiceControlsOptions {
   consentMode?: VoiceConsentMode;
   /** When true and `transcript` is provided, sends recognized speech directly instead of holding in draft. */
   autoSend?: boolean;
-  /** Expose spoken reply controls (browser/neural TTS + Stop speaking). Defaults to true. */
+  /** Expose spoken reply controls (browser/fast/neural TTS + Stop speaking). Defaults to true. */
   output?: boolean;
-  /** Automatically enable spoken replies ("browser" | "neural" | true). */
-  autoOutput?: boolean | "browser" | "neural";
+  /** Automatically enable spoken replies ("browser" | "fast" | "neural" | true). */
+  autoOutput?: boolean | VoiceOutputEngine;
 }
 
 export interface VoiceModule {

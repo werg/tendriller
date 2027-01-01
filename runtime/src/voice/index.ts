@@ -30,6 +30,7 @@ import type {
   VoiceConsent,
   VoiceConsentMode,
   VoiceOptions,
+  VoiceOutputEngine,
   VoiceStatus,
   WakeMode,
   WakeState,
@@ -230,7 +231,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
         ...(value.ducked === true ? { ducked: true } : {}),
       });
     }
-  } }, preferences, undefined, options.mediaSession);
+  } }, preferences, undefined, options.mediaSession, undefined, runtime.identity.base);
   const wake = new WakeWordCapture({
     onState: (state, message) => handleWake("recognizer", state, message),
     onWake: () => emitInterrupt("wake"), onCommand: deliver, isOutputSpeaking: () => output.speaking,
@@ -450,7 +451,10 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
   window.addEventListener("pagehide", pagehide);
   const adapter: VoiceAdapter = {
     get consentMode() { return consentMode; },
-    get outputStatus() { const { enabled, ...status } = output.status; return { engine: enabled ? "neural" as const : "browser" as const, ...status }; },
+    get outputStatus() {
+      const { enabled, engine, ...status } = output.status;
+      return { engine: engine ?? (enabled ? "neural" as const : "browser" as const), ...status };
+    },
     get muted() { return !preferences.get().audio; },
     get speaking() { return output.speaking; },
     get listening() { return livekit.running || local.running || wake.running || !!capture?.listening; },
@@ -467,11 +471,16 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
         asrEngine: asrEngine ?? voiceConfig?.asr ?? "auto",
       };
     },
-    async enableOutput(engine: "browser" | "neural" = "browser") {
+    async enableOutput(engine: VoiceOutputEngine = "browser") {
       const epoch = operation;
-      if (await consent({ purpose: "output", engine, description: engine === "neural" ? "Download an optional neural voice (about 65 MB) and speak on this device." : "Speak using this device's browser voice." }) !== true || disposed || epoch !== operation) return false;
+      const description = engine === "neural"
+        ? "Download an optional neural voice (about 65 MB) and speak on this device."
+        : engine === "fast"
+          ? "Download a fast CPU voice (Atlas TTS, about 9.5 MB) and speak on this device."
+          : "Speak using this device's browser voice.";
+      if (await consent({ purpose: "output", engine, description }) !== true || disposed || epoch !== operation) return false;
       preferences.update({ audio: true, voice: engine });
-      if (engine === "neural") await output.enable();
+      if (engine !== "browser") await output.enable(engine);
       return true;
     },
     mute() { preferences.update({ audio: false }); output.stop(); },
@@ -729,9 +738,9 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     },
   };
   if (options.autoOutput && consentMode === "auto") {
-    const engine = options.autoOutput === "neural" ? "neural" : "browser";
+    const engine: VoiceOutputEngine = options.autoOutput === "neural" || options.autoOutput === "fast" ? options.autoOutput : "browser";
     preferences.update({ audio: true, voice: engine });
-    if (engine === "neural") void output.enable().catch(() => {});
+    if (engine !== "browser") void output.enable(engine).catch(() => {});
   }
   return adapter;
 }

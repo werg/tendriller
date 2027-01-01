@@ -21,7 +21,7 @@ function validate(patch: unknown): Partial<VoicePreferences> {
         if (typeof value !== "string" || !value || value.length > 100) throw new TypeError("language must be a language tag or null");
         result.language = Intl.getCanonicalLocales(value)[0]; break;
       case "voice":
-        if (value !== "browser" && value !== "neural") throw new TypeError("voice must be browser or neural");
+        if (value !== "browser" && value !== "fast" && value !== "neural") throw new TypeError("voice must be browser, fast or neural");
         result.voice = value; break;
       case "wakePhrase": {
         if (typeof value !== "string") throw new TypeError("wakePhrase must be text");

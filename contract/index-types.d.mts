@@ -62,6 +62,12 @@ export interface RuntimeArtifactFeatures {
       id: string; label: string; phrase: string; url: string; sha256: string; size: number; threshold: number; debounceSec: number;
     }[];
   } | null;
+  atlasTts?: {
+    model: string; sample_rate: number; total_size: number; languages: readonly string[];
+    wasm: { path: string; sha256: string; size: number };
+    weights: { url: string; sha256: string; size: number; source: string };
+    front: { url: string; sha256: string; size: number; source: string };
+  } | null;
 }
 export type PublicationUpdatePhase = "current" | "applying" | "deferred" | "pinned";
 export interface PublicationUpdate {

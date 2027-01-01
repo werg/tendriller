@@ -1,15 +1,56 @@
-import type { PhononTTS } from "phonon-tts";
 import type { Bus } from "../types";
-import { SpeechTextChunker } from "./speech-streamer";
-import type { SpeechMediaSessionOptions, SpeechOutput, SpeechOutputStream, SpeechStatus, VoicePreferencesApi } from "./types";
+import { AtlasTTS, type AtlasTtsLoadOptions, type StreamingTtsEngine } from "./atlas-tts.ts";
+import { SpeechTextChunker } from "./speech-streamer.ts";
+import type { SpeechMediaSessionOptions, SpeechOutput, SpeechOutputStream, SpeechStatus, VoiceOutputEngine, VoicePreferencesApi } from "./types";
 export type { SpeechMediaSessionOptions, SpeechOutput, SpeechOutputStream, SpeechStatus } from "./types";
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const NEURAL_MODEL = "hf://gradium/phonon-31m-en@92741c5b07d085ff840e26fea8ce43110b87852f";
-const readyMessage = "Neural voice is ready. English speech is generated on this device.";
 const DUCK_GAIN = 0.22;
 const MAX_LOOKAHEAD_SEC = 1.1;
 const RECENT_SPOKEN_MAX_CHARS = 360;
+
+type LocalTtsEngine = Exclude<VoiceOutputEngine, "browser">;
+
+const ENGINE_COPY: Record<LocalTtsEngine, {
+  idle: string;
+  loading: string;
+  progressPrefix: string;
+  ready: string;
+  errorLoad: string;
+  errorRuntime: string;
+  stopped: string;
+  autoplay: string;
+  pagehide: string;
+}> = {
+  neural: {
+    idle: "Natural voice is enabled. Prepare it once to cache about 65 MB on this device.",
+    loading: "Preparing natural voice — about 65 MB on first use. Browser speech is available while it downloads.",
+    progressPrefix: "Preparing neural voice",
+    ready: "Neural voice is ready. English speech is generated on this device.",
+    errorLoad: "Neural voice could not load. Using the browser voice; choose Try neural voice to retry.",
+    errorRuntime: "Neural voice is unavailable. Using the browser voice; tap Try neural voice to retry.",
+    stopped: "Neural voice stopped. It will reload from cache for the next reply.",
+    autoplay: "Neural voice is ready. Tap the page to allow audio; using the browser voice for this reply.",
+    pagehide: "Neural voice will reload from cache for the next reply.",
+  },
+  fast: {
+    idle: "Fast voice (Atlas TTS) is enabled. Prepare it once to cache about 9.5 MB on this device.",
+    loading: "Preparing fast voice — about 9.5 MB on first use. Browser speech is available while it downloads.",
+    progressPrefix: "Preparing fast voice",
+    ready: "Fast voice is ready. English speech is generated on this device.",
+    errorLoad: "Fast voice could not load. Using the browser voice; choose Fast voice to retry.",
+    errorRuntime: "Fast voice is unavailable. Using the browser voice; tap Fast voice to retry.",
+    stopped: "Fast voice stopped. It will reload from cache for the next reply.",
+    autoplay: "Fast voice is ready. Tap the page to allow audio; using the browser voice for this reply.",
+    pagehide: "Fast voice will reload from cache for the next reply.",
+  },
+};
+
+function idleMessageFor(engine: VoiceOutputEngine): string {
+  if (engine === "browser") return "Browser voice is ready. Fast (~9.5 MB) and natural (~65 MB) voices are optional downloads.";
+  return ENGINE_COPY[engine].idle;
+}
 
 /** Stop waiting even if a worker never acknowledges cancellation or completes a request. */
 function waitFor<T>(task: Promise<T>, signal?: AbortSignal, timeoutMs = 0): Promise<T> {
@@ -42,15 +83,24 @@ interface SegmentQueue {
   cancel(): void;
 }
 
-/** Browser speech is immediate; neural English speech is an optional device preference with one unified streaming playback core. */
-export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePreferencesApi,
+/** Browser speech is immediate; fast (Atlas TTS, ~9.5 MB) and neural (Phonon 31m, ~65 MB) English voices share one unified streaming playback core. */
+export function createSpeechOutput(
+  base: string,
+  bus: Bus,
+  preferences: VoicePreferencesApi,
   moduleLoader: (url: string) => Promise<typeof import("phonon-tts")> = url => import(/* @vite-ignore */ url),
-  mediaOptions?: SpeechMediaSessionOptions): SpeechOutput {
+  mediaOptions?: SpeechMediaSessionOptions,
+  atlasLoader: (options: AtlasTtsLoadOptions) => Promise<StreamingTtsEngine> = opts => AtlasTTS.load(opts),
+  pageBase?: string,
+): SpeechOutput {
   const prefs = () => preferences.get();
-  let enabled = prefs().voice === "neural";
-  let status: SpeechStatus = { enabled, state: "idle", message: enabled ? "Natural voice is enabled. Prepare it once to cache about 65 MB on this device." : "Browser voice is ready. Natural voice is an optional download." };
-  let model: PhononTTS | null = null;
-  let loading: Promise<PhononTTS> | null = null;
+  let engine: VoiceOutputEngine = prefs().voice;
+  let enabled = engine !== "browser";
+  let status: SpeechStatus = { enabled, engine, state: "idle", message: idleMessageFor(engine) };
+  let model: StreamingTtsEngine | null = null;
+  let modelEngine: LocalTtsEngine | null = null;
+  let loading: Promise<StreamingTtsEngine> | null = null;
+  let loadingEngine: LocalTtsEngine | null = null;
   let context: AudioContext | null = null;
   let masterGain: GainNode | null = null;
   let generation: AbortController | null = null;
@@ -77,7 +127,7 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
 
   const language = () => prefs().language || navigator.language || "en-US";
   const report = (state: SpeechStatus["state"], message: string) => {
-    status = { enabled, state, message };
+    status = { enabled, engine, state, message };
     bus.emit("tts", { ...status });
   };
   let mediaSessionActive = false;
@@ -157,55 +207,85 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
   document.addEventListener("pointerdown", unlock, true);
   document.addEventListener("keydown", unlock, true);
 
-  const load = (): Promise<PhononTTS> => {
-    if (model) return Promise.resolve(model);
-    if (loading) return loading;
+  const load = (target: LocalTtsEngine): Promise<StreamingTtsEngine> => {
+    if (model && modelEngine === target) return Promise.resolve(model);
+    if (loading && loadingEngine === target) return loading;
+    if (model && modelEngine !== target) {
+      model.dispose();
+      model = null;
+      modelEngine = null;
+    }
     const token = ++loadEpoch;
-    report("loading", "Preparing natural voice — about 65 MB on first use. Browser speech is available while it downloads.");
-    // Keep the upstream ES modules, workers, Wasm and notices together. This import
-    // stays native/lazy so browser-only users do not download the neural runtime.
-    const url = new URL("tts/index.js", new URL(base, location.href)).href;
+    const copy = ENGINE_COPY[target];
+    report("loading", copy.loading);
+    const loadAbort = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     let expired = false;
-    const task = (async () => {
+    const task = (async (): Promise<StreamingTtsEngine> => {
       if (typeof Worker === "undefined" || typeof WebAssembly === "undefined" || typeof AudioContext === "undefined") {
-        throw new Error("Neural speech is not supported by this browser");
+        throw new Error("On-device speech is not supported by this browser");
       }
+      if (target === "fast") {
+        const loaded = await atlasLoader({
+          runtimeBase: base,
+          pageBase,
+          signal: loadAbort.signal,
+          onProgress: p => {
+            if (token !== loadEpoch || engine !== "fast") return;
+            const size = p.total ? ` of ${(p.total / 1e6).toFixed(1)} MB` : " MB";
+            report("loading", `${copy.progressPrefix}: ${(p.loaded / 1e6).toFixed(1)}${size}${p.cached ? " (cached)" : ""}.`);
+          },
+        });
+        if (token !== loadEpoch || engine !== "fast") { loaded.dispose(); throw new Error("Voice setup cancelled"); }
+        return loaded;
+      }
+      // Keep the upstream ES modules, workers, Wasm and notices together. This import
+      // stays native/lazy so browser-only users do not download the neural runtime.
+      const url = new URL("tts/index.js", new URL(base, location.href)).href;
       const { PhononTTS } = await moduleLoader(url);
-      if (token !== loadEpoch || !enabled) throw new Error("Voice setup cancelled");
+      if (token !== loadEpoch || engine !== "neural") throw new Error("Voice setup cancelled");
       const threads = typeof crossOriginIsolated === "boolean" && crossOriginIsolated ? "auto" : 1;
       const loaded = await PhononTTS.load({
         lang: "en", model: NEURAL_MODEL, device: "auto", quant: "q8", threads,
         onProgress: p => {
-          if (token !== loadEpoch) return;
+          if (token !== loadEpoch || engine !== "neural") return;
           const size = p.total ? ` of ${(p.total / 1e6).toFixed(1)} MB` : " MB";
-          report("loading", `Preparing neural voice: ${(p.loaded / 1e6).toFixed(1)}${size}${p.cached ? " (cached)" : ""}.`);
+          report("loading", `${copy.progressPrefix}: ${(p.loaded / 1e6).toFixed(1)}${size}${p.cached ? " (cached)" : ""}.`);
         },
       });
-      if (token !== loadEpoch || !enabled) { loaded.dispose(); throw new Error("Voice setup cancelled"); }
+      if (token !== loadEpoch || engine !== "neural") { loaded.dispose(); throw new Error("Voice setup cancelled"); }
       return loaded;
     })();
     // A failed or stalled download must never leave the speech queue stuck forever.
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         expired = true;
+        loadAbort.abort();
         if (token === loadEpoch) ++loadEpoch;
         reject(new Error("Voice download timed out"));
       }, 120_000);
     });
     const pending = Promise.race([task, timeout]).then(loaded => {
-      if (token !== loadEpoch || !enabled) { loaded.dispose(); throw new Error("Voice setup cancelled"); }
+      if (token !== loadEpoch || engine !== target) { loaded.dispose(); throw new Error("Voice setup cancelled"); }
       model = loaded;
-      report("ready", readyMessage);
+      modelEngine = target;
+      report("ready", copy.ready);
       return loaded;
     }).catch(error => {
-      if (enabled && (token === loadEpoch || (expired && token + 1 === loadEpoch))) report("error", "Neural voice could not load. Using the browser voice; choose Try neural voice to retry.");
+      loadAbort.abort();
+      if (engine === target && (token === loadEpoch || (expired && token + 1 === loadEpoch))) {
+        report("error", copy.errorLoad);
+      }
       throw error;
     }).finally(() => {
       clearTimeout(timer);
-      if (loading === pending) loading = null;
+      if (loading === pending) {
+        loading = null;
+        loadingEngine = null;
+      }
     });
     loading = pending;
+    loadingEngine = target;
     return pending;
   };
 
@@ -325,9 +405,10 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
     }
   };
 
-  /** Schedule one PhononTTS text segment onto `ctx` using a shared monotonic `cursor.at` for gapless streaming. */
-  const synthesizeNeuralSegment = async (
-    tts: PhononTTS,
+  /** Schedule one local streaming TTS segment (AtlasTTS or PhononTTS) onto `ctx` using a shared monotonic `cursor.at`. */
+  const synthesizeStreamingSegment = async (
+    tts: StreamingTtsEngine,
+    target: LocalTtsEngine,
     ctx: AudioContext,
     text: string,
     abort: AbortController,
@@ -377,35 +458,37 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
         tts.dispose();
         if (model === tts) {
           model = null;
-          if (enabled) report("idle", "Neural voice stopped. It will reload from cache for the next reply.");
+          modelEngine = null;
+          if (engine === target) report("idle", ENGINE_COPY[target].stopped);
         }
       }
       void iterator.return?.().catch(() => {});
     }
   };
 
-  const canUseNeuralNow = (): boolean =>
-    enabled && /^en(?:-|$)/i.test(language()) && status.state !== "error";
+  const activeLocalEngine = (): LocalTtsEngine | null =>
+    engine !== "browser" && /^en(?:-|$)/i.test(language()) && status.state !== "error" ? engine : null;
 
   /**
    * Single unified playback engine shared by both `speak(text)` and `beginStream()`.
-   * Uses PhononTTS on a continuous gapless AudioContext timeline when prepared, with
-   * automatic browser SpeechSynthesis streaming fallback when neural isn't ready/available.
+   * Uses the selected local streaming TTS engine (AtlasTTS or PhononTTS) on a continuous gapless
+   * AudioContext timeline when prepared, with automatic browser SpeechSynthesis streaming fallback.
    */
   const runPlaybackSession = async (segments: SegmentQueue, token: number) => {
     const active = () => !segments.aborted && !disposed && token === epoch && prefs().audio !== false;
     if (!active()) return;
     activeCancel = segments.cancel;
     const hasBrowserFallback = Boolean(window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined");
+    const target = activeLocalEngine();
 
-    if (!canUseNeuralNow()) {
+    if (!target) {
       try { await drainBrowserStream(segments, active); }
       finally { if (activeCancel === segments.cancel) activeCancel = null; }
       return;
     }
-    if (!model && hasBrowserFallback) {
-      // Do not delay a live conversation while the neural model downloads; warm it in background for future replies.
-      void load().catch(() => {});
+    if ((!model || modelEngine !== target) && hasBrowserFallback) {
+      // Do not delay a live conversation while the local model downloads; warm it in background for future replies.
+      void load(target).catch(() => {});
       try { await drainBrowserStream(segments, active); }
       finally { if (activeCancel === segments.cancel) activeCancel = null; }
       return;
@@ -417,14 +500,14 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
     const cursor = { at: 0, played: false };
     let currentSeg: string | null = null;
     try {
-      const tts = await waitFor(load(), abort.signal);
+      const tts = await waitFor(load(target), abort.signal);
       if (!active()) return;
       const ctx = audioContext();
       if (ctx.state !== "running") await Promise.race([ctx.resume().catch(() => {}), pause(3000)]);
       if (!active()) return;
       if (ctx.state !== "running") {
         // Autoplay permission is independent of the model: keep it ready for the next reply after a tap.
-        report("ready", "Neural voice is ready. Tap the page to allow audio; using the browser voice for this reply.");
+        report("ready", ENGINE_COPY[target].autoplay);
         await drainBrowserStream(segments, active);
         return;
       }
@@ -443,14 +526,14 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
         if (seg !== undefined) {
           sawSegment = true;
           currentSeg = seg;
-          await synthesizeNeuralSegment(tts, ctx, seg, abort, active, cursor);
+          await synthesizeStreamingSegment(tts, target, ctx, seg, abort, active, cursor);
           currentSeg = null;
           continue;
         }
         if (segments.done) break;
         await segments.waitNext();
       }
-      if (active() && sawSegment && !cursor.played) throw new Error("No neural audio was produced");
+      if (active() && sawSegment && !cursor.played) throw new Error("No local speech audio was produced");
       if (active() && cursor.played) {
         while (active() && ctx.currentTime < cursor.at && ctx.state === "running") await pause(25);
         completed = active() && ctx.currentTime >= cursor.at;
@@ -459,7 +542,8 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
       if (!active()) return;
       model?.dispose();
       model = null;
-      report("error", "Neural voice is unavailable. Using the browser voice; tap Try neural voice to retry.");
+      modelEngine = null;
+      report("error", ENGINE_COPY[target].errorRuntime);
       // Never repeat a partially played reply in a second voice.
       if (!cursor.played) {
         const rest = [currentSeg, ...segments.drainRemaining()].filter((s): s is string => Boolean(s));
@@ -550,11 +634,11 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
     get speaking() { return neuralSpeaking || browserUtterances.size > 0 || !!window.speechSynthesis?.speaking; },
     get outputLevel() { return liveOutputLevel; },
     get recentSpoken() { return recentSpokenBuf; },
-    async enable() {
+    async enable(target: LocalTtsEngine = "neural") {
       if (disposed) throw new Error("Speech output is disposed");
-      stop(); preferences.update({ voice: "neural" }); unlock();
-      if (model) report("ready", readyMessage);
-      else await load();
+      stop(); preferences.update({ voice: target }); unlock();
+      if (model && modelEngine === target) report("ready", ENGINE_COPY[target].ready);
+      else await load(target);
     },
     disable() {
       stop(); preferences.update({ voice: "browser" });
@@ -592,16 +676,19 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
   const offPreferences = preferences.on(next => {
     if (next.audio !== previous.audio || next.language !== previous.language || next.voice !== previous.voice) stop();
     if (next.voice !== previous.voice) {
-      enabled = next.voice === "neural";
-      ++loadEpoch; loading = null; model?.dispose(); model = null;
-      report("idle", enabled ? "Natural voice is enabled. Prepare it once to cache about 65 MB on this device."
-        : "Using the browser voice. The downloaded neural model stays cached.");
+      engine = next.voice;
+      enabled = engine !== "browser";
+      ++loadEpoch; loading = null; loadingEngine = null;
+      model?.dispose(); model = null; modelEngine = null;
+      report("idle", enabled ? ENGINE_COPY[engine as LocalTtsEngine].idle
+        : "Using the browser voice. Any downloaded voice model stays cached.");
     }
     previous = next;
   });
   const release = () => {
-    stop(); ++loadEpoch; loading = null; model?.dispose(); model = null;
-    report("idle", enabled ? "Neural voice will reload from cache for the next reply." : "Using the browser voice.");
+    stop(); ++loadEpoch; loading = null; loadingEngine = null;
+    model?.dispose(); model = null; modelEngine = null;
+    report("idle", enabled ? ENGINE_COPY[engine as LocalTtsEngine].pagehide : "Using the browser voice.");
     if (context) {
       const closing = context;
       context = null;

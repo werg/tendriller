@@ -241,9 +241,10 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
   const outputEngineSelect = element("select"); outputEngineSelect.setAttribute("aria-label", "Voice output engine");
   outputEngineSelect.style.marginBottom = "8px";
   const optBrowser = element("option", "Browser voice (instant)"); optBrowser.value = "browser";
+  const optFast = element("option", "Fast voice — Atlas (~9.5 MB CPU)"); optFast.value = "fast";
   const optNeural = element("option", "Neural voice (~65 MB cached)"); optNeural.value = "neural";
-  outputEngineSelect.append(optBrowser, optNeural);
-  if (options.autoOutput === "neural") outputEngineSelect.value = "neural";
+  outputEngineSelect.append(optBrowser, optFast, optNeural);
+  if (options.autoOutput === "neural" || options.autoOutput === "fast") outputEngineSelect.value = options.autoOutput;
   const stopSpeakingBtn = button("Stop speaking", "stop"); stopSpeakingBtn.hidden = true;
   outputActions.append(toggleOutput, stopSpeakingBtn);
   const outputMessage = element("p", "Spoken replies are muted.", "note");
@@ -492,7 +493,7 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
       return;
     }
     oneShotConsent = "output";
-    const engine = outputEngineSelect.value === "neural" ? "neural" : "browser";
+    const engine = outputEngineSelect.value === "neural" || outputEngineSelect.value === "fast" ? outputEngineSelect.value : "browser";
     try { await selectedVoice.enableOutput(engine); }
     catch (cause) { if (!disposed) sayError(cause instanceof Error ? cause.message : "Voice output could not start."); }
     finally { oneShotConsent = null; render(); }

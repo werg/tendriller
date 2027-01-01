@@ -272,13 +272,25 @@ budgets, is also separate from spoken phrase detection.
 
 ## Output, streaming speech, and speech-interruptible barge-in
 
-Browser synthesis is the lightweight output choice. Optional neural English
-output uses pinned `phonon-tts` code and the explicitly selected Phonon 31m model
-revision (`hf://gradium/phonon-31m-en@...`). Its first use is about 65 MB,
-disclosed separately. Other languages or unavailable neural output use browser
-synthesis. Partially played neural replies are not repeated in a fallback voice.
-Output remains muted on each new visit; another tab cannot unmute this adapter
-or change its active engine.
+Browser synthesis is the zero-download output choice. Two optional on-device
+English voices share the same 24 kHz streaming Web Audio playback and barge-in
+pipeline:
+
+- **Fast voice (`"fast"` — Atlas TTS, Apache-2.0):** compiled to freestanding
+  WASM SIMD128 (`tts/atlas-tts.wasm`, ~286 KB gzipped) with SHA-256-pinned
+  model and text-frontend assets (`atlas-weights.bin` + `atlas-front.bin`, ~9.5 MB
+  total uncompressed / ~4.8 MB compressed). Runs on a single CPU thread with no
+  WebGPU or SharedArrayBuffer requirement (~10 ms first audio, ideal for thin
+  clients and mobile devices).
+- **Neural voice (`"neural"` — Phonon 31m):** pinned `phonon-tts` code and the
+  explicitly selected Phonon 31m model revision
+  (`hf://gradium/phonon-31m-en@...`). Its first use is about 65 MB, disclosed
+  separately.
+
+Other languages or unavailable on-device output fall back to browser synthesis.
+Partially played replies are not repeated in a fallback voice. Output remains
+muted on each new visit; another tab cannot unmute this adapter or change its
+active engine.
 
 **Streaming replies → streaming speech:** Incoming chat streams (`agent/stream`
 and SSE-streaming `@cloud` / Cloud Agents) feed directly into

@@ -111,6 +111,29 @@ export interface RuntimeFeatures {
       readonly debounceSec: number;
     }[];
   };
+  readonly atlasTts: {
+    readonly model: string;
+    readonly sample_rate: number;
+    readonly total_size: number;
+    readonly languages: readonly string[];
+    readonly wasm: {
+      readonly path: string;
+      readonly sha256: string;
+      readonly size: number;
+    };
+    readonly weights: {
+      readonly url: string;
+      readonly sha256: string;
+      readonly size: number;
+      readonly source: string;
+    };
+    readonly front: {
+      readonly url: string;
+      readonly sha256: string;
+      readonly size: number;
+      readonly source: string;
+    };
+  };
 }
 
 const address = (file: { readonly sha256: string; readonly name: string }): string =>
@@ -289,11 +312,32 @@ export const WAKEWORD_MODEL_CATALOG: readonly WakeWordModelEntry[] = Object.free
   }),
 ]);
 
+// ── 4. Atlas TTS (devpatel19/atlas-tts, Apache-2.0 — fast thin-client CPU WASM TTS) ──
+const atlasTtsCommit = 'ec592d07d5832b43ffde3f768a8e1b5aa1f8a5fa';
+const atlasWasmInfo = Object.freeze({
+  path: 'tts/atlas-tts.wasm',
+  size: 781307,
+  sha256: 'c1ba3e5ed01b200196549d09f79c68e4facbdafe921428e68e3dd1d0caf55872',
+});
+const atlasWeights: RuntimeResourceDescriptor = {
+  name: 'atlas-weights.bin', type: 'application/octet-stream',
+  size: 3781184, etag: '6ee7a7c7ed6b554af7b461ed04be0a59',
+  sha256: '407e36c0568e2cb517cd6605ab99eeca32c0d65f558205f7a2c3fbf9b69cfc04',
+  source: `https://huggingface.co/devpatel19/atlas-tts/resolve/${atlasTtsCommit}/atlas_tts/data/weights.bin`,
+};
+const atlasFront: RuntimeResourceDescriptor = {
+  name: 'atlas-front.bin', type: 'application/octet-stream',
+  size: 5134366, etag: 'a3cdd4409925f4dde81037208c3655a8',
+  sha256: 'c542d979e4bfc434d19783f423eecdac8f5bad75bf2e71b63e6e9aebdd8c8004',
+  source: `https://huggingface.co/devpatel19/atlas-tts/resolve/${atlasTtsCommit}/atlas_tts/data/front.bin`,
+};
+
 export const RUNTIME_RESOURCES: readonly RuntimeResource[] = Object.freeze(
   [
     cactusScript, cactusWasm, whistleWeights,
     tinyasrWasm, tinyasrRelaxedWasm, sileroVadGz, tinyasrDefaultPackFile,
     ortScript, ortGlue, ortWasm, heyJarvisModel, heyLivekitModel,
+    atlasWeights, atlasFront,
   ].map(file => Object.freeze({ ...file, url: address(file) })),
 );
 
@@ -342,5 +386,24 @@ export const RUNTIME_FEATURES: RuntimeFeatures = Object.freeze({
     models: WAKEWORD_MODEL_CATALOG.map(({ id, label, phrase, url, sha256, size, threshold, debounceSec }) =>
       Object.freeze({ id, label, phrase, url, sha256, size, threshold, debounceSec }),
     ),
+  },
+  atlasTts: {
+    model: 'atlas-tts-en-v1',
+    sample_rate: 24000,
+    total_size: atlasWasmInfo.size + atlasWeights.size + atlasFront.size,
+    languages: ['en'],
+    wasm: atlasWasmInfo,
+    weights: {
+      url: address(atlasWeights),
+      sha256: atlasWeights.sha256,
+      size: atlasWeights.size,
+      source: atlasWeights.source,
+    },
+    front: {
+      url: address(atlasFront),
+      sha256: atlasFront.sha256,
+      size: atlasFront.size,
+      source: atlasFront.source,
+    },
   },
 });

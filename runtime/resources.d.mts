@@ -28,6 +28,7 @@ export const RUNTIME_FEATURES: Readonly<{
   speech: NonNullable<RuntimeArtifactFeatures["speech"]>;
   tinyasr: NonNullable<RuntimeArtifactFeatures["tinyasr"]>;
   wakeword: NonNullable<RuntimeArtifactFeatures["wakeword"]>;
+  atlasTts: NonNullable<RuntimeArtifactFeatures["atlasTts"]>;
 }>;
 export const TINYASR_PACK_CATALOG: readonly TinyAsrPackEntry[];
 export const WAKEWORD_MODEL_CATALOG: readonly WakeWordModelEntry[];

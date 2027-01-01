@@ -146,6 +146,7 @@ export async function buildPublicArtifacts() {
     ['runtime/src/voice/index.ts', 'voice.mjs', 'esm'],
     ['runtime/src/voice/worker.ts', 'voice-worker.js', 'iife'],
     ['runtime/src/voice/wakeword-worker.ts', 'voice-wakeword-worker.js', 'iife'],
+    ['runtime/src/voice/atlas-tts-worker.ts', 'voice-atlas-tts-worker.js', 'iife'],
     ['runtime/src/voice/pcm-worklet.ts', 'voice-pcm-worklet.js', 'iife'],
   ];
   for (const [source, target, format] of runtimeTargets) {
@@ -179,6 +180,14 @@ export async function buildPublicArtifacts() {
   writeJson(join(runtime, 'inputs.json'), graphs['kernel.mjs']?.inputs ?? []);
   writeJson(join(runtime, 'build-metrics.json'), graphs);
   cpSync(join(root, 'node_modules/phonon-tts'), join(assets, 'tts'), { recursive: true });
+  const atlasWasmPath = join(root, 'runtime/vendor/atlas-tts/atlas-tts.wasm');
+  const atlasWasmBytes = readFileSync(atlasWasmPath);
+  if (atlasWasmBytes.length !== RUNTIME_FEATURES.atlasTts.wasm.size || sha256(atlasWasmBytes) !== RUNTIME_FEATURES.atlasTts.wasm.sha256) {
+    throw new Error('Vendored runtime/vendor/atlas-tts/atlas-tts.wasm does not match pinned RUNTIME_FEATURES.atlasTts.wasm digest');
+  }
+  copyFileSync(atlasWasmPath, join(assets, 'tts/atlas-tts.wasm'));
+  copyFileSync(join(root, 'runtime/vendor/atlas-tts/LICENSE'), join(assets, 'tts/ATLAS-LICENSE'));
+  copyFileSync(join(root, 'runtime/vendor/atlas-tts/NOTICE'), join(assets, 'tts/ATLAS-NOTICE'));
   // Serve immutable Chronolog WASM binaries under public /_tendril/runtime/<id>/wasm/
   // so pages can WebAssembly.compileStreaming directly from the edge cache without duplicating WASM per page.
   mkdirSync(join(assets, 'wasm'), { recursive: true });

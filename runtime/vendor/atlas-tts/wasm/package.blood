@@ -1,0 +1,11 @@
+Package {
+    name: "atlas_web"
+    entry: "atlas_web.main"
+    ffi: Ffi {
+        symbols: ["atlas_init", "atlas_begin", "atlas_next", "atlas_free"]
+    }
+    deps: [
+        Dep { name: "front", source: .Path { path: "../front" } }
+        Dep { name: "voca", source: .Path { path: "../cpu" }, allow_ffi: true }
+    ]
+}

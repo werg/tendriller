@@ -1,0 +1,128 @@
+/// Freestanding WebAssembly streaming entry for atlas-tts.
+/// Exports four C-ABI functions backed by `std.hot` boxed state:
+///   atlas_init(weights, sizes, front_bytes) -> u64 handle (0 on failure)
+///   atlas_begin(handle, text) -> u32 sentence count
+///   atlas_next(handle, mut out_pcm) -> u32 float32 samples written (0 when finished)
+///   atlas_free(handle) -> u32 (1 if freed)
+namespace atlas_web
+
+struct Engine {
+    model: voca.Model
+    data: front.Data
+    scratch: front.Scratch
+    voice: voca.Voice
+    lines: Vec<voca.Line>
+    sentence_idx: u64
+    sent: u64
+    frames: u64
+    buf_pos: u64
+    buf_end: u64
+}
+
+@export("atlas_init")
+pub fn atlas_init(weights: [u8], sizes: [u8], front_bytes: [u8]) -> u64 {
+    provide { voca.Blas, voca.Dsp, voca.Matrix } {
+        let _ = voca.Blas.set_threading(1)
+        let floats = voca.floats(weights)
+        let size_str = std.text.from_utf8_lossy(sizes)
+        let model = voca.Model.small(floats, size_str)
+        let data = front.Data.load(front_bytes)
+        let voice = voca.Voice.new(model, true)
+        let engine = Engine {
+            model,
+            data,
+            scratch: front.Scratch.new(),
+            voice,
+            lines: [],
+            sentence_idx: 0,
+            sent: 0,
+            frames: 0,
+            buf_pos: 0,
+            buf_end: 0,
+        }
+        match std.hot.try_box_new(move engine) {
+            .Ok(handle) => handle
+            .Err(_) => 0
+        }
+    }
+}
+
+@export("atlas_begin")
+pub fn atlas_begin(handle: u64, text: [u8]) -> u32 {
+    if handle == 0 { return 0 }
+    provide { voca.Blas, voca.Dsp, voca.Matrix } {
+        let .Some(engine) = std.hot.try_box_take<Engine>(handle) else { return 0 }
+        let said = front.speak(engine.data, text, mut engine.scratch)
+        engine.lines.clear()
+        for i in 0..said.sentences.len() {
+            let line = voca.Line.new(
+                [x.to_u32() for x in said.sentences[i].ids],
+                [x.to_u32() for x in said.sentences[i].stress],
+            )
+            engine.lines.push(move line)
+        }
+        engine.sentence_idx = 0
+        engine.sent = 0
+        engine.frames = 0
+        engine.buf_pos = 0
+        engine.buf_end = 0
+        let count = engine.lines.len().to_u32()
+        if count > 0 {
+            engine.voice.start(engine.model, engine.lines[0], 0, true)
+            engine.frames = voca.PIECE
+        }
+        let _ = std.hot.try_box_put(handle, move engine)
+        count
+    }
+}
+
+@export("atlas_next")
+pub fn atlas_next(handle: u64, mut out: [f32]) -> u32 {
+    if handle == 0 || out.len() == 0 { return 0 }
+    provide { voca.Blas, voca.Dsp, voca.Matrix } {
+        let .Some(engine) = std.hot.try_box_take<Engine>(handle) else { return 0 }
+        let written: u64 = 0
+        while written == 0 {
+            if engine.buf_pos < engine.buf_end {
+                let avail = engine.buf_end - engine.buf_pos
+                let take = std.num.min(avail, out.len())
+                let base = voca.FRONT + engine.buf_pos
+                for i in 0..take {
+                    let s = engine.voice.sound.wave[base + i]
+                    out[i] = s.max(-1.0).min(1.0)
+                }
+                engine.buf_pos += take
+                written = take
+                break
+            }
+            if engine.sentence_idx >= engine.lines.len() {
+                break
+            }
+            if engine.sent < engine.voice.total * voca.HOP {
+                let ready = engine.voice.more(engine.model, engine.lines[engine.sentence_idx], 0, engine.frames)
+                engine.buf_pos = engine.sent
+                engine.buf_end = ready
+                engine.sent = ready
+                engine.frames += voca.STRIDE
+                continue
+            }
+            engine.sentence_idx += 1
+            if engine.sentence_idx >= engine.lines.len() {
+                break
+            }
+            engine.sent = 0
+            engine.buf_pos = 0
+            engine.buf_end = 0
+            engine.voice.start(engine.model, engine.lines[engine.sentence_idx], 0, false)
+            engine.frames = voca.STRIDE
+        }
+        let _ = std.hot.try_box_put(handle, move engine)
+        written.to_u32()
+    }
+}
+
+@export("atlas_free")
+pub fn atlas_free(handle: u64) -> u32 {
+    if handle == 0 { return 0 }
+    if std.hot.try_box_drop<Engine>(handle) { 1 } else { 0 }
+}

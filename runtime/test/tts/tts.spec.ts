@@ -282,3 +282,89 @@ test("real bundled phonon-tts module, worker, and WASM load cleanly with zero se
     await closed;
   }
 });
+
+test("real bundled Atlas TTS worker and freestanding WASM validate and boot cleanly in browser", async ({ page }) => {
+  const assetsDir = resolve(fileURLToPath(new URL("../../../dist/runtime/assets", import.meta.url)));
+  const mimeTypes: Record<string, string> = {
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".json": "application/json; charset=utf-8",
+  };
+  const sockets = new Set<import("node:net").Socket>();
+  const server = createServer(async (req, res) => {
+    const reqPath = (req.url || "/").split("?")[0];
+    if (reqPath === "/") {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end("<!doctype html><meta charset=utf-8><title>Real Atlas TTS Check</title><main>Atlas TTS</main>");
+      return;
+    }
+    if (reqPath.startsWith("/runtime/")) {
+      const rel = reqPath.slice("/runtime/".length);
+      if (rel.includes("..") || rel.startsWith("/")) { res.writeHead(400); res.end(); return; }
+      try {
+        const bytes = await readFile(join(assetsDir, rel));
+        res.writeHead(200, { "Content-Type": mimeTypes[extname(rel)] || "application/octet-stream" });
+        res.end(bytes);
+        return;
+      } catch {
+        res.writeHead(404); res.end("not found"); return;
+      }
+    }
+    res.writeHead(404); res.end("not found");
+  });
+  server.on("connection", s => { sockets.add(s); s.once("close", () => sockets.delete(s)); });
+  await new Promise<void>(resolveListen => server.listen(0, "127.0.0.1", resolveListen));
+  const errors: string[] = [];
+  page.on("console", msg => { if (msg.type() === "error") errors.push(msg.text()); });
+  page.on("pageerror", err => errors.push(err.message));
+
+  try {
+    const addr = server.address();
+    if (!addr || typeof addr === "string") throw new Error("No server address");
+    const base = `http://127.0.0.1:${addr.port}`;
+    await page.goto(`${base}/`);
+    const result = await page.evaluate(async (origin) => {
+      const wasmRes = await fetch(`${origin}/runtime/tts/atlas-tts.wasm`);
+      const wasmBytes = await wasmRes.arrayBuffer();
+      const wasmValid = WebAssembly.validate(wasmBytes);
+      const mod = await WebAssembly.compile(wasmBytes);
+      const imports = WebAssembly.Module.imports(mod);
+      const exports = WebAssembly.Module.exports(mod).map(e => e.name);
+      const workerRes = await fetch(`${origin}/runtime/voice-atlas-tts-worker.js`);
+      const workerErrors: string[] = [];
+      const w = new Worker(`${origin}/runtime/voice-atlas-tts-worker.js`);
+      w.onerror = e => workerErrors.push(e.message || "worker error");
+      await new Promise(r => setTimeout(r, 120));
+      w.postMessage({ type: "dispose" });
+      await new Promise(r => setTimeout(r, 40));
+      w.terminate();
+      return {
+        wasmStatus: wasmRes.status,
+        wasmSize: wasmBytes.byteLength,
+        wasmValid,
+        importCount: imports.length,
+        hasAtlasInit: exports.includes("atlas_init"),
+        hasAtlasBegin: exports.includes("atlas_begin"),
+        hasAtlasNext: exports.includes("atlas_next"),
+        workerStatus: workerRes.status,
+        workerErrors,
+      };
+    }, base);
+
+    expect(result.wasmStatus).toBe(200);
+    expect(result.wasmSize).toBeGreaterThan(500_000);
+    expect(result.wasmValid).toBe(true);
+    expect(result.importCount).toBe(0);
+    expect(result.hasAtlasInit).toBe(true);
+    expect(result.hasAtlasBegin).toBe(true);
+    expect(result.hasAtlasNext).toBe(true);
+    expect(result.workerStatus).toBe(200);
+    expect(result.workerErrors).toEqual([]);
+    expect(errors).toEqual([]);
+  } finally {
+    const closed = new Promise<void>(r => server.close(() => r()));
+    for (const s of sockets) s.destroy();
+    await closed;
+  }
+});

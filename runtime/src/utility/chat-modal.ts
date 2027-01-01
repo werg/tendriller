@@ -222,7 +222,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let autoSpeak = false;
   let handsFreeLoop = false;
   let bargeInEnabled = true;
-  let voiceOutputEngine: "browser" | "neural" = "browser";
+  let voiceOutputEngine: "browser" | "fast" | "neural" = "browser";
   let asrEngine: AsrEngineId = "auto";
   let wakeModelId = "hey_jarvis";
   let wakePhrase = "Hey Jarvis";
@@ -236,7 +236,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       if (typeof parsed.autoSpeak === "boolean") autoSpeak = parsed.autoSpeak;
       if (typeof parsed.handsFreeLoop === "boolean") handsFreeLoop = parsed.handsFreeLoop;
       if (typeof parsed.bargeInEnabled === "boolean") bargeInEnabled = parsed.bargeInEnabled;
-      if (parsed.voiceOutputEngine === "browser" || parsed.voiceOutputEngine === "neural") voiceOutputEngine = parsed.voiceOutputEngine;
+      if (parsed.voiceOutputEngine === "browser" || parsed.voiceOutputEngine === "fast" || parsed.voiceOutputEngine === "neural") voiceOutputEngine = parsed.voiceOutputEngine;
       if (parsed.asrEngine === "auto" || parsed.asrEngine === "tinyasr" || parsed.asrEngine === "whistle" || parsed.asrEngine === "browser-local") asrEngine = parsed.asrEngine;
       if (typeof parsed.wakeModelId === "string" && parsed.wakeModelId.trim()) wakeModelId = parsed.wakeModelId.trim();
       if (typeof parsed.wakePhrase === "string" && parsed.wakePhrase.trim().length >= 3) wakePhrase = parsed.wakePhrase.trim();
@@ -592,9 +592,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   voiceEngineSeg.setAttribute("aria-label", "Spoken reply voice engine");
   const engineBrowserBtn = btn("Browser");
   engineBrowserBtn.setAttribute("aria-pressed", String(voiceOutputEngine === "browser"));
+  const engineFastBtn = btn("Fast (~9.5 MB)");
+  engineFastBtn.setAttribute("aria-pressed", String(voiceOutputEngine === "fast"));
   const engineNeuralBtn = btn("Neural (~65 MB)");
   engineNeuralBtn.setAttribute("aria-pressed", String(voiceOutputEngine === "neural"));
-  voiceEngineSeg.append(engineBrowserBtn, engineNeuralBtn);
+  voiceEngineSeg.append(engineBrowserBtn, engineFastBtn, engineNeuralBtn);
   const voiceOutWakeBtn = btn("Wake word", "voice-wake-pill");
   voiceOutWakeBtn.setAttribute("aria-pressed", "false");
   voiceOutWakeBtn.title = "Listen for on-device wake phrase after replies";
@@ -682,8 +684,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   const ttsSelect = el("select", undefined, "select");
   ttsSelect.setAttribute("aria-label", "Voice output engine");
   const ttsBrowserOpt = el("option", "Browser voice (instant)"); ttsBrowserOpt.value = "browser";
+  const ttsFastOpt = el("option", "Fast voice — Atlas (~9.5 MB CPU)"); ttsFastOpt.value = "fast";
   const ttsNeuralOpt = el("option", "Neural voice (~65 MB)"); ttsNeuralOpt.value = "neural";
-  ttsSelect.append(ttsBrowserOpt, ttsNeuralOpt);
+  ttsSelect.append(ttsBrowserOpt, ttsFastOpt, ttsNeuralOpt);
   ttsSelect.value = voiceOutputEngine;
   ttsField.append(ttsSelect);
   langAndTts.append(langField, asrField, ttsField);
@@ -2918,7 +2921,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         ? "Loading…"
         : voiceOutputEngine === "neural"
           ? "Neural"
-          : "Voice on";
+          : voiceOutputEngine === "fast"
+            ? "Fast"
+            : "Voice on";
     speakToggleBtn.append(iconEl(autoSpeak ? "speakerOn" : "speakerOff"), el("span", speakLabel));
 
     const wakeActive = !["off", "paused", "error"].includes(wakeState);
@@ -2928,6 +2933,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     if (showVoiceOutBar) {
       setData(voiceOutBar, "state", outputState === "error" ? "error" : outputState === "loading" ? "loading" : "ready");
       engineBrowserBtn.setAttribute("aria-pressed", String(voiceOutputEngine === "browser"));
+      engineFastBtn.setAttribute("aria-pressed", String(voiceOutputEngine === "fast"));
       engineNeuralBtn.setAttribute("aria-pressed", String(voiceOutputEngine === "neural"));
       voiceOutWakeBtn.setAttribute("aria-pressed", String(wakeActive || pendingWakeArm || keepWakeAfterSpeech));
       voiceOutWakeBtn.textContent = wakeActive
@@ -2936,19 +2942,25 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           ? "Wake queued"
           : "Wake word";
       if (outputState === "error") {
-        voiceOutMsg.textContent = outputDetail || "Neural voice failed to load; using browser voice.";
+        voiceOutMsg.textContent = outputDetail || (voiceOutputEngine === "fast" ? "Fast voice failed to load; using browser voice." : "Neural voice failed to load; using browser voice.");
       } else if (outputState === "loading") {
-        voiceOutMsg.textContent = outputDetail || "Loading neural voice (~65 MB)…";
+        voiceOutMsg.textContent = outputDetail || (voiceOutputEngine === "fast" ? "Loading fast voice (~9.5 MB)…" : "Loading neural voice (~65 MB)…");
       } else if (speaking) {
         voiceOutMsg.textContent = outputDucked
           ? "Listening for interruption…"
           : voiceOutputEngine === "neural"
             ? (bargeInEnabled ? "Streaming neural voice · speak to interrupt" : "Speaking with neural voice…")
-            : (bargeInEnabled ? "Streaming reply · speak to interrupt" : "Speaking reply…");
+            : voiceOutputEngine === "fast"
+              ? (bargeInEnabled ? "Streaming fast voice · speak to interrupt" : "Speaking with fast voice…")
+              : (bargeInEnabled ? "Streaming reply · speak to interrupt" : "Speaking reply…");
       } else if (wakeActive) {
         voiceOutMsg.textContent = `Listening for “${wakePhrase}” · replies spoken`;
       } else {
-        voiceOutMsg.textContent = voiceOutputEngine === "neural" ? "Agent replies spoken (neural)" : "Agent replies spoken aloud";
+        voiceOutMsg.textContent = voiceOutputEngine === "neural"
+          ? "Agent replies spoken (neural)"
+          : voiceOutputEngine === "fast"
+            ? "Agent replies spoken (fast CPU)"
+            : "Agent replies spoken aloud";
       }
       voiceOutRetryBtn.hidden = outputState !== "error";
     }
@@ -3213,14 +3225,14 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     wakePhraseField.hidden = wakeMode === "wakeword" && wakePresetSelect.value !== CUSTOM_WAKE_VALUE;
     saveVoicePrefs();
   });
-  const setOutputEngine = async (engine: "browser" | "neural") => {
+  const setOutputEngine = async (engine: "browser" | "fast" | "neural") => {
     voiceOutputEngine = engine;
     ttsSelect.value = engine;
     saveVoicePrefs();
     if (engine === "browser") primeBrowserSpeech();
     if (autoSpeak) {
-      outputState = engine === "neural" ? "loading" : "ready";
-      outputDetail = engine === "neural" ? "Loading neural voice (~65 MB)…" : "";
+      outputState = engine !== "browser" ? "loading" : "ready";
+      outputDetail = engine === "fast" ? "Loading fast voice (~9.5 MB)…" : engine === "neural" ? "Loading neural voice (~65 MB)…" : "";
       renderControls();
       try {
         const v = await ensureVoice();
@@ -3238,9 +3250,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     emitDockState();
   };
   ttsSelect.addEventListener("change", () => {
-    void setOutputEngine(ttsSelect.value === "neural" ? "neural" : "browser");
+    const val = ttsSelect.value;
+    void setOutputEngine(val === "neural" || val === "fast" ? val : "browser");
   });
   engineBrowserBtn.addEventListener("click", () => { void setOutputEngine("browser"); });
+  engineFastBtn.addEventListener("click", () => { void setOutputEngine("fast"); });
   engineNeuralBtn.addEventListener("click", () => { void setOutputEngine("neural"); });
   voiceOutWakeBtn.addEventListener("click", () => upgradeToTalkBackAndWake());
   voiceOutRetryBtn.addEventListener("click", () => { void setOutputEngine(voiceOutputEngine); });
@@ -3313,8 +3327,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       }
       voiceError = "";
     errorKind = "voice";
-      outputState = voiceOutputEngine === "neural" ? "loading" : "ready";
-      outputDetail = voiceOutputEngine === "neural" ? "Loading neural voice (~65 MB)…" : "";
+      outputState = voiceOutputEngine !== "browser" ? "loading" : "ready";
+      outputDetail = voiceOutputEngine === "fast" ? "Loading fast voice (~9.5 MB)…" : voiceOutputEngine === "neural" ? "Loading neural voice (~65 MB)…" : "";
       renderControls();
       try {
         const v = await ensureVoice();
