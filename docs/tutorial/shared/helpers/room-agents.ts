@@ -14,20 +14,25 @@ const requestKey = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f
 export interface CloudAnswer {
   answer: string;
   file?: { name: unknown; content: unknown };
+  interrupted?: boolean;
 }
 
 /** A reply from the cloud route, as far as it is read. */
 export interface CloudReply {
   requestId?: unknown;
   answer?: unknown;
+  reply?: unknown;
   file?: { name?: unknown; content?: unknown };
   code?: string;
   error?: string | { code?: string };
 }
 
 function answerOf(raw: CloudReply | null | undefined, requestId: string): CloudAnswer {
-  if (raw?.requestId !== requestId || typeof raw.answer !== 'string') throw Error('Expected a reply to this request.');
-  return { answer: raw.answer, ...(raw.file ? { file: { name: raw.file.name, content: raw.file.content } } : {}) };
+  const answer = typeof raw?.answer === 'string' ? raw.answer : typeof raw?.reply === 'string' ? raw.reply : null;
+  if ((raw?.requestId !== undefined && raw.requestId !== requestId) || answer === null) {
+    throw Error('Expected a reply to this request.');
+  }
+  return { answer, ...(raw?.file ? { file: { name: raw.file.name, content: raw.file.content } } : {}) };
 }
 
 const reasons: Readonly<Record<string, string>> = {
@@ -40,9 +45,23 @@ const reasons: Readonly<Record<string, string>> = {
   provider_failed: 'Workers AI could not finish this request.',
 };
 
+export interface CloudStreamEvent {
+  readonly type: 'start' | 'delta' | 'thinking' | 'tool' | 'done' | 'interrupted' | 'error';
+  readonly delta?: string;
+  readonly text?: string;
+  readonly tool?: string;
+  readonly status?: string;
+}
+
 export interface CloudRequest {
   text: string;
   requestId: string;
+  /** Request SSE streaming (defaults to true). */
+  stream?: boolean;
+  /** Optional AbortSignal to cancel generation on user speech barge-in or Stop. */
+  signal?: AbortSignal;
+  /** Optional streaming event callback. */
+  onEvent?: (event: CloudStreamEvent) => void;
 }
 
 /** The relays `chat.configure` takes. */
@@ -55,6 +74,78 @@ export interface RoomAgentsOptions {
   configuration?: Parameters<typeof pageApiBase>[0] | null;
   fetcher?: BootFetch;
   onChange?: (relays: RoomRelays) => unknown;
+}
+
+async function consumeSseCloudReply(
+  res: Response,
+  requestId: string,
+  onEvent?: (event: CloudStreamEvent) => void,
+  signal?: AbortSignal,
+): Promise<CloudAnswer> {
+  const reader = res.body?.getReader();
+  if (!reader) return answerOf((await res.json()) as CloudReply, requestId);
+  const dec = new TextDecoder();
+  let buf = '';
+  let currentEvent = 'message';
+  let fullText = '';
+  let donePayload: CloudReply | null = null;
+  let interrupted = false;
+  try {
+    for (;;) {
+      if (signal?.aborted) {
+        void reader.cancel().catch(() => {});
+        return { answer: fullText, interrupted: true };
+      }
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl = buf.indexOf('\n');
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trimEnd();
+        buf = buf.slice(nl + 1);
+        nl = buf.indexOf('\n');
+        if (!line) { currentEvent = 'message'; continue; }
+        if (line.startsWith('event:')) { currentEvent = line.slice(6).trim(); continue; }
+        if (!line.startsWith('data:')) continue;
+        const raw = line.slice(5).trim();
+        if (!raw) continue;
+        let parsed: Record<string, unknown>;
+        try { parsed = JSON.parse(raw) as Record<string, unknown>; } catch { continue; }
+        if (currentEvent === 'delta') {
+          const delta = typeof parsed.delta === 'string' ? parsed.delta : '';
+          if (delta) fullText += delta;
+          else if (typeof parsed.text === 'string') fullText = parsed.text;
+          onEvent?.({ type: 'delta', delta, text: fullText });
+        } else if (currentEvent === 'thinking') {
+          onEvent?.({ type: 'thinking', delta: typeof parsed.delta === 'string' ? parsed.delta : undefined, text: typeof parsed.text === 'string' ? parsed.text : undefined });
+        } else if (currentEvent === 'tool') {
+          onEvent?.({ type: 'tool', tool: typeof parsed.tool === 'string' ? parsed.tool : undefined, status: typeof parsed.status === 'string' ? parsed.status : undefined });
+        } else if (currentEvent === 'start') {
+          onEvent?.({ type: 'start' });
+        } else if (currentEvent === 'done') {
+          donePayload = parsed as CloudReply;
+          const finalText = typeof parsed.answer === 'string' ? parsed.answer : typeof parsed.reply === 'string' ? parsed.reply : fullText;
+          if (finalText) fullText = finalText;
+          onEvent?.({ type: 'done', text: fullText });
+        } else if (currentEvent === 'interrupted') {
+          interrupted = true;
+          if (typeof parsed.text === 'string' && parsed.text) fullText = parsed.text;
+          onEvent?.({ type: 'interrupted', text: fullText });
+        } else if (currentEvent === 'error') {
+          const code = typeof parsed.code === 'string' ? parsed.code : '';
+          const msg = reasons[code] ?? (typeof parsed.message === 'string' && parsed.message ? parsed.message : 'The cloud agent could not respond.');
+          onEvent?.({ type: 'error' });
+          throw Error(msg);
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (interrupted) return { answer: fullText, interrupted: true };
+  if (donePayload) return answerOf(donePayload, requestId);
+  if (fullText) return { answer: fullText };
+  throw Error('Expected a reply to this request.');
 }
 
 export function roomAgents({
@@ -100,10 +191,13 @@ export function roomAgents({
       probe = null;
     }
   }
-  async function request(target: 'cloud', { text, requestId }: CloudRequest): Promise<CloudAnswer> {
+  async function request(target: 'cloud', { text, requestId, stream = true, signal, onEvent }: CloudRequest): Promise<CloudAnswer> {
     if (!requestKey.test(requestId) || !new RegExp(`^@${target}\\s`, 'u').test(text))
       throw Error('Address the agent at the start of your message.');
     if (!cloud || !cloudURL || target !== 'cloud') throw Error(reasons[reason ?? ''] ?? 'Cloud agent unavailable.');
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, AbortSignal.timeout(90000)])
+      : AbortSignal.timeout(75000);
     let res: Response;
     try {
       res = await fetcher(cloudURL, {
@@ -111,11 +205,15 @@ export function roomAgents({
         credentials: 'same-origin',
         redirect: 'error',
         cache: 'no-store',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ requestId, text }),
-        signal: AbortSignal.timeout(75000),
+        headers: {
+          'content-type': 'application/json',
+          ...(stream ? { accept: 'text/event-stream, application/json' } : {}),
+        },
+        body: JSON.stringify({ requestId, text, ...(stream ? { stream: true } : {}) }),
+        signal: combinedSignal,
       });
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       // A lost response may have already spent the allowance. Only read the original result.
       const lookup = new URL(cloudURL);
       lookup.searchParams.set('requestId', requestId);
@@ -126,12 +224,21 @@ export function roomAgents({
         signal: AbortSignal.timeout(8000),
       });
     }
+    const contentType = res.headers?.get?.('content-type') ?? '';
+    if (res.ok && contentType.includes('text/event-stream')) {
+      return consumeSseCloudReply(res, requestId, onEvent, signal);
+    }
     const result = (await res.json()) as CloudReply;
     if (!res.ok)
       throw Error(
         reasons[String(result.code ?? (typeof result.error === 'object' ? result.error?.code ?? result.error : result.error))] ?? 'The cloud agent could not respond.',
       );
-    return answerOf(result, requestId);
+    const ans = answerOf(result, requestId);
+    if (onEvent && ans.answer) {
+      onEvent({ type: 'delta', delta: ans.answer, text: ans.answer });
+      onEvent({ type: 'done', text: ans.answer });
+    }
+    return ans;
   }
   function cloudInfo() {
     return {

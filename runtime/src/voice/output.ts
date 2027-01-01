@@ -1,11 +1,15 @@
 import type { PhononTTS } from "phonon-tts";
 import type { Bus } from "../types";
-import type { SpeechMediaSessionOptions, SpeechOutput, SpeechStatus, VoicePreferencesApi } from "./types";
-export type { SpeechMediaSessionOptions, SpeechOutput, SpeechStatus } from "./types";
+import { SpeechTextChunker } from "./speech-streamer";
+import type { SpeechMediaSessionOptions, SpeechOutput, SpeechOutputStream, SpeechStatus, VoicePreferencesApi } from "./types";
+export type { SpeechMediaSessionOptions, SpeechOutput, SpeechOutputStream, SpeechStatus } from "./types";
 
 const pause = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 const NEURAL_MODEL = "hf://gradium/phonon-31m-en@92741c5b07d085ff840e26fea8ce43110b87852f";
 const readyMessage = "Neural voice is ready. English speech is generated on this device.";
+const DUCK_GAIN = 0.22;
+const MAX_LOOKAHEAD_SEC = 1.1;
+const RECENT_SPOKEN_MAX_CHARS = 360;
 
 /** Stop waiting even if a worker never acknowledges cancellation or completes a request. */
 function waitFor<T>(task: Promise<T>, signal?: AbortSignal, timeoutMs = 0): Promise<T> {
@@ -20,7 +24,25 @@ function waitFor<T>(task: Promise<T>, signal?: AbortSignal, timeoutMs = 0): Prom
   });
 }
 
-/** Browser speech is immediate; neural English speech is an optional device preference. */
+function pcmRms(pcm: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const s = pcm[i]!;
+    sum += s * s;
+  }
+  return Math.min(1, Math.sqrt(sum / Math.max(1, pcm.length)) * 2.5);
+}
+
+interface SegmentQueue {
+  readonly done: boolean;
+  readonly aborted: boolean;
+  shift(): string | undefined;
+  drainRemaining(): string[];
+  waitNext(): Promise<void>;
+  cancel(): void;
+}
+
+/** Browser speech is immediate; neural English speech is an optional device preference with one unified streaming playback core. */
 export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePreferencesApi,
   moduleLoader: (url: string) => Promise<typeof import("phonon-tts")> = url => import(/* @vite-ignore */ url),
   mediaOptions?: SpeechMediaSessionOptions): SpeechOutput {
@@ -30,6 +52,7 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
   let model: PhononTTS | null = null;
   let loading: Promise<PhononTTS> | null = null;
   let context: AudioContext | null = null;
+  let masterGain: GainNode | null = null;
   let generation: AbortController | null = null;
   let queue = Promise.resolve();
   let epoch = 0;
@@ -38,6 +61,20 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
   const sources = new Set<AudioBufferSourceNode>();
   const browserUtterances = new Set<SpeechSynthesisUtterance>();
   let neuralSpeaking = false;
+  let ducked = false;
+  let liveOutputLevel = 0;
+  let activeCancel: (() => void) | null = null;
+  let recentSpokenBuf = "";
+
+  const recordSpoken = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    recentSpokenBuf = recentSpokenBuf ? `${recentSpokenBuf} ${trimmed}` : trimmed;
+    if (recentSpokenBuf.length > RECENT_SPOKEN_MAX_CHARS) {
+      recentSpokenBuf = recentSpokenBuf.slice(-RECENT_SPOKEN_MAX_CHARS);
+    }
+  };
+
   const language = () => prefs().language || navigator.language || "en-US";
   const report = (state: SpeechStatus["state"], message: string) => {
     status = { enabled, state, message };
@@ -73,14 +110,45 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
       } catch { /* ignore */ }
     }
   };
-  const emitSpeaking = (speaking: boolean, completed = false) => {
+  const emitSpeaking = (speaking: boolean, completed = false, interrupted = false) => {
     syncMediaSession(speaking);
-    bus.emit("tts_speaking", { speaking, completed });
+    if (!speaking) {
+      liveOutputLevel = 0;
+      ducked = false;
+    }
+    bus.emit("tts_speaking", { speaking, completed, interrupted, ducked });
   };
   const audioContext = () => {
-    if (!context || context.state === "closed") context = new AudioContext({ sampleRate: 24000 });
+    if (!context || context.state === "closed") {
+      context = new AudioContext({ sampleRate: 24000 });
+      masterGain = typeof context.createGain === "function" ? context.createGain() : null;
+      if (masterGain) {
+        masterGain.gain.value = ducked ? DUCK_GAIN : 1;
+        masterGain.connect(context.destination);
+      }
+    }
     return context;
   };
+  const destinationNode = (ctx: AudioContext): AudioNode => masterGain ?? ctx.destination;
+
+  const setDucking = (nextDucked: boolean) => {
+    if (disposed || ducked === nextDucked) return;
+    ducked = nextDucked;
+    if (context && masterGain && context.state === "running") {
+      try {
+        const now = context.currentTime;
+        const target = nextDucked ? DUCK_GAIN : 1;
+        const duration = nextDucked ? 0.035 : 0.12;
+        masterGain.gain.cancelScheduledValues(now);
+        masterGain.gain.setValueAtTime(masterGain.gain.value, now);
+        masterGain.gain.linearRampToValueAtTime(target, now + duration);
+      } catch {
+        try { masterGain.gain.value = nextDucked ? DUCK_GAIN : 1; } catch { /* ignore */ }
+      }
+    }
+    bus.emit("tts_duck", { ducked });
+  };
+
   // Resume synchronously in a gesture, before model downloads or asynchronous synthesis.
   const unlock = () => {
     if (disposed || !enabled || prefs().audio === false) return;
@@ -105,8 +173,9 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
       }
       const { PhononTTS } = await moduleLoader(url);
       if (token !== loadEpoch || !enabled) throw new Error("Voice setup cancelled");
+      const threads = typeof crossOriginIsolated === "boolean" && crossOriginIsolated ? "auto" : 1;
       const loaded = await PhononTTS.load({
-        lang: "en", model: NEURAL_MODEL, device: "auto", quant: "q8", threads: 1,
+        lang: "en", model: NEURAL_MODEL, device: "auto", quant: "q8", threads,
         onProgress: p => {
           if (token !== loadEpoch) return;
           const size = p.total ? ` of ${(p.total / 1e6).toFixed(1)} MB` : " MB";
@@ -140,53 +209,213 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
     return pending;
   };
 
-  const stop = () => {
+  const stopInternal = (interrupted: boolean) => {
     const wasSpeaking = neuralSpeaking || browserUtterances.size > 0;
     ++epoch;
     neuralSpeaking = false;
+    liveOutputLevel = 0;
+    ducked = false;
     browserUtterances.clear();
+    const cancel = activeCancel;
+    activeCancel = null;
+    cancel?.();
     generation?.abort();
     generation = null;
-    for (const source of sources) { try { source.stop(); } catch { /* already ended */ } }
+
+    const activeSources = [...sources];
     sources.clear();
+    if (interrupted && activeSources.length > 0 && context && masterGain && context.state === "running") {
+      // Smooth 18 ms anti-click fade before stopping scheduled audio sources.
+      try {
+        const now = context.currentTime;
+        masterGain.gain.cancelScheduledValues(now);
+        masterGain.gain.setValueAtTime(masterGain.gain.value, now);
+        masterGain.gain.linearRampToValueAtTime(0.0001, now + 0.018);
+        const gainRef = masterGain;
+        const ctxRef = context;
+        setTimeout(() => {
+          for (const source of activeSources) { try { source.stop(); source.disconnect(); } catch { /* already ended */ } }
+          if (ctxRef === context && gainRef === masterGain && ctxRef.state === "running" && !ducked) {
+            try {
+              const t = ctxRef.currentTime;
+              gainRef.gain.cancelScheduledValues(t);
+              gainRef.gain.setValueAtTime(1, t);
+            } catch { /* ignore */ }
+          }
+        }, 20);
+      } catch {
+        for (const source of activeSources) { try { source.stop(); source.disconnect(); } catch { /* already ended */ } }
+      }
+    } else {
+      for (const source of activeSources) { try { source.stop(); source.disconnect(); } catch { /* already ended */ } }
+      if (context && masterGain && context.state === "running") {
+        try {
+          const t = context.currentTime;
+          masterGain.gain.cancelScheduledValues(t);
+          masterGain.gain.setValueAtTime(1, t);
+        } catch { /* ignore */ }
+      }
+    }
     try { window.speechSynthesis?.cancel(); } catch { /* unavailable */ }
-    if (wasSpeaking) emitSpeaking(false);
+    if (wasSpeaking) emitSpeaking(false, false, interrupted);
     else syncMediaSession(false);
   };
-  const browserSpeak = (text: string) => {
+
+  const stop = () => stopInternal(false);
+  const interrupt = () => stopInternal(true);
+
+  const browserSpeak = (text: string, options?: { deferComplete?: () => boolean; onDone?: (completed: boolean) => void }) => {
     try {
-      if (prefs().audio === false || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
-      // Chromium can leave speechSynthesis in a paused queue state; resume before queuing.
+      if (prefs().audio === false || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") {
+        options?.onDone?.(false);
+        return;
+      }
       try { if (window.speechSynthesis.paused) window.speechSynthesis.resume(); } catch { /* ignore */ }
+      recordSpoken(text);
       const utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = language();
       const token = epoch;
       browserUtterances.add(utterance);
-      utterance.onstart = () => { if (token === epoch && browserUtterances.has(utterance)) emitSpeaking(true); };
+      utterance.onstart = () => {
+        if (token === epoch && browserUtterances.has(utterance)) {
+          liveOutputLevel = 0.35;
+          emitSpeaking(true);
+        }
+      };
       const finish = (completed: boolean) => {
         if (token !== epoch || !browserUtterances.delete(utterance)) return;
-        if (browserUtterances.size === 0 && !neuralSpeaking) emitSpeaking(false, completed);
+        options?.onDone?.(completed);
+        if (browserUtterances.size === 0 && !neuralSpeaking && !options?.deferComplete?.()) {
+          emitSpeaking(false, completed);
+        }
       };
       utterance.onend = () => finish(true);
       utterance.onerror = () => finish(false);
+      liveOutputLevel = 0.35;
       emitSpeaking(true);
       window.speechSynthesis.speak(utterance);
-    } catch { browserUtterances.clear(); emitSpeaking(false); /* the transcript still contains the reply */ }
+    } catch {
+      browserUtterances.clear();
+      options?.onDone?.(false);
+      emitSpeaking(false);
+    }
   };
-  const play = async (text: string, token: number) => {
-    let played = false, completed = false;
-    const active = () => token === epoch && prefs().audio !== false;
+
+  const drainBrowserStream = async (segments: SegmentQueue, active: () => boolean) => {
+    let streamOpen = true;
+    let spokeAny = false;
+    let lastCompleted = true;
+    try {
+      while (active()) {
+        for (let seg = segments.shift(); seg !== undefined && active(); seg = segments.shift()) {
+          spokeAny = true;
+          browserSpeak(seg, {
+            deferComplete: () => streamOpen,
+            onDone: ok => { if (!ok) lastCompleted = false; },
+          });
+        }
+        if (segments.done) break;
+        await segments.waitNext();
+      }
+    } finally {
+      streamOpen = false;
+      if (active() && spokeAny && browserUtterances.size === 0 && !neuralSpeaking) {
+        emitSpeaking(false, lastCompleted);
+      }
+    }
+  };
+
+  /** Schedule one PhononTTS text segment onto `ctx` using a shared monotonic `cursor.at` for gapless streaming. */
+  const synthesizeNeuralSegment = async (
+    tts: PhononTTS,
+    ctx: AudioContext,
+    text: string,
+    abort: AbortController,
+    active: () => boolean,
+    cursor: { at: number; played: boolean },
+  ): Promise<void> => {
+    recordSpoken(text);
+    const stream = tts.stream(text, { signal: abort.signal });
+    const iterator = stream[Symbol.asyncIterator]();
+    let streamAborted = false;
+    try {
+      for (;;) {
+        const item = await waitFor(iterator.next(), abort.signal, 30_000);
+        if (item.done) break;
+        const pcm = item.value;
+        if (!active()) break;
+        // Limit scheduled audio lookahead so Stop and user speech barge-in interrupt promptly.
+        while (cursor.at - ctx.currentTime > MAX_LOOKAHEAD_SEC && active() && ctx.state === "running") await pause(25);
+        if (!active()) break;
+        if (ctx.state !== "running") throw new Error("Audio playback paused");
+        const buffer = ctx.createBuffer(1, pcm.length, tts.sampleRate);
+        buffer.copyToChannel(new Float32Array(pcm), 0);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(destinationNode(ctx));
+        sources.add(source);
+        const chunkLevel = pcmRms(pcm);
+        source.onended = () => {
+          sources.delete(source);
+          source.disconnect();
+          if (sources.size === 0) liveOutputLevel = 0;
+        };
+        cursor.at = Math.max(cursor.at, ctx.currentTime + .02);
+        source.start(cursor.at);
+        liveOutputLevel = chunkLevel;
+        if (!neuralSpeaking) { neuralSpeaking = true; emitSpeaking(true); }
+        cursor.at += buffer.duration;
+        cursor.played = true;
+      }
+    } catch (err) {
+      streamAborted = true;
+      throw err;
+    } finally {
+      if (streamAborted || !active()) abort.abort();
+      try { await waitFor(stream.done.catch(() => {}), undefined, 1000); }
+      catch {
+        tts.dispose();
+        if (model === tts) {
+          model = null;
+          if (enabled) report("idle", "Neural voice stopped. It will reload from cache for the next reply.");
+        }
+      }
+      void iterator.return?.().catch(() => {});
+    }
+  };
+
+  const canUseNeuralNow = (): boolean =>
+    enabled && /^en(?:-|$)/i.test(language()) && status.state !== "error";
+
+  /**
+   * Single unified playback engine shared by both `speak(text)` and `beginStream()`.
+   * Uses PhononTTS on a continuous gapless AudioContext timeline when prepared, with
+   * automatic browser SpeechSynthesis streaming fallback when neural isn't ready/available.
+   */
+  const runPlaybackSession = async (segments: SegmentQueue, token: number) => {
+    const active = () => !segments.aborted && !disposed && token === epoch && prefs().audio !== false;
     if (!active()) return;
-    if (!enabled || !/^en(?:-|$)/i.test(language()) || status.state === "error") { browserSpeak(text); return; }
-    if (!model && window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined") {
-      // Do not make a live conversation wait for a model download. This reply is
-      // spoken once now; the prepared model is used only for future replies.
-      void load().catch(() => {});
-      browserSpeak(text);
+    activeCancel = segments.cancel;
+    const hasBrowserFallback = Boolean(window.speechSynthesis && typeof SpeechSynthesisUtterance !== "undefined");
+
+    if (!canUseNeuralNow()) {
+      try { await drainBrowserStream(segments, active); }
+      finally { if (activeCancel === segments.cancel) activeCancel = null; }
       return;
     }
+    if (!model && hasBrowserFallback) {
+      // Do not delay a live conversation while the neural model downloads; warm it in background for future replies.
+      void load().catch(() => {});
+      try { await drainBrowserStream(segments, active); }
+      finally { if (activeCancel === segments.cancel) activeCancel = null; }
+      return;
+    }
+
     const abort = new AbortController();
     generation = abort;
+    let completed = false;
+    const cursor = { at: 0, played: false };
+    let currentSeg: string | null = null;
     try {
       const tts = await waitFor(load(), abort.signal);
       if (!active()) return;
@@ -194,62 +423,51 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
       if (ctx.state !== "running") await Promise.race([ctx.resume().catch(() => {}), pause(3000)]);
       if (!active()) return;
       if (ctx.state !== "running") {
-        // Autoplay permission is independent of the model: keep it ready for the
-        // next reply after a tap rather than permanently switching to browser TTS.
+        // Autoplay permission is independent of the model: keep it ready for the next reply after a tap.
         report("ready", "Neural voice is ready. Tap the page to allow audio; using the browser voice for this reply.");
-        browserSpeak(text);
+        await drainBrowserStream(segments, active);
         return;
       }
-      const stream = tts.stream(text, { signal: abort.signal });
-      const iterator = stream[Symbol.asyncIterator]();
-      let at = ctx.currentTime + .04;
-      try {
-        for (;;) {
-          const item = await waitFor(iterator.next(), abort.signal, 30_000);
-          if (item.done) break;
-          const pcm = item.value;
-          if (!active()) break;
-          // Limit scheduled audio so Stop and new user input interrupt promptly.
-          while (at - ctx.currentTime > 1 && active() && ctx.state === "running") await pause(25);
-          if (!active()) break;
-          if (ctx.state !== "running") throw new Error("Audio playback paused");
-          const buffer = ctx.createBuffer(1, pcm.length, tts.sampleRate);
-          buffer.copyToChannel(new Float32Array(pcm), 0);
-          const source = ctx.createBufferSource();
-          source.buffer = buffer;
-          source.connect(ctx.destination);
-          sources.add(source);
-          source.onended = () => { sources.delete(source); source.disconnect(); };
-          at = Math.max(at, ctx.currentTime + .02);
-          source.start(at);
-          if (!neuralSpeaking) { neuralSpeaking = true; emitSpeaking(true); }
-          at += buffer.duration;
-          played = true;
+      if (masterGain && !ducked) {
+        try {
+          const t = ctx.currentTime;
+          masterGain.gain.cancelScheduledValues(t);
+          masterGain.gain.setValueAtTime(1, t);
+        } catch { /* ignore */ }
+      }
+      cursor.at = ctx.currentTime + .03;
+
+      let sawSegment = false;
+      while (active()) {
+        const seg = segments.shift();
+        if (seg !== undefined) {
+          sawSegment = true;
+          currentSeg = seg;
+          await synthesizeNeuralSegment(tts, ctx, seg, abort, active, cursor);
+          currentSeg = null;
+          continue;
         }
-        if (active() && !played) throw new Error("No neural audio was produced");
-        while (active() && ctx.currentTime < at && ctx.state === "running") await pause(25);
-        completed = active() && played && ctx.currentTime >= at;
-      } finally {
-        abort.abort();
-        // Keep the queue ordered until cancellation settles. An unresponsive
-        // worker is discarded, so a fresh reply can start with a fresh model.
-        try { await waitFor(stream.done.catch(() => {}), undefined, 1000); }
-        catch {
-          tts.dispose();
-          if (model === tts) {
-            model = null;
-            if (enabled) report("idle", "Neural voice stopped. It will reload from cache for the next reply.");
-          }
-        }
-        void iterator.return?.().catch(() => {});
+        if (segments.done) break;
+        await segments.waitNext();
+      }
+      if (active() && sawSegment && !cursor.played) throw new Error("No neural audio was produced");
+      if (active() && cursor.played) {
+        while (active() && ctx.currentTime < cursor.at && ctx.state === "running") await pause(25);
+        completed = active() && ctx.currentTime >= cursor.at;
       }
     } catch {
       if (!active()) return;
-      model?.dispose(); model = null;
+      model?.dispose();
+      model = null;
       report("error", "Neural voice is unavailable. Using the browser voice; tap Try neural voice to retry.");
-      // Do not repeat a partially played reply in a second voice.
-      if (!played) browserSpeak(text);
+      // Never repeat a partially played reply in a second voice.
+      if (!cursor.played) {
+        const rest = [currentSeg, ...segments.drainRemaining()].filter((s): s is string => Boolean(s));
+        for (const seg of rest) browserSpeak(seg);
+      }
     } finally {
+      abort.abort();
+      if (activeCancel === segments.cancel) activeCancel = null;
       if (generation === abort) {
         const was = neuralSpeaking;
         neuralSpeaking = false;
@@ -258,9 +476,80 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
       }
     }
   };
+
+  const beginStream = (): SpeechOutputStream => {
+    const chunker = new SpeechTextChunker();
+    const pending: string[] = [];
+    let ended = false;
+    let aborted = false;
+    let started = false;
+    let wakeResolver: (() => void) | null = null;
+    const token = epoch;
+
+    const wake = () => { const r = wakeResolver; wakeResolver = null; r?.(); };
+    const cancel = () => {
+      if (aborted) return;
+      aborted = true;
+      ended = true;
+      pending.length = 0;
+      wake();
+    };
+    const segQueue: SegmentQueue = {
+      get done() { return ended; },
+      get aborted() { return aborted; },
+      shift: () => pending.shift(),
+      drainRemaining: () => pending.splice(0),
+      waitNext: () => new Promise(resolve => {
+        if (pending.length > 0 || ended || aborted || token !== epoch || disposed) { resolve(); return; }
+        wakeResolver = resolve;
+      }),
+      cancel,
+    };
+
+    const ensureStarted = () => {
+      if (started || aborted || disposed || prefs().audio === false) return;
+      started = true;
+      queue = queue.then(() => runPlaybackSession(segQueue, token)).catch(() => {});
+    };
+
+    const enqueue = (chunks: string[]) => {
+      if (aborted || disposed || prefs().audio === false || chunks.length === 0) return;
+      pending.push(...chunks);
+      ensureStarted();
+      wake();
+    };
+
+    return {
+      get active() { return !aborted && !ended && !disposed && token === epoch; },
+      get spokenText() { return chunker.spokenText; },
+      push(delta: string) {
+        if (aborted || ended || disposed || !delta) return;
+        enqueue(chunker.pushDelta(delta));
+      },
+      update(fullText: string) {
+        if (aborted || ended || disposed || !fullText) return;
+        enqueue(chunker.updateFullText(fullText));
+      },
+      end() {
+        if (ended || aborted) return;
+        const tail = chunker.finish();
+        if (tail.length > 0) pending.push(...tail);
+        ended = true;
+        if (pending.length > 0) ensureStarted();
+        wake();
+      },
+      abort() {
+        cancel();
+        if (token === epoch) interrupt();
+      },
+    };
+  };
+
   const api: SpeechOutput = {
     get status() { return { ...status }; },
     get speaking() { return neuralSpeaking || browserUtterances.size > 0 || !!window.speechSynthesis?.speaking; },
+    get outputLevel() { return liveOutputLevel; },
+    get recentSpoken() { return recentSpokenBuf; },
     async enable() {
       if (disposed) throw new Error("Speech output is disposed");
       stop(); preferences.update({ voice: "neural" }); unlock();
@@ -271,6 +560,8 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
       stop(); preferences.update({ voice: "browser" });
     },
     stop,
+    interrupt,
+    setDucking,
     dispose() {
       if (disposed) return;
       disposed = true; release(); offPreferences();
@@ -283,8 +574,19 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
       const reply = String(text).trim();
       if (!reply) return;
       const token = epoch;
-      queue = queue.then(() => play(reply, token)).catch(() => {});
+      const items = [reply];
+      let cancelled = false;
+      const single: SegmentQueue = {
+        get done() { return true; },
+        get aborted() { return cancelled; },
+        shift: () => items.shift(),
+        drainRemaining: () => items.splice(0),
+        waitNext: () => Promise.resolve(),
+        cancel: () => { cancelled = true; items.length = 0; },
+      };
+      queue = queue.then(() => runPlaybackSession(single, token)).catch(() => {});
     },
+    beginStream,
   };
   let previous = prefs();
   const offPreferences = preferences.on(next => {
@@ -303,6 +605,7 @@ export function createSpeechOutput(base: string, bus: Bus, preferences: VoicePre
     if (context) {
       const closing = context;
       context = null;
+      masterGain = null;
       void closing.close().catch(() => {});
     }
   };

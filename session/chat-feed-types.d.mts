@@ -1,6 +1,28 @@
 import type { ApplicationBackend, ApplicationOperation } from '../contract/application.ts';
 
 export type ChatAction = 'agentReaction' | 'agentDecide' | 'agentRoom';
+export type ChatInterruptReason = 'user_speech' | 'wake' | 'user_stop';
+
+export interface ChatStreamFrame {
+  readonly authorId: string;
+  readonly room: string;
+  readonly handle?: string;
+  readonly messageAuthor?: string;
+  readonly messageOperationId?: string;
+  readonly text: string;
+  readonly delta?: string;
+  readonly seq?: number;
+  readonly status?: 'streaming' | 'thinking' | 'interrupted';
+  readonly done: boolean;
+  readonly interrupted: boolean;
+  readonly atMs: number;
+}
+
+export interface ChatFeedSignals {
+  readonly available?: boolean;
+  subscribe(options: { readonly topics?: readonly string[]; readonly mode?: 'all' | 'latest'; readonly signal?: AbortSignal }): AsyncIterable<{ readonly authorId: string; readonly topic: string; readonly payload: unknown }>;
+  send(topic: string, payload: unknown, options?: { readonly ttlMs?: number; readonly signal?: AbortSignal }): Promise<unknown>;
+}
 
 /** Why a page cannot take a chat message: the command or feed query is not declared, or the page log lacks a chat topic. */
 export type ChatUnavailableReason = 'command_undeclared' | 'feed_undeclared' | 'topic_unbound';
@@ -63,6 +85,17 @@ export interface ChatFeed {
   readiness(): Promise<ChatReadiness>;
   read(): Promise<ChatFeedSnapshot | null>;
   watch(listener: (snapshot: ChatFeedSnapshot) => void, options?: { readonly signal?: AbortSignal }): { refresh(): Promise<void>; stop(): void };
+  /** Subscribe to live ephemeral `agent/stream` frames on this conversation (no-op when signals are absent). */
+  watchStreams(listener: (frame: ChatStreamFrame) => void, options?: { readonly signal?: AbortSignal }): { stop(): void };
+  /** Broadcast an ephemeral `agent/interrupt` signal so streaming agents halt generation (no-op when signals are absent). */
+  interruptStream(options?: {
+    readonly streamId?: string;
+    readonly messageAuthor?: string;
+    readonly messageOperationId?: string;
+    readonly room?: string;
+    readonly reason?: ChatInterruptReason;
+    readonly spokenChars?: number;
+  }): Promise<void>;
   send(payload: Readonly<Record<string, unknown>>, options?: { readonly operationId?: string }): Promise<ChatSendResult>;
   /** Run a reaction, a decision on an ask, or a room hush, and wait for its outcome. */
   act(name: ChatAction, input: Readonly<Record<string, unknown>>): Promise<ApplicationOperation>;

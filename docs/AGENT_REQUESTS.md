@@ -85,21 +85,24 @@ const card = announceAgentPresence(session, {
 });
 context.roster.onChange(r => card.updateCard({ isPrimary: r.is_primary }));
 
-// Stream partial replies ephemerally while working:
-await streamAgentReply(session, {
+// Stream partial replies ephemerally by default (auto-throttled + interruptible via agent/interrupt):
+import { createAgentReplyStreamer } from '@tendriller/kit/helpers/agent-requests';
+
+const streamer = createAgentReplyStreamer(session, {
   messageAuthor: msg.author,
   messageOperationId: msg.operationId,
   handle: context.agent.handle,
-  text: partialText,
+  room: msg.room,
 });
-// Commit durable agentMessage reply, then clear the stream:
-await streamAgentReply(session, {
-  messageAuthor: msg.author,
-  messageOperationId: msg.operationId,
-  handle: context.agent.handle,
-  text: '',
-  done: true,
-});
+for await (const delta of modelStream({ signal: streamer.signal })) {
+  streamer.push(delta);
+}
+if (!streamer.interrupted) {
+  // Commit durable agentMessage reply, then close the stream:
+  await streamer.finish();
+} else {
+  await streamer.abort();
+}
 ```
 
 The card and its workers (at most 8, each `{ consumerId, role, topics, state }`) are one

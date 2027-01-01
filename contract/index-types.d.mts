@@ -489,6 +489,16 @@ export interface RuntimeChatStream {
   readonly id: string;
   readonly senderHandle?: string;
   readonly text: string;
+  /** Room this stream belongs to (default "main"). */
+  readonly room?: string;
+  /** Operation ID of the user message being answered, for correlation and speech deduplication. */
+  readonly replyTo?: string;
+  /** Stream lifecycle state. */
+  readonly status?: "streaming" | "thinking" | "interrupted";
+  /** Last update timestamp (ms) for staleness expiry. */
+  readonly updatedAt?: number;
+  /** True when the user can actively stop/interrupt this stream. */
+  readonly interruptible?: boolean;
 }
 export interface RuntimeChatActivity {
   readonly id: string;
@@ -497,9 +507,26 @@ export interface RuntimeChatActivity {
   readonly text: string;
   readonly at?: number;
 }
+/** Live streaming event emitted by a chat relay (`@cloud`, `@local`) when streaming is active. */
+export interface RuntimeChatRelayStreamEvent {
+  readonly type: "start" | "delta" | "thinking" | "tool" | "done" | "interrupted" | "error";
+  readonly delta?: string;
+  readonly text?: string;
+  readonly tool?: string;
+  readonly status?: string;
+}
 /** An agent reached through a person's browser (@cloud, @local); its answer is posted as a relay. */
 export interface RuntimeChatRelay {
-  request(input: { readonly requestId: string; readonly text: string }): Promise<{ readonly answer: string; readonly file?: { readonly name: string; readonly content: string } }>;
+  request(input: {
+    readonly requestId: string;
+    readonly text: string;
+    /** Request live token streaming (default true when supported by the relay). */
+    readonly stream?: boolean;
+    /** AbortSignal to cancel generation on user speech barge-in or Stop. */
+    readonly signal?: AbortSignal;
+    /** Receives live streaming updates as tokens/tool events arrive. */
+    readonly onEvent?: (event: RuntimeChatRelayStreamEvent) => void;
+  }): Promise<{ readonly answer: string; readonly file?: { readonly name: string; readonly content: string }; readonly interrupted?: boolean }>;
 }
 /** How a page presents its conversation and what the chat can do beyond messages. */
 export interface RuntimeChatOptions {
@@ -554,6 +581,11 @@ export interface RuntimeChatSnapshot {
   readonly composerNotice?: RuntimeChatComposerNotice;
   readonly group: RuntimeChatGroup;
 }
+export type RuntimeChatInterruptReason = "user_speech" | "wake" | "user_stop";
+export interface RuntimeChatInterruptRequest {
+  readonly streamId?: string;
+  readonly reason: RuntimeChatInterruptReason;
+}
 /**
  * The page's one conversation (the agent pipe: `agentMessage`, `agentFeed` and the commands beside
  * them), shown by the runtime's chat. A page configures it; messages only come from the conversation.
@@ -575,6 +607,10 @@ export interface RuntimeChat {
   onOpenRequest(listener: (open: boolean) => void): () => void;
   open(): void;
   close(): void;
+  /** Interrupt an active streaming reply (or all streams when `streamId` is omitted) and any spoken output. */
+  interrupt?(streamId?: string, reason?: RuntimeChatInterruptReason): void;
+  /** Observe interrupt requests issued through `chat.interrupt()`. */
+  onInterruptRequest?(listener: (request: RuntimeChatInterruptRequest) => void): () => void;
 }
 /** A Page options dialog `RuntimeHostUi.openPageOptions` can open directly. */
 export type RuntimePageOptionsSection = "share" | "agents" | "voice" | "sync" | "app" | "diagnostics";

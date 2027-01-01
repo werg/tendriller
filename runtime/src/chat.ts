@@ -3,6 +3,8 @@ import type {
   RuntimeChat,
   RuntimeChatActivity,
   RuntimeChatEmbed,
+  RuntimeChatInterruptReason,
+  RuntimeChatInterruptRequest,
   RuntimeChatMountOptions,
   RuntimeChatGroup,
   RuntimeChatMessage,
@@ -82,6 +84,7 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
 
   const listeners = new Set<(snap: RuntimeChatSnapshot) => void>();
   const openListeners = new Set<(open: boolean) => void>();
+  const interruptListeners = new Set<(req: RuntimeChatInterruptRequest) => void>();
 
   const group = (): RuntimeChatGroup => Object.freeze({
     replies: true,
@@ -155,7 +158,9 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
       emit();
     },
     setStreams(next) {
-      streams = next.filter(s => s.text && s.text.trim()).map(s => Object.freeze({ ...s }));
+      streams = next
+        .filter(s => (s.text && s.text.trim()) || s.status === "thinking" || s.status === "interrupted")
+        .map(s => Object.freeze({ ...s }));
       emit();
     },
     setActivity(items) {
@@ -248,6 +253,14 @@ export function createChatStore(cfg: TendrilConfig): ChatStore {
     },
     close() {
       for (const l of openListeners) { try { l(false); } catch { /* ignore */ } }
+    },
+    onInterruptRequest(listener: (req: RuntimeChatInterruptRequest) => void) {
+      interruptListeners.add(listener);
+      return () => { interruptListeners.delete(listener); };
+    },
+    interrupt(streamId?: string, reason: RuntimeChatInterruptReason = "user_stop") {
+      const req: RuntimeChatInterruptRequest = Object.freeze({ ...(streamId ? { streamId } : {}), reason });
+      for (const l of interruptListeners) { try { l(req); } catch { /* ignore */ } }
     },
   });
   views.set(api, view);

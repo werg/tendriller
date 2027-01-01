@@ -58,6 +58,7 @@ export interface CloudAgentInvokePayload {
   readonly senderLabel?: string;
   readonly attachments: readonly CloudAgentAttachmentTarget[];
   readonly postReplyToChat?: boolean;
+  readonly stream?: boolean;
 }
 
 export interface CloudAgentToolCallSummary {
@@ -209,7 +210,7 @@ export class CloudAgent extends DurableObject<Env> {
           settings: () => ({
             toolExecution: "sequential",
             retry: { enabled: true, maxRetries: 2, baseDelayMs: 500, maxAgentDelayMs: 5_000 },
-            progress: { partialIntervalMs: 1_000, outputIntervalMs: 1_000, persistWithinMs: 2_000 },
+            progress: { partialIntervalMs: 120, outputIntervalMs: 250, persistWithinMs: 2_000 },
             afterFailedRun: "keep",
           }),
           onWake: wake => this.scheduleWake(wake),
@@ -346,14 +347,16 @@ export class CloudAgent extends DurableObject<Env> {
       ? `[${payload.senderLabel} on tendril ${toolCtx.activePageId} #${toolCtx.room}]\n${payload.prompt.trim()}`
       : payload.prompt.trim();
 
-    const ac = new AbortController();
-    const timer = setTimeout(() => ac.abort(new Error("Cloud agent turn timed out.")), MAX_INVOKE_TIMEOUT_MS);
-    const turnCtx = withAbortSignal(
-      req.signal ? AbortSignal.any([req.signal, ac.signal]) : ac.signal,
-      BACKGROUND_CONTEXT,
-    );
+    const provider = payload.provider;
+    const modelId = payload.modelId;
+    const handle = payload.handle;
+    const wantsStream = payload.stream === true || (req.headers.get("accept") ?? "").includes("text/event-stream");
 
-    try {
+    /** Single canonical turn runner shared by both SSE streaming and JSON responses. */
+    const runTurn = async (
+      turnCtx: ReturnType<typeof withAbortSignal>,
+      onSubmitted?: (info: { conversationId: string; submissionId: string }) => void,
+    ): Promise<CloudAgentInvokeResult> => {
       const submission = await conv.submit(
         {
           type: "input",
@@ -363,9 +366,9 @@ export class CloudAgent extends DurableObject<Env> {
         },
         turnCtx,
       );
+      onSubmitted?.({ conversationId: String(conv.id), submissionId: String(submission.id) });
       const settled = await submission.wait(turnCtx);
 
-      // Read entries produced after `beforeLastId` to extract final reply, tool calls & usage.
       const afterPage = await conv.entries(
         { order: "ascending", ...(beforeLastId !== undefined ? { minEntryId: beforeLastId } : {}) },
         200,
@@ -403,7 +406,7 @@ export class CloudAgent extends DurableObject<Env> {
         }
       }
 
-      const result: CloudAgentInvokeResult = {
+      return {
         ok: settled.status === "done",
         conversationId: String(conv.id),
         submissionId: String(submission.id),
@@ -412,15 +415,141 @@ export class CloudAgent extends DurableObject<Env> {
         reply,
         toolCalls: summary.toolCalls,
         usage: summary.usage,
-        provider: payload.provider,
-        modelId: payload.modelId,
-        handle: payload.handle,
+        provider,
+        modelId,
+        handle,
         ...(postedToChat ? { postedToChat: true } : {}),
       };
-      return json(result);
-    } finally {
-      clearTimeout(timer);
+    };
+
+    if (!wantsStream) {
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(new Error("Cloud agent turn timed out.")), MAX_INVOKE_TIMEOUT_MS);
+      const turnCtx = withAbortSignal(
+        req.signal ? AbortSignal.any([req.signal, ac.signal]) : ac.signal,
+        BACKGROUND_CONTEXT,
+      );
+      try {
+        return json(await runTurn(turnCtx));
+      } finally {
+        clearTimeout(timer);
+      }
     }
+
+    const encoder = new TextEncoder();
+    const sseFrame = (event: string, data: unknown) =>
+      encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+
+    const bodyStream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        const ac = new AbortController();
+        const timer = setTimeout(() => ac.abort(new Error("Cloud agent turn timed out.")), MAX_INVOKE_TIMEOUT_MS);
+        const turnCtx = withAbortSignal(
+          req.signal ? AbortSignal.any([req.signal, ac.signal]) : ac.signal,
+          BACKGROUND_CONTEXT,
+        );
+        let emittedText = "";
+        let emittedThinking = "";
+        let lastToolSignature = "";
+        let seq = 0;
+        let closed = false;
+        let observation: { detach(): void } | null = null;
+        const safeEnqueue = (event: string, data: unknown) => {
+          if (closed) return;
+          try { controller.enqueue(sseFrame(event, data)); } catch { closed = true; }
+        };
+        const onClientAbort = () => {
+          void conv.abort(BACKGROUND_CONTEXT).catch(() => {});
+        };
+        req.signal?.addEventListener("abort", onClientAbort, { once: true });
+
+        try {
+          observation = await harness.observeConversation(conv.id, {
+            advance(call) {
+              if (!("value" in call) || !call.value) return;
+              const live = call.value.docs["pi.live"] as {
+                generation?: { message?: AssistantMessage };
+                tools?: Array<{ name?: string; status?: string }>;
+              } | undefined;
+              if (!live) return;
+              if (Array.isArray(live.tools) && live.tools.length > 0) {
+                const running = live.tools.find(t => t.status === "running") ?? live.tools[live.tools.length - 1];
+                const sig = `${running?.name ?? ""}:${running?.status ?? ""}`;
+                if (running?.name && sig !== lastToolSignature) {
+                  lastToolSignature = sig;
+                  safeEnqueue("tool", { tool: running.name, status: running.status ?? "running" });
+                }
+              }
+              const partialMsg = live.generation?.message;
+              if (!partialMsg || !Array.isArray(partialMsg.content)) return;
+              let fullThink = "";
+              let fullText = "";
+              for (const block of partialMsg.content) {
+                if (block.type === "thinking" && typeof block.thinking === "string") fullThink += block.thinking;
+                else if (block.type === "text" && typeof block.text === "string") fullText += block.text;
+              }
+              if (fullThink.length > emittedThinking.length && fullThink.startsWith(emittedThinking)) {
+                const delta = fullThink.slice(emittedThinking.length);
+                emittedThinking = fullThink;
+                safeEnqueue("thinking", { delta, text: fullThink });
+              }
+              if (fullText.length > emittedText.length) {
+                const delta = fullText.startsWith(emittedText) ? fullText.slice(emittedText.length) : fullText;
+                emittedText = fullText;
+                safeEnqueue("delta", { delta, text: fullText, seq: ++seq });
+              }
+            },
+            end() { /* conversation watch ended */ },
+          }, BACKGROUND_CONTEXT);
+
+          const result = await runTurn(turnCtx, ({ conversationId, submissionId }) => {
+            safeEnqueue("start", { conversationId, submissionId, handle, provider, modelId });
+          });
+
+          if (result.reply && result.reply.length > emittedText.length) {
+            const delta = result.reply.startsWith(emittedText) ? result.reply.slice(emittedText.length) : result.reply;
+            emittedText = result.reply;
+            safeEnqueue("delta", { delta, text: result.reply, seq: ++seq });
+          }
+
+          safeEnqueue("done", {
+            ...result,
+            ...(payload.requestId ? { requestId: payload.requestId } : {}),
+            model: result.modelId,
+            answer: result.reply,
+          });
+        } catch (err) {
+          if (req.signal?.aborted) {
+            safeEnqueue("interrupted", { text: emittedText, reason: "client_aborted" });
+          } else {
+            safeEnqueue("error", {
+              code: err instanceof HttpError ? err.code : "cloud_agent_failed",
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+        } finally {
+          req.signal?.removeEventListener("abort", onClientAbort);
+          observation?.detach();
+          clearTimeout(timer);
+          if (!closed) {
+            closed = true;
+            try { controller.close(); } catch { /* already closed */ }
+          }
+        }
+      },
+      cancel() {
+        void conv.abort(BACKGROUND_CONTEXT).catch(() => {});
+      },
+    });
+
+    return new Response(bodyStream, {
+      status: 200,
+      headers: {
+        "Content-Type": "text/event-stream; charset=utf-8",
+        "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no",
+      },
+    });
   }
 
   private async handleHistory(url: URL): Promise<Response> {

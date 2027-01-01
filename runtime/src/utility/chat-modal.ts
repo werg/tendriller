@@ -15,6 +15,7 @@ import { relayedAnswer, directedRequest, RELAY_LABELS } from "../../../session/c
 import type { ChatFeed, ChatFeedSnapshot, ChatReadiness } from "../../../session/chat-feed.ts";
 import { btn, clearChildren, el, handleColor, iconEl, setData } from "./dom";
 import { addressedDraft, roomThreads, codeBlock, renderRoomText, roomAgentTarget, roomCopy, roomDay, roomExcerpt, roomReactions } from "./group-chat";
+import { ChatStreamController } from "./chat-streams";
 
 type VoiceModule = typeof import("../voice/index");
 type VoiceAdapter = ReturnType<VoiceModule["createVoice"]>;
@@ -128,7 +129,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     removeItem: (k: string) => sessionStorage.removeItem(k),
   };
   let chatFeed: ChatFeed | null = null;
-  const feedFor = (): ChatFeed => chatFeed ??= createChatFeed(api.application.backend, { storage: pendingStorage, key: pendingSendKey });
+  const feedFor = (): ChatFeed => chatFeed ??= createChatFeed(api.application.backend, {
+    storage: pendingStorage,
+    key: pendingSendKey,
+    signals: api.signals,
+  });
   let feedWatch: { refresh(): Promise<void>; stop(): void } | null = null;
 
   // Whether the page can take a message at all, known before anyone types: it must declare the `agentMessage`
@@ -216,6 +221,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let autoSendVoice = true;
   let autoSpeak = false;
   let handsFreeLoop = false;
+  let bargeInEnabled = true;
   let voiceOutputEngine: "browser" | "neural" = "browser";
   let asrEngine: AsrEngineId = "auto";
   let wakeModelId = "hey_jarvis";
@@ -229,6 +235,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       if (typeof parsed.autoSendVoice === "boolean") autoSendVoice = parsed.autoSendVoice;
       if (typeof parsed.autoSpeak === "boolean") autoSpeak = parsed.autoSpeak;
       if (typeof parsed.handsFreeLoop === "boolean") handsFreeLoop = parsed.handsFreeLoop;
+      if (typeof parsed.bargeInEnabled === "boolean") bargeInEnabled = parsed.bargeInEnabled;
       if (parsed.voiceOutputEngine === "browser" || parsed.voiceOutputEngine === "neural") voiceOutputEngine = parsed.voiceOutputEngine;
       if (parsed.asrEngine === "auto" || parsed.asrEngine === "tinyasr" || parsed.asrEngine === "whistle" || parsed.asrEngine === "browser-local") asrEngine = parsed.asrEngine;
       if (typeof parsed.wakeModelId === "string" && parsed.wakeModelId.trim()) wakeModelId = parsed.wakeModelId.trim();
@@ -239,7 +246,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   } catch { /* ignore */ }
   const saveVoicePrefs = () => {
     try {
-      localStorage.setItem(prefsKey, JSON.stringify({ autoSendVoice, autoSpeak, handsFreeLoop, voiceOutputEngine, asrEngine, wakeModelId, wakePhrase, wakeMode, speechLang }));
+      localStorage.setItem(prefsKey, JSON.stringify({ autoSendVoice, autoSpeak, handsFreeLoop, bargeInEnabled, voiceOutputEngine, asrEngine, wakeModelId, wakePhrase, wakeMode, speechLang }));
     } catch { /* ignore */ }
   };
 
@@ -277,6 +284,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let outputState: "idle" | "loading" | "ready" | "error" | "speaking" = "idle";
   let outputDetail = "";
   let speaking = false;
+  let outputDucked = false;
   let audioLevel = 0;
   let holdRecordingActive = false;
   let micHolding = false;
@@ -284,9 +292,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let keepWakeAfterSpeech = false;
   let wakeRearmTimer: ReturnType<typeof setTimeout> | null = null;
   let handsFreeTimer: ReturnType<typeof setTimeout> | null = null;
-  const speechQueue: string[] = [];
   const spokenIds = new Set<string>();
-  let pumpingSpeech = false;
 
   // Staged image attachments + lazy P2P ObjectURL cache (all revoked on dispose)
   interface PendingImage {
@@ -316,7 +322,6 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   // Auto-wired Chronolog session state (used when api.application is available & no custom chat provider registered)
   let sessionMessages: RuntimeChatMessage[] = [];
   let sessionActivity: RuntimeChatActivity[] = [];
-  let sessionStreams: RuntimeChatStream[] = [];
   const optimistic = new Map<string, RuntimeChatMessage>();
   const ownOperationIds = new Set<string>();
   let sessionAbort: AbortController | null = null;
@@ -442,7 +447,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     return merged;
   };
 
-  const effectiveStreams = (): readonly RuntimeChatStream[] => chatSnap()?.streams ?? sessionStreams;
+  const effectiveStreams = (): readonly RuntimeChatStream[] => chatSnap()?.streams ?? chatStreams.snapshot();
   const effectiveActivity = (): readonly RuntimeChatActivity[] => chatSnap()?.activity ?? sessionActivity;
   const unreadCount = () => chatSnap()?.unreadCount ?? 0;
 
@@ -641,6 +646,13 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   handsFreeCheck.type = "checkbox"; handsFreeCheck.checked = handsFreeLoop;
   handsFreeWrap.append(handsFreeCopy, handsFreeCheck);
 
+  const bargeInWrap = el("label", undefined, "switch-row");
+  const bargeInCopy = el("div", undefined, "switch-copy");
+  bargeInCopy.append(el("strong", "Interrupt with speech"), el("span", "Speak naturally to stop and steer streaming replies"));
+  const bargeInCheck = el("input", undefined, "switch-input");
+  bargeInCheck.type = "checkbox"; bargeInCheck.checked = bargeInEnabled;
+  bargeInWrap.append(bargeInCopy, bargeInCheck);
+
   const langAndTts = el("div", undefined, "quick-grid");
   const langField = el("div", undefined, "field");
   langField.append(el("label", "Speech language"));
@@ -740,7 +752,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   wakeActions.append(wakeToggleBtn, fullVoiceBtn);
   wakeBox.append(wakeTop, el("p", "Listens locally while this page is visible. Ambient audio stays on this device.", "muted"), wakeFields, wakeActions);
 
-  configPanel.append(voiceModeField, langAndTts, handsFreeWrap, wakeBox, handleField);
+  configPanel.append(voiceModeField, langAndTts, handsFreeWrap, bargeInWrap, wakeBox, handleField);
 
   // Feed
   const feed = el("div", undefined, "chat-feed");
@@ -983,51 +995,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     } catch { /* ignore */ }
   };
 
-  const pumpSpeech = () => {
-    if (disposed || speaking || pumpingSpeech || speechQueue.length === 0) return;
-    const next = speechQueue.shift();
-    if (!next) return;
-    pumpingSpeech = true;
-    void (async () => {
-      try {
-        const v = await ensureVoice();
-        if (disposed || !autoSpeak) { speechQueue.length = 0; return; }
-        const ok = v.muted ? await v.enableOutput(voiceOutputEngine) : true;
-        if (ok && !disposed && autoSpeak) v.speak(next);
-        else speechQueue.length = 0;
-      } catch (err) {
-        if (!disposed) {
-          voiceError = err instanceof Error ? err.message : "Could not play spoken reply.";
-          renderControls();
-        }
-        speechQueue.length = 0;
-      } finally {
-        pumpingSpeech = false;
-        if (!disposed && !speaking && speechQueue.length > 0 && autoSpeak) pumpSpeech();
-      }
-    })();
-  };
-
   const speakNow = (text: string) => {
-    const trimmed = text.trim();
-    if (!trimmed || disposed) return;
     primeBrowserSpeech();
-    speechQueue.length = 0;
-    voice?.stop();
-    speaking = false;
-    void (async () => {
-      try {
-        const v = await ensureVoice();
-        if (disposed) return;
-        const ok = v.muted ? await v.enableOutput(voiceOutputEngine) : true;
-        if (ok && !disposed) v.speak(trimmed);
-      } catch (err) {
-        if (!disposed) {
-          voiceError = err instanceof Error ? err.message : "Could not play spoken reply.";
-          renderControls();
-        }
-      }
-    })();
+    chatStreams.speakNow(text);
   };
 
   const restoreDraftWithoutOverwrite = (text: string) => {
@@ -1084,7 +1054,15 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       voice = mod.createVoice(api, {
         consentMode: "auto",
         autoOutput: autoSpeak ? voiceOutputEngine : false,
+        bargeIn: bargeInEnabled ? "auto" : "off",
         voiceConfig: mergedVoiceConfig,
+        onInterrupt(ev) {
+          if (disposed) return;
+          clearHandsFree();
+          chatStreams.interruptAll(ev.reason);
+          renderControls();
+          emitDockState();
+        },
         transcript(text) {
           const permittedAtFinish = finishCanSend;
           finishCanSend = null;
@@ -1139,13 +1117,14 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
           } else if (st.kind === "output") {
             const wasSpeaking = speaking;
             speaking = Boolean(st.speaking);
+            outputDucked = Boolean(st.ducked);
             if (st.state === "loading" || st.state === "ready" || st.state === "error" || st.state === "speaking" || st.state === "idle") {
               outputState = st.state;
             }
             if (typeof st.message === "string" && st.message) outputDetail = st.message;
             if (speaking) { clearHandsFree(); clearWakeRearm(); }
             if (wasSpeaking && !speaking && st.completed === true) {
-              if (speechQueue.length > 0 && autoSpeak) pumpSpeech();
+              if (chatStreams.onSpeechCompleted()) { /* next queued reply started */ }
               else if (keepWakeAfterSpeech && document.visibilityState === "visible") {
                 armModelWakeSoon(450);
               } else if (handsFreeLoop && isOpen && document.visibilityState === "visible") {
@@ -1187,7 +1166,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     emitDockState();
     void ensureVoice().then(v => {
       if (disposed || !holdRecordingActive) return;
-      if (v.speaking) v.stop();
+      if (v.speaking || chatStreams.hasActiveStreams) {
+        chatStreams.interruptAll("user_speech");
+        if (v.interruptOutput) v.interruptOutput("user_speech");
+        else v.stop();
+      }
       return startVoiceCapture(v);
     }).catch(err => {
       holdRecordingActive = false;
@@ -1323,7 +1306,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     clearHandsFree();
     voiceError = "";
     errorKind = "voice";
-    if (voice?.speaking) voice.stop();
+    if (voice?.speaking || chatStreams.hasActiveStreams) {
+      chatStreams.interruptAll("user_speech");
+      if (voice?.interruptOutput) voice.interruptOutput("user_speech");
+      else voice?.stop();
+    }
     if (captureState === "recording") {
       holdRecordingActive = false;
       finishVoiceCapture();
@@ -1388,6 +1375,59 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const snapshot = await feedFor().read().catch(() => null);
     if (snapshot) await renderSessionFeed(snapshot);
   };
+
+  // Unified live stream + streaming-speech + bilateral-interruption controller
+  const streamNodes = new Map<string, { row: HTMLElement; bubble: HTMLElement; roleChip: HTMLElement; meta: HTMLElement; stopBtn: HTMLButtonElement; text: string; status: string }>();
+  const openStreamingSpeech = async () => {
+    if (disposed || !autoSpeak) return null;
+    try {
+      const v = await ensureVoice();
+      if (disposed || !autoSpeak) return null;
+      const ok = v.muted ? await v.enableOutput(voiceOutputEngine) : true;
+      if (!ok || disposed || !autoSpeak) return null;
+      return v.beginSpeechStream?.() ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const chatStreams = new ChatStreamController({
+    getRoom: () => chatRoom(),
+    isAutoSpeak: () => autoSpeak,
+    isSpeaking: () => speaking,
+    openSpeechStream: () => openStreamingSpeech(),
+    speakText: async (text, opts) => {
+      if (disposed) return false;
+      if (opts?.immediate) {
+        voice?.stop();
+        speaking = false;
+      } else if (!autoSpeak) {
+        return false;
+      }
+      try {
+        const v = await ensureVoice();
+        if (disposed || (!opts?.immediate && !autoSpeak)) return false;
+        const ok = v.muted ? await v.enableOutput(voiceOutputEngine) : true;
+        if (!ok || disposed || (!opts?.immediate && !autoSpeak)) return false;
+        v.speak(text);
+        return true;
+      } catch (err) {
+        if (!disposed) {
+          voiceError = err instanceof Error ? err.message : "Could not play spoken reply.";
+          renderControls();
+        }
+        return false;
+      }
+    },
+    sendInterruptSignal: payload => {
+      if (!api.application?.available) return;
+      void feedFor().interruptStream(payload);
+    },
+    onChange(next) {
+      view?.setStreams(next);
+      syncStreamNodes();
+      renderControls();
+    },
+  });
 
   const renderSessionFeed = async (declaredFeed: ChatFeedSnapshot) => {
     if (disposed || !api.application?.available) return;
@@ -1531,19 +1571,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
                 : "delivered";
           const wasSeen = seenSessionIds.has(id);
           if (!wasSeen) seenSessionIds.add(id);
-          if (isAgent && !spokenIds.has(id)) {
-            spokenIds.add(id);
-            if (!wasSeen && autoSpeak && sessionSeeded && String(item.text ?? "").trim()) {
-              speechQueue.push(String(item.text).trim());
-              pumpSpeech();
-            }
-          }
           const itemAttachments = parseAttachments((item as { attachments?: unknown }).attachments, (item as { data?: unknown }).data);
           const handleOfKey = (key: string) => {
             const hex = normalizeKeyHex(key) ?? key;
             return byKey.get(hex)?.handle ?? presenceAgentByKey.get(hex)?.handle ?? personOf(key).handle;
           };
-          msgs.push({
+          const builtMsg: RuntimeChatMessage = {
             id,
             ref: { author: item.author, operationId: item.operationId },
             room,
@@ -1570,7 +1603,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
               ...(item.decision ? { decision: { decision: item.decision.decision, ...(item.decision.note ? { note: item.decision.note } : {}), by: handleOfKey(item.decision.author), ...(typeof item.decision.atMs === "number" ? { at: item.decision.atMs } : {}) } } : {}),
             } } : {}),
             ...(itemAttachments ? { attachments: itemAttachments } : {}),
-          });
+          };
+          if (isAgent && !spokenIds.has(id)) {
+            spokenIds.add(id);
+            chatStreams.handleDurableAgentMessage(builtMsg, !wasSeen && sessionSeeded);
+          }
+          msgs.push(builtMsg);
           optimistic.delete(id);
         }
       }
@@ -1622,26 +1660,13 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         }
       } catch { /* the session closed */ }
     })();
-    if (api.signals?.available) {
-      void (async () => {
-        try {
-          const liveStreams = new Map<string, RuntimeChatStream>();
-          for await (const frame of api.signals.subscribe({ topics: ["agent/stream"], mode: "all", signal })) {
-            const val = frame.payload as { handle?: string; text?: string; done?: boolean } | null;
-            if (!val || typeof val !== "object") continue;
-            // The page's signal rules accept `agent/*` only from agent members, so every frame here
-            // is an agent's. Its name comes from the roster, never from the handle it claims.
-            const authorHex = normalizeKeyHex(frame.authorId) ?? frame.authorId;
-            const agent = rosterSnap().agents.find(a => a.public_key === frame.authorId || normalizeKeyHex(a.public_key) === authorHex);
-            if (val.done || !String(val.text ?? "").trim()) liveStreams.delete(frame.authorId);
-            else liveStreams.set(frame.authorId, { id: frame.authorId, senderHandle: agent?.handle ?? authorHex.slice(0, 8), text: String(val.text).slice(0, 8000) });
-            sessionStreams = [...liveStreams.values()];
-            view?.setStreams(sessionStreams);
-            renderMessages();
-          }
-        } catch { /* closed */ }
-      })();
-    }
+    feedFor().watchStreams(frame => {
+      // The page's signal rules accept `agent/*` only from agent members, so every frame here
+      // is an agent's. Its name comes from the roster, never from the handle it claims.
+      const authorHex = normalizeKeyHex(frame.authorId) ?? frame.authorId;
+      const agent = rosterSnap().agents.find(a => a.public_key === frame.authorId || normalizeKeyHex(a.public_key) === authorHex);
+      chatStreams.handleSignalFrame(frame.authorId, agent?.handle ?? authorHex.slice(0, 8), frame);
+    }, { signal });
   };
 
   // ── Staged Image Attachments & Lazy P2P Loader ────────────────────────
@@ -1945,18 +1970,60 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     void fetch(url, { method: "POST", credentials: "same-origin" }).catch(() => { attentionSeen = false; });
   };
 
-  // Ask @cloud / @local from this browser, then post its answer as a relay in reply to the request
+  // Ask @cloud / @local from this browser with live streaming enabled by default, then post its answer as a relay
   const askRelay = async (direct: NonNullable<ReturnType<typeof directedRequest>>, relay: NonNullable<NonNullable<ReturnType<typeof chatView>>["options"]["relays"]>["cloud"], ref: { author: string; operationId: string }) => {
     const label = RELAY_LABELS[direct.target];
     const note = (text: string, status: RuntimeChatMessage["status"]) => {
       relayNotices.set(ref.operationId, { id: `notice:${ref.operationId}`, role: "system", status, text, replyTo: ref.operationId });
       renderMessages();
     };
-    note(`${label} is working on your request…`, "thinking");
+    const room = chatRoom();
+    const live = chatStreams.beginRelayStream({
+      requestId: ref.operationId,
+      senderHandle: direct.target,
+      room,
+      replyTo: ref.operationId,
+    });
+    let streamedText = "";
     try {
-      const answer = relayedAnswer(await relay!.request({ requestId: ref.operationId, text: direct.text }));
+      const rawReply = await relay!.request({
+        requestId: ref.operationId,
+        text: direct.text,
+        stream: true,
+        signal: live.signal,
+        onEvent(ev) {
+          if (disposed || live.signal.aborted) return;
+          if (ev.type === "delta" && ev.delta) {
+            streamedText += ev.delta;
+            live.pushDelta(ev.delta);
+          } else if (ev.type === "thinking") {
+            if (!streamedText) live.setStatus("thinking");
+          } else if (ev.type === "tool" && ev.tool) {
+            if (!streamedText) live.setStatus("thinking");
+          } else if (ev.type === "done" && typeof ev.text === "string" && ev.text.length > streamedText.length) {
+            streamedText = ev.text;
+            live.setText(ev.text);
+          } else if (ev.type === "interrupted") {
+            live.interrupt("user_stop");
+          }
+        },
+      });
       if (disposed) return;
-      const room = chatRoom();
+      if (rawReply?.interrupted || live.signal.aborted) {
+        const partial = (rawReply?.answer || streamedText).trim();
+        if (partial) {
+          await feedFor().send({
+            channel: "chat", to: [], text: `${partial}\n\n_(interrupted)_`,
+            relay: { handle: direct.target, label },
+            inReplyTo: ref,
+            ...(room !== "main" ? { room } : {}),
+          });
+          await refreshSessionFeed();
+        }
+        return;
+      }
+      const answer = relayedAnswer(rawReply);
+      live.finish(answer.answer);
       await feedFor().send({
         channel: "chat", to: [], text: answer.answer,
         relay: { handle: direct.target, label },
@@ -1967,6 +2034,23 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       relayNotices.delete(ref.operationId);
       await refreshSessionFeed();
     } catch (err) {
+      if (live.signal.aborted) {
+        // User interrupted via speech barge-in or Stop button: persist partial answer if meaningful.
+        const partial = streamedText.trim();
+        if (!disposed && partial) {
+          try {
+            await feedFor().send({
+              channel: "chat", to: [], text: `${partial}\n\n_(interrupted)_`,
+              relay: { handle: direct.target, label },
+              inReplyTo: ref,
+              ...(room !== "main" ? { room } : {}),
+            });
+            await refreshSessionFeed();
+          } catch { /* best effort */ }
+        }
+        return;
+      }
+      live.fail();
       if (relayNotices.size > 8) relayNotices.delete(relayNotices.keys().next().value!);
       note(`${label} · ${String(err instanceof Error ? err.message : "Request interrupted.").slice(0, 180)}`, "error");
     }
@@ -2471,6 +2555,94 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     selectThread(threads.roots.get(id) ?? null, id);
   });
 
+  const buildStreamRow = (stream: RuntimeChatStream) => {
+    const row = el("article", undefined, "chat-msg other streaming");
+    row.dataset.streamId = stream.id;
+    row.dataset.streamStatus = stream.status ?? "streaming";
+    const tag = el("span", undefined, "handle-tag");
+    tag.style.setProperty?.("--h-color", handleColor(stream.senderHandle ?? "agent", false));
+    const roleChip = el("span", stream.status === "interrupted" ? "Interrupted" : stream.status === "thinking" ? "Thinking" : "Streaming", "handle-role");
+    tag.append(el("span", stream.senderHandle ? `@${stream.senderHandle}` : "@agent"), roleChip);
+    const bubble = el("div", undefined, "chat-bubble");
+    const meta = el("span", "", "chat-meta");
+    const stopBtn = btn("Stop", "chat-stream-stop");
+    stopBtn.setAttribute("aria-label", "Stop streaming reply");
+    stopBtn.addEventListener("click", () => {
+      chatStreams.clearSpeechQueue();
+      voice?.interruptOutput?.("user_stop");
+      chatStreams.interrupt(stream.id, "user_stop");
+      renderControls();
+      emitDockState();
+    });
+    row.append(tag, bubble, meta);
+    const node = { row, bubble, roleChip, meta, stopBtn, text: "", status: "" };
+    updateStreamRow(node, stream);
+    return node;
+  };
+
+  const updateStreamRow = (
+    node: { row: HTMLElement; bubble: HTMLElement; roleChip: HTMLElement; meta: HTMLElement; stopBtn: HTMLButtonElement; text: string; status: string },
+    stream: RuntimeChatStream,
+  ) => {
+    const status = stream.status ?? (stream.text?.trim() ? "streaming" : "thinking");
+    if (node.text !== stream.text || node.status !== status) {
+      node.text = stream.text;
+      node.status = status;
+      node.row.dataset.streamStatus = status;
+      node.roleChip.textContent = status === "interrupted" ? "Interrupted" : status === "thinking" ? "Thinking" : "Streaming";
+      clearChildren(node.bubble);
+      if (stream.text?.trim()) {
+        renderRoomText(node.bubble, stream.text);
+        if (status === "streaming") {
+          const cursor = el("span", undefined, "chat-stream-cursor");
+          cursor.setAttribute("aria-hidden", "true");
+          node.bubble.append(cursor);
+        }
+      } else {
+        node.bubble.append(el("span", "Thinking…", "muted"));
+      }
+      clearChildren(node.meta);
+      node.meta.append(document.createTextNode(status === "interrupted" ? "Stopped" : status === "thinking" ? "Thinking…" : "Streaming…"));
+      if (stream.interruptible !== false && status !== "interrupted") {
+        node.meta.append(node.stopBtn);
+      }
+    }
+  };
+
+  /** Incremental in-place DOM update for live streaming bubbles (zero full-feed rebuild on token deltas). */
+  const syncStreamNodes = () => {
+    if (disposed) return;
+    const streams = threadRoot ? [] : effectiveStreams();
+    const visible = streams.filter(s => (s.text && s.text.trim()) || s.status === "thinking" || s.status === "interrupted");
+    // If the feed currently shows the empty placeholder and streams appeared (or vice versa), do a full render once.
+    const hasEmpty = Boolean(feed.querySelector(".chat-empty"));
+    if ((hasEmpty && visible.length > 0) || (!hasEmpty && effectiveMessages().length === 0 && visible.length === 0)) {
+      renderMessages();
+      return;
+    }
+    const nearBottom = nearLatest();
+    const keepIds = new Set(visible.map(s => s.id));
+    for (const [id, node] of [...streamNodes.entries()]) {
+      if (!keepIds.has(id)) {
+        node.row.remove();
+        streamNodes.delete(id);
+      }
+    }
+    for (const stream of visible) {
+      let node = streamNodes.get(stream.id);
+      if (!node) {
+        node = buildStreamRow(stream);
+        streamNodes.set(stream.id, node);
+        feed.append(node.row);
+      } else {
+        updateStreamRow(node, stream);
+        if (!node.row.isConnected) feed.append(node.row);
+      }
+    }
+    if (nearBottom) feed.scrollTop = feed.scrollHeight;
+    updateRoomNav();
+  };
+
   const renderMessages = () => {
     if (disposed) return;
     const group = roomGroup();
@@ -2482,6 +2654,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const openReviews = new Set([...reviewing].filter(([, details]) => details.open).map(([key]) => key));
     reviewing.clear();
     roomRows.clear();
+    streamNodes.clear();
     clearChildren(feed);
     const all = effectiveMessages();
     threads = roomThreads(all);
@@ -2624,15 +2797,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       previous = msg;
     }
     for (const stream of streams) {
-      if (!stream.text?.trim()) continue;
-      const row = el("article", undefined, "chat-msg other streaming");
-      const tag = el("span", undefined, "handle-tag");
-      tag.style.setProperty?.("--h-color", handleColor(stream.senderHandle, false));
-      tag.append(el("span", stream.senderHandle ? `@${stream.senderHandle}` : "@agent"), el("span", "Streaming", "handle-role"));
-      const bubble = el("div", undefined, "chat-bubble");
-      renderRoomText(bubble, stream.text);
-      row.append(tag, bubble, el("span", "Thinking…", "chat-meta"));
-      feed.append(row);
+      if (!stream.text?.trim() && stream.status !== "thinking" && stream.status !== "interrupted") continue;
+      const node = buildStreamRow(stream);
+      streamNodes.set(stream.id, node);
+      feed.append(node.row);
     }
     feed.scrollTop = nearBottom ? feed.scrollHeight : scrollPosition;
     const activeRow = activeMessage && roomRows.get(activeMessage);
@@ -2739,7 +2907,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       replyExcerpt.textContent = roomExcerpt(replyDraft.text);
     }
     roomActionNotice.hidden = !group || !roomActionNotice.textContent;
-    stopSpeakBtn.hidden = !speaking;
+    stopSpeakBtn.hidden = !speaking && !chatStreams.hasActiveStreams;
+    stopSpeakBtn.textContent = speaking ? "Stop" : "Stop stream";
     speakToggleBtn.setAttribute("aria-pressed", String(autoSpeak));
     setData(speakToggleBtn, "state", outputState === "error" ? "error" : autoSpeak ? "on" : "off");
     clearChildren(speakToggleBtn);
@@ -2771,7 +2940,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       } else if (outputState === "loading") {
         voiceOutMsg.textContent = outputDetail || "Loading neural voice (~65 MB)…";
       } else if (speaking) {
-        voiceOutMsg.textContent = voiceOutputEngine === "neural" ? "Speaking with neural voice…" : "Speaking reply…";
+        voiceOutMsg.textContent = outputDucked
+          ? "Listening for interruption…"
+          : voiceOutputEngine === "neural"
+            ? (bargeInEnabled ? "Streaming neural voice · speak to interrupt" : "Speaking with neural voice…")
+            : (bargeInEnabled ? "Streaming reply · speak to interrupt" : "Speaking reply…");
       } else if (wakeActive) {
         voiceOutMsg.textContent = `Listening for “${wakePhrase}” · replies spoken`;
       } else {
@@ -2996,6 +3169,12 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     saveVoicePrefs();
     renderControls();
   });
+  bargeInCheck.addEventListener("change", () => {
+    bargeInEnabled = bargeInCheck.checked;
+    voice?.setBargeIn?.(bargeInEnabled ? "auto" : "off");
+    saveVoicePrefs();
+    renderControls();
+  });
   langSelect.addEventListener("change", () => {
     speechLang = langSelect.value;
     voice?.language(speechLang);
@@ -3118,7 +3297,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       handsFreeCheck.checked = false;
       keepWakeAfterSpeech = false;
       pendingWakeArm = false;
-      speechQueue.length = 0;
+      chatStreams.clearSpeechQueue();
       clearHandsFree();
       clearWakeRearm();
       voice?.mute();
@@ -3152,9 +3331,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     emitDockState();
   });
   stopSpeakBtn.addEventListener("click", () => {
-    speechQueue.length = 0;
     clearHandsFree();
-    voice?.stop();
+    chatStreams.interruptAll("user_stop");
+    if (voice?.interruptOutput) voice.interruptOutput("user_stop");
+    else voice?.stop();
     speaking = false;
     renderControls();
     emitDockState();
@@ -3211,7 +3391,11 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     clearHandsFree();
     voiceError = "";
     errorKind = "voice";
-    if (voice?.speaking) voice.stop();
+    if (voice?.speaking || chatStreams.hasActiveStreams) {
+      chatStreams.interruptAll("user_speech");
+      if (voice?.interruptOutput) voice.interruptOutput("user_speech");
+      else voice?.stop();
+    }
     if (captureState === "recording") { finishVoiceCapture(); return; }
     if (captureState === "working") { cancelHoldVoice(); return; }
     captureState = "working";
@@ -3314,6 +3498,8 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     renderMessages();
     emitDockState();
   }) ?? (() => {});
+  let lastChatRoom = chatRoom();
+  let lastChatMessagesRef: readonly RuntimeChatMessage[] | null = null;
   const offChat = api.chat?.onChange?.(() => {
     if (disposed) return;
     populateWakePresets();
@@ -3323,9 +3509,30 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       api.chat?.clearUnread?.();
       return;
     }
+    const nextRoom = snap?.room ?? "main";
+    const roomChanged = nextRoom !== lastChatRoom;
+    lastChatRoom = nextRoom;
+    if (roomChanged) {
+      chatStreams.notifyRoomChanged();
+      lastChatMessagesRef = null;
+    }
+    const messagesUnchanged = !roomChanged && snap != null && lastChatMessagesRef === snap.messages;
+    lastChatMessagesRef = snap?.messages ?? null;
     renderRoster();
-    renderMessages();
+    if (messagesUnchanged) syncStreamNodes();
+    else renderMessages();
     renderActivity();
+    emitDockState();
+  }) ?? (() => {});
+  const offInterrupt = api.chat?.onInterruptRequest?.(req => {
+    if (disposed) return;
+    clearHandsFree();
+    if (req.streamId) chatStreams.interrupt(req.streamId, req.reason);
+    else chatStreams.interruptAll(req.reason);
+    if (voice?.interruptOutput) voice.interruptOutput(req.reason);
+    else voice?.stop();
+    speaking = false;
+    renderControls();
     emitDockState();
   }) ?? (() => {});
   const offAppReady = api.on?.("application_ready", () => { attachAutoSession(); void checkAssistant(); }) ?? (() => {});
@@ -3408,8 +3615,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       sessionAbort?.abort();
       offAgents();
       offChat();
+      offInterrupt();
       offAppReady();
       offPageStatus();
+      chatStreams.dispose();
       voice?.dispose();
       for (const url of [...ownedObjectUrls]) revokeManagedUrl(url);
       imageUrlCache.clear();

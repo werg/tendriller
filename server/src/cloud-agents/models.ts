@@ -324,7 +324,173 @@ export function createWorkersAiProvider(
         }
         stream.push({ type: "start", partial });
         const payload = transcriptToWorkersAiPayload(context, options);
-        const raw = await ai.run(model.id, payload, options?.signal ? { signal: options.signal } : undefined);
+        // Request SSE token streaming by default (even when tools are registered);
+        // if a Workers AI model rejects `stream: true`, fall back once to non-streaming.
+        let raw: unknown;
+        try {
+          raw = await ai.run(model.id, { ...payload, stream: true }, options?.signal ? { signal: options.signal } : undefined);
+        } catch (err) {
+          if (options?.signal?.aborted) throw err;
+          raw = await ai.run(model.id, payload, options?.signal ? { signal: options.signal } : undefined);
+        }
+
+        if (raw && typeof (raw as ReadableStream).getReader === "function") {
+          const reader = (raw as ReadableStream<Uint8Array>).getReader();
+          const dec = new TextDecoder();
+          let buf = "";
+          let textIdx = -1;
+          let textBlock: TextContent | null = null;
+          let thinkIdx = -1;
+          let thinkBlock: ThinkingContent | null = null;
+          const pendingToolCalls = new Map<number, {
+            id: string;
+            name: string;
+            argsJson: string;
+            contentIndex: number;
+            block: ToolCall;
+          }>();
+          let inputTokens = 0;
+          let outputTokens = 0;
+          let finishReason = "";
+          const upsertToolCall = (idxKey: number, rawId: unknown, rawName: unknown, rawArgs: unknown) => {
+            let tc = pendingToolCalls.get(idxKey);
+            if (!tc) {
+              const id = typeof rawId === "string" && rawId.trim()
+                ? rawId.trim()
+                : `call_${Date.now().toString(36)}_${idxKey}`;
+              const name = typeof rawName === "string" ? rawName.trim() : "";
+              const block: ToolCall = { type: "toolCall", id, name, arguments: {} };
+              const contentIndex = partial.content.length;
+              partial.content.push(block);
+              tc = { id, name, argsJson: "", contentIndex, block };
+              pendingToolCalls.set(idxKey, tc);
+              stream.push({ type: "toolcall_start", contentIndex, partial });
+            } else {
+              if (typeof rawId === "string" && rawId.trim()) {
+                tc.id = rawId.trim();
+                tc.block.id = tc.id;
+              }
+              if (typeof rawName === "string" && rawName.trim()) {
+                tc.name = tc.name ? tc.name + rawName : rawName.trim();
+                tc.block.name = tc.name;
+              }
+            }
+            if (typeof rawArgs === "string" && rawArgs) {
+              tc.argsJson += rawArgs;
+              stream.push({ type: "toolcall_delta", contentIndex: tc.contentIndex, delta: rawArgs, partial });
+            } else if (rawArgs && typeof rawArgs === "object") {
+              const serialized = JSON.stringify(rawArgs);
+              tc.argsJson = serialized;
+              stream.push({ type: "toolcall_delta", contentIndex: tc.contentIndex, delta: serialized, partial });
+            }
+          };
+
+          try {
+            for (;;) {
+              if (options?.signal?.aborted) {
+                void reader.cancel().catch(() => {});
+                throw new DOMException("Request aborted.", "AbortError");
+              }
+              const { done, value } = await reader.read();
+              if (done) break;
+              buf += dec.decode(value, { stream: true });
+              let nl = buf.indexOf("\n");
+              while (nl >= 0) {
+                const line = buf.slice(0, nl).trim();
+                buf = buf.slice(nl + 1);
+                nl = buf.indexOf("\n");
+                if (!line.startsWith("data:")) continue;
+                const dataStr = line.slice(5).trim();
+                if (!dataStr || dataStr === "[DONE]") continue;
+                try {
+                  const chunk = JSON.parse(dataStr) as Record<string, unknown>;
+                  if (typeof chunk.id === "string" && !partial.responseId) partial.responseId = chunk.id;
+                  const choices = Array.isArray(chunk.choices) ? chunk.choices : null;
+                  const choice0 = choices?.[0] && typeof choices[0] === "object" ? choices[0] as Record<string, unknown> : null;
+                  if (typeof choice0?.finish_reason === "string" && choice0.finish_reason) finishReason = choice0.finish_reason;
+                  const deltaObj = choice0?.delta && typeof choice0.delta === "object" ? choice0.delta as Record<string, unknown> : null;
+                  const thinkDelta = typeof deltaObj?.reasoning_content === "string"
+                    ? deltaObj.reasoning_content
+                    : typeof deltaObj?.reasoning === "string"
+                      ? deltaObj.reasoning
+                      : "";
+                  const textDelta = typeof deltaObj?.content === "string"
+                    ? deltaObj.content
+                    : typeof chunk.response === "string"
+                      ? chunk.response
+                      : "";
+                  if (thinkDelta) {
+                    if (!thinkBlock) {
+                      thinkIdx = partial.content.length;
+                      thinkBlock = { type: "thinking", thinking: "" };
+                      partial.content.push(thinkBlock);
+                      stream.push({ type: "thinking_start", contentIndex: thinkIdx, partial });
+                    }
+                    thinkBlock.thinking += thinkDelta;
+                    stream.push({ type: "thinking_delta", contentIndex: thinkIdx, delta: thinkDelta, partial });
+                  }
+                  if (textDelta) {
+                    if (!textBlock) {
+                      textIdx = partial.content.length;
+                      textBlock = { type: "text", text: "" };
+                      partial.content.push(textBlock);
+                      stream.push({ type: "text_start", contentIndex: textIdx, partial });
+                    }
+                    textBlock.text += textDelta;
+                    stream.push({ type: "text_delta", contentIndex: textIdx, delta: textDelta, partial });
+                  }
+                  // OpenAI-compatible incremental `delta.tool_calls` OR native Workers AI `chunk.tool_calls`
+                  const rawToolList = Array.isArray(deltaObj?.tool_calls)
+                    ? deltaObj.tool_calls
+                    : Array.isArray(chunk.tool_calls)
+                      ? chunk.tool_calls
+                      : null;
+                  if (rawToolList) {
+                    for (let i = 0; i < rawToolList.length; i++) {
+                      const item = rawToolList[i];
+                      if (!item || typeof item !== "object") continue;
+                      const rec = item as Record<string, unknown>;
+                      const fn = (rec.function && typeof rec.function === "object" ? rec.function : rec) as Record<string, unknown>;
+                      const idxKey = typeof rec.index === "number" && Number.isInteger(rec.index) ? rec.index : i;
+                      upsertToolCall(idxKey, rec.id, fn.name, fn.arguments);
+                    }
+                  }
+                  if (chunk.usage && typeof chunk.usage === "object") {
+                    const u = chunk.usage as Record<string, unknown>;
+                    inputTokens = Number(u.prompt_tokens ?? u.input_tokens ?? inputTokens) || inputTokens;
+                    outputTokens = Number(u.completion_tokens ?? u.output_tokens ?? outputTokens) || outputTokens;
+                  }
+                } catch { /* ignore malformed SSE chunk */ }
+              }
+            }
+          } finally {
+            reader.releaseLock();
+          }
+          if (thinkBlock && thinkIdx >= 0) {
+            stream.push({ type: "thinking_end", contentIndex: thinkIdx, content: thinkBlock.thinking, partial });
+          }
+          if (textBlock && textIdx >= 0) {
+            stream.push({ type: "text_end", contentIndex: textIdx, content: textBlock.text, partial });
+          }
+          for (const tc of pendingToolCalls.values()) {
+            const parsedArgs = parseJsonObject(tc.argsJson);
+            tc.block.arguments = parsedArgs.value as ToolCall["arguments"];
+            if (parsedArgs.error) {
+              (tc.block as ToolCall & { argumentsError?: string }).argumentsError = parsedArgs.error;
+            }
+            stream.push({ type: "toolcall_end", contentIndex: tc.contentIndex, toolCall: tc.block, partial });
+          }
+          partial.usage = zeroUsage(inputTokens, outputTokens);
+          partial.stopReason = pendingToolCalls.size > 0
+            ? "toolUse"
+            : finishReason === "length"
+              ? "length"
+              : "stop";
+          stream.push({ type: "done", reason: partial.stopReason, message: partial });
+          stream.end(partial);
+          return;
+        }
+
         const parsed = parseWorkersAiResponse(raw);
         partial.usage = parsed.usage;
         partial.stopReason = parsed.stopReason;

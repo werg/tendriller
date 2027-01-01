@@ -744,6 +744,18 @@ export const UTILITY_CSS = `
   .chat-msg.other .chat-bubble{background:var(--t-surface);border:1px solid var(--t-border);color:var(--t-ink);border-bottom-left-radius:4px}
   .chat-msg.system .chat-bubble{background:transparent;font-size:12px;color:var(--t-muted);padding:3px 8px}
   .chat-msg.streaming .chat-bubble{border-style:dashed}
+  .chat-msg.streaming[data-stream-status=interrupted] .chat-bubble{border-style:dotted;opacity:.82}
+  .chat-stream-cursor{
+    display:inline-block;width:2px;height:1em;margin-inline-start:3px;vertical-align:-0.12em;
+    background:var(--t-accent);border-radius:1px;animation:tendril-blink 1s steps(2,end) infinite;
+  }
+  @keyframes tendril-blink{0%,49%{opacity:1}50%,100%{opacity:0}}
+  .chat-stream-stop{
+    margin-inline-start:6px;padding:1px 7px;min-height:20px;border-radius:6px;
+    border:1px solid color-mix(in srgb,var(--t-danger) 40%,var(--t-border));
+    background:transparent;color:var(--t-danger);font-size:11px;font-weight:600;cursor:pointer;
+  }
+  .chat-stream-stop:hover{background:var(--t-danger-soft)}
   .mention-pill{
     display:inline;padding:0 5px;border-radius:6px;font-weight:700;
     background:rgba(255,255,255,.22);

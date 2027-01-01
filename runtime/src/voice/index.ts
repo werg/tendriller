@@ -6,6 +6,7 @@ import { getSharedSpeechWorker, decodeAudioToPcm16k } from "./shared-worker";
 import { WakeWordCapture } from "./wakeword";
 import { LocalWakeCapture } from "./local-wake";
 import { LiveKitWakeCapture } from "./livekit-wake";
+import { BargeInMonitor, isLikelySelfEcho, isStopOnlyCommand } from "./barge-in";
 import { acquireMicrophoneSession, type MicrophoneSession } from "./microphone";
 import {
   listWakeWordModels,
@@ -21,6 +22,8 @@ import {
 import { selectAsrEngine } from "./asr-engine";
 import type {
   AsrEngineId,
+  BargeInMode,
+  SpeechOutputStream,
   SpeechStatus,
   StartWakeSettings,
   VoiceAdapter,
@@ -38,6 +41,8 @@ export { mountVoiceControls } from "./controls";
 export { createStreamTranscriber } from "./transcriber";
 export { ContinuousPcmSegmenter, PcmResampler, PcmVoiceSegmenter } from "./pcm";
 export type { ContinuousPcmSegment } from "./pcm";
+export { SpeechTextChunker, sanitizeForSpeech } from "./speech-streamer";
+export { BargeInDetector, BargeInMonitor, isLikelySelfEcho, isStopOnlyCommand } from "./barge-in";
 export {
   SPEECH_DOWNLOAD_BYTES,
   SPEECH_MODEL_BYTES,
@@ -73,6 +78,10 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
   const preferences = createPreferences(runtime.identity.page);
   preferences.update({ audio: false });
   let disposed = false, operation = 0;
+  let bargeInMode: BargeInMode = options.bargeIn ?? "off";
+  let userSpokeInSession = false;
+  let bargeInCaptureActive = false;
+  let lastInterruptedSpoken = "";
   let capture: SpeechCapture | null = null;
   let captureBackend: "tinyasr" | "whistle" | null = null;
   let whistleResources: NonNullable<RuntimeArtifactFeatures["speech"]> | null = null;
@@ -149,29 +158,104 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
   };
   const deliver = (text: string) => {
     if (disposed || !input || input.abort.signal.aborted) return;
+    const fromBargeIn = bargeInCaptureActive;
+    bargeInCaptureActive = false;
+    if (fromBargeIn) {
+      if (isLikelySelfEcho(text, lastInterruptedSpoken)) {
+        reportCapture("idle", "");
+        return;
+      }
+      if (isStopOnlyCommand(text)) {
+        reportCapture("idle", "Stopped speaking.");
+        return;
+      }
+    }
     try { options.transcript(text); }
     catch { stopInput("error", "The page could not accept the transcript. Stop listening and use typed input."); }
   };
+  const emitInterrupt = (reason: "user_speech" | "wake" | "user_stop") => {
+    const spokenText = output.recentSpoken;
+    lastInterruptedSpoken = spokenText;
+    output.interrupt();
+    try { options.onInterrupt?.({ reason, spokenText }); } catch { /* ignore */ }
+  };
+  const shouldMonitorSpeechBargeIn = (): boolean =>
+    !disposed
+    && (bargeInMode === "speech" || bargeInMode === "auto")
+    && userSpokeInSession
+    && !livekit.running
+    && !capture?.listening
+    && typeof document !== "undefined"
+    && document.visibilityState === "visible";
+
+  const bargeInMonitor = new BargeInMonitor({
+    onDuck: ducked => output.setDucking(ducked),
+    onInterrupt: ({ preRollPcm, stream }) => {
+      if (disposed) {
+        stream?.getTracks().forEach(t => t.stop());
+        return;
+      }
+      emitInterrupt("user_speech");
+      bargeInCaptureActive = true;
+      void adapter.startCapture({ seedPcm: preRollPcm, stream, autoFinishOnEou: true });
+    },
+    onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
+    getOutputLevel: () => output.outputLevel,
+    isOutputSpeaking: () => output.speaking,
+  });
+
   const output = createSpeechOutput(new URL(".", runtime.assetUrl("voice.mjs")).href, { on: () => () => {}, emit(type, payload) {
-    // The speech output's own two events
-    const value = payload as { state: SpeechStatus["state"]; message?: string; speaking?: unknown; completed?: unknown };
-    if (type === "tts") notify({ kind: "output", state: value.state, message: value.message, speaking: output.speaking });
-    else if (type === "tts_speaking") notify({ kind: "output", state: value.speaking ? "speaking" : output.status.state, message: output.status.message, speaking: Boolean(value.speaking), completed: value.completed === true });
+    // The speech output's own events
+    const value = payload as { state?: SpeechStatus["state"]; message?: string; speaking?: unknown; completed?: unknown; interrupted?: unknown; ducked?: unknown };
+    if (type === "tts") {
+      notify({ kind: "output", state: value.state ?? output.status.state, message: value.message, speaking: output.speaking });
+    } else if (type === "tts_duck") {
+      notify({ kind: "output", state: output.speaking ? "speaking" : output.status.state, message: output.status.message, speaking: output.speaking, ducked: value.ducked === true });
+    } else if (type === "tts_speaking") {
+      const nowSpeaking = Boolean(value.speaking);
+      if (nowSpeaking) {
+        if (shouldMonitorSpeechBargeIn()) {
+          void bargeInMonitor.start(runtime.assetUrl("voice-pcm-worklet.js")).catch(() => {});
+        }
+      } else {
+        bargeInMonitor.stop();
+      }
+      notify({
+        kind: "output",
+        state: nowSpeaking ? "speaking" : output.status.state,
+        message: output.status.message,
+        speaking: nowSpeaking,
+        completed: value.completed === true,
+        ...(value.interrupted === true ? { interrupted: true } : {}),
+        ...(value.ducked === true ? { ducked: true } : {}),
+      });
+    }
   } }, preferences, undefined, options.mediaSession);
   const wake = new WakeWordCapture({
     onState: (state, message) => handleWake("recognizer", state, message),
-    onWake: () => output.stop(), onCommand: deliver, isOutputSpeaking: () => output.speaking,
+    onWake: () => emitInterrupt("wake"), onCommand: deliver, isOutputSpeaking: () => output.speaking,
   });
   const local = new LocalWakeCapture({
     onState: (state, message) => handleWake("model", state, message),
-    onWake: () => output.stop(), onCommand: deliver, isOutputSpeaking: () => output.speaking,
+    onWake: () => emitInterrupt("wake"), onCommand: deliver, isOutputSpeaking: () => output.speaking,
   });
   const livekit = new LiveKitWakeCapture({
     onState: (state, message) => handleWake("wakeword", state, message),
-    onWake: () => output.stop(),
+    onWake: detection => {
+      const wasSpeaking = output.speaking;
+      if (wasSpeaking) {
+        bargeInCaptureActive = detection?.reason === "user_speech";
+        emitInterrupt(detection?.reason === "user_speech" ? "user_speech" : "wake");
+      } else {
+        output.stop();
+      }
+    },
     onCommand: deliver,
     onPartial: options.partial ? partial => { if (!disposed) try { options.partial?.(partial); } catch { /* ignore */ } } : undefined,
     onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
+    onDuck: ducked => output.setDucking(ducked),
+    getBargeInMode: () => bargeInMode,
+    getOutputLevel: () => output.outputLevel,
     isOutputSpeaking: () => output.speaking,
   });
 
@@ -180,7 +264,9 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     const session = input;
     const hadCapture = session?.kind === "capture" || preparation !== null;
     input = null;
+    bargeInCaptureActive = false;
     preparation?.abort(); preparation = null;
+    bargeInMonitor.stop();
     // Detach the operation before callbacks; none can rearm a cancelled session.
     wake.stop(); local.stop(); livekit.stop(); capture?.cancel();
     if (session) { session.abort.abort(); release(session); }
@@ -356,7 +442,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       maxSessionMs: 30_000,
     };
   };
-  const offSensors = runtime.on("sensors_stopped", () => { sessionGrants.clear(); stopInput("paused", "Microphone stopped with Stop sensors. Tap Start to listen again."); output.stop(); });
+  const offSensors = runtime.on("sensors_stopped", () => { userSpokeInSession = false; sessionGrants.clear(); stopInput("paused", "Microphone stopped with Stop sensors. Tap Start to listen again."); output.stop(); });
   const visibility = () => { if (document.visibilityState !== "visible") { stopInput("paused", "Microphone stopped because the page is hidden. Tap Start to listen again."); output.stop(); } };
   const pagehide = () => { stopInput("paused", "Microphone stopped because you left the page."); output.stop(); };
   document.addEventListener("visibilitychange", visibility);
@@ -368,7 +454,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     get muted() { return !preferences.get().audio; },
     get speaking() { return output.speaking; },
     get listening() { return livekit.running || local.running || wake.running || !!capture?.listening; },
-    get microphoneActive() { return livekit.microphoneActive || local.microphoneActive || wake.microphoneActive || !!capture?.microphoneActive; },
+    get microphoneActive() { return bargeInMonitor.microphoneActive || livekit.microphoneActive || local.microphoneActive || wake.microphoneActive || !!capture?.microphoneActive; },
     get wakeStatus() { return { ...wakeStatus }; },
     get captureStatus() { return { ...captureStatus }; },
     get settings() {
@@ -391,10 +477,22 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     mute() { preferences.update({ audio: false }); output.stop(); },
     speak(text: string) {
       if (disposed || !preferences.get().audio || !text.trim()) return;
-      // Stop BEFORE output is queued. Ignoring results only while speaking does
-      // not protect against delayed transcripts of the device's own voice.
-      stopInput("paused", "Microphone stopped for speech playback. Tap Start to listen again.");
+      // When barge-in is off (or wake isn't LiveKit), stop active input BEFORE output is queued.
+      if (bargeInMode === "off" || !livekit.running) {
+        stopInput("paused", "Microphone stopped for speech playback. Tap Start to listen again.");
+      }
       output.speak(text);
+    },
+    beginSpeechStream(): SpeechOutputStream | null {
+      if (disposed || !preferences.get().audio) return null;
+      if (bargeInMode === "off" || !livekit.running) {
+        if (input || preparation) stopInput("paused", "Microphone stopped for speech playback. Tap Start to listen again.");
+      }
+      return output.beginStream();
+    },
+    interruptOutput(reason: "user_speech" | "wake" | "user_stop" = "user_stop") {
+      bargeInMonitor.stop();
+      emitInterrupt(reason);
     },
     stop,
     stopWake() { if ((input && input.kind !== "capture") || livekit.running || local.running || wake.running) stopInput(); },
@@ -403,6 +501,10 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       stop();
       preferences.update({ asrEngine: engine });
       if (capture) { capture.dispose(); capture = null; captureBackend = null; }
+    },
+    setBargeIn(mode: BargeInMode) {
+      bargeInMode = mode;
+      if (mode === "off") bargeInMonitor.stop();
     },
     async prepareCapture() {
       // Allocate ownership before consent. A second preparation or any input
@@ -422,8 +524,12 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       }
       finally { if (preparation === pending) preparation = null; }
     },
-    async startCapture() {
+    async startCapture(captureOpts?: { seedPcm?: Float32Array; stream?: MediaStream | null; autoFinishOnEou?: boolean }) {
+      const handoff = captureOpts?.stream ?? null;
+      let streamHandedOff = false;
+      const preservedBargeIn = bargeInCaptureActive && Boolean(captureOpts?.seedPcm?.length || handoff);
       const session = begin("capture");
+      if (preservedBargeIn) bargeInCaptureActive = true;
       try {
         if (await consent(captureDisclosure()) !== true || !current(session)) { if (input === session) end(session); return; }
         const lang = language();
@@ -434,14 +540,18 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
         if (backend === "tinyasr" && !resolveTinyAsrPack(lang, voiceConfig)) {
           throw new Error(`Choose a supported speech language for TinyASR or switch to Whistle/typed input.`);
         }
-        reportCapture("working", "Preparing verified local transcription. Microphone is off.");
+        reportCapture("working", handoff ? "Listening to your interruption…" : "Preparing verified local transcription. Microphone is off.");
         const selected = await prepareCapture(session.abort.signal);
         if (!current(session)) return;
         if (!await acquire(session)) return;
-        await selected.start();
+        userSpokeInSession = true;
+        streamHandedOff = true;
+        await selected.start(captureOpts);
         if (input === session && !selected.listening) end(session);
       } catch (error) {
         if (input === session) { end(session); capture?.cancel(); reportCapture("error", messageOf(error)); }
+      } finally {
+        if (handoff && !streamHandedOff) handoff.getTracks().forEach(t => t.stop());
       }
     },
     finishCapture() { capture?.stop(); },
@@ -596,6 +706,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
           started = wake.start({ phrase, mode: requested.mode, lang: requested.lang });
         }
         if (!started && input === session) end(session);
+        if (started && current(session)) userSpokeInSession = true;
         return started && current(session);
       } catch (error) {
         if (input === session) { input = null; livekit.stop(); local.stop(); wake.stop(); session.abort.abort(); release(session); reportWake("error", messageOf(error)); }
@@ -608,11 +719,12 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       if (await consent({ purpose: "wake", engine: "local", language: lang, description: "Install the browser language pack for on-device speech recognition. This does not start a microphone." }) !== true || disposed || epoch !== operation) return false;
       return WakeWordCapture.installLocal(lang);
     },
-    revokeConsent() { sessionGrants.clear(); stop(); },
+    revokeConsent() { userSpokeInSession = false; sessionGrants.clear(); stop(); },
     dispose() {
       if (disposed) return;
+      userSpokeInSession = false;
       sessionGrants.clear();
-      stop(); disposed = true; capture?.dispose(); output.dispose(); preferences.dispose(); offSensors();
+      stop(); disposed = true; bargeInMonitor.stop(); capture?.dispose(); output.dispose(); preferences.dispose(); offSensors();
       document.removeEventListener("visibilitychange", visibility); document.removeEventListener("freeze", pagehide); window.removeEventListener("pagehide", pagehide);
     },
   };

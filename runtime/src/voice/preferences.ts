@@ -3,7 +3,7 @@ import type { AsrEngineId, VoicePreferencesApi, VoicePreferences } from "./types
 const defaults: VoicePreferences = {
   audio: false, language: null, voice: "browser",
   wakePhrase: "Listen computer", wakeMode: "model",
-  wakeModel: "hey_jarvis", asrEngine: "auto",
+  wakeModel: "hey_jarvis", asrEngine: "auto", bargeIn: true,
 };
 
 const VALID_ASR: ReadonlySet<string> = new Set<AsrEngineId>(["auto", "tinyasr", "whistle", "browser-local"]);
@@ -44,6 +44,9 @@ function validate(patch: unknown): Partial<VoicePreferences> {
           throw new TypeError("asrEngine must be auto, tinyasr, whistle or browser-local");
         }
         result.asrEngine = value as AsrEngineId; break;
+      case "bargeIn":
+        if (typeof value !== "boolean") throw new TypeError("bargeIn must be a boolean");
+        result.bargeIn = value; break;
       default: throw new TypeError(`Unknown preference: ${key}`);
     }
   }

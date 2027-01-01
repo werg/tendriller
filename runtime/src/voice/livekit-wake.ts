@@ -3,11 +3,12 @@
 // built-in Silero VAD & neural end-of-turn detection, or Cactus Whistle fallback).
 import type { WakeState } from "./wakeword";
 import { matchWakePhrase } from "./wakeword";
+import { BargeInDetector } from "./barge-in";
 import { mediaRequestSettled } from "../sensors";
 import type { ResolvedTinyAsrResources, ResolvedWakeWordResources } from "./resources";
 import type { SharedSpeechWorker, SpeechStreamHandle } from "./shared-worker";
 import type { RuntimeArtifactFeatures } from "../../../contract/index.ts";
-import type { SpeechContextBias, SpeechStreamPartial } from "./types";
+import type { BargeInMode, SpeechContextBias, SpeechStreamPartial } from "./types";
 
 export interface LiveKitWakeSettings {
   wakeword: ResolvedWakeWordResources;
@@ -24,10 +25,13 @@ export interface LiveKitWakeSettings {
 
 export interface LiveKitWakeHandlers {
   onState(state: WakeState, detail?: string): void;
-  onWake(detection?: { modelId: string; label: string; phrase: string; confidence: number }): void;
+  onWake(detection?: { modelId: string; label: string; phrase: string; confidence: number; reason?: "wake" | "user_speech" }): void;
   onCommand(text: string): void;
   onPartial?(partial: SpeechStreamPartial): void;
   onLevel?(level: number): void;
+  onDuck?(ducked: boolean): void;
+  getBargeInMode?(): BargeInMode;
+  getOutputLevel?(): number;
   isOutputSpeaking?(): boolean;
 }
 
@@ -88,6 +92,8 @@ export class LiveKitWakeCapture {
   private commandLatestText = "";
   private commandFinishing = false;
   private asrAbort: AbortController | null = null;
+  private readonly bargeIn = new BargeInDetector();
+  private wasOutputSpeaking = false;
 
   private readonly handlers: LiveKitWakeHandlers;
 
@@ -286,10 +292,43 @@ export class LiveKitWakeCapture {
 
   private handleKwsFrame(samples: ArrayBuffer, generation: number): void {
     if (!this.active || generation !== this.generation || this.phase !== "kws") return;
-    if (window.speechSynthesis?.speaking || this.handlers.isOutputSpeaking?.()) {
+    const outputSpeaking = Boolean(window.speechSynthesis?.speaking || this.handlers.isOutputSpeaking?.());
+    const bargeMode = this.handlers.getBargeInMode?.() ?? "off";
+    if (outputSpeaking && bargeMode === "off") {
       new Float32Array(samples).fill(0);
       this.stop("paused", "Listening stopped while audio was speaking. Tap Start to listen again.");
       return;
+    }
+    // Reset barge-in detector whenever playback starts or finishes cleanly.
+    if (outputSpeaking !== this.wasOutputSpeaking) {
+      this.wasOutputSpeaking = outputSpeaking;
+      this.bargeIn.reset(true);
+      if (!outputSpeaking) this.handlers.onDuck?.(false);
+    }
+    // Two-stage speech barge-in during playback (when mode is "speech" or "auto").
+    if (outputSpeaking && (bargeMode === "speech" || bargeMode === "auto")) {
+      const floatView = new Float32Array(samples);
+      const res = this.bargeIn.push(floatView, this.handlers.getOutputLevel?.() ?? 0);
+      if (res.event === "duck") {
+        this.handlers.onDuck?.(true);
+      } else if (res.event === "unduck") {
+        this.handlers.onDuck?.(false);
+      } else if (res.event === "interrupt") {
+        const preRoll = res.preRollPcm ?? this.bargeIn.snapshotCapturedPcm();
+        this.bargeIn.reset(true);
+        this.wasOutputSpeaking = false;
+        this.handlers.onState("detected", "Interrupted — listening…");
+        this.handlers.onWake({
+          modelId: this.settings?.wakeword.model.id ?? "",
+          label: this.settings?.wakeword.model.label ?? "",
+          phrase: this.settings?.wakeword.model.phrase ?? "",
+          confidence: 1,
+          reason: "user_speech",
+        });
+        if (!this.active || generation !== this.generation) return;
+        void this.beginCommandCapture(generation, preRoll);
+        return;
+      }
     }
     if (this.frameInFlight) {
       // Drop backpressured 80 ms frames instead of queuing unbounded latency.
@@ -301,11 +340,14 @@ export class LiveKitWakeCapture {
       this.frameInFlight = false;
       if (!this.active || generation !== this.generation || this.phase !== "kws") return;
       if (res.detected === true) {
+        this.bargeIn.reset(true);
+        this.wasOutputSpeaking = false;
         const detection = {
           modelId: String(res.modelId ?? this.settings?.wakeword.model.id ?? ""),
           label: String(res.label ?? this.settings?.wakeword.model.label ?? ""),
           phrase: String(res.phrase ?? this.settings?.wakeword.model.phrase ?? ""),
           confidence: typeof res.confidence === "number" ? res.confidence : Number(res.score ?? 1),
+          reason: "wake" as const,
         };
         this.handlers.onState("detected", `“${detection.label}” detected.`);
         if (!this.active || generation !== this.generation) return;
@@ -319,23 +361,25 @@ export class LiveKitWakeCapture {
     });
   }
 
-  private async beginCommandCapture(generation: number): Promise<void> {
+  private async beginCommandCapture(generation: number, seedPcm?: Float32Array): Promise<void> {
     if (!this.active || generation !== this.generation || !this.settings || !this.worklet || !this.sharedAsr) return;
     this.clearCommandTimers();
     this.phase = "command";
     this.commandFinishing = false;
-    this.commandSawSpeech = false;
+    this.commandSawSpeech = Boolean(seedPcm?.length);
     this.commandLatestText = "";
-    this.commandPendingChunks = [];
-    this.commandPendingSamples = 0;
-    this.commandTotalSamples = 0;
-    this.commandFallbackChunks = [];
+    this.commandPendingChunks = seedPcm?.length ? [seedPcm] : [];
+    this.commandPendingSamples = seedPcm?.length ?? 0;
+    this.commandTotalSamples = seedPcm?.length ?? 0;
+    this.commandFallbackChunks = seedPcm?.length ? [seedPcm] : [];
     this.commandPushTail = Promise.resolve();
     this.commandHandle = null;
 
-    // Immediately switch the live AudioWorklet to capture mode so no words right after the wake phrase are lost.
+    // Immediately switch the live AudioWorklet to capture mode so no words right after the wake phrase/barge-in are lost.
     this.worklet.port.postMessage({ type: "capture", enabled: true, sequence: ++this.sequence });
-    this.handlers.onState("command", `“${this.settings.wakeword.model.label}” heard — speak your command now.`);
+    this.handlers.onState("command", seedPcm?.length
+      ? "Listening to your interruption…"
+      : `“${this.settings.wakeword.model.label}” heard — speak your command now.`);
 
     this.commandTimer = setTimeout(() => {
       if (this.active && generation === this.generation && this.phase === "command") {

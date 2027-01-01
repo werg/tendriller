@@ -546,18 +546,28 @@ export interface InvokeAccountCloudAgentOptions {
   readonly requestId?: string;
   readonly senderLabel?: string;
   readonly postReplyToChat?: boolean;
+  readonly signal?: AbortSignal;
 }
 
-/**
- * Invoke an account-owned Cloud Agent via its `CloudAgent` Durable Object (`pi-durable`),
- * enforcing plan quotas, daily turn caps, idempotent `requestId` deduplication, and
- * cross-tendril attachment capabilities.
- */
-export async function invokeAccountCloudAgent(
+type PreparedAccountTurn =
+  | { readonly cached: CloudAgentInvokeResult; readonly requestId: string }
+  | {
+    readonly cached?: undefined;
+    readonly requestId: string;
+    readonly prompt: string;
+    readonly byok: boolean;
+    readonly now: number;
+    readonly payload: CloudAgentInvokePayload;
+    readonly wipeKeys: () => void;
+  };
+
+/** Shared validation, entitlement, attachment, idempotent reservation, and identity-unsealing for Cloud Agent turns. */
+async function prepareAccountCloudAgentTurn(
   env: Env,
   agent: CloudAgentRecord,
   opts: InvokeAccountCloudAgentOptions,
-): Promise<CloudAgentInvokeResult> {
+  stream: boolean,
+): Promise<PreparedAccountTurn> {
   if (!env.ACCOUNTS) throw new HttpError(503, "unavailable", "Accounts database is not configured.");
   if (!agent.enabled) throw new HttpError(409, "cloud_agent_disabled", `Cloud Agent @${agent.handle} is disabled.`);
 
@@ -641,7 +651,7 @@ export async function invokeAccountCloudAgent(
       throw new HttpError(409, "request_conflict", "This requestId was already used for a different prompt or tendril.");
     }
     if (existing.status === "completed" && existing.result_json) {
-      return JSON.parse(existing.result_json) as CloudAgentInvokeResult;
+      return { cached: JSON.parse(existing.result_json) as CloudAgentInvokeResult, requestId };
     }
     if (existing.status === "pending" && existing.created_at > now - ACTIVE_MS) {
       throw new HttpError(409, "request_pending", "This request is already in progress.", undefined, { "Retry-After": "4" });
@@ -650,74 +660,157 @@ export async function invokeAccountCloudAgent(
   }
 
   const unsealed = await unsealCloudAgentIdentity(env, agent.account_id, agent.id, agent.sealed_keys);
-  try {
-    const payload: CloudAgentInvokePayload = {
-      agentId: agent.id,
-      accountId: agent.account_id,
-      handle: agent.handle,
-      bio: agent.bio,
+  const payload: CloudAgentInvokePayload = {
+    agentId: agent.id,
+    accountId: agent.account_id,
+    handle: agent.handle,
+    bio: agent.bio,
+    provider: agent.provider,
+    modelId: agent.model_id,
+    thinkingLevel: agent.thinking_level as ModelThinkingLevel,
+    instructions: agent.instructions,
+    maxTurns: agent.max_turns,
+    allowByok: ent.quotas.cloudAgentByok,
+    watchdogMs: ent.quotas.mcpSandboxTimeoutMs,
+    publicKey: unsealed.signingPublicKey,
+    signingSeedHex: bytesToHex(unsealed.signingSeed),
+    wrapSeedHex: bytesToHex(unsealed.wrapSeed),
+    activePageId: opts.pageId,
+    room: opts.room?.trim() || "main",
+    prompt,
+    requestId,
+    senderLabel: opts.senderLabel,
+    attachments,
+    postReplyToChat: opts.postReplyToChat === true,
+    ...(stream ? { stream: true } : {}),
+  };
+
+  return {
+    requestId,
+    prompt,
+    byok,
+    now,
+    payload,
+    wipeKeys: () => { unsealed.signingSeed.fill(0); unsealed.wrapSeed.fill(0); },
+  };
+}
+
+async function settleAccountCloudAgentTurn(
+  env: Env,
+  agent: CloudAgentRecord,
+  turn: { requestId: string; prompt: string; byok: boolean; now: number },
+  data: CloudAgentInvokeResult,
+): Promise<void> {
+  await finishTurn(env.ACCOUNTS, agent.id, turn.requestId, data);
+  if (!turn.byok) {
+    // Scale hosted units by actual token usage (`<= $0.008` Cloudflare COGS per unit)
+    // so a 15-round high-context agent turn never creates negative gross margin.
+    const unitsCharged = computeHostedAiUnits({
       provider: agent.provider,
       modelId: agent.model_id,
-      thinkingLevel: agent.thinking_level as ModelThinkingLevel,
-      instructions: agent.instructions,
-      maxTurns: agent.max_turns,
-      allowByok: ent.quotas.cloudAgentByok,
-      watchdogMs: ent.quotas.mcpSandboxTimeoutMs,
-      publicKey: unsealed.signingPublicKey,
-      signingSeedHex: bytesToHex(unsealed.signingSeed),
-      wrapSeedHex: bytesToHex(unsealed.wrapSeed),
-      activePageId: opts.pageId,
-      room: opts.room?.trim() || "main",
-      prompt,
-      requestId,
-      senderLabel: opts.senderLabel,
-      attachments,
-      postReplyToChat: opts.postReplyToChat === true,
-    };
+      task: "chat",
+      inputTokens: data.usage?.input ?? 0,
+      outputTokens: data.usage?.output ?? 0,
+      inputChars: turn.prompt.length,
+      outputChars: (data.reply ?? "").length,
+    });
+    await recordAccountUsage(env, agent.account_id, { cloudAgentTurns: unitsCharged }, turn.now).catch(err => {
+      console.error("Failed to record cloudAgentTurns usage", err);
+    });
+  }
+}
 
+/**
+ * Invoke an account-owned Cloud Agent via its `CloudAgent` Durable Object (`pi-durable`),
+ * enforcing plan quotas, daily turn caps, idempotent `requestId` deduplication, and
+ * cross-tendril attachment capabilities.
+ */
+export async function invokeAccountCloudAgent(
+  env: Env,
+  agent: CloudAgentRecord,
+  opts: InvokeAccountCloudAgentOptions,
+): Promise<CloudAgentInvokeResult> {
+  const prepared = await prepareAccountCloudAgentTurn(env, agent, opts, false);
+  if (prepared.cached) return prepared.cached;
+  try {
     const res = await cloudAgentStub(env, agent.id).fetch(
       new Request("https://cloud-agent.internal/invoke", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
+        ...(opts.signal ? { signal: opts.signal } : {}),
+        body: JSON.stringify(prepared.payload),
       }),
     );
     const data = await res.json<CloudAgentInvokeResult & { error?: { code?: string; message?: string } }>().catch(() => null);
     if (!res.ok || !data || data.error) {
-      await finishTurn(env.ACCOUNTS, agent.id, requestId, null);
+      await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null);
       throw new HttpError(
         res.status >= 400 && res.status < 600 ? res.status : 502,
         data?.error?.code ?? "cloud_agent_failed",
         data?.error?.message ?? "Cloud Agent execution failed.",
       );
     }
-
-    await finishTurn(env.ACCOUNTS, agent.id, requestId, data);
-    if (!byok) {
-      // Scale hosted units by actual token usage (`<= $0.008` Cloudflare COGS per unit)
-      // so a 15-round high-context agent turn never creates negative gross margin.
-      const unitsCharged = computeHostedAiUnits({
-        provider: agent.provider,
-        modelId: agent.model_id,
-        task: "chat",
-        inputTokens: data.usage.input,
-        outputTokens: data.usage.output,
-        inputChars: prompt.length,
-        outputChars: data.reply.length,
-      });
-      await recordAccountUsage(env, agent.account_id, { cloudAgentTurns: unitsCharged }, now).catch(err => {
-        console.error("Failed to record cloudAgentTurns usage", err);
-      });
-    }
+    await settleAccountCloudAgentTurn(env, agent, prepared, data);
     return data;
   } catch (err) {
     if (!(err instanceof HttpError && err.code === "cloud_agent_failed")) {
-      await finishTurn(env.ACCOUNTS, agent.id, requestId, null).catch(() => {});
+      await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null).catch(() => {});
     }
     throw err;
   } finally {
-    unsealed.signingSeed.fill(0);
-    unsealed.wrapSeed.fill(0);
+    prepared.wipeKeys();
+  }
+}
+
+/**
+ * Stream an account-owned Cloud Agent turn over SSE (`text/event-stream`),
+ * settling D1 turn tracking and hosted usage when `done` / `interrupted` / `error` arrives.
+ */
+export async function invokeAccountCloudAgentStream(
+  env: Env,
+  agent: CloudAgentRecord,
+  opts: InvokeAccountCloudAgentOptions,
+): Promise<Response> {
+  const prepared = await prepareAccountCloudAgentTurn(env, agent, opts, true);
+  if (prepared.cached) {
+    return json({ ...prepared.cached, requestId: prepared.requestId, model: prepared.cached.modelId, answer: prepared.cached.reply });
+  }
+  let handedOff = false;
+  try {
+    const res = await cloudAgentStub(env, agent.id).fetch(
+      new Request("https://cloud-agent.internal/invoke", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        ...(opts.signal ? { signal: opts.signal } : {}),
+        body: JSON.stringify(prepared.payload),
+      }),
+    );
+    if (res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream")) {
+      handedOff = true;
+      return proxyCloudAgentSse(res, {
+        onDone: async data => { await settleAccountCloudAgentTurn(env, agent, prepared, data); },
+        onFail: async () => { await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null); },
+        onFinally: prepared.wipeKeys,
+      });
+    }
+    const data = await res.json<CloudAgentInvokeResult & { error?: { code?: string; message?: string } }>().catch(() => null);
+    if (!res.ok || !data || data.error) {
+      await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null);
+      throw new HttpError(
+        res.status >= 400 && res.status < 600 ? res.status : 502,
+        data?.error?.code ?? "cloud_agent_failed",
+        data?.error?.message ?? "Cloud Agent execution failed.",
+      );
+    }
+    await settleAccountCloudAgentTurn(env, agent, prepared, data);
+    return json({ ...data, requestId: prepared.requestId, model: data.modelId, answer: data.reply });
+  } catch (err) {
+    if (!handedOff && !(err instanceof HttpError && err.code === "cloud_agent_failed")) {
+      await finishTurn(env.ACCOUNTS, agent.id, prepared.requestId, null).catch(() => {});
+    }
+    throw err;
+  } finally {
+    if (!handedOff) prepared.wipeKeys();
   }
 }
 
@@ -805,6 +898,93 @@ function parseMentionHandle(text: string): { handle: string | null; prompt: stri
   return { handle: match[1]!.toLowerCase(), prompt: match[2]!.trim() };
 }
 
+/**
+ * Proxy an SSE response from the `CloudAgent` Durable Object to the browser,
+ * settling D1 turn tracking & usage as the `done` / `interrupted` / `error` frame passes through.
+ */
+function proxyCloudAgentSse(
+  upstream: Response,
+  hooks: {
+    onDone: (result: CloudAgentInvokeResult) => Promise<void>;
+    onFail: () => Promise<void>;
+    onFinally: () => void;
+  },
+): Response {
+  const reader = upstream.body?.getReader();
+  if (!reader) {
+    hooks.onFinally();
+    return upstream;
+  }
+  const dec = new TextDecoder();
+  let buf = "";
+  let currentEvent = "message";
+  let settled = false;
+
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (!settled) {
+            settled = true;
+            await hooks.onFail().catch(() => {});
+          }
+          hooks.onFinally();
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+        buf += dec.decode(value, { stream: true });
+        let nl = buf.indexOf("\n");
+        while (nl >= 0) {
+          const line = buf.slice(0, nl).trimEnd();
+          buf = buf.slice(nl + 1);
+          nl = buf.indexOf("\n");
+          if (!line) { currentEvent = "message"; continue; }
+          if (line.startsWith("event:")) { currentEvent = line.slice(6).trim(); continue; }
+          if (!line.startsWith("data:")) continue;
+          const raw = line.slice(5).trim();
+          if (!raw) continue;
+          if (currentEvent === "done" && !settled) {
+            try {
+              const parsed = JSON.parse(raw) as CloudAgentInvokeResult;
+              settled = true;
+              await hooks.onDone(parsed).catch(() => {});
+            } catch { /* ignore malformed done */ }
+          } else if ((currentEvent === "error" || currentEvent === "interrupted") && !settled) {
+            settled = true;
+            await hooks.onFail().catch(() => {});
+          }
+        }
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          await hooks.onFail().catch(() => {});
+        }
+        hooks.onFinally();
+        controller.error(err);
+      }
+    },
+    cancel() {
+      void reader.cancel().catch(() => {});
+      if (!settled) {
+        settled = true;
+        void hooks.onFail().catch(() => {});
+      }
+      hooks.onFinally();
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Accel-Buffering": "no",
+    },
+  });
+}
+
 async function runPublicDemoCloudAgent(
   t: Tendril,
   principal: PagePrincipal,
@@ -812,6 +992,8 @@ async function runPublicDemoCloudAgent(
   prompt: string,
   requestId: string,
   room: string,
+  wantsStream = false,
+  signal?: AbortSignal,
 ): Promise<Response> {
   const page = await inspectPublicDemoPage(t);
   if (!page) throw new HttpError(403, "public_page_required", "Public demo Cloud Agent requires a public page.");
@@ -883,6 +1065,7 @@ async function runPublicDemoCloudAgent(
 
   const signingSeed = crypto.getRandomValues(new Uint8Array(32));
   const wrapSeed = crypto.getRandomValues(new Uint8Array(64));
+  let handedOff = false;
   try {
     const payload: CloudAgentInvokePayload = {
       agentId: demoAgentId,
@@ -904,6 +1087,7 @@ async function runPublicDemoCloudAgent(
       room,
       prompt,
       requestId,
+      stream: wantsStream,
       attachments: [{
         pageId: t.tid,
         pageName: t.db.get<string>("name", "") || t.tid,
@@ -918,10 +1102,22 @@ async function runPublicDemoCloudAgent(
     const res = await cloudAgentStub(t.env, demoAgentId).fetch(
       new Request("https://cloud-agent.internal/invoke", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          ...(wantsStream ? { Accept: "text/event-stream" } : {}),
+        },
+        ...(signal ? { signal } : {}),
         body: JSON.stringify(payload),
       }),
     );
+    if (wantsStream && res.ok && (res.headers.get("content-type") ?? "").includes("text/event-stream")) {
+      handedOff = true;
+      return proxyCloudAgentSse(res, {
+        onDone: async data => { await finishTurn(t.env.ACCOUNTS, demoAgentId, requestId, data); },
+        onFail: async () => { await finishTurn(t.env.ACCOUNTS, demoAgentId, requestId, null); },
+        onFinally: () => { signingSeed.fill(0); wrapSeed.fill(0); },
+      });
+    }
     const data = await res.json<CloudAgentInvokeResult & { error?: { code?: string; message?: string } }>().catch(() => null);
     if (!res.ok || !data || data.error) {
       await finishTurn(t.env.ACCOUNTS, demoAgentId, requestId, null);
@@ -936,8 +1132,10 @@ async function runPublicDemoCloudAgent(
     await finishTurn(t.env.ACCOUNTS, demoAgentId, requestId, data);
     return json(compat);
   } finally {
-    signingSeed.fill(0);
-    wrapSeed.fill(0);
+    if (!handedOff) {
+      signingSeed.fill(0);
+      wrapSeed.fill(0);
+    }
   }
 }
 
@@ -1072,6 +1270,7 @@ export async function handlePageCloudAgent(
     ? body.room.trim().slice(0, 64)
     : "main";
   const postReplyToChat = body.postReplyToChat === true;
+  const wantsStream = body.stream === true || (req.headers.get("accept") ?? "").includes("text/event-stream");
 
   const parsed = parseMentionHandle(rawText);
   const requestedHandle = explicitHandle?.toLowerCase() || (typeof body.handle === "string" ? body.handle.trim().toLowerCase().replace(/^@+/, "") : null) || parsed.handle;
@@ -1082,7 +1281,7 @@ export async function handlePageCloudAgent(
       : (attached.length === 1 ? attached[0] : null);
     if (!match) {
       if (requestedHandle === "cloud" && publicDemoListed) {
-        return runPublicDemoCloudAgent(t, principal, key, parsed.prompt || rawText.trim(), requestId, room);
+        return runPublicDemoCloudAgent(t, principal, key, parsed.prompt || rawText.trim(), requestId, room, wantsStream, req.signal);
       }
       throw new HttpError(
         404,
@@ -1095,10 +1294,22 @@ export async function handlePageCloudAgent(
     if (!allowedByTriggerPolicy(t, ownerAccount, match.attachment.trigger_policy, principal, key)) {
       throw new HttpError(403, "participant_required", `You are not permitted to invoke @${match.agent.handle} on this tendril.`);
     }
+    const effectivePrompt = parsed.handle === match.agent.handle ? parsed.prompt : rawText.trim();
+    if (wantsStream) {
+      return invokeAccountCloudAgentStream(t.env, match.agent, {
+        pageId: t.tid,
+        room,
+        prompt: effectivePrompt,
+        requestId,
+        senderLabel: principal.accountId ? `account:${principal.accountId}` : undefined,
+        postReplyToChat,
+        signal: req.signal,
+      });
+    }
     const result = await invokeAccountCloudAgent(t.env, match.agent, {
       pageId: t.tid,
       room,
-      prompt: parsed.handle === match.agent.handle ? parsed.prompt : rawText.trim(),
+      prompt: effectivePrompt,
       requestId,
       senderLabel: principal.accountId ? `account:${principal.accountId}` : undefined,
       postReplyToChat,
@@ -1112,7 +1323,7 @@ export async function handlePageCloudAgent(
   }
 
   if (publicDemoListed) {
-    return runPublicDemoCloudAgent(t, principal, key, parsed.prompt || rawText.trim(), requestId, room);
+    return runPublicDemoCloudAgent(t, principal, key, parsed.prompt || rawText.trim(), requestId, room, wantsStream, req.signal);
   }
 
   throw new HttpError(404, "disabled", "No Cloud Agent is attached to this tendril. Attach one at /dashboard/cloud-agents.");

@@ -5,11 +5,15 @@
 1. **`bindDictation(runtime, target, options)`** — drop-in on-device dictation for any `<textarea>`, `<input>`, or callback. Wires tap-to-toggle + press-and-hold on an optional button (`data-state`, `aria-pressed`, `--level`) and dispatches standard `input` events.
 2. **`transcribeAudio(runtime, audio, options)`** — one-shot on-device transcription of a `Blob`, `File`, `ArrayBuffer`, `AudioBuffer`, or `Float32Array` (auto-chunks recordings longer than 28 seconds, never requests microphone access). Also exports `decodeAudioToPcm16k` and `classifyCaptureError`.
 3. **`window.tendril.chat`** — the page's one conversation (people and agents on
-   the agent pipe), with 1-tap or press-and-hold mic, live audio level, immediate
-   voice send or draft review, browser/neural TTS spoken replies, **Stop speaking**
-   & barge-in, a hands-free loop with talk-back and wake word, live streaming
-   replies, context chips (e.g. *"About: CPU card"*) and photo attachments. It
-   opens from the page dock, or embeds in your layout with `tendril.chat.mount`.
+   the agent pipe), with **streaming replies enabled by default** (`agent/stream`
+   and SSE-streaming `@cloud` / Cloud Agents), 1-tap or press-and-hold mic, live
+   audio level, immediate voice send or draft review, **streaming neural/browser
+   TTS output** (speaking progressively from the first clause via PhononTTS's
+   80 ms PCM stream), **speech-interruptible barge-in** (two-stage soft-duck +
+   echo-guarded interruption that also cancels active streams via
+   `agent/interrupt`), a hands-free loop with talk-back and wake word, context
+   chips (e.g. *"About: CPU card"*) and photo attachments. It opens from the
+   page dock, or embeds in your layout with `tendril.chat.mount`.
 4. **`mountVoiceControls(runtime, options)`** — standalone voice dock or inline
    panel with tap-to-talk, wake word, direct-send toggle, and spoken TTS controls.
    Also accessible on every hosted page via **Page options → Set up voice input**.
@@ -266,14 +270,45 @@ browser permission, subscription rights and host VAPID configuration are separat
 requirements. Server agent event delivery, including `A/wake` and wake
 budgets, is also separate from spoken phrase detection.
 
-## Output and offline assets
+## Output, streaming speech, and speech-interruptible barge-in
 
 Browser synthesis is the lightweight output choice. Optional neural English
-output uses pinned `phonon-tts@0.7.1` code and the explicitly selected Phonon model
-revision. Its first use is about 65 MB, disclosed separately. Other languages or
-unavailable neural output use browser synthesis. Partially played neural replies
-are not repeated in a fallback voice. Output remains muted on each new visit;
-another tab cannot unmute this adapter or change its active engine.
+output uses pinned `phonon-tts` code and the explicitly selected Phonon 31m model
+revision (`hf://gradium/phonon-31m-en@...`). Its first use is about 65 MB,
+disclosed separately. Other languages or unavailable neural output use browser
+synthesis. Partially played neural replies are not repeated in a fallback voice.
+Output remains muted on each new visit; another tab cannot unmute this adapter
+or change its active engine.
+
+**Streaming replies → streaming speech:** Incoming chat streams (`agent/stream`
+and SSE-streaming `@cloud` / Cloud Agents) feed directly into
+`voice.beginSpeechStream()` through an incremental speech chunker
+(`SpeechTextChunker`) that cleans Markdown, summarizes fenced code blocks, and
+flushes the first clause early for low time-to-first-audio while scheduling
+subsequent PhononTTS 80 ms PCM segments gaplessly on a single Web Audio timeline
+(with bounded ~1.1 s lookahead for fast interruption). When the durable
+`agentMessage` commits, already-streamed speech is deduplicated automatically.
+
+**Sensible speech barge-in (`bargeIn: "auto"` in page chat):** During active
+consented voice sessions (after the user has used voice input or wake mode),
+speaking naturally over a reply interrupts it cleanly without false triggers:
+
+1. **Two-stage soft duck → confirm:** Sustained voiceband speech (~100 ms above
+   adaptive noise floor and live TTS echo margin on the AEC mic stream) softly
+   ducks output gain (`1.0 → 0.22`) while buffering a 480 ms pre-roll ring.
+   Brief coughs, keyboard clicks, or speaker bleed recover back to full volume
+   without interrupting.
+2. **Hard interrupt & pre-roll capture:** Confirmed user speech (~320 ms
+   sustained voice) or a LiveKit WakeWord 2 detection fades output out cleanly
+   (18 ms ramp), aborts any in-flight streaming relay SSE request, broadcasts an
+   ephemeral `agent/interrupt` signal so connected agents halt generation, and
+   hands the 480 ms pre-roll directly into TinyASR capture so the first syllable
+   is never clipped.
+3. **Self-echo & stop-only guards:** Transcripts that match the assistant's
+   recent spoken window are ignored, and pure stop phrases (*"stop"*, *"wait"*,
+   *"hold on"*, *"never mind"*, *"be quiet"*) silence output without sending a
+   spurious prompt to the agent. Users can toggle **Interrupt with speech** in
+   chat voice settings.
 
 Runtime and worker code retain their publication identity. The hosted runtime
 saves only its required startup files eagerly. Voice code and optional speech

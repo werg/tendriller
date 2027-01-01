@@ -664,6 +664,7 @@ export function messageDelivery(
 // session.signals. Neither writes a durable Chronolog record, so idle agents never consume history.
 
 const STREAM_TOPIC = 'agent/stream';
+export const AGENT_INTERRUPT_TOPIC = 'agent/interrupt';
 
 /** The parts of a page session these helpers use. */
 export interface AgentPresenceSession extends PresenceHolder {
@@ -719,7 +720,42 @@ export interface StreamAgentReplyOptions {
   messageOperationId: string;
   handle?: string;
   text?: string;
+  delta?: string;
+  room?: string;
+  seq?: number;
+  status?: 'streaming' | 'thinking' | 'interrupted';
+  interrupted?: boolean;
   done?: boolean;
+  topic?: string;
+  signal?: AbortSignal;
+}
+
+export interface AgentInterruptEvent {
+  readonly author: string;
+  readonly streamId?: string;
+  readonly messageAuthor?: string;
+  readonly messageOperationId?: string;
+  readonly room: string;
+  readonly reason: 'user_speech' | 'wake' | 'user_stop';
+  readonly spokenChars?: number;
+  readonly atMs: number;
+}
+
+export interface WatchAgentInterruptsOptions {
+  messageOperationId?: string;
+  room?: string;
+  topic?: string;
+  onInterrupt?: (event: AgentInterruptEvent) => void;
+  signal?: AbortSignal;
+}
+
+export interface AgentReplyStreamerOptions {
+  messageAuthor: string;
+  messageOperationId: string;
+  handle?: string;
+  room?: string;
+  /** Minimum ms between ephemeral stream frames (default 80 ms). */
+  throttleMs?: number;
   topic?: string;
   signal?: AbortSignal;
 }
@@ -974,6 +1010,11 @@ export async function streamAgentReply(
     messageOperationId,
     handle = '',
     text,
+    delta,
+    room = 'main',
+    seq,
+    status,
+    interrupted = false,
     done = false,
     topic = STREAM_TOPIC,
     signal,
@@ -982,21 +1023,203 @@ export async function streamAgentReply(
   if (!session?.signals) throw Error('AGENT_STREAM_SESSION_REQUIRED');
   const author = normalizeAuthorHex(messageAuthor);
   if (!author || !presenceText(messageOperationId, 512)) throw Error('AGENT_STREAM_REFERENCE_INVALID');
-  const payload = {
+  const payload: Record<string, unknown> = {
     messageAuthor: author,
     messageOperationId,
     handle,
     text: String(text ?? '').slice(0, 8000),
+    ...(typeof delta === 'string' && delta ? { delta: delta.slice(0, 4000) } : {}),
+    ...(room && room !== 'main' ? { room } : {}),
+    ...(typeof seq === 'number' && Number.isFinite(seq) ? { seq } : {}),
+    ...(status ? { status } : {}),
+    ...(interrupted ? { interrupted: true } : {}),
     done: Boolean(done),
     atMs: Date.now(),
   };
   const encoder = new TextEncoder();
   // Keep a preview well inside the log service's signal size bound.
   while (encoder.encode(JSON.stringify(payload)).length > 9 * 1024) {
-    if (!payload.text.length) throw Error('AGENT_STREAM_TOO_LARGE');
-    payload.text = Array.from(payload.text).slice(0, Math.floor(Array.from(payload.text).length * 0.8)).join('');
+    const cur = String(payload.text ?? '');
+    if (!cur.length) throw Error('AGENT_STREAM_TOO_LARGE');
+    payload.text = Array.from(cur).slice(0, Math.floor(Array.from(cur).length * 0.8)).join('');
   }
   await session.signals.send(topic, payload, { ttlMs: 20_000, signal });
+}
+
+/** Browser or peer side: request that streaming agent(s) stop generating (e.g. user speech barge-in). */
+export async function sendAgentInterrupt(
+  session: AgentPresenceSession,
+  options: {
+    streamId?: string;
+    messageAuthor?: string;
+    messageOperationId?: string;
+    room?: string;
+    reason?: 'user_speech' | 'wake' | 'user_stop';
+    spokenChars?: number;
+    topic?: string;
+    signal?: AbortSignal;
+  } = {},
+): Promise<void> {
+  if (!session?.signals) throw Error('AGENT_STREAM_SESSION_REQUIRED');
+  await session.signals.send(
+    options.topic ?? AGENT_INTERRUPT_TOPIC,
+    {
+      ...(options.streamId ? { streamId: options.streamId } : {}),
+      ...(options.messageAuthor ? { messageAuthor: normalizeAuthorHex(options.messageAuthor) ?? options.messageAuthor } : {}),
+      ...(options.messageOperationId ? { messageOperationId: options.messageOperationId } : {}),
+      room: options.room?.trim() || 'main',
+      reason: options.reason ?? 'user_stop',
+      ...(typeof options.spokenChars === 'number' ? { spokenChars: options.spokenChars } : {}),
+      atMs: Date.now(),
+    },
+    { ttlMs: 10_000, signal: options.signal },
+  );
+}
+
+/** Native/agent side: watch for user speech barge-in or Stop interruptions on `agent/interrupt`. */
+export function watchAgentInterrupts(
+  session: AgentPresenceSession,
+  {
+    messageOperationId,
+    room,
+    topic = AGENT_INTERRUPT_TOPIC,
+    onInterrupt,
+    signal,
+  }: WatchAgentInterruptsOptions = {},
+) {
+  const signals = session?.signals;
+  if (!signals) throw Error('AGENT_STREAM_SESSION_REQUIRED');
+  const stop = new AbortController();
+  const lifetime = AbortSignal.any([stop.signal, signal, session.signal].filter((value): value is AbortSignal => value !== undefined));
+  const loop = (async (): Promise<void> => {
+    try {
+      for await (const frame of signals.subscribe({ topics: [topic], signal: lifetime })) {
+        if (!frame.payload || typeof frame.payload !== 'object' || Array.isArray(frame.payload)) continue;
+        const val = frame.payload as Record<string, unknown>;
+        const evRoom = typeof val.room === 'string' && val.room.trim() ? val.room.trim() : 'main';
+        if (room && evRoom !== room) continue;
+        const evOpId = typeof val.messageOperationId === 'string' ? val.messageOperationId : undefined;
+        if (messageOperationId && evOpId && evOpId !== messageOperationId) continue;
+        const rawReason = val.reason;
+        const reason: AgentInterruptEvent['reason'] = rawReason === 'user_speech' || rawReason === 'wake' ? rawReason : 'user_stop';
+        const event: AgentInterruptEvent = Object.freeze({
+          author: frame.authorId,
+          ...(typeof val.streamId === 'string' ? { streamId: val.streamId } : {}),
+          ...(typeof val.messageAuthor === 'string' ? { messageAuthor: val.messageAuthor } : {}),
+          ...(evOpId ? { messageOperationId: evOpId } : {}),
+          room: evRoom,
+          reason,
+          ...(typeof val.spokenChars === 'number' ? { spokenChars: val.spokenChars } : {}),
+          atMs: Number.isSafeInteger(val.atMs) ? (val.atMs as number) : Date.now(),
+        });
+        try { onInterrupt?.(event); } catch { /* UI/agent callback */ }
+      }
+    } catch { /* closed */ }
+  })();
+  return Object.freeze({ done: loop, close(): void { stop.abort(); } });
+}
+
+/**
+ * Ergonomic agent-side reply streamer: throttles ephemeral `agent/stream` frames (default 80 ms)
+ * and automatically subscribes to `agent/interrupt` so `streamer.signal` aborts immediately
+ * when the user speaks over or stops the reply.
+ */
+export function createAgentReplyStreamer(
+  session: AgentPresenceSession,
+  {
+    messageAuthor,
+    messageOperationId,
+    handle = '',
+    room = 'main',
+    throttleMs = 80,
+    topic = STREAM_TOPIC,
+    signal: outerSignal,
+  }: AgentReplyStreamerOptions,
+) {
+  const abortController = new AbortController();
+  const signal = outerSignal ? AbortSignal.any([outerSignal, abortController.signal]) : abortController.signal;
+  let fullText = '';
+  let seq = 0;
+  let lastSentAt = 0;
+  let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  let finished = false;
+  let interruptEvent: AgentInterruptEvent | null = null;
+
+  const interruptWatch = session?.signals
+    ? watchAgentInterrupts(session, {
+      messageOperationId,
+      room,
+      signal,
+      onInterrupt(ev) {
+        interruptEvent = ev;
+        if (!abortController.signal.aborted) {
+          abortController.abort(Object.assign(new Error(`Reply interrupted (${ev.reason})`), { code: 'AGENT_REPLY_INTERRUPTED', event: ev }));
+        }
+      },
+    })
+    : null;
+
+  const flush = (extra: Partial<StreamAgentReplyOptions> = {}): Promise<void> => {
+    if (pendingTimer !== null) { clearTimeout(pendingTimer); pendingTimer = null; }
+    lastSentAt = Date.now();
+    if (!session?.signals) return Promise.resolve();
+    return streamAgentReply(session, {
+      messageAuthor,
+      messageOperationId,
+      handle,
+      room,
+      text: fullText,
+      seq: ++seq,
+      topic,
+      ...extra,
+    }).catch(() => {});
+  };
+
+  const scheduleFlush = (): void => {
+    if (finished || signal.aborted) return;
+    const elapsed = Date.now() - lastSentAt;
+    if (elapsed >= throttleMs) {
+      void flush({ status: 'streaming' });
+    } else if (pendingTimer === null) {
+      pendingTimer = setTimeout(() => {
+        pendingTimer = null;
+        if (!finished && !signal.aborted) void flush({ status: 'streaming' });
+      }, throttleMs - elapsed);
+    }
+  };
+
+  return Object.freeze({
+    get signal(): AbortSignal { return signal; },
+    get interrupted(): boolean { return interruptEvent !== null || abortController.signal.aborted; },
+    get interruptEvent(): AgentInterruptEvent | null { return interruptEvent; },
+    get text(): string { return fullText; },
+    push(delta: string): void {
+      if (finished || signal.aborted || !delta) return;
+      fullText = (fullText + delta).slice(0, 8000);
+      scheduleFlush();
+    },
+    setText(next: string): void {
+      if (finished || signal.aborted) return;
+      fullText = String(next ?? '').slice(0, 8000);
+      scheduleFlush();
+    },
+    async finish(finalText?: string): Promise<void> {
+      if (finished) return;
+      finished = true;
+      if (pendingTimer !== null) { clearTimeout(pendingTimer); pendingTimer = null; }
+      if (typeof finalText === 'string') fullText = finalText.slice(0, 8000);
+      interruptWatch?.close();
+      await flush({ done: true, interrupted: interruptEvent !== null });
+    },
+    async abort(): Promise<void> {
+      if (finished) return;
+      finished = true;
+      if (pendingTimer !== null) { clearTimeout(pendingTimer); pendingTimer = null; }
+      if (!abortController.signal.aborted) abortController.abort();
+      interruptWatch?.close();
+      await flush({ done: true, interrupted: true, status: 'interrupted' });
+    },
+  });
 }
 
 /**

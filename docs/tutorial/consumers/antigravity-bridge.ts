@@ -31,7 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { consumeNativeEvents, conversationTopic, openConsumerCheckpoint } from '@tendriller/kit/helpers/agent-consumer';
 import type { ConsumerCheckpoint, RetainedEvent } from '@tendriller/kit/helpers/agent-consumer';
-import { announceAgentPresence, shouldAgentRespond, streamAgentReply } from '@tendriller/kit/helpers/agent-requests';
+import { announceAgentPresence, shouldAgentRespond, streamAgentReply, watchAgentInterrupts } from '@tendriller/kit/helpers/agent-requests';
 import type { AgentFeed, AgentRoster } from '@tendriller/kit/helpers/agent-requests';
 import { createHealthAlertMonitor, sendAntigravityAlert } from '@tendriller/kit/helpers/daemon-health';
 import { createCliLifetime } from '@tendriller/kit/cli-lifetime';
@@ -1174,27 +1174,48 @@ async function deliverRows(
     await save();
     signal.throwIfAborted();
     let lastStreamAt = 0;
+    let streamSeq = 0;
     let turnResult: TurnResult;
+    const interruptAbort = new AbortController();
+    const turnSignal = AbortSignal.any([signal, interruptAbort.signal]);
+    const interruptWatcher = streamTarget?.session?.signals
+      ? watchAgentInterrupts(streamTarget.session, {
+        messageOperationId: streamTarget.messageOperationId,
+        signal: turnSignal,
+        onInterrupt(ev) {
+          if (!interruptAbort.signal.aborted) {
+            interruptAbort.abort(Object.assign(new Error(`Interrupted by ${ev.reason}`), { code: 'AGENT_REPLY_INTERRUPTED' }));
+          }
+        },
+      })
+      : null;
     try {
       turnResult = await headlessDriver.sendTurn(noticeText, {
-        signal,
+        signal: turnSignal,
         onTextDelta: streamTarget?.session?.signals
           ? (buffered: string) => {
             const now = Date.now();
-            if (now - lastStreamAt < 120) return;
+            if (now - lastStreamAt < 100) return;
             lastStreamAt = now;
             void streamAgentReply(streamTarget.session, {
               messageAuthor: streamTarget.messageAuthor,
               messageOperationId: streamTarget.messageOperationId,
               handle: streamTarget.handle ?? '',
               text: buffered,
+              seq: ++streamSeq,
+              status: 'streaming',
               done: false,
-              signal,
+              signal: turnSignal,
             }).catch(() => {});
           }
           : undefined,
       });
     } catch (cause: unknown) {
+      if (interruptAbort.signal.aborted) {
+        for (const row of rows) row.status = 'headless-done';
+        await save();
+        return { softDenials: [] };
+      }
       for (const row of rows) row.status = 'uncertain';
       await save();
       throw Object.assign(
@@ -1202,12 +1223,15 @@ async function deliverRows(
         { cause },
       );
     } finally {
+      interruptWatcher?.close();
       if (streamTarget?.session?.signals) {
         void streamAgentReply(streamTarget.session, {
           messageAuthor: streamTarget.messageAuthor,
           messageOperationId: streamTarget.messageOperationId,
           handle: streamTarget.handle ?? '',
           text: '',
+          seq: ++streamSeq,
+          ...(interruptAbort.signal.aborted ? { interrupted: true, status: 'interrupted' as const } : {}),
           done: true,
         }).catch(() => {});
       }

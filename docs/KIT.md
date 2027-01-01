@@ -26,7 +26,7 @@ import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 - **`@tendriller/kit/helpers/agent-pipe`**
   `agentPipe`
 - **`@tendriller/kit/helpers/agent-requests`**
-  `AGENT_PIPE_REDUCER_SOURCE`, `AGENT_REACTIONS`, `DELIVERY_LABELS`, `agentBusCommands`, `agentBusQueries`, `agentBusTopics`, `agentEventTopics`, `agentProgramQueries`, `agentRequestCommands`, `agentRequestQueries`, `agentRequestTopics`, `announceAgentPresence`, `askItems`, `askPeople`, `deliveryPromise`, `evaluateFailover`, `messageDelivery`, `normalizeAuthorHex`, `normalizePublicKeyHex`, `openAsks`, `parseAddressing`, `readAgentFeed`, `roomHushed`, `sameAuthor`, `shouldAgentRespond`, `streamAgentReply`, `unconfirmedChatDelivery`, `verifiedAgentHandle`, `watchAgentStreams`, `watchAgentsPresence`
+  `AGENT_INTERRUPT_TOPIC`, `AGENT_PIPE_REDUCER_SOURCE`, `AGENT_REACTIONS`, `DELIVERY_LABELS`, `agentBusCommands`, `agentBusQueries`, `agentBusTopics`, `agentEventTopics`, `agentProgramQueries`, `agentRequestCommands`, `agentRequestQueries`, `agentRequestTopics`, `announceAgentPresence`, `askItems`, `askPeople`, `createAgentReplyStreamer`, `deliveryPromise`, `evaluateFailover`, `messageDelivery`, `normalizeAuthorHex`, `normalizePublicKeyHex`, `openAsks`, `parseAddressing`, `readAgentFeed`, `roomHushed`, `sameAuthor`, `sendAgentInterrupt`, `shouldAgentRespond`, `streamAgentReply`, `unconfirmedChatDelivery`, `verifiedAgentHandle`, `watchAgentInterrupts`, `watchAgentStreams`, `watchAgentsPresence`
 - **`@tendriller/kit/helpers/ai`** Browser-side client helper for opt-in stateless Page AI Compute (`/_tendril/ai/*`).
   `createPageAi`
 - **`@tendriller/kit/helpers/attention`** @tendriller/kit/helpers/attention — Unified Priority Attention Queue & Read Marks.

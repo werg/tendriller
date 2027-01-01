@@ -14,12 +14,15 @@ import type {
   ChatFeed,
   ChatFeedEntry,
   ChatFeedRef,
+  ChatFeedSignals,
   ChatFeedSnapshot,
   ChatFeedStorage,
+  ChatInterruptReason,
   ChatPendingSend,
   ChatReadiness,
   ChatRoomControl,
   ChatSendResult,
+  ChatStreamFrame,
   ChatUnavailableReason,
 } from './chat-feed-types.d.mts';
 import type { Caught } from './log-primitives.ts';
@@ -28,12 +31,15 @@ import { missingReducerBindings } from './reducer-bindings.ts';
 export type {
   ApplicationBackend,
   ChatAction,
+  ChatInterruptReason,
   ChatUnavailableReason,
   ChatReadiness,
   ChatFeedRef,
   ChatFeedEntry,
   ChatRoomControl,
+  ChatFeedSignals,
   ChatFeedSnapshot,
+  ChatStreamFrame,
   ChatPendingSend,
   ChatSendResult,
   ChatFeedStorage,
@@ -43,6 +49,8 @@ export type {
 export const CHAT_COMMAND = 'agentMessage';
 export const CHAT_RECEIPT_COMMAND = 'agentReceipt';
 export const CHAT_FEED_QUERY = 'agentFeed';
+export const CHAT_STREAM_TOPIC = 'agent/stream';
+export const CHAT_INTERRUPT_TOPIC = 'agent/interrupt';
 /** The conversation's other commands: reactions, a person's decision on an ask, a room's hush. */
 export const CHAT_ACTIONS: readonly ['agentReaction', 'agentDecide', 'agentRoom'] = Object.freeze(['agentReaction', 'agentDecide', 'agentRoom'] as const);
 /** The topics the chat command writes and the feed reads; each needs an effective reducer binding. */
@@ -80,7 +88,11 @@ function readPending(storage: ChatFeedStorage | null, key: string | null): ChatP
  */
 export function createChatFeed(
   backend: ApplicationBackend,
-  { storage = null, key = null }: { readonly storage?: ChatFeedStorage | null; readonly key?: string | null } = {},
+  { storage = null, key = null, signals = null }: {
+    readonly storage?: ChatFeedStorage | null;
+    readonly key?: string | null;
+    readonly signals?: ChatFeedSignals | null;
+  } = {},
 ): ChatFeed {
   let pending = readPending(storage, key);
   let declaredPromise: ReturnType<ChatFeed['declared']> | null = null;
@@ -190,6 +202,64 @@ export function createChatFeed(
     return Object.freeze({ refresh, stop });
   }
 
+  /** Subscribe to live ephemeral `agent/stream` frames on this conversation. */
+  function watchStreams(listener: (frame: ChatStreamFrame) => void, { signal }: { readonly signal?: AbortSignal } = {}) {
+    if (!signals || signals.available === false) {
+      return Object.freeze({ stop(): void {} });
+    }
+    const localAbort = new AbortController();
+    const combined = signal ? AbortSignal.any([signal, localAbort.signal]) : localAbort.signal;
+    void (async () => {
+      try {
+        for await (const raw of signals.subscribe({ topics: [CHAT_STREAM_TOPIC], mode: 'all', signal: combined })) {
+          if (combined.aborted) break;
+          if (!raw.payload || typeof raw.payload !== 'object' || Array.isArray(raw.payload)) continue;
+          const val = raw.payload as Record<string, unknown>;
+          const room = typeof val.room === 'string' && val.room.trim() ? val.room.trim() : 'main';
+          const status = val.status === 'thinking' || val.status === 'interrupted' || val.status === 'streaming'
+            ? val.status
+            : undefined;
+          listener(Object.freeze({
+            authorId: raw.authorId,
+            room,
+            ...(typeof val.handle === 'string' && val.handle ? { handle: val.handle } : {}),
+            ...(typeof val.messageAuthor === 'string' && val.messageAuthor ? { messageAuthor: val.messageAuthor } : {}),
+            ...(typeof val.messageOperationId === 'string' && val.messageOperationId ? { messageOperationId: val.messageOperationId } : {}),
+            text: typeof val.text === 'string' ? val.text : '',
+            ...(typeof val.delta === 'string' && val.delta ? { delta: val.delta } : {}),
+            ...(typeof val.seq === 'number' && Number.isFinite(val.seq) ? { seq: val.seq } : {}),
+            ...(status ? { status } : {}),
+            done: val.done === true,
+            interrupted: val.interrupted === true,
+            atMs: typeof val.atMs === 'number' && Number.isFinite(val.atMs) ? val.atMs : Date.now(),
+          }));
+        }
+      } catch { /* signal stream closed */ }
+    })();
+    return Object.freeze({ stop(): void { localAbort.abort(); } });
+  }
+
+  /** Broadcast an ephemeral `agent/interrupt` signal so streaming agents halt generation. */
+  async function interruptStream(options: {
+    readonly streamId?: string;
+    readonly messageAuthor?: string;
+    readonly messageOperationId?: string;
+    readonly room?: string;
+    readonly reason?: ChatInterruptReason;
+    readonly spokenChars?: number;
+  } = {}): Promise<void> {
+    if (!signals || signals.available === false) return;
+    await signals.send(CHAT_INTERRUPT_TOPIC, {
+      ...(options.streamId ? { streamId: options.streamId } : {}),
+      ...(options.messageAuthor ? { messageAuthor: options.messageAuthor } : {}),
+      ...(options.messageOperationId ? { messageOperationId: options.messageOperationId } : {}),
+      room: options.room?.trim() || 'main',
+      reason: options.reason ?? 'user_stop',
+      ...(typeof options.spokenChars === 'number' ? { spokenChars: options.spokenChars } : {}),
+      atMs: Date.now(),
+    }, { ttlMs: 10_000 }).catch(() => {});
+  }
+
   /** Store an attachment through the one content path; returns its id and opaque reference. */
   async function putAttachment(bytes: Uint8Array, { mediaType }: { readonly mediaType?: string } = {}) {
     if (typeof backend?.content?.put !== 'function') {
@@ -266,6 +336,8 @@ export function createChatFeed(
     readiness,
     read,
     watch,
+    watchStreams,
+    interruptStream,
     send,
     act,
     reconcile,

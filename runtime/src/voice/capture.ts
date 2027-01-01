@@ -122,6 +122,10 @@ export class SpeechCapture {
   private streamPendingChunks: Float32Array[] = [];
   private streamPendingSamples = 0;
   private streamPushTail: Promise<void> = Promise.resolve();
+  private autoFinishOnEou = false;
+  private eouSilenceTimer: ReturnType<typeof setTimeout> | null = null;
+  private sawAutoFinishSpeech = false;
+  private autoFinishLatestText = "";
   private sharedRelease: (() => void) | null = null;
   private initAbort: AbortController | null = null;
   private transcribeAbort: AbortController | null = null;
@@ -274,17 +278,37 @@ export class SpeechCapture {
     await this.load();
   }
 
-  async start(): Promise<void> {
-    if (this.disposed || this.recorder || this.pcmActive || this.starting || this.requesting) return;
+  async start(options?: { seedPcm?: Float32Array; stream?: MediaStream | null; autoFinishOnEou?: boolean }): Promise<void> {
+    const handoffStream = options?.stream && options.stream.getAudioTracks().some(t => t.readyState === "live")
+      ? options.stream
+      : null;
+    const stopUnusedHandoff = () => {
+      if (handoffStream && this.stream !== handoffStream) {
+        handoffStream.getTracks().forEach(t => t.stop());
+      }
+    };
+    if (this.disposed || this.recorder || this.pcmActive || this.starting || this.requesting) {
+      stopUnusedHandoff();
+      return;
+    }
     if (!this.mode) {
+      stopUnusedHandoff();
       const missing = this.missingCapabilities();
       this.h.onError(`On-device speech capture is unavailable in this browser${missing.length ? ` (missing ${missing.join(", ")})` : ""}. You can type instead.`);
       return;
     }
-    if (this.processing) { this.h.onError("Transcription is still in progress. Wait or cancel it before recording again."); return; }
+    if (this.processing) {
+      stopUnusedHandoff();
+      this.h.onError("Transcription is still in progress. Wait or cancel it before recording again.");
+      return;
+    }
     this.starting = true;
     const session = ++this.session;
     this.cancelled = false;
+    this.autoFinishOnEou = options?.autoFinishOnEou === true;
+    this.sawAutoFinishSpeech = Boolean(options?.seedPcm?.length);
+    this.autoFinishLatestText = "";
+    const seedPcm = options?.seedPcm && options.seedPcm.length > 0 ? options.seedPcm : null;
     const cancelled = new Promise<void>(resolve => { this.cancelStart = resolve; });
     let permissionTimer: ReturnType<typeof setTimeout> | null = null;
     let stage: CaptureStage = "model";
@@ -310,10 +334,12 @@ export class SpeechCapture {
         language = this.resolvedTinyLang ?? language;
         if (this.cancelled || session !== this.session) return;
       }
-      this.h.onInterim("Waiting for microphone permission…");
-      if (this.cancelled || session !== this.session) return;
+      if (!handoffStream) this.h.onInterim("Waiting for microphone permission…");
+      if (this.cancelled || session !== this.session) { stopUnusedHandoff(); return; }
       stage = "microphone_permission";
-      const media = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+      const media = handoffStream
+        ? Promise.resolve(handoffStream)
+        : navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
       this.requesting = true;
       const opening = media.then(async stream => {
         if (this.cancelled || session !== this.session || this.disposed) { stream.getTracks().forEach(track => track.stop()); return; }
@@ -339,7 +365,7 @@ export class SpeechCapture {
           };
 
           // Prefer direct 16 kHz PCM capture via AudioWorklet with live streaming partials.
-          const startedPcm = await this.tryStartPcmCapture(stream, session, language);
+          const startedPcm = await this.tryStartPcmCapture(stream, session, language, seedPcm);
           if (this.cancelled || session !== this.session || this.disposed) {
             this.releaseStream();
             return;
@@ -382,6 +408,7 @@ export class SpeechCapture {
       });
       await Promise.race([opening, cancelled, permissionDeadline]);
     } catch (error) {
+      stopUnusedHandoff();
       this.releaseStream(); this.recorder = null;
       if (!this.cancelled && session === this.session) {
         const perm = stage === "microphone_permission" ? await probeMicrophonePermissionState() : null;
@@ -390,6 +417,7 @@ export class SpeechCapture {
         }
       }
     } finally {
+      if (this.cancelled || session !== this.session) stopUnusedHandoff();
       if (permissionTimer !== null) clearTimeout(permissionTimer);
       this.starting = false;
       this.cancelStart = null;
@@ -399,7 +427,19 @@ export class SpeechCapture {
   private clearTimers(): void {
     if (this.maxTimer !== null) clearTimeout(this.maxTimer);
     if (this.finishTimer !== null) clearTimeout(this.finishTimer);
-    this.maxTimer = null; this.finishTimer = null;
+    if (this.eouSilenceTimer !== null) clearTimeout(this.eouSilenceTimer);
+    this.maxTimer = null; this.finishTimer = null; this.eouSilenceTimer = null;
+  }
+
+  private armAutoFinishSilence(session: number): void {
+    if (!this.autoFinishOnEou) return;
+    if (this.eouSilenceTimer !== null) clearTimeout(this.eouSilenceTimer);
+    this.eouSilenceTimer = setTimeout(() => {
+      this.eouSilenceTimer = null;
+      if (this.listening && !this.cancelled && session === this.session) {
+        this.stop();
+      }
+    }, 1_450);
   }
 
   private startMeter(stream: MediaStream): void {
@@ -452,14 +492,20 @@ export class SpeechCapture {
         const partial = await handle.push(merged);
         if (this.cancelled || session !== this.session) return;
         if (partial.text) {
+          this.sawAutoFinishSpeech = true;
+          this.autoFinishLatestText = partial.text;
           this.h.onPartial?.(partial);
           this.h.onInterim(partial.text);
+          if (this.autoFinishOnEou) this.armAutoFinishSilence(session);
+        }
+        if (this.autoFinishOnEou && this.sawAutoFinishSpeech && this.autoFinishLatestText && typeof partial.eouProbability === "number" && partial.eouProbability > 0.5) {
+          this.stop();
         }
       } catch { /* Non-fatal chunk error; stop() will finalize or report. */ }
     });
   }
 
-  private async tryStartPcmCapture(stream: MediaStream, session: number, language: string): Promise<boolean> {
+  private async tryStartPcmCapture(stream: MediaStream, session: number, language: string, seedPcm: Float32Array | null = null): Promise<boolean> {
     if (!this.workletUrl || typeof AudioContext === "undefined" || typeof AudioWorkletNode === "undefined") return false;
     let ctx: AudioContext | null = null;
     try {
@@ -498,6 +544,21 @@ export class SpeechCapture {
       }
 
       const maxSamples = this.streamHandle?.native ? 16_000 * 120 : 16_000 * 30;
+      // Pre-seed barge-in pre-roll audio so the user's opening syllable is never clipped.
+      if (seedPcm && seedPcm.length > 0) {
+        const take = seedPcm.length <= maxSamples ? seedPcm : seedPcm.subarray(seedPcm.length - maxSamples);
+        this.pcmTotalSamples += take.length;
+        if (this.streamHandle?.native) {
+          this.streamPendingChunks.push(take);
+          this.streamPendingSamples += take.length;
+          if (this.streamPendingSamples >= STREAM_CHUNK_SAMPLES) {
+            this.flushStreamBuffer(session);
+          }
+        } else {
+          this.pcmChunks.push(take);
+        }
+        if (this.autoFinishOnEou) this.armAutoFinishSilence(session);
+      }
       node.port.onmessage = (event: MessageEvent) => {
         if (session !== this.session || this.cancelled) return;
         const msg = event.data;
