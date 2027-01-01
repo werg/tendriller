@@ -2,7 +2,7 @@ import type { BrowserContext, CDPSession, Page } from '@playwright/test';
 import type { AccountsDatabase, AgentProgramHandle, PackedHostFixture } from '../../scripts/first-app-fixture.ts';
 import type { HostControl } from '../../scripts/harness/front-worker.ts';
 import type { GoldenDescriptor, GoldenPage } from './environment.ts';
-import type { ConsoleMessageRecord, Violation } from './invariants.ts';
+import type { ConsoleMessageRecord } from './invariants.ts';
 import type { Model } from './model.ts';
 
 export interface ChaosAccount {
