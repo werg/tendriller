@@ -209,7 +209,7 @@ export function roomAgents({
           'content-type': 'application/json',
           ...(stream ? { accept: 'text/event-stream, application/json' } : {}),
         },
-        body: JSON.stringify({ requestId, text, ...(stream ? { stream: true } : {}) }),
+        body: JSON.stringify({ requestId, text }),
         signal: combinedSignal,
       });
     } catch (err) {

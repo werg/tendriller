@@ -165,7 +165,7 @@ test('roomAgents requests SSE streaming by default and emits live deltas with Ab
       },
     });
 
-    assert.equal(seenBodies[0]?.stream, true);
+    assert.deepEqual(seenBodies[0], { requestId, text: '@cloud Say hello' });
     assert.match(seenHeaders[0]?.accept ?? '', /text\/event-stream/);
     assert.deepEqual(deltas, ['Hello ', 'stream!']);
     assert.equal(result.answer, 'Hello stream!');
