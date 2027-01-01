@@ -112,10 +112,13 @@ const deviceIds: Plugin = {
   },
 };
 
-async function bundle(source: string, target: string, plugins: Plugin[] = [], split = false): Promise<void> {
+async function bundle(source: string | Record<string, string>, target: string, plugins: Plugin[] = [], split = false): Promise<void> {
+  const entryPoints = typeof source === 'string'
+    ? [join(root, source)]
+    : Object.fromEntries(Object.entries(source).map(([name, path]) => [name, join(root, path)]));
   const result = await build({
     absWorkingDir: root,
-    entryPoints: [join(root, source)],
+    entryPoints,
     // Split, what a command imports only when used stays in a file of its own, with that code's static
     // imports: in one file they would all move to the top and load before any command runs
     ...(split
@@ -169,7 +172,6 @@ const libraries: Record<string, string> = {
   templates: 'cli/lib/page-publish',
   'source-git': 'cli/lib/source-git',
 };
-for (const [name, source] of Object.entries(libraries)) await bundle(`tools/${source}.ts`, `lib/${name}.mjs`);
 writeEntryTypes({
   root,
   sdk: join(dist, 'sdk'),
@@ -201,7 +203,15 @@ const companionBuild = await build({
 });
 for (const input of Object.keys(companionBuild.metafile.inputs)) inputs.add(input);
 recordNotices(companionBuild.metafile.inputs);
-await bundle('tools/cli/lib/cli.ts', 'lib/cli.mjs', [
+// Bundle the shared libraries, CLI, and git remote helper together with code splitting so large
+// lazy @chronolog/pack chunks (e.g. derivation/wasm-native-checker) are emitted once instead of
+// duplicated into every entry point.
+const libEntries: Record<string, string> = {
+  ...Object.fromEntries(Object.entries(libraries).map(([name, source]) => [name, `tools/${source}.ts`])),
+  cli: 'tools/cli/lib/cli.ts',
+  'git-remote': 'tools/cli/lib/git-remote.ts',
+};
+await bundle(libEntries, 'lib/cli.mjs', [
   {
     name: 'terminal-entry',
     setup(builder) {
@@ -215,7 +225,6 @@ await bundle('tools/cli/lib/cli.ts', 'lib/cli.mjs', [
     },
   },
 ], true);
-await bundle('tools/cli/lib/git-remote.ts', 'lib/git-remote.mjs');
 const entries: Record<string, string> = {
   tendril: 'cli/bin/tendril.ts',
   'tendril-preview': 'preview/bin/tendril-preview.ts',

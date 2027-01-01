@@ -3,8 +3,7 @@
 // docs/PROTECTED_MERGES.md, and an effects program), and binding topics to new modules. An
 // attached terminal (`tendril reducers`) calls them through the owner port's
 // extensions; the log checks `can(bind)` on every binding, whoever asks.
-import { lawId, type Law } from '@chronolog/peer-session';
-import { casRef, parseCasRef, putBlobDag, readBlobDag } from '@chronolog/peer-session/kernel';
+import { casRef, lawId, parseCasRef, readBlobDag, type Law } from '@chronolog/peer-session';
 import { domainLabel, topicsIn, type LogApplicationSession, type OwnerAccess } from './log-primitives.ts';
 import { bindPageTopics, contentImports, type PageTopicBinding } from './log-page.ts';
 
@@ -186,7 +185,10 @@ export async function releaseVerifiedTopic(
     // 'private' so submit/publishCheckpoint seals and delivers it to page readers.
     if (await readBlobDag(app.cas, programHash, 'private') === null) {
       const programBytes = await readBlobDag(app.cas, programHash, 'public');
-      if (programBytes !== null) await putBlobDag(app.cas, programBytes, 'private');
+      if (programBytes !== null) {
+        const { putBlobDag } = await import('@chronolog/peer-session/kernel');
+        await putBlobDag(app.cas, programBytes, 'private');
+      }
     }
   }
   const operationId = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
