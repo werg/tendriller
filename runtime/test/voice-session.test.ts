@@ -94,7 +94,7 @@ function environment({ locks = sharedLocks(), consent = () => true, media, metad
     constructor(url: string) { this.url = url; workers.push(this); }
     postMessage(message: { id: number; action: string }) {
       this.messages.push(message);
-      if (autoInit && message.action === 'init') queueMicrotask(() => this.respond('init', { ready: true }));
+      if (autoInit && (message.action === 'init' || message.action === 'init-tinyasr')) queueMicrotask(() => this.respond(message.action, { ready: true }));
     }
     respond(action: string, result: Record<string, unknown> = {}) {
       const message = this.messages.findLast(item => item.action === action);

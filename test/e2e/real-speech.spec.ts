@@ -185,7 +185,7 @@ test("built voice.mjs transcribeAudio runs real Cactus/Whistle WASM end-to-end a
       };
       const wav = await (await fetch(`${origin}/known-speech.wav`)).blob();
       try {
-        await voice.transcribeAudio(runtimeApi, wav, { language: "en-US" });
+        await voice.transcribeAudio(runtimeApi, wav, { language: "en-US", engine: "whistle" });
         return null;
       } catch (err: unknown) {
         return err instanceof Error ? err.message : String(err);
@@ -204,7 +204,7 @@ test("built voice.mjs transcribeAudio runs real Cactus/Whistle WASM end-to-end a
         on: () => () => {},
       };
       const wav = await (await fetch(`${origin}/known-speech.wav`)).blob();
-      return await voice.transcribeAudio(runtimeApi, wav, { language: "en-US" });
+      return await voice.transcribeAudio(runtimeApi, wav, { language: "en-US", engine: "whistle" });
     }, { origin, prefix });
 
     const transcript = typeof result === "string" ? result : String((result as { text?: unknown } | null)?.text ?? "");

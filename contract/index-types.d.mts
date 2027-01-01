@@ -42,6 +42,26 @@ export interface PublicationAsset { path: string; sha256: string; type: string }
 export interface RuntimeArtifactFeatures {
   speech: { model: string; url: string; sha256: string; size?: number; total_size?: number; languages?: string[];
     engine: { script: string; script_sha256: string; script_size?: number; wasm: string; wasm_sha256: string; wasm_size?: number } } | null;
+  tinyasr?: {
+    model: string; default_pack: string; total_size: number; languages: readonly string[];
+    engine: {
+      wasm: string; wasm_sha256: string; wasm_size: number;
+      wasm_relaxed: string; wasm_relaxed_sha256: string; wasm_relaxed_size: number;
+      vad: string; vad_sha256: string; vad_size: number;
+    };
+    default_pack_meta: { id: string; url: string; sha256: string; size: number; languages: readonly string[] };
+  } | null;
+  wakeword?: {
+    engine: string; version: string; default_model: string; engine_size: number;
+    ort: {
+      script: string; script_sha256: string; script_size: number;
+      glue: string; glue_sha256: string; glue_size: number;
+      wasm: string; wasm_sha256: string; wasm_size: number;
+    };
+    models: readonly {
+      id: string; label: string; phrase: string; url: string; sha256: string; size: number; threshold: number; debounceSec: number;
+    }[];
+  } | null;
 }
 export type PublicationUpdatePhase = "current" | "applying" | "deferred" | "pinned";
 export interface PublicationUpdate {
@@ -500,6 +520,8 @@ export interface RuntimeChatOptions {
    * sent once in the message's `data` as `{ context: { label, data } }` (16 KiB at most), then cleared.
    */
   readonly context?: { readonly label: string; readonly data?: unknown } | null;
+  /** Optional page-level voice configuration (ASR engine, TinyASR language packs, LiveKit WakeWord 2 models, context biasing). */
+  readonly voice?: import("./voice.mjs").PageVoiceConfig | null;
 }
 export interface RuntimeChatMountOptions {
   readonly title?: string;

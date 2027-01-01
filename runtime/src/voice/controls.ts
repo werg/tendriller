@@ -1,22 +1,87 @@
 import type { RuntimeApi } from "../../../contract/index.ts";
 import { createVoice } from "./index";
-import { SPEECH_DOWNLOAD_BYTES, SPEECH_LANGUAGES, SPEECH_MODEL_BYTES } from "./resources";
+import {
+  listWakeWordModels,
+  resolveTinyAsrPack,
+  SPEECH_DOWNLOAD_BYTES,
+  SPEECH_LANGUAGES,
+  SPEECH_MODEL_BYTES,
+  TINYASR_DOWNLOAD_BYTES,
+  TINYASR_PACKS,
+  WAKEWORD_ENGINE_BYTES,
+} from "./resources";
 import { MAX_WAKE_SESSION_MS } from "./microphone";
 import { utilityBottom, utilityMaxWidth, utilityRight, utilityTop } from "../utility-layout";
-import type { VoiceConsentMode, VoiceControls, VoiceControlsOptions } from "./types";
+import type { AsrEngineId, PageVoiceConfig, VoiceConsentMode, VoiceControls, VoiceControlsOptions, WakeMode } from "./types";
 export type { VoiceControls, VoiceControlsOptions } from "./types";
 
 const LANGUAGE_NAMES: Record<string, [string, string]> = {
   en: ["en-US", "English"],
-  de: ["de-DE", "Deutsch"],
-  fr: ["fr-FR", "Français"],
   es: ["es-ES", "Español"],
   it: ["it-IT", "Italiano"],
+  pt: ["pt-PT", "Português"],
+  de: ["de-DE", "Deutsch"],
+  fr: ["fr-FR", "Français"],
   nl: ["nl-NL", "Nederlands"],
   pl: ["pl-PL", "Polski"],
+  ru: ["ru-RU", "Русский"],
+  uk: ["uk-UA", "Українська"],
+  ja: ["ja-JP", "日本語"],
+  ko: ["ko-KR", "한국어"],
+  "zh-hans": ["zh-Hans", "中文 (简体)"],
+  "zh-hant": ["zh-Hant", "中文 (繁體)"],
+  zh: ["zh-Hans", "中文 (简体)"],
+  ar: ["ar-SA", "العربية"],
+  hi: ["hi-IN", "हिन्दी"],
+  tr: ["tr-TR", "Türkçe"],
+  sv: ["sv-SE", "Svenska"],
+  da: ["da-DK", "Dansk"],
+  cs: ["cs-CZ", "Čeština"],
+  sk: ["sk-SK", "Slovenčina"],
+  vi: ["vi-VN", "Tiếng Việt"],
+  id: ["id-ID", "Bahasa Indonesia"],
+  he: ["he-IL", "עברית"],
+  el: ["el-GR", "Ελληνικά"],
+  fi: ["fi-FI", "Suomi"],
+  hu: ["hu-HU", "Magyar"],
+  ro: ["ro-RO", "Română"],
 };
-const LANGUAGES = SPEECH_LANGUAGES.map(code => LANGUAGE_NAMES[code] ?? [code, code.toUpperCase()]) as ReadonlyArray<readonly [string, string]>;
+
+const DEFAULT_TINYASR_MENU_CODES = ["en", "es", "it", "pt", "de", "fr", "nl", "pl", "ru", "uk", "ja", "ko", "zh-hans", "ar", "hi", "tr", "sv", "cs"];
+const CUSTOM_WAKE_VALUE = "__custom__";
 const terminal = (state: string) => ["off", "idle", "paused", "error"].includes(state);
+
+function languageMenuFor(engine: AsrEngineId, config?: PageVoiceConfig): ReadonlyArray<readonly [string, string]> {
+  if (engine === "whistle") {
+    return SPEECH_LANGUAGES.map(code => LANGUAGE_NAMES[code] ?? [code, code.toUpperCase()]);
+  }
+  const codes: string[] = [];
+  const seen = new Set<string>();
+  const add = (code: string) => {
+    const key = code.toLowerCase();
+    const mapped = LANGUAGE_NAMES[key] ?? LANGUAGE_NAMES[key.split("-")[0] ?? ""];
+    const tag = mapped ? mapped[0] : code;
+    if (seen.has(tag.toLowerCase())) return;
+    seen.add(tag.toLowerCase());
+    codes.push(code);
+  };
+  if (config?.languages?.length) {
+    for (const c of config.languages) add(c);
+  } else if (config?.tinyasrPacks?.length) {
+    const wanted = new Set(config.tinyasrPacks.map(id => id.toLowerCase()));
+    for (const pack of TINYASR_PACKS) {
+      if (wanted.has(pack.id.toLowerCase())) {
+        for (const c of pack.languages) add(c);
+      }
+    }
+  } else {
+    for (const c of DEFAULT_TINYASR_MENU_CODES) add(c);
+  }
+  return codes.map(code => {
+    const key = code.toLowerCase();
+    return LANGUAGE_NAMES[key] ?? LANGUAGE_NAMES[key.split("-")[0] ?? ""] ?? [code, code];
+  });
+}
 
 /**
  * Mount only when an authored page deliberately selects voice input. The default
@@ -26,6 +91,10 @@ const terminal = (state: string) => ["off", "idle", "paused", "error"].includes(
  */
 export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOptions = {}): VoiceControls {
   if (options.transcript !== undefined && typeof options.transcript !== "function") throw new TypeError("The transcript callback must be a function");
+  const voiceConfig = options.voiceConfig;
+  const wakeModels = listWakeWordModels(voiceConfig);
+  const allowCustomAsrPhrase = voiceConfig?.wake?.allowCustomAsrPhrase !== false;
+
   const host = document.createElement("tendril-voice-controls");
   host.style.cssText = options.container
     ? "display:block;max-width:100%;"
@@ -80,28 +149,78 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
 
   const wakeSection = element("section", undefined, "section"); wakeSection.setAttribute("aria-labelledby", "wake-heading");
   const wakeHeading = element("h3", "Wake word"); wakeHeading.id = "wake-heading";
+
+  const wakePresetLabel = element("label", "Wake phrase menu"); wakePresetLabel.htmlFor = "wake-phrase-preset";
+  const wakePreset = element("select"); wakePreset.id = "wake-phrase-preset";
+  for (const model of wakeModels) {
+    const opt = element("option", `${model.label} (LiveKit WakeWord 2)`);
+    opt.value = model.id;
+    wakePreset.append(opt);
+  }
+  if (allowCustomAsrPhrase || wakeModels.length === 0) {
+    const customOpt = element("option", "Custom phrase (on-device ASR)");
+    customOpt.value = CUSTOM_WAKE_VALUE;
+    wakePreset.append(customOpt);
+  }
+
+  const phraseWrap = element("div");
   const phraseLabel = element("label", "Wake phrase"); phraseLabel.htmlFor = "wake-phrase";
   const phrase = element("input"); phrase.id = "wake-phrase"; phrase.type = "text"; phrase.maxLength = 64;
   phrase.autocomplete = "off"; phrase.spellcheck = false; phrase.value = options.phrase || "Listen computer";
+  phraseWrap.append(phraseLabel, phrase);
+
+  const asrEngineLabel = element("label", "Speech engine"); asrEngineLabel.htmlFor = "voice-asr-engine";
+  const asrEngine = element("select"); asrEngine.id = "voice-asr-engine";
+  const asrTinyOpt = element("option", "Telegram TinyASR (default · 75 langs)"); asrTinyOpt.value = "auto";
+  const asrWhistleOpt = element("option", "Cactus Whistle v4 (lightweight 18.2 MB)"); asrWhistleOpt.value = "whistle";
+  asrEngine.append(asrTinyOpt, asrWhistleOpt);
+  asrEngine.value = voiceConfig?.asr === "whistle" ? "whistle" : "auto";
+
   const languageLabel = element("label", "Speech language"); languageLabel.htmlFor = "voice-language";
   const language = element("select"); language.id = "voice-language";
-  for (const [value, label] of LANGUAGES) {
-    const option = element("option", label); option.value = value; language.append(option);
-  }
-  const chooseLanguage = (preferred: string) => {
-    const selectedLanguage = LANGUAGES.find(([tag]) => tag.toLowerCase() === preferred.toLowerCase())?.[0] || preferred;
-    for (const item of [...language.querySelectorAll("[data-device-language]")]) item.remove();
-    if (!LANGUAGES.some(([tag]) => tag === selectedLanguage)) {
-      const supported = LANGUAGES.find(([tag]) => tag.slice(0, 2) === preferred.slice(0, 2).toLowerCase());
-      const option = element("option", supported ? `${supported[1]} (${selectedLanguage})` : `${selectedLanguage} (device language; model support required)`);
+  const populateLanguages = (preferred: string) => {
+    const list = languageMenuFor(asrEngine.value as AsrEngineId, voiceConfig);
+    language.textContent = "";
+    for (const [value, label] of list) {
+      const option = element("option", label); option.value = value; language.append(option);
+    }
+    const selectedLanguage = list.find(([tag]) => tag.toLowerCase() === preferred.toLowerCase())?.[0]
+      || list.find(([tag]) => tag.slice(0, 2).toLowerCase() === preferred.slice(0, 2).toLowerCase())?.[0]
+      || preferred;
+    if (!list.some(([tag]) => tag === selectedLanguage)) {
+      const option = element("option", `${selectedLanguage} (device language)`);
       option.value = selectedLanguage; option.dataset.deviceLanguage = "true"; language.append(option);
     }
     language.value = selectedLanguage;
   };
-  chooseLanguage(options.language || navigator.language || "en-US");
-  const wakeExplanation = element("p", "Optional foreground listening: say your phrase, then a short command. Ambient audio stays on this device. Nothing starts when you open or reload this page.", "note");
+  populateLanguages(options.language || voiceConfig?.defaultLanguage || navigator.language || "en-US");
+
+  const syncWakePresetUi = () => {
+    const isCustom = wakePreset.value === CUSTOM_WAKE_VALUE;
+    phraseWrap.hidden = !isCustom;
+    if (!isCustom) {
+      const chosen = wakeModels.find(m => m.id === wakePreset.value);
+      if (chosen) phrase.value = chosen.phrase;
+    }
+  };
+
+  // Pick initial wake preset: explicit wakeModel > explicit phrase match > voiceConfig default > first LiveKit model.
+  const initialModelId = options.wakeModel
+    ?? (options.phrase ? wakeModels.find(m => m.phrase.toLowerCase() === options.phrase!.trim().toLowerCase())?.id : undefined)
+    ?? (options.phrase ? CUSTOM_WAKE_VALUE : (voiceConfig?.wake?.defaultMode === "model" ? CUSTOM_WAKE_VALUE : (voiceConfig?.wake?.defaultModel || wakeModels[0]?.id || CUSTOM_WAKE_VALUE)));
+  if ([...wakePreset.options].some(o => o.value === initialModelId)) {
+    wakePreset.value = initialModelId;
+  } else if (wakeModels.length > 0) {
+    wakePreset.value = wakeModels[0]!.id;
+  } else {
+    wakePreset.value = CUSTOM_WAKE_VALUE;
+  }
+  syncWakePresetUi();
+
+  const wakeExplanation = element("p", "Optional foreground listening: LiveKit WakeWord 2 runs locally on-device with low CPU, then transcribes your command on this device. Ambient audio never leaves your device.", "note");
   const reviewWake = button("Set up wake word", "primary");
-  wakeSection.append(wakeHeading, wakeExplanation, phraseLabel, phrase, languageLabel, language, reviewWake);
+  wakeSection.append(wakeHeading, wakeExplanation, wakePresetLabel, wakePreset, phraseWrap, asrEngineLabel, asrEngine, languageLabel, language, reviewWake);
+
   const captureSection = element("section", undefined, "section"); captureSection.setAttribute("aria-labelledby", "capture-heading");
   const captureHeading = element("h3", "Tap to talk"); captureHeading.id = "capture-heading";
   const reviewCapture = button("Record a message");
@@ -112,7 +231,7 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
   autoSendBox.checked = Boolean(options.autoSend && options.transcript);
   autoSendWrap.append(autoSendBox, document.createTextNode("Send recognized speech immediately"));
   autoSendWrap.hidden = !options.transcript;
-  captureSection.append(captureHeading, element("p", "Record a message, then finish to transcribe it locally. Recording stops after 30 seconds.", "note"), autoSendWrap, reviewCapture);
+  captureSection.append(captureHeading, element("p", "Record a message, then finish to transcribe it locally on this device.", "note"), autoSendWrap, reviewCapture);
 
   const outputSection = element("section", undefined, "section"); outputSection.setAttribute("aria-labelledby", "output-heading");
   outputSection.hidden = options.output === false;
@@ -136,7 +255,7 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
   consent.setAttribute("aria-labelledby", "voice-consent-heading");
   const consentHeading = element("h3"); consentHeading.id = "voice-consent-heading"; consentHeading.tabIndex = -1;
   const selected = element("p");
-  const privacy = element("p", `The pinned Whistle model is ${(SPEECH_MODEL_BYTES / 1_000_000).toFixed(1)} MB. The first download, including its engine, is ${(SPEECH_DOWNLOAD_BYTES / 1_000_000).toFixed(1)} MB (${SPEECH_DOWNLOAD_BYTES.toLocaleString("en-US")} bytes). Assets are verified before use. Audio is processed here, never uploaded.`, "privacy");
+  const privacy = element("p", "", "privacy");
   const limits = element("p", "Microphone access begins only after you press Start microphone and the assets are ready. Your browser may ask for permission. Stop is always available. Hiding or leaving the page stops listening; returning never restarts it.", "privacy");
   const consentPurpose = element("p", undefined, "privacy");
   const consentActions = element("div", undefined, "actions");
@@ -170,7 +289,7 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
   let disposed = false, pendingStart = false, sharing = false, draftRevision = 0, speaking = false;
   let wake = { state: "off", message: "" }, capture = { state: "idle", message: "" };
   let voice: ReturnType<typeof createVoice> | null = null;
-  let review: { kind: "wake" | "capture"; phrase: string; language: string } | null = null;
+  let review: { kind: "wake" | "capture"; phrase: string; wakeMode: WakeMode; wakeModelId: string | null; language: string; asr: AsrEngineId } | null = null;
   let oneShotConsent: "wake" | "transcription" | "output" | null = null;
   let reviewButton: HTMLButtonElement = reviewWake;
   let startGeneration = 0;
@@ -202,7 +321,10 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
     indicator.dataset.active = String(microphone);
     stop.hidden = !busy;
     stop.textContent = microphone ? "Stop microphone" : pendingStart ? "Cancel preparation" : "Cancel voice input";
-    phrase.disabled = busy || !!review; language.disabled = busy || !!review;
+    wakePreset.disabled = busy || !!review;
+    phrase.disabled = busy || !!review;
+    asrEngine.disabled = busy || !!review;
+    language.disabled = busy || !!review;
     reviewWake.disabled = busy || !!review;
     reviewCapture.textContent = capture.state === "recording" ? "Finish recording" : "Record a message";
     reviewCapture.disabled = !!review || (busy && capture.state !== "recording");
@@ -217,6 +339,7 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
   voice = createVoice(runtime, {
     consentMode,
     autoOutput: options.autoOutput,
+    voiceConfig,
     consent(request) {
       if (disposed) return false;
       if (consentMode === "auto") return true;
@@ -263,8 +386,8 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
     selectedVoice.revokeConsent();
     ++startGeneration; pendingStart = false; cancelReview(false);
   }) ?? (() => {});
-  if (options.phrase === undefined) phrase.value = selectedVoice.settings.wakePhrase;
-  if (options.language === undefined) chooseLanguage(selectedVoice.settings.language);
+  if (options.phrase === undefined && wakePreset.value === CUSTOM_WAKE_VALUE) phrase.value = selectedVoice.settings.wakePhrase;
+  if (options.language === undefined) populateLanguages(selectedVoice.settings.language);
   const cancelReview = (focus = true) => {
     review = null; oneShotConsent = null; consent.hidden = true; render(); if (focus) reviewButton.focus();
   };
@@ -272,16 +395,21 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
     ++startGeneration; oneShotConsent = null; pendingStart = false; selectedVoice.stop();
     wake = { state: "off", message: "" }; capture = { state: "idle", message: "" }; render();
   };
-  const startChosen = async (chosen: { kind: "wake" | "capture"; phrase: string; language: string }) => {
+  const startChosen = async (chosen: { kind: "wake" | "capture"; phrase: string; wakeMode: WakeMode; wakeModelId: string | null; language: string; asr: AsrEngineId }) => {
     const generation = ++startGeneration;
     pendingStart = true;
     try {
+      selectedVoice.setAsrEngine?.(chosen.asr);
       selectedVoice.language(chosen.language);
       oneShotConsent = chosen.kind === "wake" ? "wake" : "transcription";
       // Invoke synchronously in this trusted click. The adapter can unlock its
       // silent AudioContext before awaiting verified model download or permission.
       const starting = chosen.kind === "wake"
-        ? selectedVoice.startWake({ phrase: chosen.phrase, mode: "model" })
+        ? selectedVoice.startWake({
+            phrase: chosen.phrase,
+            mode: chosen.wakeMode,
+            ...(chosen.wakeModelId ? { modelId: chosen.wakeModelId } : {}),
+          })
         : selectedVoice.startCapture();
       oneShotConsent = null;
       render();
@@ -296,27 +424,53 @@ export function mountVoiceControls(runtime: RuntimeApi, options: VoiceControlsOp
   };
   const beginReview = (kind: "wake" | "capture", event: Event) => {
     if (!trusted(event)) return;
-    const value = phrase.value.trim().replace(/\s+/g, " ");
-    if (kind === "wake" && (value.length < 3 || value.length > 64 || !/^[\p{L}\p{N}]+(?:[ '-][\p{L}\p{N}]+)*$/u.test(value) || value.split(" ").length < 2)) {
+    const isCustomWake = wakePreset.value === CUSTOM_WAKE_VALUE;
+    const chosenModel = !isCustomWake ? wakeModels.find(m => m.id === wakePreset.value) ?? null : null;
+    const value = chosenModel ? chosenModel.phrase : phrase.value.trim().replace(/\s+/g, " ");
+    const wakeMode: WakeMode = chosenModel ? "wakeword" : "model";
+    const asr = (asrEngine.value === "whistle" ? "whistle" : "auto") as AsrEngineId;
+
+    if (kind === "wake" && isCustomWake && (value.length < 3 || value.length > 64 || !/^[\p{L}\p{N}]+(?:[ '-][\p{L}\p{N}]+)*$/u.test(value) || value.split(" ").length < 2)) {
       sayError("Choose a wake phrase with at least two words, using 3–64 letters, numbers, spaces, apostrophes or hyphens."); phrase.focus(); return;
     }
     stopInput(); sayError("");
     const purpose = kind === "wake" ? "wake" : "transcription";
     // Automatic consent OR already granted in this session: start immediately without nagging again.
     if (consentMode === "auto" || (consentMode === "session" && grantedPurposes.has(purpose))) {
-      void startChosen({ kind, phrase: value, language: language.value });
+      void startChosen({ kind, phrase: value, wakeMode, wakeModelId: chosenModel?.id ?? null, language: language.value, asr });
       return;
     }
     reviewButton = kind === "wake" ? reviewWake : reviewCapture;
-    review = { kind, phrase: value, language: language.value };
+    review = { kind, phrase: value, wakeMode, wakeModelId: chosenModel?.id ?? null, language: language.value, asr };
     consentHeading.textContent = kind === "wake" ? "Enable on-device wake word?" : "Enable on-device recording?";
-    selected.textContent = kind === "wake" ? `Wake phrase: “${value}”. Language: ${language.selectedOptions[0]?.textContent || language.value}.`
-      : `One recorded message. Language: ${language.selectedOptions[0]?.textContent || language.value}.`;
-    consentPurpose.textContent = kind === "wake"
-      ? `This uses local speech recognition, not a low-power always-on detector. Listening stops after ${MAX_WAKE_SESSION_MS / 60_000} minutes and may stop sooner on battery or performance limits.`
-      : "Recording is limited to 30 seconds on this device. Approval is remembered for this session until you stop sensors or leave the page.";
+    selected.textContent = kind === "wake"
+      ? `Wake phrase: “${value}” (${chosenModel ? "LiveKit WakeWord 2" : asr === "whistle" ? "Whistle ASR" : "TinyASR"}). Language: ${language.selectedOptions[0]?.textContent || language.value}.`
+      : `One recorded message (${asr === "whistle" ? "Whistle" : "TinyASR"}). Language: ${language.selectedOptions[0]?.textContent || language.value}.`;
+    if (kind === "wake" && chosenModel) {
+      const totalBytes = WAKEWORD_ENGINE_BYTES + chosenModel.size;
+      privacy.textContent = `LiveKit WakeWord 2 (“${chosenModel.label}”) downloads ${(chosenModel.size / 1_000_000).toFixed(1)} MB for the phrase model plus ${(WAKEWORD_ENGINE_BYTES / 1_000_000).toFixed(1)} MB for the ONNX runtime (${totalBytes.toLocaleString("en-US")} bytes total on first use, cached locally). Assets are SHA-256 verified before use. Audio never leaves this device.`;
+      consentPurpose.textContent = `This uses LiveKit WakeWord 2 streaming keyword spotting locally; speech transcription runs only after the wake phrase is heard. Listening stops after ${MAX_WAKE_SESSION_MS / 60_000} minutes and stops when this page is hidden.`;
+    } else if (asr === "whistle") {
+      privacy.textContent = `The pinned Whistle model is ${(SPEECH_MODEL_BYTES / 1_000_000).toFixed(1)} MB. The first download, including its engine, is ${(SPEECH_DOWNLOAD_BYTES / 1_000_000).toFixed(1)} MB (${SPEECH_DOWNLOAD_BYTES.toLocaleString("en-US")} bytes). Assets are verified before use. Audio is processed here, never uploaded.`;
+      consentPurpose.textContent = kind === "wake"
+        ? `This uses local Whistle speech recognition for your custom phrase. Listening stops after ${MAX_WAKE_SESSION_MS / 60_000} minutes and may stop sooner on battery or performance limits.`
+        : "Recording is limited to 30 seconds on this device. Approval is remembered for this session until you stop sensors or leave the page.";
+    } else {
+      const packInfo = resolveTinyAsrPack(language.value, voiceConfig);
+      const totalBytes = packInfo ? (TINYASR_DOWNLOAD_BYTES - 32_201_841 + packInfo.pack.size) : TINYASR_DOWNLOAD_BYTES;
+      privacy.textContent = `Telegram TinyASR downloads ${(totalBytes / 1_000_000).toFixed(1)} MB (${totalBytes.toLocaleString("en-US")} bytes${packInfo ? ` for ${packInfo.pack.name}` : ""}), cached locally and SHA-256 verified before execution. Audio is processed on this device and never uploaded.`;
+      consentPurpose.textContent = kind === "wake"
+        ? `This uses local TinyASR speech recognition for your custom phrase. Listening stops after ${MAX_WAKE_SESSION_MS / 60_000} minutes and stops when this page is hidden.`
+        : "Streaming on-device transcription with built-in Silero VAD. Approval is remembered for this session until you stop sensors or leave the page.";
+    }
     consent.hidden = false; openPanel(false); render(); consentHeading.focus();
   };
+  wakePreset.addEventListener("change", () => { sayError(""); syncWakePresetUi(); });
+  asrEngine.addEventListener("change", () => {
+    sayError("");
+    populateLanguages(language.value);
+    selectedVoice.setAsrEngine?.(asrEngine.value as AsrEngineId);
+  });
   reviewWake.addEventListener("click", event => beginReview("wake", event));
   reviewCapture.addEventListener("click", event => {
     if (!trusted(event)) return;

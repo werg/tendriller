@@ -102,7 +102,7 @@ function environment({ media, consent = () => true, decode, encode }: EnvOptions
     postMessage(message: WorkerMessage): void { this.messages.push(message); }
     terminate(): void { this.terminated = true; }
     respond(action: string, value: Record<string, unknown> = {}): void {
-      const message = this.messages.findLast(item => item.action === action);
+      const message = this.messages.findLast(item => item.action === action || (action === 'init' && item.action === 'init-tinyasr'));
       assert(message, `No ${action} request`);
       this.onmessage?.({ data: { id: message.id, ...value } });
     }
@@ -314,9 +314,9 @@ test('invalid and unsupported explicit languages never start capture or silently
   await assert.rejects(voice.start(gesture, { context: { task: 'invalid' }, language: 'not_a_tag' }), { name: 'RangeError' });
   assert.equal(voice.snapshot().phase, 'error'); assert.equal(voice.snapshot().microphoneActive, false);
   assert.equal(disclosures.length, 0); assert.equal(env.acquisitions, 0);
-  await voice.start(gesture, { context: { task: 'unsupported' }, language: 'ja-JP' });
-  assert.equal(disclosures[0]?.language, 'ja-JP');
-  assert.equal(voice.snapshot().phase, 'error'); assert.match(voice.snapshot().error ?? '', /supported speech language or type instead/);
+  await voice.start(gesture, { context: { task: 'unsupported' }, language: 'eo' });
+  assert.equal(disclosures[0]?.language, 'eo');
+  assert.equal(voice.snapshot().phase, 'error'); assert.match(voice.snapshot().error ?? '', /supported speech language/i);
   assert.equal(voice.snapshot().microphoneActive, false); assert.equal(env.acquisitions, 0); assert.equal(env.fetches, 0);
   assert.deepEqual(env.drafts, []); voice.dispose();
 });

@@ -145,6 +145,7 @@ export async function buildPublicArtifacts() {
     ['runtime/src/sw.ts', 'sw.js', 'iife'],
     ['runtime/src/voice/index.ts', 'voice.mjs', 'esm'],
     ['runtime/src/voice/worker.ts', 'voice-worker.js', 'iife'],
+    ['runtime/src/voice/wakeword-worker.ts', 'voice-wakeword-worker.js', 'iife'],
     ['runtime/src/voice/pcm-worklet.ts', 'voice-pcm-worklet.js', 'iife'],
   ];
   for (const [source, target, format] of runtimeTargets) {

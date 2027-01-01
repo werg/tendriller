@@ -125,8 +125,8 @@ test("mounting is inert, disclosures precede capture, and synthetic activation c
   await page.getByRole("button", { name: "Voice", exact: true }).click();
   await page.getByRole("button", { name: "Set up wake word" }).click();
   await expect(page.getByRole("heading", { name: "Enable on-device wake word?" })).toBeVisible();
-  await expect(page.getByText(/18,224,260 bytes/)).toBeVisible();
-  await expect(page.getByText(/Wake phrase: “Listen computer”/)).toBeVisible();
+  await expect(page.getByText(/22,333,563 bytes/)).toBeVisible();
+  await expect(page.getByText(/Wake phrase: “Hey Jarvis” \(LiveKit WakeWord 2\)/)).toBeVisible();
   await expect(page.getByText(/Background Web Push notifications use no microphone/)).toBeVisible();
   expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.starts)).toEqual([]);
   await page.getByRole("button", { name: "Start microphone", exact: true }).evaluate((button: HTMLButtonElement) => button.click());
@@ -134,7 +134,7 @@ test("mounting is inert, disclosures precede capture, and synthetic activation c
   expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceControls?.voice.startWake({phrase:"Remote action",mode:"model"}))).toBe(false);
   await page.getByRole("button", { name: "Start microphone", exact: true }).click();
   await expect(page.getByText("Microphone off · Preparing", { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.starts)).toEqual([{kind:"wake",settings:{phrase:"Listen computer",mode:"model"}}]);
+  expect(await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.starts)).toEqual([{kind:"wake",settings:{phrase:"Hey Jarvis",mode:"wakeword",modelId:"hey_jarvis"}}]);
   await page.evaluate(() => (window as VoiceControlsWindow).voiceFixture?.complete());
   await expect(page.getByText("Microphone on · Listening", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close voice input" }).click();
@@ -148,6 +148,7 @@ test("keyboard controls retain focus, cancel consent with Escape, and validate p
   const voice = page.getByRole("button", { name: "Voice", exact: true });
   await voice.focus(); await page.keyboard.press("Enter");
   await expect(page.getByRole("heading", { name: "Voice input", exact: true })).toBeFocused();
+  await page.getByRole("combobox", { name: "Wake phrase menu" }).selectOption("__custom__");
   const phrase = page.getByRole("textbox", { name: "Wake phrase", exact: true });
   await phrase.fill("hello");
   await page.getByRole("button", { name: "Set up wake word" }).click();

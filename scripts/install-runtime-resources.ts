@@ -8,7 +8,7 @@ import { parseArgs } from 'node:util';
 import { execFile, type ExecException } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
-import { RUNTIME_RESOURCES } from '../runtime/resources.ts';
+import { RUNTIME_RESOURCES, TINYASR_PACK_CATALOG } from '../runtime/resources.ts';
 import { verifyRuntimeManifest, type RuntimeManifest } from './runtime-manifest.ts';
 import { ownedTempDir } from './lib/owned-temp-dir.ts';
 
@@ -201,17 +201,53 @@ async function main(): Promise<void> {
       remote: { type: 'boolean', default: false },
       config: { type: 'string' },
       manifest: { type: 'string', default: join(root, 'dist/runtime/assets/manifest.json') },
+      'tinyasr-packs': { type: 'string' },
     },
   });
   const [bucket] = positionals;
-  if (positionals.length !== 1 || !bucket) throw Error('Usage: node scripts/install-runtime-resources.ts <bucket> [--remote] [--config <config>] [--manifest <manifest>]');
+  if (positionals.length !== 1 || !bucket) throw Error('Usage: node scripts/install-runtime-resources.ts <bucket> [--remote] [--config <config>] [--manifest <manifest>] [--tinyasr-packs <id1,id2|all>]');
   const count = await installRuntimeResources({
     bucket,
     manifest: JSON.parse(await readFile(values.manifest, 'utf8')) as RuntimeManifest,
     remote: values.remote,
     configPath: values.config ? resolve(values.config) : undefined,
   });
-  console.log(`Installed ${count} immutable runtime resources.`);
+  let extraCount = 0;
+  if (values['tinyasr-packs']) {
+    const raw = values['tinyasr-packs'].trim();
+    const selected = raw === 'all'
+      ? TINYASR_PACK_CATALOG.filter(p => !p.hosted)
+      : raw.split(',').map(s => s.trim()).filter(Boolean).map(id => {
+          const hit = TINYASR_PACK_CATALOG.find(p => p.id === id);
+          if (!hit) throw Error(`Unknown TinyASR language pack "${id}". Available: ${TINYASR_PACK_CATALOG.map(p => p.id).join(', ')}`);
+          return hit;
+        }).filter(p => !p.hosted);
+    const directory = ownedTempDir('tendriller-tinyasr-packs-');
+    try {
+      for (const pack of selected) {
+        const res = await fetch(pack.source);
+        if (!res.ok) throw Error(`${pack.file}: HTTP ${res.status}`);
+        const bytes = Buffer.from(await res.arrayBuffer());
+        if (bytes.length !== pack.size || createHash('sha256').update(bytes).digest('hex') !== pack.sha256) {
+          throw Error(`${pack.file}: integrity mismatch`);
+        }
+        const target = join(directory, pack.file);
+        await writeFile(target, bytes);
+        await uploadRuntimeFile({
+          bucket,
+          key: pack.url.slice('_tendril/'.length),
+          path: target,
+          type: 'application/octet-stream',
+          remote: values.remote,
+          configPath: values.config ? resolve(values.config) : undefined,
+        });
+        extraCount++;
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+  console.log(`Installed ${count} immutable runtime resources${extraCount ? ` + ${extraCount} extra TinyASR pack(s)` : ''}.`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

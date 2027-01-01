@@ -6,6 +6,7 @@ import type {
   RuntimeChatMessage,
   RuntimeChatStream,
 } from "../../../contract/index.ts";
+import type { AsrEngineId, PageVoiceConfig, WakeMode } from "../voice/types";
 import { KEYS_LATE_MS } from "../../../contract/limits.ts";
 import { createChatFeed } from "../../../session/chat-feed.ts";
 import { chatView, mentionName } from "../chat";
@@ -19,9 +20,17 @@ type VoiceModule = typeof import("../voice/index");
 type VoiceAdapter = ReturnType<VoiceModule["createVoice"]>;
 
 const LANGUAGES = [
-  ["en-US", "English"], ["de-DE", "Deutsch"], ["fr-FR", "Français"],
-  ["es-ES", "Español"], ["it-IT", "Italiano"], ["nl-NL", "Nederlands"], ["pl-PL", "Polski"],
+  ["en-US", "English"], ["es-ES", "Español"], ["it-IT", "Italiano"], ["pt-PT", "Português"],
+  ["de-DE", "Deutsch"], ["fr-FR", "Français"], ["nl-NL", "Nederlands"], ["pl-PL", "Polski"],
+  ["ru-RU", "Русский"], ["uk-UA", "Українська"], ["ja-JP", "日本語"], ["ko-KR", "한국어"],
+  ["zh-Hans", "中文 (简体)"], ["ar-SA", "العربية"], ["hi-IN", "हिन्दी"], ["tr-TR", "Türkçe"],
+  ["sv-SE", "Svenska"], ["cs-CZ", "Čeština"],
 ] as const;
+const BUILTIN_WAKE_MODELS = [
+  { id: "hey_jarvis", label: "Hey Jarvis", phrase: "Hey Jarvis" },
+  { id: "hey_livekit", label: "Hey LiveKit", phrase: "Hey LiveKit" },
+] as const;
+const CUSTOM_WAKE_VALUE = "__custom__";
 let chatModalSequence = 0;
 
 const STATUS_LABELS: Record<NonNullable<RuntimeChatMessage["status"]>, string> = {
@@ -208,8 +217,10 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let autoSpeak = false;
   let handsFreeLoop = false;
   let voiceOutputEngine: "browser" | "neural" = "browser";
-  let wakePhrase = "Listen computer";
-  let wakeMode: "model" | "local" | "browser" = "model";
+  let asrEngine: AsrEngineId = "auto";
+  let wakeModelId = "hey_jarvis";
+  let wakePhrase = "Hey Jarvis";
+  let wakeMode: WakeMode = "wakeword";
   let speechLang = (typeof navigator !== "undefined" && navigator.language) || "en-US";
   try {
     const saved = localStorage.getItem(prefsKey);
@@ -219,14 +230,16 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       if (typeof parsed.autoSpeak === "boolean") autoSpeak = parsed.autoSpeak;
       if (typeof parsed.handsFreeLoop === "boolean") handsFreeLoop = parsed.handsFreeLoop;
       if (parsed.voiceOutputEngine === "browser" || parsed.voiceOutputEngine === "neural") voiceOutputEngine = parsed.voiceOutputEngine;
+      if (parsed.asrEngine === "auto" || parsed.asrEngine === "tinyasr" || parsed.asrEngine === "whistle" || parsed.asrEngine === "browser-local") asrEngine = parsed.asrEngine;
+      if (typeof parsed.wakeModelId === "string" && parsed.wakeModelId.trim()) wakeModelId = parsed.wakeModelId.trim();
       if (typeof parsed.wakePhrase === "string" && parsed.wakePhrase.trim().length >= 3) wakePhrase = parsed.wakePhrase.trim();
-      if (parsed.wakeMode === "model" || parsed.wakeMode === "local" || parsed.wakeMode === "browser") wakeMode = parsed.wakeMode;
+      if (parsed.wakeMode === "wakeword" || parsed.wakeMode === "model" || parsed.wakeMode === "local" || parsed.wakeMode === "browser") wakeMode = parsed.wakeMode;
       if (typeof parsed.speechLang === "string" && parsed.speechLang) speechLang = parsed.speechLang;
     }
   } catch { /* ignore */ }
   const saveVoicePrefs = () => {
     try {
-      localStorage.setItem(prefsKey, JSON.stringify({ autoSendVoice, autoSpeak, handsFreeLoop, voiceOutputEngine, wakePhrase, wakeMode, speechLang }));
+      localStorage.setItem(prefsKey, JSON.stringify({ autoSendVoice, autoSpeak, handsFreeLoop, voiceOutputEngine, asrEngine, wakeModelId, wakePhrase, wakeMode, speechLang }));
     } catch { /* ignore */ }
   };
 
@@ -236,11 +249,17 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   let finishCanSend: boolean | null = null;
   const startVoiceCapture = (adapter: VoiceAdapter) => {
     finishCanSend = null;
+    adapter.setAsrEngine?.(asrEngine);
     return adapter.startCapture();
   };
-  const startWakeVoice = (adapter: VoiceAdapter, mode: typeof wakeMode) => {
+  const startWakeVoice = (adapter: VoiceAdapter, mode: WakeMode) => {
     finishCanSend = null;
-    return adapter.startWake({ phrase: wakePhrase, mode });
+    adapter.setAsrEngine?.(asrEngine);
+    return adapter.startWake({
+      phrase: wakePhrase,
+      mode,
+      ...(mode === "wakeword" ? { modelId: wakeModelId } : {}),
+    });
   };
   const finishVoiceCapture = () => {
     if (!voice) return;
@@ -636,6 +655,16 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   langSelect.value = LANGUAGES.find(([tag]) => tag.toLowerCase() === speechLang.toLowerCase())?.[0] ?? speechLang;
   langField.append(langSelect);
 
+  const asrField = el("div", undefined, "field");
+  asrField.append(el("label", "Speech engine"));
+  const asrSelect = el("select", undefined, "select");
+  asrSelect.setAttribute("aria-label", "Speech recognition engine");
+  for (const [v, l] of [["auto", "TinyASR (default · 75 langs)"], ["whistle", "Whistle (lightweight 18 MB)"]] as const) {
+    const o = el("option", l); o.value = v; asrSelect.append(o);
+  }
+  asrSelect.value = asrEngine === "whistle" ? "whistle" : "auto";
+  asrField.append(asrSelect);
+
   const ttsField = el("div", undefined, "field");
   ttsField.append(el("label", "Spoken reply voice"));
   const ttsSelect = el("select", undefined, "select");
@@ -645,15 +674,49 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   ttsSelect.append(ttsBrowserOpt, ttsNeuralOpt);
   ttsSelect.value = voiceOutputEngine;
   ttsField.append(ttsSelect);
-  langAndTts.append(langField, ttsField);
+  langAndTts.append(langField, asrField, ttsField);
 
   const wakeBox = el("div", undefined, "card-box");
   const wakeTop = el("div", undefined, "row-between");
   const wakeStatusPill = el("span", "Off", "pill");
-  wakeTop.append(el("strong", "Wake word (on-device)"), wakeStatusPill);
+  wakeTop.append(el("strong", "Wake word (LiveKit WakeWord 2)"), wakeStatusPill);
   const wakeFields = el("div", undefined, "quick-grid");
+  const wakePresetField = el("div", undefined, "field");
+  wakePresetField.append(el("label", "Wake phrase menu"));
+  const wakePresetSelect = el("select", undefined, "select");
+  wakePresetSelect.setAttribute("aria-label", "Wake phrase menu");
+  const populateWakePresets = () => {
+    const pageCfg = view?.options?.voice;
+    const allowedBuiltins = pageCfg?.wake?.models?.length
+      ? new Set(pageCfg.wake.models.map(id => id.toLowerCase()))
+      : null;
+    const models: Array<{ id: string; label: string; phrase: string }> = BUILTIN_WAKE_MODELS
+      .filter(m => !allowedBuiltins || allowedBuiltins.has(m.id))
+      .map(m => ({ ...m }));
+    for (const custom of pageCfg?.wake?.customModels ?? []) {
+      if (custom?.id && custom?.phrase && !models.some(m => m.id === custom.id)) {
+        models.push({ id: custom.id, label: custom.label || custom.phrase, phrase: custom.phrase });
+      }
+    }
+    clearChildren(wakePresetSelect);
+    for (const m of models) {
+      const o = el("option", `${m.label} (LiveKit v2)`); o.value = m.id; wakePresetSelect.append(o);
+    }
+    if (pageCfg?.wake?.allowCustomAsrPhrase !== false || models.length === 0) {
+      const o = el("option", "Custom phrase (on-device ASR)"); o.value = CUSTOM_WAKE_VALUE; wakePresetSelect.append(o);
+    }
+    const want = wakeMode === "wakeword" && models.some(m => m.id === wakeModelId) ? wakeModelId : (wakeMode === "wakeword" && models[0] ? models[0].id : CUSTOM_WAKE_VALUE);
+    wakePresetSelect.value = want;
+    if (want !== CUSTOM_WAKE_VALUE) {
+      const hit = models.find(m => m.id === want);
+      if (hit) { wakeModelId = hit.id; wakePhrase = hit.phrase; }
+    }
+    wakePhraseField.hidden = wakePresetSelect.value !== CUSTOM_WAKE_VALUE;
+  };
+  wakePresetField.append(wakePresetSelect);
+
   const wakePhraseField = el("div", undefined, "field");
-  wakePhraseField.append(el("label", "Wake phrase"));
+  wakePhraseField.append(el("label", "Custom wake phrase"));
   const wakePhraseInput = el("input", undefined, "input");
   wakePhraseInput.type = "text"; wakePhraseInput.maxLength = 64; wakePhraseInput.value = wakePhrase;
   wakePhraseInput.setAttribute("aria-label", "Wake phrase");
@@ -663,18 +726,19 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   wakeModeField.append(el("label", "Wake engine"));
   const wakeModeSelect = el("select", undefined, "select");
   wakeModeSelect.setAttribute("aria-label", "Wake engine");
-  for (const [v, l] of [["model", "On-device Whistle (~18 MB)"], ["local", "Browser on-device"], ["browser", "Browser speech"]] as const) {
+  for (const [v, l] of [["wakeword", "LiveKit WakeWord 2 (ONNX)"], ["model", "On-device ASR phrase"], ["local", "Browser on-device"], ["browser", "Browser speech"]] as const) {
     const o = el("option", l); o.value = v; wakeModeSelect.append(o);
   }
   wakeModeSelect.value = wakeMode;
   wakeModeField.append(wakeModeSelect);
-  wakeFields.append(wakePhraseField, wakeModeField);
+  populateWakePresets();
+  wakeFields.append(wakePresetField, wakePhraseField, wakeModeField);
 
   const wakeActions = el("div", undefined, "row");
   const wakeToggleBtn = btn("Start wake word", "btn sm primary");
   const fullVoiceBtn = btn("Full voice studio", "btn sm");
   wakeActions.append(wakeToggleBtn, fullVoiceBtn);
-  wakeBox.append(wakeTop, el("p", "Listens only while this page is visible. Ambient audio stays on this device.", "muted"), wakeFields, wakeActions);
+  wakeBox.append(wakeTop, el("p", "Listens locally while this page is visible. Ambient audio stays on this device.", "muted"), wakeFields, wakeActions);
 
   configPanel.append(voiceModeField, langAndTts, handsFreeWrap, wakeBox, handleField);
 
@@ -1004,9 +1068,23 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     const mod = await voiceModulePromise;
     if (disposed) throw new Error("Disposed");
     if (!voice) {
+      const pageCfg = view?.options?.voice;
+      const agentTerms = rosterSnap().agents.map(a => `@${a.handle}`);
+      const mergedVoiceConfig: PageVoiceConfig = {
+        ...pageCfg,
+        asr: asrEngine === "whistle" ? "whistle" : (pageCfg?.asr ?? "auto"),
+        context: {
+          title: pageCfg?.context?.title || (typeof document !== "undefined" ? document.title : "") || chatSnap()?.title || undefined,
+          description: pageCfg?.context?.description,
+          caption: pageCfg?.context?.caption,
+          terms: [...(pageCfg?.context?.terms ?? []), ...agentTerms],
+          score: pageCfg?.context?.score,
+        },
+      };
       voice = mod.createVoice(api, {
         consentMode: "auto",
         autoOutput: autoSpeak ? voiceOutputEngine : false,
+        voiceConfig: mergedVoiceConfig,
         transcript(text) {
           const permittedAtFinish = finishCanSend;
           finishCanSend = null;
@@ -1183,8 +1261,9 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       if (m.role === "agent") spokenIds.add(m.id);
     }
     autoSpeak = true;
-    wakeMode = "model";
-    wakeModeSelect.value = "model";
+    const preferredWakeMode: WakeMode = wakePresetSelect.value !== CUSTOM_WAKE_VALUE ? "wakeword" : "model";
+    wakeMode = preferredWakeMode;
+    wakeModeSelect.value = preferredWakeMode;
     keepWakeAfterSpeech = true;
     voiceError = "";
     errorKind = "voice";
@@ -1226,7 +1305,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
         }
         if (disposed || !keepWakeAfterSpeech) return;
         v.language(speechLang);
-        await startWakeVoice(v, "model");
+        await startWakeVoice(v, wakeMode);
       }).catch(err => {
         if (!disposed) {
           keepWakeAfterSpeech = false;
@@ -2922,6 +3001,39 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
     voice?.language(speechLang);
     saveVoicePrefs();
   });
+  asrSelect.addEventListener("change", () => {
+    asrEngine = asrSelect.value === "whistle" ? "whistle" : "auto";
+    voice?.setAsrEngine?.(asrEngine);
+    saveVoicePrefs();
+  });
+  wakePresetSelect.addEventListener("change", () => {
+    if (wakePresetSelect.value === CUSTOM_WAKE_VALUE) {
+      wakePhraseField.hidden = false;
+      if (wakeMode === "wakeword") { wakeMode = "model"; wakeModeSelect.value = "model"; }
+      wakePhraseInput.value = wakePhrase === "Hey Jarvis" || wakePhrase === "Hey LiveKit" ? "Listen computer" : wakePhrase;
+    } else {
+      wakeModelId = wakePresetSelect.value;
+      wakeMode = "wakeword";
+      wakeModeSelect.value = "wakeword";
+      wakePhraseField.hidden = true;
+      const pageCfg = view?.options?.voice;
+      const custom = pageCfg?.wake?.customModels?.find(m => m.id === wakeModelId);
+      const builtin = BUILTIN_WAKE_MODELS.find(m => m.id === wakeModelId);
+      wakePhrase = custom?.phrase ?? builtin?.phrase ?? wakeModelId;
+      wakePhraseInput.value = wakePhrase;
+    }
+    saveVoicePrefs();
+    renderControls();
+  });
+  wakeModeSelect.addEventListener("change", () => {
+    const val = wakeModeSelect.value;
+    wakeMode = (val === "wakeword" || val === "model" || val === "local" || val === "browser") ? val : "wakeword";
+    if (wakeMode === "wakeword" && wakePresetSelect.value === CUSTOM_WAKE_VALUE) {
+      wakePresetSelect.value = wakeModelId || BUILTIN_WAKE_MODELS[0].id;
+    }
+    wakePhraseField.hidden = wakeMode === "wakeword" && wakePresetSelect.value !== CUSTOM_WAKE_VALUE;
+    saveVoicePrefs();
+  });
   const setOutputEngine = async (engine: "browser" | "neural") => {
     voiceOutputEngine = engine;
     ttsSelect.value = engine;
@@ -3056,14 +3168,24 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
       emitDockState();
       return;
     }
-    const phrase = wakePhraseInput.value.trim().replace(/\s+/g, " ");
-    if (phrase.length < 3 || phrase.split(" ").length < 2) {
-      voiceError = "Choose a wake phrase with at least two words (e.g. Listen computer).";
-      renderControls();
-      return;
+    const modeVal = wakeModeSelect.value;
+    wakeMode = (modeVal === "wakeword" || modeVal === "model" || modeVal === "local" || modeVal === "browser") ? modeVal : "wakeword";
+    if (wakeMode === "wakeword" && wakePresetSelect.value !== CUSTOM_WAKE_VALUE) {
+      wakeModelId = wakePresetSelect.value;
+      const pageCfg = view?.options?.voice;
+      const custom = pageCfg?.wake?.customModels?.find(m => m.id === wakeModelId);
+      const builtin = BUILTIN_WAKE_MODELS.find(m => m.id === wakeModelId);
+      wakePhrase = custom?.phrase ?? builtin?.phrase ?? wakeModelId;
+    } else {
+      if (wakeMode === "wakeword") wakeMode = "model";
+      const phrase = wakePhraseInput.value.trim().replace(/\s+/g, " ");
+      if (phrase.length < 3 || phrase.split(" ").length < 2) {
+        voiceError = "Choose a wake phrase with at least two words (e.g. Listen computer).";
+        renderControls();
+        return;
+      }
+      wakePhrase = phrase;
     }
-    wakePhrase = phrase;
-    wakeMode = (wakeModeSelect.value === "local" || wakeModeSelect.value === "browser") ? wakeModeSelect.value : "model";
     saveVoicePrefs();
     voiceError = "";
     errorKind = "voice";
@@ -3194,6 +3316,7 @@ export function createChatModal(api: RuntimeApi, callbacks: ChatModalCallbacks):
   }) ?? (() => {});
   const offChat = api.chat?.onChange?.(() => {
     if (disposed) return;
+    populateWakePresets();
     const snap = api.chat?.snapshot?.();
     renderControls();
     if (isOpen && (snap?.unreadCount ?? 0) > 0) {

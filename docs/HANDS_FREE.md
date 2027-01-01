@@ -1,6 +1,6 @@
 # Voice, spoken replies and full-duplex chat
 
-`await window.tendril.loadVoice()` (the lazy runtime voice module, equivalent to `@tendriller/runtime/voice`) keeps the headless kernel tiny and never acquires a microphone or downloads the speech model on page load. All callers in a tab share one verified **Cactus Whistle WASM worker pool**, and microphone capture streams 16 kHz mono PCM directly via `AudioWorklet` (with `MediaRecorder` as automatic fallback so mobile Firefox/Safari codec quirks never break transcription):
+`await window.tendril.loadVoice()` (the lazy runtime voice module, equivalent to `@tendriller/runtime/voice`) keeps the headless kernel tiny and never acquires a microphone or downloads any speech or wake-word model on page load. All callers in a tab share a verified **Telegram TinyASR v10** WASM worker pool by default (pure Rust SIMD128 with built-in Silero VAD, neural end-of-turn detection, punctuation, context biasing, and 75 configurable languages), with **Cactus Whistle v4** (18.2 MB, 7 EU languages) selectable as a lightweight option, and **LiveKit WakeWord 2** (`v2.2.0` streaming ONNX) for low-CPU on-device wake-word detection. Microphone capture streams 16 kHz mono PCM directly via `AudioWorklet` (with `MediaRecorder` as automatic fallback so mobile Firefox/Safari codec quirks never break transcription):
 
 1. **`bindDictation(runtime, target, options)`** — drop-in on-device dictation for any `<textarea>`, `<input>`, or callback. Wires tap-to-toggle + press-and-hold on an optional button (`data-state`, `aria-pressed`, `--level`) and dispatches standard `input` events.
 2. **`transcribeAudio(runtime, audio, options)`** — one-shot on-device transcription of a `Blob`, `File`, `ArrayBuffer`, `AudioBuffer`, or `Float32Array` (auto-chunks recordings longer than 28 seconds, never requests microphone access). Also exports `decodeAudioToPcm16k` and `classifyCaptureError`.
@@ -156,9 +156,18 @@ until its native `end` event confirms shutdown.
 
 ## Recognition engines and pinned assets
 
+### ASR engines (default: Telegram TinyASR v10; lightweight option: Cactus Whistle v4)
+
+- **`tinyasr` (default, `engine: "auto"` or `"tinyasr"`):** Telegram TinyASR v10 (`Apache-2.0` + MIT Silero VAD). Runs single-threaded pure Rust WASM (`tinyasr.wasm` 886 KB / `tinyasr-relaxed.wasm` 881 KB — no `SharedArrayBuffer`/COOP+COEP required) with built-in Silero VAD (`silero_vad.onnx.gz`, 1.9 MB), live streaming partials + full-context second-pass punctuation/capitalization, neural end-of-turn (`eou_head`), and context biasing (`tinyasr_session_set_context`). Supports **75 languages across 37 pinned language packs** (`~30–39 MB` each; `en-es-it-pt.tzf.gz` 32.2 MB is mirrored in host R2 by default). Pages can configure which packs/languages they expose via `voiceConfig` (`tendril.json` `"voice"`, `window.tendril.chat.configure({ voice })`, `createVoice`, `dictate`, `transcribeAudio`), and self-hosters can mirror extra packs into R2 with `node scripts/install-runtime-resources.ts <bucket> --tinyasr-packs fr-de,ja`.
+- **`whistle` (lightweight option):** Pinned Cactus Whistle v4 (`18,224,260` bytes total across `cactus.js`, `cactus.wasm`, and `whistle.cact`), covering 7 EU languages (`en, de, fr, es, it, nl, pl`).
+- **`browser-local`:** Browser on-device `SpeechRecognition` (`processLocally: true`, zero download where supported).
+
+### Wake-word modes
+
 | Wake mode | Processing and consent |
 | --- | --- |
-| **`model`** | Pinned Cactus/Whistle speech recognition in a local worker, with AudioWorklet sound-activity gating and whole-phrase matching. Ambient audio is never uploaded. This is the shared control's choice. |
+| **`wakeword`** | **LiveKit WakeWord 2** (`v2.2.0`, Apache-2.0) dedicated streaming ONNX keyword spotting (`80 ms` frames @ 16 kHz, ~1 ms CPU/frame on 1 thread) via SHA-256-verified ONNX Runtime Web WASM (`14.9 MB` runtime + `7.4 MB` per phrase model). Built-in menu includes **Hey Jarvis** and **Hey LiveKit**, plus custom-trained page models (see [Training custom wake words](WAKEWORD_TRAINING.md)). ASR runs only after the wake phrase triggers, using TinyASR's built-in Silero VAD & end-of-turn detector to capture the command. Ambient audio is never uploaded. |
+| **`model`** | Custom typed-phrase spotting through local ASR (TinyASR by default, or Whistle), with AudioWorklet sound-activity gating and whole-phrase matching. Ambient audio is never uploaded. |
 | **`local`** | The browser's on-device `SpeechRecognition`, requiring an installed language pack and verified `processLocally` activation. The browser owns its model/version. Unsupported or missing local recognition fails without a cloud fallback. |
 | **`browser`** | Explicit selection of the browser recognition provider, including prefixed browser APIs where available. It may send **all microphone audio, including ambient speech**, to that provider. Its separate consent description says so. |
 

@@ -477,7 +477,7 @@ test('Talk button glows on incoming messages, opens modal chat with agent & user
 
   // Quick config drawer exposes handle, voice, and wake word settings
   await dialog.getByRole('button', { name: 'Voice and chat settings', exact: true }).click();
-  await expect(dialog.getByLabel('Wake phrase', { exact: true })).toHaveValue('Listen computer');
+  await expect(dialog.getByLabel('Wake phrase menu', { exact: true })).toHaveValue('hey_jarvis');
   await expect(dialog.getByLabel('Your chat handle', { exact: true })).toHaveValue('alex');
   await page.screenshot({ path: testInfo.outputPath('chat-modal-mobile.png') });
 });
@@ -1266,7 +1266,7 @@ test('single talk voice input can upgrade in 1 tap to talk-back and model wakewo
   await expect.poll(() => page.evaluate(() => (window as LayoutWindow).sent?.length)).toBe(1);
   await expect.poll(() => page.evaluate(() => (window as LayoutWindow).__events?.filter(e => e.type === 'startWake').length)).toBe(1);
   const firstWake = await page.evaluate(() => (window as LayoutWindow).__events?.find(e => e.type === 'startWake'));
-  expect(firstWake).toMatchObject({ type: 'startWake', mode: 'model' });
+  expect(firstWake).toMatchObject({ type: 'startWake', mode: 'wakeword' });
 
   // Agent replies -> spoken aloud -> automatically re-arms model wake word after playback completes
   await page.evaluate(() => {

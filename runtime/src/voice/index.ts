@@ -5,9 +5,32 @@ import { SpeechCapture, classifyCaptureError } from "./capture";
 import { getSharedSpeechWorker, decodeAudioToPcm16k } from "./shared-worker";
 import { WakeWordCapture } from "./wakeword";
 import { LocalWakeCapture } from "./local-wake";
+import { LiveKitWakeCapture } from "./livekit-wake";
 import { acquireMicrophoneSession, type MicrophoneSession } from "./microphone";
-import { loadSpeechResources, SPEECH_DOWNLOAD_BYTES, SPEECH_LANGUAGES } from "./resources";
-import type { SpeechStatus, VoiceAdapter, VoiceConsent, VoiceConsentMode, VoiceOptions, VoiceStatus, WakeMode, WakeState } from "./types";
+import {
+  listWakeWordModels,
+  loadSpeechResources,
+  loadTinyAsrResources,
+  loadWakeWordResources,
+  resolveTinyAsrPack,
+  SPEECH_DOWNLOAD_BYTES,
+  SPEECH_LANGUAGES,
+  TINYASR_DOWNLOAD_BYTES,
+  WAKEWORD_ENGINE_BYTES,
+} from "./resources";
+import { selectAsrEngine } from "./asr-engine";
+import type {
+  AsrEngineId,
+  SpeechStatus,
+  StartWakeSettings,
+  VoiceAdapter,
+  VoiceConsent,
+  VoiceConsentMode,
+  VoiceOptions,
+  VoiceStatus,
+  WakeMode,
+  WakeState,
+} from "./types";
 
 export type * from "./types";
 export { matchWakePhrase } from "./wakeword";
@@ -15,9 +38,20 @@ export { mountVoiceControls } from "./controls";
 export { createStreamTranscriber } from "./transcriber";
 export { ContinuousPcmSegmenter, PcmResampler, PcmVoiceSegmenter } from "./pcm";
 export type { ContinuousPcmSegment } from "./pcm";
-export { SPEECH_DOWNLOAD_BYTES, SPEECH_MODEL_BYTES, SPEECH_LANGUAGES } from "./resources";
+export {
+  SPEECH_DOWNLOAD_BYTES,
+  SPEECH_MODEL_BYTES,
+  SPEECH_LANGUAGES,
+  TINYASR_DOWNLOAD_BYTES,
+  TINYASR_LANGUAGES,
+  TINYASR_PACKS,
+  WAKEWORD_ENGINE_BYTES,
+  WAKEWORD_MODELS,
+  resolveTinyAsrPack,
+  listWakeWordModels,
+} from "./resources";
 export { dictate, transcribeAudio, bindDictation } from "./dictation";
-export { SPEECH_ENGINE_CATALOG, UnsupportedLanguageError, resolveSpeechLanguage, isBrowserLocalAvailable } from "./asr-engine";
+export { SPEECH_ENGINE_CATALOG, UnsupportedLanguageError, resolveSpeechLanguage, isBrowserLocalAvailable, selectAsrEngine } from "./asr-engine";
 export { classifyCaptureError, decodeAudioToPcm16k };
 
 type InputSession = { kind: "capture" | WakeMode; epoch: number; abort: AbortController; lease?: MicrophoneSession; released: boolean };
@@ -34,20 +68,31 @@ const messageOf = (error: unknown) => error instanceof Error ? error.message : "
 export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAdapter {
   const consentMode: VoiceConsentMode = options.consentMode ?? (options.consent ? "session" : "auto");
   if (consentMode !== "auto" && typeof options.consent !== "function") throw new TypeError("Session and prompt consent require a consent callback");
+  const voiceConfig = options.voiceConfig;
   const sessionGrants = new Set<string>();
   const preferences = createPreferences(runtime.identity.page);
   preferences.update({ audio: false });
   let disposed = false, operation = 0;
   let capture: SpeechCapture | null = null;
-  let resources: NonNullable<RuntimeArtifactFeatures["speech"]> | null = null;
+  let captureBackend: "tinyasr" | "whistle" | null = null;
+  let whistleResources: NonNullable<RuntimeArtifactFeatures["speech"]> | null = null;
+  const tinyAsrResourcesCache = new Map<string, Awaited<ReturnType<typeof loadTinyAsrResources>>>();
   let preparation: AbortController | null = null;
   let input: InputSession | null = null;
   const draining = new Set<Promise<void>>();
-  let wakeStatus: { state: WakeState; message: string; phrase: string; mode: WakeMode } = {
-    state: "off", message: "", phrase: preferences.get().wakePhrase, mode: preferences.get().wakeMode,
+  let wakeStatus: { state: WakeState; message: string; phrase: string; mode: WakeMode; modelId?: string | null } = {
+    state: "off",
+    message: "",
+    phrase: preferences.get().wakePhrase,
+    mode: preferences.get().wakeMode,
+    modelId: preferences.get().wakeModel ?? voiceConfig?.wake?.defaultModel ?? "hey_jarvis",
   };
   let captureStatus = { state: "idle", message: "" };
-  const language = () => preferences.get().language || navigator.language || "en-US";
+  const language = () => preferences.get().language || voiceConfig?.defaultLanguage || navigator.language || "en-US";
+  const preferredAsrEngine = (): AsrEngineId => preferences.get().asrEngine ?? voiceConfig?.asr ?? "auto";
+  const activeAsrBackend = (langTag = language()): "tinyasr" | "whistle" =>
+    selectAsrEngine(preferredAsrEngine(), langTag, voiceConfig);
+
   const notify = (status: VoiceStatus) => {
     try { options.status?.(status); } catch { /* A broken UI observer cannot keep a microphone alive. */ }
   };
@@ -61,7 +106,13 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     session.released = true;
     // getUserMedia has no cancellation API. Keep ownership until a late native
     // permission result has been received AND its tracks stopped.
-    const settled = session.kind === "model" ? local.microphoneSettled : session.kind === "capture" ? capture?.microphoneSettled : wake.microphoneSettled;
+    const settled = session.kind === "wakeword"
+      ? livekit.microphoneSettled
+      : session.kind === "model"
+        ? local.microphoneSettled
+        : session.kind === "capture"
+          ? capture?.microphoneSettled
+          : wake.microphoneSettled;
     const drained = Promise.resolve(settled).catch(() => {}).then(async () => {
       const lease = session.lease;
       lease?.release();
@@ -82,13 +133,18 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
   };
   const reportWake = (state: WakeState, message = "") => {
     wakeStatus = { ...wakeStatus, state, message };
-    notify({ kind: "wake", state, message, microphone: local.microphoneActive || wake.microphoneActive });
+    notify({ kind: "wake", state, message, microphone: livekit.microphoneActive || local.microphoneActive || wake.microphoneActive });
   };
-  const handleWake = (kind: "model" | "recognizer", state: WakeState, message?: string) => {
+  const handleWake = (kind: "wakeword" | "model" | "recognizer", state: WakeState, message?: string) => {
     const session = input;
-    if (terminal(state) && session && (kind === "model" ? session.kind === "model" : session.kind === "local" || session.kind === "browser")) end(session);
+    const matchesSession = session && (
+      kind === "wakeword" ? session.kind === "wakeword"
+        : kind === "model" ? session.kind === "model"
+          : (session.kind === "local" || session.kind === "browser")
+    );
+    if (terminal(state) && matchesSession) end(session);
     // A stopped, unused engine must not overwrite the other engine's live state.
-    if (input && (kind === "model" ? input.kind !== "model" : input.kind === "model" || input.kind === "capture")) return;
+    if (input && !matchesSession) return;
     reportWake(state, message);
   };
   const deliver = (text: string) => {
@@ -110,6 +166,15 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     onState: (state, message) => handleWake("model", state, message),
     onWake: () => output.stop(), onCommand: deliver, isOutputSpeaking: () => output.speaking,
   });
+  const livekit = new LiveKitWakeCapture({
+    onState: (state, message) => handleWake("wakeword", state, message),
+    onWake: () => output.stop(),
+    onCommand: deliver,
+    onPartial: options.partial ? partial => { if (!disposed) try { options.partial?.(partial); } catch { /* ignore */ } } : undefined,
+    onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
+    isOutputSpeaking: () => output.speaking,
+  });
+
   function stopInput(state: WakeState = "off", detail = "") {
     ++operation;
     const session = input;
@@ -117,7 +182,7 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     input = null;
     preparation?.abort(); preparation = null;
     // Detach the operation before callbacks; none can rearm a cancelled session.
-    wake.stop(); local.stop(); capture?.cancel();
+    wake.stop(); local.stop(); livekit.stop(); capture?.cancel();
     if (session) { session.abort.abort(); release(session); }
     if (hadCapture) reportCapture(state === "error" ? "error" : "idle", detail);
     else reportWake(state, detail);
@@ -165,54 +230,132 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     session.lease = lease;
     return true;
   };
-  const getResources = async (signal: AbortSignal) => {
-    if (!resources) resources = await loadSpeechResources(runtime, signal);
+  const getWhistleResources = async (signal: AbortSignal) => {
+    if (!whistleResources) whistleResources = await loadSpeechResources(runtime, signal);
     if (signal.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
-    return resources;
+    return whistleResources;
+  };
+  const getTinyAsrResources = async (langTag: string, signal?: AbortSignal) => {
+    const key = langTag.toLowerCase();
+    const cached = tinyAsrResourcesCache.get(key);
+    if (cached) return cached;
+    const loaded = await loadTinyAsrResources(runtime, langTag, voiceConfig, signal);
+    if (signal?.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
+    tinyAsrResourcesCache.set(key, loaded);
+    return loaded;
   };
   const prepareCapture = async (signal: AbortSignal) => {
+    const backend = activeAsrBackend();
+    if (capture && captureBackend !== backend) {
+      capture.dispose();
+      capture = null;
+      captureBackend = null;
+    }
     if (!capture) {
-      const selected = await getResources(signal);
-      if (disposed || signal.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
-      // Another admitted preparation may have installed the same shared capture
-      // while metadata was pending. Never overwrite a live instance.
-      if (!capture) capture = new SpeechCapture({
-        // The public adapter already obtained a fresh explicit decision.
-        onConsent: async () => !disposed,
-        onInterim(message) {
-          if (disposed || !input && !preparation) return;
-          if (!message && captureStatus.state === "error") return;
-          reportCapture(capture?.listening ? "recording" : message ? "working" : "idle", message);
-        },
-        onPartial: options.partial ? partial => { if (!disposed) try { options.partial?.(partial); } catch { /* ignore */ } } : undefined,
-        onFinal(text) {
-          const session = input;
-          if (!session || session.kind !== "capture" || !current(session)) return;
-          deliver(text);
-          if (input === session) end(session);
-          reportCapture("idle", "Text is ready to review.");
-        },
-        onState(active) {
-          if (!active && input?.kind === "capture") release(input);
-          reportCapture(active ? "recording" : "idle");
-        },
-        onError(message) {
-          if (input?.kind === "capture") end(input);
-          reportCapture("error", message);
-        },
-        onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
-      }, language, new URL(".", runtime.assetUrl("voice-worker.js")).href, selected,
-      runtime.assetUrl("voice-pcm-worklet.js"),
-      getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), selected.sha256));
+      const workerUrl = runtime.assetUrl("voice-worker.js");
+      const workletUrl = runtime.assetUrl("voice-pcm-worklet.js");
+      if (backend === "tinyasr") {
+        const tiny = await getTinyAsrResources(language(), signal);
+        if (disposed || signal.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
+        if (!capture) {
+          captureBackend = "tinyasr";
+          capture = new SpeechCapture({
+            onConsent: async () => !disposed,
+            onInterim(message) {
+              if (disposed || (!input && !preparation)) return;
+              if (!message && captureStatus.state === "error") return;
+              reportCapture(capture?.listening ? "recording" : message ? "working" : "idle", message);
+            },
+            onPartial: options.partial ? partial => { if (!disposed) try { options.partial?.(partial); } catch { /* ignore */ } } : undefined,
+            onFinal(text) {
+              const session = input;
+              if (!session || session.kind !== "capture" || !current(session)) return;
+              deliver(text);
+              if (input === session) end(session);
+              reportCapture("idle", "Text is ready to review.");
+            },
+            onState(active) {
+              if (!active && input?.kind === "capture") release(input);
+              reportCapture(active ? "recording" : "idle");
+            },
+            onError(message) {
+              if (input?.kind === "capture") end(input);
+              reportCapture("error", message);
+            },
+            onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
+          }, language, new URL(".", workerUrl).href, null, workletUrl,
+          getSharedSpeechWorker(workerUrl, tiny.wasm_sha256, "tinyasr"),
+          {
+            loadTinyAsr: (langTag, s) => getTinyAsrResources(langTag, s),
+            getContext: () => voiceConfig?.context,
+          });
+        }
+      } else {
+        const selected = await getWhistleResources(signal);
+        if (disposed || signal.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
+        if (!capture) {
+          captureBackend = "whistle";
+          capture = new SpeechCapture({
+            // The public adapter already obtained a fresh explicit decision.
+            onConsent: async () => !disposed,
+            onInterim(message) {
+              if (disposed || (!input && !preparation)) return;
+              if (!message && captureStatus.state === "error") return;
+              reportCapture(capture?.listening ? "recording" : message ? "working" : "idle", message);
+            },
+            onPartial: options.partial ? partial => { if (!disposed) try { options.partial?.(partial); } catch { /* ignore */ } } : undefined,
+            onFinal(text) {
+              const session = input;
+              if (!session || session.kind !== "capture" || !current(session)) return;
+              deliver(text);
+              if (input === session) end(session);
+              reportCapture("idle", "Text is ready to review.");
+            },
+            onState(active) {
+              if (!active && input?.kind === "capture") release(input);
+              reportCapture(active ? "recording" : "idle");
+            },
+            onError(message) {
+              if (input?.kind === "capture") end(input);
+              reportCapture("error", message);
+            },
+            onLevel: options.level ? level => { if (!disposed) try { options.level?.(level); } catch { /* ignore */ } } : undefined,
+          }, language, new URL(".", workerUrl).href, selected, workletUrl,
+          getSharedSpeechWorker(workerUrl, selected.sha256, "whistle"));
+        }
+      }
     }
     const selected = capture;
     await selected.prepare();
     if (disposed || signal.aborted) throw new DOMException("Voice preparation cancelled", "AbortError");
     return selected;
   };
-  const captureDisclosure = (): VoiceConsent => ({ purpose: "transcription", engine: "cactus-whistle",
-    description: `Prepare ${SPEECH_DOWNLOAD_BYTES.toLocaleString("en-US")} bytes of verified speech assets and record at most 30 seconds. Audio is transcribed on this device and never uploaded.`,
-    language: language(), downloadBytes: SPEECH_DOWNLOAD_BYTES, maxSessionMs: 30_000 });
+  const captureDisclosure = (): VoiceConsent => {
+    const lang = language();
+    const backend = activeAsrBackend(lang);
+    if (backend === "tinyasr") {
+      const packInfo = resolveTinyAsrPack(lang, voiceConfig);
+      const bytes = packInfo
+        ? (TINYASR_DOWNLOAD_BYTES - 32_201_841 + packInfo.pack.size)
+        : TINYASR_DOWNLOAD_BYTES;
+      return {
+        purpose: "transcription",
+        engine: "telegram-tinyasr",
+        description: `Prepare ${bytes.toLocaleString("en-US")} bytes of verified TinyASR speech assets${packInfo ? ` (${packInfo.pack.name})` : ""} and record locally. Audio is transcribed on this device and never uploaded.`,
+        language: lang,
+        downloadBytes: bytes,
+        maxSessionMs: 120_000,
+      };
+    }
+    return {
+      purpose: "transcription",
+      engine: "cactus-whistle",
+      description: `Prepare ${SPEECH_DOWNLOAD_BYTES.toLocaleString("en-US")} bytes of verified Whistle speech assets and record at most 30 seconds. Audio is transcribed on this device and never uploaded.`,
+      language: lang,
+      downloadBytes: SPEECH_DOWNLOAD_BYTES,
+      maxSessionMs: 30_000,
+    };
+  };
   const offSensors = runtime.on("sensors_stopped", () => { sessionGrants.clear(); stopInput("paused", "Microphone stopped with Stop sensors. Tap Start to listen again."); output.stop(); });
   const visibility = () => { if (document.visibilityState !== "visible") { stopInput("paused", "Microphone stopped because the page is hidden. Tap Start to listen again."); output.stop(); } };
   const pagehide = () => { stopInput("paused", "Microphone stopped because you left the page."); output.stop(); };
@@ -224,11 +367,20 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     get outputStatus() { const { enabled, ...status } = output.status; return { engine: enabled ? "neural" as const : "browser" as const, ...status }; },
     get muted() { return !preferences.get().audio; },
     get speaking() { return output.speaking; },
-    get listening() { return local.running || wake.running || !!capture?.listening; },
-    get microphoneActive() { return local.microphoneActive || wake.microphoneActive || !!capture?.microphoneActive; },
+    get listening() { return livekit.running || local.running || wake.running || !!capture?.listening; },
+    get microphoneActive() { return livekit.microphoneActive || local.microphoneActive || wake.microphoneActive || !!capture?.microphoneActive; },
     get wakeStatus() { return { ...wakeStatus }; },
     get captureStatus() { return { ...captureStatus }; },
-    get settings() { const { language: lang, wakePhrase, wakeMode } = preferences.get(); return { language: lang || navigator.language || "en-US", wakePhrase, wakeMode }; },
+    get settings() {
+      const { language: lang, wakePhrase, wakeMode, wakeModel, asrEngine } = preferences.get();
+      return {
+        language: lang || voiceConfig?.defaultLanguage || navigator.language || "en-US",
+        wakePhrase,
+        wakeMode,
+        wakeModel: wakeModel ?? voiceConfig?.wake?.defaultModel ?? "hey_jarvis",
+        asrEngine: asrEngine ?? voiceConfig?.asr ?? "auto",
+      };
+    },
     async enableOutput(engine: "browser" | "neural" = "browser") {
       const epoch = operation;
       if (await consent({ purpose: "output", engine, description: engine === "neural" ? "Download an optional neural voice (about 65 MB) and speak on this device." : "Speak using this device's browser voice." }) !== true || disposed || epoch !== operation) return false;
@@ -245,8 +397,13 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       output.speak(text);
     },
     stop,
-    stopWake() { if (input && input.kind !== "capture" || local.running || wake.running) stopInput(); },
+    stopWake() { if ((input && input.kind !== "capture") || livekit.running || local.running || wake.running) stopInput(); },
     language(tag: string) { stop(); preferences.update({ language: tag }); },
+    setAsrEngine(engine: AsrEngineId) {
+      stop();
+      preferences.update({ asrEngine: engine });
+      if (capture) { capture.dispose(); capture = null; captureBackend = null; }
+    },
     async prepareCapture() {
       // Allocate ownership before consent. A second preparation or any input
       // start invalidates the first, including an unanswered consent callback.
@@ -269,7 +426,14 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
       const session = begin("capture");
       try {
         if (await consent(captureDisclosure()) !== true || !current(session)) { if (input === session) end(session); return; }
-        if (!SPEECH_LANGUAGES.includes((language().split("-")[0] ?? "").toLowerCase())) throw new Error("Choose a supported speech language or type instead.");
+        const lang = language();
+        const backend = activeAsrBackend(lang);
+        if (backend === "whistle" && !SPEECH_LANGUAGES.includes((lang.split("-")[0] ?? "").toLowerCase())) {
+          throw new Error("Choose a supported speech language or type instead.");
+        }
+        if (backend === "tinyasr" && !resolveTinyAsrPack(lang, voiceConfig)) {
+          throw new Error(`Choose a supported speech language for TinyASR or switch to Whistle/typed input.`);
+        }
         reportCapture("working", "Preparing verified local transcription. Microphone is off.");
         const selected = await prepareCapture(session.abort.signal);
         if (!current(session)) return;
@@ -282,53 +446,159 @@ export function createVoice(runtime: RuntimeApi, options: VoiceOptions): VoiceAd
     },
     finishCapture() { capture?.stop(); },
     cancelCapture() { if (input?.kind === "capture" || preparation) stopInput(); },
-    async startWake(settings: { phrase: string; mode: WakeMode }) {
+    async startWake(settings: StartWakeSettings) {
       // Snapshot before consent. A caller cannot change local consent to a cloud
       // recognizer by mutating its options while a decision is pending.
-      const requested = { phrase: settings.phrase, mode: settings.mode, lang: language() };
+      const requested = {
+        phrase: settings.phrase,
+        mode: settings.mode,
+        modelId: settings.modelId ?? preferences.get().wakeModel ?? voiceConfig?.wake?.defaultModel ?? "hey_jarvis",
+        customModel: settings.customModel,
+        threshold: settings.threshold,
+        lang: language(),
+      };
       const session = begin(requested.mode);
       try {
-        preferences.update({ wakePhrase: requested.phrase, wakeMode: requested.mode });
-        const phrase = preferences.get().wakePhrase;
-        wakeStatus = { state: "starting", message: "Review microphone consent.", phrase, mode: requested.mode };
-        const model = requested.mode === "model";
-        if (model && !SPEECH_LANGUAGES.includes((requested.lang.split("-")[0] ?? "").toLowerCase())) throw new Error("On-device wake phrases support English, German, French, Spanish, Italian, Dutch and Polish. Choose a supported language or type.");
-        const decision = consent({ purpose: "wake", engine: model ? "cactus-whistle" : requested.mode, phrase, language: requested.lang,
-          ...(model ? { downloadBytes: SPEECH_DOWNLOAD_BYTES } : {}), maxSessionMs: 300_000,
-          description: model
-            ? `Listen for “${phrase}” in ${requested.lang} on this device. The verified download is ${SPEECH_DOWNLOAD_BYTES.toLocaleString("en-US")} bytes. Ambient audio is never uploaded. Listening stops when hidden or after five minutes; speech processing has additional device-work limits.`
-            : requested.mode === "local"
-              ? `Listen for “${phrase}” using this browser's installed on-device ${requested.lang} recognition. No cloud fallback. Visible page only, at most five minutes.`
-              : `Listen for “${phrase}” while this page is visible, at most five minutes. Browser recognition may send ALL microphone audio, including ambient speech, to its provider.` });
+        const isLiveKit = requested.mode === "wakeword";
+        const isAsrModel = requested.mode === "model";
+        const asrBackend = activeAsrBackend(requested.lang);
+
+        let phrase = requested.phrase;
+        let resolvedModelId: string | null = null;
+        let wakeDownloadBytes = SPEECH_DOWNLOAD_BYTES;
+        if (isLiveKit) {
+          const catalog = listWakeWordModels(voiceConfig);
+          const matchedModel = requested.customModel ?? catalog.find(
+            m => m.id.toLowerCase() === requested.modelId.toLowerCase() || m.phrase.toLowerCase() === requested.phrase.toLowerCase(),
+          );
+          if (!matchedModel) {
+            throw new Error(`Unknown LiveKit WakeWord 2 model "${requested.modelId}". Choose a phrase from the menu or select Custom phrase.`);
+          }
+          resolvedModelId = matchedModel.id;
+          phrase = matchedModel.phrase;
+          wakeDownloadBytes = WAKEWORD_ENGINE_BYTES + (matchedModel.size ?? 7_406_178);
+          preferences.update({ wakePhrase: phrase, wakeMode: "wakeword", wakeModel: resolvedModelId });
+        } else {
+          preferences.update({ wakePhrase: requested.phrase, wakeMode: requested.mode });
+          phrase = preferences.get().wakePhrase;
+          if (isAsrModel && asrBackend === "tinyasr") {
+            const packInfo = resolveTinyAsrPack(requested.lang, voiceConfig);
+            if (!packInfo) throw new Error("Choose a supported language for on-device TinyASR wake phrases or switch to Whistle/typed input.");
+            wakeDownloadBytes = TINYASR_DOWNLOAD_BYTES - 32_201_841 + packInfo.pack.size;
+          } else if (isAsrModel && !SPEECH_LANGUAGES.includes((requested.lang.split("-")[0] ?? "").toLowerCase())) {
+            throw new Error("On-device Whistle wake phrases support English, German, French, Spanish, Italian, Dutch and Polish. Choose a supported language or type.");
+          }
+        }
+
+        wakeStatus = { state: "starting", message: "Review microphone consent.", phrase, mode: requested.mode, modelId: resolvedModelId };
+
+        const engineName = isLiveKit
+          ? "livekit-wakeword-v2"
+          : isAsrModel
+            ? (asrBackend === "tinyasr" ? "telegram-tinyasr" : "cactus-whistle")
+            : requested.mode;
+
+        const decision = consent({
+          purpose: "wake",
+          engine: engineName,
+          phrase,
+          language: requested.lang,
+          ...((isLiveKit || isAsrModel) ? { downloadBytes: wakeDownloadBytes } : {}),
+          maxSessionMs: 300_000,
+          description: isLiveKit
+            ? `Listen for “${phrase}” using LiveKit WakeWord 2 on this device (${wakeDownloadBytes.toLocaleString("en-US")} bytes verified ONNX WASM + model). Ambient audio stays on this device; speech transcription runs only after your wake phrase is detected. Visible page only, at most five minutes.`
+            : isAsrModel
+              ? `Listen for “${phrase}” in ${requested.lang} on this device (${asrBackend === "tinyasr" ? "TinyASR" : "Whistle"}, ${wakeDownloadBytes.toLocaleString("en-US")} bytes verified). Ambient audio is never uploaded. Listening stops when hidden or after five minutes.`
+              : requested.mode === "local"
+                ? `Listen for “${phrase}” using this browser's installed on-device ${requested.lang} recognition. No cloud fallback. Visible page only, at most five minutes.`
+                : `Listen for “${phrase}” while this page is visible, at most five minutes. Browser recognition may send ALL microphone audio, including ambient speech, to its provider.`,
+        });
         // Synchronous decisions preserve Safari/iOS activation before any await.
-        if (decision === true && model) local.unlock();
+        if (decision === true && isLiveKit) livekit.unlock();
+        else if (decision === true && isAsrModel) local.unlock();
         const accepted = await decision;
-        if (accepted !== true || !current(session)) { if (input === session) { local.stop(); end(session); reportWake("off", "Wake listening was not enabled."); } return false; }
-        if (model && decision !== true) local.unlock();
+        if (accepted !== true || !current(session)) {
+          if (input === session) { livekit.stop(); local.stop(); end(session); reportWake("off", "Wake listening was not enabled."); }
+          return false;
+        }
+        if (decision !== true) {
+          if (isLiveKit) livekit.unlock();
+          else if (isAsrModel) local.unlock();
+        }
         reportWake("starting", "Checking foreground microphone availability…");
         if (!await acquire(session)) return false;
+
         let started: boolean;
-        if (model) {
-          const speech = await getResources(session.abort.signal);
+        const workerUrl = runtime.assetUrl("voice-worker.js");
+        const workletUrl = runtime.assetUrl("voice-pcm-worklet.js");
+        if (isLiveKit) {
+          const wakeword = await loadWakeWordResources(runtime, resolvedModelId!, voiceConfig, requested.customModel, session.abort.signal);
           if (!current(session)) return false;
-          const workerUrl = runtime.assetUrl("voice-worker.js");
-          started = await local.start({
-            phrase,
-            lang: requested.lang,
-            speech,
-            workerUrl,
-            workletUrl: runtime.assetUrl("voice-pcm-worklet.js"),
-            sharedWorker: getSharedSpeechWorker(workerUrl, speech.sha256),
-          });
+          const wakeWorkerUrl = runtime.assetUrl("voice-wakeword-worker.js");
+          if (asrBackend === "tinyasr") {
+            const tiny = await getTinyAsrResources(requested.lang, session.abort.signal);
+            if (!current(session)) return false;
+            started = await livekit.start({
+              wakeword,
+              wakeWorkerUrl,
+              workletUrl,
+              lang: tiny.pack.language,
+              asrBackend: "tinyasr",
+              sharedAsrWorker: getSharedSpeechWorker(workerUrl, tiny.wasm_sha256, "tinyasr"),
+              tinyAsrResources: tiny,
+              context: voiceConfig?.context,
+              thresholdOverride: requested.threshold,
+            });
+          } else {
+            const speech = await getWhistleResources(session.abort.signal);
+            if (!current(session)) return false;
+            started = await livekit.start({
+              wakeword,
+              wakeWorkerUrl,
+              workletUrl,
+              lang: (requested.lang.split("-")[0] ?? "en").toLowerCase(),
+              asrBackend: "whistle",
+              sharedAsrWorker: getSharedSpeechWorker(workerUrl, speech.sha256, "whistle"),
+              whistleResources: speech,
+              thresholdOverride: requested.threshold,
+            });
+          }
+        } else if (isAsrModel) {
+          if (asrBackend === "tinyasr") {
+            const tiny = await getTinyAsrResources(requested.lang, session.abort.signal);
+            if (!current(session)) return false;
+            started = await local.start({
+              phrase,
+              lang: tiny.pack.language,
+              tinyAsr: tiny,
+              context: voiceConfig?.context,
+              workerUrl,
+              workletUrl,
+              sharedWorker: getSharedSpeechWorker(workerUrl, tiny.wasm_sha256, "tinyasr"),
+            });
+          } else {
+            const speech = await getWhistleResources(session.abort.signal);
+            if (!current(session)) return false;
+            started = await local.start({
+              phrase,
+              lang: requested.lang,
+              speech,
+              workerUrl,
+              workletUrl,
+              sharedWorker: getSharedSpeechWorker(workerUrl, speech.sha256, "whistle"),
+            });
+          }
         } else {
-          if (requested.mode === "local" && await WakeWordCapture.localAvailability(requested.lang) !== "available") throw new Error("The browser's on-device language pack is not installed or unavailable. Install it explicitly, choose the pinned model, or type.");
+          if (requested.mode === "local" && await WakeWordCapture.localAvailability(requested.lang) !== "available") {
+            throw new Error("The browser's on-device language pack is not installed or unavailable. Install it explicitly, choose on-device wake word, or type.");
+          }
           if (!current(session)) return false;
           started = wake.start({ phrase, mode: requested.mode, lang: requested.lang });
         }
         if (!started && input === session) end(session);
         return started && current(session);
       } catch (error) {
-        if (input === session) { input = null; local.stop(); wake.stop(); session.abort.abort(); release(session); reportWake("error", messageOf(error)); }
+        if (input === session) { input = null; livekit.stop(); local.stop(); wake.stop(); session.abort.abort(); release(session); reportWake("error", messageOf(error)); }
         return false;
       }
     },

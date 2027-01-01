@@ -5,7 +5,11 @@ export interface VoicePreferences {
   /** Session permission, never persisted or synchronized between tabs. */
   audio: boolean; language: string | null; voice: "browser" | "neural";
   /** Selection only; listening never resumes automatically. */
-  wakePhrase: string; wakeMode: "model" | "local" | "browser";
+  wakePhrase: string; wakeMode: WakeMode;
+  /** Selected LiveKit WakeWord 2 model id (e.g. "hey_jarvis", "hey_livekit", or custom model id), or null for custom ASR phrase. */
+  wakeModel?: string | null;
+  /** Preferred on-device ASR engine ("auto" defaults to TinyASR, "whistle" keeps lightweight 18 MB Whistle). */
+  asrEngine?: AsrEngineId;
 }
 export interface VoicePreferencesApi {
   get(): VoicePreferences; update(patch: Partial<VoicePreferences>): void;
@@ -17,7 +21,7 @@ export interface SpeechOutput {
   stop(): void; enable(): Promise<void>; disable(): void; speak(text: string): void; dispose(): void;
 }
 
-export type AsrEngineId = "auto" | "whistle" | "browser-local";
+export type AsrEngineId = "auto" | "tinyasr" | "whistle" | "browser-local";
 
 export interface AsrEngineDescriptor {
   readonly id: Exclude<AsrEngineId, "auto">;
@@ -28,10 +32,93 @@ export interface AsrEngineDescriptor {
   readonly requiresProcessLocally?: boolean;
 }
 
+export interface TinyAsrPackDescriptor {
+  readonly id: string;
+  readonly name: string;
+  readonly file: string;
+  readonly languages: readonly string[];
+  readonly size: number;
+  readonly sha256: string;
+  readonly url: string;
+  readonly source: string;
+  readonly hosted: boolean;
+}
+
+export interface WakeWordModelConfig {
+  readonly id: string;
+  readonly label: string;
+  readonly phrase: string;
+  /** Relative or absolute URL to a LiveKit WakeWord 2 streaming `.onnx` model. */
+  readonly url: string;
+  /** Required 64-hex SHA-256 digest verified before model execution. */
+  readonly sha256: string;
+  readonly size?: number;
+  /** Detection threshold in (0, 1] (default 0.5). */
+  readonly threshold?: number;
+  /** Minimum seconds between consecutive detections (default 2.0). */
+  readonly debounceSec?: number;
+}
+
+export interface WakeWordDescriptor {
+  readonly id: string;
+  readonly label: string;
+  readonly phrase: string;
+  readonly size: number;
+  readonly sha256: string;
+  readonly threshold: number;
+  readonly debounceSec: number;
+  readonly builtin: boolean;
+}
+
+export interface SpeechContextBias {
+  readonly title?: string;
+  readonly description?: string;
+  readonly caption?: string;
+  /** Extra terms (e.g. agent @handles or domain vocabulary) appended to biasing context. */
+  readonly terms?: readonly string[];
+  readonly score?: number;
+}
+
+/**
+ * Page-level voice configuration supplied by the agent/author creating the page
+ * (via `tendril.json` `"voice"`, `window.tendril.chat.configure({ voice })`, or `createVoice`).
+ */
+export interface PageVoiceConfig {
+  /** Default on-device ASR engine: "auto" (TinyASR default), "tinyasr", "whistle" (18 MB lightweight), or "browser-local". */
+  readonly asr?: AsrEngineId;
+  /** Default BCP-47 language tag (e.g. "en-US", "de-DE", "ja"). */
+  readonly defaultLanguage?: string;
+  /** Subset of languages this page exposes in its language menu (empty/omitted = defaults + configured packs). */
+  readonly languages?: readonly string[];
+  /** TinyASR pack IDs to enable/expose for this page (e.g. ["en-es-it-pt", "fr-de", "ja"]). */
+  readonly tinyasrPacks?: readonly string[];
+  /** Optional custom same-origin URLs for specific TinyASR pack IDs (e.g. bundled with the page). */
+  readonly tinyasrPackUrls?: Readonly<Record<string, string>>;
+  /** Allow verified fallback fetch from pinned HuggingFace URLs when a configured pack is not mirrored in host R2 (default true). */
+  readonly allowRemotePackFallback?: boolean;
+  /** Optional TinyASR context biasing (page title, agent handles, domain terms). */
+  readonly context?: SpeechContextBias;
+  /** Wake-word menu configuration (LiveKit WakeWord 2 models + optional custom ASR phrase fallback). */
+  readonly wake?: {
+    /** Default wake mode: "wakeword" (LiveKit WakeWord 2) or "model" (ASR phrase spotting). */
+    readonly defaultMode?: WakeMode;
+    /** Default wake model ID from built-in or customModels (e.g. "hey_jarvis", "hey_livekit", "hey_tendril"). */
+    readonly defaultModel?: string;
+    /** Restrict built-in LiveKit WakeWord 2 models shown in the menu (default: all built-in models). */
+    readonly models?: readonly string[];
+    /** Additional custom-trained LiveKit WakeWord 2 `.onnx` models for this page. */
+    readonly customModels?: readonly WakeWordModelConfig[];
+    /** Whether to also offer custom typed-phrase ASR wake matching in the menu (default true). */
+    readonly allowCustomAsrPhrase?: boolean;
+  };
+}
+
 export interface SpeechStreamPartial {
   readonly confirmed: string;
   readonly pending: string;
   readonly text: string;
+  /** Neural end-of-turn probability when supported by the ASR engine (e.g. TinyASR eou_head). */
+  readonly eouProbability?: number;
 }
 
 export type TranscriptEvent =
@@ -42,7 +129,7 @@ export type TranscriptEvent =
     readonly engine?: Exclude<AsrEngineId, "auto">;
   }
   | { readonly type: "level"; readonly value: number }
-  | { readonly type: "partial"; readonly confirmed: string; readonly pending: string; readonly text: string }
+  | { readonly type: "partial"; readonly confirmed: string; readonly pending: string; readonly text: string; readonly eouProbability?: number }
   | { readonly type: "final"; readonly text: string; readonly language: string; readonly startedAtMs: number; readonly endedAtMs: number };
 
 export interface DictationOptions {
@@ -50,8 +137,12 @@ export interface DictationOptions {
   readonly language?: string;
   /** Optional explicit fallback language if `language` is unsupported (never silently defaults without this). */
   readonly fallbackLanguage?: string;
-  /** ASR engine preference: "auto" (default Whistle streaming), "whistle", or "browser-local" (zero-download processLocally). */
+  /** ASR engine preference: "auto" (default TinyASR streaming), "tinyasr", "whistle" (lightweight 18 MB), or "browser-local". */
   readonly engine?: AsrEngineId;
+  /** Optional page voice configuration (TinyASR pack URLs, remote fallback policy, context biasing). */
+  readonly voiceConfig?: PageVoiceConfig;
+  /** Optional TinyASR context biasing for improved recognition of domain names / handles. */
+  readonly context?: SpeechContextBias;
   /** Optional existing MediaStream (e.g. WebRTC call track) for continuous segment dictation without getUserMedia. */
   readonly stream?: MediaStream;
   /** AbortSignal to cancel dictation cleanly. */
@@ -70,6 +161,12 @@ export interface TranscribeAudioOptions {
   language?: string;
   /** Optional explicit fallback language if `language` is unsupported. */
   fallbackLanguage?: string;
+  /** ASR engine preference: "auto" (default TinyASR), "tinyasr", or "whistle". */
+  engine?: Exclude<AsrEngineId, "browser-local">;
+  /** Optional page voice configuration (TinyASR pack URLs, remote fallback policy). */
+  voiceConfig?: PageVoiceConfig;
+  /** Optional TinyASR context biasing. */
+  context?: SpeechContextBias;
   /** Sample rate when passing raw Float32Array PCM samples (defaults to 16000). */
   sampleRate?: number;
   /** Optional model download / verification progress updates. */
@@ -77,8 +174,19 @@ export interface TranscribeAudioOptions {
   signal?: AbortSignal;
 }
 
-export type WakeMode = "model" | "local" | "browser";
+export type WakeMode = "wakeword" | "model" | "local" | "browser";
 export type WakeState = "off" | "starting" | "loading" | "listening" | "transcribing" | "detected" | "command" | "restarting" | "paused" | "error";
+
+export interface StartWakeSettings {
+  phrase: string;
+  mode: WakeMode;
+  /** LiveKit WakeWord 2 model ID (required/used when mode is "wakeword"). */
+  modelId?: string;
+  /** Optional custom LiveKit WakeWord 2 model descriptor for one-off use. */
+  customModel?: WakeWordModelConfig;
+  /** Optional override for detection threshold in (0, 1]. */
+  threshold?: number;
+}
 
 /** What `createVoice` returns: one page's voice input and spoken output. */
 export interface VoiceAdapter {
@@ -88,20 +196,21 @@ export interface VoiceAdapter {
   readonly speaking: boolean;
   readonly listening: boolean;
   readonly microphoneActive: boolean;
-  readonly wakeStatus: { state: WakeState; message: string; phrase: string; mode: WakeMode };
+  readonly wakeStatus: { state: WakeState; message: string; phrase: string; mode: WakeMode; modelId?: string | null };
   readonly captureStatus: { state: string; message: string };
-  readonly settings: { language: string; wakePhrase: string; wakeMode: WakeMode };
+  readonly settings: { language: string; wakePhrase: string; wakeMode: WakeMode; wakeModel: string | null; asrEngine: AsrEngineId };
   enableOutput(engine?: "browser" | "neural"): Promise<boolean>;
   mute(): void;
   speak(text: string): void;
   stop(): void;
   stopWake(): void;
   language(tag: string): void;
+  setAsrEngine?(engine: AsrEngineId): void;
   prepareCapture(): Promise<void>;
   startCapture(): Promise<void>;
   finishCapture(): void;
   cancelCapture(): void;
-  startWake(settings: { phrase: string; mode: WakeMode }): Promise<boolean>;
+  startWake(settings: StartWakeSettings): Promise<boolean>;
   localAvailability(): Promise<string>;
   installLocalLanguage(): Promise<boolean>;
   revokeConsent(): void;
@@ -157,6 +266,8 @@ export interface VoiceOptions {
   autoOutput?: boolean | "browser" | "neural";
   /** Optional Media Session metadata & play handler for lock-screen / headphone controls while speaking. */
   mediaSession?: SpeechMediaSessionOptions;
+  /** Optional page-level voice configuration (ASR engine, TinyASR language packs, LiveKit WakeWord 2 models, context biasing). */
+  voiceConfig?: PageVoiceConfig;
 }
 
 export interface SpeechMediaSessionOptions {
@@ -172,6 +283,10 @@ export interface BindDictationOptions {
   /** How transcripts populate an input/textarea target (default "append"). */
   mode?: "append" | "replace";
   language?: string;
+  /** Optional ASR engine preference ("auto" | "tinyasr" | "whistle" | "browser-local"). */
+  engine?: AsrEngineId;
+  /** Optional page voice configuration. */
+  voiceConfig?: PageVoiceConfig;
   /** Support press-and-hold on the bound button in addition to tap-to-toggle (default true). */
   holdToTalk?: boolean;
   /** Optional live streaming partial callback while speaking. */
@@ -210,6 +325,9 @@ export interface StreamTranscriberStatus {
 export interface StreamTranscriberOptions {
   readonly stream: MediaStream;
   readonly language?: string;
+  /** ASR engine preference: "auto" (default TinyASR), "tinyasr", or "whistle". */
+  readonly engine?: Exclude<AsrEngineId, "browser-local">;
+  readonly voiceConfig?: PageVoiceConfig;
   readonly maxSegmentMs?: number;
   readonly silenceMs?: number;
   readonly maxQueuedSegments?: number;
@@ -238,6 +356,10 @@ export interface VoiceControlsOptions {
   transcript?(text: string): void | Promise<void>;
   language?: string;
   phrase?: string;
+  /** Optional LiveKit WakeWord 2 model ID (e.g. "hey_jarvis", "hey_livekit", or custom). */
+  wakeModel?: string;
+  /** Optional page-level voice configuration. */
+  voiceConfig?: PageVoiceConfig;
   /**
    * "auto": immediate 1-tap recording (browser permission is consent).
    * "session": confirm once per session per purpose (default; zero per-utterance popups).
@@ -256,6 +378,10 @@ export interface VoiceModule {
   readonly SPEECH_DOWNLOAD_BYTES: number;
   readonly SPEECH_MODEL_BYTES: number;
   readonly SPEECH_LANGUAGES: readonly string[];
+  readonly TINYASR_DOWNLOAD_BYTES: number;
+  readonly TINYASR_PACKS: readonly TinyAsrPackDescriptor[];
+  readonly WAKEWORD_ENGINE_BYTES: number;
+  readonly WAKEWORD_MODELS: readonly WakeWordDescriptor[];
   readonly SPEECH_ENGINE_CATALOG: readonly AsrEngineDescriptor[];
   dictate(runtime: RuntimeApi, options?: DictationOptions): DictationStream;
   transcribeAudio(runtime: RuntimeApi, audio: Blob | ArrayBuffer | AudioBuffer | Float32Array, options?: TranscribeAudioOptions): Promise<{ text: string; language: string; durationMs: number }>;
@@ -266,6 +392,8 @@ export interface VoiceModule {
   decodeAudioToPcm16k(input: Blob | ArrayBuffer | AudioBuffer | Float32Array, sampleRate?: number): Promise<Float32Array>;
   classifyCaptureError(error: unknown, stage: "model" | "microphone_permission" | "recorder" | "transcription", permissionState?: string | null): string;
   isBrowserLocalAvailable(language: string): Promise<boolean>;
-  resolveSpeechLanguage(requested?: string | null, options?: { fallbackLanguage?: string }): string;
+  resolveSpeechLanguage(requested?: string | null, options?: { fallbackLanguage?: string; engine?: AsrEngineId }): string;
+  resolveTinyAsrPack(language: string, config?: PageVoiceConfig): { pack: TinyAsrPackDescriptor; language: string } | null;
+  listWakeWordModels(config?: PageVoiceConfig): readonly WakeWordDescriptor[];
   matchWakePhrase(transcript: string, phrase: string): { command: string } | null;
 }

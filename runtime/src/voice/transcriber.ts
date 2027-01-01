@@ -1,5 +1,6 @@
 import type { RuntimeApi } from "../../../contract/index.ts";
-import { loadSpeechResources, SPEECH_LANGUAGES } from "./resources";
+import { loadSpeechResources, loadTinyAsrResources, SPEECH_LANGUAGES } from "./resources";
+import { resolveSpeechLanguage, selectAsrEngine } from "./asr-engine";
 import { getSharedSpeechWorker, type SharedSpeechWorker } from "./shared-worker";
 import type { StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "./types";
 export type { StreamTranscriptSegment, StreamTranscriberStatus, StreamTranscriberOptions, StreamTranscriber } from "./types";
@@ -23,7 +24,9 @@ function audioConstructor(): typeof AudioContext | undefined {
  */
 export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTranscriberOptions): StreamTranscriber {
   const maxQueued = Math.max(1, Math.min(8, options.maxQueuedSegments ?? 3));
-  let language = (options.language || navigator.language || "en-US").split("-")[0]!.toLowerCase();
+  let languageTag = options.language || navigator.language || "en-US";
+  let language = (languageTag.split("-")[0] ?? "en").toLowerCase();
+  let activeBackend: "tinyasr" | "whistle" = selectAsrEngine(options.engine, languageTag, options.voiceConfig);
   let status: StreamTranscriberStatus = { state: "idle", message: "", droppedSegments: 0 };
   let disposed = false;
   let started = false;
@@ -120,9 +123,14 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
 
   const start = async () => {
     if (disposed || started) return;
-    if (!options.transcribe && !SPEECH_LANGUAGES.includes(language)) {
-      report("error", `Unsupported on-device speech language: ${language}`);
-      throw new Error(`Unsupported on-device speech language: ${language}`);
+    if (!options.transcribe) {
+      try {
+        language = resolveSpeechLanguage(languageTag, { engine: activeBackend, voiceConfig: options.voiceConfig });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : `Unsupported on-device speech language: ${languageTag}`;
+        report("error", msg);
+        throw err;
+      }
     }
     const audioTrack = options.stream.getAudioTracks().find(track => track.readyState === "live");
     if (!audioTrack) {
@@ -138,15 +146,28 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
     report("loading", "Preparing on-device meeting transcription…");
     try {
       if (!options.transcribe) {
-        const speech = await loadSpeechResources(runtime, lifetime.signal);
-        if (disposed) return;
-        const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), speech.sha256);
-        sharedWorker = worker;
-        releaseWorker = worker.retain();
-        await worker.ensureInit(speech, {
-          onProgress: msg => { if (!disposed) report("loading", msg); },
-          signal: lifetime.signal,
-        });
+        if (activeBackend === "tinyasr") {
+          const tiny = await loadTinyAsrResources(runtime, languageTag, options.voiceConfig, lifetime.signal);
+          if (disposed) return;
+          language = tiny.pack.language;
+          const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), tiny.wasm_sha256, "tinyasr");
+          sharedWorker = worker;
+          releaseWorker = worker.retain();
+          await worker.ensureInitTinyAsr(tiny, {
+            onProgress: msg => { if (!disposed) report("loading", msg); },
+            signal: lifetime.signal,
+          });
+        } else {
+          const speech = await loadSpeechResources(runtime, lifetime.signal);
+          if (disposed) return;
+          const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), speech.sha256, "whistle");
+          sharedWorker = worker;
+          releaseWorker = worker.retain();
+          await worker.ensureInit(speech, {
+            onProgress: msg => { if (!disposed) report("loading", msg); },
+            signal: lifetime.signal,
+          });
+        }
         if (disposed) return;
       }
       clonedTrack = audioTrack.clone();
@@ -219,10 +240,23 @@ export function createStreamTranscriber(runtime: RuntimeApi, options: StreamTran
   };
 
   const setLanguage = (tag: string) => {
-    const next = String(tag || "en").split("-")[0]!.toLowerCase();
-    if (!options.transcribe && !SPEECH_LANGUAGES.includes(next)) {
+    const raw = String(tag || "en");
+    if (!options.transcribe) {
+      const next = resolveSpeechLanguage(raw, { engine: activeBackend, voiceConfig: options.voiceConfig });
+      languageTag = raw;
+      language = next;
+      if (activeBackend === "tinyasr" && sharedWorker) {
+        void loadTinyAsrResources(runtime, raw, options.voiceConfig, lifetime.signal)
+          .then(tiny => sharedWorker?.ensureInitTinyAsr(tiny, { signal: lifetime.signal }))
+          .catch(() => {});
+      }
+      return;
+    }
+    const next = raw.split("-")[0]!.toLowerCase();
+    if (!SPEECH_LANGUAGES.includes(next)) {
       throw new Error(`Unsupported on-device speech language: ${tag}`);
     }
+    languageTag = raw;
     language = next;
   };
 

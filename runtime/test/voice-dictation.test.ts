@@ -3,7 +3,7 @@ import { fake } from '../../scripts/test/helpers/fake.ts';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { build } from '../../scripts/lib/esbuild.ts';
-import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from '../resources.ts';
+import { RUNTIME_FEATURES } from '../resources.ts';
 
 interface Handlers {
   onmessage?: (event: { data: unknown }) => void;
@@ -30,9 +30,10 @@ const built = await build({
 
 const tick = async (): Promise<void> => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
 
-const SPEECH_DOWNLOAD_BYTES = RUNTIME_RESOURCES.reduce((sum, r) => sum + r.size, 0);
+const SPEECH_DOWNLOAD_BYTES = RUNTIME_FEATURES.speech.total_size;
 const VERIFIED_RESOURCES_JSON = {
   features: {
+    ...RUNTIME_FEATURES,
     speech: {
       ...RUNTIME_FEATURES.speech,
       total_size: SPEECH_DOWNLOAD_BYTES,
@@ -59,8 +60,8 @@ function makeVoiceEnv({ worklet = true, workletError = false, transcribeReply }:
     constructor(url: string) { this.url = url; workers.push(this); }
     postMessage(message: { id: number; action: string }) {
       this.messages.push(message);
-      if (message.action === 'init') {
-        queueMicrotask(() => (this as Handlers).onmessage?.({ data: { id: message.id, ok: true } }));
+      if (message.action === 'init' || message.action === 'init-tinyasr') {
+        queueMicrotask(() => (this as Handlers).onmessage?.({ data: { id: message.id, ok: true, ready: true } }));
       } else if (message.action === 'transcribe') {
         const reply = transcribeReply ? transcribeReply(message, this) : 'hello from cactus';
         queueMicrotask(() => (this as Handlers).onmessage?.({ data: { id: message.id, text: reply } }));

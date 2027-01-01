@@ -9,7 +9,7 @@ import { RUNTIME_RESOURCES } from "../../runtime/resources.ts";
 export async function serveWakePipeline(realModel: boolean) {
   const assets = new Map<string, { bytes: Buffer; type: string }>();
   const requests: Array<{ method: string; path: string }> = [];
-  for (const name of ["voice.mjs", "voice-pcm-worklet.js", "resources.json"]) {
+  for (const name of ["voice.mjs", "voice-pcm-worklet.js", "voice-wakeword-worker.js", "resources.json"]) {
     assets.set(`/runtime/${name}`, { bytes: await readFile(`dist/runtime/assets/${name}`), type: name.endsWith("json") ? "application/json" : "text/javascript" });
   }
   const wakeFixtures = realModel ? JSON.parse(await readFile("test/fixtures/speech/wake-manifest.json", "utf8")) : null;
@@ -30,7 +30,7 @@ export async function serveWakePipeline(realModel: boolean) {
     assets.set("/runtime/voice-worker.js", { type: "text/javascript", bytes: Buffer.from(`
       self.onmessage = event => {
         const {id,action,samples}=event.data;
-        if(action==='init'){self.postMessage({id,ready:true});return;}
+        if(action==='init'||action==='init-tinyasr'){self.postMessage({id,ready:true});return;}
         const audio=new Float32Array(samples);let energy=0;for(const value of audio)energy+=value*value;
         self.postMessage({fixtureStats:{samples:audio.length,rms:Math.sqrt(energy/audio.length),finite:audio.every(Number.isFinite)}});
         self.postMessage({id,matched:audio.length>=3200&&energy>0,command:'measured acoustic pipeline'});

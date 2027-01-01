@@ -1,9 +1,9 @@
-// Shared per-tab Cactus Whistle WASM worker pool and audio-to-16kHz-PCM decoder.
-// Consolidates dictation, tap-to-talk, meeting stream transcription, and local wake spotting
-// onto a single verified ~18 MB WASM worker per tab.
+// Shared per-tab on-device ASR WASM worker pool (Telegram TinyASR default + Cactus Whistle lightweight option)
+// and audio-to-16kHz-PCM decoder. Consolidates dictation, tap-to-talk, meeting stream transcription,
+// and wake command capture onto a single verified WASM worker per engine per tab.
 import type { RuntimeArtifactFeatures } from "../../../contract/index.ts";
-import type { SpeechReply } from "./resources";
-import type { SpeechStreamPartial } from "./types";
+import type { ResolvedTinyAsrPack, ResolvedTinyAsrResources, SpeechReply } from "./resources";
+import type { SpeechContextBias, SpeechStreamPartial } from "./types";
 export type { SpeechStreamPartial } from "./types";
 
 type SpeechResources = NonNullable<RuntimeArtifactFeatures["speech"]>;
@@ -17,12 +17,14 @@ export interface SpeechStreamHandle {
 
 export interface SharedSpeechWorker {
   readonly supportsStreaming: boolean;
+  readonly backend: "tinyasr" | "whistle";
   retain(): () => void;
   ensureInit(speech: SpeechResources, options?: { onProgress?: (text: string) => void; signal?: AbortSignal }): Promise<void>;
-  transcribe(samples: Float32Array, language: string, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<string>;
-  transcribeSegment(samples: Float32Array, language: string, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<string>;
-  detect(samples: Float32Array, language: string, phrase: string, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<{ matched: boolean; command: string }>;
-  startStream(language: string, options?: { signal?: AbortSignal }): Promise<SpeechStreamHandle>;
+  ensureInitTinyAsr(resources: ResolvedTinyAsrResources, options?: { onProgress?: (text: string) => void; signal?: AbortSignal }): Promise<void>;
+  transcribe(samples: Float32Array, language: string, options?: { signal?: AbortSignal; timeoutMs?: number; context?: SpeechContextBias }): Promise<string>;
+  transcribeSegment(samples: Float32Array, language: string, options?: { signal?: AbortSignal; timeoutMs?: number; context?: SpeechContextBias }): Promise<string>;
+  detect(samples: Float32Array, language: string, phrase: string, options?: { signal?: AbortSignal; timeoutMs?: number; context?: SpeechContextBias }): Promise<{ matched: boolean; command: string }>;
+  startStream(language: string, options?: { signal?: AbortSignal; context?: SpeechContextBias }): Promise<SpeechStreamHandle>;
 }
 
 const poolsByCtor = new WeakMap<Function, Map<string, SharedSpeechWorkerImpl>>();
@@ -51,6 +53,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
   private initialized = false;
   private streamingSupported = false;
   private initPromise: Promise<void> | null = null;
+  private loadedTinyPacks = new Set<string>();
   private initWaiters = 0;
   private holders = 0;
   private queue: Promise<unknown> = Promise.resolve();
@@ -61,9 +64,11 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
 
   private readonly workerUrl: string;
   private readonly onIdle: () => void;
+  readonly backend: "tinyasr" | "whistle";
 
-  constructor(workerUrl: string, onIdle: () => void) {
+  constructor(workerUrl: string, backend: "tinyasr" | "whistle", onIdle: () => void) {
     this.workerUrl = workerUrl;
+    this.backend = backend;
     this.onIdle = onIdle;
   }
 
@@ -89,6 +94,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
     this.initialized = false;
     this.streamingSupported = false;
     this.initPromise = null;
+    this.loadedTinyPacks.clear();
     for (const entry of this.pending.values()) entry.reject(error);
     this.pending.clear();
   }
@@ -192,43 +198,90 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
     }
   }
 
-  async transcribe(samples: Float32Array, language: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<string> {
+  async ensureInitTinyAsr(
+    resources: ResolvedTinyAsrResources,
+    options: { onProgress?: (text: string) => void; signal?: AbortSignal } = {},
+  ): Promise<void> {
+    if (options.signal?.aborted) throw new DOMException("Speech preparation cancelled", "AbortError");
+    const packId = resources.pack.id;
+    if (this.initialized && this.worker && this.loadedTinyPacks.has(packId)) return;
+    if (options.onProgress) this.progressListeners.add(options.onProgress);
+    this.initWaiters++;
+    try {
+      if (!this.initialized || !this.worker) {
+        if (!this.initPromise) {
+          this.initPromise = this.enqueue(async () => {
+            if (this.initialized && this.worker) return;
+            for (const fn of this.progressListeners) { try { fn(`Preparing TinyASR (${resources.pack.name})…`); } catch {} }
+            const res = await this.call("init-tinyasr", { tinyasr: resources }, [], 180_000, true);
+            this.initialized = true;
+            this.streamingSupported = res?.streaming !== false;
+            this.loadedTinyPacks.add(packId);
+          }).catch(err => {
+            this.initPromise = null;
+            throw err;
+          });
+        }
+        await raceAbort(this.initPromise, options.signal);
+      }
+      if (!this.loadedTinyPacks.has(packId)) {
+        await raceAbort(this.loadTinyPack(resources.pack), options.signal);
+      }
+    } finally {
+      this.initWaiters = Math.max(0, this.initWaiters - 1);
+      if (options.onProgress) this.progressListeners.delete(options.onProgress);
+      if (options.signal?.aborted && this.initWaiters === 0 && !this.initialized) {
+        this.fail(new Error("Speech setup cancelled"));
+      }
+    }
+  }
+
+  private loadTinyPack(pack: ResolvedTinyAsrPack): Promise<void> {
+    return this.enqueue(async () => {
+      if (this.loadedTinyPacks.has(pack.id)) return;
+      for (const fn of this.progressListeners) { try { fn(`Downloading ${pack.name} language pack…`); } catch {} }
+      await this.call("load-tinyasr-pack", { pack }, [], 180_000, false);
+      this.loadedTinyPacks.add(pack.id);
+    });
+  }
+
+  async transcribe(samples: Float32Array, language: string, options: { signal?: AbortSignal; timeoutMs?: number; context?: SpeechContextBias } = {}): Promise<string> {
     if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
     if (!this.initialized || !this.worker) throw new Error("Speech model is not loaded yet.");
     const copy = clampCopy(samples);
     const task = this.enqueue(async () => {
       if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
-      const res = await this.call("transcribe", { samples: copy.buffer, language }, [copy.buffer], options.timeoutMs ?? 30_000, false);
+      const res = await this.call("transcribe", { samples: copy.buffer, language, ...(options.context ? { context: options.context } : {}) }, [copy.buffer], options.timeoutMs ?? 30_000, false);
       return String(res?.text ?? "").trim();
     });
     return raceAbort(task, options.signal);
   }
 
-  async transcribeSegment(samples: Float32Array, language: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<string> {
+  async transcribeSegment(samples: Float32Array, language: string, options: { signal?: AbortSignal; timeoutMs?: number; context?: SpeechContextBias } = {}): Promise<string> {
     if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
     if (!this.initialized || !this.worker) throw new Error("Speech model is not loaded yet.");
     const copy = clampCopy(samples);
     const task = this.enqueue(async () => {
       if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
-      const res = await this.call("transcribe-segment", { samples: copy.buffer, language }, [copy.buffer], options.timeoutMs ?? 12_000, false);
+      const res = await this.call("transcribe-segment", { samples: copy.buffer, language, ...(options.context ? { context: options.context } : {}) }, [copy.buffer], options.timeoutMs ?? 12_000, false);
       return String(res?.text ?? "").trim();
     });
     return raceAbort(task, options.signal);
   }
 
-  async detect(samples: Float32Array, language: string, phrase: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<{ matched: boolean; command: string }> {
+  async detect(samples: Float32Array, language: string, phrase: string, options: { signal?: AbortSignal; timeoutMs?: number; context?: SpeechContextBias } = {}): Promise<{ matched: boolean; command: string }> {
     if (options.signal?.aborted) throw new DOMException("Detection cancelled", "AbortError");
     if (!this.initialized || !this.worker) throw new Error("Speech model is not loaded yet.");
     const copy = clampCopy(samples);
     const task = this.enqueue(async () => {
       if (options.signal?.aborted) throw new DOMException("Detection cancelled", "AbortError");
-      const res = await this.call("detect", { samples: copy.buffer, language, phrase }, [copy.buffer], options.timeoutMs ?? 10_000, false);
+      const res = await this.call("detect", { samples: copy.buffer, language, phrase, ...(options.context ? { context: options.context } : {}) }, [copy.buffer], options.timeoutMs ?? 10_000, false);
       return { matched: res?.matched === true, command: String(res?.command ?? "").trim() };
     });
     return raceAbort(task, options.signal);
   }
 
-  async startStream(language: string, options: { signal?: AbortSignal } = {}): Promise<SpeechStreamHandle> {
+  async startStream(language: string, options: { signal?: AbortSignal; context?: SpeechContextBias } = {}): Promise<SpeechStreamHandle> {
     if (options.signal?.aborted) throw new DOMException("Stream cancelled", "AbortError");
     if (!this.initialized || !this.worker) throw new Error("Speech model is not loaded yet.");
 
@@ -241,7 +294,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
     if (this.streamingSupported) {
       try {
         const res = await raceAbort(
-          this.enqueue(() => this.call("stream-start", { sessionId, language }, [], 15_000, false)),
+          this.enqueue(() => this.call("stream-start", { sessionId, language, ...(options.context ? { context: options.context } : {}) }, [], 15_000, false)),
           options.signal,
         );
         native = res?.native === true;
@@ -272,6 +325,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
             confirmed: String(res?.confirmed ?? ""),
             pending: String(res?.pending ?? ""),
             text: String(res?.text ?? ""),
+            ...(typeof res?.eouProbability === "number" ? { eouProbability: res.eouProbability } : {}),
           };
         });
         return raceAbort(task, pushOpts.signal);
@@ -286,7 +340,7 @@ class SharedSpeechWorkerImpl implements SharedSpeechWorker {
           for (const chunk of fallbackChunks) { merged.set(chunk, offset); offset += chunk.length; }
           fallbackChunks.length = 0;
           fallbackSamples = 0;
-          return this.transcribe(merged, language, { signal: stopOpts.signal });
+          return this.transcribe(merged, language, { signal: stopOpts.signal, context: options.context });
         }
         const task = this.enqueue(async () => {
           const res = await this.call("stream-stop", { sessionId }, [], 15_000, false);
@@ -321,12 +375,16 @@ function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   });
 }
 
-export function getSharedSpeechWorker(workerUrl: string, modelSha256: string): SharedSpeechWorker {
+export function getSharedSpeechWorker(
+  workerUrl: string,
+  cacheKey: string,
+  backend: "tinyasr" | "whistle" = "whistle",
+): SharedSpeechWorker {
   const pool = poolForCurrentWorker();
-  const key = `${workerUrl}#${modelSha256}`;
+  const key = `${backend}:${workerUrl}#${cacheKey}`;
   let existing = pool.get(key);
   if (!existing) {
-    const created: SharedSpeechWorkerImpl = new SharedSpeechWorkerImpl(workerUrl, () => {
+    const created: SharedSpeechWorkerImpl = new SharedSpeechWorkerImpl(workerUrl, backend, () => {
       if (pool.get(key) === created) pool.delete(key);
     });
     existing = created;

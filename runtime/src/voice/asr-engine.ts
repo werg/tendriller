@@ -1,15 +1,29 @@
 /// <reference path="../web-apis.d.ts" />
 // Pluggable on-device ASR engine abstraction & catalog.
-// Default engine: Streaming Cactus Whistle v4 (18.2 MB, 7 EU langs, universal single-thread WASM).
+// Default engine: Telegram TinyASR v10 (pure Rust WASM + Silero VAD + EOU, 75 languages, streaming + second-pass).
+// Lightweight option: Streaming Cactus Whistle v4 (18.2 MB, 7 EU langs, single-thread WASM).
 // Optional zero-download accelerator: Browser-local SpeechRecognition (processLocally: true, desktop only).
-import { SPEECH_DOWNLOAD_BYTES, SPEECH_LANGUAGES } from "./resources";
-import type { AsrEngineDescriptor } from "./types";
+import {
+  resolveTinyAsrPack,
+  SPEECH_DOWNLOAD_BYTES,
+  SPEECH_LANGUAGES,
+  TINYASR_DOWNLOAD_BYTES,
+  TINYASR_LANGUAGES,
+} from "./resources";
+import type { AsrEngineDescriptor, AsrEngineId, PageVoiceConfig } from "./types";
 export type { AsrEngineDescriptor, AsrEngineId } from "./types";
 
 export const SPEECH_ENGINE_CATALOG: readonly AsrEngineDescriptor[] = Object.freeze([
   Object.freeze({
+    id: "tinyasr",
+    label: "Telegram TinyASR (on-device Rust WASM, streaming + Silero VAD, 75 languages)",
+    streaming: true,
+    downloadBytes: TINYASR_DOWNLOAD_BYTES,
+    languages: TINYASR_LANGUAGES,
+  }),
+  Object.freeze({
     id: "whistle",
-    label: "Cactus Whistle v4 (on-device WASM, streaming)",
+    label: "Cactus Whistle v4 (lightweight 18.2 MB WASM, 7 EU languages)",
     streaming: true,
     downloadBytes: SPEECH_DOWNLOAD_BYTES,
     languages: SPEECH_LANGUAGES,
@@ -29,8 +43,8 @@ export class UnsupportedLanguageError extends Error {
   readonly requested: string;
   readonly supported: readonly string[];
 
-  constructor(requested: string, supported: readonly string[] = SPEECH_LANGUAGES) {
-    super(`Speech language "${requested}" is not supported on-device (supported: ${supported.join(", ")}). Choose a supported language or type instead.`);
+  constructor(requested: string, supported: readonly string[] = TINYASR_LANGUAGES) {
+    super(`Speech language "${requested}" is not supported on-device (supported: ${supported.slice(0, 12).join(", ")}${supported.length > 12 ? ", …" : ""}). Choose a supported language or type instead.`);
     this.name = "UnsupportedLanguageError";
     this.requested = requested;
     this.supported = supported;
@@ -38,22 +52,57 @@ export class UnsupportedLanguageError extends Error {
 }
 
 /**
- * Normalize and validate a requested BCP-47 speech language tag against SPEECH_LANGUAGES.
+ * Resolve which concrete on-device WASM ASR engine to use ("tinyasr" or "whistle").
+ * "auto" defaults to TinyASR when a pack covers the language, falling back to Whistle if configured packs omit it.
+ */
+export function selectAsrEngine(
+  requestedEngine: AsrEngineId | undefined,
+  languageTag: string,
+  config?: PageVoiceConfig,
+): "tinyasr" | "whistle" {
+  const effective = requestedEngine && requestedEngine !== "auto"
+    ? requestedEngine
+    : (config?.asr && config.asr !== "auto" ? config.asr : "auto");
+  if (effective === "whistle") return "whistle";
+  if (effective === "tinyasr") return "tinyasr";
+  if (resolveTinyAsrPack(languageTag, config)) return "tinyasr";
+  const primary = (languageTag.split("-")[0] ?? "").toLowerCase();
+  if (SPEECH_LANGUAGES.includes(primary)) return "whistle";
+  return "tinyasr";
+}
+
+/**
+ * Normalize and validate a requested BCP-47 speech language tag against the active ASR engine's languages.
  * Never silently falls back to English when an explicit unsupported tag is passed,
  * unless `fallbackLanguage` is explicitly provided by the caller.
  */
 export function resolveSpeechLanguage(
   requested?: string | null,
-  options: { fallbackLanguage?: string } = {},
+  options: { fallbackLanguage?: string; engine?: AsrEngineId; voiceConfig?: PageVoiceConfig } = {},
 ): string {
   const raw = (requested || (typeof navigator !== "undefined" && navigator.language) || "en-US").trim();
   const primary = raw.split("-")[0]?.toLowerCase() || "";
-  if (SPEECH_LANGUAGES.includes(primary)) return primary;
-  if (options.fallbackLanguage) {
-    const fb = options.fallbackLanguage.split("-")[0]?.toLowerCase() || "";
-    if (SPEECH_LANGUAGES.includes(fb)) return fb;
+  const engine = options.engine ?? options.voiceConfig?.asr ?? "auto";
+
+  if (engine === "whistle" || engine === "browser-local") {
+    if (SPEECH_LANGUAGES.includes(primary)) return primary;
+    if (options.fallbackLanguage) {
+      const fb = options.fallbackLanguage.split("-")[0]?.toLowerCase() || "";
+      if (SPEECH_LANGUAGES.includes(fb)) return fb;
+    }
+    throw new UnsupportedLanguageError(raw || primary || "unknown", SPEECH_LANGUAGES);
   }
-  throw new UnsupportedLanguageError(raw || primary || "unknown", SPEECH_LANGUAGES);
+
+  const tinyHit = resolveTinyAsrPack(raw, options.voiceConfig);
+  if (tinyHit) return tinyHit.language;
+  if (engine === "auto" && SPEECH_LANGUAGES.includes(primary)) return primary;
+  if (options.fallbackLanguage) {
+    const fbHit = resolveTinyAsrPack(options.fallbackLanguage, options.voiceConfig);
+    if (fbHit) return fbHit.language;
+    const fbPrimary = options.fallbackLanguage.split("-")[0]?.toLowerCase() || "";
+    if (engine === "auto" && SPEECH_LANGUAGES.includes(fbPrimary)) return fbPrimary;
+  }
+  throw new UnsupportedLanguageError(raw || primary || "unknown", TINYASR_LANGUAGES);
 }
 
 type LocalSpeechRecognitionCtor = PageSpeechRecognitionConstructor;

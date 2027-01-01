@@ -410,10 +410,10 @@ test('hosted voice controls load only on a local choice and remain microphone-fr
   await setup.click();
   const controls = page.locator('tendril-voice-controls');
   await expect(controls.getByRole('heading', { name: 'Wake word', exact: true })).toBeVisible();
-  await expect(controls.getByLabel('Wake phrase', { exact: true })).toHaveValue('Listen computer');
+  await expect(controls.getByLabel('Wake phrase menu', { exact: true })).toHaveValue('hey_jarvis');
   await controls.getByLabel('Text to review or type').fill('Keep this typed draft');
   await controls.getByRole('button', { name: 'Set up wake word' }).click();
-  await expect(controls.getByText(/18,224,260 bytes/)).toBeVisible();
+  await expect(controls.getByText(/22,333,563 bytes/)).toBeVisible();
   await expect(controls.getByRole('button', { name: 'Start microphone', exact: true })).toBeVisible();
   await controls.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(controls.getByLabel('Text to review or type')).toHaveValue('Keep this typed draft');

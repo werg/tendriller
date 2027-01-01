@@ -1,11 +1,12 @@
 // First-class ergonomic on-device ASR helpers for normal Tendriller page code.
 // Shares the verified per-tab Cactus Whistle WASM worker so apps never double-load the model.
 import type { RuntimeApi } from "../../../contract/index.ts";
-import { loadSpeechResources } from "./resources";
+import { loadSpeechResources, loadTinyAsrResources } from "./resources";
 import { decodeAudioToPcm16k, getSharedSpeechWorker } from "./shared-worker";
 import {
   isBrowserLocalAvailable,
   resolveSpeechLanguage,
+  selectAsrEngine,
   startBrowserLocalStream,
 } from "./asr-engine";
 import { createVoice } from "./index";
@@ -33,7 +34,12 @@ export type {
  */
 export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): DictationStream {
   const languageTag = options.language || (typeof navigator !== "undefined" && navigator.language) || "en-US";
-  const resolvedLang = resolveSpeechLanguage(languageTag, { fallbackLanguage: options.fallbackLanguage });
+  const resolvedBackend = selectAsrEngine(options.engine, languageTag, options.voiceConfig);
+  const resolvedLang = resolveSpeechLanguage(languageTag, {
+    fallbackLanguage: options.fallbackLanguage,
+    engine: options.engine ?? options.voiceConfig?.asr,
+    voiceConfig: options.voiceConfig,
+  });
 
   const buffer: TranscriptEvent[] = [];
   let notifyWaiter: (() => void) | null = null;
@@ -123,6 +129,8 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
       const transcriber = createStreamTranscriber(runtime, {
         stream: options.stream,
         language: languageTag,
+        engine: resolvedBackend,
+        voiceConfig: options.voiceConfig,
         onSegment(seg) {
           push({
             type: "final",
@@ -139,12 +147,12 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
           const state = st.state === "active" ? "listening"
             : st.state === "loading" ? "loading"
             : st.state === "error" ? "error" : "idle";
-          push({ type: "status", state, message: st.message, engine: "whistle" });
+          push({ type: "status", state, message: st.message, engine: resolvedBackend });
           if (st.state === "error" || st.state === "disposed") close();
         },
       });
       stopImpl = () => {
-        push({ type: "status", state: "finalizing", engine: "whistle" });
+        push({ type: "status", state: "finalizing", engine: resolvedBackend });
         transcriber.flush();
         setTimeout(() => { transcriber.dispose(); close(); }, 150);
       };
@@ -163,16 +171,22 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
     }
 
     try {
+      const mergedVoiceConfig = {
+        ...options.voiceConfig,
+        asr: resolvedBackend,
+        ...(options.context ? { context: options.context } : {}),
+      };
       const voice = createVoice(runtime, {
         consentMode: "auto",
+        voiceConfig: mergedVoiceConfig,
         partial(ev) {
-          push({ type: "partial", confirmed: ev.confirmed, pending: ev.pending, text: ev.text });
+          push({ type: "partial", confirmed: ev.confirmed, pending: ev.pending, text: ev.text, ...(ev.eouProbability !== undefined ? { eouProbability: ev.eouProbability } : {}) });
         },
         transcript(text) {
           if (text.trim()) {
             push({ type: "final", text: text.trim(), language: resolvedLang, startedAtMs, endedAtMs: Date.now() });
           }
-          push({ type: "status", state: "idle", engine: "whistle" });
+          push({ type: "status", state: "idle", engine: resolvedBackend });
           voice.dispose();
           close();
         },
@@ -182,12 +196,12 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
         status(st) {
           if (st.kind !== "capture") return;
           if (st.state === "working") {
-            push({ type: "status", state: "loading", message: st.message, engine: "whistle" });
+            push({ type: "status", state: "loading", message: st.message, engine: resolvedBackend });
           } else if (st.state === "recording") {
             startedAtMs = Date.now();
-            push({ type: "status", state: "listening", message: st.message, engine: "whistle" });
+            push({ type: "status", state: "listening", message: st.message, engine: resolvedBackend });
           } else if (st.state === "error") {
-            push({ type: "status", state: "error", message: st.message, engine: "whistle" });
+            push({ type: "status", state: "error", message: st.message, engine: resolvedBackend });
             voice.dispose();
             close();
           }
@@ -198,7 +212,7 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
       stopImpl = () => {
         if (stopping || closed) return;
         stopping = true;
-        push({ type: "status", state: "finalizing", engine: "whistle" });
+        push({ type: "status", state: "finalizing", engine: resolvedBackend });
         voice.finishCapture();
       };
       cancelImpl = () => {
@@ -208,7 +222,7 @@ export function dictate(runtime: RuntimeApi, options: DictationOptions = {}): Di
       };
       await voice.startCapture();
     } catch (err) {
-      push({ type: "status", state: "error", message: err instanceof Error ? err.message : String(err), engine: "whistle" });
+      push({ type: "status", state: "error", message: err instanceof Error ? err.message : String(err), engine: resolvedBackend });
       close();
     }
   };
@@ -247,10 +261,46 @@ export async function transcribeAudio(
   audio: Blob | ArrayBuffer | AudioBuffer | Float32Array,
   options: TranscribeAudioOptions = {},
 ): Promise<{ text: string; language: string; durationMs: number }> {
-  const language = resolveSpeechLanguage(options.language, { fallbackLanguage: options.fallbackLanguage });
+  const languageTag = options.language || (typeof navigator !== "undefined" && navigator.language) || "en-US";
+  const backend = selectAsrEngine(options.engine, languageTag, options.voiceConfig);
+  const language = resolveSpeechLanguage(languageTag, {
+    fallbackLanguage: options.fallbackLanguage,
+    engine: backend,
+    voiceConfig: options.voiceConfig,
+  });
   if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
+  if (backend === "tinyasr") {
+    const tiny = await loadTinyAsrResources(runtime, languageTag, options.voiceConfig, options.signal);
+    const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), tiny.wasm_sha256, "tinyasr");
+    const release = worker.retain();
+    try {
+      const [pcm] = await Promise.all([
+        decodeAudioToPcm16k(audio, options.sampleRate ?? 16000),
+        worker.ensureInitTinyAsr(tiny, { onProgress: options.onProgress, signal: options.signal }),
+      ]);
+      const windowSamples = 16_000 * 28;
+      const parts: string[] = [];
+      for (let offset = 0; offset < pcm.length; offset += windowSamples) {
+        if (options.signal?.aborted) throw new DOMException("Transcription cancelled", "AbortError");
+        const slice = pcm.subarray(offset, Math.min(pcm.length, offset + windowSamples));
+        if (slice.length < 160) continue;
+        const chunkText = await worker.transcribe(slice, tiny.pack.language, {
+          signal: options.signal,
+          context: options.context ?? options.voiceConfig?.context,
+        });
+        if (chunkText) parts.push(chunkText);
+      }
+      return {
+        text: parts.join(" ").trim(),
+        language: tiny.pack.language,
+        durationMs: Math.round((pcm.length / 16000) * 1000),
+      };
+    } finally {
+      release();
+    }
+  }
   const speech = await loadSpeechResources(runtime, options.signal);
-  const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), speech.sha256);
+  const worker = getSharedSpeechWorker(runtime.assetUrl("voice-worker.js"), speech.sha256, "whistle");
   const release = worker.retain();
   try {
     const [pcm] = await Promise.all([
@@ -317,6 +367,7 @@ export function bindDictation(
 
   const voice = createVoice(runtime, {
     consentMode: "auto",
+    ...(options.voiceConfig || options.engine ? { voiceConfig: { ...options.voiceConfig, ...(options.engine ? { asr: options.engine } : {}) } } : {}),
     partial(partial) {
       if (!disposed) options.onPartial?.(partial);
     },

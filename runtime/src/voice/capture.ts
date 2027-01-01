@@ -3,9 +3,17 @@
 // keeping MediaRecorder only as a legacy fallback when AudioWorklet fails to initialize.
 import type { RuntimeArtifactFeatures } from "../../../contract/index.ts";
 import { mediaRequestSettled } from "../sensors";
-import { SPEECH_LANGUAGES } from "./resources";
+import { SPEECH_LANGUAGES, type ResolvedTinyAsrResources } from "./resources";
 import { decodeAudioToPcm16k, type SharedSpeechWorker, type SpeechStreamHandle, type SpeechStreamPartial } from "./shared-worker";
 import type { SpeechReply } from "./resources";
+import type { SpeechContextBias } from "./types";
+
+export interface SpeechCaptureExtraOptions {
+  /** When provided, initializes TinyASR (and loads the active language's pack) instead of Whistle. */
+  loadTinyAsr?: (languageTag: string, signal?: AbortSignal) => Promise<ResolvedTinyAsrResources>;
+  /** Optional TinyASR context biasing (page title, agent handles, domain terms). */
+  getContext?: () => SpeechContextBias | undefined;
+}
 
 export type CaptureMode = "local" | null;
 export type CaptureStage = "model" | "microphone_permission" | "recorder" | "transcription";
@@ -124,19 +132,25 @@ export class SpeechCapture {
   private speech: RuntimeArtifactFeatures["speech"];
   private workletUrl?: string;
   private sharedWorker?: SharedSpeechWorker;
+  private extra?: SpeechCaptureExtraOptions;
+  private resolvedTinyLang: string | null = null;
+  private loadedTinyLangTag: string | null = null;
 
   constructor(h: CaptureHandlers, lang: () => string,
     base: string, speech: RuntimeArtifactFeatures["speech"],
-    workletUrl?: string, sharedWorker?: SharedSpeechWorker) {
+    workletUrl?: string, sharedWorker?: SharedSpeechWorker,
+    extra?: SpeechCaptureExtraOptions) {
     this.h = h;
     this.lang = lang;
     this.base = base;
     this.speech = speech;
     this.workletUrl = workletUrl;
     this.sharedWorker = sharedWorker;
+    this.extra = extra;
     const hasAudioWorklet = !!workletUrl && typeof AudioContext !== "undefined" && typeof AudioWorkletNode !== "undefined";
     const hasMediaRecorder = typeof MediaRecorder !== "undefined" && !!window.OfflineAudioContext;
-    this.mode = !!speech && !!navigator.mediaDevices?.getUserMedia && (hasAudioWorklet || hasMediaRecorder) && !!window.Worker ? "local" : null;
+    const hasModel = !!speech || !!extra?.loadTinyAsr;
+    this.mode = hasModel && !!navigator.mediaDevices?.getUserMedia && (hasAudioWorklet || hasMediaRecorder) && !!window.Worker ? "local" : null;
   }
 
   get microphoneActive(): boolean { return this.listening; }
@@ -183,7 +197,7 @@ export class SpeechCapture {
     const generation = ++this.loadingGeneration;
     const current = () => !this.disposed && generation === this.loadingGeneration;
     const task = (async () => {
-      if (!this.speech) throw new Error("Speech transcription is unavailable in this environment.");
+      if (!this.speech && !this.extra?.loadTinyAsr) throw new Error("Speech transcription is unavailable in this environment.");
       if (!this.consented) {
         if (!await this.h.onConsent()) throw new Error("Speech setup cancelled. You can type instead.");
         if (!current()) throw new Error(this.disposed ? "Speech capture is disposed" : "Speech setup cancelled");
@@ -195,10 +209,22 @@ export class SpeechCapture {
         const ac = new AbortController();
         this.initAbort = ac;
         try {
-          await this.sharedWorker.ensureInit(this.speech, {
-            onProgress: text => { if (current()) this.h.onInterim(text); },
-            signal: ac.signal,
-          });
+          if (this.extra?.loadTinyAsr) {
+            const langTag = this.lang();
+            const tiny = await this.extra.loadTinyAsr(langTag, ac.signal);
+            if (!current()) throw new Error("Speech setup cancelled");
+            this.resolvedTinyLang = tiny.pack.language;
+            await this.sharedWorker.ensureInitTinyAsr(tiny, {
+              onProgress: text => { if (current()) this.h.onInterim(text); },
+              signal: ac.signal,
+            });
+            this.loadedTinyLangTag = langTag;
+          } else {
+            await this.sharedWorker.ensureInit(this.speech!, {
+              onProgress: text => { if (current()) this.h.onInterim(text); },
+              signal: ac.signal,
+            });
+          }
         } finally {
           if (this.initAbort === ac) this.initAbort = null;
         }
@@ -223,6 +249,7 @@ export class SpeechCapture {
         this.failWorker(new Error(`Speech worker failed${detail}`));
         if (this.listening) { this.cancel(); this.h.onError(`Speech worker failed${detail}. The microphone is stopped; try again or type instead.`); }
       };
+      if (!this.speech) throw new Error("Speech transcription is unavailable in this environment.");
       this.h.onInterim("Downloading private speech model…");
       await this.call("init", { engine: this.speech.engine, modelUrl: new URL(this.speech.url, new URL(this.base, location.href)).href,
         modelSha256: this.speech.sha256, modelSize: this.speech.size });
@@ -262,10 +289,27 @@ export class SpeechCapture {
     let permissionTimer: ReturnType<typeof setTimeout> | null = null;
     let stage: CaptureStage = "model";
     try {
-      const language = this.lang().split("-")[0]!.toLowerCase();
-      if (!SPEECH_LANGUAGES.includes(language)) throw new Error("Speech currently supports English, German, French, Spanish, Italian, Dutch and Polish. Choose one in page settings or type instead.");
+      let language = this.lang().split("-")[0]!.toLowerCase();
+      if (!this.extra?.loadTinyAsr) {
+        if (!SPEECH_LANGUAGES.includes(language)) throw new Error("Speech currently supports English, German, French, Spanish, Italian, Dutch and Polish. Choose one in page settings or type instead.");
+      }
       await Promise.race([this.load(), cancelled]);
       if (this.cancelled || session !== this.session) return;
+      if (this.extra?.loadTinyAsr && this.sharedWorker) {
+        const currentTag = this.lang();
+        if (this.loadedTinyLangTag !== currentTag) {
+          // Ensure the newly selected language's TinyASR pack is loaded (supports runtime language switching).
+          const tiny = await this.extra.loadTinyAsr(currentTag);
+          if (this.cancelled || session !== this.session) return;
+          this.resolvedTinyLang = tiny.pack.language;
+          await this.sharedWorker.ensureInitTinyAsr(tiny, {
+            onProgress: text => { if (!this.cancelled && session === this.session) this.h.onInterim(text); },
+          });
+          this.loadedTinyLangTag = currentTag;
+        }
+        language = this.resolvedTinyLang ?? language;
+        if (this.cancelled || session !== this.session) return;
+      }
       this.h.onInterim("Waiting for microphone permission…");
       if (this.cancelled || session !== this.session) return;
       stage = "microphone_permission";
@@ -440,7 +484,7 @@ export class SpeechCapture {
 
       if (this.sharedWorker?.supportsStreaming) {
         try {
-          const handle = await this.sharedWorker.startStream(language);
+          const handle = await this.sharedWorker.startStream(language, { context: this.extra?.getContext?.() });
           if (!this.cancelled && session === this.session && !this.disposed) {
             this.streamHandle = handle;
           } else {
@@ -666,13 +710,13 @@ export class SpeechCapture {
     this.processing = true; this.processingSession = session;
     this.h.onInterim("Transcribing on this device…");
     try {
-      const language = this.lang().split("-")[0]!.toLowerCase();
+      const language = this.resolvedTinyLang ?? this.lang().split("-")[0]!.toLowerCase();
       let text = "";
       if (this.sharedWorker) {
         const ac = new AbortController();
         this.transcribeAbort = ac;
         try {
-          text = await this.sharedWorker.transcribe(samples, language, { signal: ac.signal });
+          text = await this.sharedWorker.transcribe(samples, language, { signal: ac.signal, context: this.extra?.getContext?.() });
         } finally {
           if (this.transcribeAbort === ac) this.transcribeAbort = null;
         }

@@ -5,16 +5,19 @@ declare class AudioWorkletProcessor { readonly port: MessagePort; }
 declare function registerProcessor(name: string, processor: typeof AudioWorkletProcessor): void;
 
 const CAPTURE_FRAME_SAMPLES = 2048; // 128 ms @ 16 kHz
+const KWS_FRAME_SAMPLES = 1280;     // 80 ms @ 16 kHz (LiveKit WakeWord 2 streaming frame)
 
 class VoicePcmProcessor extends AudioWorkletProcessor {
-  private mode: "wake" | "continuous" | "capture" = "wake";
+  private mode: "wake" | "kws" | "continuous" | "capture" = "wake";
   private enabled = false;
   private closed = false;
   private sequence = 0;
   private levelCounter = 0;
-  // Pre-allocated typed ring slab eliminates audio-thread GC pressure from boxed number[].
+  // Pre-allocated typed ring slabs eliminate audio-thread GC pressure from boxed number[].
   private captureSlab = new Float32Array(CAPTURE_FRAME_SAMPLES);
   private captureOffset = 0;
+  private kwsSlab = new Float32Array(KWS_FRAME_SAMPLES);
+  private kwsOffset = 0;
   private readonly resampler = new PcmResampler(sampleRate);
   private readonly segmenter = new PcmVoiceSegmenter();
   private continuous = new ContinuousPcmSegmenter();
@@ -27,12 +30,19 @@ class VoicePcmProcessor extends AudioWorkletProcessor {
         this.closed = true;
         this.enabled = false;
         this.captureOffset = 0;
+        this.kwsOffset = 0;
       } else if (value?.type === "listen" && Number.isSafeInteger(value.sequence)) {
         this.mode = "wake";
         this.sequence = value.sequence;
         this.enabled = value.enabled === true;
         this.resampler.reset();
         this.segmenter.reset();
+      } else if (value?.type === "kws" && Number.isSafeInteger(value.sequence)) {
+        this.mode = "kws";
+        this.sequence = value.sequence;
+        this.enabled = value.enabled === true;
+        this.kwsOffset = 0;
+        this.resampler.reset();
       } else if (value?.type === "capture" && Number.isSafeInteger(value.sequence)) {
         if (value.enabled === false && this.mode === "capture") {
           this.flushCaptureSlab();
@@ -81,6 +91,24 @@ class VoicePcmProcessor extends AudioWorkletProcessor {
     const input = inputs[0]?.[0]; // AudioWorkletNode requests explicit mono downmix.
     if (!this.enabled || !input?.length) return true;
     const resampled = this.resampler.push(input);
+    if (this.mode === "kws") {
+      let sum = 0;
+      for (let i = 0; i < resampled.length; i++) {
+        const raw = resampled[i]!;
+        const s = raw > 1 ? 1 : raw < -1 ? -1 : raw;
+        this.kwsSlab[this.kwsOffset++] = s;
+        sum += s * s;
+        if (this.kwsOffset >= KWS_FRAME_SAMPLES) {
+          const out = this.kwsSlab;
+          this.kwsSlab = new Float32Array(KWS_FRAME_SAMPLES);
+          this.kwsOffset = 0;
+          const rms = Math.sqrt(sum / Math.max(1, resampled.length));
+          const level = Math.min(1, Math.max(0, (rms - 0.01) * 4));
+          this.port.postMessage({ type: "kws-frame", sequence: this.sequence, samples: out.buffer, level }, [out.buffer]);
+        }
+      }
+      return true;
+    }
     if (this.mode === "capture") {
       let sum = 0;
       for (let i = 0; i < resampled.length; i++) {

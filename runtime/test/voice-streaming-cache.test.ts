@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { createHash, webcrypto } from 'node:crypto';
 import { build } from '../../scripts/lib/esbuild.ts';
-import { RUNTIME_FEATURES, RUNTIME_RESOURCES } from '../resources.ts';
+import { RUNTIME_FEATURES } from '../resources.ts';
 
 interface Handlers {
   onmessage?: (event: { data: unknown }) => void;
@@ -195,7 +195,7 @@ test('dictate() streams live partials and final events over AsyncIterable<Transc
     constructor() { workers.push(this); }
     postMessage(message: { id: number; action: string; sessionId?: string }) {
       this.messages.push(message);
-      if (message.action === 'init') {
+      if (message.action === 'init' || message.action === 'init-tinyasr') {
         queueMicrotask(() => (this as Handlers).onmessage?.({ data: { id: message.id, ready: true, streaming: true } }));
       } else if (message.action === 'stream-start') {
         queueMicrotask(() => (this as Handlers).onmessage?.({ data: { id: message.id, sessionId: message.sessionId, streaming: true, native: true } }));
@@ -234,7 +234,7 @@ test('dictate() streams live partials and final events over AsyncIterable<Transc
   }
   const track = Object.assign(new EventTarget(), { readyState: 'live', stop() { this.readyState = 'ended'; } });
   const win = Object.assign(new EventTarget(), { Worker: FakeWorker, AudioContext: FakeAudioContext, AudioWorkletNode: FakeAudioWorkletNode, setTimeout, clearTimeout });
-  const SPEECH_DOWNLOAD_BYTES = RUNTIME_RESOURCES.reduce((s, r) => s + r.size, 0);
+  const SPEECH_DOWNLOAD_BYTES = RUNTIME_FEATURES.speech.total_size;
   const storage = new Map<string, string>();
   const ctx: Record<string, unknown> = {
     window: win,
@@ -248,7 +248,7 @@ test('dictate() streams live partials and final events over AsyncIterable<Transc
     location: { href: 'https://example.test/s/demo/' },
     Worker: FakeWorker, AudioContext: FakeAudioContext, AudioWorkletNode: FakeAudioWorkletNode,
     URL, Blob, Event, EventTarget, DOMException, AbortController, Float32Array, queueMicrotask, setTimeout, clearTimeout,
-    fetch: async () => ({ ok: true, json: async () => ({ features: { speech: { ...RUNTIME_FEATURES.speech, total_size: SPEECH_DOWNLOAD_BYTES } } }) }),
+    fetch: async () => ({ ok: true, json: async () => ({ features: { ...RUNTIME_FEATURES, speech: { ...RUNTIME_FEATURES.speech, total_size: SPEECH_DOWNLOAD_BYTES } } }) }),
   };
   runInNewContext(voiceBundle.outputFiles[0].text, ctx);
   const loaded = ctx as typeof ctx & { Voice: typeof import('../src/voice/index.ts') };

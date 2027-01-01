@@ -74,7 +74,7 @@ function environment(
     terminated = false;
     constructor() { workers.push(this); }
     postMessage(message: { id: number; action: string }) {
-      if (message.action === 'init') queueMicrotask(() => (this as Handlers).onmessage?.({ data: { id: message.id, ready: true } }));
+      if (message.action === 'init' || message.action === 'init-tinyasr') queueMicrotask(() => (this as Handlers).onmessage?.({ data: { id: message.id, ready: true } }));
     }
     terminate() { this.terminated = true; }
   }

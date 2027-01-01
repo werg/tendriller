@@ -3,13 +3,16 @@ import type { WakeState } from "./wakeword";
 import { matchWakePhrase } from "./wakeword";
 import { MAX_WAKE_SAMPLES, PCM_RATE } from "./pcm";
 import { mediaRequestSettled } from "../sensors";
-import { SPEECH_LANGUAGES } from "./resources";
+import { SPEECH_LANGUAGES, type ResolvedTinyAsrResources } from "./resources";
 import type { SharedSpeechWorker } from "./shared-worker";
 import type { SpeechReply } from "./resources";
+import type { SpeechContextBias } from "./types";
 
 type SpeechResource = NonNullable<RuntimeArtifactFeatures["speech"]>;
 export interface LocalWakeSettings {
-  phrase: string; lang: string; workerUrl: string; workletUrl: string; speech: SpeechResource;
+  phrase: string; lang: string; workerUrl: string; workletUrl: string; speech?: SpeechResource;
+  tinyAsr?: ResolvedTinyAsrResources;
+  context?: SpeechContextBias;
   sharedWorker?: SharedSpeechWorker;
 }
 export interface LocalWakeHandlers {
@@ -147,9 +150,10 @@ export class LocalWakeCapture {
       this.stop("error", "A previous microphone permission request is still pending. Dismiss it before starting again.");
       return false;
     }
-    const language = (settings.lang.split("-")[0] ?? "").toLowerCase();
-    if (!LocalWakeCapture.supported() || !LANGUAGES.has(language) || !/[\p{L}\p{N}]/u.test(settings.phrase) || settings.phrase.length > 120) {
-      this.stop("error", !LANGUAGES.has(language)
+    const language = settings.tinyAsr ? settings.tinyAsr.pack.language : (settings.lang.split("-")[0] ?? "").toLowerCase();
+    const langSupported = Boolean(settings.tinyAsr) || LANGUAGES.has(language);
+    if (!LocalWakeCapture.supported() || !langSupported || !/[\p{L}\p{N}]/u.test(settings.phrase) || settings.phrase.length > 120) {
+      this.stop("error", !langSupported
         ? "On-device wake phrases support English, German, French, Spanish, Italian, Dutch and Polish. Choose a supported language or type."
         : "On-device wake input needs a microphone, AudioWorklet and a wake phrase of at most 120 characters.");
       return false;
@@ -175,6 +179,7 @@ export class LocalWakeCapture {
       if (context.state !== "running" || !context.audioWorklet) throw new Error("AudioWorklet is unavailable or audio is blocked. Tap Start again or type.");
       context.addEventListener("statechange", this.interrupted);
       const speech = settings.speech;
+      const tinyAsr = settings.tinyAsr;
       if (settings.sharedWorker) {
         this.sharedWorker = settings.sharedWorker;
         this.sharedRelease = settings.sharedWorker.retain();
@@ -182,11 +187,16 @@ export class LocalWakeCapture {
         this.inferenceAbort = ac;
         await Promise.all([
           this.deadline(
-            settings.sharedWorker.ensureInit(speech, {
-              onProgress: progress => { if (current() && this.initializing) this.handlers.onState("loading", progress); },
-              signal: ac.signal,
-            }),
-            120_000,
+            tinyAsr
+              ? settings.sharedWorker.ensureInitTinyAsr(tinyAsr, {
+                  onProgress: progress => { if (current() && this.initializing) this.handlers.onState("loading", progress); },
+                  signal: ac.signal,
+                })
+              : settings.sharedWorker.ensureInit(speech!, {
+                  onProgress: progress => { if (current() && this.initializing) this.handlers.onState("loading", progress); },
+                  signal: ac.signal,
+                }),
+            180_000,
             "On-device speech took too long. Listening stopped to limit device work.",
           ),
           this.deadline(context.audioWorklet.addModule(settings.workletUrl), 30_000, "Microphone processing could not load."),
@@ -206,7 +216,9 @@ export class LocalWakeCapture {
         worker.onerror = () => { if (current()) this.stop("error", "The on-device speech worker failed. Tap Start to retry or type."); };
         worker.onmessageerror = () => { if (current()) this.stop("error", "The on-device speech worker returned an invalid response."); };
         await Promise.all([
-          this.call("init", { engine: speech.engine, modelUrl: speech.url, modelSha256: speech.sha256, modelSize: speech.size }, 120_000),
+          tinyAsr
+            ? this.call("init-tinyasr", { tinyasr: tinyAsr }, 180_000)
+            : this.call("init", { engine: speech!.engine, modelUrl: speech!.url, modelSha256: speech!.sha256, modelSize: speech!.size }, 120_000),
           this.deadline(context.audioWorklet.addModule(settings.workletUrl), 30_000, "Microphone processing could not load."),
         ]);
       }
@@ -291,10 +303,10 @@ export class LocalWakeCapture {
         this.inferenceAbort = ac;
         try {
           if (commandWindow) {
-            const text = await this.sharedWorker.transcribe(pcm, this.settings.lang, { signal: ac.signal, timeoutMs: budgetTimeout });
+            const text = await this.sharedWorker.transcribe(pcm, this.settings.lang, { signal: ac.signal, timeoutMs: budgetTimeout, context: this.settings.context });
             result = { text };
           } else {
-            result = await this.sharedWorker.detect(pcm, this.settings.lang, this.settings.phrase, { signal: ac.signal, timeoutMs: budgetTimeout });
+            result = await this.sharedWorker.detect(pcm, this.settings.lang, this.settings.phrase, { signal: ac.signal, timeoutMs: budgetTimeout, context: this.settings.context });
           }
         } finally {
           pcm.fill(0);

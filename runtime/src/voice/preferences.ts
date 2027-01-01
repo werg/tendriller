@@ -1,9 +1,12 @@
-import type { VoicePreferencesApi, VoicePreferences } from "./types";
+import type { AsrEngineId, VoicePreferencesApi, VoicePreferences } from "./types";
 
 const defaults: VoicePreferences = {
   audio: false, language: null, voice: "browser",
   wakePhrase: "Listen computer", wakeMode: "model",
+  wakeModel: "hey_jarvis", asrEngine: "auto",
 };
+
+const VALID_ASR: ReadonlySet<string> = new Set<AsrEngineId>(["auto", "tinyasr", "whistle", "browser-local"]);
 
 function validate(patch: unknown): Partial<VoicePreferences> {
   if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new TypeError("Preferences require an object");
@@ -28,8 +31,19 @@ function validate(patch: unknown): Partial<VoicePreferences> {
         result.wakePhrase = phrase; break;
       }
       case "wakeMode":
-        if (value !== "model" && value !== "local" && value !== "browser") throw new TypeError("wakeMode must be model, local or browser");
+        if (value !== "wakeword" && value !== "model" && value !== "local" && value !== "browser") throw new TypeError("wakeMode must be wakeword, model, local or browser");
         result.wakeMode = value; break;
+      case "wakeModel":
+        if (value === null) { result.wakeModel = null; break; }
+        if (typeof value !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value.trim())) {
+          throw new TypeError("wakeModel must be a valid model id or null");
+        }
+        result.wakeModel = value.trim(); break;
+      case "asrEngine":
+        if (typeof value !== "string" || !VALID_ASR.has(value)) {
+          throw new TypeError("asrEngine must be auto, tinyasr, whistle or browser-local");
+        }
+        result.asrEngine = value as AsrEngineId; break;
       default: throw new TypeError(`Unknown preference: ${key}`);
     }
   }
