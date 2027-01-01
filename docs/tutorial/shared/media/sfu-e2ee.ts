@@ -471,6 +471,8 @@ export function createSfuKeyManager({
   let participants = new Set<string>();
   /** Wrap keys the others signed: peerId -> e2eeKeyHex. One may arrive before its author shows in the call. */
   const wrapKeys = new Map<string, string>();
+  /** peerId -> the epoch and wrap key this device last sealed its key to, so one change sends once. */
+  const sealedTo = new Map<string, string>();
   /** Remote sender keys: senderId -> Map<epoch, SfuKeyRingEntry>. */
   const remoteKeys = new Map<string, Map<number, SfuKeyRingEntry>>();
   const lastWantSent = new Map<string, number>();
@@ -530,11 +532,15 @@ export function createSfuKeyManager({
     onEpochChange?.(senderEpoch);
   }
 
-  /** Seal the current key to those of `peerIds` whose wrap key is known; the others get it with their want. */
-  async function distributeTo(peerIds: Iterable<string>): Promise<void> {
+  /**
+   * Seal the current key to those of `peerIds` whose wrap key is known and who were not sent it yet
+   * (`again`: who asks may have lost it); the others get it with their want.
+   */
+  async function distributeTo(peerIds: Iterable<string>, again = false): Promise<void> {
+    const sending = (key: string) => `${senderEpoch}:${key}`;
     const validTargets = [...peerIds].flatMap(peerId => {
       const key = wrapKeys.get(peerId);
-      return key ? [[peerId, key] as const] : [];
+      return key && (again || sealedTo.get(peerId) !== sending(key)) ? [[peerId, key] as const] : [];
     });
     if (disposed || !senderRawKey || !wrapPublicKeyHex || senderEpoch < 1 || validTargets.length === 0) return;
     const { sealKeyEnvelope } = await import('@tendriller/core/key-envelope');
@@ -553,7 +559,8 @@ export function createSfuKeyManager({
       }
       if (disposed) return;
       // One that is lost is asked for again by who misses it
-      await sendKeySignal({ v: 1, callId, senderId: selfKey, epoch: senderEpoch, e2eeKey: wrapPublicKeyHex, boxes }).catch(() => {});
+      await sendKeySignal({ v: 1, callId, senderId: selfKey, epoch: senderEpoch, e2eeKey: wrapPublicKeyHex, boxes })
+        .then(() => { for (const [peerId, key] of slice) sealedTo.set(peerId, sending(key)); }, () => {});
     }
   }
 
@@ -592,7 +599,7 @@ export function createSfuKeyManager({
       }
       const departed = [...before].filter(peerId => !participants.has(peerId));
       if (departed.length > 0) {
-        for (const peerId of departed) wrapKeys.delete(peerId);
+        for (const peerId of departed) { wrapKeys.delete(peerId); sealedTo.delete(peerId); }
         await rotateOwnEpoch();
         await distributeTo(participants);
       } else {
@@ -615,7 +622,7 @@ export function createSfuKeyManager({
       if (!isNew && now - (lastWantReplied.get(authorId) ?? 0) < WANT_REPLY_THROTTLE_MS) return false;
       lastWantReplied.set(authorId, now);
       await init();
-      await distributeTo([authorId]);
+      await distributeTo([authorId], true);
       return true;
     });
 
