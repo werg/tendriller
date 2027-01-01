@@ -262,7 +262,7 @@ export function attachLivePresence(
   const room = createPresenceRoom({ selfTab: tab, ttlMs, now });
   const labelOf = () => clean(String((typeof label === 'function' ? label() : label) ?? 'Visitor')).slice(0, MAX_LABEL);
   let state: PresenceState = {};
-  let n = 0, dirty = false, forceNext = false, lastSent = -Infinity;
+  let n = 0, dirty = false, forceNext = false, lastSent = -Infinity, queued = false;
   let sendTimer: ReturnType<typeof setTimeout> | null = null;
   let beatTimer: ReturnType<typeof setTimeout> | null = null;
   let pruneTimer: ReturnType<typeof setTimeout> | null = null;
@@ -293,8 +293,15 @@ export function attachLivePresence(
     scheduleBeat();
   }
   function schedule() {
-    if (lifetime.aborted || sendTimer) return;
+    if (lifetime.aborted || sendTimer || queued) return;
     const wait = Math.max(0, lastSent + throttleMs - now());
+    // A change that is due goes out without a timer, which a hidden tab delays; the microtask
+    // lets the changes made in the same turn share its frame.
+    if (wait === 0) {
+      queued = true;
+      queueMicrotask(() => { queued = false; sendNow(); });
+      return;
+    }
     sendTimer = setTimer(sendNow, wait);
   }
   function scheduleBeat() {

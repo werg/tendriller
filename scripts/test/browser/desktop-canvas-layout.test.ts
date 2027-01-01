@@ -82,7 +82,7 @@ test('phone taskbar keeps its one row (no scope switch: each window has its own)
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage({ isMobile: true, hasTouch: true, viewport: { width: 390, height: 844 } });
-  await page.setContent(html.replace(/<script[^>]*><\/script>/g, ''));
+  await page.setContent(html.replace(/<script[^>]*><\/script>/g, '').replace('data-engine-gate="pending"', 'data-engine-gate="ok"'));
   await page.evaluate(() => {
     document.documentElement.style.setProperty('--ds-font', 'system-ui');
     document.documentElement.style.setProperty('--tendril-utility-width', '146px');
@@ -153,7 +153,7 @@ test('reconnecting and live taskbars use identical buttons and resolve the selec
   const browser = await chromium.launch();
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.setContent(html.replace(/<script[^>]*><\/script>/g, ''));
+  await page.setContent(html.replace(/<script[^>]*><\/script>/g, '').replace('data-engine-gate="pending"', 'data-engine-gate="ok"'));
   await page.evaluate(async url => {
     const { renderTasks } = await import(url) as {
       renderTasks: (host: Element | null, windows: unknown[], options: unknown) => void;

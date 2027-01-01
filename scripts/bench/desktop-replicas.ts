@@ -191,7 +191,7 @@ export async function replicas({
   }
   if (workers !== 0) {
     const backend = await import('./desktop-replica-workers.ts');
-    return backend.replicas({ root, url: base.href, count, timeoutMs, workers, identities });
+    return backend.replicas({ root, url: base.href, count, timeoutMs, workers, identities, ...(topicAffinity !== undefined ? { topicAffinity } : {}) });
   }
   const [logPageMod, logSvcMod] = await Promise.all([
     fixtureModule(root, '@tendriller/core', 'log-page'),

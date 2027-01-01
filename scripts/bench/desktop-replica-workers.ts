@@ -90,6 +90,7 @@ export async function replicas({
   timeoutMs = 120_000,
   workers,
   identities,
+  topicAffinity,
 }: {
   root: string;
   url: string | URL;
@@ -97,6 +98,7 @@ export async function replicas({
   timeoutMs?: number;
   workers: number;
   identities?: ReplicasOptions['identities'];
+  topicAffinity?: ReplicasOptions['topicAffinity'];
 }) {
   if (!Number.isSafeInteger(workers) || workers < 1 || !Number.isSafeInteger(count) || count < 0) {
     throw Error('Expected positive workers and nonnegative readers');
@@ -107,7 +109,14 @@ export async function replicas({
     let offset = 0;
     for (let i = 0; i < size; i++) {
       const readers = Math.floor(count / size) + Number(i < count % size);
-      shards.push(shard({ root, url: String(url), count: readers, timeoutMs, identities: identities?.slice(offset, offset + readers) }));
+      shards.push(shard({
+        root,
+        url: String(url),
+        count: readers,
+        timeoutMs,
+        identities: identities?.slice(offset, offset + readers),
+        ...(topicAffinity !== undefined ? { topicAffinity } : {}),
+      }));
       offset += readers;
     }
     await Promise.all(shards.map((s) => s.ready));

@@ -5,6 +5,7 @@ export { mountLocalApp } from './app-timeline.ts';
 export { mountPuzzlePicker } from './puzzle-picker.ts';
 
 import { catalog, puzzleGames, type CatalogApp } from './gui-catalog.ts';
+import { openDialog } from './desktop-design.ts';
 import { liveGame, type LiveGame } from './live-games.ts';
 import type { DesktopWindow } from './desktop-store.ts';
 
@@ -121,7 +122,17 @@ export function connectLocalApps({ page, open, close, windows, focus, shared, op
         discard.setAttribute('aria-label', discard.title);
         discard.onclick = async () => {
           if (windows().some(w => w.branch?.id === record.id)) return showError(Error('Close this window before deleting its history.'));
-          if (!confirm('Delete all saved points for ' + record.title + ' on this device?')) return;
+          const msg = document.createElement('p');
+          msg.textContent = 'Delete all saved points for ' + record.title + ' on this device?';
+          const { closed } = openDialog({
+            title: 'Delete saved history?',
+            body: [msg],
+            actions: [
+              { text: 'Cancel', value: 'cancel' },
+              { text: 'Delete', variant: 'danger', value: 'confirm' },
+            ],
+          });
+          if ((await closed) !== 'confirm') return;
           try { await saves.remove(record); await refresh(); } catch (error) { showError(error as Error); }
         };
         row.append(resume);

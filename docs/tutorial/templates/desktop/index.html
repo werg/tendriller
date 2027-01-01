@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content" />
   <meta name="theme-color" content="#165c43" />
+  <link rel="modulepreload" href="./page.mjs" />
   <link rel="icon" type="image/png" sizes="192x192" href="./chronolog-icon.png" />
   <link rel="apple-touch-icon" href="./chronolog-icon.png" />
   <link rel="alternate" type="text/markdown" href="./AGENTS.md" title="Chronolog OS Agent Guide" />
@@ -71,6 +72,9 @@
     [hidden] { display: none !important; }
     :root[data-engine-gate="pending"] #computer-section,
     :root[data-engine-gate="blocked"] #computer-section { display: none !important; }
+    body.wm-dragging .wm-body iframe,
+    #desktop.dragging-split .wm-body iframe { pointer-events: none !important; }
+    button.sb-p2p { font: inherit; background: none; cursor: pointer; }
     html, body {
       margin: 0; min-height: 100%;
       background: var(--paper); color: var(--ink);
@@ -2222,7 +2226,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <span class="sb-net-warn" aria-hidden="true"></span>
             <b id="people-count" hidden>1</b>
           </button>
-          <span class="sb-p2p" id="sb-p2p" hidden title="Direct WebRTC peer connection status"><span class="sb-p2p-dot" aria-hidden="true"></span><span id="sb-p2p-text"></span></span>
+          <button type="button" class="sb-p2p" id="sb-p2p" popovertarget="people-pop" hidden title="Direct WebRTC peer connection status — click for details"><span class="sb-p2p-dot" aria-hidden="true"></span><span id="sb-p2p-text"></span></button>
           <button type="button" class="sb-chip" id="sb-agent" popovertarget="agent-pop" hidden aria-label="Agent">
             <span class="app-icon" data-icon="agent"></span>
             <span class="sb-chip-text" id="agent-activity-text">Agent</span>
@@ -2336,6 +2340,11 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <span class="sb-dot" id="page-options-dot" aria-hidden="true" hidden></span>
           </button>
         </div>
+        <div class="pop-row pop-stack" data-panel-only="settings">
+          <button type="button" class="pop-link-row" id="settings-shortcuts">
+            <span><strong>Keyboard shortcuts</strong><small>Window tiling, focus, palette &amp; terminal keys (Alt+Shift+/)</small></span>
+          </button>
+        </div>
         <details id="workspace-inspector" data-panel-only="settings">
           <summary>Debug details</summary>
           <pre id="inspector-data"></pre>
@@ -2370,6 +2379,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
             <button type="button" role="menuitem" data-ctx="customize"><span>Customize Wallpaper &amp; Theme…</span></button>
             <button type="button" role="menuitem" data-ctx="rooms"><span>Launch or Join a Shared VM…</span></button>
             <button type="button" role="menuitem" data-ctx="palette"><span>Command Palette</span><kbd data-kbd="mod-k">⌘K</kbd></button>
+            <button type="button" role="menuitem" data-ctx="shortcuts"><span>Keyboard Shortcuts</span><kbd>Alt+Shift+/</kbd></button>
             <hr>
             <button type="button" role="menuitem" data-ctx="welcome"><span>Welcome Guide</span></button>
           </div>
@@ -2485,7 +2495,7 @@ html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
                     </div>
                     <p class="tour-links"><a href="#building-tools" class="inline-anchor">Developer tools ↓</a><a href="#build-your-own" class="inline-anchor">Use it in your own app ↓</a><a href="#chronolog-crdt" class="inline-anchor">How it works ↓</a></p>
                   </div>
-                  <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" loading="lazy" decoding="async" />
+                  <img class="brand-art" src="./chronolog-os.webp" alt="Chronolog OS — a smiling computer with rewind buttons and a branching cable" width="1152" height="768" fetchpriority="high" decoding="async" />
                 </div>
               </section>
               <section id="welcome-try" class="try-list" aria-labelledby="welcome-try-title">
