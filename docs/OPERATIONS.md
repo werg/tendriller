@@ -140,6 +140,8 @@ Run `npm run check:release` against a clean commit checkpoint and verify `dist/p
 
 A deployment is two Workers: the service, and `<service Worker>-shell`, which runs pages' shells for hosted assistants (`server/wrangler.shell.jsonc`, `dist/shell`). The service binds the second by name, so the second is deployed first. It has no route, no storage and no secrets. It travels in an archive of its own beside the deployment (`tendriller-shell.tgz`).
 
+A third, `<service Worker>-relay`, hides visitors' addresses from the service. It is deployed after the service once its secrets are there and `RELAY_READY` is set: see [The relay](RELAY.md#run-it).
+
 - Verify host outages separately from peer availability: initialized devices keep authoring and materializing locally, and direct peer sessions continue working while the host is unreachable.
 - Verify host restart preserves signed authority, publication head, historical immutable code, and idempotent retries. Code rollback is always a new signed publication.
 

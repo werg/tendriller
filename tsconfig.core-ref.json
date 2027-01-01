@@ -16,6 +16,7 @@
   "include": [
     "contract/*.ts",
     "contract/*.d.mts",
+    "contract/relay/*.ts",
     "session/*.ts",
     "session/*.d.mts",
     "scripts/types/node.d.ts"

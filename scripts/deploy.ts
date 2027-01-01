@@ -29,12 +29,13 @@ const { values, positionals } = parseArgs({
     'skip-images': { type: 'boolean', default: false },
     'no-channel': { type: 'boolean', default: false },
     'channel-base': { type: 'string' },
+    relay: { type: 'boolean', default: false },
   },
 });
 
 const envName = positionals[0];
 if (!envName || !(envName in TARGETS)) {
-  console.error('Usage: node scripts/deploy.ts <staging|production> [--skip-build] [--skip-images] [--channel-base <url> | --no-channel]');
+  console.error('Usage: node scripts/deploy.ts <staging|production> [--skip-build] [--skip-images] [--channel-base <url> | --no-channel] [--relay]');
   process.exit(1);
 }
 const target = TARGETS[envName as keyof typeof TARGETS];
@@ -79,6 +80,12 @@ run('npx', [
   '--durable-objects-code-update-mode',
   'immediate',
 ]);
+
+// After the service, whose gateway it binds (docs/RELAY.md). Its secrets have to be there: scripts/relay-key.ts
+if (values.relay) {
+  run('npx', ['wrangler', 'deploy', '--config', `server/wrangler.relay.${envName}.jsonc`]);
+  run(process.execPath, ['scripts/check-relay.ts', envName]);
+}
 
 run(process.execPath, [
   'scripts/check-deployment.ts',

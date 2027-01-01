@@ -49,6 +49,7 @@
       "@tendriller/core/log-forks": ["./session/log-forks.ts"],
       "@tendriller/core/log-builtins": ["./session/log-builtins.ts"],
       "@tendriller/core/log-public-reader": ["./session/log-public-reader.ts"],
+      "@tendriller/core/relay-path": ["./session/relay-path.ts"],
       "@tendriller/core/log-public-source": ["./session/log-public-source.ts"],
       "@tendriller/core/log-admission": ["./session/log-admission.ts"],
       "@tendriller/core/log-groups": ["./session/log-groups.ts"],

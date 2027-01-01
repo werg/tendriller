@@ -22,6 +22,7 @@ import { serveBrowserOwner, TAB_OWNER_PROTOCOL } from '@tendriller/core/worker-o
 import { deviceLogIdentity, fetchPageLog, openLogPage, watchAccountRoles } from '@tendriller/core/log-page';
 import type { OpenedLogPage, OpenLogPageOptions, PageLogInfo } from '@tendriller/core/log-page';
 import type { ForkConfiguration } from '@tendriller/core/log-forks';
+import type { RelayedPageOptions } from '@tendriller/core/relay-path';
 import { prewarmPrivateRelease, privateReleaseExtensions } from '@tendriller/core/private-publication';
 import { branchExtensions } from '@tendriller/core/publication';
 import { pageOwnerExtensions } from '@tendriller/core/log-admission';
@@ -85,6 +86,9 @@ export interface OsToolsConfig {
 }
 
 /** `configuration.worker` (`tendril.json`): the declarative options of `servePageWorker`. */
+/** The log is asked over a relay, which hides this device's address from the page's host (docs/RELAY.md). `true`: Tendriller's relay. */
+export type PageRelay = Pick<RelayedPageOptions, 'path' | 'relays' | 'service'>;
+
 export interface PageWorkerConfiguration {
   derive?: OpenLogPageOptions['derive'];
   settlement?: OpenLogPageOptions['settlement'] | 'os';
@@ -92,6 +96,7 @@ export interface PageWorkerConfiguration {
   osTools?: boolean | OsToolsConfig | null;
   home?: boolean;
   extensions?: unknown;
+  relay?: true | PageRelay;
   prefetch?: OpenLogPageOptions['prefetch'];
   idlePrefetch?: OpenLogPageOptions['idlePrefetch'];
   residentTopics?: OpenLogPageOptions['residentTopics'];
@@ -562,6 +567,7 @@ export interface ServePageWorkerOptions {
   localSandbox?: true | ((context: { app: App; names: OpenedLogPage['names'] }) => PageWorkerExtension) | null;
   osTools?: boolean | OsToolsConfig | null;
   home?: boolean;
+  relay?: true | PageRelay;
   prefetch?: OpenLogPageOptions['prefetch'];
   idlePrefetch?: OpenLogPageOptions['idlePrefetch'];
   residentTopics?: OpenLogPageOptions['residentTopics'];
@@ -575,7 +581,7 @@ export interface ServePageWorkerOptions {
  * programs load their builtins when they first run; the tab shows that while a fold waits on one.
  * Declarative options may be passed directly or via `configuration.worker` in `tendril.json`:
  * `derive`, `settlement` (`'os'` or function), `localSandbox` (`true` or factory), `osTools`,
- * `processProofs` (`true`, or Chronolog's options), `prefetch`, `idlePrefetch`, `residentTopics`,
+ * `processProofs` (`true`, or Chronolog's options), `relay` (`true`, or a path), `prefetch`, `idlePrefetch`, `residentTopics`,
  * and `topicAffinity`. Encrypted releases can also ship a `worker-extensions.mjs` module that
  * registers custom Worker methods inside the Worker after decryption.
  */
@@ -590,6 +596,7 @@ export function servePageWorker({
   localSandbox = null,
   osTools = null,
   home = false,
+  relay,
   prefetch, idlePrefetch, residentTopics, topicAffinity,
   // `true` (built-in host sequence verifier) or `{ loadVerifier }`; loaded on first use.
   processProofs,
@@ -611,6 +618,7 @@ export function servePageWorker({
       const effOsTools = osTools !== null ? osTools : (cfgWorker.osTools ?? null);
       const effHome = home === true || cfgWorker.home === true;
       const effExtensionsUrl = typeof cfgWorker.extensions === 'string' && cfgWorker.extensions.trim() ? cfgWorker.extensions.trim() : null;
+      const effRelay = relay !== undefined ? relay : cfgWorker.relay;
       const effPrefetch = prefetch !== undefined ? prefetch : cfgWorker.prefetch;
       const effIdlePrefetch = idlePrefetch !== undefined ? idlePrefetch : cfgWorker.idlePrefetch;
       const effResidentTopics = residentTopics !== undefined ? residentTopics : cfgWorker.residentTopics;
@@ -626,7 +634,10 @@ export function servePageWorker({
         },
         async openSession({ signal: openSignal, rtcEndpoint }) {
           const base = pageApiBase(configuration);
+          // Before anything is asked: where no path can be had, the page doesn't open
+          const relayed = effRelay ? (await import('@tendriller/core/relay-path')).relayedPage(base, effRelay === true ? {} : effRelay).options : null;
           const pageInfo = startPageLookup(async () => {
+            if (relayed) return fetchPageLog(base, { fetch: relayed.fetch, signal: openSignal });
             const pageLogHref = new URL('_tendril/log/page', base).href;
             const prestarted = documentPageLog ? await orNull(documentPageLog(pageLogHref), DOCUMENT_ANSWER_MS) : null;
             const info = (prestarted ?? await fetchPageLog(base, { signal: openSignal })) as PageLogInfo;
@@ -689,6 +700,7 @@ export function servePageWorker({
               // The peer mesh: links signed and signalled here, connected by the tab (none when
               // the tab has no WebRTC: `rtc: false` in the configuration it hands over)
               peers: configuration.rtc === false ? false : { endpoint: rtcEndpoint },
+              ...relayed,
               signal: openSignal,
             }));
             mark('worker:log-opened', { created: opened.created, joined: opened.joined });

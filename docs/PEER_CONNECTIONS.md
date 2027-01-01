@@ -8,8 +8,8 @@ design.
 ## The page mesh
 
 `openLogPage` (`@tendriller/core/log-page`, used by the page Worker, `openNativePage` and every agent)
-opens the page's `LogApplicationSession` with `peers` on: the mesh is on for every page, with no
-option to turn it off. A device dials its neighbours (the online members its presence lists), the
+opens the page's `LogApplicationSession` with `peers` on: the mesh is on for every page, and only a
+session over [the relay](RELAY.md) turns it off. A device dials its neighbours (the online members its presence lists), the
 members that share a signal group with it (a shared window, a call) and any member it asks for, over
 one WebRTC connection per pair, signalled through the log's own signed live signals (topic `rtc`).
 

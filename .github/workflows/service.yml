@@ -714,6 +714,10 @@ jobs:
         run: >-
           node scripts/deploy-config.ts server/wrangler.staging.jsonc
           && npx wrangler deploy --config server/wrangler.staging.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
+      # The relay that hides visitors' addresses (docs/RELAY.md). After the service, whose gateway it binds. RELAY_READY is set
+      # in this environment once scripts/relay-key.ts has made its secrets and the key's id is in the release
+      - if: steps.current.outputs.current == 'true' && vars.RELAY_READY == 'true'
+        run: npx wrangler deploy --config server/wrangler.relay.staging.jsonc && node scripts/check-relay.ts staging
       - if: steps.current.outputs.current == 'true'
         id: smoke
         run: |
@@ -829,6 +833,10 @@ jobs:
         run: >-
           node scripts/deploy-config.ts server/wrangler.production.jsonc
           && npx wrangler deploy --config server/wrangler.production.deploy.jsonc --no-bundle --durable-objects-code-update-mode immediate
+      # The relay that hides visitors' addresses (docs/RELAY.md). After the service, whose gateway it binds. RELAY_READY is set
+      # in this environment once scripts/relay-key.ts has made its secrets and the key's id is in the release
+      - if: steps.current.outputs.current == 'true' && vars.RELAY_READY == 'true'
+        run: npx wrangler deploy --config server/wrangler.relay.production.jsonc && node scripts/check-relay.ts production
       - if: steps.current.outputs.current == 'true'
         run: >-
           node scripts/check-deployment.ts https://tendriller.dev --assistant

@@ -218,3 +218,21 @@ test('each deployed Worker binds a shell runner of its own, which is deployed be
   const named = deploy.indexOf("binding === 'SHELL_RUNNER'"), runner = deploy.indexOf("'server/wrangler.shell.jsonc', '--name', shell]"), worker = deploy.indexOf('  target.deployConfig,\n');
   assert.ok(named > 0 && named < runner && runner < worker, 'scripts/deploy.ts deploys the shell runner first');
 });
+
+test('each relay binds its own service, keeps no logs, and is deployed after the service whose gateway it names', async () => {
+  const { RELAY_GATEWAY_PATH } = await import('../../contract/relay-deployments.ts');
+  const workflow = readFileSync(new URL('../../.github/workflows/service.yml', import.meta.url), 'utf8');
+  const read = <T>(file: string) => JSON.parse(readFileSync(new URL(`../../server/${file}`, import.meta.url), 'utf8').replace(/^\s*\/\/.*$/gm, '')) as T;
+  for (const stage of ['staging', 'production'] as const) {
+    const service = read<WranglerConfigShape>(`wrangler.${stage}.jsonc`);
+    const relay = read<Record<string, unknown> & { vars: Record<string, string> }>(`wrangler.relay.${stage}.jsonc`);
+    assert.equal(relay.name, `${service.name}-relay`);
+    assert.deepEqual(relay.services, [{ binding: 'SERVICE', service: service.name }]);
+    assert.equal(relay.vars.SERVICE_GATEWAY, service.vars?.PUBLIC_BASE + RELAY_GATEWAY_PATH);
+    // Each of the platform's logs would hold an address
+    assert.deepEqual(relay.observability, { enabled: false, logs: { enabled: false }, traces: { enabled: false } });
+    for (const store of ['d1_databases', 'r2_buckets', 'kv_namespaces', 'durable_objects', 'tail_consumers', 'logpush', 'analytics_engine_datasets']) assert.equal(relay[store], undefined, store);
+    const worker = workflow.indexOf(`wrangler deploy --config server/wrangler.${stage}.deploy.jsonc`), after = workflow.indexOf(`wrangler deploy --config server/wrangler.relay.${stage}.jsonc && node scripts/check-relay.ts ${stage}`);
+    assert.ok(worker > 0 && worker < after, `${stage}: the workflow deploys the service first`);
+  }
+});

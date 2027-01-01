@@ -65,6 +65,7 @@ import type { CacheContext } from "./immutable-cache";
 import { handleStatelessLogRoute, invalidateNotaryPage, logGone, pageGone, relayPage } from "./notary-log";
 import { ServerTiming, withServerTiming } from "./server-timing";
 import { holdGuestWait } from "./mcp-wait-hold";
+import { RELAY_GATEWAY_PATH, relayGateway } from "./relay/gateway";
 import { TtlCache } from "./isolate-cache";
 
 function stub(env: Env, id: string): DurableObjectStub {
@@ -326,6 +327,8 @@ export async function route(req: Request, env: Env, context?: CacheContext): Pro
     if (host === pagesDomain && isAgentLogPath(reqUrl.pathname)) return routeAgentLogApex(req, env, reqUrl, context);
     return Response.redirect(new URL(reqUrl.pathname + reqUrl.search, publicBase(env)).toString(), 308);
   }
+  // Sealed page-log calls that a relay passed on (docs/RELAY.md). Nothing else of this request is read
+  if (host === serviceHost && reqUrl.pathname === RELAY_GATEWAY_PATH) return relayGateway(req, env, inner => route(inner, env, context));
   const onStandardPagesDomain = host !== serviceHost && !!pagesDomain && (host === pagesDomain || host.endsWith(`.${pagesDomain}`));
   const timing = new ServerTiming();
   const started = Date.now();

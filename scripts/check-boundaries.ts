@@ -21,6 +21,8 @@ const authorityImports = new Set([
   'server/src/log-service.ts', 'server/src/log-r2-store.ts', 'server/src/notary-log.ts', 'server/src/branch-delivery.ts',
   // The shared store decodes and checks stored CAS bodies with the kernel's codec
   'server/src/shared-content.ts',
+  // The relay gateway signs its daily keys
+  'server/src/relay/gateway.ts',
 ]);
 // Pure wire, Git and key codecs live in `contract/` so the host and the participant owners
 // share one implementation. They may use only these portable Chronolog entry points; type-only
@@ -70,6 +72,8 @@ const contractCodecImports = new Map<string, Set<string>>([
   ['contract/sandbox-tools-types.d.mts', new Set(['@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
   // Public v2 CBOR entries are decoded with Chronolog's entry codec
   ['contract/source-commits.ts', new Set(['@chronolog/peer-session'])],
+  // The relay's core (contract/relay/SOURCE.md): ML-KEM and HPKE, from Chronolog's published crypto package alone
+  ...['envelope', 'keys', 'limits'].map(name => [`contract/relay/${name}.ts`, new Set(['@chronolog/crypto'])] as [string, Set<string>]),
   // Portable release-channel reader shared by the host and participant owners
   ['contract/release-channel-read.ts', new Set(['@chronolog/peer-session', '@chronolog/peer-session/kernel', '@chronolog/peer-session/log-service'])],
 ]);
@@ -117,6 +121,7 @@ const quickJsInstall = new Set(['@chronolog/peer-session/kernel', '@chronolog/pe
 const pageEnvKitImports = new Set(['@chronolog/peer-session/kernel', '@chronolog/wasm-os/converge', '@chronolog/wasm-os/nix-catalogue']);
 const isPortableOsModule = (input: string): boolean => /^node_modules\/@chronolog\/wasm-os\/(?:src|dist)\/(?:[^/]+\/)*[^/]+\.m?js$/.test(input);
 const isPortablePeerSessionArtifact = (input: string): boolean => /^node_modules\/@chronolog\/peer-session\/(?:(?:canonical|index|kernel|log-service|mirror|rules|sandbox|signing)\.mjs|chunks\/[^/]+\.mjs|wasm\/(?:sqlite-cas|quickjs|mldsa65|rights|state-tree)\.wasm)$/.test(input);
+const isRelayCrypto = (input: string): boolean => /^node_modules\/@chronolog\/crypto\/dist\/[^/]+\.mjs$/.test(input);
 // Anthropic's official JS SDK places its client-side tool-runner helpers under `lib/tools/` and `tools/`.
 const isAnthropicSdkTools = (input: string): boolean => /^node_modules\/@anthropic-ai\/sdk\/(?:lib\/)?tools\//.test(input);
 for (const directory of ['server/src', 'runtime/src', 'contract']) {
@@ -185,7 +190,7 @@ while (sharingHelpers.length) {
 const engine = JSON.parse(readFileSync(join(root, 'dist/engine/inputs.json'), 'utf8')) as string[];
 for (const input of engine) assert.ok(!/^session\//.test(input), `Worker includes participant-owner code ${input}`);
 for (const input of engine) assert.ok(!/rich-doc\.wasm/.test(input), `Worker must never include client-only rich-doc.wasm: ${input}`);
-for (const input of engine) assert.ok((isPortablePeerSessionArtifact(input) || isPortableOsModule(input) || !application.test(input)) && (isAnthropicSdkTools(input) || !tooling.test(input)), `Worker includes application/tool dependency ${input}`);
+for (const input of engine) assert.ok((isPortablePeerSessionArtifact(input) || isPortableOsModule(input) || isRelayCrypto(input) || !application.test(input)) && (isAnthropicSdkTools(input) || !tooling.test(input)), `Worker includes application/tool dependency ${input}`);
 const engineWasmAssetsPath = join(root, 'dist/engine/wasm-assets.json');
 if (existsSync(engineWasmAssetsPath)) {
   for (const asset of JSON.parse(readFileSync(engineWasmAssetsPath, 'utf8')) as string[]) {

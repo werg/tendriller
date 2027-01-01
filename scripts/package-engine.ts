@@ -130,13 +130,13 @@ writeFileSync(join(engine, 'package.json'), JSON.stringify({
     './provenance': './provenance.json',
     './session-provenance': './session-provenance.json',
   },
-  files: ['worker.mjs', 'self-host.mjs', 'self-host.json', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'migrations', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', 'provenance.json', 'session-provenance.json', 'session-inputs.json'],
+  files: ['worker.mjs', 'relay.mjs', 'self-host.mjs', 'self-host.json', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'migrations', 'testing.mjs', 'testing.d.mts', 'testing-ratelimits.json', 'provenance.json', 'session-provenance.json', 'session-inputs.json'],
   peerDependencies: { '@tendriller/core': CORE_RELEASE },
   dependencies: { '@cloudflare/workers-types': workersTypes },
   tendriller: { contract: CONTRACT_VERSION },
 }, null, 2) + '\n');
 const files = [
-  'worker.mjs', 'self-host.mjs', 'self-host.json', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'testing.mjs',
+  'worker.mjs', 'relay.mjs', 'self-host.mjs', 'self-host.json', ...wasmAssets, 'wasm-assets.json', 'index.d.mts', 'testing.mjs',
   'testing.d.mts', 'testing-ratelimits.json', ...migrations.map(name => `migrations/${name}`),
   'package.json', 'session-provenance.json', 'session-inputs.json',
 ];

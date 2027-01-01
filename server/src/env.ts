@@ -35,6 +35,8 @@ export interface Env {
   /** Public complete release composition identity (64 lowercase SHA-256 hex). */
   SERVICE_COMPOSITION_ID?: string;
   PAGE_BASE_DOMAIN: string;
+  /** 64 hex: signs the relay gateway's daily keys (relay/gateway.ts, scripts/relay-key.ts). Without it the service has no gateway. */
+  RELAY_GATEWAY_KEY?: string;
   /** Optional preview suffix in the page's DNS label, e.g. --p-0123456789ab. */
   PAGE_HOST_SUFFIX?: string;
   BRANCH_PREVIEW_SHA?: string;

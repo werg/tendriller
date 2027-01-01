@@ -95,6 +95,7 @@ Open **Page options** on any published page to add it to your Home Screen (nativ
 - [Deploy guide](docs/DEPLOYMENT_GUIDE.md) — hosts for the agent program
 - [Self-hosting](docs/SELF_HOSTING.md) — the whole service on your own machine (`tendril host`) or Cloudflare account
 - [Peer connections](docs/PEER_CONNECTIONS.md) — the page log, direct WebRTC links, and the ICE policy
+- [The relay](docs/RELAY.md) — reading a page's log without showing your network address
 - [CLI and preview](docs/tools/CLI.md) — public session CLI and authored-file preview
 - [Development](docs/DEVELOPMENT.md) — building, testing, and artifact provenance
 - [Changelog](CHANGELOG.md) — version tags and source releases

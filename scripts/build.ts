@@ -380,6 +380,16 @@ export async function buildPublicArtifacts() {
     external: ['@chronolog/peer-session', '@chronolog/peer-session/*'],
     target: 'es2022',
   });
+  // The relay client, complete but for Chronolog's session: SDK consumers do not install @chronolog/crypto. Written over the plain copy from above
+  await build({
+    entryPoints: [join(root, 'session/relay-path.ts')],
+    outfile: join(sdk, 'session/relay-path.mjs'),
+    bundle: true,
+    platform: 'browser',
+    format: 'esm',
+    external: ['@chronolog/peer-session', '@chronolog/peer-session/*'],
+    target: 'es2022',
+  });
   writeJson(join(sdk, 'package.json'), {
     name: '@tendriller/core',
     version: CORE_RELEASE,
@@ -435,6 +445,7 @@ export async function buildPublicArtifacts() {
       './log-forks': { types: './session/log-forks.d.mts', default: './session/log-forks.mjs' },
       './log-builtins': { types: './session/log-builtins.d.mts', default: './session/log-builtins.mjs' },
       './log-public-reader': { types: './session/log-public-reader.d.mts', default: './session/log-public-reader.mjs' },
+      './relay-path': { types: './session/relay-path.d.mts', default: './session/relay-path.mjs' },
       './log-public-source': { types: './session/log-public-source.d.mts', default: './session/log-public-source.mjs' },
       './log-admission': { types: './session/log-admission.d.mts', default: './session/log-admission.mjs' },
       './log-groups': './session/log-groups.mjs',
@@ -1273,6 +1284,8 @@ export async function buildSharedSdkBundle(sdkDir: string, kitDir: string, runti
       workerDelegationChunks,
       workerHomeOnlyChunks,
       workerDeviceActsChunks,
+      // Only who asks over a relay loads it
+      allSharedChunks.filter(path => /^chunks\/relay-path-/u.test(path)),
     ].filter(group => group.length > 0),
     aheadRoots: [...workerSandboxChunks, ...workerColdBootChunks],
     inlineLazy: true,
@@ -1409,6 +1422,23 @@ async function buildEngine(): Promise<void> {
   if (JSON.stringify(sessionSnapshot()) !== JSON.stringify(session)) {
     throw new Error('Session package changed while building the Worker');
   }
+  // The relay (docs/RELAY.md), a Worker of its own that is deployed from the same sealed engine
+  const relay = await build({
+    entryPoints: [join(root, 'server/src/relay/worker.ts')],
+    outfile: join(dist, 'engine/relay.mjs'),
+    plugins: [noNodeDynamicImports, noContinuationCompiler],
+    bundle: true,
+    platform: 'browser',
+    conditions: ['workerd', 'worker', 'browser', 'import', 'default'],
+    format: 'esm',
+    target: 'es2022',
+    metafile: true,
+    logLevel: 'warning',
+    minifyWhitespace: true,
+    charset: 'ascii',
+  });
+  const foreign = Object.keys(relay.metafile.inputs).filter(input => !/^(?:contract\/relay\/|server\/src\/relay\/worker\.ts$|node_modules\/@chronolog\/crypto\/)/u.test(input));
+  if (foreign.length) throw new Error(`The relay Worker holds more than the relay: ${foreign.join(', ')}`);
   writeJson(join(dist, 'engine/session-inputs.json'), session);
   writeJson(join(dist, 'engine/wasm-assets.json'), [...wasmAssets].sort());
   writeJson(join(dist, 'engine/inputs.json'), Object.keys(result.metafile.inputs).sort());
